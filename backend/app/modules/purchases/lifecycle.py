@@ -1,0 +1,402 @@
+"""Purchase lifecycle: DRAFT -> POSTED (locked), and controlled amendment.
+
+Principles enforced here:
+
+* Purchase lines are **never deleted and recreated**. Every save reconciles the
+  submitted lines against the stored ones by id: matching lines are updated in
+  place, new lines are appended, and lines left out are *soft*-deleted. Line ids
+  therefore stay stable, so tagged inventory (``products.purchase_item_id``)
+  always points at the same line.
+* A POSTED purchase is locked. Only ``purchase:amend`` holders may change it, and
+  only within the field rules below. Every change is recorded field-by-field in
+  ``purchase_change_logs`` with old/new values, who, when and why.
+* Invariants always hold per line: Purchased Qty >= Tagged Qty, and
+  Pending = Purchased - Tagged.
+
+Field rules for a POSTED purchase (see ``docs/ARCHITECTURE.md`` §11.13):
+
+* ``HEADER_LOCKED`` / ``LINE_IDENTITY`` (once tagged) — never editable.
+* Everything else is editable by an authorised user with a reason; quantity,
+  weight, date and location changes are validated against existing inventory
+  and the purchase totals are recomputed.
+"""
+import datetime as dt
+from dataclasses import dataclass
+from decimal import Decimal
+
+from sqlalchemy import func, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
+
+from app.audit.service import record_audit
+from app.core.exceptions import ConflictError, NotFoundError, ValidationError
+from app.modules.dealers.models import Dealer
+from app.modules.hsn_codes.models import HsnCode
+from app.modules.inventory.models import Product
+from app.modules.inventory.tagging import tagged_totals
+from app.modules.product_categories.models import ProductCategory
+from app.modules.product_sections.models import ProductSection
+from app.modules.product_subcategories.models import ProductSubcategory
+from app.modules.product_types.models import ProductType
+from app.modules.purchases.models import (
+    STATUS_DRAFT,
+    STATUS_POSTED,
+    Purchase,
+    PurchaseChangeLog,
+    PurchaseItem,
+)
+from app.modules.taxes.models import Tax
+
+_ZERO = Decimal("0")
+
+# ---------------------------------------------------------------- field rules
+HEADER_FIELDS = [
+    "invoice_no", "dealer_id", "product_type_id", "received_type", "txn_type",
+    "txn_adjust_type", "business_model", "cr_days", "credit_date", "transaction_date",
+    "bill_value_by", "hallmark_charge", "hm_tax_pct", "current_rate", "tax_detail_id",
+    "round_off", "tcs_collected", "payment_mode", "remark", "tds_applicable_amt",
+    "tds_slab_pct",
+]
+# Root classification: drives HSN, purity masters, categories and tag numbering
+# of everything received. A wrong type means a wrong document -> delete (only
+# possible while nothing is tagged) and re-enter.
+HEADER_LOCKED = {"product_type_id"}
+
+LINE_FIELDS = [
+    "hsn_id", "category_id", "subcategory_id", "section_id", "pcs", "gross_wt",
+    "net_wt", "purity", "misc_cost", "stone_cost", "calc_type", "wastage", "wst_type",
+    "touch_pct", "mc_value", "mc_units", "piece_rate", "piece_rate_units",
+    "rate_per_gram", "tax_id", "remark",
+]
+# Once a piece is tagged from a line these define what the tagged pieces ARE
+# (tag-number prefix, purity/fine weight) and cannot change.
+LINE_IDENTITY = {"category_id", "subcategory_id", "purity"}
+
+# Derived purchase totals reported in the change log when an amendment moves them.
+_DERIVED_TOTALS = [
+    "total_pcs", "gross_wt", "net_wt", "pure_wt", "bill_value", "tax_amount",
+    "total_with_tax", "tds_amount", "pay_amount",
+]
+
+_LABEL = {
+    "dealer_id": "Dealer", "product_type_id": "Product Type", "hsn_id": "HSN",
+    "category_id": "Category", "subcategory_id": "Subcategory", "section_id": "Section",
+    "tax_id": "Tax", "tax_detail_id": "Tax Details", "pcs": "Qty (Pcs)",
+    "gross_wt": "Gross Wt", "net_wt": "Net Wt", "purity": "Purity",
+}
+_FK_MODELS = {
+    "dealer_id": (Dealer, "name"), "product_type_id": (ProductType, "name"),
+    "hsn_id": (HsnCode, "hsn_name"), "category_id": (ProductCategory, "name"),
+    "subcategory_id": (ProductSubcategory, "name"), "section_id": (ProductSection, "name"),
+    "tax_id": (Tax, "label"), "tax_detail_id": (Tax, "label"),
+}
+
+
+def label(field: str) -> str:
+    return _LABEL.get(field, field.replace("_", " ").title())
+
+
+def _norm(v) -> str:
+    """Canonical string for comparison/logging (10.000 == 10, None == '')."""
+    if v is None:
+        return ""
+    if isinstance(v, bool):
+        return str(v)
+    if isinstance(v, Decimal):
+        n = v.normalize()
+        return format(n, "f") if n != 0 else "0"
+    if isinstance(v, (int, float)):
+        return _norm(Decimal(str(v)))
+    if isinstance(v, (dt.date, dt.datetime)):
+        return v.isoformat()
+    return str(v)
+
+
+def fy_code(day: dt.date) -> str:
+    start = day.year if day.month >= 4 else day.year - 1
+    return f"{start % 100:02d}{(start + 1) % 100:02d}"
+
+
+@dataclass
+class Change:
+    field: str
+    old: object
+    new: object
+    change_type: str = "update"
+    item: PurchaseItem | None = None
+
+
+# ---------------------------------------------------------------- loading
+async def load(session: AsyncSession, purchase_id: int, *, for_update: bool = False) -> Purchase:
+    stmt = (
+        select(Purchase)
+        .options(selectinload(Purchase.items))
+        .where(Purchase.id == purchase_id, Purchase.is_deleted.is_(False))
+    )
+    if for_update:
+        stmt = stmt.with_for_update(of=Purchase)
+    p = (await session.execute(stmt)).scalar_one_or_none()
+    if p is None:
+        raise NotFoundError("Purchase not found")
+    return p
+
+
+async def tagged_for(session: AsyncSession, purchase: Purchase) -> dict[int, tuple[int, Decimal]]:
+    return await tagged_totals(session, [it.id for it in purchase.items])
+
+
+# ---------------------------------------------------------------- reconcile
+def _effective_net(src) -> Decimal:
+    # A blank Net Wt means "same as Gross" (mirrors service._compute_item).
+    return Decimal(src.net_wt or 0) or Decimal(src.gross_wt or 0)
+
+
+def reconcile(
+    purchase: Purchase,
+    data,
+    tagged: dict[int, tuple[int, Decimal]],
+    *,
+    locked: bool,
+) -> list[Change]:
+    """Apply ``data`` to ``purchase`` in place and return the changes.
+
+    Raises before touching anything the caller would commit if a rule is broken
+    (the caller rolls back on error, so partial application is never persisted).
+    """
+    changes: list[Change] = []
+
+    # ---- header
+    for f in HEADER_FIELDS:
+        old, new = getattr(purchase, f), getattr(data, f)
+        if _norm(old) == _norm(new):
+            continue
+        if locked and f in HEADER_LOCKED:
+            raise ConflictError(
+                f"{label(f)} cannot be changed after posting. If it is wrong, delete the "
+                "purchase (only possible while nothing is tagged) and enter it again."
+            )
+        if locked and f == "transaction_date":
+            if new is None:
+                raise ValidationError("Transaction Date is required on a posted purchase.")
+            if old is not None and fy_code(new) != fy_code(old):
+                raise ConflictError(
+                    f"Transaction Date must stay in financial year {fy_code(old)} — "
+                    f"Receipt No {purchase.receipt_no} was issued in that year."
+                )
+        changes.append(Change(f, old, new))
+        setattr(purchase, f, new)
+
+    # ---- lines (never delete & recreate)
+    current = {it.id: it for it in purchase.active_items}
+    seen: set[int] = set()
+    next_line = max((it.line_no for it in purchase.items), default=0)
+
+    for src in data.items:
+        if src.id is None:
+            next_line += 1
+            item = PurchaseItem(line_no=next_line, **{f: getattr(src, f) for f in LINE_FIELDS})
+            if not Decimal(src.net_wt or 0):
+                item.net_wt = src.gross_wt
+            purchase.items.append(item)
+            changes.append(Change("line", "", f"Line {next_line} added", "add_line", item))
+            continue
+
+        item = current.get(src.id)
+        if item is None:
+            raise ValidationError(f"Line id {src.id} does not belong to this purchase.")
+        if src.id in seen:
+            raise ValidationError(f"Line id {src.id} appears twice.")
+        seen.add(src.id)
+        t_qty, t_g = tagged.get(item.id, (0, _ZERO))
+
+        for f in LINE_FIELDS:
+            old = getattr(item, f)
+            new = _effective_net(src) if f == "net_wt" else getattr(src, f)
+            if _norm(old) == _norm(new):
+                continue
+            if t_qty > 0 and f in LINE_IDENTITY:
+                raise ConflictError(
+                    f"Line {item.line_no}: {label(f)} cannot change — {t_qty} piece(s) are "
+                    "already tagged from this line (their Tag Numbers and purity depend on it)."
+                )
+            if f == "pcs" and int(new) < t_qty:
+                raise ConflictError(
+                    f"Line {item.line_no}: Purchased Qty {new} would be less than the "
+                    f"{t_qty} piece(s) already tagged. Purchased Qty must be >= Tagged Qty."
+                )
+            if f == "gross_wt" and t_qty > 0 and Decimal(new) < t_g:
+                raise ConflictError(
+                    f"Line {item.line_no}: Gross Wt {new} would be less than the "
+                    f"{t_g}g already tagged from this line."
+                )
+            changes.append(Change(f, old, new, item=item))
+            setattr(item, f, new)
+
+    for item_id, item in current.items():
+        if item_id in seen:
+            continue
+        t_qty, _ = tagged.get(item_id, (0, _ZERO))
+        if t_qty > 0:
+            raise ConflictError(
+                f"Line {item.line_no} cannot be removed — {t_qty} piece(s) are already "
+                "tagged from it. Only untagged lines can be removed."
+            )
+        item.is_deleted = True
+        item.deleted_at = dt.datetime.now(dt.timezone.utc)
+        changes.append(Change("line", f"Line {item.line_no}", "removed", "remove_line", item))
+
+    if locked and not purchase.active_items:
+        raise ValidationError("A posted purchase must keep at least one line.")
+    return changes
+
+
+async def propagate_to_inventory(
+    session: AsyncSession, purchase: Purchase, changes: list[Change]
+) -> int:
+    """Carry approved purchase-derived changes to tagged pieces through the same
+    purchase_item_id link. Only pieces still holding the OLD purchase value are
+    updated, so item-specific data (e.g. a later section transfer) is never
+    overwritten. Returns the number of product rows touched."""
+    item_ids = [it.id for it in purchase.items if it.id is not None]
+    if not item_ids:
+        return 0
+    touched = 0
+
+    async def _apply(where, values):
+        nonlocal touched
+        res = await session.execute(
+            update(Product)
+            .where(Product.purchase_item_id.in_(item_ids), Product.is_deleted.is_(False), *where)
+            .values(**values)
+            .execution_options(synchronize_session=False)
+        )
+        touched += res.rowcount or 0
+
+    for c in changes:
+        if c.change_type != "update":
+            continue
+        if c.item is None and c.field == "dealer_id":
+            await _apply([Product.dealer_id.is_(None) if c.old is None else Product.dealer_id == c.old],
+                         {"dealer_id": c.new})
+        elif c.item is None and c.field == "invoice_no":
+            await _apply([Product.purchase_order_number == (c.old or "")],
+                         {"purchase_order_number": c.new or ""})
+        elif c.item is not None and c.field == "section_id":
+            res = await session.execute(
+                update(Product)
+                .where(
+                    Product.purchase_item_id == c.item.id,
+                    Product.is_deleted.is_(False),
+                    Product.section_id.is_(None) if c.old is None else Product.section_id == c.old,
+                )
+                .values(section_id=c.new)
+                .execution_options(synchronize_session=False)
+            )
+            touched += res.rowcount or 0
+    return touched
+
+
+# ---------------------------------------------------------------- change log
+async def _display(session: AsyncSession, field: str, value) -> str:
+    if value is None or value == "":
+        return ""
+    spec = _FK_MODELS.get(field)
+    if spec is None:
+        return _norm(value)
+    model, attr = spec
+    obj = await session.get(model, value)
+    return f"{getattr(obj, attr)} (#{value})" if obj is not None else f"#{value}"
+
+
+async def next_amendment_no(session: AsyncSession, purchase_id: int) -> int:
+    cur = (
+        await session.execute(
+            select(func.coalesce(func.max(PurchaseChangeLog.amendment_no), 0)).where(
+                PurchaseChangeLog.purchase_id == purchase_id
+            )
+        )
+    ).scalar_one()
+    return int(cur) + 1
+
+
+async def write_log(
+    session: AsyncSession,
+    purchase: Purchase,
+    changes: list[Change],
+    *,
+    reason: str,
+    actor: int,
+    amendment_no: int,
+) -> None:
+    await session.flush()  # new lines get their ids
+    for c in changes:
+        if c.change_type == "update":
+            old, new = await _display(session, c.field, c.old), await _display(session, c.field, c.new)
+        else:
+            old, new = _norm(c.old), _norm(c.new)
+        session.add(
+            PurchaseChangeLog(
+                purchase_id=purchase.id, receipt_no=purchase.receipt_no or "",
+                amendment_no=amendment_no,
+                purchase_item_id=c.item.id if c.item is not None else None,
+                line_no=c.item.line_no if c.item is not None else None,
+                change_type=c.change_type, field=c.field,
+                old_value=old, new_value=new, reason=reason, changed_by=actor,
+            )
+        )
+
+
+def snapshot_totals(purchase: Purchase) -> dict[str, object]:
+    return {f: getattr(purchase, f) for f in _DERIVED_TOTALS}
+
+
+def derived_changes(before: dict[str, object], purchase: Purchase) -> list[Change]:
+    out = []
+    for f, old in before.items():
+        new = getattr(purchase, f)
+        if _norm(old) != _norm(new):
+            out.append(Change(f"{f} (computed)", old, new, "recompute"))
+    return out
+
+
+# ---------------------------------------------------------------- posting
+async def validate_for_posting(session: AsyncSession, purchase: Purchase) -> None:
+    problems: list[str] = []
+    if not purchase.dealer_id:
+        problems.append("Dealer is required")
+    if not purchase.product_type_id:
+        problems.append("Product Type is required")
+    if not (purchase.invoice_no or "").strip():
+        problems.append("Purchase Invoice No is required")
+    if purchase.transaction_date is None:
+        problems.append("Transaction Date is required")
+    lines = purchase.active_items
+    if not lines:
+        problems.append("At least one purchase line is required")
+    for it in lines:
+        if int(it.pcs or 0) <= 0:
+            problems.append(f"Line {it.line_no}: Qty (Pcs) must be greater than 0")
+        if Decimal(it.gross_wt or 0) <= 0:
+            problems.append(f"Line {it.line_no}: Gross Wt must be greater than 0")
+        if not it.category_id:
+            problems.append(f"Line {it.line_no}: Category is required")
+        if it.hsn_id and purchase.product_type_id:
+            hsn = await session.get(HsnCode, it.hsn_id)
+            if hsn is not None and hsn.product_type_id not in (None, purchase.product_type_id):
+                problems.append(f"Line {it.line_no}: HSN does not belong to the selected Product Type")
+    if problems:
+        raise ValidationError("Cannot post this purchase: " + "; ".join(problems) + ".")
+
+
+async def post(session: AsyncSession, purchase: Purchase, *, actor: int, receipt_no: str) -> None:
+    """Mark a validated draft as POSTED (caller runs ``validate_for_posting``)."""
+    purchase.receipt_no = receipt_no
+    purchase.status = STATUS_POSTED
+    purchase.posted_at = dt.datetime.now(dt.timezone.utc)
+    purchase.posted_by = actor
+    purchase.updated_by = actor
+    await write_log(
+        session, purchase,
+        [Change("status", STATUS_DRAFT, f"{STATUS_POSTED} ({receipt_no})", "post")],
+        reason="Posted", actor=actor, amendment_no=0,
+    )

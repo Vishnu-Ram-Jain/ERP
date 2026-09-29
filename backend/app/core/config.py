@@ -1,0 +1,54 @@
+"""Application configuration, loaded from environment / .env file."""
+from functools import lru_cache
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=".env", env_file_encoding="utf-8", extra="ignore"
+    )
+
+    # Application
+    app_name: str = "Silvix"
+    environment: str = "development"
+    api_prefix: str = "/api"
+
+    # Database
+    database_url: str = "sqlite+aiosqlite:///./silvix.db"
+
+    # Security
+    secret_key: str = "dev-secret-change-me-to-a-long-random-string"
+    access_token_expire_minutes: int = 60
+    refresh_token_expire_days: int = 7
+    jwt_algorithm: str = "HS256"
+
+    # CORS
+    cors_origins: list[str] = ["http://localhost:5173"]
+
+    # Localisation
+    timezone: str = "Asia/Kolkata"
+
+    # File uploads
+    uploads_dir: str = "uploads"
+    max_upload_mb: int = 5
+
+    # Default branch for single-branch setups / code generation
+    default_branch_code: str = "M"
+    default_branch_name: str = "Manikonda"
+
+    # Seed admin (created on first run if it does not exist)
+    seed_admin_username: str = "admin"
+    seed_admin_password: str = "admin123"
+
+    @property
+    def is_sqlite(self) -> bool:
+        return self.database_url.startswith("sqlite")
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
+
+
+settings = get_settings()

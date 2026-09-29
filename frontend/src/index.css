@@ -1,0 +1,40 @@
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+}
+
+body {
+  font-family: "Inter", -apple-system, "Segoe UI", Roboto, Helvetica, Arial,
+    sans-serif;
+  background: #f4f6f8;
+}
+
+@media (max-width: 720px) {
+  .silvix-brand-panel {
+    display: none !important;
+  }
+}
+
+/* Champagne-gold CTA hover/active (see GoldButton) */
+.silvix-gold-btn:hover,
+.silvix-gold-btn:focus {
+  background: #b8912f !important;
+  border-color: #b8912f !important;
+  color: #0a3b2c !important;
+}
+.silvix-gold-btn:active {
+  background: #a9822f !important;
+  border-color: #a9822f !important;
+}
+
+/* Keep table headers on a single line (no character-by-character wrapping). */
+.ant-table-thead > tr > th {
+  white-space: nowrap;
+}

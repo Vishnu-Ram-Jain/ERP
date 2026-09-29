@@ -1,0 +1,280 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { api } from "@/core/api";
+
+export interface LabelRef { id: number; label: string }
+export interface NameRef { id: number; name: string }
+export interface DealerRef { id: number; name: string; short_code: string; contact_number: string }
+
+export interface PurchaseItem {
+  id: number;
+  line_no: number;
+  hsn: LabelRef | null;
+  category: NameRef | null;
+  subcategory: NameRef | null;
+  section: NameRef | null;
+  pcs: number;
+  gross_wt: string;
+  net_wt: string;
+  purity: string;
+  misc_cost: string;
+  stone_cost: string;
+  calc_type: string;
+  wastage: string;
+  wst_type: string;
+  tot_wst: string;
+  touch_pct: string;
+  pure_wt: string;
+  mc_value: string;
+  mc_units: string;
+  mc_per_gram: string;
+  mc_amt: string;
+  piece_rate: string;
+  piece_rate_units: string;
+  tot_piece_rate: string;
+  rate_per_gram: string;
+  sub_total: string;
+  tax: LabelRef | null;
+  tax_val: string;
+  total_with_tax: string;
+  remark: string;
+  tagged_qty: number;
+  tagged_g_wt: string;
+  pending_qty: number;
+  /** Fields that can no longer change because pieces were tagged from this line. */
+  locked_fields: string[];
+}
+
+export type PurchaseStatus = "draft" | "posted" | "cancelled";
+
+export interface ChangeLog {
+  id: number;
+  amendment_no: number;
+  change_type: "update" | "add_line" | "remove_line" | "recompute" | "post" | "delete" | "image" | "cancel" | "reverse";
+  purchase_item_id: number | null;
+  line_no: number | null;
+  field: string;
+  old_value: string;
+  new_value: string;
+  reason: string;
+  changed_by: number | null;
+  changed_by_name: string;
+  changed_at: string;
+}
+
+export interface DealerCrDr {
+  credit_value: string;
+  debit_value: string;
+  credit_metal: string;
+  debit_metal: string;
+  curr_txn_value: string;
+  curr_txn_metal: string;
+  bal_value: string;
+}
+
+export interface Purchase {
+  id: number;
+  receipt_no: string | null;
+  status: PurchaseStatus;
+  posted_at: string | null;
+  invoice_no: string;
+  transaction_date: string | null;
+  dealer: DealerRef | null;
+  product_type: LabelRef | null;
+  received_type: string;
+  category_display: string;
+  subcategory_display: string;
+  floor_display: string;
+  section_display: string;
+  gross_wt: string;
+  net_wt: string;
+  tot_piece_rate: string;
+  pure_wt: string;
+  bill_value: string;
+  tax_amount: string;
+  total_with_tax: string;
+  current_rate: string;
+  updated_at: string;
+}
+
+export interface PurchaseDetail extends Purchase {
+  branch_id: number;
+  dealer_id: number | null;
+  product_type_id: number | null;
+  txn_type: string;
+  txn_adjust_type: string;
+  business_model: string;
+  cr_days: number;
+  credit_date: string | null;
+  bill_value_by: string;
+  hallmark_charge: string;
+  hm_tax_pct: string;
+  hm_tax_value: string;
+  hm_tax_with_charge: string;
+  tax_detail_id: number | null;
+  tax_detail: LabelRef | null;
+  round_off: string;
+  tcs_collected: string;
+  payment_mode: string;
+  remark: string;
+  image_path: string;
+  tds_applicable_amt: string;
+  tds_slab_pct: string;
+  tds_amount: string;
+  pay_amount: string;
+  total_pcs: number;
+  mc_amt: string;
+  stone_cost: string;
+  misc_cost: string;
+  posted_by_name: string;
+  cancelled_at: string | null;
+  cancelled_by_name: string;
+  cancel_reason: string;
+  amendment_count: number;
+  tagged_qty: number;
+  items: PurchaseItem[];
+  cr_dr: DealerCrDr;
+}
+
+export interface PurchaseSummary {
+  count: number;
+  gross_wt: string;
+  net_wt: string;
+  pure_wt: string;
+  bill_value: string;
+  total_with_tax: string;
+}
+
+export interface PagedPurchases {
+  items: Purchase[];
+  total: number;
+  page: number;
+  page_size: number;
+  summary: PurchaseSummary;
+}
+
+export interface PurchaseQuery {
+  search?: string;
+  sortBy?: string;
+  sortDir?: "asc" | "desc";
+  page: number;
+  pageSize: number;
+}
+
+export function usePurchases(q: PurchaseQuery) {
+  return useQuery({
+    queryKey: ["purchases", q],
+    queryFn: async () => {
+      const params: Record<string, unknown> = { page: q.page, page_size: q.pageSize };
+      if (q.search) params.search = q.search;
+      if (q.sortBy) { params.sort_by = q.sortBy; params.sort_dir = q.sortDir ?? "desc"; }
+      return (await api.get<PagedPurchases>("/purchases", { params })).data;
+    },
+  });
+}
+
+export function usePurchase(id: number | undefined) {
+  return useQuery({
+    queryKey: ["purchase", id],
+    queryFn: async () => (await api.get<PurchaseDetail>(`/purchases/${id}`)).data,
+    enabled: Boolean(id),
+  });
+}
+
+export function useCreatePurchase() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (payload: Record<string, unknown>) =>
+      (await api.post<PurchaseDetail>("/purchases", payload)).data,
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["purchases"] }),
+  });
+}
+
+export function useUpdatePurchase(id: number) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (payload: Record<string, unknown>) =>
+      (await api.put<PurchaseDetail>(`/purchases/${id}`, payload)).data,
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["purchases"] });
+      qc.invalidateQueries({ queryKey: ["purchase", id] });
+    },
+  });
+}
+
+/** Drafts only — a posted purchase is cancelled, never deleted. */
+export function useDeletePurchase() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (id: number) => (await api.delete(`/purchases/${id}`)).data,
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["purchases"] }),
+  });
+}
+
+function useInvalidatePurchase() {
+  const qc = useQueryClient();
+  return (id: number) => {
+    qc.invalidateQueries({ queryKey: ["purchases"] });
+    qc.invalidateQueries({ queryKey: ["purchase", id] });
+    qc.invalidateQueries({ queryKey: ["purchase-history", id] });
+    qc.invalidateQueries({ queryKey: ["receipt"] });
+    qc.invalidateQueries({ queryKey: ["inventory"] });
+  };
+}
+
+/** DRAFT -> POSTED: issues the Receipt No and locks the purchase. */
+export function usePostPurchase() {
+  const invalidate = useInvalidatePurchase();
+  return useMutation({
+    mutationFn: async (id: number) => (await api.post<PurchaseDetail>(`/purchases/${id}/post`)).data,
+    onSuccess: (d) => invalidate(d.id),
+  });
+}
+
+/** Controlled amendment of a POSTED purchase (purchase:amend). */
+export function useAmendPurchase(id: number) {
+  const invalidate = useInvalidatePurchase();
+  return useMutation({
+    mutationFn: async (payload: Record<string, unknown>) =>
+      (await api.put<PurchaseDetail>(`/purchases/${id}/amend`, payload)).data,
+    onSuccess: () => invalidate(id),
+  });
+}
+
+/** Controlled cancellation of a POSTED purchase: kept for history, tagged pieces reversed. */
+export function useCancelPurchase() {
+  const invalidate = useInvalidatePurchase();
+  return useMutation({
+    mutationFn: async ({ id, reason }: { id: number; reason: string }) =>
+      (await api.post<PurchaseDetail>(`/purchases/${id}/cancel`, { reason })).data,
+    onSuccess: (d) => invalidate(d.id),
+  });
+}
+
+export function usePurchaseHistory(id: number | undefined, enabled = true) {
+  return useQuery({
+    queryKey: ["purchase-history", id],
+    queryFn: async () => (await api.get<ChangeLog[]>(`/purchases/${id}/history`)).data,
+    enabled: Boolean(id) && enabled,
+  });
+}
+
+export function useDealerBalance(dealerId: number | null) {
+  return useQuery({
+    queryKey: ["dealer-balance", dealerId],
+    queryFn: async () => (await api.get<DealerCrDr>(`/purchases/dealer/${dealerId}/balance`)).data,
+    enabled: Boolean(dealerId),
+  });
+}
+
+export function useDealerOptions() {
+  return useQuery({
+    queryKey: ["dealer-options"],
+    queryFn: async () => {
+      const data = (await api.get<{ items: { id: number; name: string; short_code: string }[] }>(
+        "/dealers", { params: { page: 1, page_size: 200 } },
+      )).data;
+      return data.items;
+    },
+    staleTime: 60_000,
+  });
+}

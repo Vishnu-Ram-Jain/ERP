@@ -1,0 +1,153 @@
+"""Inventory (product item) endpoints."""
+from fastapi import APIRouter, Depends, Query
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.auth.deps import require_permission
+from app.common.list_query import ListParams
+from app.core.config import settings
+from app.core.database import get_session
+from app.core.exceptions import ValidationError
+from app.modules.branches.models import Branch
+from app.modules.inventory import service, tagging
+from app.modules.inventory.schemas import (
+    PagedInventory,
+    PhotoOut,
+    ProductCreate,
+    ProductDetail,
+    ProductListRow,
+    ReceiptStatus,
+    TagRequest,
+    TagResult,
+)
+from app.rbac.models import User
+
+router = APIRouter(prefix="/inventory", tags=["inventory"])
+
+CAN_READ = require_permission("inventory:read")
+CAN_CREATE = require_permission("inventory:create")
+CAN_UPDATE = require_permission("inventory:update")
+CAN_DELETE = require_permission("inventory:delete")
+
+
+async def _default_branch_id(session: AsyncSession) -> int:
+    bid = (
+        await session.execute(
+            select(Branch.id).where(Branch.code == settings.default_branch_code)
+        )
+    ).scalar_one_or_none()
+    if bid is None:
+        bid = (await session.execute(select(Branch.id).limit(1))).scalar_one_or_none()
+    if bid is None:
+        raise ValidationError("No branch configured")
+    return bid
+
+
+@router.get("", response_model=PagedInventory)
+async def list_inventory(
+    search: str | None = None,
+    sort_by: str | None = None,
+    sort_dir: str = Query("desc", pattern="^(asc|desc)$"),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=500),
+    status: str | None = Query("in_stock"),
+    f_name: str | None = None,
+    f_tag_number: str | None = None,
+    f_dealer: str | None = None,
+    session: AsyncSession = Depends(get_session),
+    _: User = Depends(CAN_READ),
+):
+    params = ListParams(
+        search=search, sort_by=sort_by or "inward_date", sort_dir=sort_dir,
+        page=page, page_size=page_size,
+    )
+    filters = {"name": f_name, "tag_number": f_tag_number, "dealer": f_dealer}
+    filters = {k: v for k, v in filters.items() if v}
+    rows, total, summary = await service.list_inventory(
+        session, params, filters=filters, status=status
+    )
+    return PagedInventory(items=rows, total=total, page=page, page_size=page_size, summary=summary)
+
+
+@router.get("/receipt/{receipt_no}", response_model=ReceiptStatus)
+async def receipt_status(
+    receipt_no: str,
+    session: AsyncSession = Depends(get_session),
+    _: User = Depends(CAN_READ),
+):
+    """Purchase + tagging status for a Receipt No: Total / Tagged / Pending per line."""
+    return await tagging.receipt_status(session, receipt_no)
+
+
+@router.post("/tag", response_model=TagResult, status_code=201)
+async def tag_items(
+    body: TagRequest,
+    session: AsyncSession = Depends(get_session),
+    user: User = Depends(CAN_CREATE),
+):
+    """Tag N pending pieces of one purchase line into individual inventory items."""
+    branch_id = await _default_branch_id(session)
+    return await tagging.tag_items(session, body, user.id, branch_id)
+
+
+@router.get("/asset/{tag_number}", response_model=ProductDetail)
+async def get_asset_by_tag(
+    tag_number: str,
+    session: AsyncSession = Depends(get_session),
+    _: User = Depends(CAN_READ),
+):
+    """Read-only asset lookup by Tag Number (Find the Asset)."""
+    p = await service.get_by_tag(session, tag_number)
+    return await service.build_detail(session, p)
+
+
+@router.get("/{product_id}", response_model=ProductDetail)
+async def get_product(
+    product_id: int,
+    session: AsyncSession = Depends(get_session),
+    _: User = Depends(CAN_READ),
+):
+    p = await service.get_product(session, product_id)
+    return await service.build_detail(session, p)
+
+
+@router.post("", response_model=ProductDetail, status_code=201)
+async def create_product(
+    body: ProductCreate,
+    session: AsyncSession = Depends(get_session),
+    user: User = Depends(CAN_CREATE),
+):
+    branch_id = await _default_branch_id(session)
+    p = await service.create_product(session, body, user.id, branch_id)
+    return ProductDetail.model_validate(p)
+
+
+@router.api_route("/{product_id}", methods=["PUT", "PATCH"], status_code=409)
+async def update_product(
+    product_id: int,
+    session: AsyncSession = Depends(get_session),
+    _: User = Depends(CAN_UPDATE),
+):
+    """Blocked: tagged inventory is read-only (always 409 for a tagged item)."""
+    await service.reject_update(session, product_id)
+
+
+@router.delete("/{product_id}", status_code=204)
+async def delete_product(
+    product_id: int,
+    reason: str = Query("", max_length=500),
+    session: AsyncSession = Depends(get_session),
+    user: User = Depends(CAN_DELETE),
+):
+    """Void a piece (soft delete, reason required, only while in stock)."""
+    await service.delete_product(session, product_id, user.id, reason=reason)
+
+
+@router.post("/{product_id}/image", response_model=PhotoOut, status_code=409)
+async def upload_image(
+    product_id: int,
+    session: AsyncSession = Depends(get_session),
+    _: User = Depends(CAN_UPDATE),
+):
+    """Blocked: a tagged item's record (incl. media) is read-only."""
+    await service.reject_update(session, product_id, "changed")

@@ -1,0 +1,119 @@
+import datetime as dt
+from decimal import Decimal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class LookupRef(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    label: str
+
+
+class CustomerBase(BaseModel):
+    name: str = Field(min_length=1, max_length=150)
+    mobile: str = Field(min_length=1, max_length=20)
+    email: str = ""
+    customer_type_id: int | None = None
+    is_chit_customer: bool = False
+
+    address: str = Field(min_length=1)
+    pincode: str = Field(min_length=1, max_length=10)
+    city: str = ""
+    state: str = ""
+    district: str = ""
+    home_country: str = "LOCAL"
+
+    id_proof: str = ""
+    dob: dt.date | None = None
+    anniversary_date: dt.date | None = None
+    religion_id: int | None = None
+
+    crm_status_id: int | None = None
+    is_active: bool = True
+    enquiry_source_id: int | None = None
+    enroll_date: dt.date | None = None
+
+    referred_by_id: int | None = None
+    referrer_name: str = ""
+    referrer_mobile: str = ""
+    referral_count: int = 0
+    referral_points: Decimal = Decimal("0")
+    referral_value: Decimal = Decimal("0")
+
+
+class CustomerCreate(CustomerBase):
+    pass
+
+
+class CustomerUpdate(CustomerBase):
+    pass
+
+
+# Aggregates from future modules (Sales, Advances, Visits) — 0/None for now.
+class CustomerAggregates(BaseModel):
+    no_of_sales: int = 0
+    sales_value: Decimal = Decimal("0")
+    last_purchase_date: dt.date | None = None
+    last_visit_date: dt.date | None = None
+    txn_value: Decimal = Decimal("0")
+    credit_value: Decimal = Decimal("0")
+    debit_value: Decimal = Decimal("0")
+
+
+class CustomerListRow(CustomerAggregates):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    code: str
+    name: str
+    mobile: str
+    email: str
+    customer_type: LookupRef | None = None
+    is_chit_customer: bool
+    address: str
+    pincode: str
+    home_country: str
+    dob: dt.date | None
+    anniversary_date: dt.date | None
+    crm_status: LookupRef | None = None
+    is_active: bool
+    enquiry_source: LookupRef | None = None
+    referred_by: LookupRef | None = None
+    referrer_name: str
+    referrer_mobile: str
+    referral_count: int
+    referral_points: Decimal
+    referral_value: Decimal
+    religion: LookupRef | None = None
+    enroll_date: dt.date | None
+    created_by_name: str = ""
+
+
+class CustomerDetail(CustomerListRow):
+    city: str
+    state: str
+    district: str
+    id_proof: str
+
+
+class ReferralDetail(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    referred_by: LookupRef | None = None
+    referrer_name: str
+    referrer_mobile: str
+    referral_count: int
+    referral_points: Decimal
+    referral_value: Decimal
+
+
+class PagedCustomers(BaseModel):
+    items: list[CustomerListRow]
+    total: int
+    page: int
+    page_size: int
+
+
+class SetActiveIn(BaseModel):
+    is_active: bool

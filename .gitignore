@@ -1,0 +1,36 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+
+# Env & secrets
+.env
+*.env
+!*.env.example
+
+# SQLite databases
+*.db
+*.sqlite3
+
+# Uploaded files
+uploads/
+
+# Node / frontend
+node_modules/
+dist/
+.vite/
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+
+# DB backups / checkpoints
+backups/
+*.db.bak*

@@ -1,0 +1,80 @@
+"""Silvix ERP — FastAPI application entrypoint."""
+import os
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
+
+from app.auth.router import router as auth_router
+from app.core.config import settings
+from app.core.exceptions import AppError, app_error_handler
+from app.modules.branches.router import router as branches_router
+from app.modules.customers.router import router as customers_router
+from app.modules.dealers.router import router as dealers_router
+from app.modules.employees.router import router as employees_router
+from app.modules.hsn_codes.router import router as hsn_codes_router
+from app.modules.inventory.router import router as inventory_router
+from app.modules.geo.router import router as geo_router
+from app.modules.lookups.router import router as lookups_router
+from app.modules.metal_rates.router import router as metal_rates_router
+from app.modules.metal_standards.router import router as metal_standards_router
+from app.modules.product_categories.router import router as product_categories_router
+from app.modules.product_labels.router import router as product_labels_router
+from app.modules.product_specifications.router import (
+    router as product_specifications_router,
+)
+from app.modules.product_sections.router import router as product_sections_router
+from app.modules.product_subcategories.router import (
+    router as product_subcategories_router,
+)
+from app.modules.product_types.router import router as product_types_router
+from app.modules.purchases.router import router as purchases_router
+from app.modules.taxes.router import router as taxes_router
+from app.rbac.router import router as rbac_router
+
+app = FastAPI(title=f"{settings.app_name} ERP API", version="0.1.0")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origins,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+app.add_exception_handler(AppError, app_error_handler)
+
+# Serve uploaded files (employee photos, documents).
+os.makedirs(settings.uploads_dir, exist_ok=True)
+app.mount(
+    f"/{settings.uploads_dir}",
+    StaticFiles(directory=settings.uploads_dir),
+    name="uploads",
+)
+
+
+@app.get(f"{settings.api_prefix}/health", tags=["health"])
+async def health():
+    return {"status": "ok", "app": settings.app_name}
+
+
+app.include_router(auth_router, prefix=settings.api_prefix)
+app.include_router(rbac_router, prefix=settings.api_prefix)
+app.include_router(branches_router, prefix=settings.api_prefix)
+app.include_router(lookups_router, prefix=settings.api_prefix)
+app.include_router(geo_router, prefix=settings.api_prefix)
+app.include_router(employees_router, prefix=settings.api_prefix)
+app.include_router(customers_router, prefix=settings.api_prefix)
+app.include_router(dealers_router, prefix=settings.api_prefix)
+app.include_router(metal_rates_router, prefix=settings.api_prefix)
+app.include_router(product_types_router, prefix=settings.api_prefix)
+app.include_router(metal_standards_router, prefix=settings.api_prefix)
+app.include_router(product_categories_router, prefix=settings.api_prefix)
+app.include_router(product_subcategories_router, prefix=settings.api_prefix)
+app.include_router(product_specifications_router, prefix=settings.api_prefix)
+app.include_router(product_labels_router, prefix=settings.api_prefix)
+app.include_router(product_sections_router, prefix=settings.api_prefix)
+app.include_router(taxes_router, prefix=settings.api_prefix)
+app.include_router(hsn_codes_router, prefix=settings.api_prefix)
+app.include_router(inventory_router, prefix=settings.api_prefix)
+app.include_router(purchases_router, prefix=settings.api_prefix)

@@ -1,0 +1,129 @@
+"""Tests for the Dealer Purchase module."""
+import pytest
+
+pytestmark = pytest.mark.asyncio
+
+
+async def _h(t):
+    return {"Authorization": f"Bearer {t}"}
+
+
+async def _ensure_dealer(client, h) -> int:
+    dealers = (await client.get("/api/dealers?page_size=5", headers=h)).json()["items"]
+    if dealers:
+        return dealers[0]["id"]
+    created = await client.post("/api/dealers", headers=h, json={
+        "name": "Test Dealer", "short_code": "TSTDLR", "contact_number": "9999999999",
+    })
+    assert created.status_code == 201, created.text
+    return created.json()["id"]
+
+
+async def _refs(client, h):
+    types = (await client.get("/api/product-types", headers=h)).json()
+    silver = next(t["id"] for t in types if t["name"] == "Silver")
+    dealer = await _ensure_dealer(client, h)
+    taxes = (await client.get("/api/taxes", headers=h)).json()
+    igst3 = next(t["id"] for t in taxes if t["label"] == "IGST - 3 (Purchase)")
+    cats = (await client.get("/api/product-categories", headers=h)).json()
+    sections = (await client.get("/api/product-sections", headers=h)).json()
+    return silver, dealer, igst3, cats[0]["id"], sections[0]["id"]
+
+
+async def _payload(client, h):
+    silver, dealer, igst3, cat, section = await _refs(client, h)
+    return {
+        "invoice_no": "INV-900", "dealer_id": dealer, "product_type_id": silver,
+        "received_type": "Direct Purchase", "txn_type": "Metal",
+        "txn_adjust_type": "Pure Wt With Mc(Value)", "business_model": "Credit",
+        "cr_days": 30, "transaction_date": "2026-02-02",
+        "bill_value_by": "Pure Weight & Value",
+        "current_rate": "100", "tds_applicable_amt": "0",
+        "items": [{
+            "category_id": cat, "section_id": section, "pcs": 1,
+            "gross_wt": "10", "net_wt": "0", "purity": "92.5",
+            "calc_type": "Touch in %", "touch_pct": "92.5",
+            "mc_value": "50", "mc_units": "flat", "rate_per_gram": "100",
+            "tax_id": igst3,
+        }],
+    }
+
+
+async def _create_posted(client, h, payload=None):
+    draft = await client.post("/api/purchases", headers=h, json=payload or await _payload(client, h))
+    assert draft.status_code == 201, draft.text
+    posted = await client.post(f"/api/purchases/{draft.json()['id']}/post", headers=h)
+    assert posted.status_code == 200, posted.text
+    return posted.json()
+
+
+async def test_create_purchase_computes(client, admin_token):
+    h = await _h(admin_token)
+    resp = await client.post("/api/purchases", headers=h, json=await _payload(client, h))
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["status"] == "draft" and resp.json()["receipt_no"] is None
+    b = (await client.post(f"/api/purchases/{resp.json()['id']}/post", headers=h)).json()
+    assert b["status"] == "posted" and "RMO" in b["receipt_no"]
+    it = b["items"][0]
+    assert it["net_wt"] == "10.000"        # blank net falls back to gross
+    assert it["pure_wt"] == "9.250"        # 10 * 92.5% (touch)
+    assert it["mc_amt"] == "50.00"         # flat
+    assert it["sub_total"] == "975.00"     # 9.25*100 + 50
+    assert it["tax_val"] == "29.25"        # 975 * 3%
+    assert it["total_with_tax"] == "1004.25"
+    # header
+    assert b["bill_value"] == "975.00"     # pure*rate + charges = 925 + 50
+    assert b["tax_amount"] == "29.25"      # sum of line tax
+    assert b["total_with_tax"] == "1004.25"
+    assert b["pure_wt"] == "9.250"
+    assert b["cr_dr"]["curr_txn_value"] == "1004.25"
+
+
+async def test_receipt_no_is_the_reference(client, admin_token):
+    h = await _h(admin_token)
+    b = await _create_posted(client, h)
+    assert "RMO" in b["receipt_no"]
+    # No Lot linkage remains on the purchase.
+    assert "lot_id" not in b and "lot_no" not in b
+    # Receipt No is immutable across (authorised) amendments.
+    payload = await _payload(client, h)
+    payload["items"][0]["id"] = b["items"][0]["id"]
+    payload.update(invoice_no="INV-CHANGED", reason="Invoice number typo")
+    upd = await client.put(f"/api/purchases/{b['id']}/amend", headers=h, json=payload)
+    assert upd.status_code == 200, upd.text
+    assert upd.json()["receipt_no"] == b["receipt_no"]
+
+
+async def test_purchase_list_and_summary(client, admin_token):
+    h = await _h(admin_token)
+    await _create_posted(client, h)
+    listing = (await client.get("/api/purchases", headers=h)).json()
+    cancelled = (await client.get("/api/purchases?f_status=cancelled", headers=h)).json()["total"]
+    # cancelled purchases are listed but excluded from the totals
+    assert listing["summary"]["count"] == listing["total"] - cancelled
+    row = listing["items"][0]
+    assert "category_display" in row and "lot_no" not in row
+    assert row["dealer"]["short_code"]
+
+
+async def test_dealer_balance_endpoint(client, admin_token):
+    h = await _h(admin_token)
+    dealer = await _ensure_dealer(client, h)
+    bal = (await client.get(f"/api/purchases/dealer/{dealer}/balance", headers=h)).json()
+    assert "credit_value" in bal and "debit_metal" in bal
+
+
+async def test_update_and_delete_purchase(client, admin_token):
+    h = await _h(admin_token)
+    created = (await client.post("/api/purchases", headers=h, json=await _payload(client, h))).json()
+    pid = created["id"]
+    payload = await _payload(client, h)
+    payload["items"][0]["id"] = created["items"][0]["id"]
+    payload["invoice_no"] = "INV-901"
+    upd = await client.put(f"/api/purchases/{pid}", headers=h, json=payload)
+    assert upd.status_code == 200, upd.text
+    assert upd.json()["invoice_no"] == "INV-901"
+    assert upd.json()["items"][0]["id"] == created["items"][0]["id"]  # updated in place
+    dele = await client.delete(f"/api/purchases/{pid}", headers=h)
+    assert dele.status_code == 204
+    assert (await client.get(f"/api/purchases/{pid}", headers=h)).status_code == 404

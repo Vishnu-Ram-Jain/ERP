@@ -1,0 +1,539 @@
+import { useEffect, useMemo, useState } from "react";
+import { useNavigate, useParams } from "react-router-dom";
+import {
+  Alert, App, Button, Card, Col, ConfigProvider, DatePicker, Divider, Input, InputNumber,
+  Radio, Row, Select, Space, Switch, Table, Tag, Tooltip, Typography,
+} from "antd";
+import {
+  CloseCircleOutlined, DeleteOutlined, HistoryOutlined, LockOutlined, PlusOutlined, SaveOutlined,
+  SendOutlined,
+} from "@ant-design/icons";
+import dayjs from "dayjs";
+import { errorMessage } from "@/core/api";
+import { useAuth } from "@/core/auth";
+import {
+  useCategoryOptions, useHsnCodes, useProductTypeOptions, useSections,
+  useSubcategoryOptions, useTaxes,
+} from "@/features/products/api";
+import {
+  useAmendPurchase, useCancelPurchase, useCreatePurchase, useDealerBalance, useDealerOptions,
+  usePostPurchase, usePurchase, useUpdatePurchase,
+} from "./api";
+import { confirmCancelPurchase } from "./cancelPurchase";
+import { PurchaseHistoryDrawer } from "./PurchaseHistoryDrawer";
+
+const n = (v: unknown) => Number(v ?? 0) || 0;
+const wt = (v: number) => v.toFixed(3);
+const money = (v: number) => v.toFixed(2);
+
+const RECEIVED_TYPES = ["Direct Purchase", "Wornout", "Approval", "Job Work"];
+const ADJUST_BY_TXN: Record<string, string[]> = {
+  Value: ["Bill Value", "Bill Value With Tax", "Direct Receipt In Value"],
+  Metal: ["Pure Wt", "Pure Wt With Mc(Value)", "Pure Wt With Mc&Tax", "Pure Wt With Charges As Wt", "Pure Wt Mc Add.ch & Tax"],
+};
+const BILL_VALUE_BY = ["Pure Weight", "Net Weight", "MC & Other Charge", "Net Weight & Value", "Pure Weight & Value", "Cash For Purchase", "NIL"];
+const PAYMENT_MODES = ["Cash", "Bank Transfer", "UPI", "Cheque", "Credit"];
+
+interface Row {
+  key: string;
+  /** Existing line id — updated in place, never recreated. null = new line. */
+  id: number | null;
+  tagged_qty: number;
+  tagged_g_wt: number;
+  /** Fields locked because pieces are already tagged from this line. */
+  locked: string[];
+  hsn_id: number | null; category_id: number | null; subcategory_id: number | null; section_id: number | null;
+  pcs: number; gross_wt: number; net_wt: number; purity: number; misc_cost: number; stone_cost: number;
+  calc_type: string; wastage: number; wst_type: string; touch_pct: number;
+  mc_value: number; mc_units: string; piece_rate: number; piece_rate_units: string; rate_per_gram: number;
+  tax_id: number | null; remark: string;
+}
+
+function blank(): Row {
+  return {
+    key: Math.random().toString(36).slice(2),
+    id: null, tagged_qty: 0, tagged_g_wt: 0, locked: [],
+    hsn_id: null, category_id: null, subcategory_id: null, section_id: null,
+    pcs: 0, gross_wt: 0, net_wt: 0, purity: 0, misc_cost: 0, stone_cost: 0,
+    calc_type: "Touch in %", wastage: 0, wst_type: "%", touch_pct: 0,
+    mc_value: 0, mc_units: "flat", piece_rate: 0, piece_rate_units: "flat", rate_per_gram: 0,
+    tax_id: null, remark: "",
+  };
+}
+
+// mirror of backend service._compute_item
+function calcItem(r: Row, taxRate: number) {
+  const net = n(r.net_wt) || n(r.gross_wt);
+  let totWst = 0;
+  if (r.wst_type === "%") totWst = (net * n(r.wastage)) / 100;
+  else if (r.wst_type === "/gm") totWst = net * n(r.wastage);
+  else if (r.wst_type === "/pcs") totWst = n(r.pcs) * n(r.wastage);
+  else totWst = n(r.wastage);
+  const useTouch = (r.calc_type === "Touch in %" || r.calc_type === "Both") && n(r.touch_pct) > 0;
+  const fineness = useTouch ? n(r.touch_pct) : n(r.purity);
+  const pure = (net * fineness) / 100 + (r.calc_type === "Wastage" || r.calc_type === "Both" ? totWst : 0);
+  const mcAmt = r.mc_units === "gm" ? n(r.mc_value) * net : n(r.mc_value);
+  const mcPerGram = r.mc_units === "gm" ? n(r.mc_value) : net ? n(r.mc_value) / net : 0;
+  const totPR = r.piece_rate_units === "gm" ? n(r.piece_rate) * net : n(r.piece_rate) * n(r.pcs);
+  const subTotal = pure * n(r.rate_per_gram) + mcAmt + totPR + n(r.misc_cost) + n(r.stone_cost);
+  const taxVal = (subTotal * taxRate) / 100;
+  return { net, totWst, pure, mcAmt, mcPerGram, totPR, subTotal, taxVal, totalWithTax: subTotal + taxVal };
+}
+
+export function PurchaseFormPage() {
+  const { id } = useParams();
+  const pid = id ? Number(id) : undefined;
+  const isEdit = Boolean(pid);
+  const navigate = useNavigate();
+  const { message, modal } = App.useApp();
+  const { can } = useAuth();
+  const cancel = useCancelPurchase();
+
+  const { data: existing } = usePurchase(pid);
+  const create = useCreatePurchase();
+  const update = useUpdatePurchase(pid ?? 0);
+  const amend = useAmendPurchase(pid ?? 0);
+  const post = usePostPurchase();
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [reason, setReason] = useState("");
+
+  // new | draft (freely editable) | amend (posted, authorised) | view (posted & locked, or cancelled)
+  const isPosted = existing?.status === "posted";
+  const isCancelled = existing?.status === "cancelled";
+  const mode: "new" | "draft" | "amend" | "view" =
+    !isEdit ? "new"
+      : isCancelled ? "view"
+        : isPosted ? (can("purchase:amend") ? "amend" : "view") : "draft";
+  const readOnly = mode === "view";
+
+  const { data: dealers } = useDealerOptions();
+  const { data: productTypes } = useProductTypeOptions();
+  const { data: categories } = useCategoryOptions();
+  const { data: subcategories } = useSubcategoryOptions();
+  const { data: sections } = useSections();
+  const { data: hsnCodes } = useHsnCodes();
+  const { data: taxes } = useTaxes();
+
+  const taxRate = useMemo(() => {
+    const m = new Map<number, number>();
+    (taxes ?? []).forEach((t) => m.set(t.id, Number(t.rate)));
+    return m;
+  }, [taxes]);
+
+  // header state
+  const [dealerId, setDealerId] = useState<number | null>(null);
+  const [productTypeId, setProductTypeId] = useState<number | null>(null);
+  const [receivedType, setReceivedType] = useState("Direct Purchase");
+  const [invoiceNo, setInvoiceNo] = useState("");
+  const [txnType, setTxnType] = useState<"Value" | "Metal">("Metal");
+  const [txnAdjustType, setTxnAdjustType] = useState("Pure Wt With Mc(Value)");
+  const [businessModel, setBusinessModel] = useState("Credit");
+  const [crDays, setCrDays] = useState(0);
+  const [creditDate, setCreditDate] = useState(dayjs());
+  const [txnDate, setTxnDate] = useState(dayjs());
+  const [rows, setRows] = useState<Row[]>([blank()]);
+  const [billValueBy, setBillValueBy] = useState("Net Weight & Value");
+  const [hallmarkCharge, setHallmarkCharge] = useState(0);
+  const [hmTaxPct, setHmTaxPct] = useState(0);
+  const [currentRate, setCurrentRate] = useState(0);
+  const [taxDetailId, setTaxDetailId] = useState<number | null>(null);
+  const [roundOff, setRoundOff] = useState(0);
+  const [tcs, setTcs] = useState(0);
+  const [paymentMode, setPaymentMode] = useState<string | undefined>(undefined);
+  const [remark, setRemark] = useState("");
+  const [tdsApplicable, setTdsApplicable] = useState(0);
+  const [tdsSlab, setTdsSlab] = useState(0);
+
+  const { data: liveBalance } = useDealerBalance(isEdit ? null : dealerId);
+  const balance = existing?.cr_dr ?? liveBalance;
+
+  useEffect(() => {
+    if (!existing) return;
+    setDealerId(existing.dealer_id); setProductTypeId(existing.product_type_id);
+    setReceivedType(existing.received_type); setInvoiceNo(existing.invoice_no);
+    setTxnType(existing.txn_type as "Value" | "Metal"); setTxnAdjustType(existing.txn_adjust_type);
+    setBusinessModel(existing.business_model); setCrDays(existing.cr_days);
+    if (existing.credit_date) setCreditDate(dayjs(existing.credit_date));
+    if (existing.transaction_date) setTxnDate(dayjs(existing.transaction_date));
+    setBillValueBy(existing.bill_value_by);
+    setHallmarkCharge(n(existing.hallmark_charge)); setHmTaxPct(n(existing.hm_tax_pct));
+    setCurrentRate(n(existing.current_rate)); setTaxDetailId(existing.tax_detail_id);
+    setRoundOff(n(existing.round_off)); setTcs(n(existing.tcs_collected));
+    setPaymentMode(existing.payment_mode || undefined); setRemark(existing.remark);
+    setTdsApplicable(n(existing.tds_applicable_amt)); setTdsSlab(n(existing.tds_slab_pct));
+    setRows(existing.items.map((it) => ({
+      key: String(it.id),
+      id: it.id, tagged_qty: it.tagged_qty ?? 0, tagged_g_wt: n(it.tagged_g_wt),
+      locked: it.locked_fields ?? [],
+      hsn_id: it.hsn?.id ?? null, category_id: it.category?.id ?? null,
+      subcategory_id: it.subcategory?.id ?? null, section_id: it.section?.id ?? null,
+      pcs: n(it.pcs), gross_wt: n(it.gross_wt), net_wt: n(it.net_wt), purity: n(it.purity),
+      misc_cost: n(it.misc_cost), stone_cost: n(it.stone_cost), calc_type: it.calc_type,
+      wastage: n(it.wastage), wst_type: it.wst_type, touch_pct: n(it.touch_pct),
+      mc_value: n(it.mc_value), mc_units: it.mc_units, piece_rate: n(it.piece_rate),
+      piece_rate_units: it.piece_rate_units, rate_per_gram: n(it.rate_per_gram),
+      tax_id: it.tax?.id ?? null, remark: it.remark,
+    })));
+  }, [existing]);
+
+  function setCell(key: string, patch: Partial<Row>) {
+    setRows((rs) => rs.map((r) => (r.key === key ? { ...r, ...patch } : r)));
+  }
+  const addRow = () => setRows((rs) => [...rs, blank()]);
+  // A line with tagged pieces can never be removed (its id is referenced by inventory).
+  const removeRow = (key: string) =>
+    setRows((rs) => (rs.length > 1 ? rs.filter((r) => r.key !== key || r.tagged_qty > 0) : rs));
+  const isLocked = (r: Row, f: string) => r.locked.includes(f);
+
+  const dealerShort = (dealers ?? []).find((dl) => dl.id === dealerId)?.short_code ?? "";
+
+  // HSN options depend on the selected Product Type (configurable via the HSN master).
+  const hsnOptions = useMemo(
+    () =>
+      (hsnCodes ?? [])
+        .filter((h) => productTypeId == null || h.product_type?.id === productTypeId)
+        .map((h) => ({ value: h.id, label: `${h.hsn_name} — ${h.hsn_code}` })),
+    [hsnCodes, productTypeId],
+  );
+  // When Product Type changes, clear any line HSN that no longer belongs to it.
+  useEffect(() => {
+    if (productTypeId == null) return;
+    const allowed = new Set(
+      (hsnCodes ?? []).filter((h) => h.product_type?.id === productTypeId).map((h) => h.id),
+    );
+    setRows((rs) => rs.map((r) => (r.hsn_id != null && !allowed.has(r.hsn_id) ? { ...r, hsn_id: null } : r)));
+  }, [productTypeId, hsnCodes]);
+
+  // live totals + header calc
+  const calc = useMemo(() => {
+    let pcs = 0, g = 0, net = 0, pure = 0, mcAmt = 0, pr = 0, stone = 0, misc = 0, lineSub = 0, lineTax = 0;
+    for (const r of rows) {
+      const c = calcItem(r, taxRate.get(r.tax_id ?? -1) ?? 0);
+      pcs += n(r.pcs); g += n(r.gross_wt); net += c.net; pure += c.pure;
+      mcAmt += c.mcAmt; pr += c.totPR; stone += n(r.stone_cost); misc += n(r.misc_cost);
+      lineSub += c.subTotal; lineTax += c.taxVal;
+    }
+    const charges = mcAmt + pr + misc + stone;
+    let bill = 0;
+    if (billValueBy === "Pure Weight") bill = pure * currentRate;
+    else if (billValueBy === "Net Weight") bill = net * currentRate;
+    else if (billValueBy === "MC & Other Charge") bill = charges;
+    else if (billValueBy === "Net Weight & Value") bill = net * currentRate + charges;
+    else if (billValueBy === "Pure Weight & Value") bill = pure * currentRate + charges;
+    else if (billValueBy === "Cash For Purchase") bill = lineSub;
+    const hmTaxValue = (hallmarkCharge * hmTaxPct) / 100;
+    const hmTaxWithCharge = hallmarkCharge + hmTaxValue;
+    const headerTax = taxDetailId ? (bill * (taxRate.get(taxDetailId) ?? 0)) / 100 : lineTax;
+    const totalWithTax = bill + hmTaxWithCharge + headerTax + tcs + roundOff;
+    const tdsAmt = (tdsApplicable * tdsSlab) / 100;
+    return {
+      pcs, g, net, pure, mcAmt, pr, stone, misc, bill, hmTaxValue, hmTaxWithCharge,
+      headerTax, totalWithTax, tdsAmt, payAmt: totalWithTax - tdsAmt,
+    };
+  }, [rows, taxRate, billValueBy, currentRate, hallmarkCharge, hmTaxPct, taxDetailId, tcs, roundOff, tdsApplicable, tdsSlab]);
+
+  function buildPayload() {
+    return {
+      invoice_no: invoiceNo, dealer_id: dealerId, product_type_id: productTypeId,
+      received_type: receivedType, txn_type: txnType, txn_adjust_type: txnAdjustType,
+      business_model: businessModel, cr_days: crDays,
+      credit_date: creditDate.format("YYYY-MM-DD"), transaction_date: txnDate.format("YYYY-MM-DD"),
+      bill_value_by: billValueBy,
+      hallmark_charge: String(hallmarkCharge), hm_tax_pct: String(hmTaxPct),
+      current_rate: String(currentRate), tax_detail_id: taxDetailId,
+      round_off: String(roundOff), tcs_collected: String(tcs),
+      payment_mode: paymentMode ?? "", remark,
+      tds_applicable_amt: String(tdsApplicable), tds_slab_pct: String(tdsSlab),
+      items: rows.map((r) => ({
+        id: r.id, hsn_id: r.hsn_id, category_id: r.category_id, subcategory_id: r.subcategory_id,
+        section_id: r.section_id, pcs: r.pcs, gross_wt: String(r.gross_wt), net_wt: String(r.net_wt),
+        purity: String(r.purity), misc_cost: String(r.misc_cost), stone_cost: String(r.stone_cost),
+        calc_type: r.calc_type, wastage: String(r.wastage), wst_type: r.wst_type,
+        touch_pct: String(r.touch_pct), mc_value: String(r.mc_value), mc_units: r.mc_units,
+        piece_rate: String(r.piece_rate), piece_rate_units: r.piece_rate_units,
+        rate_per_gram: String(r.rate_per_gram), tax_id: r.tax_id, remark: r.remark,
+      })),
+    };
+  }
+
+  /** Save a draft (create or edit), optionally posting it straight after. */
+  async function saveDraft(andPost: boolean) {
+    if (!dealerId) { message.error("Select a dealer"); return; }
+    if (!invoiceNo.trim()) { message.error("Purchase Invoice No is required"); return; }
+    let savedId = pid;
+    try {
+      if (isEdit) await update.mutateAsync(buildPayload());
+      else savedId = (await create.mutateAsync(buildPayload())).id;
+    } catch (e) { message.error(errorMessage(e)); return; }
+    if (!andPost) {
+      message.success("Draft saved");
+      navigate("/dealers-purchase");
+      return;
+    }
+    try {
+      const p = await post.mutateAsync(savedId!);
+      message.success(`Posted — Receipt No ${p.receipt_no}. The purchase is now locked.`);
+      navigate("/dealers-purchase");
+    } catch (e) {
+      message.error(errorMessage(e));
+      if (!isEdit) navigate(`/dealers-purchase/${savedId}/edit`); // kept as a draft
+    }
+  }
+
+  /** Controlled amendment of a posted purchase (authorised roles only). */
+  async function saveAmendment() {
+    if (reason.trim().length < 5) { message.error("Enter the reason for this amendment (min 5 characters)."); return; }
+    try {
+      await amend.mutateAsync({ ...buildPayload(), reason: reason.trim() });
+      message.success("Amendment saved and recorded in the change history.");
+      setReason("");
+    } catch (e) { message.error(errorMessage(e)); }
+  }
+
+  const opt = (arr: { id: number; name?: string; label?: string }[] | undefined) =>
+    (arr ?? []).map((x) => ({ value: x.id, label: x.label ?? x.name }));
+  const wstDisabled = (r: Row) => r.calc_type === "Touch in %";
+  const touchDisabled = (r: Row) => r.calc_type === "Wastage";
+
+  const taggedCol = {
+    title: "Tagged", width: 84, fixed: "left" as const,
+    render: (_v: unknown, r: Row) => r.id == null ? <Tag color="blue">New</Tag> : (
+      <Tooltip title={r.tagged_qty ? `${r.tagged_qty} piece(s) tagged (${wt(r.tagged_g_wt)} g). Category, Subcategory and Purity are locked; Qty can't go below ${r.tagged_qty}.` : "Nothing tagged yet"}>
+        <Tag color={r.tagged_qty ? "green" : "default"} icon={r.tagged_qty ? <LockOutlined /> : undefined}>{r.tagged_qty}/{r.pcs}</Tag>
+      </Tooltip>
+    ),
+  };
+
+  const cols = [
+    { title: "#", width: 38, fixed: "left" as const, render: (_v: unknown, _r: Row, i: number) => i + 1 },
+    ...(isPosted || isCancelled ? [taggedCol] : []),
+    { title: "HSN", width: 150, render: (_v: unknown, r: Row) => <Select showSearch optionFilterProp="label" placeholder={productTypeId ? "HSN" : "Select Product Type"} style={{ width: 140 }} allowClear value={r.hsn_id ?? undefined} options={hsnOptions} notFoundContent={productTypeId ? "No HSN for this type" : "Select Product Type first"} onChange={(v) => setCell(r.key, { hsn_id: v ?? null })} /> },
+    { title: "Category", width: 140, render: (_v: unknown, r: Row) => <Select showSearch optionFilterProp="label" placeholder="Category" style={{ width: 130 }} disabled={isLocked(r, "category_id")} allowClear value={r.category_id ?? undefined} options={opt(categories)} onChange={(v) => setCell(r.key, { category_id: v ?? null })} /> },
+    { title: "Subcategory", width: 140, render: (_v: unknown, r: Row) => <Select showSearch optionFilterProp="label" placeholder="Sub" style={{ width: 130 }} disabled={isLocked(r, "subcategory_id")} allowClear value={r.subcategory_id ?? undefined} options={opt(subcategories)} onChange={(v) => setCell(r.key, { subcategory_id: v ?? null })} /> },
+    { title: "Section", width: 140, render: (_v: unknown, r: Row) => <Select showSearch optionFilterProp="label" placeholder="Section" style={{ width: 130 }} allowClear value={r.section_id ?? undefined} options={opt(sections)} onChange={(v) => setCell(r.key, { section_id: v ?? null })} /> },
+    { title: "Pcs*", width: 66, render: (_v: unknown, r: Row) => <InputNumber min={r.tagged_qty} style={{ width: 60 }} value={r.pcs} onChange={(v) => setCell(r.key, { pcs: n(v) })} /> },
+    { title: "Gross Wt*", width: 90, render: (_v: unknown, r: Row) => <InputNumber min={r.tagged_g_wt} step={0.001} style={{ width: 82 }} value={r.gross_wt} onChange={(v) => setCell(r.key, { gross_wt: n(v) })} /> },
+    { title: "Net Wt", width: 90, render: (_v: unknown, r: Row) => <InputNumber min={0} step={0.001} style={{ width: 82 }} value={r.net_wt} onChange={(v) => setCell(r.key, { net_wt: n(v) })} /> },
+    { title: "Purity%*", width: 80, render: (_v: unknown, r: Row) => <InputNumber min={0} max={100} disabled={isLocked(r, "purity")} style={{ width: 72 }} value={r.purity} onChange={(v) => setCell(r.key, { purity: n(v) })} /> },
+    { title: "Misc Cost", width: 84, render: (_v: unknown, r: Row) => <InputNumber min={0} style={{ width: 76 }} value={r.misc_cost} onChange={(v) => setCell(r.key, { misc_cost: n(v) })} /> },
+    { title: "Calc Type", width: 110, render: (_v: unknown, r: Row) => <Select style={{ width: 104 }} value={r.calc_type} options={["Wastage", "Touch in %", "Both"].map((x) => ({ value: x, label: x }))} onChange={(v) => setCell(r.key, { calc_type: v })} /> },
+    { title: "Wastage", width: 80, render: (_v: unknown, r: Row) => <InputNumber min={0} disabled={wstDisabled(r)} style={{ width: 72 }} value={r.wastage} onChange={(v) => setCell(r.key, { wastage: n(v) })} /> },
+    { title: "Wst Type", width: 84, render: (_v: unknown, r: Row) => <Select disabled={wstDisabled(r)} style={{ width: 78 }} value={r.wst_type} options={["/gm", "flat", "%", "/pcs"].map((x) => ({ value: x, label: x }))} onChange={(v) => setCell(r.key, { wst_type: v })} /> },
+    { title: "Tot Wst", width: 78, align: "right" as const, render: (_v: unknown, r: Row) => <b>{wt(calcItem(r, 0).totWst)}</b> },
+    { title: "Touch%", width: 80, render: (_v: unknown, r: Row) => <InputNumber min={0} max={100} disabled={touchDisabled(r)} style={{ width: 72 }} value={r.touch_pct} onChange={(v) => setCell(r.key, { touch_pct: n(v) })} /> },
+    { title: "Pure Wt", width: 80, align: "right" as const, render: (_v: unknown, r: Row) => <b>{wt(calcItem(r, 0).pure)}</b> },
+    { title: "MC Value", width: 84, render: (_v: unknown, r: Row) => <InputNumber min={0} style={{ width: 76 }} value={r.mc_value} onChange={(v) => setCell(r.key, { mc_value: n(v) })} /> },
+    { title: "MC Units", width: 80, render: (_v: unknown, r: Row) => <Select style={{ width: 72 }} value={r.mc_units} options={["flat", "gm"].map((x) => ({ value: x, label: x }))} onChange={(v) => setCell(r.key, { mc_units: v })} /> },
+    { title: "MC/Grm", width: 78, align: "right" as const, render: (_v: unknown, r: Row) => money(calcItem(r, 0).mcPerGram) },
+    { title: "MC Amt", width: 82, align: "right" as const, render: (_v: unknown, r: Row) => money(calcItem(r, 0).mcAmt) },
+    { title: "Piece Rate", width: 88, render: (_v: unknown, r: Row) => <InputNumber min={0} style={{ width: 80 }} value={r.piece_rate} onChange={(v) => setCell(r.key, { piece_rate: n(v) })} /> },
+    { title: "PR Units", width: 78, render: (_v: unknown, r: Row) => <Select style={{ width: 72 }} value={r.piece_rate_units} options={["flat", "gm"].map((x) => ({ value: x, label: x }))} onChange={(v) => setCell(r.key, { piece_rate_units: v })} /> },
+    { title: "Tot P.Rate", width: 90, align: "right" as const, render: (_v: unknown, r: Row) => money(calcItem(r, 0).totPR) },
+    { title: "Rate/Grm", width: 88, render: (_v: unknown, r: Row) => <InputNumber min={0} style={{ width: 80 }} value={r.rate_per_gram} onChange={(v) => setCell(r.key, { rate_per_gram: n(v) })} /> },
+    { title: "Sub Total", width: 96, align: "right" as const, render: (_v: unknown, r: Row) => <b>{money(calcItem(r, taxRate.get(r.tax_id ?? -1) ?? 0).subTotal)}</b> },
+    { title: "Tax", width: 150, render: (_v: unknown, r: Row) => <Select showSearch optionFilterProp="label" placeholder="Tax" style={{ width: 140 }} allowClear value={r.tax_id ?? undefined} options={(taxes ?? []).map((t) => ({ value: t.id, label: t.label }))} onChange={(v) => setCell(r.key, { tax_id: v ?? null })} /> },
+    { title: "Tax Val", width: 82, align: "right" as const, render: (_v: unknown, r: Row) => money(calcItem(r, taxRate.get(r.tax_id ?? -1) ?? 0).taxVal) },
+    { title: "Total + Tax", width: 96, align: "right" as const, render: (_v: unknown, r: Row) => money(calcItem(r, taxRate.get(r.tax_id ?? -1) ?? 0).totalWithTax) },
+    { title: "Remark", width: 120, render: (_v: unknown, r: Row) => <Input placeholder="Remark" style={{ width: 110 }} value={r.remark} onChange={(e) => setCell(r.key, { remark: e.target.value })} /> },
+    {
+      title: "Actions", width: 84, fixed: "right" as const,
+      render: (_v: unknown, r: Row) => (
+        <Space>
+          <Button size="small" type="primary" ghost icon={<PlusOutlined />} onClick={addRow} />
+          <Tooltip title={r.tagged_qty ? "Pieces are tagged from this line — it cannot be removed" : undefined}>
+            <Button size="small" danger icon={<DeleteOutlined />} disabled={r.tagged_qty > 0} onClick={() => removeRow(r.key)} />
+          </Tooltip>
+        </Space>
+      ),
+    },
+  ];
+
+  const L = ({ children }: { children: React.ReactNode }) => <label style={{ fontSize: 12, color: "#475569" }}>{children}</label>;
+  const RO = ({ label, value }: { label: string; value: string }) => (
+    <div><L>{label}</L><Input readOnly value={value} style={{ background: "#f1f5f9" }} /></div>
+  );
+
+  const title =
+    mode === "new" ? "Add Purchase"
+      : mode === "draft" ? "Edit Draft Purchase"
+        : mode === "amend" ? `Amend Purchase ${existing?.receipt_no ?? ""}`
+          : `Purchase ${existing?.receipt_no ?? ""}`;
+  const postedLine = `Posted${existing?.posted_by_name ? ` by ${existing.posted_by_name}` : ""}${existing?.posted_at ? ` on ${dayjs(existing.posted_at).format("DD-MM-YYYY HH:mm")}` : ""}`;
+
+  return (
+    <div>
+      <Space style={{ marginBottom: 8, justifyContent: "space-between", width: "100%" }} wrap>
+        <Space align="center" wrap>
+          <Typography.Title level={4} style={{ margin: 0 }}>{title}</Typography.Title>
+          {existing && (isPosted
+            ? <Tag color="green" icon={<LockOutlined />}>Posted · Locked</Tag>
+            : isCancelled
+              ? <Tag color="red" icon={<CloseCircleOutlined />}>Cancelled</Tag>
+              : <Tag color="gold">Draft</Tag>)}
+          {existing && existing.amendment_count > 0 && <Tag color="blue">Amended ×{existing.amendment_count}</Tag>}
+        </Space>
+        <Space>
+          {isEdit && <Button icon={<HistoryOutlined />} onClick={() => setHistoryOpen(true)}>Change History</Button>}
+          <Button onClick={() => navigate("/dealers-purchase")}>Purchase List</Button>
+        </Space>
+      </Space>
+
+      {isCancelled && (
+        <Alert type="error" showIcon icon={<CloseCircleOutlined />} style={{ marginBottom: 14 }}
+          message={`Cancelled${existing?.cancelled_by_name ? ` by ${existing.cancelled_by_name}` : ""}${existing?.cancelled_at ? ` on ${dayjs(existing.cancelled_at).format("DD-MM-YYYY HH:mm")}` : ""} — read-only.`}
+          description={<>Reason: {existing?.cancel_reason || "—"}. Pieces tagged from it were reversed out of live stock; their Tag Numbers remain searchable in Find the Asset.</>} />
+      )}
+      {mode === "view" && !isCancelled && (
+        <Alert type="info" showIcon icon={<LockOutlined />} style={{ marginBottom: 14 }}
+          message={`${postedLine} — this purchase is locked.`}
+          description="Posted purchases can only be changed by an authorised user through an audited amendment." />
+      )}
+      {mode === "amend" && (
+        <Alert type="warning" showIcon icon={<LockOutlined />} style={{ marginBottom: 14 }}
+          message={`Controlled amendment · ${postedLine}`}
+          description="Every change is recorded field-by-field with your reason. Receipt No and Product Type cannot change. On lines with tagged pieces, Category, Subcategory and Purity are locked, Qty and Gross Wt cannot go below what is already tagged, and the line cannot be removed. Dealer, Invoice No and Section changes are carried to the tagged items." />
+      )}
+      {mode === "draft" && (
+        <Alert type="info" showIcon style={{ marginBottom: 14 }}
+          message="Draft — not posted yet. The Receipt No is issued when you post; after posting the purchase is locked." />
+      )}
+
+      <ConfigProvider componentDisabled={readOnly}>
+        {/* Header */}
+        <Card size="small" title="Purchase Header" style={{ marginBottom: 14 }}>
+          <Row gutter={[14, 12]}>
+            {(isPosted || isCancelled) && <Col xs={12} md={4}><RO label="Receipt No" value={existing?.receipt_no ?? ""} /></Col>}
+            <Col xs={12} md={5}><L>Dealer *</L><Select showSearch optionFilterProp="label" placeholder="Dealer name / short code" style={{ width: "100%" }} value={dealerId ?? undefined} allowClear onChange={(v) => setDealerId(v ?? null)} options={(dealers ?? []).map((dl) => ({ value: dl.id, label: `${dl.name} (${dl.short_code})` }))} /></Col>
+            <Col xs={12} md={3}><L>Dealer Short Code *</L><Input readOnly value={dealerShort} placeholder="—" style={{ background: "#f1f5f9" }} /></Col>
+            <Col xs={12} md={4}>
+              <L>Product Type *</L>
+              <Tooltip title={isPosted ? "Cannot change after posting" : undefined}>
+                <Select showSearch optionFilterProp="label" placeholder="Select" style={{ width: "100%" }} disabled={isPosted || isCancelled} value={productTypeId ?? undefined} allowClear onChange={(v) => setProductTypeId(v ?? null)} options={opt(productTypes)} />
+              </Tooltip>
+            </Col>
+            <Col xs={12} md={4}><L>Received Type *</L><Select style={{ width: "100%" }} value={receivedType} onChange={setReceivedType} options={RECEIVED_TYPES.map((x) => ({ value: x, label: x }))} /></Col>
+            <Col xs={12} md={4}><L>Purchase Invoice No *</L><Input value={invoiceNo} onChange={(e) => setInvoiceNo(e.target.value)} placeholder="Invoice No" /></Col>
+            <Col xs={12} md={4}><L>Txn Type</L><br /><Switch checked={txnType === "Metal"} onChange={(c) => { const t = c ? "Metal" : "Value"; setTxnType(t); setTxnAdjustType(ADJUST_BY_TXN[t][0]); }} checkedChildren="Metal" unCheckedChildren="Value" /></Col>
+            <Col xs={12} md={5}><L>Txn Adjust Type</L><Select style={{ width: "100%" }} value={txnAdjustType} onChange={setTxnAdjustType} options={ADJUST_BY_TXN[txnType].map((x) => ({ value: x, label: x }))} /></Col>
+            <Col xs={12} md={4}><L>Business Model *</L><Select style={{ width: "100%" }} value={businessModel} onChange={setBusinessModel} options={["Cash and Carry", "Credit"].map((x) => ({ value: x, label: x }))} /></Col>
+            <Col xs={12} md={3}><L>Cr.Days *</L><InputNumber min={0} style={{ width: "100%" }} value={crDays} onChange={(v) => setCrDays(n(v))} /></Col>
+            <Col xs={12} md={4}><L>Credit Date *</L><DatePicker style={{ width: "100%" }} format="DD-MM-YYYY" value={creditDate} onChange={(v) => v && setCreditDate(v)} allowClear={false} /></Col>
+            <Col xs={12} md={4}>
+              <L>Transaction Date *</L>
+              <Tooltip title={isPosted ? "Must stay in the Receipt No's financial year" : undefined}>
+                <DatePicker style={{ width: "100%" }} format="DD-MM-YYYY" value={txnDate} onChange={(v) => v && setTxnDate(v)} allowClear={false} />
+              </Tooltip>
+            </Col>
+          </Row>
+        </Card>
+
+        {/* Received Metal Details */}
+        <Card size="small" title="Received Metal Details" style={{ marginBottom: 14 }}>
+          <Table<Row> rowKey="key" dataSource={rows} columns={cols} size="small" pagination={false} scroll={{ x: "max-content" }} />
+          <Divider style={{ margin: "12px 0" }} />
+          <div style={{ display: "flex", gap: 20, flexWrap: "wrap", padding: "8px 4px", background: "#fff7ed", borderRadius: 8 }}>
+            <Typography.Text strong>Summary:</Typography.Text>
+            <span>Pieces: <b>{calc.pcs}</b></span>
+            {(isPosted || isCancelled) && <span>Tagged: <b style={{ color: "#0E7A56" }}>{existing?.tagged_qty ?? 0}</b></span>}
+            <span>G.Wt: <b>{wt(calc.g)}</b></span>
+            <span>N.Wt: <b>{wt(calc.net)}</b></span>
+            <span>Pure Wt: <b>{wt(calc.pure)}</b></span>
+            <span>MC Amt: <b>{money(calc.mcAmt)}</b></span>
+            <span>Piece Rate: <b>{money(calc.pr)}</b></span>
+            <span>Stone Cost: <b>{money(calc.stone)}</b></span>
+            <span>Misc Cost: <b>{money(calc.misc)}</b></span>
+          </div>
+        </Card>
+
+        {/* Bill Value / Charges */}
+        <Card size="small" title="Bill Value / Charges" style={{ marginBottom: 14 }}>
+          <div style={{ marginBottom: 12 }}>
+            <L>Bill Value By</L><br />
+            <Radio.Group value={billValueBy} onChange={(e) => setBillValueBy(e.target.value)}>
+              {BILL_VALUE_BY.map((x) => <Radio key={x} value={x}>{x}</Radio>)}
+            </Radio.Group>
+          </div>
+          <Row gutter={[14, 12]}>
+            <Col xs={12} md={4}><L>Hallmark Charge</L><InputNumber min={0} style={{ width: "100%" }} value={hallmarkCharge} onChange={(v) => setHallmarkCharge(n(v))} /></Col>
+            <Col xs={12} md={4}><L>H/M Tax (%)</L><InputNumber min={0} max={100} style={{ width: "100%" }} value={hmTaxPct} onChange={(v) => setHmTaxPct(n(v))} /></Col>
+            <Col xs={12} md={4}><RO label="H/M Tax Value" value={money(calc.hmTaxValue)} /></Col>
+            <Col xs={12} md={4}><RO label="H/M Tax With Charge" value={money(calc.hmTaxWithCharge)} /></Col>
+            <Col xs={12} md={4}><L>Current Rate</L><InputNumber min={0} style={{ width: "100%" }} value={currentRate} onChange={(v) => setCurrentRate(n(v))} /></Col>
+            <Col xs={12} md={4}><RO label="Bill Value" value={money(calc.bill)} /></Col>
+          </Row>
+        </Card>
+
+        {/* Tax / Payment */}
+        <Card size="small" title="Tax / Payment" style={{ marginBottom: 14 }}>
+          <Row gutter={[14, 12]}>
+            <Col xs={12} md={5}><L>Tax Details</L><Select showSearch optionFilterProp="label" allowClear placeholder="Select tax" style={{ width: "100%" }} value={taxDetailId ?? undefined} onChange={(v) => setTaxDetailId(v ?? null)} options={(taxes ?? []).map((t) => ({ value: t.id, label: t.label }))} /></Col>
+            <Col xs={12} md={4}><RO label="Tax" value={money(calc.headerTax)} /></Col>
+            <Col xs={12} md={4}><RO label="Total With Tax" value={money(calc.totalWithTax)} /></Col>
+            <Col xs={12} md={3}><L>Round Off</L><InputNumber style={{ width: "100%" }} value={roundOff} onChange={(v) => setRoundOff(n(v))} /></Col>
+            <Col xs={12} md={4}><L>TCS Collected</L><InputNumber min={0} style={{ width: "100%" }} value={tcs} onChange={(v) => setTcs(n(v))} /></Col>
+            <Col xs={12} md={4}><L>Payment Mode</L><Select allowClear placeholder="Select" style={{ width: "100%" }} value={paymentMode} onChange={setPaymentMode} options={PAYMENT_MODES.map((x) => ({ value: x, label: x }))} /></Col>
+            <Col xs={24} md={12}><L>Remark</L><Input.TextArea rows={2} value={remark} onChange={(e) => setRemark(e.target.value)} /></Col>
+          </Row>
+        </Card>
+
+        <Row gutter={14}>
+          <Col xs={24} md={12}>
+            <Card size="small" title="TDS Details" style={{ marginBottom: 14 }}>
+              <Row gutter={[14, 12]}>
+                <Col xs={12} md={8}><L>TDS Applicable Amt *</L><InputNumber min={0} style={{ width: "100%" }} value={tdsApplicable} onChange={(v) => setTdsApplicable(n(v))} /></Col>
+                <Col xs={12} md={8}><L>Slab in %</L><InputNumber min={0} max={100} step={0.1} style={{ width: "100%" }} value={tdsSlab} onChange={(v) => setTdsSlab(n(v))} /></Col>
+                <Col xs={12} md={8}><RO label="TDS Amount" value={money(calc.tdsAmt)} /></Col>
+              </Row>
+              <div style={{ marginTop: 10 }}><b>TDS: Rs {money(calc.tdsAmt)}</b> &nbsp;·&nbsp; <b>Pay Amt: Rs {money(calc.payAmt)}</b></div>
+            </Card>
+          </Col>
+          <Col xs={24} md={12}>
+            <Card size="small" title="Dealer CR/DR Details" style={{ marginBottom: 14 }}>
+              <Row gutter={[8, 6]}>
+                <Col span={12}>Credit Value: <b>{money(n(balance?.credit_value))}</b></Col>
+                <Col span={12}>Debit Value: <b>{money(n(balance?.debit_value))}</b></Col>
+                <Col span={12}>Credit Metal: <b>{wt(n(balance?.credit_metal))}</b></Col>
+                <Col span={12}>Debit Metal: <b>{wt(n(balance?.debit_metal))}</b></Col>
+                <Col span={12}>Curr. Txn Value: <b>{money(calc.totalWithTax)}</b></Col>
+                <Col span={12}>Curr. Txn Metal: <b>{wt(calc.pure)}</b></Col>
+                <Col span={24}>Bal Value: <b>{money(n(balance?.credit_value) + calc.totalWithTax - n(balance?.debit_value))}</b></Col>
+              </Row>
+            </Card>
+          </Col>
+        </Row>
+      </ConfigProvider>
+
+      {mode === "amend" && (
+        <Card size="small" title="Reason for amendment *" style={{ marginBottom: 14, borderLeft: "3px solid #C6A15B" }}>
+          <Input.TextArea rows={2} maxLength={500} showCount value={reason} onChange={(e) => setReason(e.target.value)}
+            placeholder="e.g. Dealer re-issued the invoice with a corrected rate" />
+        </Card>
+      )}
+
+      <Space wrap>
+        {(mode === "new" || mode === "draft") && (
+          <>
+            <Button icon={<SaveOutlined />} loading={create.isPending || update.isPending} onClick={() => saveDraft(false)}>Save Draft</Button>
+            {can("purchase:post") && (
+              <Tooltip title="Issues the Receipt No and locks the purchase">
+                <Button type="primary" icon={<SendOutlined />} loading={post.isPending} onClick={() => saveDraft(true)}>Save & Post</Button>
+              </Tooltip>
+            )}
+          </>
+        )}
+        {mode === "amend" && (
+          <Button type="primary" icon={<SaveOutlined />} loading={amend.isPending} onClick={saveAmendment}>Save Amendment</Button>
+        )}
+        {isPosted && existing && can("purchase:cancel") && (
+          <Button danger icon={<CloseCircleOutlined />} loading={cancel.isPending}
+            onClick={() => confirmCancelPurchase({ modal, message }, cancel, existing)}>
+            Cancel Purchase
+          </Button>
+        )}
+        <Button onClick={() => navigate("/dealers-purchase")}>{mode === "view" ? "Back" : "Cancel"}</Button>
+      </Space>
+
+      <PurchaseHistoryDrawer purchaseId={pid} receiptNo={existing?.receipt_no} open={historyOpen} onClose={() => setHistoryOpen(false)} />
+    </div>
+  );
+}

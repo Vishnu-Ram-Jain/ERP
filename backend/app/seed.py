@@ -1,0 +1,347 @@
+"""Idempotent seed data. Run with:  python -m app.seed
+
+Safe to run repeatedly: it only creates what is missing.
+"""
+import asyncio
+from decimal import Decimal
+
+from sqlalchemy import select
+
+from app.core.config import settings
+from app.core.database import AsyncSessionLocal
+from app.core.security import hash_password
+from app.modules.branches.models import Branch
+from app.modules.lookups.models import LookupCategory, LookupItem
+from app.modules.metal_rates.models import Purity
+from app.modules.metal_standards.models import MetalStandard
+from app.modules.hsn_codes.models import HsnCode
+from app.modules.product_categories.models import ProductCategory
+from app.modules.product_labels.models import ProductLabel
+from app.modules.product_sections.models import ProductSection
+from app.modules.product_types.models import ProductType
+from app.modules.taxes.models import Tax
+from app.rbac.models import Permission, Role, User
+from app.rbac.permissions import PERMISSION_CATALOG
+
+# The canonical Product Types (order matches Zinger's list).
+PRODUCT_TYPES: list[str] = [
+    "Stone", "Non Sale Purchase", "Bar-Gold", "Diamond", "Platinum",
+    "Kacha Silver", "Gold", "Silver Articles", "Bar-Silver", "Purchase",
+    "Gift Articles", "Silver",
+]
+
+# Product Type -> purity values (only Silver & Silver Articles are priced).
+PURITIES: dict[str, list[str]] = {
+    "Silver": ["99.9", "96.8", "92.5", "90", "80", "70", "65"],
+    "Silver Articles": ["90", "85", "80"],
+}
+
+# name -> product type
+METAL_STANDARDS: list[tuple[str, str]] = [
+    ("999", "Silver"), ("92.5", "Silver"), ("999", "Silver Articles"),
+    ("BIS Hallmark", "Gold"), ("916", "Gold"), ("Carat", "Diamond"),
+]
+
+PRODUCT_LABELS: list[str] = [
+    "Bangles", "Earrings", "CZ Long Haram", "CZ Necklace", "BestSellers",
+    "MostLikedProducts", "ShopOurExclusives", "TrendOnShop", "New Arrival",
+]
+
+# name, product type, hsn
+CATEGORIES: list[tuple[str, str, str]] = [
+    ("BAR SILVER", "Silver", "Silver Jewellery - 711311"),
+    ("SILVER COIN", "Non Sale Purchase", "Gifts - 000000"),
+    ("SILVER PHOTO FRAME", "Silver Articles", "SILVER ARTICLES - 71061000"),
+    ("AGARBATHI STANDS", "Silver Articles", "SILVER ARTICLES - 71061000"),
+    ("LINKS", "Silver", "Silver Jewellery - 711311"),
+    ("HOOKS", "Silver", "Silver Jewellery - 711311"),
+]
+
+# Tax master — the GST rows the HSN "Tax" dropdown offers: (type, rate, purpose).
+TAXES: list[tuple[str, str, str]] = [
+    ("IGST", "3", "Expense"), ("SGST", "1.5", "Purchase"), ("IGST", "3", "Karigar"),
+    ("SGST", "14", "Gift Articles"), ("CGST", "0.75", "Stone"), ("SGST", "1.5", "Karigar"),
+    ("SGST", "9", "Accessories"), ("CGST", "14", "Gift Articles"), ("SGST", "1.5", "Sale"),
+    ("CGST", "1.5", "Karigar"), ("CGST", "1.5", "Purchase"), ("CGST", "0.75", "Stone"),
+    ("IGST", "1.5", "Stone_Others"), ("IGST", "3", "Purchase"), ("CGST", "1.5", "Expense"),
+    ("CGST", "9", "Accessories"), ("IGST", "3", "Sale_Others"),
+    ("IGST", "28", "Gift Articles_Others"), ("CGST", "1.5", "Sale"),
+    ("IGST", "28", "Gift_Articles_Others"), ("SGST", "1.5", "Expense"),
+    ("IGST", "18", "Accessories_Others"),
+]
+
+# Product Sections (name, floor label). Floor resolved from the FLOOR lookup.
+SECTIONS: list[tuple[str, str]] = [
+    ("Silver Coins", "Ground Floor"), ("Kadas section", "Ground Floor"),
+    ("Silver Section", "Ground Floor"), ("Polki Section", "Ground Floor"),
+    ("Toe Rings section", "Ground Floor"), ("Silver Artilcles", "Ground Floor"),
+    ("Necklace Section", "Ground Floor"), ("Anklet Section", "Ground Floor"),
+    ("Braclet Section", "Ground Floor"), ("Pendant Section", "Ground Floor"),
+    ("Mozonite Section", "Ground Floor"),
+]
+
+# HSN codes (hsn_name, hsn_code, product_type, hsn_type, tax_pct).
+HSN_CODES: list[tuple[str, str, str, str, str]] = [
+    ("Bar Silver", "71069100", "Bar-Silver", "Issue", "3"),
+    ("Gifts", "000000", "Non Sale Purchase", "Issue", "3"),
+    ("SILVER ARTICLES", "71061000", "Silver Articles", "Receipt", "3"),
+    ("SILVER ARTICLES", "71061000", "Silver Articles", "Issue", "3"),
+    ("Gold Jewellery", "71131910", "Gold", "Issue", "1.5"),
+    ("Silver Jewellery", "711311", "Silver", "Receipt", "3"),
+]
+
+LOOKUPS: dict[str, list[str]] = {
+    LookupCategory.DEPARTMENT: ["Sales", "Purchase", "Accounts", "Admin"],
+    LookupCategory.DESIGNATION: [
+        "Sales Executive", "Purchase", "Manager", "Goldsmith", "Admin",
+    ],
+    LookupCategory.WORK_SHIFT: ["General", "Morning", "Evening"],
+    LookupCategory.BLOOD_GROUP: ["A+", "A-", "B+", "B-", "O+", "O-", "AB+", "AB-"],
+    LookupCategory.BANK: [
+        "State Bank of India", "HDFC Bank", "ICICI Bank", "Axis Bank",
+        "Bank of Baroda", "Punjab National Bank", "Kotak Mahindra Bank",
+        "Union Bank of India", "Canara Bank",
+    ],
+    LookupCategory.CUSTOMER_TYPE: ["Customer", "Chit Customer", "Wholesale", "NRI"],
+    LookupCategory.CRM_STATUS: ["New", "Active", "Follow Up", "Converted", "Inactive"],
+    LookupCategory.ENQUIRY_SOURCE: [
+        "Walk-in", "Reference", "Advertisement", "Social Media", "Website",
+    ],
+    LookupCategory.RELIGION: [
+        "Hindu", "Muslim", "Christian", "Sikh", "Jain", "Buddhist", "Other",
+    ],
+    LookupCategory.REFERRED_BY: [
+        "Friend", "Family", "Existing Customer", "Advertisement", "Staff",
+    ],
+    LookupCategory.DEALER_TYPE: ["Dealer", "Smith"],
+    LookupCategory.PROOF_TYPE: [
+        "Driving License", "Voter Id", "Aadhaar Card", "Passport", "Pan Card",
+    ],
+    LookupCategory.BILL_ADJUST_TYPE: ["No Adjustment", "Round Off"],
+    LookupCategory.INWARD_TYPE: ["SINGLE", "BULK"],
+    LookupCategory.ORDER_TYPE: ["Purchase", "Order", "Approval", "Repair"],
+    LookupCategory.FLOOR: ["Ground Floor", "First Floor"],
+    LookupCategory.SECTION: ["General", "Ladies", "Gents"],
+    LookupCategory.WEIGHT_RANGE: ["0-10 g", "10-50 g", "50-100 g", "100 g +"],
+}
+
+
+async def _seed_permissions(session) -> dict[str, Permission]:
+    existing = {p.code: p for p in (await session.execute(select(Permission))).scalars()}
+    for code, module, desc in PERMISSION_CATALOG:
+        if code not in existing:
+            perm = Permission(code=code, module=module, description=desc)
+            session.add(perm)
+            existing[code] = perm
+    await session.flush()
+    return existing
+
+
+async def _seed_roles(session) -> dict[str, Role]:
+    roles = {r.name: r for r in (await session.execute(select(Role))).scalars()}
+    if "Admin" not in roles:
+        roles["Admin"] = Role(
+            name="Admin", description="Full access", is_superuser=True, is_system=True
+        )
+        session.add(roles["Admin"])
+    if "Employee" not in roles:
+        roles["Employee"] = Role(
+            name="Employee",
+            description="Shop worker; access granted per user by the Admin",
+            is_system=True,
+        )
+        session.add(roles["Employee"])
+    await session.flush()
+    return roles
+
+
+async def _seed_branch(session) -> Branch:
+    branch = (
+        await session.execute(
+            select(Branch).where(Branch.code == settings.default_branch_code)
+        )
+    ).scalar_one_or_none()
+    if branch is None:
+        branch = Branch(
+            code=settings.default_branch_code,
+            name=settings.default_branch_name,
+            sort_order=0,
+        )
+        session.add(branch)
+        await session.flush()
+    return branch
+
+
+async def _seed_admin_user(session, admin_role: Role) -> None:
+    exists = (
+        await session.execute(
+            select(User).where(User.username == settings.seed_admin_username)
+        )
+    ).scalar_one_or_none()
+    if exists is None:
+        session.add(
+            User(
+                username=settings.seed_admin_username,
+                password_hash=hash_password(settings.seed_admin_password),
+                full_name="Administrator",
+                is_active=True,
+                role_id=admin_role.id,
+            )
+        )
+        await session.flush()
+
+
+async def _seed_product_types(session) -> dict[str, ProductType]:
+    existing = {
+        pt.name: pt for pt in (await session.execute(select(ProductType))).scalars()
+    }
+    for i, name in enumerate(PRODUCT_TYPES):
+        if name not in existing:
+            pt = ProductType(name=name, description=name, order_no=i)
+            session.add(pt)
+            existing[name] = pt
+    await session.flush()
+    return existing
+
+
+async def _seed_purities(session, types: dict[str, ProductType]) -> None:
+    for type_name, values in PURITIES.items():
+        pt = types[type_name]
+        existing_vals = {
+            p.value
+            for p in (
+                await session.execute(
+                    select(Purity).where(Purity.product_type_id == pt.id)
+                )
+            ).scalars()
+        }
+        for i, val in enumerate(values):
+            dval = Decimal(val)
+            if dval not in existing_vals:
+                session.add(
+                    Purity(product_type_id=pt.id, value=dval, label=val, sort_order=i)
+                )
+    await session.flush()
+
+
+async def _seed_metal_standards(session, types: dict[str, ProductType]) -> None:
+    if (await session.execute(select(MetalStandard.id).limit(1))).first():
+        return
+    for name, type_name in METAL_STANDARDS:
+        pt = types.get(type_name)
+        session.add(MetalStandard(name=name, product_type_id=pt.id if pt else None))
+    await session.flush()
+
+
+async def _seed_categories(session, types: dict[str, ProductType]) -> None:
+    if (await session.execute(select(ProductCategory.id).limit(1))).first():
+        return
+    for i, (name, type_name, _hsn) in enumerate(CATEGORIES):
+        pt = types.get(type_name)
+        session.add(
+            ProductCategory(
+                name=name, product_type_id=pt.id if pt else None,
+                description=name.title(), order_no=i,
+            )
+        )
+    await session.flush()
+
+
+async def _seed_taxes(session) -> None:
+    existing = {
+        t.label for t in (await session.execute(select(Tax))).scalars()
+    }
+    for tax_type, rate, purpose in TAXES:
+        label = f"{tax_type} - {rate} ({purpose})"
+        if label not in existing:
+            session.add(
+                Tax(label=label, tax_type=tax_type, rate=Decimal(rate), purpose=purpose)
+            )
+            existing.add(label)  # the source list has duplicate labels; keep one
+    await session.flush()
+
+
+async def _seed_sections(session) -> None:
+    if (await session.execute(select(ProductSection.id).limit(1))).first():
+        return
+    floors = {
+        i.label: i.id
+        for i in (
+            await session.execute(
+                select(LookupItem).where(LookupItem.category == LookupCategory.FLOOR)
+            )
+        ).scalars()
+    }
+    for name, floor_label in SECTIONS:
+        session.add(ProductSection(name=name, floor_id=floors.get(floor_label)))
+    await session.flush()
+
+
+async def _seed_hsn_codes(session, types: dict[str, ProductType]) -> None:
+    if (await session.execute(select(HsnCode.id).limit(1))).first():
+        return
+    for hsn_name, hsn_code, type_name, hsn_type, tax_pct in HSN_CODES:
+        pt = types.get(type_name)
+        session.add(
+            HsnCode(
+                hsn_name=hsn_name, hsn_code=hsn_code,
+                product_type_id=pt.id if pt else None,
+                hsn_type=hsn_type, tax_pct=Decimal(tax_pct),
+            )
+        )
+    await session.flush()
+
+
+async def _seed_product_labels(session) -> None:
+    if (await session.execute(select(ProductLabel.id).limit(1))).first():
+        return
+    for name in PRODUCT_LABELS:
+        session.add(ProductLabel(name=name, display_name=name))
+    await session.flush()
+
+
+async def _seed_lookups(session) -> None:
+    for category, labels in LOOKUPS.items():
+        existing = {
+            i.label
+            for i in (
+                await session.execute(
+                    select(LookupItem).where(LookupItem.category == category)
+                )
+            ).scalars()
+        }
+        for idx, label in enumerate(labels):
+            if label not in existing:
+                session.add(
+                    LookupItem(
+                        category=category, label=label, value=label, sort_order=idx
+                    )
+                )
+    await session.flush()
+
+
+async def seed() -> None:
+    async with AsyncSessionLocal() as session:
+        await _seed_permissions(session)
+        roles = await _seed_roles(session)
+        await _seed_branch(session)
+        await _seed_admin_user(session, roles["Admin"])
+        types = await _seed_product_types(session)
+        await _seed_purities(session, types)
+        await _seed_metal_standards(session, types)
+        await _seed_categories(session, types)
+        await _seed_product_labels(session)
+        await _seed_lookups(session)
+        await _seed_taxes(session)
+        await _seed_sections(session)
+        await _seed_hsn_codes(session, types)
+        await session.commit()
+    print("Seed complete.")
+    print(
+        f"  Admin login -> username: {settings.seed_admin_username} "
+        f"password: {settings.seed_admin_password}"
+    )
+
+
+if __name__ == "__main__":
+    asyncio.run(seed())

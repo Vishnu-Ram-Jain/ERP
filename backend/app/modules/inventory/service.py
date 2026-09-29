@@ -1,0 +1,376 @@
+"""Inventory (product item) business logic."""
+import datetime as dt
+import re
+from decimal import Decimal
+
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
+
+from app.audit.service import record_audit
+from app.common.list_query import ListParams, apply_list_query, paginate
+from app.core.exceptions import ConflictError, NotFoundError, ValidationError
+from app.modules.dealers.models import Dealer
+from app.modules.inventory.models import Product
+from app.modules.inventory.schemas import (
+    InventorySummary,
+    ProductCreate,
+    ProductListRow,
+)
+from app.modules.metal_rates.models import Purity
+from app.modules.product_categories.models import ProductCategory
+from app.modules.product_subcategories.models import ProductSubcategory
+from app.rbac.models import User
+
+
+def build_tag_number(cat, sub, purity_row, serial: int) -> str:
+    """Configurable Tag Number: [Category]-[Purity]-[Serial]. Uniqueness is
+    guaranteed by the global serial (the product's own id) plus the DB unique
+    constraint on products.tag_number."""
+    if sub and getattr(sub, "tag_prefix", ""):
+        prefix = re.sub(r"\W", "", sub.tag_prefix).upper()
+    elif sub and getattr(sub, "short_code", ""):
+        prefix = re.sub(r"\W", "", sub.short_code).upper()
+    elif cat:
+        prefix = (re.sub(r"\W", "", cat.name)[:4] or "ITM").upper()
+    else:
+        prefix = "ITM"
+    pcode = re.sub(r"\W", "", purity_row.label) if (purity_row and purity_row.label) else "NA"
+    return f"{prefix}-{pcode}-{serial:06d}"
+
+
+async def _auto_tag(session: AsyncSession, product: Product) -> str:
+    cat = await session.get(ProductCategory, product.category_id) if product.category_id else None
+    sub = await session.get(ProductSubcategory, product.subcategory_id) if product.subcategory_id else None
+    pur = await session.get(Purity, product.purity_id) if product.purity_id else None
+    return build_tag_number(cat, sub, pur, product.id)
+
+_SCALAR = [
+    "tag_number", "rfid_tag_number", "huid", "receipt_number", "inward_date", "name",
+    "product_type_id", "category_id", "subcategory_id", "purity_id", "floor_id",
+    "section_id", "weight_range_id", "inward_type_id", "order_type_id",
+    "product_label_id", "dealer_id", "purchase_order_number", "pcs", "pcs_rate",
+    "purchase_rate", "gross_wt", "less_wt", "net_mc", "mc", "mc_type", "wastage",
+    "wastage_type", "hm_charge", "hm_tax_pct", "is_stone_product", "stone_pcs",
+    "stone_wt", "stone_cost", "product_video", "brand", "description",
+    "placeholder1", "placeholder2", "allow_ecatalogue",
+]
+
+
+async def _purity_value(session: AsyncSession, purity_id: int | None) -> Decimal:
+    if purity_id is None:
+        return Decimal("0")
+    p = (await session.execute(select(Purity.value).where(Purity.id == purity_id))).scalar_one_or_none()
+    return Decimal(p) if p is not None else Decimal("0")
+
+
+_WT_Q = Decimal("0.001")
+_MONEY_Q = Decimal("0.01")
+
+
+def _q(value: Decimal, q: Decimal) -> Decimal:
+    return Decimal(value).quantize(q)
+
+
+async def _compute(session: AsyncSession, data) -> dict:
+    net_wt = (data.gross_wt or Decimal("0")) - (data.less_wt or Decimal("0"))
+    pv = await _purity_value(session, data.purity_id)
+    pure_wt = (net_wt * pv / Decimal("100")) if pv else Decimal("0")
+    hm_with_tax = (data.hm_charge or Decimal("0")) * (
+        Decimal("1") + (data.hm_tax_pct or Decimal("0")) / Decimal("100")
+    )
+    total = data.total_amount
+    if total is None:
+        total = (data.pcs_rate or Decimal("0")) * Decimal(data.pcs or 0)
+    return {
+        "net_wt": _q(net_wt, _WT_Q),
+        "pure_wt": _q(pure_wt, _WT_Q),
+        "hm_with_tax": _q(hm_with_tax, _MONEY_Q),
+        "total_amount": _q(total, _MONEY_Q),
+    }
+
+
+def _age_days(inward: dt.date | None) -> int:
+    if not inward:
+        return 0
+    return max((dt.date.today() - inward).days, 0)
+
+
+async def _added_by_names(session: AsyncSession, products: list[Product]) -> dict[int, str]:
+    ids = {p.created_by for p in products if p.created_by}
+    if not ids:
+        return {}
+    rows = (
+        await session.execute(
+            select(User.id, User.full_name, User.username).where(User.id.in_(ids))
+        )
+    ).all()
+    return {r.id: (r.full_name or r.username) for r in rows}
+
+
+def to_row(product: Product, names: dict[int, str]) -> ProductListRow:
+    row = ProductListRow.model_validate(product)
+    row.age_days = _age_days(product.inward_date)
+    if product.created_by:
+        row.added_by_name = names.get(product.created_by, "")
+    return row
+
+
+async def _user_names(session: AsyncSession, ids: set[int]) -> dict[int, str]:
+    ids = {i for i in ids if i}
+    if not ids:
+        return {}
+    rows = (
+        await session.execute(
+            select(User.id, User.full_name, User.username).where(User.id.in_(ids))
+        )
+    ).all()
+    return {r.id: (r.full_name or r.username) for r in rows}
+
+
+async def build_detail(session: AsyncSession, product: Product) -> "ProductDetail":
+    """Full read-only detail: computed age + created/updated user names."""
+    from app.modules.inventory.schemas import ProductDetail
+    names = await _user_names(session, {product.created_by, product.updated_by})
+    detail = ProductDetail.model_validate(product)
+    detail.age_days = _age_days(product.inward_date)
+    detail.added_by_name = names.get(product.created_by, "")
+    detail.updated_by_name = names.get(product.updated_by, "")
+    if product.purchase_item_id:
+        await _overlay_purchase(session, product, detail)
+    return detail
+
+
+async def _overlay_purchase(session: AsyncSession, product: Product, detail) -> None:
+    """Purchase-derived fields come from the linked Purchase / Purchase Item, not
+    from the copies taken at tagging time, so an authorised amendment of the
+    purchase is reflected on the tag. Item-specific fields entered during tagging
+    (weights, MC, wastage, piece rate, H/M, current section) are left untouched."""
+    from app.modules.inventory.schemas import LabelRef, NameRef
+    from app.modules.purchases.models import Purchase, PurchaseItem
+
+    item = await session.get(PurchaseItem, product.purchase_item_id)
+    if item is None:
+        return
+    purchase = await session.get(Purchase, item.purchase_id)
+    if purchase is None:
+        return
+    detail.purchase_id = purchase.id
+    detail.purchase_line_no = item.line_no
+    detail.purchase_date = purchase.transaction_date
+    detail.receipt_number = purchase.receipt_no or detail.receipt_number
+    detail.purchase_order_number = purchase.invoice_no
+    detail.dealer = NameRef(id=purchase.dealer.id, name=purchase.dealer.name) if purchase.dealer else None
+    if purchase.product_type:
+        detail.product_type = LabelRef(id=purchase.product_type.id, label=purchase.product_type.label)
+    if item.category:
+        detail.category = NameRef(id=item.category.id, name=item.category.name)
+    if item.subcategory:
+        detail.subcategory = NameRef(id=item.subcategory.id, name=item.subcategory.name)
+
+
+async def get_by_tag(session: AsyncSession, tag_number: str) -> Product:
+    p = (
+        await session.execute(
+            select(Product).where(
+                func.lower(Product.tag_number) == tag_number.strip().lower(),
+                Product.is_deleted.is_(False),
+            )
+        )
+    ).scalar_one_or_none()
+    if p is None:
+        raise NotFoundError(f"No inventory item found for Tag '{tag_number}'")
+    return p
+
+
+async def list_inventory(
+    session: AsyncSession,
+    params: ListParams,
+    *,
+    filters: dict[str, str] | None = None,
+    status: str | None = None,
+):
+    dealer_alias = aliased(Dealer)
+    stmt = (
+        select(Product)
+        .outerjoin(dealer_alias, Product.dealer_id == dealer_alias.id)
+        .where(Product.is_deleted.is_(False))
+    )
+    if status:
+        stmt = stmt.where(Product.status == status)
+
+    columns = {
+        "tag_number": Product.tag_number,
+        "name": Product.name,
+        "inward_date": Product.inward_date,
+        "huid": Product.huid,
+        "rfid_tag_number": Product.rfid_tag_number,
+        "dealer": dealer_alias.name,
+        "total_amount": Product.total_amount,
+        "net_wt": Product.net_wt,
+    }
+    stmt = apply_list_query(
+        stmt,
+        columns,
+        params,
+        search_fields=["tag_number", "name", "huid", "rfid_tag_number"],
+        filters=filters,
+        default_sort=Product.inward_date.desc(),
+    )
+    result = await paginate(session, stmt, params.page, params.page_size)
+    names = await _added_by_names(session, result.items)
+    rows = [to_row(p, names) for p in result.items]
+
+    # summary across the whole (filtered) set, not just the page
+    base = select(Product).where(Product.is_deleted.is_(False))
+    if status:
+        base = base.where(Product.status == status)
+    base = apply_list_query(
+        base, columns, ListParams(search=params.search, page=1, page_size=1),
+        search_fields=["tag_number", "name", "huid", "rfid_tag_number"], filters=filters,
+    )
+    sub = base.subquery()
+    agg = (
+        await session.execute(
+            select(
+                func.count(),
+                func.coalesce(func.sum(sub.c.pcs), 0),
+                func.coalesce(func.sum(sub.c.gross_wt), 0),
+                func.coalesce(func.sum(sub.c.net_wt), 0),
+                func.coalesce(func.sum(sub.c.pure_wt), 0),
+                func.coalesce(func.sum(sub.c.total_amount), 0),
+            ).select_from(sub)
+        )
+    ).one()
+    summary = InventorySummary(
+        count=agg[0], total_pcs=int(agg[1]),
+        total_gross_wt=Decimal(str(agg[2])), total_net_wt=Decimal(str(agg[3])),
+        total_pure_wt=Decimal(str(agg[4])), total_amount=Decimal(str(agg[5])),
+    )
+    return rows, result.total, summary
+
+
+async def get_product(session: AsyncSession, product_id: int) -> Product:
+    p = (
+        await session.execute(
+            select(Product).where(Product.id == product_id, Product.is_deleted.is_(False))
+        )
+    ).scalar_one_or_none()
+    if p is None:
+        raise NotFoundError("Product not found")
+    return p
+
+
+async def _check_tag_unique(session, tag: str, exclude_id: int | None = None) -> None:
+    stmt = select(Product.id).where(
+        func.lower(Product.tag_number) == tag.lower(), Product.is_deleted.is_(False)
+    )
+    if exclude_id is not None:
+        stmt = stmt.where(Product.id != exclude_id)
+    if (await session.execute(stmt)).scalar_one_or_none() is not None:
+        raise ConflictError(f"Tag number '{tag}' is already in use")
+
+
+async def create_product(
+    session: AsyncSession, data: ProductCreate, actor_user_id: int, branch_id: int
+) -> Product:
+    """Direct (Non-Tag Entry) creation. Items received on a purchase must come in
+    through receipt tagging, so a Receipt Number can't be typed in here — otherwise
+    a piece could claim a receipt without counting towards its Tagged/Pending."""
+    if (data.receipt_number or "").strip():
+        raise ValidationError(
+            "Receipt Number cannot be entered on a direct entry. Items received on a "
+            "purchase must be tagged from the receipt (Products → Add)."
+        )
+    tag = (data.tag_number or "").strip()
+    if tag:
+        await _check_tag_unique(session, tag)
+    computed = await _compute(session, data)
+    scalars = {f: getattr(data, f) for f in _SCALAR}
+    scalars["tag_number"] = tag or f"__pending__{dt.datetime.now().timestamp()}"
+    if not (scalars.get("name") or "").strip():
+        scalars["name"] = "Item"  # name is optional in the UI; a placeholder keeps the row valid
+    product = Product(
+        branch_id=branch_id,
+        created_by=actor_user_id,
+        updated_by=actor_user_id,
+        avail_wt=computed["net_wt"],
+        specifications=[s.model_dump() for s in data.specifications],
+        additional_charges=[_charge_json(c) for c in data.additional_charges],
+        **scalars,
+        **computed,
+    )
+    session.add(product)
+    await session.flush()
+    if not tag:
+        product.tag_number = await _auto_tag(session, product)
+    await record_audit(
+        session, actor_user_id=actor_user_id, action="create",
+        entity_type="product", entity_id=product.id,
+        after={"tag": product.tag_number, "name": product.name},
+    )
+    await session.commit()
+    return await get_product(session, product.id)
+
+
+STATUS_IN_STOCK = "in_stock"
+# Retired because its purchase was cancelled (goods reversed to the dealer). The row,
+# its Tag Number and its purchase_item_id link are kept for history; never reused.
+STATUS_REVERSED = "reversed"
+
+
+def is_tagged(product: Product) -> bool:
+    return bool(product.tag_number) and not product.tag_number.startswith("__pending__")
+
+
+async def reject_update(session: AsyncSession, product_id: int, what: str = "edited") -> None:
+    """Tagged inventory is read-only at the API — there is no direct update path.
+
+    Purchase-derived data changes only through an authorised, audited purchase
+    amendment; a piece entered wrongly is voided (``delete_product``) and re-tagged.
+    """
+    product = await get_product(session, product_id)
+    if is_tagged(product):
+        raise ConflictError(
+            f"Inventory item {product.tag_number} is tagged and read-only; it cannot be {what}. "
+            "Purchase details change only through an authorised purchase amendment; a piece "
+            "tagged wrongly must be voided and tagged again."
+        )
+    raise ConflictError("Inventory items cannot be edited directly.")
+
+
+async def delete_product(
+    session: AsyncSession, product_id: int, actor_user_id: int, *, reason: str
+) -> None:
+    """Void a tagged piece: soft delete with a mandatory reason. Its Tag Number is
+    retired (never reused) and, for a receipt-tagged piece, the purchase line's
+    Pending Qty goes back up so it can be tagged again."""
+    reason = (reason or "").strip()
+    if len(reason) < 5:
+        raise ValidationError("A reason (at least 5 characters) is required to void an inventory item.")
+    product = await get_product(session, product_id)
+    if product.status != STATUS_IN_STOCK:
+        raise ConflictError(
+            f"Inventory item {product.tag_number} is '{product.status}' and cannot be voided."
+        )
+    product.is_deleted = True
+    product.deleted_at = dt.datetime.now(dt.timezone.utc)
+    product.updated_by = actor_user_id
+    await record_audit(
+        session, actor_user_id=actor_user_id, action="void",
+        entity_type="product", entity_id=product.id,
+        before={
+            "tag": product.tag_number, "name": product.name,
+            "receipt_number": product.receipt_number,
+            "purchase_item_id": product.purchase_item_id,
+            "gross_wt": str(product.gross_wt), "status": product.status,
+        },
+        after={"reason": reason},
+    )
+    await session.commit()
+
+
+def _charge_json(c) -> dict:
+    d = c.model_dump()
+    d["value"] = str(d["value"])
+    return d

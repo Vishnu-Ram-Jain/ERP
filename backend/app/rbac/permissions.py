@@ -1,0 +1,52 @@
+"""Central catalog of permission codes.
+
+Each module contributes its ``resource:action`` codes here. The seed routine
+upserts this catalog so new permissions appear automatically on deploy, and the
+Admin UI can list them to grant to employee-users.
+"""
+
+# (code, module, description)
+PERMISSION_CATALOG: list[tuple[str, str, str]] = [
+    # Metal rates
+    ("metal_rate:read", "metal_rates", "View silver rates"),
+    ("metal_rate:manage", "metal_rates", "Set / edit daily silver rates"),
+    # Branches
+    ("branch:read", "branches", "View branches"),
+    # Employees / HR
+    ("employee:read", "employees", "View employees"),
+    ("employee:create", "employees", "Add employees"),
+    ("employee:update", "employees", "Edit employees"),
+    ("employee:delete", "employees", "Delete employees"),
+    ("employee.salary:read", "employees", "View employee salary (sensitive)"),
+    ("employee.bank:read", "employees", "View employee bank details (sensitive)"),
+    # Customers
+    ("customer:read", "customers", "View customers"),
+    ("customer:create", "customers", "Add customers"),
+    ("customer:update", "customers", "Edit customers"),
+    ("customer:delete", "customers", "Delete customers"),
+    # Dealers
+    ("dealer:read", "dealers", "View dealers"),
+    ("dealer:create", "dealers", "Add dealers"),
+    ("dealer:update", "dealers", "Edit dealers"),
+    ("dealer:delete", "dealers", "Delete dealers"),
+    # Products — meta data
+    ("product_meta:read", "products", "View product meta-data (types, categories, etc.)"),
+    ("product_meta:manage", "products", "Add / edit product meta-data"),
+    # Products — inventory
+    ("inventory:read", "products", "View inventory / products"),
+    ("inventory:create", "products", "Add inventory / products"),
+    ("inventory:update", "products", "Edit inventory / products"),
+    ("inventory:delete", "products", "Delete inventory / products"),
+    # Dealer — purchases
+    ("purchase:read", "dealers", "View dealer purchases"),
+    ("purchase:create", "dealers", "Add dealer purchases (as draft)"),
+    ("purchase:update", "dealers", "Edit draft dealer purchases"),
+    ("purchase:delete", "dealers", "Delete draft dealer purchases (posted ones are cancelled)"),
+    ("purchase:post", "dealers", "Post a draft purchase (generates Receipt No and locks it)"),
+    ("purchase:amend", "dealers", "Amend a posted (locked) purchase — controlled & audited"),
+    ("purchase:cancel", "dealers", "Cancel a posted purchase (reverses its tagged inventory)"),
+    # Master data
+    ("lookup:manage", "masterdata", "Add / edit dropdown master data"),
+    # User & access management
+    ("user:manage", "access", "Create and manage user logins & permissions"),
+]

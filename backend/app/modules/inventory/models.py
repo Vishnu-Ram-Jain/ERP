@@ -1,0 +1,125 @@
+"""Inventory — a tagged product item in stock.
+
+Each row is one physical piece (identified by its Tag Number). Weights are in
+grams; N.Wt = G.Wt - L.Wt and Pure.Wt = N.Wt x purity% are computed on save.
+"""
+import datetime as dt
+from decimal import Decimal
+
+from sqlalchemy import (
+    Boolean,
+    Date,
+    ForeignKey,
+    Integer,
+    Numeric,
+    String,
+    Text,
+)
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.types import JSON
+
+from app.common.models import AuditMixin, PKMixin, SoftDeleteMixin, TimestampMixin
+from app.core.database import Base
+from app.modules.dealers.models import Dealer
+from app.modules.lookups.models import LookupItem
+from app.modules.metal_rates.models import Purity
+from app.modules.product_categories.models import ProductCategory
+from app.modules.product_labels.models import ProductLabel
+from app.modules.product_sections.models import ProductSection
+from app.modules.product_subcategories.models import ProductSubcategory
+from app.modules.product_types.models import ProductType
+
+_WT = Numeric(12, 3)
+_MONEY = Numeric(14, 2)
+
+
+class Product(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, Base):
+    __tablename__ = "products"
+
+    # Identity
+    branch_id: Mapped[int] = mapped_column(ForeignKey("branches.id"), nullable=False)
+    tag_number: Mapped[str] = mapped_column(
+        String(60), unique=True, nullable=False, index=True
+    )
+    rfid_tag_number: Mapped[str] = mapped_column(String(60), default="")
+    huid: Mapped[str] = mapped_column(String(30), default="")
+    receipt_number: Mapped[str] = mapped_column(String(60), default="", index=True)  # purchase Receipt No
+    purchase_item_id: Mapped[int | None] = mapped_column(
+        ForeignKey("purchase_items.id"), nullable=True, index=True
+    )  # the purchase line this piece was tagged from
+    inward_date: Mapped[dt.date | None] = mapped_column(Date, nullable=True, index=True)
+    name: Mapped[str] = mapped_column(String(200), nullable=False, index=True)
+
+    # Classification
+    product_type_id: Mapped[int | None] = mapped_column(ForeignKey("product_types.id"), nullable=True)
+    category_id: Mapped[int | None] = mapped_column(ForeignKey("product_categories.id"), nullable=True)
+    subcategory_id: Mapped[int | None] = mapped_column(ForeignKey("product_subcategories.id"), nullable=True)
+    purity_id: Mapped[int | None] = mapped_column(ForeignKey("purities.id"), nullable=True)
+    floor_id: Mapped[int | None] = mapped_column(ForeignKey("lookup_items.id"), nullable=True)
+    section_id: Mapped[int | None] = mapped_column(ForeignKey("product_sections.id"), nullable=True)
+    weight_range_id: Mapped[int | None] = mapped_column(ForeignKey("lookup_items.id"), nullable=True)
+    inward_type_id: Mapped[int | None] = mapped_column(ForeignKey("lookup_items.id"), nullable=True)
+    order_type_id: Mapped[int | None] = mapped_column(ForeignKey("lookup_items.id"), nullable=True)
+    product_label_id: Mapped[int | None] = mapped_column(ForeignKey("product_labels.id"), nullable=True)
+    dealer_id: Mapped[int | None] = mapped_column(ForeignKey("dealers.id"), nullable=True)
+    purchase_order_number: Mapped[str] = mapped_column(String(60), default="")
+
+    # Quantity & weight
+    pcs: Mapped[int] = mapped_column(Integer, default=1)
+    pcs_rate: Mapped[Decimal] = mapped_column(_MONEY, default=Decimal("0"))
+    purchase_rate: Mapped[Decimal] = mapped_column(_MONEY, default=Decimal("0"))
+    gross_wt: Mapped[Decimal] = mapped_column(_WT, default=Decimal("0"))
+    less_wt: Mapped[Decimal] = mapped_column(_WT, default=Decimal("0"))
+    net_wt: Mapped[Decimal] = mapped_column(_WT, default=Decimal("0"))
+    pure_wt: Mapped[Decimal] = mapped_column(_WT, default=Decimal("0"))
+    avail_wt: Mapped[Decimal] = mapped_column(_WT, default=Decimal("0"))
+
+    # Charges
+    net_mc: Mapped[Decimal] = mapped_column(_MONEY, default=Decimal("0"))
+    mc: Mapped[Decimal] = mapped_column(_MONEY, default=Decimal("0"))
+    mc_type: Mapped[str] = mapped_column(String(10), default="/gm")
+    wastage: Mapped[Decimal] = mapped_column(_WT, default=Decimal("0"))
+    wastage_type: Mapped[str] = mapped_column(String(10), default="%")
+    hm_charge: Mapped[Decimal] = mapped_column(_MONEY, default=Decimal("0"))
+    hm_tax_pct: Mapped[Decimal] = mapped_column(Numeric(6, 2), default=Decimal("0"))
+    hm_with_tax: Mapped[Decimal] = mapped_column(_MONEY, default=Decimal("0"))
+    total_amount: Mapped[Decimal] = mapped_column(_MONEY, default=Decimal("0"))
+
+    # Stone
+    is_stone_product: Mapped[bool] = mapped_column(Boolean, default=False)
+    stone_pcs: Mapped[int] = mapped_column(Integer, default=0)
+    stone_wt: Mapped[Decimal] = mapped_column(_WT, default=Decimal("0"))
+    stone_cost: Mapped[Decimal] = mapped_column(_MONEY, default=Decimal("0"))
+
+    # Repeatable data (kept as JSON: [{...}])
+    specifications: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    additional_charges: Mapped[list | None] = mapped_column(JSON, nullable=True)
+
+    # Images / media
+    portrait_image_path: Mapped[str] = mapped_column(String(255), default="")
+    landscape_image_path: Mapped[str] = mapped_column(String(255), default="")
+    product_video: Mapped[str] = mapped_column(String(120), default="")
+
+    # Display / meta
+    brand: Mapped[str] = mapped_column(String(120), default="")
+    description: Mapped[str] = mapped_column(Text, default="")
+    placeholder1: Mapped[str] = mapped_column(String(120), default="")
+    placeholder2: Mapped[str] = mapped_column(String(120), default="")
+    likes: Mapped[int] = mapped_column(Integer, default=0)
+    wish: Mapped[int] = mapped_column(Integer, default=0)
+    allow_ecatalogue: Mapped[bool] = mapped_column(Boolean, default=False)
+    status: Mapped[str] = mapped_column(String(20), default="in_stock", index=True)
+    reason_for_edit: Mapped[str] = mapped_column(String(255), default="")
+
+    # Relationships (labels)
+    product_type: Mapped[ProductType | None] = relationship(foreign_keys=[product_type_id], lazy="joined")
+    category: Mapped[ProductCategory | None] = relationship(foreign_keys=[category_id], lazy="joined")
+    subcategory: Mapped[ProductSubcategory | None] = relationship(foreign_keys=[subcategory_id], lazy="joined")
+    purity: Mapped[Purity | None] = relationship(foreign_keys=[purity_id], lazy="joined")
+    floor: Mapped[LookupItem | None] = relationship(foreign_keys=[floor_id], lazy="joined")
+    section: Mapped[ProductSection | None] = relationship(foreign_keys=[section_id], lazy="joined")
+    weight_range: Mapped[LookupItem | None] = relationship(foreign_keys=[weight_range_id], lazy="joined")
+    inward_type: Mapped[LookupItem | None] = relationship(foreign_keys=[inward_type_id], lazy="joined")
+    order_type: Mapped[LookupItem | None] = relationship(foreign_keys=[order_type_id], lazy="joined")
+    product_label: Mapped[ProductLabel | None] = relationship(foreign_keys=[product_label_id], lazy="joined")
+    dealer: Mapped[Dealer | None] = relationship(foreign_keys=[dealer_id], lazy="joined")
