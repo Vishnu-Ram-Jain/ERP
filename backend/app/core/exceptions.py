@@ -35,6 +35,24 @@ class PermissionDeniedError(AppError):
     code = "permission_denied"
 
 
+async def integrity_error_handler(_request: Request, exc) -> JSONResponse:
+    """Last line of defence for DB constraint violations (e.g. a unique value that
+    a service pre-check missed, or a concurrent insert). The transaction has already
+    been rolled back by the session; report a conflict instead of a 500."""
+    detail = str(getattr(exc, "orig", exc))
+    field = detail.split("failed:")[-1].strip() if "UNIQUE" in detail.upper() else ""
+    return JSONResponse(
+        status_code=409,
+        content={
+            "code": "conflict",
+            "message": "This conflicts with an existing record"
+            + (f" ({field})" if field else "")
+            + ". Please refresh and try again.",
+            "details": {},
+        },
+    )
+
+
 async def app_error_handler(_request: Request, exc: AppError) -> JSONResponse:
     return JSONResponse(
         status_code=exc.status_code,

@@ -53,7 +53,7 @@ async def list_purchases(
     sort_by: str | None = None,
     sort_dir: str = Query("desc", pattern="^(asc|desc)$"),
     page: int = Query(1, ge=1),
-    page_size: int = Query(20, ge=1, le=500),
+    page_size: int = Query(20, ge=1, le=200),
     f_receipt_no: str | None = None,
     f_invoice_no: str | None = None,
     f_dealer: str | None = None,

@@ -1,6 +1,8 @@
 """Tests for the Dealer Purchase module."""
 import pytest
 
+from tests._required import dealer_required
+
 pytestmark = pytest.mark.asyncio
 
 
@@ -14,6 +16,7 @@ async def _ensure_dealer(client, h) -> int:
         return dealers[0]["id"]
     created = await client.post("/api/dealers", headers=h, json={
         "name": "Test Dealer", "short_code": "TSTDLR", "contact_number": "9999999999",
+        **await dealer_required(client, h),
     })
     assert created.status_code == 201, created.text
     return created.json()["id"]
@@ -36,7 +39,7 @@ async def _payload(client, h):
         "invoice_no": "INV-900", "dealer_id": dealer, "product_type_id": silver,
         "received_type": "Direct Purchase", "txn_type": "Metal",
         "txn_adjust_type": "Pure Wt With Mc(Value)", "business_model": "Credit",
-        "cr_days": 30, "transaction_date": "2026-02-02",
+        "cr_days": 30, "transaction_date": "2026-02-02", "credit_date": "2026-02-02",
         "bill_value_by": "Pure Weight & Value",
         "current_rate": "100", "tds_applicable_amt": "0",
         "items": [{

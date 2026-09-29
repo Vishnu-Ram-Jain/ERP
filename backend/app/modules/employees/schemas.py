@@ -36,11 +36,13 @@ class ReportsToRef(BaseModel):
 
 # ---------- create / update ----------
 class EmployeeBase(BaseModel):
+    # Trim input so a value of only spaces never satisfies a mandatory field.
+    model_config = ConfigDict(str_strip_whitespace=True)
     # Personal
     name: str = Field(min_length=1, max_length=120)
     father_husband_name: str = ""
     gender: str = ""
-    dob: dt.date | None = None
+    dob: dt.date  # mandatory (employee.md §20)
     contact_number: str = Field(min_length=1, max_length=20)
     alt_mobile: str = ""
     email: str = ""
@@ -53,20 +55,20 @@ class EmployeeBase(BaseModel):
     reports_to_id: int | None = None
     branch_id: int
     default_branch_id: int
-    department_id: int | None = None
-    designation_id: int | None = None
-    work_shift_id: int | None = None
+    department_id: int
+    designation_id: int
+    work_shift_id: int
     pf_uan_no: str = ""
     esi_ref_no: str = ""
-    doj: dt.date | None = None
+    doj: dt.date
 
     # Residential
-    address1: str = ""
+    address1: str = Field(min_length=1)
     address2: str = ""
-    pincode: str = ""
-    country: str = "India"
-    state: str = ""
-    district: str = ""
+    pincode: str = Field(min_length=1, max_length=10)
+    country: str = Field(default="India", min_length=1)
+    state: str = Field(min_length=1)
+    district: str = Field(min_length=1)
     latitude: str = ""
     longitude: str = ""
     digipin: str = ""
@@ -94,7 +96,7 @@ class EmployeeListRow(BaseModel):
     branch: BranchRef | None = None
     address1: str
     designation: LookupRef | None = None
-    doj: dt.date | None = None
+    doj: dt.date
     is_active: bool
 
 

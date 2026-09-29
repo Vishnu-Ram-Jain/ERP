@@ -7,7 +7,9 @@ from fastapi.staticfiles import StaticFiles
 
 from app.auth.router import router as auth_router
 from app.core.config import settings
-from app.core.exceptions import AppError, app_error_handler
+from sqlalchemy.exc import IntegrityError
+
+from app.core.exceptions import AppError, app_error_handler, integrity_error_handler
 from app.modules.branches.router import router as branches_router
 from app.modules.customers.router import router as customers_router
 from app.modules.dealers.router import router as dealers_router
@@ -43,6 +45,7 @@ app.add_middleware(
 )
 
 app.add_exception_handler(AppError, app_error_handler)
+app.add_exception_handler(IntegrityError, integrity_error_handler)
 
 # Serve uploaded files (employee photos, documents).
 os.makedirs(settings.uploads_dir, exist_ok=True)

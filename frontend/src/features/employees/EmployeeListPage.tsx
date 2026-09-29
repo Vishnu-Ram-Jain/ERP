@@ -75,7 +75,7 @@ export function EmployeeListPage() {
       title: "S.No",
       alwaysVisible: true,
       width: 70,
-      render: (_row, i) => (query.page - 1) * query.pageSize + i + 1,
+      render: (_row, i) => i + 1,
     },
     {
       key: "action",

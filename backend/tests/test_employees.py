@@ -3,6 +3,8 @@ import re
 
 import pytest
 
+from tests._required import employee_required
+
 pytestmark = pytest.mark.asyncio
 
 
@@ -15,6 +17,7 @@ async def _make_employee_payload(client, headers, name, doj="2026-09-13"):
     branches = (await client.get("/api/branches", headers=headers)).json()
     branch_id = branches[0]["id"]
     return {
+        **await employee_required(client, headers),
         "name": name,
         "contact_number": "9999900000",
         "branch_id": branch_id,

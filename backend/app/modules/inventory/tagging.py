@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.audit.service import record_audit
+from app.common.locking import lock_row
 from app.core.exceptions import ConflictError, NotFoundError, ValidationError
 from app.modules.inventory.models import Product
 from app.modules.inventory.schemas import (
@@ -64,19 +65,25 @@ async def tagged_totals(session: AsyncSession, item_ids: list[int]) -> dict[int,
 
 
 async def _get_purchase(
-    session: AsyncSession, receipt_no: str, *, for_update: bool = False
+    session: AsyncSession, receipt_no: str, *, lock: bool = False
 ) -> Purchase:
+    where = (
+        func.lower(Purchase.receipt_no) == receipt_no.strip().lower(),
+        Purchase.is_deleted.is_(False),
+    )
+    if lock:
+        # Take the purchase's write lock BEFORE reading anything we validate, so
+        # concurrent tagging / amendment / cancellation of this purchase serialise
+        # (FOR UPDATE alone is a no-op on SQLite).
+        pid = (await session.execute(select(Purchase.id).where(*where))).scalar_one_or_none()
+        if pid is not None:
+            await lock_row(session, Purchase, pid)
     stmt = (
         select(Purchase)
         .options(selectinload(Purchase.items))
-        .where(
-            func.lower(Purchase.receipt_no) == receipt_no.strip().lower(),
-            Purchase.is_deleted.is_(False),
-        )
+        .where(*where)
+        .execution_options(populate_existing=True)
     )
-    if for_update:
-        # Serialises tagging against concurrent tagging/amendment of this purchase.
-        stmt = stmt.with_for_update(of=Purchase)
     p = (await session.execute(stmt)).scalar_one_or_none()
     if p is None:
         raise NotFoundError(f"No purchase found for Receipt No '{receipt_no}'")
@@ -143,10 +150,30 @@ async def receipt_status(session: AsyncSession, receipt_no: str) -> ReceiptStatu
     )
 
 
+async def _purity_for_line(session: AsyncSession, purchase: Purchase, line: PurchaseItem) -> Purity:
+    """The Purity master row matching the line's purity % for the purchase's type."""
+    target = Decimal(line.purity or 0).quantize(Decimal("0.001"))
+    rows = (
+        await session.execute(
+            select(Purity).where(
+                Purity.product_type_id == purchase.product_type_id, Purity.is_deleted.is_(False)
+            )
+        )
+    ).scalars().all()
+    match = next((r for r in rows if Decimal(r.value).quantize(Decimal("0.001")) == target), None)
+    if match is None:
+        raise ValidationError(
+            f"Line {line.line_no}: purity {target.normalize()}% is not in the Purity master for this "
+            "product type, so its pieces can't get a valid Tag Number. Add it under "
+            "Products → Meta Data → Purity (or correct the purchase line) before tagging."
+        )
+    return match
+
+
 async def tag_items(
     session: AsyncSession, req: TagRequest, actor_user_id: int, branch_id: int
 ) -> TagResult:
-    purchase = await _get_purchase(session, req.receipt_no, for_update=True)
+    purchase = await _get_purchase(session, req.receipt_no, lock=True)
     line = next((it for it in purchase.active_items if it.id == req.purchase_item_id), None)
     if line is None:
         raise ValidationError("That purchase line does not belong to this receipt.")
@@ -160,10 +187,13 @@ async def tag_items(
             f"Only {pending} piece(s) pending for this line; cannot tag {len(req.items)}."
         )
 
-    cat = await session.get(ProductCategory, req.category_id) if req.category_id else None
-    sub = await session.get(ProductSubcategory, req.subcategory_id) if req.subcategory_id else None
-    purity_row = await session.get(Purity, req.purity_id) if req.purity_id else None
-    pv = Decimal(purity_row.value) if purity_row else _ZERO
+    # Purchase-derived classification comes from the purchase line itself — never
+    # from the client — so a piece (and its permanent Tag Number) always matches
+    # the line it was tagged from.
+    cat = await session.get(ProductCategory, line.category_id) if line.category_id else None
+    sub = await session.get(ProductSubcategory, line.subcategory_id) if line.subcategory_id else None
+    purity_row = await _purity_for_line(session, purchase, line)
+    pv = Decimal(purity_row.value)
     name = (sub.name if sub else (cat.name if cat else "Item"))
 
     created: list[Product] = []
@@ -185,9 +215,9 @@ async def tag_items(
             tag_number=f"__pending__{req.purchase_item_id}_{len(created)}_{dt.datetime.now().timestamp()}",
             receipt_number=purchase.receipt_no, purchase_item_id=line.id,
             inward_date=dt.date.today(), name=name,
-            product_type_id=req.product_type_id, category_id=req.category_id,
-            subcategory_id=req.subcategory_id, purity_id=req.purity_id,
-            section_id=req.section_id,
+            product_type_id=purchase.product_type_id, category_id=line.category_id,
+            subcategory_id=line.subcategory_id, purity_id=purity_row.id,
+            section_id=line.section_id,
             inward_type_id=req.inward_type_id,
             dealer_id=purchase.dealer_id, purchase_order_number=purchase.invoice_no,
             pcs=1, pcs_rate=_q(item.piece_rate, _MONEY_Q),

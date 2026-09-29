@@ -8,6 +8,8 @@ import uuid
 
 import pytest
 
+from tests._required import dealer_required
+
 pytestmark = pytest.mark.asyncio
 
 
@@ -23,7 +25,7 @@ async def _refs(client, h):
         for code in ("LCD1", "LCD2"):
             await client.post("/api/dealers", headers=h, json={
                 "name": f"Lifecycle {code}", "short_code": code + uuid.uuid4().hex[:4],
-                "contact_number": "9000000001"})
+                "contact_number": "9000000001", **await dealer_required(client, h)})
         dealers = (await client.get("/api/dealers?page_size=5", headers=h)).json()["items"]
     cats = (await client.get("/api/product-categories", headers=h)).json()
     sections = (await client.get("/api/product-sections", headers=h)).json()
@@ -41,7 +43,7 @@ async def _payload(client, h, lines=None):
     return {
         "invoice_no": "INV-LC", "dealer_id": dealers[0]["id"], "product_type_id": silver,
         "received_type": "Direct Purchase", "txn_type": "Metal", "business_model": "Credit",
-        "cr_days": 0, "transaction_date": "2026-06-10", "bill_value_by": "Net Weight & Value",
+        "cr_days": 0, "transaction_date": "2026-06-10", "credit_date": "2026-06-10", "bill_value_by": "Net Weight & Value",
         "current_rate": "90",
         "items": lines or [_line(cats[0]["id"], sections[0]["id"])],
     }

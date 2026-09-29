@@ -87,12 +87,21 @@ export function DataTable<T extends object>({
 }: Props<T>) {
   const [hidden, setHidden] = useState<string[]>([]);
 
-  // --- Infinite scroll: fetch in batches, grow the window as the user scrolls ---
+  // --- Infinite scroll: fetch fixed-size pages (server-side) and APPEND them ---
+  // `data` is the current page from the server; `rows` accumulates pages 1..N so
+  // each scroll loads only the next 50 records (never the whole set again).
   const BATCH = 50;
   const wrapRef = useRef<HTMLDivElement>(null);
   const bodyRef = useRef<HTMLElement | null>(null);
-  const live = useRef({ loading, len: data.length, total, query, onQueryChange });
-  live.current = { loading, len: data.length, total, query, onQueryChange };
+  const [rows, setRows] = useState<T[]>(data);
+  useEffect(() => {
+    if (loading) return;
+    if (query.page <= 1) setRows(data);
+    else setRows((prev) => [...prev.slice(0, (query.page - 1) * BATCH), ...data]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data, loading]);
+  const live = useRef({ loading, len: rows.length, total, query, onQueryChange });
+  live.current = { loading, len: rows.length, total, query, onQueryChange };
 
   const [scrollY, setScrollY] = useState(() =>
     typeof window !== "undefined" ? Math.max(320, window.innerHeight - 320) : 480,
@@ -105,7 +114,7 @@ export function DataTable<T extends object>({
 
   // Load reasonable batches, never the tiny default page size.
   useEffect(() => {
-    if (query.pageSize < BATCH) onQueryChange({ ...query, page: 1, pageSize: BATCH });
+    if (query.pageSize !== BATCH) onQueryChange({ ...query, page: 1, pageSize: BATCH });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -130,9 +139,10 @@ export function DataTable<T extends object>({
     bodyRef.current = el;
     const onScroll = () => {
       const s = live.current;
-      if (s.loading || s.len >= s.total) return;
+      // Only ask for the next page once the current one has arrived.
+      if (s.loading || s.len >= s.total || s.len < s.query.page * BATCH) return;
       if (el.scrollTop + el.clientHeight >= el.scrollHeight - 140) {
-        s.onQueryChange({ ...s.query, page: 1, pageSize: s.query.pageSize + BATCH });
+        s.onQueryChange({ ...s.query, page: s.query.page + 1, pageSize: BATCH });
       }
     };
     el.addEventListener("scroll", onScroll, { passive: true });
@@ -157,13 +167,14 @@ export function DataTable<T extends object>({
           ? ("ascend" as const)
           : ("descend" as const)
         : null,
+    // `i` is the row's position in the whole loaded list (for S.No).
     render: c.render ? (_v: unknown, row: T, i: number) => c.render!(row, i) : undefined,
   }));
 
   function exportCsv() {
     const cols = visibleColumns.filter((c) => c.key !== "action");
     const header = cols.map((c) => `"${c.title}"`).join(",");
-    const lines = data.map((row) =>
+    const lines = rows.map((row) =>
       cols.map((c) => `"${cellText(c, row).replace(/"/g, '""')}"`).join(","),
     );
     const csv = [header, ...lines].join("\n");
@@ -179,7 +190,7 @@ export function DataTable<T extends object>({
   function printTable() {
     const cols = visibleColumns.filter((c) => c.key !== "action");
     const head = cols.map((c) => `<th>${c.title}</th>`).join("");
-    const body = data
+    const body = rows
       .map(
         (row) =>
           `<tr>${cols.map((c) => `<td>${cellText(c, row)}</td>`).join("")}</tr>`,
@@ -301,8 +312,8 @@ export function DataTable<T extends object>({
         <Table<T>
           rowKey={rowKey}
           columns={antColumns}
-          dataSource={data}
-          loading={loading}
+          dataSource={rows}
+          loading={loading && query.page <= 1}
           size="middle"
           scroll={{ x: "max-content", y: scrollY }}
           pagination={false}
@@ -310,11 +321,11 @@ export function DataTable<T extends object>({
             total > 0
               ? () => (
                   <div style={{ textAlign: "center", color: "#7C8A83", fontSize: 12 }}>
-                    {data.length >= total
+                    {rows.length >= total
                       ? `All ${total} record${total === 1 ? "" : "s"} loaded`
                       : loading
                         ? "Loading more…"
-                        : `Showing ${data.length} of ${total} — scroll for more`}
+                        : `Showing ${rows.length} of ${total} — scroll for more`}
                   </div>
                 )
               : undefined

@@ -29,6 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.audit.service import record_audit
+from app.common.locking import lock_row
 from app.core.exceptions import ConflictError, NotFoundError, ValidationError
 from app.modules.dealers.models import Dealer
 from app.modules.hsn_codes.models import HsnCode
@@ -128,13 +129,16 @@ class Change:
 
 # ---------------------------------------------------------------- loading
 async def load(session: AsyncSession, purchase_id: int, *, for_update: bool = False) -> Purchase:
+    """Load a purchase with its lines. ``for_update`` first takes the purchase's
+    write lock (shared with tagging) so every check that follows is race-free."""
+    if for_update:
+        await lock_row(session, Purchase, purchase_id)
     stmt = (
         select(Purchase)
         .options(selectinload(Purchase.items))
         .where(Purchase.id == purchase_id, Purchase.is_deleted.is_(False))
+        .execution_options(populate_existing=True)
     )
-    if for_update:
-        stmt = stmt.with_for_update(of=Purchase)
     p = (await session.execute(stmt)).scalar_one_or_none()
     if p is None:
         raise NotFoundError("Purchase not found")
@@ -296,6 +300,28 @@ async def propagate_to_inventory(
     return touched
 
 
+async def validate_classification(
+    session: AsyncSession, purchase: Purchase, data, tagged: dict[int, tuple[int, Decimal]] | None = None,
+) -> None:
+    """A line's Subcategory must belong to its Category (master data). Checked only
+    for new lines and lines whose category/subcategory changes, so historical
+    lines are never blocked from unrelated amendments."""
+    stored = {it.id: it for it in purchase.items if it.id is not None}
+    for n, src in enumerate(data.items, start=1):
+        if not (src.category_id and src.subcategory_id):
+            continue
+        old = stored.get(src.id) if src.id is not None else None
+        if old is not None and (old.category_id, old.subcategory_id) == (src.category_id, src.subcategory_id):
+            continue
+        if old is not None and (tagged or {}).get(old.id, (0, 0))[0] > 0:
+            continue  # tagged line: reconcile() reports the (more relevant) lock instead
+        sub = await session.get(ProductSubcategory, src.subcategory_id)
+        if sub is not None and sub.category_id is not None and sub.category_id != src.category_id:
+            raise ValidationError(
+                f"Row {n}: Subcategory '{sub.name}' does not belong to the selected Category."
+            )
+
+
 # ---------------------------------------------------------------- change log
 async def _display(session: AsyncSession, field: str, value) -> str:
     if value is None or value == "":
@@ -370,6 +396,8 @@ async def validate_for_posting(session: AsyncSession, purchase: Purchase) -> Non
         problems.append("Purchase Invoice No is required")
     if purchase.transaction_date is None:
         problems.append("Transaction Date is required")
+    if purchase.credit_date is None:
+        problems.append("Credit Date is required")
     lines = purchase.active_items
     if not lines:
         problems.append("At least one purchase line is required")
@@ -378,6 +406,8 @@ async def validate_for_posting(session: AsyncSession, purchase: Purchase) -> Non
             problems.append(f"Line {it.line_no}: Qty (Pcs) must be greater than 0")
         if Decimal(it.gross_wt or 0) <= 0:
             problems.append(f"Line {it.line_no}: Gross Wt must be greater than 0")
+        if Decimal(it.purity or 0) <= 0:
+            problems.append(f"Line {it.line_no}: Purity % is required")
         if not it.category_id:
             problems.append(f"Line {it.line_no}: Category is required")
         if it.hsn_id and purchase.product_type_id:

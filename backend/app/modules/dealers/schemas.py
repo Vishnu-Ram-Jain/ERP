@@ -11,15 +11,18 @@ class LookupRef(BaseModel):
 
 
 class DealerBase(BaseModel):
+    # Trim input so a value of only spaces never satisfies a mandatory field.
+    model_config = ConfigDict(str_strip_whitespace=True)
     name: str = Field(min_length=1, max_length=150)
     short_code: str = Field(min_length=4, max_length=40, description="More than 3 characters")
-    type_id: int | None = None
-    metal_type_id: int | None = None
+    # Mandatory per dealers.md §3: Type, Metal/Product Type, Enrolment Date.
+    type_id: int
+    metal_type_id: int
     country_code: str = "+91"
     contact_number: str = Field(min_length=1, max_length=20)
     email: str = ""
     landline: str = ""
-    enroll_date: dt.date | None = None
+    enroll_date: dt.date
 
     credit_value: Decimal = Decimal("0")
     debit_value: Decimal = Decimal("0")

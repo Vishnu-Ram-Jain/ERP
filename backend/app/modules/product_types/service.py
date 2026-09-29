@@ -34,10 +34,8 @@ async def get_product_type(session: AsyncSession, pt_id: int) -> ProductType:
 async def _check_name_unique(
     session: AsyncSession, name: str, exclude_id: int | None = None
 ) -> None:
-    stmt = select(ProductType.id).where(
-        func.lower(ProductType.name) == name.lower(),
-        ProductType.is_deleted.is_(False),
-    )
+    # Matches the DB unique constraint, which also covers soft-deleted rows.
+    stmt = select(ProductType.id).where(func.lower(ProductType.name) == name.lower())
     if exclude_id is not None:
         stmt = stmt.where(ProductType.id != exclude_id)
     if (await session.execute(stmt)).scalar_one_or_none() is not None:

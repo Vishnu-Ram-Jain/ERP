@@ -11,6 +11,8 @@ class LookupRef(BaseModel):
 
 
 class CustomerBase(BaseModel):
+    # Trim input so a value of only spaces never satisfies a mandatory field.
+    model_config = ConfigDict(str_strip_whitespace=True)
     name: str = Field(min_length=1, max_length=150)
     mobile: str = Field(min_length=1, max_length=20)
     email: str = ""
@@ -74,6 +76,7 @@ class CustomerListRow(CustomerAggregates):
     address: str
     pincode: str
     home_country: str
+    id_proof: str
     dob: dt.date | None
     anniversary_date: dt.date | None
     crm_status: LookupRef | None = None

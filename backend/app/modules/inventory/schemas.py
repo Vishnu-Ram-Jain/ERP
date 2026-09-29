@@ -1,6 +1,8 @@
 import datetime as dt
 from decimal import Decimal
 
+from typing import Literal
+
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -89,6 +91,7 @@ class ProductListRow(BaseModel):
 
     id: int
     tag_number: str
+    receipt_number: str = ""
     inward_date: dt.date | None
     age_days: int = 0
     name: str
@@ -132,7 +135,6 @@ class ProductListRow(BaseModel):
 
 
 class ProductDetail(ProductListRow):
-    receipt_number: str
     purchase_item_id: int | None = None
     # Resolved live from the linked purchase line (source of truth).
     purchase_id: int | None = None
@@ -223,29 +225,30 @@ class ReceiptStatus(BaseModel):
 
 class TagItemInput(BaseModel):
     # Weight Details are captured per individual piece.
-    gross_wt: Decimal = Decimal("0")
-    mc: Decimal = Decimal("0")
-    mc_type: str = "/gm"  # /gm or /pcs
-    wastage: Decimal = Decimal("0")
-    wastage_type: str = "%"
-    piece_rate: Decimal = Decimal("0")
-    hm_charge: Decimal = Decimal("0")
-    hm_tax_pct: Decimal = Decimal("0")
+    gross_wt: Decimal = Field(gt=0, description="G.Wt of this one piece (> 0)")
+    mc: Decimal = Field(default=Decimal("0"), ge=0)
+    mc_type: Literal["/gm", "/pcs"] = "/gm"
+    wastage: Decimal = Field(default=Decimal("0"), ge=0)
+    wastage_type: Literal["%", "/gm", "/pcs"] = "%"
+    piece_rate: Decimal = Field(default=Decimal("0"), ge=0)
+    hm_charge: Decimal = Field(default=Decimal("0"), ge=0)
+    hm_tax_pct: Decimal = Field(default=Decimal("0"), ge=0, le=100)
 
 
 class TagRequest(BaseModel):
+    """Tag N pending pieces of one purchase line.
+
+    Product Type, Category, Subcategory, Section and Purity are NOT accepted from the
+    client: they are derived from the purchase line (source of truth). Any such keys
+    sent by older clients are ignored.
+    """
+
     receipt_no: str
     purchase_item_id: int
-    # Product Details (classification applied to every tagged piece)
-    product_type_id: int | None = None
-    category_id: int | None = None
-    subcategory_id: int | None = None
-    purity_id: int | None = None
-    section_id: int | None = None
     inward_type_id: int | None = None
     is_stone_product: bool = False
-    stone_wt: Decimal = Decimal("0")
-    stone_cost: Decimal = Decimal("0")
+    stone_wt: Decimal = Field(default=Decimal("0"), ge=0)
+    stone_cost: Decimal = Field(default=Decimal("0"), ge=0)
     product_video: str = ""
     items: list[TagItemInput] = Field(min_length=1)
 

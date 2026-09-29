@@ -1,0 +1,187 @@
+"""Regression tests for defects found in the QA / validation phase (2026-09-30).
+
+Each test pins one verified bug so it can't silently come back.
+"""
+import asyncio
+import uuid
+
+import pytest
+
+from tests._required import dealer_required
+
+pytestmark = pytest.mark.asyncio
+
+
+def _h(t):
+    return {"Authorization": f"Bearer {t}"}
+
+
+async def _ctx(client, h):
+    types = {t["name"]: t["id"] for t in (await client.get("/api/product-types", headers=h)).json()}
+    run = uuid.uuid4().hex[:5].upper()
+    cat_a = (await client.post("/api/product-categories", headers=h,
+                               json={"name": f"RG A {run}", "product_type_id": types["Silver"]})).json()["id"]
+    cat_b = (await client.post("/api/product-categories", headers=h,
+                               json={"name": f"RG B {run}", "product_type_id": types["Silver"]})).json()["id"]
+    sub_a = (await client.post("/api/product-subcategories", headers=h, json={
+        "name": f"RG SubA {run}", "category_id": cat_a, "product_type_id": types["Silver"], "tag_prefix": "RGA"})).json()["id"]
+    sub_b = (await client.post("/api/product-subcategories", headers=h, json={
+        "name": f"RG SubB {run}", "category_id": cat_b, "product_type_id": types["Silver"], "tag_prefix": "RGB"})).json()["id"]
+    dealers = (await client.get("/api/dealers?page_size=5", headers=h)).json()["items"]
+    if not dealers:
+        await client.post("/api/dealers", headers=h, json={
+            "name": "RG Dealer", "short_code": "RGD" + run, "contact_number": "9000000009",
+            **await dealer_required(client, h)})
+        dealers = (await client.get("/api/dealers?page_size=5", headers=h)).json()["items"]
+    sections = (await client.get("/api/product-sections", headers=h)).json()
+    return dict(types=types, cat_a=cat_a, cat_b=cat_b, sub_a=sub_a, sub_b=sub_b,
+                dealer=dealers[0]["id"], sections=[s["id"] for s in sections])
+
+
+def _line(c, pcs=10, gross="100", purity="92.5", **kw):
+    return {"category_id": c["cat_a"], "subcategory_id": c["sub_a"],
+            "section_id": c["sections"][0] if c["sections"] else None, "pcs": pcs, "gross_wt": gross,
+            "net_wt": "0", "purity": purity, "calc_type": "Touch in %", "touch_pct": purity, **kw}
+
+
+def _payload(c, lines=None, **hdr):
+    return {"invoice_no": "RG-1", "dealer_id": c["dealer"], "product_type_id": c["types"]["Silver"],
+            "received_type": "Direct Purchase", "txn_type": "Metal", "business_model": "Credit",
+            "cr_days": 0, "credit_date": "2026-09-30", "transaction_date": "2026-09-30",
+            "bill_value_by": "Net Weight & Value", "current_rate": "90",
+            "items": lines or [_line(c)], **hdr}
+
+
+async def _posted(client, h, c, **kw):
+    d = (await client.post("/api/purchases", headers=h, json=_payload(c, **kw))).json()
+    r = await client.post(f"/api/purchases/{d['id']}/post", headers=h)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _tag_body(p, items, **extra):
+    return {"receipt_no": p["receipt_no"], "purchase_item_id": p["items"][0]["id"], "items": items, **extra}
+
+
+async def test_tagging_classification_comes_from_purchase_line(client, admin_token):
+    h = _h(admin_token)
+    c = await _ctx(client, h)
+    p = await _posted(client, h, c)
+    purities = (await client.get("/api/metal-rates/purities", headers=h)).json()
+    p70 = next(x["id"] for x in purities if x["label"] == "70" and x["product_type"]["id"] == c["types"]["Silver"])
+    other_section = c["sections"][1] if len(c["sections"]) > 1 else None
+    r = await client.post("/api/inventory/tag", headers=h, json=_tag_body(
+        p, [{"gross_wt": "5"}], category_id=c["cat_b"], subcategory_id=c["sub_b"],
+        product_type_id=c["types"]["Silver Articles"], purity_id=p70, section_id=other_section))
+    assert r.status_code == 201, r.text
+    pid = r.json()["created"][0]["id"]
+    from sqlalchemy import select
+
+    from app.core.database import AsyncSessionLocal
+    from app.modules.inventory.models import Product
+    async with AsyncSessionLocal() as s:  # the STORED row, not the overlaid view
+        prod = (await s.execute(select(Product).where(Product.id == pid))).scalar_one()
+        assert (prod.category_id, prod.subcategory_id) == (c["cat_a"], c["sub_a"])
+        assert prod.product_type_id == c["types"]["Silver"]
+        assert prod.section_id == (c["sections"][0] if c["sections"] else None)
+        assert prod.purity_id != p70 and prod.tag_number.startswith("RGA-925-")
+
+
+async def test_tagging_rejects_line_purity_missing_from_master(client, admin_token):
+    h = _h(admin_token)
+    c = await _ctx(client, h)
+    p = await _posted(client, h, c, lines=[_line(c, purity="33.3")])
+    r = await client.post("/api/inventory/tag", headers=h, json=_tag_body(p, [{"gross_wt": "5"}]))
+    assert r.status_code == 422 and "Purity master" in r.json()["message"]
+
+
+@pytest.mark.parametrize("item", [
+    {"gross_wt": "0"}, {"gross_wt": "-2"}, {"gross_wt": "2", "mc_type": "flat"},
+    {"gross_wt": "2", "wastage_type": "bad"}, {"gross_wt": "2", "hm_tax_pct": "150"},
+    {"gross_wt": "2", "mc": "-1"},
+])
+async def test_tag_weight_details_validated_server_side(client, admin_token, item):
+    h = _h(admin_token)
+    c = await _ctx(client, h)
+    p = await _posted(client, h, c)
+    r = await client.post("/api/inventory/tag", headers=h, json=_tag_body(p, [{"gross_wt": "5"}, item]))
+    assert r.status_code == 422, r.text
+    st = (await client.get(f"/api/inventory/receipt/{p['receipt_no']}", headers=h)).json()
+    assert st["tagged_qty"] == 0  # whole batch rejected, nothing saved
+
+
+async def test_concurrent_tagging_never_over_tags(client, admin_token):
+    h = _h(admin_token)
+    c = await _ctx(client, h)
+    p = await _posted(client, h, c, lines=[_line(c, pcs=5, gross="50")])
+    body = _tag_body(p, [{"gross_wt": "5"}, {"gross_wt": "5"}])
+    rs = await asyncio.gather(*[client.post("/api/inventory/tag", headers=h, json=body) for _ in range(6)])
+    codes = sorted(r.status_code for r in rs)
+    st = (await client.get(f"/api/inventory/receipt/{p['receipt_no']}", headers=h)).json()
+    assert st["tagged_qty"] <= 5, codes
+    assert set(codes) <= {201, 409}, codes
+    assert st["tagged_qty"] == 2 * codes.count(201)
+
+
+async def test_concurrent_posting_issues_unique_receipts(client, admin_token):
+    h = _h(admin_token)
+    c = await _ctx(client, h)
+    drafts = [(await client.post("/api/purchases", headers=h, json=_payload(c))).json() for _ in range(6)]
+    rs = await asyncio.gather(*[client.post(f"/api/purchases/{d['id']}/post", headers=h) for d in drafts])
+    assert [r.status_code for r in rs] == [200] * 6, [r.text for r in rs if r.status_code != 200]
+    receipts = [r.json()["receipt_no"] for r in rs]
+    assert len(set(receipts)) == 6
+
+
+@pytest.mark.parametrize("over,needle", [
+    ({"items": "purity"}, "Purity"), ({"credit_date": None}, "Credit Date")])
+async def test_posting_requires_purity_and_credit_date(client, admin_token, over, needle):
+    h = _h(admin_token)
+    c = await _ctx(client, h)
+    kw = {"lines": [_line(c, purity="0")]} if over.get("items") else {}
+    body = _payload(c, **kw)
+    if "credit_date" in over:
+        body["credit_date"] = None
+    d = (await client.post("/api/purchases", headers=h, json=body)).json()
+    r = await client.post(f"/api/purchases/{d['id']}/post", headers=h)
+    assert r.status_code == 422 and needle in r.json()["message"]
+
+
+async def test_subcategory_must_belong_to_category(client, admin_token):
+    h = _h(admin_token)
+    c = await _ctx(client, h)
+    r = await client.post("/api/purchases", headers=h, json=_payload(c, lines=[_line(c, subcategory_id=c["sub_b"])]))
+    assert r.status_code == 422 and "does not belong" in r.json()["message"]
+
+
+async def test_deleted_dealer_short_code_is_clean_conflict(client, admin_token):
+    h = _h(admin_token)
+    code = "DEL" + uuid.uuid4().hex[:5].upper()
+    body = {"name": "Gone", "short_code": code, "contact_number": "9000000010", **await dealer_required(client, h)}
+    d = (await client.post("/api/dealers", headers=h, json=body)).json()
+    assert (await client.delete(f"/api/dealers/{d['id']}", headers=h)).status_code == 204
+    r = await client.post("/api/dealers", headers=h, json=body)
+    assert r.status_code == 409 and "deleted dealer" in r.json()["message"]
+
+
+@pytest.mark.parametrize("field", ["name", "mobile", "address", "pincode"])
+async def test_customer_mandatory_fields_reject_blank(client, admin_token, field):
+    h = _h(admin_token)
+    body = {"name": "Blank Test", "mobile": "9000000011", "address": "X", "pincode": "500089", field: "   "}
+    assert (await client.post("/api/customers", headers=h, json=body)).status_code == 422
+
+
+@pytest.mark.parametrize("field", ["type_id", "metal_type_id", "enroll_date"])
+async def test_dealer_mandatory_fields(client, admin_token, field):
+    h = _h(admin_token)
+    body = {"name": "M", "short_code": "MND" + uuid.uuid4().hex[:4], "contact_number": "9",
+            **await dealer_required(client, h)}
+    body.pop(field)
+    assert (await client.post("/api/dealers", headers=h, json=body)).status_code == 422
+
+
+@pytest.mark.parametrize("path", ["/api/inventory", "/api/purchases", "/api/customers", "/api/dealers"])
+async def test_list_paging_never_500(client, admin_token, path):
+    h = _h(admin_token)
+    assert (await client.get(f"{path}?page=2&page_size=50", headers=h)).status_code == 200
+    assert (await client.get(f"{path}?page=1&page_size=250", headers=h)).status_code == 422

@@ -49,7 +49,7 @@ async def list_inventory(
     sort_by: str | None = None,
     sort_dir: str = Query("desc", pattern="^(asc|desc)$"),
     page: int = Query(1, ge=1),
-    page_size: int = Query(20, ge=1, le=500),
+    page_size: int = Query(20, ge=1, le=200),
     status: str | None = Query("in_stock"),
     f_name: str | None = None,
     f_tag_number: str | None = None,

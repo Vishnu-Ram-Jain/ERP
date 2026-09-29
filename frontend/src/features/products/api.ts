@@ -166,7 +166,9 @@ export function useSubcategoryOptions() {
   return useQuery({
     queryKey: ["subcategory-options"],
     queryFn: async () =>
-      (await api.get<{ id: number; name: string }[]>("/product-subcategories")).data,
+      (await api.get<{ id: number; name: string; category: { id: number; name: string } | null }[]>(
+        "/product-subcategories",
+      )).data,
     staleTime: 60_000,
   });
 }

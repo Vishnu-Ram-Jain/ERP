@@ -201,6 +201,7 @@ async def list_inventory(
 
     columns = {
         "tag_number": Product.tag_number,
+        "receipt_number": Product.receipt_number,
         "name": Product.name,
         "inward_date": Product.inward_date,
         "huid": Product.huid,
@@ -213,7 +214,7 @@ async def list_inventory(
         stmt,
         columns,
         params,
-        search_fields=["tag_number", "name", "huid", "rfid_tag_number"],
+        search_fields=["tag_number", "receipt_number", "name", "huid", "rfid_tag_number"],
         filters=filters,
         default_sort=Product.inward_date.desc(),
     )
@@ -227,7 +228,7 @@ async def list_inventory(
         base = base.where(Product.status == status)
     base = apply_list_query(
         base, columns, ListParams(search=params.search, page=1, page_size=1),
-        search_fields=["tag_number", "name", "huid", "rfid_tag_number"], filters=filters,
+        search_fields=["tag_number", "receipt_number", "name", "huid", "rfid_tag_number"], filters=filters,
     )
     sub = base.subquery()
     agg = (
@@ -263,7 +264,7 @@ async def get_product(session: AsyncSession, product_id: int) -> Product:
 
 async def _check_tag_unique(session, tag: str, exclude_id: int | None = None) -> None:
     stmt = select(Product.id).where(
-        func.lower(Product.tag_number) == tag.lower(), Product.is_deleted.is_(False)
+        func.lower(Product.tag_number) == tag.lower()  # voided tags are never reused
     )
     if exclude_id is not None:
         stmt = stmt.where(Product.id != exclude_id)

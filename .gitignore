@@ -34,3 +34,9 @@ Thumbs.db
 # DB backups / checkpoints
 backups/
 *.db.bak*
+
+# QA working files (regenerated on each run)
+backend/qa/qa.db
+backend/qa/*.log
+backend/qa/results.json
+backend/qa/matrix.md

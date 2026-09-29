@@ -83,7 +83,7 @@ export function InventoryListPage() {
   }
 
   const columns: DataColumn<Product>[] = [
-    { key: "sno", title: "S.No", alwaysVisible: true, width: 60, render: (_r, i) => (query.page - 1) * query.pageSize + i + 1 },
+    { key: "sno", title: "S.No", alwaysVisible: true, width: 60, render: (_r, i) => i + 1 },
     {
       key: "action", title: "Action", alwaysVisible: true, width: 72,
       render: (row) => {
@@ -96,6 +96,7 @@ export function InventoryListPage() {
     },
     { key: "inward_date", title: "Inward Date", sorter: true, render: (r) => d(r.inward_date), exportValue: (r) => d(r.inward_date) },
     { key: "tag_number", title: "Tag Number", sorter: true, render: (r) => <Link to={`/products/products/inventory/${r.id}/view`}>{r.tag_number}</Link>, exportValue: (r) => r.tag_number },
+    { key: "receipt_number", title: "Receipt No", render: (r) => r.receipt_number || "—", exportValue: (r) => r.receipt_number },
     { key: "age_days", title: "Age(D)", dataIndex: "age_days", width: 70 },
     { key: "name", title: "Product Name", sorter: true, dataIndex: "name", width: 180 },
     { key: "pcs", title: "Pcs", dataIndex: "pcs", align: "right" },
@@ -152,7 +153,7 @@ export function InventoryListPage() {
         onQueryChange={setQuery}
         search={search}
         onSearchChange={(v) => { setSearch(v); setQuery((q) => ({ ...q, page: 1 })); }}
-        searchPlaceholder="Search tag, name, HUID…"
+        searchPlaceholder="Search tag, receipt no, name, HUID…"
         exportName="inventory"
         leftToolbar={
           <Space wrap>

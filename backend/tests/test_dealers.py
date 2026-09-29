@@ -3,6 +3,8 @@ import re
 
 import pytest
 
+from tests._required import dealer_required
+
 pytestmark = pytest.mark.asyncio
 
 
@@ -41,6 +43,7 @@ async def test_create_dealer_generates_unique_id(client, admin_token):
         "id_proof_number": "TS1420110062821",
         "state": "Telangana",
         "district": "Hyderabad",
+        "enroll_date": "2026-09-13",
     }
     resp = await client.post("/api/dealers", headers=headers, json=payload)
     assert resp.status_code == 201, resp.text
@@ -67,7 +70,7 @@ async def test_short_code_unique(client, admin_token):
     headers = await _auth(admin_token)
     types, _, _ = await _refs(client, headers)
     base = {"name": "Dup", "short_code": "DUPCODE", "contact_number": "9111111111",
-            "type_id": types[0]["id"]}
+            **await dealer_required(client, headers)}
     r1 = await client.post("/api/dealers", headers=headers, json=base)
     assert r1.status_code == 201
     r2 = await client.post("/api/dealers", headers=headers, json=base)
@@ -80,7 +83,7 @@ async def test_dealer_list_totals_and_filter(client, admin_token):
     await client.post(
         "/api/dealers", headers=headers,
         json={"name": "Karnataka Metals", "short_code": "KAR01",
-              "contact_number": "9000000001", "type_id": types[0]["id"],
+              "contact_number": "9000000001", **await dealer_required(client, headers),
               "state": "Karnataka", "credit_value": "1000.00"},
     )
     listing = (await client.get("/api/dealers", headers=headers)).json()
@@ -98,14 +101,14 @@ async def test_dealer_update_and_delete(client, admin_token):
         await client.post(
             "/api/dealers", headers=headers,
             json={"name": "Temp Dealer", "short_code": "TMPD1",
-                  "contact_number": "9222222222", "type_id": types[0]["id"]},
+                  "contact_number": "9222222222", **await dealer_required(client, headers)},
         )
     ).json()
     did = created["id"]
     upd = await client.put(
         f"/api/dealers/{did}", headers=headers,
         json={"name": "Temp Dealer 2", "short_code": "TMPD1",
-              "contact_number": "9222222222", "type_id": types[0]["id"]},
+              "contact_number": "9222222222", **await dealer_required(client, headers)},
     )
     assert upd.status_code == 200
     assert upd.json()["name"] == "Temp Dealer 2"

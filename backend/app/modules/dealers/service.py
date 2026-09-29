@@ -31,14 +31,14 @@ _SCALAR_FIELDS = [
 async def _check_short_code_unique(
     session: AsyncSession, short_code: str, exclude_id: int | None = None
 ) -> None:
-    stmt = select(Dealer.id).where(
-        func.lower(Dealer.short_code) == short_code.lower(),
-        Dealer.is_deleted.is_(False),
-    )
+    # Matches the DB unique constraint, which also covers soft-deleted dealers.
+    stmt = select(Dealer.id, Dealer.is_deleted).where(func.lower(Dealer.short_code) == short_code.lower())
     if exclude_id is not None:
         stmt = stmt.where(Dealer.id != exclude_id)
-    if (await session.execute(stmt)).scalar_one_or_none() is not None:
-        raise ConflictError(f"Short code '{short_code}' is already in use")
+    hit = (await session.execute(stmt)).first()
+    if hit is not None:
+        extra = " by a deleted dealer" if hit.is_deleted else ""
+        raise ConflictError(f"Short code '{short_code}' is already in use{extra}")
 
 
 async def list_dealers(

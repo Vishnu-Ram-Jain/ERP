@@ -4,10 +4,29 @@
     {
       "name": "silvix-frontend",
       "runtimeExecutable": "npm",
-      "runtimeArgs": ["run", "dev"],
+      "runtimeArgs": [
+        "run",
+        "dev"
+      ],
       "cwd": "frontend",
       "port": 5173,
       "autoPort": false
+    },
+    {
+      "name": "silvix-frontend-qa",
+      "runtimeExecutable": "npx",
+      "runtimeArgs": [
+        "vite",
+        "--port",
+        "5174",
+        "--strictPort"
+      ],
+      "cwd": "frontend",
+      "port": 5174,
+      "autoPort": false,
+      "env": {
+        "SILVIX_API": "http://localhost:8001"
+      }
     }
   ]
 }

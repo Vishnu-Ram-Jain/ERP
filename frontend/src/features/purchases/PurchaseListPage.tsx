@@ -69,7 +69,7 @@ export function PurchaseListPage() {
   );
 
   const columns: DataColumn<Purchase>[] = [
-    { key: "sno", title: "S.No", alwaysVisible: true, width: 60, render: (_r, i) => (query.page - 1) * query.pageSize + i + 1 },
+    { key: "sno", title: "S.No", alwaysVisible: true, width: 60, render: (_r, i) => i + 1 },
     {
       key: "action", title: "Action", alwaysVisible: true, width: 72,
       render: (row) => {

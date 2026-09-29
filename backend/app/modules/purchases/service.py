@@ -12,7 +12,9 @@ from sqlalchemy.orm import aliased, selectinload
 
 from app.audit.service import record_audit
 from app.common.list_query import ListParams, apply_list_query, paginate
+from app.common.locking import lock_row
 from app.core.exceptions import ConflictError, PermissionDeniedError, ValidationError
+from app.modules.branches.models import Branch
 from app.modules.dealers.models import Dealer
 from app.modules.purchases import lifecycle
 from app.modules.inventory.models import Product
@@ -346,6 +348,7 @@ async def create_purchase(
         created_by=actor_user_id, updated_by=actor_user_id,
     )
     purchase.items = []
+    await lifecycle.validate_classification(session, purchase, data)
     lifecycle.reconcile(purchase, data, {}, locked=False)
     await _recompute(session, purchase)
     session.add(purchase)
@@ -370,6 +373,7 @@ async def update_draft(
             "Only an authorised user can amend it."
         )
     tagged = await lifecycle.tagged_for(session, purchase)
+    await lifecycle.validate_classification(session, purchase, data, tagged)
     lifecycle.reconcile(purchase, data, tagged, locked=False)
     await _recompute(session, purchase)
     purchase.updated_by = actor_user_id
@@ -389,6 +393,9 @@ async def post_purchase(
     if purchase.status == STATUS_POSTED:
         raise ConflictError(f"Purchase is already posted as {purchase.receipt_no}.")
     await lifecycle.validate_for_posting(session, purchase)
+    # Serialise Receipt No issuance per branch: without this, simultaneous posts read
+    # the same max sequence and collide on the unique constraint.
+    await lock_row(session, Branch, purchase.branch_id, "code")
     receipt_no = await _next_receipt_no(session, branch_code, purchase.transaction_date)
     await lifecycle.post(session, purchase, actor=actor_user_id, receipt_no=receipt_no)
     await record_audit(
@@ -411,6 +418,7 @@ async def amend_purchase(
         )
     tagged = await lifecycle.tagged_for(session, purchase)
     before = lifecycle.snapshot_totals(purchase)
+    await lifecycle.validate_classification(session, purchase, data, tagged)
     changes = lifecycle.reconcile(purchase, data, tagged, locked=True)
     if not changes:
         raise ValidationError("No changes to amend.")

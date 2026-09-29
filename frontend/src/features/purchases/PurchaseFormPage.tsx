@@ -184,6 +184,11 @@ export function PurchaseFormPage() {
   const removeRow = (key: string) =>
     setRows((rs) => (rs.length > 1 ? rs.filter((r) => r.key !== key || r.tagged_qty > 0) : rs));
   const isLocked = (r: Row, f: string) => r.locked.includes(f);
+  // A Subcategory must belong to its row's Category (enforced by the backend too).
+  const subsFor = (catId: number | null) =>
+    (subcategories ?? []).filter((s) => catId == null || !s.category || s.category.id === catId);
+  const subOf = (subId: number | null, catId: number | null) =>
+    subId != null && subsFor(catId).some((s) => s.id === subId) ? subId : null;
 
   const dealerShort = (dealers ?? []).find((dl) => dl.id === dealerId)?.short_code ?? "";
 
@@ -308,8 +313,8 @@ export function PurchaseFormPage() {
     { title: "#", width: 38, fixed: "left" as const, render: (_v: unknown, _r: Row, i: number) => i + 1 },
     ...(isPosted || isCancelled ? [taggedCol] : []),
     { title: "HSN", width: 150, render: (_v: unknown, r: Row) => <Select showSearch optionFilterProp="label" placeholder={productTypeId ? "HSN" : "Select Product Type"} style={{ width: 140 }} allowClear value={r.hsn_id ?? undefined} options={hsnOptions} notFoundContent={productTypeId ? "No HSN for this type" : "Select Product Type first"} onChange={(v) => setCell(r.key, { hsn_id: v ?? null })} /> },
-    { title: "Category", width: 140, render: (_v: unknown, r: Row) => <Select showSearch optionFilterProp="label" placeholder="Category" style={{ width: 130 }} disabled={isLocked(r, "category_id")} allowClear value={r.category_id ?? undefined} options={opt(categories)} onChange={(v) => setCell(r.key, { category_id: v ?? null })} /> },
-    { title: "Subcategory", width: 140, render: (_v: unknown, r: Row) => <Select showSearch optionFilterProp="label" placeholder="Sub" style={{ width: 130 }} disabled={isLocked(r, "subcategory_id")} allowClear value={r.subcategory_id ?? undefined} options={opt(subcategories)} onChange={(v) => setCell(r.key, { subcategory_id: v ?? null })} /> },
+    { title: "Category", width: 140, render: (_v: unknown, r: Row) => <Select showSearch optionFilterProp="label" placeholder="Category" style={{ width: 130 }} disabled={isLocked(r, "category_id")} allowClear value={r.category_id ?? undefined} options={opt(categories)} onChange={(v) => setCell(r.key, { category_id: v ?? null, subcategory_id: subOf(r.subcategory_id, v ?? null) })} /> },
+    { title: "Subcategory", width: 140, render: (_v: unknown, r: Row) => <Select showSearch optionFilterProp="label" placeholder="Sub" style={{ width: 130 }} disabled={isLocked(r, "subcategory_id")} allowClear value={r.subcategory_id ?? undefined} options={opt(subsFor(r.category_id))} onChange={(v) => setCell(r.key, { subcategory_id: v ?? null })} /> },
     { title: "Section", width: 140, render: (_v: unknown, r: Row) => <Select showSearch optionFilterProp="label" placeholder="Section" style={{ width: 130 }} allowClear value={r.section_id ?? undefined} options={opt(sections)} onChange={(v) => setCell(r.key, { section_id: v ?? null })} /> },
     { title: "Pcs*", width: 66, render: (_v: unknown, r: Row) => <InputNumber min={r.tagged_qty} style={{ width: 60 }} value={r.pcs} onChange={(v) => setCell(r.key, { pcs: n(v) })} /> },
     { title: "Gross Wt*", width: 90, render: (_v: unknown, r: Row) => <InputNumber min={r.tagged_g_wt} step={0.001} style={{ width: 82 }} value={r.gross_wt} onChange={(v) => setCell(r.key, { gross_wt: n(v) })} /> },

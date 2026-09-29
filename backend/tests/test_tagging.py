@@ -1,6 +1,8 @@
 """Tests for receipt-based inventory tagging."""
 import pytest
 
+from tests._required import dealer_required
+
 pytestmark = pytest.mark.asyncio
 
 
@@ -13,7 +15,8 @@ async def _ensure_dealer(client, h) -> int:
     if dealers:
         return dealers[0]["id"]
     r = await client.post("/api/dealers", headers=h, json={
-        "name": "Tag Dealer", "short_code": "TAGDLR", "contact_number": "9000000000"})
+        "name": "Tag Dealer", "short_code": "TAGDLR", "contact_number": "9000000000",
+        **await dealer_required(client, h)})
     return r.json()["id"]
 
 
@@ -26,10 +29,12 @@ async def _make_purchase(client, h, *, pcs=10, gross="100.000"):
     payload = {
         "invoice_no": "INV-TAG", "dealer_id": dealer, "product_type_id": silver,
         "received_type": "Direct Purchase", "txn_type": "Metal", "business_model": "Credit",
-        "cr_days": 0, "transaction_date": "2026-02-02", "bill_value_by": "Net Weight & Value",
+        "cr_days": 0, "transaction_date": "2026-02-02", "credit_date": "2026-02-02", "bill_value_by": "Net Weight & Value",
         "current_rate": "90", "tds_applicable_amt": "0",
         "items": [{
-            "category_id": cats[0]["id"], "subcategory_id": subs[0]["id"] if subs else None,
+            # a subcategory must belong to its category
+            "category_id": (subs[0]["category"] or {}).get("id") or cats[0]["id"] if subs else cats[0]["id"],
+            "subcategory_id": subs[0]["id"] if subs else None,
             "pcs": pcs, "gross_wt": gross, "net_wt": "0", "purity": "92.5",
             "calc_type": "Touch in %", "touch_pct": "92.5", "rate_per_gram": "90",
         }],
