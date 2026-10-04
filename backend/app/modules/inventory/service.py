@@ -3,12 +3,13 @@ import datetime as dt
 import re
 from decimal import Decimal
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from app.audit.service import record_audit
 from app.common.list_query import ListParams, apply_list_query, paginate
+from app.common.locking import lock_row
 from app.core.exceptions import ConflictError, NotFoundError, ValidationError
 from app.modules.dealers.models import Dealer
 from app.modules.inventory.models import Product
@@ -136,6 +137,10 @@ async def build_detail(session: AsyncSession, product: Product) -> "ProductDetai
     detail.age_days = _age_days(product.inward_date)
     detail.added_by_name = names.get(product.created_by, "")
     detail.updated_by_name = names.get(product.updated_by, "")
+    if product.status == STATUS_VOIDED and product.voided_by:
+        detail.voided_by_name = (await _user_names(session, {product.voided_by})).get(
+            product.voided_by, ""
+        )
     if product.purchase_item_id:
         await _overlay_purchase(session, product, detail)
     return detail
@@ -169,12 +174,19 @@ async def _overlay_purchase(session: AsyncSession, product: Product, detail) -> 
         detail.subcategory = NameRef(id=item.subcategory.id, name=item.subcategory.name)
 
 
+def _visible(include_voided: bool):
+    """Live rows; optionally also voided pieces (kept for traceability, never stock)."""
+    live = Product.is_deleted.is_(False)
+    return or_(live, Product.status == STATUS_VOIDED) if include_voided else live
+
+
 async def get_by_tag(session: AsyncSession, tag_number: str) -> Product:
+    """Find the Asset: live pieces and voided ones (shown read-only as VOIDED)."""
     p = (
         await session.execute(
             select(Product).where(
                 func.lower(Product.tag_number) == tag_number.strip().lower(),
-                Product.is_deleted.is_(False),
+                _visible(True),
             )
         )
     ).scalar_one_or_none()
@@ -251,10 +263,12 @@ async def list_inventory(
     return rows, result.total, summary
 
 
-async def get_product(session: AsyncSession, product_id: int) -> Product:
+async def get_product(
+    session: AsyncSession, product_id: int, *, include_voided: bool = False
+) -> Product:
     p = (
         await session.execute(
-            select(Product).where(Product.id == product_id, Product.is_deleted.is_(False))
+            select(Product).where(Product.id == product_id, _visible(include_voided))
         )
     ).scalar_one_or_none()
     if p is None:
@@ -318,6 +332,9 @@ STATUS_IN_STOCK = "in_stock"
 # Retired because its purchase was cancelled (goods reversed to the dealer). The row,
 # its Tag Number and its purchase_item_id link are kept for history; never reused.
 STATUS_REVERSED = "reversed"
+# Voided by a user (entered wrongly). Soft-deleted too, so it never counts as stock or
+# as Tagged on its purchase line; the Tag Number is retired and never reused.
+STATUS_VOIDED = "voided"
 
 
 def is_tagged(product: Product) -> bool:
@@ -330,7 +347,7 @@ async def reject_update(session: AsyncSession, product_id: int, what: str = "edi
     Purchase-derived data changes only through an authorised, audited purchase
     amendment; a piece entered wrongly is voided (``delete_product``) and re-tagged.
     """
-    product = await get_product(session, product_id)
+    product = await get_product(session, product_id, include_voided=True)
     if is_tagged(product):
         raise ConflictError(
             f"Inventory item {product.tag_number} is tagged and read-only; it cannot be {what}. "
@@ -349,13 +366,20 @@ async def delete_product(
     reason = (reason or "").strip()
     if len(reason) < 5:
         raise ValidationError("A reason (at least 5 characters) is required to void an inventory item.")
-    product = await get_product(session, product_id)
+    await lock_row(session, Product, product_id)
+    product = await get_product(session, product_id, include_voided=True)
     if product.status != STATUS_IN_STOCK:
         raise ConflictError(
             f"Inventory item {product.tag_number} is '{product.status}' and cannot be voided."
         )
+    before_status = product.status
+    now = dt.datetime.now(dt.timezone.utc)
+    product.status = STATUS_VOIDED
+    product.voided_at = now
+    product.voided_by = actor_user_id
+    product.void_reason = reason
     product.is_deleted = True
-    product.deleted_at = dt.datetime.now(dt.timezone.utc)
+    product.deleted_at = now
     product.updated_by = actor_user_id
     await record_audit(
         session, actor_user_id=actor_user_id, action="void",
@@ -364,9 +388,9 @@ async def delete_product(
             "tag": product.tag_number, "name": product.name,
             "receipt_number": product.receipt_number,
             "purchase_item_id": product.purchase_item_id,
-            "gross_wt": str(product.gross_wt), "status": product.status,
+            "gross_wt": str(product.gross_wt), "status": before_status,
         },
-        after={"reason": reason},
+        after={"reason": reason, "status": STATUS_VOIDED},
     )
     await session.commit()
 

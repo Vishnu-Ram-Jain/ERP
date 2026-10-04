@@ -107,7 +107,7 @@ async def get_product(
     session: AsyncSession = Depends(get_session),
     _: User = Depends(CAN_READ),
 ):
-    p = await service.get_product(session, product_id)
+    p = await service.get_product(session, product_id, include_voided=True)
     return await service.build_detail(session, p)
 
 
@@ -139,7 +139,8 @@ async def delete_product(
     session: AsyncSession = Depends(get_session),
     user: User = Depends(CAN_DELETE),
 ):
-    """Void a piece (soft delete, reason required, only while in stock)."""
+    """Void a piece: status 'voided' + reason/user/time, only while in stock. The row
+    stays for traceability (Find the Asset) but never counts as stock again."""
     await service.delete_product(session, product_id, user.id, reason=reason)
 
 

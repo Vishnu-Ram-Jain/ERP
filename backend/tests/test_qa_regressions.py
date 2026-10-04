@@ -185,3 +185,51 @@ async def test_list_paging_never_500(client, admin_token, path):
     h = _h(admin_token)
     assert (await client.get(f"{path}?page=2&page_size=50", headers=h)).status_code == 200
     assert (await client.get(f"{path}?page=1&page_size=250", headers=h)).status_code == 422
+
+
+# --- UAT phase (2026-10-04): voided tags stay traceable, never stock, never reused ---
+
+async def test_voided_tag_is_traceable_read_only_and_never_reused(client, admin_token):
+    h = _h(admin_token)
+    c = await _ctx(client, h)
+    p = await _posted(client, h, c)
+    created = (await client.post("/api/inventory/tag", headers=h, json=_tag_body(
+        p, [{"gross_wt": "5"}, {"gross_wt": "6"}]))).json()["created"]
+    victim, keeper = created[0], created[1]
+    tag = victim["tag_number"]
+
+    r = await client.delete(f"/api/inventory/{victim['id']}?reason=Wrong piece weighed", headers=h)
+    assert r.status_code == 204
+
+    # Find the Asset still finds it, clearly VOIDED, with who/when/why.
+    a = await client.get(f"/api/inventory/asset/{tag}", headers=h)
+    assert a.status_code == 200, a.text
+    a = a.json()
+    assert a["status"] == "voided" and a["void_reason"] == "Wrong piece weighed"
+    assert a["voided_by_name"] and a["voided_at"]
+    assert a["purchase_item_id"] == p["items"][0]["id"] and a["receipt_number"] == p["receipt_no"]
+
+    # Read-only and terminal: no edit, no image, no second void.
+    assert (await client.put(f"/api/inventory/{victim['id']}", headers=h, json={})).status_code == 409
+    assert (await client.patch(f"/api/inventory/{victim['id']}", headers=h, json={})).status_code == 409
+    again = await client.delete(f"/api/inventory/{victim['id']}?reason=Second attempt", headers=h)
+    assert again.status_code == 409 and "voided" in again.json()["message"]
+
+    # Not stock: absent from the inventory list, and no longer counted as Tagged.
+    rows = (await client.get(f"/api/inventory?search={tag}", headers=h)).json()["items"]
+    assert rows == []
+    st = (await client.get(f"/api/inventory/receipt/{p['receipt_no']}", headers=h)).json()
+    assert (st["tagged_qty"], st["pending_qty"]) == (1, 9)
+
+    # The Tag Number is never reused — neither by re-tagging nor by a direct entry.
+    retag = (await client.post("/api/inventory/tag", headers=h, json=_tag_body(
+        p, [{"gross_wt": "5"}]))).json()["created"][0]
+    assert retag["tag_number"] != tag
+    dup = await client.post("/api/inventory", headers=h, json={"name": "Reuse", "gross_wt": "1", "tag_number": tag})
+    assert dup.status_code == 409
+
+    # A voided piece does not block cancelling the purchase, and stays voided after it.
+    r = await client.post(f"/api/purchases/{p['id']}/cancel", headers=h, json={"reason": "Dealer took goods back"})
+    assert r.status_code == 200, r.text
+    assert (await client.get(f"/api/inventory/asset/{tag}", headers=h)).json()["status"] == "voided"
+    assert (await client.get(f"/api/inventory/asset/{keeper['tag_number']}", headers=h)).json()["status"] == "reversed"

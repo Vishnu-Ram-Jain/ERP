@@ -70,6 +70,9 @@ export interface Product {
   created_at?: string;
   updated_at?: string;
   updated_by_name?: string;
+  voided_at?: string | null;
+  voided_by_name?: string;
+  void_reason?: string;
 }
 
 export interface Summary {

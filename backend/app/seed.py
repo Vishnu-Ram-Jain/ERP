@@ -18,6 +18,8 @@ from app.modules.hsn_codes.models import HsnCode
 from app.modules.product_categories.models import ProductCategory
 from app.modules.product_labels.models import ProductLabel
 from app.modules.product_sections.models import ProductSection
+from app.modules.product_specifications.models import ProductSpecification
+from app.modules.product_subcategories.models import ProductSubcategory
 from app.modules.product_types.models import ProductType
 from app.modules.taxes.models import Tax
 from app.rbac.models import Permission, Role, User
@@ -55,6 +57,19 @@ CATEGORIES: list[tuple[str, str, str]] = [
     ("AGARBATHI STANDS", "Silver Articles", "SILVER ARTICLES - 71061000"),
     ("LINKS", "Silver", "Silver Jewellery - 711311"),
     ("HOOKS", "Silver", "Silver Jewellery - 711311"),
+]
+
+# Subcategories (name, category, product type, tag prefix, short code) — the tag
+# prefix drives Tag Numbers, so tagging needs at least these.
+SUBCATEGORIES: list[tuple[str, str, str, str, str]] = [
+    ("Bar Silver", "BAR SILVER", "Silver", "SBB", "BSe"),
+    ("Silver Photo Frame", "SILVER PHOTO FRAME", "Silver Articles", "SSS", "SFS"),
+]
+
+# Product specifications (name, value, subcategory)
+SPECIFICATIONS: list[tuple[str, str, str]] = [
+    ("SIZE 1.14", "1.14", "Bar Silver"),
+    ("SIZE 2.16", "2.16", "Bar Silver"),
 ]
 
 # Tax master — the GST rows the HSN "Tax" dropdown offers: (type, rate, purpose).
@@ -247,6 +262,27 @@ async def _seed_categories(session, types: dict[str, ProductType]) -> None:
     await session.flush()
 
 
+async def _seed_subcategories(session, types: dict[str, ProductType]) -> None:
+    if (await session.execute(select(ProductSubcategory.id).limit(1))).first():
+        return
+    cats = {c.name: c for c in (await session.execute(select(ProductCategory))).scalars()}
+    subs: dict[str, ProductSubcategory] = {}
+    for name, cat_name, type_name, prefix, short in SUBCATEGORIES:
+        sub = ProductSubcategory(
+            name=name, category_id=cats[cat_name].id, product_type_id=types[type_name].id,
+            tag_prefix=prefix, short_code=short, description=name,
+        )
+        session.add(sub)
+        subs[name] = sub
+    await session.flush()
+    for spec_name, value, sub_name in SPECIFICATIONS:
+        sub = subs[sub_name]
+        session.add(ProductSpecification(
+            name=spec_name, value=value, product_type_id=sub.product_type_id, subcategory_id=sub.id,
+        ))
+    await session.flush()
+
+
 async def _seed_taxes(session) -> None:
     existing = {
         t.label for t in (await session.execute(select(Tax))).scalars()
@@ -330,6 +366,7 @@ async def seed() -> None:
         await _seed_purities(session, types)
         await _seed_metal_standards(session, types)
         await _seed_categories(session, types)
+        await _seed_subcategories(session, types)
         await _seed_product_labels(session)
         await _seed_lookups(session)
         await _seed_taxes(session)

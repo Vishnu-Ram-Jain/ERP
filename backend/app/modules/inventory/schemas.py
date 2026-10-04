@@ -156,6 +156,10 @@ class ProductDetail(ProductListRow):
     landscape_image_path: str
     allow_ecatalogue: bool
     reason_for_edit: str
+    # Void record (status 'voided')
+    voided_at: dt.datetime | None = None
+    voided_by_name: str = ""
+    void_reason: str = ""
 
 
 class InventorySummary(BaseModel):

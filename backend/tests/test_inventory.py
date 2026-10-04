@@ -96,7 +96,11 @@ async def test_void_requires_reason(client, admin_token):
     assert (await client.delete(f"/api/inventory/{pid}", headers=h)).status_code == 422
     dele = await client.delete(f"/api/inventory/{pid}?reason=Tagged by mistake", headers=h)
     assert dele.status_code == 204
-    assert (await client.get(f"/api/inventory/{pid}", headers=h)).status_code == 404
+    # Voided pieces stay viewable (read-only) for traceability, but are no longer stock.
+    v = (await client.get(f"/api/inventory/{pid}", headers=h)).json()
+    assert v["status"] == "voided" and v["void_reason"] == "Tagged by mistake"
+    listed = (await client.get("/api/inventory?search=Void me", headers=h)).json()["items"]
+    assert pid not in [r["id"] for r in listed]
 
 
 async def test_direct_entry_cannot_claim_a_receipt(client, admin_token):

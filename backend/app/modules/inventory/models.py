@@ -9,6 +9,7 @@ from decimal import Decimal
 from sqlalchemy import (
     Boolean,
     Date,
+    DateTime,
     ForeignKey,
     Integer,
     Numeric,
@@ -110,6 +111,10 @@ class Product(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, Base):
     allow_ecatalogue: Mapped[bool] = mapped_column(Boolean, default=False)
     status: Mapped[str] = mapped_column(String(20), default="in_stock", index=True)
     reason_for_edit: Mapped[str] = mapped_column(String(255), default="")
+    # Void record (status 'voided'; the row also stays soft-deleted so it is never stock)
+    voided_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    voided_by: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    void_reason: Mapped[str] = mapped_column(Text, default="")
 
     # Relationships (labels)
     product_type: Mapped[ProductType | None] = relationship(foreign_keys=[product_type_id], lazy="joined")

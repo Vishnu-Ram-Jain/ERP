@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Button, Checkbox, Dropdown, Input, Space, Table } from "antd";
 import type { ColumnsType } from "antd/es/table";
+import { escapeHtml } from "@/core/html";
 import {
   DownloadOutlined,
   DownOutlined,
@@ -189,21 +190,21 @@ export function DataTable<T extends object>({
 
   function printTable() {
     const cols = visibleColumns.filter((c) => c.key !== "action");
-    const head = cols.map((c) => `<th>${c.title}</th>`).join("");
+    const head = cols.map((c) => `<th>${escapeHtml(c.title)}</th>`).join("");
     const body = rows
       .map(
         (row) =>
-          `<tr>${cols.map((c) => `<td>${cellText(c, row)}</td>`).join("")}</tr>`,
+          `<tr>${cols.map((c) => `<td>${escapeHtml(cellText(c, row))}</td>`).join("")}</tr>`,
       )
       .join("");
     const w = window.open("", "_blank");
     if (!w) return;
     w.document.write(
-      `<html><head><title>${exportName}</title>
+      `<html><head><title>${escapeHtml(exportName)}</title>
       <style>body{font-family:Arial;padding:16px}table{border-collapse:collapse;width:100%}
       th,td{border:1px solid #ccc;padding:6px 8px;font-size:12px;text-align:left}
       th{background:#f0fdfa}</style></head>
-      <body><h3>${exportName}</h3><table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></body></html>`,
+      <body><h3>${escapeHtml(exportName)}</h3><table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></body></html>`,
     );
     w.document.close();
     w.focus();
