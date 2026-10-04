@@ -5,8 +5,10 @@ timestamps) stays consistent across the whole ERP.
 """
 import datetime as dt
 
-from sqlalchemy import Boolean, DateTime, Integer, func
+from sqlalchemy import Boolean, Integer, func
 from sqlalchemy.orm import Mapped, mapped_column
+
+from app.common.types import UTCDateTime
 
 
 class PKMixin:
@@ -15,10 +17,10 @@ class PKMixin:
 
 class TimestampMixin:
     created_at: Mapped[dt.datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), nullable=False
+        UTCDateTime(), server_default=func.now(), nullable=False
     )
     updated_at: Mapped[dt.datetime] = mapped_column(
-        DateTime(timezone=True),
+        UTCDateTime(),
         server_default=func.now(),
         onupdate=func.now(),
         nullable=False,
@@ -37,5 +39,5 @@ class SoftDeleteMixin:
         Boolean, default=False, nullable=False, index=True
     )
     deleted_at: Mapped[dt.datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
+        UTCDateTime(), nullable=True
     )

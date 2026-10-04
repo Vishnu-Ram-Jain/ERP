@@ -10,9 +10,10 @@ the purchase across inventory, transactions, returns and reports.
 import datetime as dt
 from decimal import Decimal
 
-from sqlalchemy import Date, DateTime, ForeignKey, Integer, Numeric, String, Text, func
+from sqlalchemy import Date, ForeignKey, Integer, Numeric, String, Text, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
+from app.common.types import UTCDateTime
 from app.common.models import AuditMixin, PKMixin, SoftDeleteMixin, TimestampMixin
 from app.core.database import Base
 from app.modules.dealers.models import Dealer
@@ -47,9 +48,9 @@ class Purchase(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, Base):
     status: Mapped[str] = mapped_column(
         String(12), default=STATUS_DRAFT, server_default=STATUS_DRAFT, nullable=False, index=True
     )
-    posted_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    posted_at: Mapped[dt.datetime | None] = mapped_column(UTCDateTime(), nullable=True)
     posted_by: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    cancelled_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    cancelled_at: Mapped[dt.datetime | None] = mapped_column(UTCDateTime(), nullable=True)
     cancelled_by: Mapped[int | None] = mapped_column(Integer, nullable=True)
     cancel_reason: Mapped[str] = mapped_column(Text, default="", server_default="")
     invoice_no: Mapped[str] = mapped_column(String(60), default="", index=True)
@@ -217,5 +218,5 @@ class PurchaseChangeLog(PKMixin, Base):
     reason: Mapped[str] = mapped_column(Text, default="")
     changed_by: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
     changed_at: Mapped[dt.datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), nullable=False, index=True
+        UTCDateTime(), server_default=func.now(), nullable=False, index=True
     )

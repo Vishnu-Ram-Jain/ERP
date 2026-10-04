@@ -118,6 +118,7 @@ def _line_status(it: PurchaseItem, tagged_qty: int, tagged_g: Decimal) -> Receip
         wastage=Decimal(it.wastage or 0),
         wst_type=it.wst_type,
         piece_rate=_q(it.piece_rate, _MONEY_Q),
+        piece_rate_units=it.piece_rate_units,
     )
 
 
@@ -218,6 +219,7 @@ async def tag_items(
             product_type_id=purchase.product_type_id, category_id=line.category_id,
             subcategory_id=line.subcategory_id, purity_id=purity_row.id,
             section_id=line.section_id,
+            floor_id=line.section.floor_id if line.section else None,  # floor of that section
             inward_type_id=req.inward_type_id,
             dealer_id=purchase.dealer_id, purchase_order_number=purchase.invoice_no,
             pcs=1, pcs_rate=_q(item.piece_rate, _MONEY_Q),

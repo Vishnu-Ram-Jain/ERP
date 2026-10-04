@@ -105,18 +105,23 @@ function TagModal({ line, status, onClose }: { line: ReceiptLine | null; status:
     line?.section?.name ?? (sections ?? []).find((x) => x.id === sectionId)?.name ?? "—";
   const purityLabel = purityRow?.label ?? (line ? `${Number(line.purity)}` : "—");
 
-  // a fresh piece row seeded with the purchase line's weight defaults
-  const newRow = (l: ReceiptLine | null): ItemRow => ({
-    key: Math.random().toString(36).slice(2),
-    gross_wt: 0,
-    mc: num(l?.mc_value),
-    mcType: "/gm",
-    wastage: num(l?.wastage),
-    wstType: l?.wst_type === "%" ? "%" : (l?.wst_type || "%"),
-    piece_rate: num(l?.piece_rate),
-    hmCharge: 0,
-    hmTaxPct: 0,
-  });
+  // A fresh piece row seeded with the purchase line's rates — only where the line's
+  // unit means the same thing for one piece. A "flat" MC / wastage on the purchase is
+  // a total for the whole lot, so it is not copied (the user enters the piece's value).
+  const newRow = (l: ReceiptLine | null): ItemRow => {
+    const wstPerPiece = l?.wst_type === "%" || l?.wst_type === "/gm" || l?.wst_type === "/pcs";
+    return {
+      key: Math.random().toString(36).slice(2),
+      gross_wt: 0,
+      mc: l?.mc_units === "gm" ? num(l?.mc_value) : 0,
+      mcType: "/gm",
+      wastage: wstPerPiece ? num(l?.wastage) : 0,
+      wstType: wstPerPiece ? l!.wst_type : "%",
+      piece_rate: (l?.piece_rate_units ?? "flat") === "flat" ? num(l?.piece_rate) : 0,
+      hmCharge: 0,
+      hmTaxPct: 0,
+    };
+  };
 
   useEffect(() => {
     if (!line) return;

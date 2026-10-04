@@ -39,9 +39,9 @@ class CustomerBase(BaseModel):
     referred_by_id: int | None = None
     referrer_name: str = ""
     referrer_mobile: str = ""
-    referral_count: int = 0
-    referral_points: Decimal = Decimal("0")
-    referral_value: Decimal = Decimal("0")
+    referral_count: int = Field(default=0, ge=0)
+    referral_points: Decimal = Field(default=Decimal("0"), ge=0)
+    referral_value: Decimal = Field(default=Decimal("0"), ge=0)
 
 
 class CustomerCreate(CustomerBase):

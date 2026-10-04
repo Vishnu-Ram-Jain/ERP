@@ -210,6 +210,7 @@ class ReceiptLine(BaseModel):
     wastage: Decimal = Decimal("0")
     wst_type: str = "%"
     piece_rate: Decimal = Decimal("0")
+    piece_rate_units: str = "flat"
 
 
 class ReceiptStatus(BaseModel):

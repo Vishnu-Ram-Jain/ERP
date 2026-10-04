@@ -9,7 +9,6 @@ from decimal import Decimal
 from sqlalchemy import (
     Boolean,
     Date,
-    DateTime,
     ForeignKey,
     Integer,
     Numeric,
@@ -19,6 +18,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.types import JSON
 
+from app.common.types import UTCDateTime
 from app.common.models import AuditMixin, PKMixin, SoftDeleteMixin, TimestampMixin
 from app.core.database import Base
 from app.modules.dealers.models import Dealer
@@ -112,7 +112,7 @@ class Product(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, Base):
     status: Mapped[str] = mapped_column(String(20), default="in_stock", index=True)
     reason_for_edit: Mapped[str] = mapped_column(String(255), default="")
     # Void record (status 'voided'; the row also stays soft-deleted so it is never stock)
-    voided_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    voided_at: Mapped[dt.datetime | None] = mapped_column(UTCDateTime(), nullable=True)
     voided_by: Mapped[int | None] = mapped_column(Integer, nullable=True)
     void_reason: Mapped[str] = mapped_column(Text, default="")
 

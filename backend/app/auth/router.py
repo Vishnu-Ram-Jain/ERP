@@ -5,7 +5,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit.service import record_audit
-from app.auth.deps import get_current_user
+from app.auth.deps import can_sign_in, get_current_user
 from app.auth.schemas import (
     AccessTokenResponse,
     RefreshRequest,
@@ -55,7 +55,7 @@ async def login(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Incorrect username or password",
         )
-    if not user.is_active:
+    if not await can_sign_in(session, user):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN, detail="This account is disabled"
         )
@@ -93,7 +93,7 @@ async def refresh(
             select(User).where(User.id == user_id, User.is_deleted.is_(False))
         )
     ).scalar_one_or_none()
-    if user is None or not user.is_active:
+    if not await can_sign_in(session, user):
         raise invalid
 
     return AccessTokenResponse(access_token=create_access_token(user.id))

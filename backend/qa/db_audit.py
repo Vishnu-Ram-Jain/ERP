@@ -119,7 +119,24 @@ check("Cancelled purchase with pieces still in stock",
 check("'reversed' piece whose purchase is not cancelled",
       "select pr.id, pr.tag_number, p.status from products pr join purchase_items i on i.id=pr.purchase_item_id "
       "join purchases p on p.id=i.purchase_id where pr.status='reversed' and p.status!='cancelled'")
-check("Unknown inventory status", "select id, status from products where status not in ('in_stock','reversed')")
+check("Unknown inventory status",
+      "select id, status from products where status not in ('in_stock','reversed','voided','sold')")
+check("Voided piece that is still live stock (status voided but not soft-deleted)",
+      "select id, tag_number from products where status='voided' and is_deleted=0")
+check("Removed piece with no void record (deleted but status not 'voided')",
+      "select id, tag_number, status from products where is_deleted=1 and status!='voided' "
+      "and tag_number not like '\_\_pending\_\_%' escape '\'")
+check("Voided piece missing who/when",
+      "select id, tag_number from products where status='voided' and (voided_at is null or voided_by is null)")
+check("Voided piece without a reason",
+      "select id, tag_number from products where status='voided' and trim(coalesce(void_reason,''))=''", level="WARN")
+check("Voided Tag Number reused by another piece (case-insensitive)",
+      "select v.tag_number, o.id as other_id from products v join products o on lower(o.tag_number)=lower(v.tag_number) "
+      "and o.id!=v.id where v.status='voided'")
+check("Piece floor differs from its section's floor",
+      "select pr.id, pr.tag_number, pr.floor_id, s.floor_id as section_floor from products pr "
+      "join product_sections s on s.id=pr.section_id where pr.is_deleted=0 "
+      "and coalesce(pr.floor_id,-1)!=coalesce(s.floor_id,-1)", level="WARN")
 check("Deleted (voided) purchase that was posted", "select id, receipt_no, status from purchases where is_deleted=1 and status!='draft'")
 
 print("\n-- Classification consistency (tagged piece vs its purchase line)")
@@ -132,9 +149,16 @@ check("Subcategory differs from purchase line",
 check("Product Type differs from purchase",
       "select pr.id, pr.tag_number from products pr join purchase_items i on i.id=pr.purchase_item_id "
       "join purchases p on p.id=i.purchase_id where coalesce(pr.product_type_id,-1)!=coalesce(p.product_type_id,-1)")
-check("Dealer differs from purchase",
+# Amendments carry Dealer/Invoice to LIVE pieces only; a voided piece keeps its as-of-void
+# copy (Find the Asset shows the current value from the purchase line).
+check("Dealer differs from purchase (live pieces)",
       "select pr.id, pr.tag_number from products pr join purchase_items i on i.id=pr.purchase_item_id "
-      "join purchases p on p.id=i.purchase_id where coalesce(pr.dealer_id,-1)!=coalesce(p.dealer_id,-1)")
+      "join purchases p on p.id=i.purchase_id where pr.status!='voided' "
+      "and coalesce(pr.dealer_id,-1)!=coalesce(p.dealer_id,-1)")
+check("Voided piece keeps an as-of-void dealer copy (informational)",
+      "select pr.id, pr.tag_number from products pr join purchase_items i on i.id=pr.purchase_item_id "
+      "join purchases p on p.id=i.purchase_id where pr.status='voided' "
+      "and coalesce(pr.dealer_id,-1)!=coalesce(p.dealer_id,-1)", level="WARN")
 check("Tagged piece purity (master) != purchase line purity",
       "select pr.id, pr.tag_number, pu.value, i.purity from products pr join purchase_items i on i.id=pr.purchase_item_id "
       "join purities pu on pu.id=pr.purity_id where abs(pu.value - i.purity) > 0.0005")
@@ -198,6 +222,12 @@ check("Posted purchases with no 'post' history entry (pre-lifecycle legacy)",
 check("Voided pieces without a 'void' audit entry",
       "select pr.id, pr.tag_number from products pr where pr.is_deleted=1 and not exists (select 1 from audit_logs a "
       "where a.entity_type='product' and a.entity_id=pr.id and a.action in ('void','delete'))")
+check("Active logins whose employee is inactive/deleted (blocked at sign-in)",
+      "select u.id, u.username from users u join employees e on e.id=u.employee_id "
+      "where u.is_active=1 and u.is_deleted=0 and (e.is_active=0 or e.is_deleted=1)", level="WARN")
+check("No active Admin login",
+      "select 1 where not exists (select 1 from users u join roles r on r.id=u.role_id "
+      "where r.is_superuser=1 and u.is_active=1 and u.is_deleted=0)")
 check("Audit actors that are not users",
       "select distinct a.actor_user_id from audit_logs a left join users u on u.id=a.actor_user_id "
       "where a.actor_user_id is not null and u.id is null")

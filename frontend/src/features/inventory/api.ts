@@ -176,6 +176,7 @@ export interface ReceiptLine {
   wastage: string;
   wst_type: string;
   piece_rate: string;
+  piece_rate_units?: string;
 }
 
 export interface ReceiptStatus {

@@ -50,13 +50,15 @@ interface Props<T> {
   exportName?: string;
 }
 
-function cellText<T>(col: DataColumn<T>, row: T): string {
+function cellText<T>(col: DataColumn<T>, row: T, index: number): string {
   if (col.exportValue) return col.exportValue(row);
   if (col.dataIndex) {
     const v = (row as Record<string, unknown>)[col.dataIndex];
     return v == null ? "" : String(v);
   }
-  return "";
+  // Computed columns (e.g. S.No) export their rendered value when it is plain text.
+  const r = col.render?.(row, index);
+  return typeof r === "string" || typeof r === "number" ? String(r) : "";
 }
 
 /**
@@ -175,8 +177,8 @@ export function DataTable<T extends object>({
   function exportCsv() {
     const cols = visibleColumns.filter((c) => c.key !== "action");
     const header = cols.map((c) => `"${c.title}"`).join(",");
-    const lines = rows.map((row) =>
-      cols.map((c) => `"${cellText(c, row).replace(/"/g, '""')}"`).join(","),
+    const lines = rows.map((row, i) =>
+      cols.map((c) => `"${cellText(c, row, i).replace(/"/g, '""')}"`).join(","),
     );
     const csv = [header, ...lines].join("\n");
     const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
@@ -193,8 +195,8 @@ export function DataTable<T extends object>({
     const head = cols.map((c) => `<th>${escapeHtml(c.title)}</th>`).join("");
     const body = rows
       .map(
-        (row) =>
-          `<tr>${cols.map((c) => `<td>${escapeHtml(cellText(c, row))}</td>`).join("")}</tr>`,
+        (row, i) =>
+          `<tr>${cols.map((c) => `<td>${escapeHtml(cellText(c, row, i))}</td>`).join("")}</tr>`,
       )
       .join("");
     const w = window.open("", "_blank");

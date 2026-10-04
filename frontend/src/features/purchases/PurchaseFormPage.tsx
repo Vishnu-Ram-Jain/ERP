@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import {
   Alert, App, Button, Card, Col, ConfigProvider, DatePicker, Divider, Input, InputNumber,
-  Radio, Row, Select, Space, Switch, Table, Tag, Tooltip, Typography,
+  Radio, Row, Select, Space, Spin, Switch, Table, Tag, Tooltip, Typography,
 } from "antd";
 import {
   CloseCircleOutlined, DeleteOutlined, HistoryOutlined, LockOutlined, PlusOutlined, SaveOutlined,
@@ -365,6 +365,10 @@ export function PurchaseFormPage() {
           : `Purchase ${existing?.receipt_no ?? ""}`;
   const postedLine = `Posted${existing?.posted_by_name ? ` by ${existing.posted_by_name}` : ""}${existing?.posted_at ? ` on ${dayjs(existing.posted_at).format("DD-MM-YYYY HH:mm")}` : ""}`;
 
+
+  // Until an existing purchase loads, its status (draft / posted / cancelled) is
+  // unknown — don't render draft controls (Save & Post) for what may be posted.
+  if (isEdit && !existing) return <Spin style={{ display: "block", marginTop: 60 }} />;
   return (
     <div>
       <Space style={{ marginBottom: 8, justifyContent: "space-between", width: "100%" }} wrap>

@@ -286,6 +286,7 @@ async def propagate_to_inventory(
             await _apply([Product.purchase_order_number == (c.old or "")],
                          {"purchase_order_number": c.new or ""})
         elif c.item is not None and c.field == "section_id":
+            new_section = await session.get(ProductSection, c.new) if c.new else None
             res = await session.execute(
                 update(Product)
                 .where(
@@ -293,7 +294,7 @@ async def propagate_to_inventory(
                     Product.is_deleted.is_(False),
                     Product.section_id.is_(None) if c.old is None else Product.section_id == c.old,
                 )
-                .values(section_id=c.new)
+                .values(section_id=c.new, floor_id=new_section.floor_id if new_section else None)
                 .execution_options(synchronize_session=False)
             )
             touched += res.rowcount or 0

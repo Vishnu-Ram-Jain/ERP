@@ -1,11 +1,12 @@
 """Audit log: an append-only record of important actions."""
 import datetime as dt
 
-from sqlalchemy import DateTime, Integer, String, func
+from sqlalchemy import Integer, String, func
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.types import JSON
 
 from app.common.models import PKMixin
+from app.common.types import UTCDateTime
 from app.core.database import Base
 
 
@@ -19,5 +20,5 @@ class AuditLog(PKMixin, Base):
     before: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     after: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[dt.datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), nullable=False, index=True
+        UTCDateTime(), server_default=func.now(), nullable=False, index=True
     )

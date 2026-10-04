@@ -6,7 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.auth.deps import require_permission
 from app.core.database import get_session
 from app.rbac import service
-from app.rbac.models import Permission, Role
+from app.rbac.models import Permission, Role, User
 from app.rbac.schemas import (
     PermissionOut,
     RoleOut,
@@ -48,9 +48,9 @@ async def list_users(session: AsyncSession = Depends(get_session), _=Depends(MAN
 async def create_user(
     body: UserCreate,
     session: AsyncSession = Depends(get_session),
-    _=Depends(MANAGE),
+    actor: User = Depends(MANAGE),
 ):
-    user = await service.create_user(session, body)
+    user = await service.create_user(session, body, actor)
     return service.to_user_out(user)
 
 
@@ -59,7 +59,7 @@ async def update_user(
     user_id: int,
     body: UserUpdate,
     session: AsyncSession = Depends(get_session),
-    _=Depends(MANAGE),
+    actor: User = Depends(MANAGE),
 ):
-    user = await service.update_user(session, user_id, body)
+    user = await service.update_user(session, user_id, body, actor)
     return service.to_user_out(user)

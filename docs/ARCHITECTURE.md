@@ -676,7 +676,38 @@ needs `purchase:cancel` and a reason:
 - It is refused if any tagged piece is no longer `in_stock` (e.g. sold).
 - It is logged as `cancel` plus one `reverse` row per tag.
 
-Product status values: `in_stock`, `reversed`.
+Product status values: `in_stock`, `reversed`, `voided`.
+
+## 11.15 Phase 17 — Clean database + UAT (2026-10-04)
+
+**Voided tags (business decision).** Voiding sets `status='voided'` and records
+`voided_at` / `voided_by` / `void_reason` (migration `c5f3a7d9e2b1`, which also
+backfills older voids). The row stays soft-deleted, so it is never stock and never
+counts as Tagged; its Tag Number stays unique (never reused). Find the Asset and
+`GET /inventory/{id}` return voided pieces read-only; voiding is terminal (a second
+void or any edit is 409). Amendments update live pieces only; a voided piece keeps
+its as-of-void copy, and the detail overlay shows the current purchase values.
+
+**Timestamps.** All timestamp columns use `UTCDateTime` (`app/common/types.py`):
+stored UTC, always returned timezone-aware, so the API emits an offset and the
+browser shows local (IST) time on SQLite as well as PostgreSQL.
+
+**Floor** of a tagged piece = its section's floor (at tagging and when an
+amendment moves the section).
+
+**Sign-in rule.** `can_sign_in` (`app/auth/deps.py`) is used by login, refresh and
+every request: the login must be active and, if linked to an employee, that
+employee must be active and not deleted.
+
+**User management rule.** Only an Admin may assign the Admin role or edit an
+Admin's account; anyone else holding `user:manage` may grant only permissions
+they hold. Nobody may deactivate or re-role their own login, and the last active
+Admin can't be deactivated or demoted.
+
+**Fresh database.** `alembic upgrade head` + `python -m app.seed` on an empty file
+seeds masters only (now including the two subcategories and their
+specifications). The legacy development DB is kept in `backups/` for reference.
+UAT: `backend/qa/uat.py`; report: `docs/UAT-REPORT-2026-10-04.md`.
 
 ## 12. Open Items (to confirm as we reach them)
 

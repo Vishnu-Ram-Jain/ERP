@@ -233,3 +233,142 @@ async def test_voided_tag_is_traceable_read_only_and_never_reused(client, admin_
     assert r.status_code == 200, r.text
     assert (await client.get(f"/api/inventory/asset/{tag}", headers=h)).json()["status"] == "voided"
     assert (await client.get(f"/api/inventory/asset/{keeper['tag_number']}", headers=h)).json()["status"] == "reversed"
+
+
+async def test_api_timestamps_carry_a_utc_offset(client, admin_token):
+    """SQLite returned naive UTC timestamps that went out without an offset, so the
+    browser showed them as local time (IST displayed 5h30 behind)."""
+    import datetime as dt
+
+    h = _h(admin_token)
+    c = await _ctx(client, h)
+    p = await _posted(client, h, c)
+    detail = (await client.get(f"/api/purchases/{p['id']}", headers=h)).json()
+    for field in ("posted_at", "updated_at"):
+        parsed = dt.datetime.fromisoformat(detail[field])
+        assert parsed.utcoffset() == dt.timedelta(0), (field, detail[field])
+        assert abs(dt.datetime.now(dt.timezone.utc) - parsed) < dt.timedelta(minutes=5)
+    piece = (await client.post("/api/inventory/tag", headers=h, json=_tag_body(
+        p, [{"gross_wt": "5"}]))).json()["created"][0]
+    await client.delete(f"/api/inventory/{piece['id']}?reason=Offset check", headers=h)
+    a = (await client.get(f"/api/inventory/asset/{piece['tag_number']}", headers=h)).json()
+    assert dt.datetime.fromisoformat(a["voided_at"]).utcoffset() == dt.timedelta(0)
+
+
+async def test_receipt_lines_expose_rate_units_for_piece_defaults(client, admin_token):
+    """The tagging dialog seeds each piece from the purchase line; it needs each rate's
+    unit, since a 'flat' MC is a lot total and must not become a per-gram MC."""
+    h = _h(admin_token)
+    c = await _ctx(client, h)
+    p = await _posted(client, h, c, lines=[_line(c, mc_value="1500", mc_units="flat",
+                                                 piece_rate="40", piece_rate_units="gm")])
+    ln = (await client.get(f"/api/inventory/receipt/{p['receipt_no']}", headers=h)).json()["lines"][0]
+    assert (ln["mc_units"], ln["piece_rate_units"]) == ("flat", "gm")
+    assert ln["mc_value"] == "1500.00"
+
+
+async def test_tagged_piece_floor_follows_its_section(client, admin_token):
+    """Floor was left blank on tagged pieces although the section sits on a floor."""
+    from tests.test_purchase_lifecycle import _amend_body
+
+    h = _h(admin_token)
+    c = await _ctx(client, h)
+    sections = {s["id"]: s for s in (await client.get("/api/product-sections", headers=h)).json()}
+    floors = {f["label"]: f["id"] for f in (await client.get("/api/lookups/floor", headers=h)).json()}
+    s_ground = await client.post("/api/product-sections", headers=h,
+                                 json={"name": f"RG Ground {uuid.uuid4().hex[:4]}", "floor_id": floors["Ground Floor"]})
+    s_first = await client.post("/api/product-sections", headers=h,
+                                json={"name": f"RG First {uuid.uuid4().hex[:4]}", "floor_id": floors["First Floor"]})
+    assert s_ground.status_code == 201 and s_first.status_code == 201, (s_ground.text, s_first.text)
+    g, f = s_ground.json()["id"], s_first.json()["id"]
+    assert g not in sections
+    p = await _posted(client, h, c, lines=[_line(c, section_id=g)])
+    piece = (await client.post("/api/inventory/tag", headers=h, json=_tag_body(
+        p, [{"gross_wt": "5"}]))).json()["created"][0]
+    a = (await client.get(f"/api/inventory/{piece['id']}", headers=h)).json()
+    assert a["floor"]["id"] == floors["Ground Floor"] and a["section"]["id"] == g
+
+    detail = (await client.get(f"/api/purchases/{p['id']}", headers=h)).json()
+    body = _amend_body(detail, reason="Moved to first floor display")
+    body["items"][0]["section_id"] = f
+    r = await client.put(f"/api/purchases/{p['id']}/amend", headers=h, json=body)
+    assert r.status_code == 200, r.text
+    a = (await client.get(f"/api/inventory/{piece['id']}", headers=h)).json()
+    assert a["section"]["id"] == f and a["floor"]["id"] == floors["First Floor"]
+
+
+# --- UAT phase: account security ---------------------------------------------------
+
+async def _staff_login(client, h, perms, name="UAT Staff"):
+    from tests._required import employee_required
+
+    run = uuid.uuid4().hex[:6]
+    branch = (await client.get("/api/branches", headers=h)).json()[0]["id"]
+    emp = await client.post("/api/employees", headers=h, json={
+        "name": f"{name} {run}", "contact_number": "9000000123", "branch_id": branch,
+        "default_branch_id": branch, **await employee_required(client, h)})
+    assert emp.status_code == 201, emp.text
+    roles = {r["name"]: r["id"] for r in (await client.get("/api/rbac/roles", headers=h)).json()}
+    u = await client.post("/api/rbac/users", headers=h, json={
+        "username": f"u{run}", "password": "secret123", "role_id": roles["Employee"],
+        "employee_id": emp.json()["id"], "permission_codes": perms})
+    assert u.status_code == 201, u.text
+    tok = (await client.post("/api/auth/login", data={"username": f"u{run}", "password": "secret123"})).json()
+    return dict(user_id=u.json()["id"], emp_id=emp.json()["id"], username=f"u{run}", roles=roles,
+                access=tok["access_token"], refresh=tok["refresh_token"])
+
+
+async def test_user_manager_cannot_escalate_to_admin(client, admin_token):
+    h = _h(admin_token)
+    um = await _staff_login(client, h, ["user:manage", "customer:read"])
+    uh = _h(um["access"])
+    r = await client.put(f"/api/rbac/users/{um['user_id']}", headers=uh, json={"role_id": um["roles"]["Admin"]})
+    assert r.status_code == 403
+    r = await client.put(f"/api/rbac/users/{um['user_id']}", headers=uh, json={"permission_codes": ["purchase:amend"]})
+    assert r.status_code == 403 and "purchase:amend" in r.json()["message"]
+    r = await client.post("/api/rbac/users", headers=uh, json={
+        "username": f"x{uuid.uuid4().hex[:6]}", "password": "secret123", "role_id": um["roles"]["Admin"]})
+    assert r.status_code == 403
+    # ...but can still create staff with permissions they hold
+    r = await client.post("/api/rbac/users", headers=uh, json={
+        "username": f"y{uuid.uuid4().hex[:6]}", "password": "secret123", "role_id": um["roles"]["Employee"],
+        "permission_codes": ["customer:read"]})
+    assert r.status_code == 201, r.text
+    me = (await client.get("/api/auth/me", headers=uh)).json()
+    assert me["is_superuser"] is False
+
+
+async def test_admin_cannot_lock_themselves_out(client, admin_token):
+    h = _h(admin_token)
+    me = (await client.get("/api/auth/me", headers=h)).json()
+    r = await client.put(f"/api/rbac/users/{me['id']}", headers=h, json={"is_active": False})
+    assert r.status_code == 422
+    roles = {x["name"]: x["id"] for x in (await client.get("/api/rbac/roles", headers=h)).json()}
+    r = await client.put(f"/api/rbac/users/{me['id']}", headers=h, json={"role_id": roles["Employee"]})
+    assert r.status_code == 422
+    assert (await client.get("/api/auth/me", headers=h)).status_code == 200
+
+
+async def test_deactivating_employee_blocks_their_login(client, admin_token):
+    h = _h(admin_token)
+    s = await _staff_login(client, h, ["customer:read"])
+    assert (await client.get("/api/customers", headers=_h(s["access"]))).status_code == 200
+    await client.patch(f"/api/employees/{s['emp_id']}/active", headers=h, json={"is_active": False})
+    assert (await client.get("/api/customers", headers=_h(s["access"]))).status_code == 401
+    assert (await client.post("/api/auth/refresh", json={"refresh_token": s["refresh"]})).status_code == 401
+    r = await client.post("/api/auth/login", data={"username": s["username"], "password": "secret123"})
+    assert r.status_code == 403
+    await client.patch(f"/api/employees/{s['emp_id']}/active", headers=h, json={"is_active": True})
+    r = await client.post("/api/auth/login", data={"username": s["username"], "password": "secret123"})
+    assert r.status_code == 200
+
+
+async def test_customer_referral_numbers_cannot_be_negative(client, admin_token):
+    """The form blocks negatives (min 0) but the API accepted them."""
+    h = _h(admin_token)
+    base = {"name": "Neg Ref", "mobile": "9000077777", "address": "Manikonda", "pincode": "500089"}
+    for field, val in (("referral_count", -1), ("referral_points", "-5"), ("referral_value", "-0.01")):
+        r = await client.post("/api/customers", headers=h, json={**base, field: val})
+        assert r.status_code == 422, (field, r.text)
+    ok = await client.post("/api/customers", headers=h, json={**base, "referral_count": 2, "referral_points": "10"})
+    assert ok.status_code == 201

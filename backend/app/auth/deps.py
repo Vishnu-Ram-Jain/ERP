@@ -18,6 +18,24 @@ _credentials_exc = HTTPException(
 )
 
 
+async def can_sign_in(session: AsyncSession, user: User | None) -> bool:
+    """A login works only while the account is active AND, when it belongs to an
+    employee, that employee is still active (deactivating a leaver blocks their login;
+    re-activating the employee restores it)."""
+    if user is None or not user.is_active or user.is_deleted:
+        return False
+    if user.employee_id is None:
+        return True
+    from app.modules.employees.models import Employee
+
+    row = (
+        await session.execute(
+            select(Employee.is_active, Employee.is_deleted).where(Employee.id == user.employee_id)
+        )
+    ).one_or_none()
+    return row is not None and row.is_active and not row.is_deleted
+
+
 async def get_current_user(
     token: str = Depends(oauth2_scheme),
     session: AsyncSession = Depends(get_session),
@@ -37,7 +55,7 @@ async def get_current_user(
         )
     ).scalar_one_or_none()
 
-    if user is None or not user.is_active:
+    if not await can_sign_in(session, user):
         raise _credentials_exc
     return user
 
