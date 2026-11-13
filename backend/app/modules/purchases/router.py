@@ -8,7 +8,7 @@ from app.common.list_query import ListParams
 from app.core.config import settings
 from app.core.database import get_session
 from app.core.exceptions import NotFoundError, ValidationError
-from app.core.uploads import IMAGE_TYPES, save_upload
+from app.core.uploads import discard, file_response, store_image
 from app.modules.branches.models import Branch
 from app.modules.dealers.models import Dealer
 from app.modules.purchases import service
@@ -187,9 +187,26 @@ async def upload_image(
     session: AsyncSession = Depends(get_session),
     user: User = Depends(require_permission("purchase:update", "purchase:amend")),
 ):
+    """Bill image: JPEG/PNG/WebP only, validated and re-encoded; stored privately."""
     await service.get_purchase(session, purchase_id)
-    path = await save_upload(file, f"purchases/{purchase_id}", allowed=IMAGE_TYPES)
-    await service.set_image(
-        session, purchase_id, path, user.id, perms=user.effective_permission_codes, reason=reason,
-    )
-    return PhotoOut(path=path)
+    key = await store_image(file, "purchase_images", purchase_id)
+    try:
+        await service.set_image(
+            session, purchase_id, key, user.id, perms=user.effective_permission_codes, reason=reason,
+        )
+    except Exception:
+        discard(key)  # refused (locked / cancelled / no permission): don't keep the file
+        raise
+    return PhotoOut(path=service.image_url(purchase_id, key))
+
+
+@router.get("/{purchase_id}/image")
+async def get_image(
+    purchase_id: int,
+    session: AsyncSession = Depends(get_session),
+    _: User = Depends(CAN_READ),
+):
+    """The bill image (authenticated; never a public URL)."""
+    purchase = await service.get_purchase(session, purchase_id)
+    name = f"{purchase.receipt_no or f'purchase-{purchase.id}'}-bill"
+    return file_response(purchase.image_path, download_name=name, attachment=False)

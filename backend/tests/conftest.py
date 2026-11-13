@@ -13,6 +13,8 @@ _TMP_DB = os.path.join(tempfile.gettempdir(), "silvix_test.db")
 if os.path.exists(_TMP_DB):
     os.remove(_TMP_DB)
 os.environ["DATABASE_URL"] = f"sqlite+aiosqlite:///{_TMP_DB}"
+# Uploaded files go to a throw-away private storage dir, never the project's.
+os.environ["STORAGE_DIR"] = tempfile.mkdtemp(prefix="silvix_test_storage_")
 
 from httpx import ASGITransport, AsyncClient  # noqa: E402
 

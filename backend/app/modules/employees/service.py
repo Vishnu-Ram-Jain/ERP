@@ -7,16 +7,20 @@ from sqlalchemy.orm import aliased
 
 from app.audit.service import record_audit
 from app.common.list_query import ListParams, apply_list_query, paginate
+from app.core.config import settings
 from app.core.exceptions import NotFoundError, ValidationError
+from app.core.uploads import has_file
 from app.modules.branches.models import Branch
 from app.modules.employees.code_gen import build_employee_code, next_employee_sequence
 from app.modules.employees.models import (
     Employee,
     EmployeeBank,
+    EmployeeDocument,
     EmployeeSalary,
 )
 from app.modules.employees.schemas import (
     BankOut,
+    DocumentOut,
     EmployeeCreate,
     EmployeeDetail,
     EmployeeUpdate,
@@ -81,6 +85,23 @@ async def list_employees(
         default_sort=Employee.name.asc(),
     )
     return await paginate(session, stmt, params.page, params.page_size)
+
+
+def photo_url(emp: Employee) -> str:
+    """Authenticated API URL of the photo ('' if none). The storage key itself is
+    never exposed; the ?v= part changes with each upload so browsers refetch."""
+    if not has_file(emp.photo_path):
+        return ""
+    version = emp.photo_path.rsplit("/", 1)[-1].split(".", 1)[0][:12]
+    return f"{settings.api_prefix}/employees/{emp.id}/photo?v={version}"
+
+
+def document_out(doc: EmployeeDocument) -> DocumentOut:
+    """``file_path`` carries the authenticated download URL, not a storage path."""
+    return DocumentOut(
+        id=doc.id, title=doc.title, created_at=doc.created_at,
+        file_path=f"{settings.api_prefix}/employees/{doc.employee_id}/documents/{doc.id}/file",
+    )
 
 
 async def get_employee(session: AsyncSession, employee_id: int) -> Employee:
@@ -245,7 +266,7 @@ def to_detail(
         digipin=emp.digipin,
         is_travel_trackable=emp.is_travel_trackable,
         is_active=emp.is_active,
-        photo_path=emp.photo_path,
+        photo_path=photo_url(emp),
     )
     if include_bank and emp.bank:
         detail.bank = BankOut(

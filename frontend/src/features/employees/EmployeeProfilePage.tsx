@@ -25,6 +25,7 @@ import {
 import dayjs from "dayjs";
 import { useAuth } from "@/core/auth";
 import { errorMessage } from "@/core/api";
+import { downloadProtectedFile, useProtectedFileUrl } from "@/core/protectedFiles";
 import { BRAND } from "@/theme";
 import {
   useDeleteDocument,
@@ -46,6 +47,8 @@ export function EmployeeProfilePage() {
   const { data: docs } = useDocuments(employeeId);
   const uploadDoc = useUploadDocument(employeeId);
   const deleteDoc = useDeleteDocument(employeeId);
+  // Photos/documents are served only to logged-in users with access — fetched with the token.
+  const photoUrl = useProtectedFileUrl(emp?.photo_path);
 
   const canEdit = can("employee:update");
 
@@ -155,7 +158,7 @@ export function EmployeeProfilePage() {
   const documentsTab = (
     <div>
       {canEdit && (
-        <Upload beforeUpload={onDoc} showUploadList={false} accept="image/*,application/pdf">
+        <Upload beforeUpload={onDoc} showUploadList={false} accept="application/pdf,image/jpeg,image/png,image/webp">
           <Button icon={<UploadOutlined />} loading={uploadDoc.isPending}>
             Upload Document
           </Button>
@@ -169,8 +172,15 @@ export function EmployeeProfilePage() {
         renderItem={(d) => (
           <List.Item
             actions={[
-              <a key="view" href={d.file_path} target="_blank" rel="noreferrer">
-                View
+              <a
+                key="view"
+                onClick={() =>
+                  downloadProtectedFile(d.file_path, d.title).catch((err) =>
+                    message.error(errorMessage(err, "Could not download the document")),
+                  )
+                }
+              >
+                Download
               </a>,
               ...(canEdit
                 ? [
@@ -205,13 +215,13 @@ export function EmployeeProfilePage() {
           <div style={{ textAlign: "center" }}>
             <Avatar
               size={96}
-              src={emp.photo_path || undefined}
+              src={photoUrl || undefined}
               icon={<UserOutlined />}
               style={{ background: BRAND.primary }}
             />
             {canEdit && (
               <div style={{ marginTop: 8 }}>
-                <Upload beforeUpload={onPhoto} showUploadList={false} accept="image/*">
+                <Upload beforeUpload={onPhoto} showUploadList={false} accept="image/jpeg,image/png,image/webp">
                   <Button size="small" type="link" loading={uploadPhoto.isPending}>
                     Change photo
                   </Button>

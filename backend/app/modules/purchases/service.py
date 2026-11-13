@@ -13,7 +13,9 @@ from sqlalchemy.orm import aliased, selectinload
 from app.audit.service import record_audit
 from app.common.list_query import ListParams, apply_list_query, paginate
 from app.common.locking import lock_row
+from app.core.config import settings
 from app.core.exceptions import ConflictError, PermissionDeniedError, ValidationError
+from app.core.uploads import has_file
 from app.modules.branches.models import Branch
 from app.modules.dealers.models import Dealer
 from app.modules.purchases import lifecycle
@@ -295,10 +297,19 @@ async def _user_names(session: AsyncSession, ids: set) -> dict[int, str]:
     return {r.id: (r.full_name or r.username) for r in rows}
 
 
+def image_url(purchase_id: int, key: str | None) -> str:
+    """Authenticated API URL of the bill image ('' if none) — never the storage key."""
+    if not has_file(key):
+        return ""
+    version = key.rsplit("/", 1)[-1].split(".", 1)[0][:12]
+    return f"{settings.api_prefix}/purchases/{purchase_id}/image?v={version}"
+
+
 async def build_detail(session: AsyncSession, purchase: Purchase) -> PurchaseDetail:
     """Full detail incl. per-line tagging status and which fields are locked."""
     tagged = await lifecycle.tagged_for(session, purchase)
     detail = PurchaseDetail.model_validate(purchase)
+    detail.image_path = image_url(purchase.id, purchase.image_path)
     row = _to_list_row(purchase)
     for f in ("category_display", "subcategory_display", "floor_display", "section_display"):
         setattr(detail, f, getattr(row, f))

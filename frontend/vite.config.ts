@@ -13,12 +13,9 @@ export default defineConfig({
   server: {
     port: 5173,
     proxy: {
-      // Proxy API calls and uploaded files to the FastAPI backend during development.
+      // Proxy API calls to the FastAPI backend during development. Uploaded files are
+      // NOT public: they are fetched through authenticated /api endpoints.
       "/api": {
-        target: API,
-        changeOrigin: true,
-      },
-      "/uploads": {
         target: API,
         changeOrigin: true,
       },

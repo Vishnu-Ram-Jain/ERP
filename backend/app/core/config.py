@@ -29,8 +29,9 @@ class Settings(BaseSettings):
     # Localisation
     timezone: str = "Asia/Kolkata"
 
-    # File uploads
-    uploads_dir: str = "uploads"
+    # File uploads — PRIVATE storage: never mounted as static files; served only
+    # through authenticated, permission-checked endpoints (app/core/uploads.py).
+    storage_dir: str = "storage"
     max_upload_mb: int = 5
 
     # Default branch for single-branch setups / code generation

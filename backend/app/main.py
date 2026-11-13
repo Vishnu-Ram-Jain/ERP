@@ -1,15 +1,13 @@
 """Silvix ERP — FastAPI application entrypoint."""
-import os
-
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
 
 from app.auth.router import router as auth_router
 from app.core.config import settings
 from sqlalchemy.exc import IntegrityError
 
 from app.core.exceptions import AppError, app_error_handler, integrity_error_handler
+from app.core.uploads import UploadSizeLimitMiddleware
 from app.modules.branches.router import router as branches_router
 from app.modules.customers.router import router as customers_router
 from app.modules.dealers.router import router as dealers_router
@@ -44,16 +42,14 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+# Reject oversized uploads before the body is parsed (parsing precedes auth).
+app.add_middleware(UploadSizeLimitMiddleware)
+
 app.add_exception_handler(AppError, app_error_handler)
 app.add_exception_handler(IntegrityError, integrity_error_handler)
 
-# Serve uploaded files (employee photos, documents).
-os.makedirs(settings.uploads_dir, exist_ok=True)
-app.mount(
-    f"/{settings.uploads_dir}",
-    StaticFiles(directory=settings.uploads_dir),
-    name="uploads",
-)
+# Uploaded files are NOT served statically: they live in private storage and are
+# returned only by authenticated, permission-checked endpoints (app/core/uploads.py).
 
 
 @app.get(f"{settings.api_prefix}/health", tags=["health"])

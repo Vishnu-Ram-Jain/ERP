@@ -42,3 +42,6 @@ backend/qa/results.json
 backend/qa/matrix.md
 backend/qa/uat_results.json
 backend/qa/uat_db_audit.txt
+
+# Private uploaded files (served only via authenticated API endpoints)
+backend/storage/

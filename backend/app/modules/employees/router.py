@@ -7,7 +7,8 @@ from app.auth.deps import get_current_user, require_permission
 from app.common.crud import soft_delete_row
 from app.common.list_query import ListParams
 from app.core.database import get_session
-from app.core.uploads import DOC_TYPES, IMAGE_TYPES, save_upload
+from app.core.exceptions import NotFoundError
+from app.core.uploads import discard, file_response, store_document, store_image
 from app.modules.employees import service
 from app.modules.employees.models import Employee, EmployeeDocument
 from app.modules.employees.schemas import (
@@ -154,12 +155,42 @@ async def upload_photo(
     session: AsyncSession = Depends(get_session),
     user: User = Depends(CAN_UPDATE),
 ):
+    """Image only (JPEG/PNG/WebP), validated and re-encoded; stored privately."""
     emp = await service.get_employee(session, employee_id)
-    path = await save_upload(file, f"employees/{emp.id}", allowed=IMAGE_TYPES)
-    emp.photo_path = path
+    key = await store_image(file, "employee_photos", emp.id)
+    emp.photo_path = key
     emp.updated_by = user.id
-    await session.commit()
-    return PhotoOut(photo_path=path)
+    try:
+        await session.commit()
+    except Exception:
+        discard(key)
+        raise
+    return PhotoOut(photo_path=service.photo_url(emp))
+
+
+@router.get("/{employee_id}/photo")
+async def get_photo(
+    employee_id: int,
+    session: AsyncSession = Depends(get_session),
+    _: User = Depends(CAN_READ),
+):
+    """The employee's photo (authenticated; never a public URL)."""
+    emp = await service.get_employee(session, employee_id)
+    return file_response(emp.photo_path, download_name=f"{emp.code}-photo", attachment=False)
+
+
+async def _document(session: AsyncSession, employee_id: int, doc_id: int) -> EmployeeDocument:
+    doc = (
+        await session.execute(
+            select(EmployeeDocument).where(
+                EmployeeDocument.id == doc_id,
+                EmployeeDocument.employee_id == employee_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if doc is None:
+        raise NotFoundError("Document not found")
+    return doc
 
 
 @router.get("/{employee_id}/documents", response_model=list[DocumentOut])
@@ -176,7 +207,20 @@ async def list_documents(
             .order_by(EmployeeDocument.created_at.desc())
         )
     ).scalars().all()
-    return rows
+    return [service.document_out(d) for d in rows]
+
+
+@router.get("/{employee_id}/documents/{doc_id}/file")
+async def get_document_file(
+    employee_id: int,
+    doc_id: int,
+    session: AsyncSession = Depends(get_session),
+    _: User = Depends(CAN_READ),
+):
+    """Download a document (authenticated; always served as an attachment)."""
+    await service.get_employee(session, employee_id)
+    doc = await _document(session, employee_id, doc_id)
+    return file_response(doc.file_path, download_name=doc.title or "document", attachment=True)
 
 
 @router.post("/{employee_id}/documents", response_model=DocumentOut, status_code=201)
@@ -187,15 +231,22 @@ async def upload_document(
     session: AsyncSession = Depends(get_session),
     user: User = Depends(CAN_UPDATE),
 ):
+    """PDF or image (JPEG/PNG/WebP), validated by content; stored privately."""
     emp = await service.get_employee(session, employee_id)
-    path = await save_upload(file, f"employees/{emp.id}/docs", allowed=DOC_TYPES)
+    key = await store_document(file, "employee_documents", emp.id)
+    # The client's filename is only a display fallback — never used for storage.
+    fallback = (file.filename or "Document").replace("\\", "/").rsplit("/", 1)[-1]
     doc = EmployeeDocument(
-        employee_id=emp.id, title=title or (file.filename or "Document"), file_path=path
+        employee_id=emp.id, title=(title.strip() or fallback)[:120], file_path=key
     )
     session.add(doc)
-    await session.commit()
+    try:
+        await session.commit()
+    except Exception:
+        discard(key)
+        raise
     await session.refresh(doc)
-    return doc
+    return service.document_out(doc)
 
 
 @router.delete("/{employee_id}/documents/{doc_id}", status_code=204)
