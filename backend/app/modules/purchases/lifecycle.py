@@ -431,8 +431,26 @@ def derived_changes(before: dict[str, object], purchase: Purchase) -> list[Chang
     return out
 
 
-# ---------------------------------------------------------------- posting
-async def validate_for_posting(session: AsyncSession, purchase: Purchase) -> None:
+# ---------------------------------------------------------------- posted-state rules
+# The calculation selectors the purchase maths (service._compute_item / _compute_header)
+# understands. Any other value would silently fall through to a default branch (e.g. an
+# unknown Bill Value By computes a bill of 0), so it is refused on a posted purchase.
+SUPPORTED_LINE_VALUES: dict[str, tuple[str, frozenset[str]]] = {
+    "calc_type": ("Calc Type", frozenset({"Wastage", "Touch in %", "Both"})),
+    "wst_type": ("Wst Type", frozenset({"%", "/gm", "/pcs", "flat"})),
+    "mc_units": ("MC Units", frozenset({"flat", "gm"})),
+    "piece_rate_units": ("PR Units", frozenset({"flat", "gm"})),
+}
+SUPPORTED_BILL_VALUE_BY = frozenset({
+    "Pure Weight", "Net Weight", "MC & Other Charge", "Net Weight & Value",
+    "Pure Weight & Value", "Cash For Purchase", "NIL",
+})
+
+
+async def posted_state_problems(session: AsyncSession, purchase: Purchase) -> list[str]:
+    """Every rule a POSTED purchase must satisfy, checked on its current (in-memory)
+    state with derived figures already recomputed. Shared by posting and amendment, so
+    an amendment can never leave a posted purchase in a state posting would refuse."""
     problems: list[str] = []
     if not purchase.dealer_id:
         problems.append("Dealer is required")
@@ -456,12 +474,41 @@ async def validate_for_posting(session: AsyncSession, purchase: Purchase) -> Non
             problems.append(f"Line {it.line_no}: Purity % is required")
         if not it.category_id:
             problems.append(f"Line {it.line_no}: Category is required")
+        if Decimal(it.net_wt or 0) > Decimal(it.gross_wt or 0):
+            problems.append(f"Line {it.line_no}: Net Wt cannot be more than Gross Wt")
+        if Decimal(it.purity or 0) > 100:
+            problems.append(f"Line {it.line_no}: Purity % cannot be more than 100")
+        for f, (name, allowed) in SUPPORTED_LINE_VALUES.items():
+            if getattr(it, f) not in allowed:
+                problems.append(f"Line {it.line_no}: {name} '{getattr(it, f)}' is not supported")
         if it.hsn_id and purchase.product_type_id:
             hsn = await session.get(HsnCode, it.hsn_id)
             if hsn is not None and hsn.product_type_id not in (None, purchase.product_type_id):
                 problems.append(f"Line {it.line_no}: HSN does not belong to the selected Product Type")
+    if purchase.bill_value_by not in SUPPORTED_BILL_VALUE_BY:
+        problems.append(f"Bill Value By '{purchase.bill_value_by}' is not supported")
+    if Decimal(purchase.total_with_tax or 0) < 0:
+        problems.append("Total With Tax cannot be negative")
+    if Decimal(purchase.pay_amount or 0) < 0:
+        problems.append("Pay Amount cannot be negative (TDS is more than the bill)")
+    return problems
+
+
+# ---------------------------------------------------------------- posting
+async def validate_for_posting(session: AsyncSession, purchase: Purchase) -> None:
+    problems = await posted_state_problems(session, purchase)
     if problems:
         raise ValidationError("Cannot post this purchase: " + "; ".join(problems) + ".")
+
+
+async def validate_amended_state(session: AsyncSession, purchase: Purchase) -> None:
+    """The purchase as it WOULD BE after the amendment (lines reconciled, figures
+    recomputed, nothing logged or propagated yet) must still be a valid posted
+    purchase. Raising here leaves nothing behind: the caller's transaction is never
+    committed, so the purchase, its lines, its pieces and its history stay as they were."""
+    problems = await posted_state_problems(session, purchase)
+    if problems:
+        raise ValidationError("Cannot amend this purchase: " + "; ".join(problems) + ".")
 
 
 async def post(session: AsyncSession, purchase: Purchase, *, actor: int, receipt_no: str) -> None:

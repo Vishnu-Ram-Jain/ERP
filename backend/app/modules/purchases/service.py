@@ -425,6 +425,9 @@ async def amend_purchase(
     if not changes:
         raise ValidationError("No changes to amend.")
     await _recompute(session, purchase)
+    # R6: the amended purchase must still satisfy every posting rule. Checked on the
+    # final state, before any history, audit or inventory change is written.
+    await lifecycle.validate_amended_state(session, purchase)
     changes += lifecycle.derived_changes(before, purchase)
     purchase.updated_by = actor_user_id
     reason = data.reason.strip()
