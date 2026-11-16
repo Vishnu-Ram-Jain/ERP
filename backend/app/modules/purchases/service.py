@@ -6,7 +6,7 @@ each step) and are meant to be refined once the shop confirms exact rules.
 import datetime as dt
 from decimal import Decimal
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased, selectinload
 
@@ -23,7 +23,6 @@ from app.modules.inventory.models import Product
 from app.modules.inventory.service import STATUS_IN_STOCK, STATUS_REVERSED
 from app.modules.purchases.models import (
     STATUS_CANCELLED,
-    STATUS_DRAFT,
     STATUS_POSTED,
     Purchase,
     PurchaseChangeLog,
@@ -378,11 +377,7 @@ async def update_draft(
 ) -> Purchase:
     """Edit a DRAFT. Lines are reconciled in place — ids are preserved."""
     purchase = await lifecycle.load(session, purchase_id, for_update=True)
-    if purchase.status == STATUS_POSTED:
-        raise ConflictError(
-            f"Purchase {purchase.receipt_no} is posted and locked. "
-            "Only an authorised user can amend it."
-        )
+    lifecycle.ensure_can(purchase, "edit")  # posted -> amend; cancelled -> final
     tagged = await lifecycle.tagged_for(session, purchase)
     await lifecycle.validate_classification(session, purchase, data, tagged)
     lifecycle.reconcile(purchase, data, tagged, locked=False)
@@ -401,8 +396,8 @@ async def post_purchase(
 ) -> Purchase:
     """DRAFT -> POSTED: validate, issue the Receipt No, lock."""
     purchase = await lifecycle.load(session, purchase_id, for_update=True)
-    if purchase.status == STATUS_POSTED:
-        raise ConflictError(f"Purchase is already posted as {purchase.receipt_no}.")
+    # Before validation and before any Receipt No is generated: only a draft posts.
+    lifecycle.ensure_can(purchase, "post")
     await lifecycle.validate_for_posting(session, purchase)
     # Serialise Receipt No issuance per branch: without this, simultaneous posts read
     # the same max sequence and collide on the unique constraint.
@@ -422,11 +417,7 @@ async def amend_purchase(
 ) -> Purchase:
     """Controlled, field-audited change to a POSTED purchase (lines updated in place)."""
     purchase = await lifecycle.load(session, purchase_id, for_update=True)
-    if purchase.status != STATUS_POSTED:
-        raise ConflictError(
-            "This purchase is cancelled and cannot be changed." if purchase.status == STATUS_CANCELLED
-            else "This purchase is still a draft — edit it directly."
-        )
+    lifecycle.ensure_can(purchase, "amend")
     tagged = await lifecycle.tagged_for(session, purchase)
     before = lifecycle.snapshot_totals(purchase)
     await lifecycle.validate_classification(session, purchase, data, tagged)
@@ -459,11 +450,7 @@ async def delete_purchase(session: AsyncSession, purchase_id: int, actor_user_id
     """Only DRAFTS can be deleted (soft). A posted purchase owns a Receipt No and may
     have tagged inventory, so it is never deleted — it is cancelled instead."""
     purchase = await lifecycle.load(session, purchase_id, for_update=True)
-    if purchase.status != STATUS_DRAFT:
-        raise ConflictError(
-            f"Purchase {purchase.receipt_no} is {purchase.status} and cannot be deleted. "
-            "Use Cancel Purchase — it keeps the record and reverses any tagged inventory."
-        )
+    lifecycle.ensure_can(purchase, "delete")
     now = dt.datetime.now(dt.timezone.utc)
     purchase.is_deleted = True
     purchase.deleted_at = now
@@ -476,6 +463,37 @@ async def delete_purchase(session: AsyncSession, purchase_id: int, actor_user_id
         entity_type="purchase", entity_id=purchase.id, before={"status": purchase.status},
     )
     await session.commit()
+
+
+async def _reverse_pieces(
+    session: AsyncSession, purchase: Purchase, pieces: list[Product], actor_user_id: int,
+) -> None:
+    """in_stock -> reversed, as a compare-and-set on each piece's current state.
+
+    The caller holds the purchase lock, and every piece mutation of a receipt-tagged
+    piece (tagging, voiding, amendment) takes that lock first, so the pieces read are
+    still current. The predicate keeps that true even if a writer ever skips the lock:
+    a piece that is no longer live and in stock is never overwritten (a voided piece
+    can't become reversed); the whole cancellation is refused instead and rolls back.
+    On PostgreSQL (READ COMMITTED) the predicate is re-checked against the latest
+    committed row version after any row-lock wait."""
+    if not pieces:
+        return
+    result = await session.execute(
+        update(Product)
+        .where(
+            Product.id.in_([p.id for p in pieces]),
+            Product.status == STATUS_IN_STOCK,
+            Product.is_deleted.is_(False),
+        )
+        .values(status=STATUS_REVERSED, updated_by=actor_user_id)
+        .execution_options(synchronize_session=False)
+    )
+    if result.rowcount != len(pieces):
+        raise ConflictError(
+            f"Cannot cancel {purchase.receipt_no}: its tagged inventory changed while it was "
+            "being cancelled. Nothing was changed — please review the pieces and try again."
+        )
 
 
 async def cancel_purchase(
@@ -491,10 +509,7 @@ async def cancel_purchase(
     """
     reason = reason.strip()
     purchase = await lifecycle.load(session, purchase_id, for_update=True)
-    if purchase.status == STATUS_CANCELLED:
-        raise ConflictError(f"Purchase {purchase.receipt_no} is already cancelled.")
-    if purchase.status != STATUS_POSTED:
-        raise ConflictError("A draft is not cancelled — delete it instead.")
+    lifecycle.ensure_can(purchase, "cancel")
 
     item_ids = [it.id for it in purchase.items]
     pieces = (
@@ -518,8 +533,7 @@ async def cancel_purchase(
             f"Tag {p.tag_number}", STATUS_IN_STOCK, STATUS_REVERSED, "reverse",
             item=line_no.get(p.purchase_item_id),
         ))
-        p.status = STATUS_REVERSED
-        p.updated_by = actor_user_id
+    await _reverse_pieces(session, purchase, pieces, actor_user_id)
     now = dt.datetime.now(dt.timezone.utc)
     purchase.status = STATUS_CANCELLED
     purchase.cancelled_at = now
@@ -548,8 +562,7 @@ async def set_image(
 ) -> None:
     purchase = await lifecycle.load(session, purchase_id, for_update=True)
     superuser = "*" in perms
-    if purchase.status == STATUS_CANCELLED:
-        raise ConflictError("This purchase is cancelled and cannot be changed.")
+    lifecycle.ensure_can(purchase, "image")
     if purchase.status == STATUS_POSTED:
         if not (superuser or "purchase:amend" in perms):
             raise PermissionDeniedError("A posted purchase is locked.")

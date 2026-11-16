@@ -40,6 +40,7 @@ from app.modules.product_sections.models import ProductSection
 from app.modules.product_subcategories.models import ProductSubcategory
 from app.modules.product_types.models import ProductType
 from app.modules.purchases.models import (
+    STATUS_CANCELLED,
     STATUS_DRAFT,
     STATUS_POSTED,
     Purchase,
@@ -49,6 +50,50 @@ from app.modules.purchases.models import (
 from app.modules.taxes.models import Tax
 
 _ZERO = Decimal("0")
+
+# ---------------------------------------------------------------- transitions
+# DRAFT -> POSTED -> CANCELLED. CANCELLED is terminal. Every operation that changes a
+# purchase states the statuses it may START from (an allow-list: a status not listed
+# — including any added later — is refused). Callers check right after taking the
+# purchase's row lock and before touching anything, so a refusal changes nothing.
+ALLOWED_FROM: dict[str, frozenset[str]] = {
+    "edit": frozenset({STATUS_DRAFT}),     # free draft edit (PUT /purchases/{id})
+    "post": frozenset({STATUS_DRAFT}),     # issue the Receipt No and lock
+    "delete": frozenset({STATUS_DRAFT}),   # soft delete; posted purchases are cancelled
+    "amend": frozenset({STATUS_POSTED}),   # controlled, audited change
+    "cancel": frozenset({STATUS_POSTED}),  # reversal of tagged stock
+    "image": frozenset({STATUS_DRAFT, STATUS_POSTED}),
+}
+
+
+def ensure_can(purchase: Purchase, action: str) -> None:
+    """Raise ConflictError (409) unless ``action`` is allowed from the purchase's status."""
+    if purchase.status in ALLOWED_FROM[action]:
+        return
+    raise ConflictError(_refusal(purchase, action))
+
+
+def _refusal(purchase: Purchase, action: str) -> str:
+    ref = purchase.receipt_no or f"#{purchase.id}"
+    if purchase.status == STATUS_CANCELLED:
+        if action == "cancel":
+            return f"Purchase {ref} is already cancelled."
+        return (f"Purchase {ref} is cancelled. A cancelled purchase is final: it cannot be "
+                "edited, posted again, amended or deleted.")
+    if purchase.status == STATUS_POSTED:
+        return {
+            "edit": f"Purchase {ref} is posted and locked. Only an authorised user can amend it.",
+            "post": f"Purchase is already posted as {ref}.",
+            "delete": (f"Purchase {ref} is posted and cannot be deleted. Use Cancel Purchase — it "
+                       "keeps the record and reverses any tagged inventory."),
+        }[action]
+    if purchase.status == STATUS_DRAFT:
+        return {
+            "amend": "This purchase is still a draft — edit it directly.",
+            "cancel": "A draft is not cancelled — delete it instead.",
+        }[action]
+    return f"Purchase {ref} is in an unknown state '{purchase.status}' and cannot be changed."
+
 
 # ---------------------------------------------------------------- field rules
 HEADER_FIELDS = [
@@ -420,7 +465,13 @@ async def validate_for_posting(session: AsyncSession, purchase: Purchase) -> Non
 
 
 async def post(session: AsyncSession, purchase: Purchase, *, actor: int, receipt_no: str) -> None:
-    """Mark a validated draft as POSTED (caller runs ``validate_for_posting``)."""
+    """Mark a validated draft as POSTED (caller runs ``validate_for_posting``).
+
+    Refuses anything but a receipt-less draft, so a Receipt No is issued at most once
+    and never replaced — even if a caller skipped ``ensure_can``."""
+    ensure_can(purchase, "post")
+    if purchase.receipt_no:
+        raise ConflictError(f"Purchase #{purchase.id} already has Receipt No {purchase.receipt_no}.")
     purchase.receipt_no = receipt_no
     purchase.status = STATUS_POSTED
     purchase.posted_at = dt.datetime.now(dt.timezone.utc)

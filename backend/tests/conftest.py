@@ -1,32 +1,83 @@
 """Test fixtures: a fresh in-memory-style SQLite DB per test session.
 
-We point DATABASE_URL at a temporary file DB, create the schema, seed it, and
-hand out an httpx client bound to the ASGI app.
+We point DATABASE_URL at a temporary file DB (or, opt-in and validated, a dedicated
+PostgreSQL test database — see below), create the schema, seed it, and hand out an
+httpx client bound to the ASGI app.
 """
 import os
+import sys
 import tempfile
 
+import pytest
 import pytest_asyncio
 
 # Configure an isolated database BEFORE importing the app/settings.
-_TMP_DB = os.path.join(tempfile.gettempdir(), "silvix_test.db")
-if os.path.exists(_TMP_DB):
-    os.remove(_TMP_DB)
-os.environ["DATABASE_URL"] = f"sqlite+aiosqlite:///{_TMP_DB}"
+#
+# Default: a throw-away SQLite file in the temp dir (never the business silvix.db).
+#
+# Opt-in PostgreSQL run (row-level locking can only be verified there; SQLite locks the
+# whole database). !!! It DESTROYS every table in the target database. !!! The target is
+# validated by tests/_pg_target.py BEFORE the app is imported or anything connects:
+#   TEST_POSTGRES_URL=postgresql+asyncpg://USER:PASS@localhost:5432/silvix_test
+#   TEST_POSTGRES_CONFIRM_WIPE=silvix_test        (must repeat the database name)
+#   TEST_POSTGRES_ALLOWED_HOSTS=<host>            (only for a non-local test server)
+# If validation fails the run stops; there is no fallback to any other database.
+from tests import _pg_target  # noqa: E402
+
+_PG_TARGET = None
+if (os.environ.get(_pg_target.URL_ENV) or "").strip():
+    try:
+        _PG_TARGET = _pg_target.validate_target()
+    except _pg_target.UnsafeTestDatabase as exc:
+        raise pytest.UsageError(str(exc)) from None
+    os.environ["DATABASE_URL"] = _PG_TARGET.url
+    print(_pg_target.warning_banner(_PG_TARGET), file=sys.stderr)
+else:
+    _TMP_DB = os.path.join(tempfile.gettempdir(), "silvix_test.db")
+    if os.path.exists(_TMP_DB):
+        os.remove(_TMP_DB)
+    os.environ["DATABASE_URL"] = f"sqlite+aiosqlite:///{_TMP_DB}"
+_TEST_DATABASE_URL = os.environ["DATABASE_URL"]
 # Uploaded files go to a throw-away private storage dir, never the project's.
 os.environ["STORAGE_DIR"] = tempfile.mkdtemp(prefix="silvix_test_storage_")
 
 from httpx import ASGITransport, AsyncClient  # noqa: E402
 
+from sqlalchemy.engine import make_url  # noqa: E402
+
+from app.core.config import settings  # noqa: E402
 from app.core.database import Base, engine  # noqa: E402
 from app.main import app  # noqa: E402
 from app.seed import seed  # noqa: E402
+
+# Belt and braces: the app must really be on the test database chosen above (an
+# environment variable wins over backend/.env, but never assume it), and the SQLite
+# test file must never be the business database.
+_BUSINESS_SQLITE = os.path.realpath(os.path.join(os.path.dirname(__file__), "..", "silvix.db"))
+if (
+    settings.database_url != _TEST_DATABASE_URL
+    or engine.url != make_url(_TEST_DATABASE_URL)
+    or (_PG_TARGET is None and os.path.realpath(engine.url.database or "") == _BUSINESS_SQLITE)
+):
+    raise pytest.UsageError("The app is not configured with the test database; refusing to run.")
+
+
+def pytest_report_header(config):
+    if _PG_TARGET is not None:
+        return [_pg_target.warning_banner(_PG_TARGET)]
+    return [f"test database: throw-away SQLite file {_TMP_DB}"]
 
 
 @pytest_asyncio.fixture(scope="session", autouse=True)
 async def _prepare_db():
     async with engine.begin() as conn:
+        if _PG_TARGET is not None:
+            # Live checks (right database, empty or marked as ours) BEFORE dropping anything.
+            await _pg_target.verify_connected_target(conn, _PG_TARGET)
+            await conn.run_sync(Base.metadata.drop_all)
         await conn.run_sync(Base.metadata.create_all)
+        if _PG_TARGET is not None:
+            await _pg_target.mark_target(conn)
     await seed()
     yield
     await engine.dispose()

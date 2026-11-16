@@ -357,6 +357,24 @@ async def reject_update(session: AsyncSession, product_id: int, what: str = "edi
     raise ConflictError("Inventory items cannot be edited directly.")
 
 
+async def _purchase_id_of(session: AsyncSession, product_id: int) -> int | None:
+    """The purchase a receipt-tagged piece came from (None for a direct entry).
+
+    Read before any lock is taken: a piece's purchase_item_id is set once at tagging
+    and never changes, and a line never moves to another purchase. Only scalar
+    columns are selected, so no Product is put in the session's identity map with
+    pre-lock state."""
+    from app.modules.purchases.models import PurchaseItem
+
+    return (
+        await session.execute(
+            select(PurchaseItem.purchase_id)
+            .join(Product, Product.purchase_item_id == PurchaseItem.id)
+            .where(Product.id == product_id)
+        )
+    ).scalar_one_or_none()
+
+
 async def delete_product(
     session: AsyncSession, product_id: int, actor_user_id: int, *, reason: str
 ) -> None:
@@ -366,6 +384,16 @@ async def delete_product(
     reason = (reason or "").strip()
     if len(reason) < 5:
         raise ValidationError("A reason (at least 5 characters) is required to void an inventory item.")
+    # Lock order is purchase -> piece, the same order every purchase operation uses
+    # (tagging, amendment and cancellation lock the purchase before touching its pieces).
+    # So voiding a receipt-tagged piece is serialised with those operations on every
+    # engine — on PostgreSQL the piece lock alone would let a concurrent cancellation
+    # reverse (overwrite) a piece voided under it. Direct-entry pieces have no purchase.
+    purchase_id = await _purchase_id_of(session, product_id)
+    if purchase_id is not None:
+        from app.modules.purchases.models import Purchase
+
+        await lock_row(session, Purchase, purchase_id)
     await lock_row(session, Product, product_id)
     product = await get_product(session, product_id, include_voided=True)
     if product.status != STATUS_IN_STOCK:
