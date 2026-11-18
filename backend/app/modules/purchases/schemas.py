@@ -1,8 +1,14 @@
 """Pydantic schemas for the Dealer Purchase module."""
 import datetime as dt
 from decimal import Decimal
+from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+
+# A reason a user must give (amendment, cancellation): 5-500 characters AFTER trimming
+# surrounding whitespace, so blank or padded-short text is rejected and the reason that
+# is stored is the trimmed text.
+Reason = Annotated[str, StringConstraints(strip_whitespace=True, min_length=5, max_length=500)]
 
 
 class LabelRef(BaseModel):
@@ -135,11 +141,11 @@ class PurchaseUpdate(PurchaseBase):
 class PurchaseAmend(PurchaseBase):
     """Controlled amendment of a POSTED purchase. A reason is mandatory."""
 
-    reason: str = Field(min_length=5, max_length=500)
+    reason: Reason
 
 
 class PurchaseCancel(BaseModel):
-    reason: str = Field(min_length=5, max_length=500)
+    reason: Reason
 
 
 class ChangeLogOut(BaseModel):
