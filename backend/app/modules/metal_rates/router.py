@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.deps import require_permission
 from app.common.crud import soft_delete_row
+from app.common.dates import business_today
 from app.core.database import get_session
 from app.modules.metal_rates import service
 from app.modules.metal_rates.models import Purity
@@ -15,7 +16,8 @@ from app.modules.metal_rates.schemas import (
     PurityListOut,
     RateGroupOut,
     RateHistoryRow,
-    SetDailyRatesIn,
+    RatePreviewIn,
+    SetBaseRateIn,
 )
 from app.rbac.models import User
 
@@ -36,11 +38,11 @@ async def get_groups(
 
 @router.get("/daily", response_model=list[DailyRateRow])
 async def get_daily(
-    date: dt.date | None = Query(default=None, description="Defaults to today"),
+    date: dt.date | None = Query(default=None, description="Defaults to today (business date)"),
     session: AsyncSession = Depends(get_session),
     _: User = Depends(READ),
 ):
-    return await service.get_daily_rates(session, date or dt.date.today())
+    return await service.get_daily_rates(session, date or business_today())
 
 
 @router.get("/live", response_model=list[DailyRateRow])
@@ -48,16 +50,28 @@ async def get_live(
     session: AsyncSession = Depends(get_session), _: User = Depends(READ)
 ):
     """Today's rates, for the dashboard live widget."""
-    return await service.get_daily_rates(session, dt.date.today())
+    return await service.get_daily_rates(session, business_today())
 
 
 @router.put("/daily", response_model=list[DailyRateRow])
 async def set_daily(
-    body: SetDailyRatesIn,
+    body: SetBaseRateIn,
     session: AsyncSession = Depends(get_session),
     user: User = Depends(MANAGE),
 ):
-    return await service.set_daily_rates(session, body.rate_date, body.rates, user.id)
+    """Set the day's ONE manual rate (99.9 purity, per gram). Every other active
+    purity's rate is calculated from it by the backend and saved for that date."""
+    return await service.set_base_rate(session, body.rate_date, body.base_rate, user.id)
+
+
+@router.post("/daily/preview", response_model=list[DailyRateRow])
+async def preview_daily(
+    body: RatePreviewIn,
+    session: AsyncSession = Depends(get_session),
+    _: User = Depends(MANAGE),
+):
+    """The rates a base rate would produce (same calculation, nothing saved)."""
+    return await service.preview_rates(session, body.base_rate, business_today())
 
 
 @router.get("/purities", response_model=list[PurityListOut])
@@ -71,10 +85,10 @@ async def list_purities(
 async def create_purity(
     body: PurityIn,
     session: AsyncSession = Depends(get_session),
-    _: User = Depends(META_MANAGE),
+    user: User = Depends(META_MANAGE),
 ):
     return await service.create_purity(
-        session, body.product_type_id, body.value, body.label
+        session, body.product_type_id, body.value, body.label, actor_user_id=user.id
     )
 
 
@@ -83,10 +97,11 @@ async def update_purity(
     purity_id: int,
     body: PurityIn,
     session: AsyncSession = Depends(get_session),
-    _: User = Depends(META_MANAGE),
+    user: User = Depends(META_MANAGE),
 ):
     return await service.update_purity(
-        session, purity_id, body.product_type_id, body.value, body.label, body.is_active
+        session, purity_id, body.product_type_id, body.value, body.label, body.is_active,
+        actor_user_id=user.id,
     )
 
 

@@ -3,7 +3,8 @@ import { useLiveRates } from "@/features/metal-rates/api";
 
 /**
  * Compact "live silver rate" chip for the header.
- * Shows the highest-fineness Silver rate set for today (or a hint if unset).
+ * Shows today's entered 99.9 silver rate (all other purities are calculated from it),
+ * or a hint if it is not set yet.
  */
 export function LiveRateWidget() {
   const { data, isLoading } = useLiveRates();
@@ -12,9 +13,7 @@ export function LiveRateWidget() {
     return <Skeleton.Button active size="small" style={{ width: 150 }} />;
   }
 
-  const priced = (data ?? []).filter((r) => r.rate_per_gram !== null);
-  const silver =
-    priced.find((r) => r.group_name === "Silver") ?? priced[0] ?? null;
+  const silver = (data ?? []).find((r) => r.is_base && r.rate_per_gram !== null) ?? null;
 
   const today = new Date().toLocaleDateString("en-IN", {
     day: "numeric",
@@ -23,7 +22,7 @@ export function LiveRateWidget() {
 
   if (!silver) {
     return (
-      <Tooltip title="No rate set for today yet">
+      <Tooltip title="Today's 99.9 silver rate is not set yet">
         <span
           style={{
             display: "inline-flex",
@@ -46,7 +45,7 @@ export function LiveRateWidget() {
 
   return (
     <Tooltip
-      title={`${silver.group_name} ${silver.purity_label} — per gram, today`}
+      title={`${silver.group_name} ${silver.purity_label} — entered rate per gram, today. Other purities are calculated from it.`}
     >
       <span
         style={{
@@ -66,7 +65,7 @@ export function LiveRateWidget() {
           {silver.group_name} {silver.purity_label}
         </span>
         <span style={{ fontWeight: 700, color: "#0f172a" }}>
-          ₹{Number(silver.rate_per_gram).toLocaleString("en-IN")}
+          ₹{Number(silver.rate_per_gram).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
         </span>
         <span style={{ color: "#94a3b8" }}>/gm</span>
       </span>

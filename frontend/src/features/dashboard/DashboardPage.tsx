@@ -21,6 +21,8 @@ export function DashboardPage() {
 
   const rows = data ?? [];
   const priced = rows.filter((r) => r.rate_per_gram !== null);
+  // The one rate entered by hand today (99.9); every other purity is calculated from it.
+  const base = rows.find((r) => r.is_base && r.rate_per_gram !== null) ?? null;
   const today = new Date().toLocaleDateString("en-IN", {
     weekday: "long",
     day: "numeric",
@@ -28,18 +30,18 @@ export function DashboardPage() {
     year: "numeric",
   });
 
-  const topByGroup: Record<string, DailyRateRow> = {};
-  for (const r of priced) {
-    if (!topByGroup[r.group_name]) topByGroup[r.group_name] = r;
-  }
-
   const columns = [
     { title: "Group", dataIndex: "group_name", key: "group" },
     {
       title: "Purity",
       dataIndex: "purity_label",
       key: "purity",
-      render: (v: string) => <Tag>{v}</Tag>,
+      render: (v: string, r: DailyRateRow) => (
+        <span>
+          <Tag>{v}</Tag>
+          {r.is_base && <Tag color="green">Entered</Tag>}
+        </span>
+      ),
     },
     {
       title: "Rate / gram",
@@ -50,7 +52,7 @@ export function DashboardPage() {
         v === null ? (
           <Typography.Text type="secondary">Not set</Typography.Text>
         ) : (
-          <strong>₹{Number(v).toLocaleString("en-IN")}</strong>
+          <strong>₹{Number(v).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
         ),
     },
   ];
@@ -65,32 +67,35 @@ export function DashboardPage() {
       </div>
 
       <Row gutter={[16, 16]}>
-        {Object.values(topByGroup).map((r) => (
-          <Col xs={24} sm={12} md={8} key={r.group_name}>
-            <Card>
-              <Statistic
-                title={
-                  <span>
-                    <GoldOutlined style={{ color: BRAND.primary, marginRight: 6 }} />
-                    {r.group_name} · {r.purity_label}
-                  </span>
-                }
-                value={Number(r.rate_per_gram!)}
-                precision={2}
-                prefix="₹"
-                suffix="/gm"
-                valueStyle={{ color: BRAND.primaryDark, fontWeight: 700 }}
-              />
-            </Card>
-          </Col>
-        ))}
         <Col xs={24} sm={12} md={8}>
-          <Card>
+          <Card loading={isLoading}>
             <Statistic
-              title="Purities priced today"
+              title={
+                <span>
+                  <GoldOutlined style={{ color: BRAND.primary, marginRight: 6 }} />
+                  Silver 99.9 · today's rate
+                </span>
+              }
+              value={base ? Number(base.rate_per_gram) : "Not set"}
+              precision={base ? 2 : undefined}
+              prefix={base ? "₹" : undefined}
+              suffix={base ? "/gm" : undefined}
+              valueStyle={{ color: base ? BRAND.primaryDark : "#c2410c", fontWeight: 700 }}
+            />
+          </Card>
+        </Col>
+        <Col xs={24} sm={12} md={8}>
+          <Card loading={isLoading}>
+            <Statistic
+              title="Purity rates calculated today"
               value={priced.length}
               suffix={`/ ${rows.length}`}
             />
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              {base
+                ? "All purities are calculated from the 99.9 rate."
+                : "Set the 99.9 rate to price every purity."}
+            </Typography.Text>
           </Card>
         </Col>
       </Row>
@@ -102,7 +107,7 @@ export function DashboardPage() {
           can("metal_rate:manage") && (
             <Link to="/metal-rates">
               <Button type="primary" ghost>
-                Set today's rates <ArrowRightOutlined />
+                Set today's rate <ArrowRightOutlined />
               </Button>
             </Link>
           )

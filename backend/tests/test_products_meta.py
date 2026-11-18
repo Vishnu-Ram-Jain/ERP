@@ -40,10 +40,11 @@ async def test_rate_groups_now_from_product_types(client, admin_token):
 async def test_daily_rate_has_extra_columns(client, admin_token):
     h = await _h(admin_token)
     groups = (await client.get("/api/metal-rates/groups", headers=h)).json()
-    p = groups[0]["purities"][0]
+    silver = next(g for g in groups if g["name"] == "Silver")
+    p = next(x for x in silver["purities"] if x["label"] == "99.9")
     await client.put(
         "/api/metal-rates/daily", headers=h,
-        json={"rate_date": "2026-09-14", "rates": [{"purity_id": p["id"], "rate_per_gram": "242.00"}]},
+        json={"rate_date": "2026-09-14", "base_rate": "242.00"},
     )
     rows = (await client.get("/api/metal-rates/daily?date=2026-09-14", headers=h)).json()
     row = next(r for r in rows if r["purity_id"] == p["id"])

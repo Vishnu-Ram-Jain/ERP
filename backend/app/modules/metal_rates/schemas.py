@@ -60,22 +60,23 @@ class DailyRateRow(BaseModel):
     self_exchange_rate: Decimal | None = None
     cash_rate: Decimal | None = None
     self_cash_rate: Decimal | None = None
+    # True for the 99.9 purity: its rate IS the manually entered base rate; every
+    # other purity's rate is calculated from it.
+    is_base: bool = False
 
 
-class SetRateItem(BaseModel):
-    purity_id: int
-    rate_per_gram: Decimal = Field(gt=0, description="Per-gram rate in INR")
-    unit: str = "1/gm"
-    online_rate: Decimal | None = None
-    exchange_rate: Decimal | None = None
-    self_exchange_rate: Decimal | None = None
-    cash_rate: Decimal | None = None
-    self_cash_rate: Decimal | None = None
+# The only manually entered rate: silver of 99.9 purity, INR per gram. Two decimals,
+# like the stored per-gram rates (daily_rates.rate_per_gram is NUMERIC(14, 2)).
+BaseRate = Field(gt=0, max_digits=14, decimal_places=2, description="99.9 purity rate, INR per gram")
 
 
-class SetDailyRatesIn(BaseModel):
+class SetBaseRateIn(BaseModel):
     rate_date: dt.date
-    rates: list[SetRateItem]
+    base_rate: Decimal = BaseRate
+
+
+class RatePreviewIn(BaseModel):
+    base_rate: Decimal = BaseRate
 
 
 class RateHistoryRow(BaseModel):

@@ -24,6 +24,8 @@ export interface DailyRateRow {
   purity_label: string;
   rate_date: string;
   rate_per_gram: string | null;
+  /** True for the 99.9 purity: its rate is the one entered by hand; all others are calculated from it. */
+  is_base: boolean;
 }
 
 export function useRateGroups() {
@@ -51,19 +53,30 @@ export function useLiveRates() {
   });
 }
 
-export interface SetRateItem {
-  purity_id: number;
-  rate_per_gram: string;
-}
-
-export function useSetDailyRates() {
+/** Save the day's single manual rate (99.9 purity, per gram); the backend calculates the rest. */
+export function useSetBaseRate() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: async (payload: { rate_date: string; rates: SetRateItem[] }) =>
+    mutationFn: async (payload: { rate_date: string; base_rate: string }) =>
       (await api.put<DailyRateRow[]>("/metal-rates/daily", payload)).data,
     onSuccess: (_data, variables) => {
       qc.invalidateQueries({ queryKey: ["daily-rates", variables.rate_date] });
       qc.invalidateQueries({ queryKey: ["live-rates"] });
     },
+  });
+}
+
+/**
+ * The rates a base rate would produce, calculated by the backend (nothing is saved).
+ * Only runs for a valid, debounced base rate that differs from the saved one.
+ */
+export function useRatePreview(baseRate: string | null) {
+  return useQuery({
+    queryKey: ["rate-preview", baseRate],
+    queryFn: async ({ signal }) =>
+      (await api.post<DailyRateRow[]>("/metal-rates/daily/preview", { base_rate: baseRate }, { signal })).data,
+    enabled: baseRate !== null,
+    staleTime: 60_000,
+    placeholderData: (prev) => prev,
   });
 }

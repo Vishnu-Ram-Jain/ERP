@@ -1,7 +1,7 @@
 """End-to-end smoke tests for the Phase 0 + Phase 1 foundation."""
-import datetime as dt
-
 import pytest
+
+from app.common.dates import business_today
 
 pytestmark = pytest.mark.asyncio
 
@@ -50,7 +50,7 @@ async def test_rate_groups_seeded(client, admin_token):
 
 async def test_set_and_read_daily_rates(client, admin_token):
     headers = {"Authorization": f"Bearer {admin_token}"}
-    today = dt.date.today().isoformat()
+    today = business_today().isoformat()
 
     groups = (await client.get("/api/metal-rates/groups", headers=headers)).json()
     silver = next(g for g in groups if g["name"] == "Silver")
@@ -60,29 +60,23 @@ async def test_set_and_read_daily_rates(client, admin_token):
     resp = await client.put(
         "/api/metal-rates/daily",
         headers=headers,
-        json={
-            "rate_date": today,
-            "rates": [{"purity_id": p999["id"], "rate_per_gram": "242.50"}],
-        },
+        json={"rate_date": today, "base_rate": "242.50"},
     )
     assert resp.status_code == 200, resp.text
 
-    # Read it back via /live
+    # Read it back via /live: the 99.9 rate is exactly the entered base rate ...
     live = (await client.get("/api/metal-rates/live", headers=headers)).json()
     row = next(r for r in live if r["purity_id"] == p999["id"])
-    assert row["rate_per_gram"] == "242.50"
+    assert row["rate_per_gram"] == "242.50" and row["is_base"] is True
 
-    # Unset purities come back as null
-    assert any(r["rate_per_gram"] is None for r in live)
+    # ... and every other active purity was calculated from it (none left unset)
+    assert all(r["rate_per_gram"] is not None for r in live)
 
     # Update the same rate (idempotent upsert)
     resp = await client.put(
         "/api/metal-rates/daily",
         headers=headers,
-        json={
-            "rate_date": today,
-            "rates": [{"purity_id": p999["id"], "rate_per_gram": "245.00"}],
-        },
+        json={"rate_date": today, "base_rate": "245.00"},
     )
     assert resp.status_code == 200
     live = (await client.get("/api/metal-rates/live", headers=headers)).json()
@@ -92,14 +86,9 @@ async def test_set_and_read_daily_rates(client, admin_token):
 
 async def test_rate_validation_rejects_zero(client, admin_token):
     headers = {"Authorization": f"Bearer {admin_token}"}
-    groups = (await client.get("/api/metal-rates/groups", headers=headers)).json()
-    pid = groups[0]["purities"][0]["id"]
     resp = await client.put(
         "/api/metal-rates/daily",
         headers=headers,
-        json={
-            "rate_date": dt.date.today().isoformat(),
-            "rates": [{"purity_id": pid, "rate_per_gram": "0"}],
-        },
+        json={"rate_date": business_today().isoformat(), "base_rate": "0"},
     )
     assert resp.status_code == 422  # gt=0 constraint
