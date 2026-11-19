@@ -45,13 +45,18 @@ export function useDailyRates(date: string) {
   });
 }
 
-export function useLiveRates() {
+/** Today's rates. Pass ``enabled: false`` for a user without rate access (no request). */
+export function useLiveRates({ enabled = true }: { enabled?: boolean } = {}) {
   return useQuery({
     queryKey: ["live-rates"],
     queryFn: async () => (await api.get<DailyRateRow[]>("/metal-rates/live")).data,
     staleTime: 60_000,
+    enabled,
   });
 }
+
+/** The permission codes GET /metal-rates/live accepts (backend READ dependency). */
+export const RATE_READ_PERMS = ["metal_rate:read", "metal_rate:manage"];
 
 /** Save the day's single manual rate (99.9 purity, per gram); the backend calculates the rest. */
 export function useSetBaseRate() {

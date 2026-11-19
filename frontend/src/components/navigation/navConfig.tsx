@@ -1,0 +1,218 @@
+import type { ReactNode } from "react";
+import {
+  AppstoreOutlined,
+  DashboardOutlined,
+  GoldOutlined,
+  IdcardOutlined,
+  ShopOutlined,
+  TeamOutlined,
+} from "@ant-design/icons";
+
+/**
+ * The ONE navigation configuration: the desktop mega menu, the mobile drawer and the
+ * menu search are all built from it. Paths are the existing routes (see App.tsx);
+ * the menu never invents a route.
+ *
+ * ``perms``: the page is shown when the user holds ANY of these codes. Each list
+ * mirrors what the page's own API calls require on the backend (see the router
+ * ``require_permission`` declarations), e.g. Purity lists via /metal-rates/purities,
+ * which accepts product_meta:read OR metal_rate:read.
+ * ``requires``: codes the user must ALL hold, for a page whose workflow needs several
+ * permissions to be completed (checked in addition to ``perms``).
+ * Hiding an item is a UI convenience only: the backend still authorises every request.
+ *
+ * ``soon``: a "Coming soon" placeholder page (no API). It is shown inside a module the
+ * user can see, marked "Soon", and navigates exactly as before.
+ */
+export interface NavLeaf {
+  path: string;
+  label: string;
+  perms?: string[];
+  /** Every one of these is needed (AND), in addition to ``perms``. */
+  requires?: string[];
+  soon?: boolean;
+}
+
+export interface NavGroup {
+  /** Organisational heading in the mega menu (not a page). */
+  title?: string;
+  items: NavLeaf[];
+  /** Lay this group's items out in two columns (long groups). */
+  twoColumns?: boolean;
+}
+
+export interface NavModule {
+  key: string;
+  label: string;
+  icon: ReactNode;
+  /** Direct-navigation module (no dropdown). */
+  path?: string;
+  perms?: string[];
+  groups?: NavGroup[];
+  /** Wide, multi-column panel. */
+  mega?: boolean;
+}
+
+const RATE_READ = ["metal_rate:read", "metal_rate:manage"];
+const META_READ = ["product_meta:read"];
+
+export const NAV: NavModule[] = [
+  { key: "dashboard", label: "Dashboard", icon: <DashboardOutlined />, path: "/" },
+  { key: "silver-rates", label: "Silver Rates", icon: <GoldOutlined />, path: "/metal-rates", perms: RATE_READ },
+  {
+    key: "products",
+    label: "Products",
+    icon: <AppstoreOutlined />,
+    mega: true,
+    groups: [
+      {
+        title: "Inventory & Stock",
+        items: [
+          { path: "/products/products/inventory", label: "Inventory", perms: ["inventory:read"] },
+          // Tagging from a receipt: loading the receipt (GET /inventory/receipt/{no})
+          // needs inventory:read and tagging it (POST /inventory/tag) needs
+          // inventory:create, so the page is only usable with BOTH. Purity and section
+          // are taken from the purchase line by the backend, so no other code is needed.
+          { path: "/products/products/add", label: "Add", requires: ["inventory:read", "inventory:create"] },
+          // Saving needs inventory:create (POST /inventory). The form's classification
+          // lists (category, subcategory, purity, section, label) come from product
+          // master data (product_meta:read), so without it items could only be saved
+          // unclassified. Dealer is optional on the form and in the API, so dealer:read
+          // is not required.
+          {
+            path: "/products/products/non-tag-entry",
+            label: "Non-Tag Entry",
+            requires: ["inventory:create", "product_meta:read"],
+          },
+          { path: "/products/products/import", label: "Product Import", soon: true },
+          { path: "/products/find-asset", label: "Find the Asset", perms: ["inventory:read"] },
+        ],
+      },
+      {
+        title: "Operations",
+        items: [
+          { path: "/products/non-sale", label: "Non Sale", soon: true },
+          { path: "/products/orders", label: "Product Orders", soon: true },
+          { path: "/products/repair", label: "Repair Details", soon: true },
+          { path: "/products/section-transfer", label: "Section Transfer", soon: true },
+          { path: "/products/non-sale-section-transfer", label: "Non Sale Section Transfer", soon: true },
+        ],
+      },
+      {
+        title: "Master Data",
+        twoColumns: true,
+        items: [
+          { path: "/products/meta/product-type", label: "Product Type", perms: META_READ },
+          { path: "/products/meta/product-rate", label: "Product Rate", perms: RATE_READ },
+          { path: "/products/meta/metal-standards", label: "Metal Standards", perms: META_READ },
+          { path: "/products/meta/purity", label: "Purity", perms: ["product_meta:read", "metal_rate:read"] },
+          { path: "/products/meta/category", label: "Category", perms: META_READ },
+          { path: "/products/meta/subcategory", label: "Subcategory", perms: META_READ },
+          { path: "/products/meta/section", label: "Section", perms: META_READ },
+          { path: "/products/meta/hsn", label: "HSN", perms: META_READ },
+          { path: "/products/meta/specifications", label: "Specifications", perms: META_READ },
+        ],
+      },
+    ],
+  },
+  {
+    key: "customer",
+    label: "Customer",
+    icon: <IdcardOutlined />,
+    groups: [{ items: [{ path: "/customers", label: "Customer Details", perms: ["customer:read"] }] }],
+  },
+  {
+    key: "dealer",
+    label: "Dealer",
+    icon: <ShopOutlined />,
+    groups: [
+      {
+        items: [
+          { path: "/dealers", label: "Dealer Details", perms: ["dealer:read"] },
+          { path: "/dealers-purchase-invoice", label: "Purchase Invoice", soon: true },
+          { path: "/dealers-purchase", label: "Purchase", perms: ["purchase:read"] },
+          { path: "/dealers-approved-list", label: "Dealer Approved List", soon: true },
+          { path: "/dealers-transaction", label: "Dealer Transaction", soon: true },
+        ],
+      },
+    ],
+  },
+  {
+    key: "hr",
+    label: "HR",
+    icon: <TeamOutlined />,
+    groups: [{ items: [{ path: "/employees", label: "Employee Details", perms: ["employee:read"] }] }],
+  },
+];
+
+type Can = (...codes: string[]) => boolean;
+
+const allowed = (leaf: Pick<NavLeaf, "perms" | "requires">, can: Can) =>
+  (!leaf.perms?.length || can(...leaf.perms)) && (leaf.requires ?? []).every((code) => can(code));
+
+/**
+ * The navigation this user may see. A dropdown module is shown only when the user can
+ * open at least one of its real pages; its "Soon" placeholders are shown with it.
+ */
+export function visibleNav(can: Can): NavModule[] {
+  const out: NavModule[] = [];
+  for (const m of NAV) {
+    if (m.path) {
+      if (allowed(m, can)) out.push(m);
+      continue;
+    }
+    const groups = (m.groups ?? [])
+      .map((g) => ({ ...g, items: g.items.filter((i) => i.soon || allowed(i, can)) }))
+      .filter((g) => g.items.length > 0);
+    const hasRealPage = groups.some((g) => g.items.some((i) => !i.soon));
+    if (hasRealPage) out.push({ ...m, groups });
+  }
+  return out;
+}
+
+export interface FlatLeaf extends NavLeaf {
+  moduleKey: string;
+  /** "Module › Group" for search results. */
+  trail: string;
+}
+
+/** Every destination (direct modules included), with its parent trail. */
+export function flattenNav(modules: NavModule[]): FlatLeaf[] {
+  const out: FlatLeaf[] = [];
+  for (const m of modules) {
+    if (m.path) {
+      out.push({ path: m.path, label: m.label, perms: m.perms, moduleKey: m.key, trail: "" });
+      continue;
+    }
+    for (const g of m.groups ?? []) {
+      for (const i of g.items) {
+        out.push({ ...i, moduleKey: m.key, trail: [m.label, g.title].filter(Boolean).join(" › ") });
+      }
+    }
+  }
+  return out;
+}
+
+export interface ActiveNav {
+  moduleKey?: string;
+  path?: string;
+}
+
+/**
+ * Which module and destination the current URL belongs to: the LONGEST destination
+ * path that equals the URL or is a whole-segment prefix of it, so detail/edit/add
+ * pages light up their parent (/dealers/12/edit -> Dealer Details) while siblings
+ * that merely share characters stay apart (/dealers-purchase-invoice is not
+ * /dealers-purchase). The dashboard ("/") only matches exactly.
+ */
+export function findActive(pathname: string, modules: NavModule[]): ActiveNav {
+  let best: FlatLeaf | undefined;
+  for (const leaf of flattenNav(modules)) {
+    const hit =
+      leaf.path === "/"
+        ? pathname === "/"
+        : pathname === leaf.path || pathname.startsWith(`${leaf.path}/`);
+    if (hit && (!best || leaf.path.length > best.path.length)) best = leaf;
+  }
+  return best ? { moduleKey: best.moduleKey, path: best.path } : {};
+}

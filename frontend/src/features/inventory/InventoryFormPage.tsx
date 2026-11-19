@@ -19,6 +19,7 @@ import {
 import { MinusCircleOutlined, PlusOutlined, SaveOutlined } from "@ant-design/icons";
 import dayjs from "dayjs";
 import { api, errorMessage } from "@/core/api";
+import { useAuth } from "@/core/auth";
 import { LookupSelect } from "@/components/LookupSelect";
 import { LOOKUP } from "@/features/lookups/api";
 import {
@@ -33,11 +34,12 @@ import { useCreateProduct } from "./api";
 const { Title } = Typography;
 const num = (v: unknown) => Number(v ?? 0) || 0;
 
-function useDealerOptions() {
+function useDealerOptions(enabled: boolean) {
   return useQuery({
     queryKey: ["dealer-options"],
     queryFn: async () => (await api.get("/dealers", { params: { page_size: 200 } })).data.items as { id: number; name: string }[],
     staleTime: 60_000,
+    enabled,
   });
 }
 function useLabelOptions() {
@@ -56,6 +58,7 @@ function useLabelOptions() {
 export function InventoryFormPage() {
   const navigate = useNavigate();
   const { message } = App.useApp();
+  const { can } = useAuth();
   const [form] = Form.useForm();
 
   const { data: types } = useProductTypeOptions();
@@ -63,7 +66,8 @@ export function InventoryFormPage() {
   const { data: subs } = useSubcategoryOptions();
   const { data: sections } = useSections();
   const { data: purities } = usePurities();
-  const { data: dealers } = useDealerOptions();
+  // Dealer is optional here; its list is only fetched for users who may read dealers.
+  const { data: dealers } = useDealerOptions(can("dealer:read"));
   const { data: labels } = useLabelOptions();
   const create = useCreateProduct();
 
@@ -92,12 +96,19 @@ export function InventoryFormPage() {
       inward_date: values.inward_date ? dayjs(values.inward_date as dayjs.Dayjs).format("YYYY-MM-DD") : null,
       total_amount: values.total_amount ? values.total_amount : null,
     };
+    let c;
     try {
-      const c = await create.mutateAsync(payload);
-      message.success(`Product added — tag ${c.tag_number}`);
-      navigate(`/products/products/inventory`);
+      c = await create.mutateAsync(payload);
     } catch (e) {
       message.error(errorMessage(e, "Could not save product"));
+      return;
+    }
+    message.success(`Product added — tag ${c.tag_number}`);
+    if (can("inventory:read")) {
+      navigate(`/products/products/inventory`);
+    } else {
+      // The Inventory List needs inventory:read; stay here, cleared for the next entry.
+      form.resetFields();
     }
   }
 

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Button, Checkbox, Dropdown, Input, Space, Table } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { escapeHtml } from "@/core/html";
+import { currentHeaderHeight } from "@/components/navigation/layoutMetrics";
 import {
   DownloadOutlined,
   DownOutlined,
@@ -106,11 +107,13 @@ export function DataTable<T extends object>({
   const live = useRef({ loading, len: rows.length, total, query, onQueryChange });
   live.current = { loading, len: rows.length, total, query, onQueryChange };
 
+  // Table body height: the window minus the sticky shell header and the page chrome
+  // above/below the table (256px, as before the header became two rows on desktop).
   const [scrollY, setScrollY] = useState(() =>
-    typeof window !== "undefined" ? Math.max(320, window.innerHeight - 320) : 480,
+    typeof window !== "undefined" ? Math.max(320, window.innerHeight - currentHeaderHeight() - 256) : 480,
   );
   useEffect(() => {
-    const onResize = () => setScrollY(Math.max(320, window.innerHeight - 320));
+    const onResize = () => setScrollY(Math.max(320, window.innerHeight - currentHeaderHeight() - 256));
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
   }, []);

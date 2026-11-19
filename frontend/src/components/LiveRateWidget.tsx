@@ -1,16 +1,21 @@
 import { Badge, Skeleton, Tooltip } from "antd";
-import { useLiveRates } from "@/features/metal-rates/api";
+import { useAuth } from "@/core/auth";
+import { RATE_READ_PERMS, useLiveRates } from "@/features/metal-rates/api";
 
 /**
  * Compact "live silver rate" chip for the header.
  * Shows today's entered 99.9 silver rate (all other purities are calculated from it),
- * or a hint if it is not set yet.
+ * or a hint if it is not set yet. Not shown to a user without rate access.
  */
-export function LiveRateWidget() {
-  const { data, isLoading } = useLiveRates();
+export function LiveRateWidget({ compact = false }: { compact?: boolean }) {
+  const { can } = useAuth();
+  const canReadRates = can(...RATE_READ_PERMS);
+  const { data, isLoading } = useLiveRates({ enabled: canReadRates });
+
+  if (!canReadRates) return null;
 
   if (isLoading) {
-    return <Skeleton.Button active size="small" style={{ width: 150 }} />;
+    return <Skeleton.Button active size="small" style={{ width: compact ? 90 : 150 }} />;
   }
 
   const silver = (data ?? []).find((r) => r.is_base && r.rate_per_gram !== null) ?? null;
@@ -37,7 +42,7 @@ export function LiveRateWidget() {
             fontWeight: 500,
           }}
         >
-          Rate not set · {today}
+          {compact ? "Rate not set" : `Rate not set · ${today}`}
         </span>
       </Tooltip>
     );
@@ -60,10 +65,12 @@ export function LiveRateWidget() {
         }}
       >
         <Badge status="processing" color="#0d9488" />
-        <span style={{ fontWeight: 600, color: "#0f766e" }}>LIVE</span>
-        <span style={{ color: "#475569" }}>
-          {silver.group_name} {silver.purity_label}
-        </span>
+        {!compact && <span style={{ fontWeight: 600, color: "#0f766e" }}>LIVE</span>}
+        {!compact && (
+          <span style={{ color: "#475569" }}>
+            {silver.group_name} {silver.purity_label}
+          </span>
+        )}
         <span style={{ fontWeight: 700, color: "#0f172a" }}>
           ₹{Number(silver.rate_per_gram).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
         </span>

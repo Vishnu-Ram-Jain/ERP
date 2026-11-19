@@ -12,12 +12,14 @@ import {
 } from "antd";
 import { ArrowRightOutlined, GoldOutlined } from "@ant-design/icons";
 import { useAuth } from "@/core/auth";
-import { useLiveRates, type DailyRateRow } from "@/features/metal-rates/api";
+import { RATE_READ_PERMS, useLiveRates, type DailyRateRow } from "@/features/metal-rates/api";
 import { BRAND } from "@/theme";
 
 export function DashboardPage() {
   const { user, can } = useAuth();
-  const { data, isLoading } = useLiveRates();
+  // Rate widgets need rate access; without it no rate request is made at all.
+  const canReadRates = can(...RATE_READ_PERMS);
+  const { data, isLoading } = useLiveRates({ enabled: canReadRates });
 
   const rows = data ?? [];
   const priced = rows.filter((r) => r.rate_per_gram !== null);
@@ -57,14 +59,31 @@ export function DashboardPage() {
     },
   ];
 
+  const greeting = (
+    <div style={{ marginBottom: 20 }}>
+      <Typography.Title level={3} style={{ marginBottom: 2 }}>
+        Welcome, {user?.full_name || user?.username} 👋
+      </Typography.Title>
+      <Typography.Text type="secondary">{today}</Typography.Text>
+    </div>
+  );
+
+  if (!canReadRates) {
+    return (
+      <div>
+        {greeting}
+        <Card>
+          <Typography.Text type="secondary">
+            Open your pages from the menu.
+          </Typography.Text>
+        </Card>
+      </div>
+    );
+  }
+
   return (
     <div>
-      <div style={{ marginBottom: 20 }}>
-        <Typography.Title level={3} style={{ marginBottom: 2 }}>
-          Welcome, {user?.full_name || user?.username} 👋
-        </Typography.Title>
-        <Typography.Text type="secondary">{today}</Typography.Text>
-      </div>
+      {greeting}
 
       <Row gutter={[16, 16]}>
         <Col xs={24} sm={12} md={8}>

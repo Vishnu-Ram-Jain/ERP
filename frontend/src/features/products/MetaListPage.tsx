@@ -126,7 +126,7 @@ export function MetaListPage<T extends object>({
           dataSource={data ?? []}
           loading={loading}
           size="middle"
-          scroll={{ x: "max-content", y: "calc(100vh - 320px)" }}
+          scroll={{ x: "max-content", y: "calc(100vh - var(--silvix-header-h, 64px) - 256px)" }}
           pagination={false}
         />
       </Card>

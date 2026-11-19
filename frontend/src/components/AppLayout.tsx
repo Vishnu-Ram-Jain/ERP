@@ -1,38 +1,33 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Outlet, useLocation, useNavigate } from "react-router-dom";
 import {
-  AutoComplete,
   Avatar,
+  Button,
   Dropdown,
-  Input,
+  Grid,
   Layout,
-  Menu,
   Select,
   Tag,
   Typography,
-  theme as antdTheme,
 } from "antd";
-import {
-  AppstoreOutlined,
-  DatabaseOutlined,
-  DashboardOutlined,
-  GoldOutlined,
-  LogoutOutlined,
-  MenuFoldOutlined,
-  MenuUnfoldOutlined,
-  SearchOutlined,
-  ShopOutlined,
-  TeamOutlined,
-  UserOutlined,
-  IdcardOutlined,
-} from "@ant-design/icons";
+import { LogoutOutlined, MenuOutlined, ShopOutlined, UserOutlined } from "@ant-design/icons";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "@/core/api";
 import { useAuth } from "@/core/auth";
 import { LiveRateWidget } from "./LiveRateWidget";
 import { BRAND } from "@/theme";
+import { findActive, flattenNav, visibleNav } from "./navigation/navConfig";
+import { TopNav } from "./navigation/TopNav";
+import { MobileNav } from "./navigation/MobileNav";
+import { NavSearch } from "./navigation/NavSearch";
+import {
+  DESKTOP_HEADER_H,
+  MOBILE_HEADER_H,
+  UTILITY_HEADER_H,
+  isDesktopWidth,
+} from "./navigation/layoutMetrics";
 
-const { Header, Sider, Content } = Layout;
+const { Content } = Layout;
 
 interface Branch {
   id: number;
@@ -40,42 +35,45 @@ interface Branch {
   name: string;
 }
 
-interface MenuNode {
-  key: string;
-  label?: unknown;
-  children?: MenuNode[];
+function Brand({ onDark = false }: { onDark?: boolean }) {
+  return (
+    <span style={{ display: "inline-flex", alignItems: "center", gap: 10 }}>
+      <span
+        style={{
+          width: 34,
+          height: 34,
+          borderRadius: 9,
+          background: BRAND.gold,
+          color: BRAND.sidebarBg,
+          display: "grid",
+          placeItems: "center",
+          fontWeight: 800,
+          fontSize: 18,
+          flexShrink: 0,
+        }}
+      >
+        S
+      </span>
+      <span style={{ fontSize: 20, fontWeight: 700, letterSpacing: 0.5, color: onDark ? "#fff" : BRAND.ink }}>
+        Silvix
+      </span>
+    </span>
+  );
 }
 
-interface FlatItem {
-  path: string;
-  label: string;
-  trail: string;
-}
-
-/** Flatten the menu tree into every navigable (path) leaf, keeping its parent trail. */
-function flattenMenu(items: MenuNode[], parents: string[] = []): FlatItem[] {
-  const out: FlatItem[] = [];
-  for (const it of items) {
-    if (!it) continue;
-    const label = typeof it.label === "string" ? it.label : "";
-    if (typeof it.key === "string" && it.key.startsWith("/")) {
-      out.push({ path: it.key, label, trail: parents.join(" › ") });
-    }
-    if (Array.isArray(it.children) && it.children.length) {
-      out.push(...flattenMenu(it.children, [...parents, label]));
-    }
-  }
-  return out;
-}
-
+/**
+ * Application shell: a white utility header and, on desktop, the emerald primary
+ * navigation below it. Both rows are sticky together. Below 992px the navigation moves
+ * into a left drawer opened by the hamburger button.
+ */
 export function AppLayout() {
-  const [collapsed, setCollapsed] = useState(false);
   const navigate = useNavigate();
   const location = useLocation();
-  const { user, logout } = useAuth();
-  const {
-    token: { colorBgContainer },
-  } = antdTheme.useToken();
+  const { user, logout, can } = useAuth();
+  const screens = Grid.useBreakpoint();
+  // useBreakpoint is empty on the very first render; fall back to the window width.
+  const isDesktop = screens.lg ?? isDesktopWidth();
+  const [drawerOpen, setDrawerOpen] = useState(false);
 
   const { data: branches } = useQuery({
     queryKey: ["branches"],
@@ -83,102 +81,42 @@ export function AppLayout() {
     staleTime: 5 * 60_000,
   });
 
-  const menuItems = [
-    { key: "/", icon: <DashboardOutlined />, label: "Dashboard" },
-    { key: "/metal-rates", icon: <GoldOutlined />, label: "Silver Rates" },
-    {
-      key: "products",
-      icon: <AppstoreOutlined />,
-      label: "Products",
-      children: [
-        {
-          key: "metadata",
-          icon: <DatabaseOutlined />,
-          label: "Meta Data",
-          children: [
-            { key: "/products/meta/product-type", label: "Product Type" },
-            { key: "/products/meta/product-rate", label: "Product Rate" },
-            { key: "/products/meta/metal-standards", label: "Metal Standards" },
-            { key: "/products/meta/purity", label: "Purity" },
-            { key: "/products/meta/category", label: "Category" },
-            { key: "/products/meta/subcategory", label: "Subcategory" },
-            { key: "/products/meta/section", label: "Section" },
-            { key: "/products/meta/hsn", label: "HSN" },
-            { key: "/products/meta/specifications", label: "Specifications" },
-          ],
-        },
-        { key: "/products/non-sale", label: "Non Sale" },
-        {
-          key: "products-items",
-          icon: <AppstoreOutlined />,
-          label: "Products",
-          children: [
-            { key: "/products/products/add", label: "Add" },
-            { key: "/products/products/non-tag-entry", label: "Non-Tag Entry" },
-            { key: "/products/products/inventory", label: "Inventory" },
-            { key: "/products/products/import", label: "Product Import" },
-          ],
-        },
-        { key: "/products/find-asset", label: "Find the Asset" },
-        { key: "/products/orders", label: "Product Orders" },
-        { key: "/products/repair", label: "Repair Details" },
-        { key: "/products/section-transfer", label: "Section Transfer" },
-        { key: "/products/non-sale-section-transfer", label: "Non Sale Section Transfer" },
-      ],
-    },
-    {
-      key: "customer",
-      icon: <IdcardOutlined />,
-      label: "Customer",
-      children: [
-        { key: "/customers", label: "Customer Details" },
-      ],
-    },
-    {
-      key: "dealer",
-      icon: <ShopOutlined />,
-      label: "Dealer",
-      children: [
-        { key: "/dealers", label: "Dealer Details" },
-        { key: "/dealers-purchase-invoice", label: "Purchase Invoice" },
-        { key: "/dealers-purchase", label: "Purchase" },
-        { key: "/dealers-approved-list", label: "Dealer Approved List" },
-        { key: "/dealers-transaction", label: "Dealer Transaction" },
-      ],
-    },
-    {
-      key: "hr",
-      icon: <TeamOutlined />,
-      label: "HR",
-      children: [
-        { key: "/employees", label: "Employee Details" },
-      ],
-    },
-  ];
+  // Navigation the user may see (permission-aware; see navConfig).
+  const modules = useMemo(() => visibleNav(can), [user]); // eslint-disable-line react-hooks/exhaustive-deps
+  const leaves = useMemo(() => flattenNav(modules), [modules]);
+  const active = useMemo(() => findActive(location.pathname, modules), [location.pathname, modules]);
 
-  const [navSearch, setNavSearch] = useState("");
-  const searchIndex = useMemo(() => flattenMenu(menuItems as MenuNode[]), [menuItems]);
-  const searchOptions = useMemo(() => {
-    const q = navSearch.trim().toLowerCase();
-    if (!q) return [];
-    return searchIndex
-      .filter((i) => i.label.toLowerCase().includes(q) || i.trail.toLowerCase().includes(q))
-      .slice(0, 12)
-      .map((i) => ({
-        value: i.path,
+  // Pages that size scroll areas to the window read the header height from this.
+  useEffect(() => {
+    document.documentElement.style.setProperty(
+      "--silvix-header-h", `${isDesktop ? DESKTOP_HEADER_H : MOBILE_HEADER_H}px`,
+    );
+  }, [isDesktop]);
+
+  // Leaving the small-screen layout closes the drawer.
+  useEffect(() => {
+    if (isDesktop) setDrawerOpen(false);
+  }, [isDesktop]);
+
+  const branchSelect = (
+    <Select
+      value={branches?.[0]?.id}
+      style={{ minWidth: 190, width: isDesktop ? undefined : "100%" }}
+      // Filled (light grey) in the white header; outlined (white) on the dark drawer.
+      variant={isDesktop ? "filled" : "outlined"}
+      aria-label="Branch"
+      options={(branches ?? []).map((b) => ({
+        value: b.id,
         label: (
-          <div style={{ display: "flex", flexDirection: "column", lineHeight: 1.25 }}>
-            <span style={{ fontWeight: 600 }}>{i.label}</span>
-            {i.trail && <span style={{ fontSize: 11, color: "#94a3b8" }}>{i.trail}</span>}
-          </div>
+          <span>
+            <ShopOutlined style={{ marginRight: 8, color: BRAND.primary }} />
+            Branch: {b.name}
+          </span>
         ),
-      }));
-  }, [navSearch, searchIndex]);
-
-  function goToSearch(path: string) {
-    setNavSearch("");
-    navigate(path);
-  }
+      }))}
+      // Single branch today; kept as a dropdown for the future.
+    />
+  );
 
   const userMenu = {
     items: [
@@ -209,168 +147,73 @@ export function AppLayout() {
 
   return (
     <Layout style={{ minHeight: "100vh" }}>
-      <Sider
-        collapsible
-        collapsed={collapsed}
-        trigger={null}
-        width={230}
-        style={{ position: "sticky", top: 0, height: "100vh" }}
-      >
-        <div
-          style={{
-            height: 60,
-            display: "flex",
-            alignItems: "center",
-            gap: 10,
-            padding: collapsed ? "0 20px" : "0 22px",
-            color: "#fff",
-          }}
+      <div className="silvix-header" style={{ position: "sticky", top: 0, zIndex: 100 }}>
+        <header
+          className="silvix-utility"
+          style={{ height: UTILITY_HEADER_H, padding: isDesktop ? "0 24px" : "0 12px" }}
         >
-          <div
-            style={{
-              width: 34,
-              height: 34,
-              borderRadius: 9,
-              background: BRAND.gold,
-              color: BRAND.sidebarBg,
-              display: "grid",
-              placeItems: "center",
-              fontWeight: 800,
-              fontSize: 18,
-              flexShrink: 0,
-            }}
-          >
-            S
-          </div>
-          {!collapsed && (
-            <span style={{ fontSize: 20, fontWeight: 700, letterSpacing: 0.5 }}>
-              Silvix
-            </span>
-          )}
-        </div>
-        {!collapsed && (
-          <div style={{ padding: "6px 12px 10px" }}>
-            <AutoComplete
-              value={navSearch}
-              options={searchOptions}
-              onChange={setNavSearch}
-              onSelect={(val) => goToSearch(String(val))}
-              filterOption={false}
-              style={{ width: "100%" }}
-              popupMatchSelectWidth={206}
-              notFoundContent={navSearch.trim() ? "No matches" : null}
-              allowClear
-            >
-              <Input
-                prefix={<SearchOutlined style={{ color: "#94a3b8" }} />}
-                placeholder="Search here…"
-                style={{ borderRadius: 20 }}
+          <div className="silvix-utility-left">
+            {!isDesktop && (
+              <Button
+                type="text"
+                aria-label="Open navigation menu"
+                icon={<MenuOutlined style={{ fontSize: 18 }} />}
+                onClick={() => setDrawerOpen(true)}
               />
-            </AutoComplete>
-          </div>
-        )}
-        <Menu
-          theme="dark"
-          mode="inline"
-          selectedKeys={[
-            location.pathname.startsWith("/employees")
-              ? "/employees"
-              : location.pathname.startsWith("/customers")
-                ? "/customers"
-                : location.pathname.startsWith("/dealers-purchase") &&
-                    !location.pathname.startsWith("/dealers-purchase-invoice")
-                  ? "/dealers-purchase"
-                  : location.pathname.startsWith("/dealers/") ||
-                      location.pathname === "/dealers"
-                    ? "/dealers"
-                    : location.pathname.startsWith("/products/products/inventory")
-                      ? "/products/products/inventory"
-                      : location.pathname,
-          ]}
-          defaultOpenKeys={
-            location.pathname.startsWith("/products/products")
-              ? ["products", "products-items"]
-              : location.pathname.startsWith("/products")
-                ? ["products", "metadata"]
-                : ["customer", "dealer", "hr"]
-          }
-          items={menuItems}
-          onClick={(e) => {
-            if (e.key.startsWith("/")) navigate(e.key);
-          }}
-          style={{
-            borderInlineEnd: "none",
-            height: collapsed ? "calc(100vh - 60px)" : "calc(100vh - 116px)",
-            overflowY: "auto",
-          }}
-        />
-      </Sider>
-
-      <Layout>
-        <Header
-          style={{
-            padding: "0 20px",
-            background: colorBgContainer,
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            borderBottom: `1px solid ${BRAND.border}`,
-            position: "sticky",
-            top: 0,
-            zIndex: 10,
-          }}
-        >
-          <div style={{ display: "flex", alignItems: "center", gap: 16 }}>
+            )}
             <span
-              onClick={() => setCollapsed((c) => !c)}
-              style={{ fontSize: 18, cursor: "pointer", color: "#64748b" }}
+              role="link"
+              tabIndex={0}
+              onClick={() => navigate("/")}
+              onKeyDown={(e) => e.key === "Enter" && navigate("/")}
+              style={{ cursor: "pointer" }}
+              aria-label="Silvix home"
             >
-              {collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
+              <Brand />
             </span>
-            <Select
-              value={branches?.[0]?.id}
-              style={{ minWidth: 190 }}
-              variant="filled"
-              options={(branches ?? []).map((b) => ({
-                value: b.id,
-                label: (
-                  <span>
-                    <ShopOutlined style={{ marginRight: 8, color: BRAND.primary }} />
-                    Branch: {b.name}
-                  </span>
-                ),
-              }))}
-              // Single branch today; kept as a dropdown for the future.
-            />
+            {isDesktop && (
+              <div style={{ marginLeft: 16 }}>
+                <NavSearch leaves={leaves} width={280} />
+              </div>
+            )}
           </div>
 
-          <div style={{ display: "flex", alignItems: "center", gap: 20 }}>
-            <LiveRateWidget />
+          <div className="silvix-utility-right" style={{ gap: isDesktop ? 20 : 10 }}>
+            {isDesktop && branchSelect}
+            <LiveRateWidget compact={!isDesktop} />
             <Dropdown menu={userMenu} trigger={["click"]} placement="bottomRight">
               <div
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 10,
-                  cursor: "pointer",
-                }}
+                role="button"
+                tabIndex={0}
+                aria-label="Account menu"
+                style={{ display: "flex", alignItems: "center", gap: 10, cursor: "pointer" }}
               >
-                <Avatar
-                  style={{ background: BRAND.primary }}
-                  icon={<UserOutlined />}
-                />
-                <Typography.Text strong>
-                  {user?.full_name || user?.username}
-                </Typography.Text>
+                <Avatar style={{ background: BRAND.primary }} icon={<UserOutlined />} />
+                {isDesktop && (
+                  <Typography.Text strong>{user?.full_name || user?.username}</Typography.Text>
+                )}
               </div>
             </Dropdown>
           </div>
-        </Header>
+        </header>
+        {isDesktop && <TopNav modules={modules} active={active} />}
+      </div>
 
-        <Content style={{ margin: 24 }}>
-          <Outlet />
-        </Content>
-      </Layout>
+      {!isDesktop && (
+        <MobileNav
+          open={drawerOpen}
+          onClose={() => setDrawerOpen(false)}
+          modules={modules}
+          leaves={leaves}
+          active={active}
+          branch={branchSelect}
+          brand={<Brand onDark />}
+        />
+      )}
+
+      <Content style={{ margin: isDesktop ? 24 : 12, minWidth: 0 }}>
+        <Outlet />
+      </Content>
     </Layout>
   );
 }
