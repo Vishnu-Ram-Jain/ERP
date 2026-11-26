@@ -549,6 +549,13 @@ quantities are converted into individual tagged pieces.
   when the tag is left blank.
 - **Validation**: Tagged Qty can never exceed Purchased Qty — a hard, transactional block (409);
   a gross-weight overage beyond the 0.050 g tolerance is a soft warning, not a block.
+- **Piece lines** (Transaction Type `piece`, §11.16): tagged by **quantity**, not per-piece weights —
+  `POST /inventory/tag` takes `quantity` (and no `items`) and creates that many one-piece items with
+  no weight or purity, each with the line's Piece Rate, `transaction_type = 'piece'` and a
+  `[Cat]-PC-[Serial]` Tag Number. gm (and legacy) lines take `items` (and no `quantity`) as before.
+- **`Idempotency-Key` header — required (breaking API change)**: every `POST /inventory/tag` must
+  carry a client-generated key (8–128 chars of `A-Za-z0-9_-:.`), one per tagging operation and
+  reused only to retry that operation. Requests without it are refused (422). See §11.16.
 - **UI** (`features/inventory/ReceiptTaggingPage.tsx`): receipt search → color-coded
   Total(blue)/Tagged(green)/Pending(red) summary (G.Wt + Pcs) → Receipt Details table → per-line modal
   with batch defaults (Purity/Section/Floor/MC…, prefilled from the line) + N one-piece rows (default 3,
@@ -631,7 +638,7 @@ hard-delete a line. Tagged inventory keeps its `purchase_item_id`.
 |---|---|
 | Receipt No, Branch, Status, line ids, created/posted audit | **Never editable** |
 | Product Type | **Never editable** — drives HSN, purity masters, categories, tag numbering; a wrong type = delete (only while untagged) and re-enter |
-| Line Category, Subcategory, Purity | **Locked once any piece is tagged** from that line (tag prefixes and fine weight depend on them); editable on untagged lines |
+| Line Category, Subcategory, Purity, Transaction Type | **Locked once any piece is tagged** from that line (tag prefixes, fine weight and piece-vs-weight assets depend on them); editable on untagged lines |
 | Line Qty (Pcs) | Amend — must stay **≥ Tagged Qty** |
 | Line Gross Wt | Amend — must stay **≥ tagged gross weight** |
 | Remove a line | Amend — only if **nothing tagged** from it (soft delete) |
@@ -639,7 +646,7 @@ hard-delete a line. Tagged inventory keeps its `purchase_item_id`.
 | Transaction Date | Amend — must stay in the **Receipt No's financial year** |
 | Dealer, Invoice No | Amend — **propagated** to tagged items still holding the old value |
 | Line Section | Amend — propagated only to tagged pieces **still in the old section** (never overrides a later transfer) |
-| Line HSN, Net Wt, rates, MC, wastage, touch, piece rate, misc/stone cost, tax | Amend — accounting only; totals recomputed; tagged pieces' own tagging-entered values untouched |
+| Line HSN, Net Wt, rates, MC, wastage, touch, piece rate, misc/stone cost, tax | Amend — accounting only; totals recomputed; tagged pieces' own tagging-entered values untouched — **except** the Piece Rate of a **Piece** line, which is carried to that line's tagged pieces that are still `in_stock` and hold the old rate (`pcs_rate` and value; one `purchase_rate_amend` audit entry per piece; §11.16) |
 | Header received/txn type, business model, bill-value basis, current rate, hallmark, tax details, round-off, TCS, TDS | Amend — totals recomputed |
 | Cr. days, credit date, payment mode, remark, txn adjust type, bill image | Amend — no downstream impact |
 
@@ -709,6 +716,65 @@ seeds masters only (now including the two subcategories and their
 specifications). The legacy development DB is kept in `backups/` for reference.
 UAT: `backend/qa/uat.py`; report: `docs/UAT-REPORT-2026-10-04.md`.
 
+## 11.16 Phase 18 — Piece-based purchases & tagging safeguards
+
+**Piece rate amendments and future Sales (dependency).** When an authorised amendment
+corrects the Piece Rate of a Piece purchase line, `lifecycle._rerate_pieces` copies
+the new rate to that line's tagged pieces **only while they are `in_stock`**
+(`lifecycle.RERATE_STATUSES`, an allow-list). Each re-rated piece gets its own
+`purchase_rate_amend` audit entry (old → new). Pieces in any other state (`reversed`,
+`voided`, and any status added later) keep their rate and value.
+
+There is no Sales module yet, so no piece can be sold today and no sale, cost-snapshot
+or profit record exists. **When Sales is built it must:**
+- move a sold piece out of `in_stock` (e.g. to `sold`) in the same transaction that
+  completes the sale. Leaving it `in_stock` would let a later purchase amendment
+  rewrite its rate;
+- keep its own copy of the sale value and the cost used, never reading them back
+  from the live piece;
+- not add its sold status to `RERATE_STATUSES`.
+
+`test_rate_amendment_never_rewrites_a_sold_piece` simulates a sold piece by setting
+`status='sold'` directly. It checks that the rate, value and update stamp are untouched
+and that no rate-change audit entry is written. Re-check this when Sales lands. The
+same rule should be reviewed for the other amendment propagations (dealer, invoice no,
+section), which today update every live piece.
+
+**Tagging idempotency (API contract).** `POST /inventory/tag` requires an `Idempotency-Key`
+header (breaking change: clients that do not send it get 422). The key is stored in
+`inventory_tag_requests` in the same transaction as the pieces it created:
+- Same key + same request (same user) → the original result is returned (same status and
+  body, header `Idempotent-Replayed: true`); nothing is tagged again.
+- Same key + a different request → 409 `idempotency_conflict`, nothing changes, and
+  `details.resolution` says what the key's record means for the caller's operation
+  (`recorded_for_this_line` with the recorded result / `not_this_operation` / `undetermined`).
+- Refusals raised after the key was re-checked under the purchase lock carry
+  `details.idempotency_checked = true` (proof that nothing is committed under the key);
+  refusals raised before that (401/403 authorisation, a receipt that cannot be loaded) do not.
+- `GET /inventory/tag-requests/{key}` (needs `inventory:read`) returns the caller's own
+  recorded tagging under a key, or 404 `not_found` with `details.recorded = false`; another
+  user's record is never disclosed. It lets an employee who lost `inventory:create` resolve
+  a request whose answer was lost.
+
+**Known limitation — cross-origin deployments.** CORS allows any request header, so
+`Idempotency-Key` passes, but `Idempotent-Replayed` is not in `expose_headers`. If the
+frontend is ever served from a different origin than the API, the browser hides that
+header: a replayed save is then reported as a normal success (no data impact). Today the
+app is same-origin (the frontend proxies `/api`).
+
+**Client recovery** (`frontend/src/features/inventory/tagOperations.ts`): each tagging
+operation (key + exact request) is stored in `sessionStorage` before it is sent, with its
+attempt count; tagging is refused when it cannot be stored. An answer that does not prove
+"nothing committed" keeps the operation for an identical retry or a status check — including
+a 403 on a retry. Stored entries that cannot be used (another format version, fingerprint
+mismatch, damaged data) are kept unchanged, never sent, and block their line until resolved
+by a status check of their key. Unresolved operations end when the browser tab is closed
+(known limitation).
+
+**Tagging idempotency records are kept indefinitely** (`inventory_tag_requests`,
+migration `a9d4e1c7f3b2`): one small row per successful tagging operation. There is no
+cleanup or retention job by decision; revisit only if the table's size ever matters.
+
 ## 12. Open Items (to confirm as we reach them)
 
 - **Silver purities** the shop deals in (to seed the purity master) — needed for Phase 1. Admin can also add more via master data.
@@ -716,4 +782,5 @@ UAT: `backend/qa/uat.py`; report: `docs/UAT-REPORT-2026-10-04.md`.
 - **UI screenshots** per phase (Customer/Dealer/Employee list + forms; Product Rate screen) — requested when each phase starts.
 - **Real staff permission needs** — to fine-tune the Employee permission catalog.
 - **Branding**: logo/primary color for the Silvix shell (optional; sensible default used otherwise).
+- **Sales module**: sold pieces must leave `in_stock` so purchase amendments never rewrite them (see §11.16).
 ```
