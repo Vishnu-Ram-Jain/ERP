@@ -15,9 +15,13 @@ import { GoldButton } from "@/components/GoldButton";
 import { useAuth } from "@/core/auth";
 import { errorMessage } from "@/core/api";
 import { useInventory, useDeleteProduct, type Product } from "./api";
+import { purchaseRateDisplay } from "./assetDisplay";
 
 const inr = (v: string) => `₹${Number(v).toLocaleString("en-IN")}`;
 const wt = (v: string) => Number(v).toFixed(3);
+// Piece assets have no weight: show "—" instead of a gram figure (export keeps the raw value).
+const pwt = (r: Product, v: string) => (r.transaction_type === "piece" ? "—" : wt(v));
+const txn = (r: Product) => (r.transaction_type === "piece" ? <Tag color="blue">Piece</Tag> : r.transaction_type === "gm" ? "gm" : "—");
 const d = (v: string | null) => (v ? dayjs(v).format("DD-MM-YYYY") : "—");
 
 const SORT_OPTS = [
@@ -97,17 +101,28 @@ export function InventoryListPage() {
     { key: "inward_date", title: "Inward Date", sorter: true, render: (r) => d(r.inward_date), exportValue: (r) => d(r.inward_date) },
     { key: "tag_number", title: "Tag Number", sorter: true, render: (r) => <Link to={`/products/products/inventory/${r.id}/view`}>{r.tag_number}</Link>, exportValue: (r) => r.tag_number },
     { key: "receipt_number", title: "Receipt No", render: (r) => r.receipt_number || "—", exportValue: (r) => r.receipt_number },
+    { key: "transaction_type", title: "Txn Type", render: (r) => txn(r), exportValue: (r) => r.transaction_type ?? "" },
     { key: "age_days", title: "Age(D)", dataIndex: "age_days", width: 70 },
     { key: "name", title: "Product Name", sorter: true, dataIndex: "name", width: 180 },
     { key: "pcs", title: "Pcs", dataIndex: "pcs", align: "right" },
     { key: "pcs_rate", title: "Pcs Rate", align: "right", render: (r) => Number(r.pcs_rate).toLocaleString("en-IN"), exportValue: (r) => r.pcs_rate },
     { key: "dealer", title: "Dealer", render: (r) => r.dealer?.name ?? "—", exportValue: (r) => r.dealer?.name ?? "" },
-    { key: "purchase_rate", title: "Purchase Rate", align: "right", render: (r) => Number(r.purchase_rate).toFixed(2), exportValue: (r) => r.purchase_rate },
-    { key: "gross_wt", title: "G.Wt", align: "right", render: (r) => wt(r.gross_wt), exportValue: (r) => r.gross_wt },
-    { key: "less_wt", title: "L.Wt", align: "right", render: (r) => wt(r.less_wt), exportValue: (r) => r.less_wt },
-    { key: "net_wt", title: "N.Wt", align: "right", sorter: true, render: (r) => wt(r.net_wt), exportValue: (r) => r.net_wt },
-    { key: "pure_wt", title: "Pure.Wt", align: "right", render: (r) => wt(r.pure_wt), exportValue: (r) => r.pure_wt },
-    { key: "avail_wt", title: "Avail.Wt", align: "right", render: (r) => wt(r.avail_wt), exportValue: (r) => r.avail_wt },
+    {
+      // Piece assets: their Piece Rate, marked per piece; gm / legacy / Non-Tag: unchanged.
+      key: "purchase_rate", title: "Purchase Rate", align: "right",
+      render: (r) => {
+        const pr = purchaseRateDisplay(r);
+        return pr.perPiece
+          ? <span>{Number(pr.amount).toFixed(2)} <Typography.Text type="secondary" style={{ fontSize: 12 }}>/ piece</Typography.Text></span>
+          : Number(pr.amount).toFixed(2);
+      },
+      exportValue: (r) => purchaseRateDisplay(r).amount,
+    },
+    { key: "gross_wt", title: "G.Wt", align: "right", render: (r) => pwt(r, r.gross_wt), exportValue: (r) => r.gross_wt },
+    { key: "less_wt", title: "L.Wt", align: "right", render: (r) => pwt(r, r.less_wt), exportValue: (r) => r.less_wt },
+    { key: "net_wt", title: "N.Wt", align: "right", sorter: true, render: (r) => pwt(r, r.net_wt), exportValue: (r) => r.net_wt },
+    { key: "pure_wt", title: "Pure.Wt", align: "right", render: (r) => pwt(r, r.pure_wt), exportValue: (r) => r.pure_wt },
+    { key: "avail_wt", title: "Avail.Wt", align: "right", render: (r) => pwt(r, r.avail_wt), exportValue: (r) => r.avail_wt },
     { key: "product_type", title: "Type", render: (r) => r.product_type?.label ?? "—", exportValue: (r) => r.product_type?.label ?? "" },
     { key: "category", title: "Category", render: (r) => r.category?.name ?? "—", exportValue: (r) => r.category?.name ?? "" },
     { key: "subcategory", title: "Subcategory", render: (r) => r.subcategory?.name ?? "—", exportValue: (r) => r.subcategory?.name ?? "" },

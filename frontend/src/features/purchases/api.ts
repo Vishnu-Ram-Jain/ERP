@@ -5,6 +5,9 @@ export interface LabelRef { id: number; label: string }
 export interface NameRef { id: number; name: string }
 export interface DealerRef { id: number; name: string; short_code: string; contact_number: string }
 
+/** Per-line pricing method: "piece" = Piece Rate x Pcs; "gm" = weight-based. */
+export type TransactionType = "piece" | "gm";
+
 export interface PurchaseItem {
   id: number;
   line_no: number;
@@ -12,6 +15,8 @@ export interface PurchaseItem {
   category: NameRef | null;
   subcategory: NameRef | null;
   section: NameRef | null;
+  /** Pricing method of the line; null = legacy line (combined calculation). */
+  transaction_type: TransactionType | null;
   pcs: number;
   gross_wt: string;
   net_wt: string;

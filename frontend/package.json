@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test": "tsc -p tests/tsconfig.json && node --test .test-build/tests/tagOperations.test.js .test-build/tests/assetDisplay.test.js"
   },
   "dependencies": {
     "@ant-design/icons": "5.5.2",

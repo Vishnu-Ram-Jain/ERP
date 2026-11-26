@@ -6,9 +6,14 @@ export interface NameRef { id: number; name: string }
 export interface SpecItem { name: string; value: string }
 export interface ChargeItem { charge_type: string; units: string; pieces: number; value: string }
 
+/** Pricing method inherited from the purchase line: "piece" assets have no weight/purity. */
+export type AssetTransactionType = "piece" | "gm";
+
 export interface Product {
   id: number;
   tag_number: string;
+  /** null: direct (Non-Tag) entry, or tagged from a legacy purchase line. */
+  transaction_type?: AssetTransactionType | null;
   rfid_tag_number: string;
   huid: string;
   receipt_number: string;
@@ -154,6 +159,11 @@ export function useDeleteProduct() {
 // ---------- Receipt-based tagging ----------
 export interface ReceiptLine {
   purchase_item_id: number;
+  line_no?: number;
+  /** The purchase line's Transaction Type: decides how its pieces are tagged. */
+  transaction_type: AssetTransactionType | null;
+  /** Purchase value of the whole line (Piece: Qty x Piece Rate). */
+  sub_total?: string;
   category: NameRef | null;
   subcategory: NameRef | null;
   section: NameRef | null;
@@ -181,6 +191,8 @@ export interface ReceiptLine {
 
 export interface ReceiptStatus {
   receipt_no: string;
+  purchase_id?: number | null;
+  invoice_no?: string;
   dealer: NameRef | null;
   transaction_date: string | null;
   product_type: LabelRef | null;
@@ -194,8 +206,15 @@ export interface ReceiptStatus {
   lines: ReceiptLine[];
 }
 
-export interface TaggedItemOut { id: number; tag_number: string; gross_wt: string; net_wt: string }
-export interface TagResult { created: TaggedItemOut[]; line: ReceiptLine; warnings: string[] }
+export interface TaggedItemOut {
+  id: number; tag_number: string; transaction_type: AssetTransactionType | null;
+  gross_wt: string; net_wt: string; pcs_rate: string;
+}
+export interface TagResult {
+  created: TaggedItemOut[]; line: ReceiptLine; warnings: string[];
+  /** True when the server returned the stored result of an already-completed request. */
+  replayed?: boolean;
+}
 
 export function useReceiptStatus(receiptNo: string | null) {
   return useQuery({
@@ -207,11 +226,38 @@ export function useReceiptStatus(receiptNo: string | null) {
   });
 }
 
+/** A new idempotency key (UUID v4). Uses getRandomValues, which unlike
+ *  crypto.randomUUID also works when the app is served over plain http on the LAN. */
+export function newIdempotencyKey(): string {
+  const b = new Uint8Array(16);
+  crypto.getRandomValues(b);
+  b[6] = (b[6] & 0x0f) | 0x40;
+  b[8] = (b[8] & 0x3f) | 0x80;
+  const h = Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+}
+
+/** Recovery: the caller's own completed tagging under ``key`` (needs inventory:read).
+ *  A 404 "not_found" answer (nothing recorded for the caller) is thrown as an error. */
+export async function fetchTagRequestStatus(key: string) {
+  const res = await api.get<{ status: "recorded"; receipt_no: string; purchase_item_id: number; result: TagResult }>(
+    `/inventory/tag-requests/${encodeURIComponent(key)}`,
+  );
+  return {
+    recorded: true as const, receiptNo: res.data.receipt_no, purchaseItemId: res.data.purchase_item_id,
+    result: res.data.result as unknown as Record<string, unknown>,
+  };
+}
+
+/** Tag pieces. ``key`` identifies the tagging OPERATION: send the same key only when
+ *  retrying that same operation; the server then returns the original result. */
 export function useTagItems() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: async (payload: Record<string, unknown>) =>
-      (await api.post<TagResult>("/inventory/tag", payload)).data,
+    mutationFn: async ({ payload, key }: { payload: Record<string, unknown>; key: string }) => {
+      const res = await api.post<TagResult>("/inventory/tag", payload, { headers: { "Idempotency-Key": key } });
+      return { ...res.data, replayed: res.headers["idempotent-replayed"] === "true" };
+    },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["receipt"] });
       qc.invalidateQueries({ queryKey: ["inventory"] });

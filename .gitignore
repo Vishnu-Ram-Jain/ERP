@@ -21,6 +21,7 @@ uploads/
 node_modules/
 dist/
 .vite/
+frontend/.test-build/
 
 # Editors / OS
 .vscode/

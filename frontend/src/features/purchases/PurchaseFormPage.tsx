@@ -17,7 +17,7 @@ import {
 } from "@/features/products/api";
 import {
   useAmendPurchase, useCancelPurchase, useCreatePurchase, useDealerBalance, useDealerOptions,
-  usePostPurchase, usePurchase, useUpdatePurchase,
+  usePostPurchase, usePurchase, useUpdatePurchase, type TransactionType,
 } from "./api";
 import { confirmCancelPurchase } from "./cancelPurchase";
 import { PurchaseHistoryDrawer } from "./PurchaseHistoryDrawer";
@@ -27,10 +27,19 @@ const wt = (v: number) => v.toFixed(3);
 const money = (v: number) => v.toFixed(2);
 
 const RECEIVED_TYPES = ["Direct Purchase", "Wornout", "Approval", "Job Work"];
+// Txn Adjust Type options per Txn Type (mirrors backend purchases/pricing.py).
+// "Bill Value" and "Bill Value With Tax" are offered for both Txn Types; Business
+// Model never filters them.
 const ADJUST_BY_TXN: Record<string, string[]> = {
   Value: ["Bill Value", "Bill Value With Tax", "Direct Receipt In Value"],
-  Metal: ["Pure Wt", "Pure Wt With Mc(Value)", "Pure Wt With Mc&Tax", "Pure Wt With Charges As Wt", "Pure Wt Mc Add.ch & Tax"],
+  Metal: ["Pure Wt", "Pure Wt With Mc(Value)", "Pure Wt With Mc&Tax", "Pure Wt With Charges As Wt", "Pure Wt Mc Add.ch & Tax", "Bill Value", "Bill Value With Tax"],
 };
+const TRANSACTION_TYPES: { value: TransactionType; label: string }[] = [
+  { value: "piece", label: "Piece" },
+  { value: "gm", label: "gm" },
+];
+// Cells of the pricing method a row does not use: greyed so they read as inactive.
+const INACTIVE_CELL = { style: { background: "#f1f5f9" } };
 const BILL_VALUE_BY = ["Pure Weight", "Net Weight", "MC & Other Charge", "Net Weight & Value", "Pure Weight & Value", "Cash For Purchase", "NIL"];
 const PAYMENT_MODES = ["Cash", "Bank Transfer", "UPI", "Cheque", "Credit"];
 
@@ -42,6 +51,8 @@ interface Row {
   tagged_g_wt: number;
   /** Fields locked because pieces are already tagged from this line. */
   locked: string[];
+  /** Pricing method of this row; null = legacy row saved before Transaction Type. */
+  transaction_type: TransactionType | null;
   hsn_id: number | null; category_id: number | null; subcategory_id: number | null; section_id: number | null;
   pcs: number; gross_wt: number; net_wt: number; purity: number; misc_cost: number; stone_cost: number;
   calc_type: string; wastage: number; wst_type: string; touch_pct: number;
@@ -53,6 +64,8 @@ function blank(): Row {
   return {
     key: Math.random().toString(36).slice(2),
     id: null, tagged_qty: 0, tagged_g_wt: 0, locked: [],
+    // New rows start weight-based (the form's existing behaviour); switch to Piece per row.
+    transaction_type: "gm",
     hsn_id: null, category_id: null, subcategory_id: null, section_id: null,
     pcs: 0, gross_wt: 0, net_wt: 0, purity: 0, misc_cost: 0, stone_cost: 0,
     calc_type: "Touch in %", wastage: 0, wst_type: "%", touch_pct: 0,
@@ -61,8 +74,18 @@ function blank(): Row {
   };
 }
 
-// mirror of backend service._compute_item
+// mirror of backend service._compute_item: Piece rows use Piece Rate x Pcs only,
+// gm rows the weight-based formulas only, legacy rows the original combined maths.
 function calcItem(r: Row, taxRate: number) {
+  if (r.transaction_type === "piece") {
+    const totPR = n(r.piece_rate) * n(r.pcs);
+    const subTotal = totPR + n(r.stone_cost);
+    const taxVal = (subTotal * taxRate) / 100;
+    return {
+      gross: 0, net: 0, totWst: 0, pure: 0, mcAmt: 0, mcPerGram: 0, misc: 0, totPR, subTotal, taxVal,
+      totalWithTax: subTotal + taxVal,
+    };
+  }
   const net = n(r.net_wt) || n(r.gross_wt);
   let totWst = 0;
   if (r.wst_type === "%") totWst = (net * n(r.wastage)) / 100;
@@ -74,10 +97,14 @@ function calcItem(r: Row, taxRate: number) {
   const pure = (net * fineness) / 100 + (r.calc_type === "Wastage" || r.calc_type === "Both" ? totWst : 0);
   const mcAmt = r.mc_units === "gm" ? n(r.mc_value) * net : n(r.mc_value);
   const mcPerGram = r.mc_units === "gm" ? n(r.mc_value) : net ? n(r.mc_value) / net : 0;
-  const totPR = r.piece_rate_units === "gm" ? n(r.piece_rate) * net : n(r.piece_rate) * n(r.pcs);
+  const totPR = r.transaction_type === "gm" ? 0
+    : r.piece_rate_units === "gm" ? n(r.piece_rate) * net : n(r.piece_rate) * n(r.pcs);
   const subTotal = pure * n(r.rate_per_gram) + mcAmt + totPR + n(r.misc_cost) + n(r.stone_cost);
   const taxVal = (subTotal * taxRate) / 100;
-  return { net, totWst, pure, mcAmt, mcPerGram, totPR, subTotal, taxVal, totalWithTax: subTotal + taxVal };
+  return {
+    gross: n(r.gross_wt), net, totWst, pure, mcAmt, mcPerGram, misc: n(r.misc_cost), totPR, subTotal, taxVal,
+    totalWithTax: subTotal + taxVal,
+  };
 }
 
 export function PurchaseFormPage() {
@@ -165,6 +192,7 @@ export function PurchaseFormPage() {
       key: String(it.id),
       id: it.id, tagged_qty: it.tagged_qty ?? 0, tagged_g_wt: n(it.tagged_g_wt),
       locked: it.locked_fields ?? [],
+      transaction_type: it.transaction_type ?? null,
       hsn_id: it.hsn?.id ?? null, category_id: it.category?.id ?? null,
       subcategory_id: it.subcategory?.id ?? null, section_id: it.section?.id ?? null,
       pcs: n(it.pcs), gross_wt: n(it.gross_wt), net_wt: n(it.net_wt), purity: n(it.purity),
@@ -214,8 +242,8 @@ export function PurchaseFormPage() {
     let pcs = 0, g = 0, net = 0, pure = 0, mcAmt = 0, pr = 0, stone = 0, misc = 0, lineSub = 0, lineTax = 0;
     for (const r of rows) {
       const c = calcItem(r, taxRate.get(r.tax_id ?? -1) ?? 0);
-      pcs += n(r.pcs); g += n(r.gross_wt); net += c.net; pure += c.pure;
-      mcAmt += c.mcAmt; pr += c.totPR; stone += n(r.stone_cost); misc += n(r.misc_cost);
+      pcs += n(r.pcs); g += c.gross; net += c.net; pure += c.pure;
+      mcAmt += c.mcAmt; pr += c.totPR; stone += n(r.stone_cost); misc += c.misc;
       lineSub += c.subTotal; lineTax += c.taxVal;
     }
     const charges = mcAmt + pr + misc + stone;
@@ -237,6 +265,24 @@ export function PurchaseFormPage() {
     };
   }, [rows, taxRate, billValueBy, currentRate, hallmarkCharge, hmTaxPct, taxDetailId, tcs, roundOff, tdsApplicable, tdsSlab]);
 
+  /** One row as sent to the API. Only the row's own pricing method's inputs are sent:
+   *  values left in the other method's (disabled) fields are kept on screen while
+   *  editing, but are sent as 0 so they are never saved or priced. */
+  function rowPayload(r: Row) {
+    const piece = r.transaction_type === "piece";
+    const gm = r.transaction_type === "gm";
+    const w = (v: number) => String(piece ? 0 : v);
+    return {
+      id: r.id, transaction_type: r.transaction_type, hsn_id: r.hsn_id, category_id: r.category_id,
+      subcategory_id: r.subcategory_id, section_id: r.section_id, pcs: r.pcs,
+      gross_wt: w(r.gross_wt), net_wt: w(r.net_wt), purity: w(r.purity), misc_cost: w(r.misc_cost),
+      stone_cost: String(r.stone_cost), calc_type: r.calc_type, wastage: w(r.wastage), wst_type: r.wst_type,
+      touch_pct: w(r.touch_pct), mc_value: w(r.mc_value), mc_units: r.mc_units,
+      piece_rate: String(gm ? 0 : r.piece_rate), piece_rate_units: piece ? "flat" : r.piece_rate_units,
+      rate_per_gram: w(r.rate_per_gram), tax_id: r.tax_id, remark: r.remark,
+    };
+  }
+
   function buildPayload() {
     return {
       invoice_no: invoiceNo, dealer_id: dealerId, product_type_id: productTypeId,
@@ -249,15 +295,7 @@ export function PurchaseFormPage() {
       round_off: String(roundOff), tcs_collected: String(tcs),
       payment_mode: paymentMode ?? "", remark,
       tds_applicable_amt: String(tdsApplicable), tds_slab_pct: String(tdsSlab),
-      items: rows.map((r) => ({
-        id: r.id, hsn_id: r.hsn_id, category_id: r.category_id, subcategory_id: r.subcategory_id,
-        section_id: r.section_id, pcs: r.pcs, gross_wt: String(r.gross_wt), net_wt: String(r.net_wt),
-        purity: String(r.purity), misc_cost: String(r.misc_cost), stone_cost: String(r.stone_cost),
-        calc_type: r.calc_type, wastage: String(r.wastage), wst_type: r.wst_type,
-        touch_pct: String(r.touch_pct), mc_value: String(r.mc_value), mc_units: r.mc_units,
-        piece_rate: String(r.piece_rate), piece_rate_units: r.piece_rate_units,
-        rate_per_gram: String(r.rate_per_gram), tax_id: r.tax_id, remark: r.remark,
-      })),
+      items: rows.map(rowPayload),
     };
   }
 
@@ -297,13 +335,21 @@ export function PurchaseFormPage() {
 
   const opt = (arr: { id: number; name?: string; label?: string }[] | undefined) =>
     (arr ?? []).map((x) => ({ value: x.id, label: x.label ?? x.name }));
-  const wstDisabled = (r: Row) => r.calc_type === "Touch in %";
-  const touchDisabled = (r: Row) => r.calc_type === "Wastage";
+  // Transaction Type: a Piece row disables the weight-based fields, a gm row the
+  // piece-rate fields. Legacy rows (null) keep every field, as before.
+  const byPiece = (r: Row) => r.transaction_type === "piece";
+  const byGm = (r: Row) => r.transaction_type === "gm";
+  const wCell = (r: Row) => (byPiece(r) ? INACTIVE_CELL : {});
+  const pCell = (r: Row) => (byGm(r) ? INACTIVE_CELL : {});
+  const NA = <Typography.Text type="secondary">—</Typography.Text>;
+  const wstDisabled = (r: Row) => byPiece(r) || r.calc_type === "Touch in %";
+  const touchDisabled = (r: Row) => byPiece(r) || r.calc_type === "Wastage";
+  const hasLegacy = rows.some((r) => r.transaction_type === null);
 
   const taggedCol = {
     title: "Tagged", width: 84, fixed: "left" as const,
     render: (_v: unknown, r: Row) => r.id == null ? <Tag color="blue">New</Tag> : (
-      <Tooltip title={r.tagged_qty ? `${r.tagged_qty} piece(s) tagged (${wt(r.tagged_g_wt)} g). Category, Subcategory and Purity are locked; Qty can't go below ${r.tagged_qty}.` : "Nothing tagged yet"}>
+      <Tooltip title={r.tagged_qty ? `${r.tagged_qty} piece(s) tagged${r.transaction_type === "piece" ? "" : ` (${wt(r.tagged_g_wt)} g)`}. Category, Subcategory, Purity and Transaction Type are locked; Qty can't go below ${r.tagged_qty}.` : "Nothing tagged yet"}>
         <Tag color={r.tagged_qty ? "green" : "default"} icon={r.tagged_qty ? <LockOutlined /> : undefined}>{r.tagged_qty}/{r.pcs}</Tag>
       </Tooltip>
     ),
@@ -316,25 +362,49 @@ export function PurchaseFormPage() {
     { title: "Category", width: 140, render: (_v: unknown, r: Row) => <Select showSearch optionFilterProp="label" placeholder="Category" style={{ width: 130 }} disabled={isLocked(r, "category_id")} allowClear value={r.category_id ?? undefined} options={opt(categories)} onChange={(v) => setCell(r.key, { category_id: v ?? null, subcategory_id: subOf(r.subcategory_id, v ?? null) })} /> },
     { title: "Subcategory", width: 140, render: (_v: unknown, r: Row) => <Select showSearch optionFilterProp="label" placeholder="Sub" style={{ width: 130 }} disabled={isLocked(r, "subcategory_id")} allowClear value={r.subcategory_id ?? undefined} options={opt(subsFor(r.category_id))} onChange={(v) => setCell(r.key, { subcategory_id: v ?? null })} /> },
     { title: "Section", width: 140, render: (_v: unknown, r: Row) => <Select showSearch optionFilterProp="label" placeholder="Section" style={{ width: 130 }} allowClear value={r.section_id ?? undefined} options={opt(sections)} onChange={(v) => setCell(r.key, { section_id: v ?? null })} /> },
+    {
+      title: "Transaction Type", width: 118,
+      render: (_v: unknown, r: Row) => (
+        <Tooltip title={r.tagged_qty > 0
+          ? "Pieces are already tagged from this row, so its Transaction Type is fixed."
+          : r.transaction_type === null
+            ? "Legacy row: saved before Transaction Type and priced by the original combined method. Choose Piece or gm to convert it."
+            : undefined}>
+          <Select<TransactionType> style={{ width: 108 }} placeholder="Legacy" value={r.transaction_type ?? undefined}
+            disabled={r.tagged_qty > 0 || isLocked(r, "transaction_type")}
+            options={TRANSACTION_TYPES}
+            onChange={(v) => setCell(r.key, { transaction_type: v })} />
+        </Tooltip>
+      ),
+    },
     { title: "Pcs*", width: 66, render: (_v: unknown, r: Row) => <InputNumber min={r.tagged_qty} style={{ width: 60 }} value={r.pcs} onChange={(v) => setCell(r.key, { pcs: n(v) })} /> },
-    { title: "Gross Wt*", width: 90, render: (_v: unknown, r: Row) => <InputNumber min={r.tagged_g_wt} step={0.001} style={{ width: 82 }} value={r.gross_wt} onChange={(v) => setCell(r.key, { gross_wt: n(v) })} /> },
-    { title: "Net Wt", width: 90, render: (_v: unknown, r: Row) => <InputNumber min={0} step={0.001} style={{ width: 82 }} value={r.net_wt} onChange={(v) => setCell(r.key, { net_wt: n(v) })} /> },
-    { title: "Purity%*", width: 80, render: (_v: unknown, r: Row) => <InputNumber min={0} max={100} disabled={isLocked(r, "purity")} style={{ width: 72 }} value={r.purity} onChange={(v) => setCell(r.key, { purity: n(v) })} /> },
-    { title: "Misc Cost", width: 84, render: (_v: unknown, r: Row) => <InputNumber min={0} style={{ width: 76 }} value={r.misc_cost} onChange={(v) => setCell(r.key, { misc_cost: n(v) })} /> },
-    { title: "Calc Type", width: 110, render: (_v: unknown, r: Row) => <Select style={{ width: 104 }} value={r.calc_type} options={["Wastage", "Touch in %", "Both"].map((x) => ({ value: x, label: x }))} onChange={(v) => setCell(r.key, { calc_type: v })} /> },
-    { title: "Wastage", width: 80, render: (_v: unknown, r: Row) => <InputNumber min={0} disabled={wstDisabled(r)} style={{ width: 72 }} value={r.wastage} onChange={(v) => setCell(r.key, { wastage: n(v) })} /> },
-    { title: "Wst Type", width: 84, render: (_v: unknown, r: Row) => <Select disabled={wstDisabled(r)} style={{ width: 78 }} value={r.wst_type} options={["/gm", "flat", "%", "/pcs"].map((x) => ({ value: x, label: x }))} onChange={(v) => setCell(r.key, { wst_type: v })} /> },
-    { title: "Tot Wst", width: 78, align: "right" as const, render: (_v: unknown, r: Row) => <b>{wt(calcItem(r, 0).totWst)}</b> },
-    { title: "Touch%", width: 80, render: (_v: unknown, r: Row) => <InputNumber min={0} max={100} disabled={touchDisabled(r)} style={{ width: 72 }} value={r.touch_pct} onChange={(v) => setCell(r.key, { touch_pct: n(v) })} /> },
-    { title: "Pure Wt", width: 80, align: "right" as const, render: (_v: unknown, r: Row) => <b>{wt(calcItem(r, 0).pure)}</b> },
-    { title: "MC Value", width: 84, render: (_v: unknown, r: Row) => <InputNumber min={0} style={{ width: 76 }} value={r.mc_value} onChange={(v) => setCell(r.key, { mc_value: n(v) })} /> },
-    { title: "MC Units", width: 80, render: (_v: unknown, r: Row) => <Select style={{ width: 72 }} value={r.mc_units} options={["flat", "gm"].map((x) => ({ value: x, label: x }))} onChange={(v) => setCell(r.key, { mc_units: v })} /> },
-    { title: "MC/Grm", width: 78, align: "right" as const, render: (_v: unknown, r: Row) => money(calcItem(r, 0).mcPerGram) },
-    { title: "MC Amt", width: 82, align: "right" as const, render: (_v: unknown, r: Row) => money(calcItem(r, 0).mcAmt) },
-    { title: "Piece Rate", width: 88, render: (_v: unknown, r: Row) => <InputNumber min={0} style={{ width: 80 }} value={r.piece_rate} onChange={(v) => setCell(r.key, { piece_rate: n(v) })} /> },
-    { title: "PR Units", width: 78, render: (_v: unknown, r: Row) => <Select style={{ width: 72 }} value={r.piece_rate_units} options={["flat", "gm"].map((x) => ({ value: x, label: x }))} onChange={(v) => setCell(r.key, { piece_rate_units: v })} /> },
-    { title: "Tot P.Rate", width: 90, align: "right" as const, render: (_v: unknown, r: Row) => money(calcItem(r, 0).totPR) },
-    { title: "Rate/Grm", width: 88, render: (_v: unknown, r: Row) => <InputNumber min={0} style={{ width: 80 }} value={r.rate_per_gram} onChange={(v) => setCell(r.key, { rate_per_gram: n(v) })} /> },
+    { title: "Gross Wt*", width: 90, onCell: wCell, render: (_v: unknown, r: Row) => <InputNumber min={r.tagged_g_wt} step={0.001} disabled={byPiece(r)} style={{ width: 82 }} value={r.gross_wt} onChange={(v) => setCell(r.key, { gross_wt: n(v) })} /> },
+    { title: "Net Wt", width: 90, onCell: wCell, render: (_v: unknown, r: Row) => <InputNumber min={0} step={0.001} disabled={byPiece(r)} style={{ width: 82 }} value={r.net_wt} onChange={(v) => setCell(r.key, { net_wt: n(v) })} /> },
+    { title: "Purity%*", width: 80, onCell: wCell, render: (_v: unknown, r: Row) => <InputNumber min={0} max={100} disabled={byPiece(r) || isLocked(r, "purity")} style={{ width: 72 }} value={r.purity} onChange={(v) => setCell(r.key, { purity: n(v) })} /> },
+    { title: "Misc Cost", width: 84, onCell: wCell, render: (_v: unknown, r: Row) => <InputNumber min={0} disabled={byPiece(r)} style={{ width: 76 }} value={r.misc_cost} onChange={(v) => setCell(r.key, { misc_cost: n(v) })} /> },
+    { title: "Calc Type", width: 110, onCell: wCell, render: (_v: unknown, r: Row) => <Select style={{ width: 104 }} disabled={byPiece(r)} value={r.calc_type} options={["Wastage", "Touch in %", "Both"].map((x) => ({ value: x, label: x }))} onChange={(v) => setCell(r.key, { calc_type: v })} /> },
+    { title: "Wastage", width: 80, onCell: wCell, render: (_v: unknown, r: Row) => <InputNumber min={0} disabled={wstDisabled(r)} style={{ width: 72 }} value={r.wastage} onChange={(v) => setCell(r.key, { wastage: n(v) })} /> },
+    { title: "Wst Type", width: 84, onCell: wCell, render: (_v: unknown, r: Row) => <Select disabled={wstDisabled(r)} style={{ width: 78 }} value={r.wst_type} options={["/gm", "flat", "%", "/pcs"].map((x) => ({ value: x, label: x }))} onChange={(v) => setCell(r.key, { wst_type: v })} /> },
+    { title: "Tot Wst", width: 78, align: "right" as const, onCell: wCell, render: (_v: unknown, r: Row) => byPiece(r) ? NA : <b>{wt(calcItem(r, 0).totWst)}</b> },
+    { title: "Touch%", width: 80, onCell: wCell, render: (_v: unknown, r: Row) => <InputNumber min={0} max={100} disabled={touchDisabled(r)} style={{ width: 72 }} value={r.touch_pct} onChange={(v) => setCell(r.key, { touch_pct: n(v) })} /> },
+    { title: "Pure Wt", width: 80, align: "right" as const, onCell: wCell, render: (_v: unknown, r: Row) => byPiece(r) ? NA : <b>{wt(calcItem(r, 0).pure)}</b> },
+    { title: "MC Value", width: 84, onCell: wCell, render: (_v: unknown, r: Row) => <InputNumber min={0} disabled={byPiece(r)} style={{ width: 76 }} value={r.mc_value} onChange={(v) => setCell(r.key, { mc_value: n(v) })} /> },
+    { title: "MC Units", width: 80, onCell: wCell, render: (_v: unknown, r: Row) => <Select style={{ width: 72 }} disabled={byPiece(r)} value={r.mc_units} options={["flat", "gm"].map((x) => ({ value: x, label: x }))} onChange={(v) => setCell(r.key, { mc_units: v })} /> },
+    { title: "MC/Grm", width: 78, align: "right" as const, onCell: wCell, render: (_v: unknown, r: Row) => byPiece(r) ? NA : money(calcItem(r, 0).mcPerGram) },
+    { title: "MC Amt", width: 82, align: "right" as const, onCell: wCell, render: (_v: unknown, r: Row) => byPiece(r) ? NA : money(calcItem(r, 0).mcAmt) },
+    { title: "Piece Rate", width: 88, onCell: pCell, render: (_v: unknown, r: Row) => <InputNumber min={0} disabled={byGm(r)} style={{ width: 80 }} value={r.piece_rate} onChange={(v) => setCell(r.key, { piece_rate: n(v) })} /> },
+    {
+      // PR Units: a Piece row is always priced per piece, so the unit is fixed there.
+      // The per-gram option exists only on legacy rows (historical "gm" values).
+      title: "PR Units", width: 78, onCell: pCell,
+      render: (_v: unknown, r: Row) => r.transaction_type === null
+        ? <Select style={{ width: 72 }} value={r.piece_rate_units} options={[{ value: "flat", label: "Piece" }, { value: "gm", label: "gm" }]} onChange={(v) => setCell(r.key, { piece_rate_units: v })} />
+        : byPiece(r)
+          ? <Tooltip title="Piece rows are priced per piece"><span>Piece</span></Tooltip>
+          : <Select style={{ width: 72 }} disabled value="flat" options={[{ value: "flat", label: "Piece" }]} />,
+    },
+    { title: "Tot P.Rate", width: 90, align: "right" as const, onCell: pCell, render: (_v: unknown, r: Row) => byGm(r) ? NA : money(calcItem(r, 0).totPR) },
+    { title: "Rate/Grm", width: 88, onCell: wCell, render: (_v: unknown, r: Row) => <InputNumber min={0} disabled={byPiece(r)} style={{ width: 80 }} value={r.rate_per_gram} onChange={(v) => setCell(r.key, { rate_per_gram: n(v) })} /> },
     { title: "Sub Total", width: 96, align: "right" as const, render: (_v: unknown, r: Row) => <b>{money(calcItem(r, taxRate.get(r.tax_id ?? -1) ?? 0).subTotal)}</b> },
     { title: "Tax", width: 150, render: (_v: unknown, r: Row) => <Select showSearch optionFilterProp="label" placeholder="Tax" style={{ width: 140 }} allowClear value={r.tax_id ?? undefined} options={(taxes ?? []).map((t) => ({ value: t.id, label: t.label }))} onChange={(v) => setCell(r.key, { tax_id: v ?? null })} /> },
     { title: "Tax Val", width: 82, align: "right" as const, render: (_v: unknown, r: Row) => money(calcItem(r, taxRate.get(r.tax_id ?? -1) ?? 0).taxVal) },
@@ -400,7 +470,7 @@ export function PurchaseFormPage() {
       {mode === "amend" && (
         <Alert type="warning" showIcon icon={<LockOutlined />} style={{ marginBottom: 14 }}
           message={`Controlled amendment · ${postedLine}`}
-          description="Every change is recorded field-by-field with your reason. Receipt No and Product Type cannot change. On lines with tagged pieces, Category, Subcategory and Purity are locked, Qty and Gross Wt cannot go below what is already tagged, and the line cannot be removed. Dealer, Invoice No and Section changes are carried to the tagged items." />
+          description="Every change is recorded field-by-field with your reason. Receipt No and Product Type cannot change. On lines with tagged pieces, Category, Subcategory, Purity and Transaction Type are locked, Qty and Gross Wt cannot go below what is already tagged, and the line cannot be removed. Dealer, Invoice No and Section changes (and the Piece Rate of a Piece line) are carried to the tagged items." />
       )}
       {mode === "draft" && (
         <Alert type="info" showIcon style={{ marginBottom: 14 }}
@@ -422,7 +492,7 @@ export function PurchaseFormPage() {
             </Col>
             <Col xs={12} md={4}><L>Received Type *</L><Select style={{ width: "100%" }} value={receivedType} onChange={setReceivedType} options={RECEIVED_TYPES.map((x) => ({ value: x, label: x }))} /></Col>
             <Col xs={12} md={4}><L>Purchase Invoice No *</L><Input value={invoiceNo} onChange={(e) => setInvoiceNo(e.target.value)} placeholder="Invoice No" /></Col>
-            <Col xs={12} md={4}><L>Txn Type</L><br /><Switch checked={txnType === "Metal"} onChange={(c) => { const t = c ? "Metal" : "Value"; setTxnType(t); setTxnAdjustType(ADJUST_BY_TXN[t][0]); }} checkedChildren="Metal" unCheckedChildren="Value" /></Col>
+            <Col xs={12} md={4}><L>Txn Type</L><br /><Switch checked={txnType === "Metal"} onChange={(c) => { const t = c ? "Metal" : "Value"; setTxnType(t); setTxnAdjustType((cur) => (ADJUST_BY_TXN[t].includes(cur) ? cur : ADJUST_BY_TXN[t][0])); }} checkedChildren="Metal" unCheckedChildren="Value" /></Col>
             <Col xs={12} md={5}><L>Txn Adjust Type</L><Select style={{ width: "100%" }} value={txnAdjustType} onChange={setTxnAdjustType} options={ADJUST_BY_TXN[txnType].map((x) => ({ value: x, label: x }))} /></Col>
             <Col xs={12} md={4}><L>Business Model *</L><Select style={{ width: "100%" }} value={businessModel} onChange={setBusinessModel} options={["Cash and Carry", "Credit"].map((x) => ({ value: x, label: x }))} /></Col>
             <Col xs={12} md={3}><L>Cr.Days *</L><InputNumber min={0} style={{ width: "100%" }} value={crDays} onChange={(v) => setCrDays(n(v))} /></Col>
@@ -438,6 +508,13 @@ export function PurchaseFormPage() {
 
         {/* Received Metal Details */}
         <Card size="small" title="Received Metal Details" style={{ marginBottom: 14 }}>
+          <Typography.Paragraph type="secondary" style={{ fontSize: 12, marginBottom: 8 }}>
+            <b>Transaction Type</b> sets how each row is priced. <b>Piece</b>: Piece Rate × Pcs.{" "}
+            <b>gm</b>: weight, purity, wastage, making charge and rate per gram. The other method's
+            fields are greyed out. Values already typed there stay visible while you edit and come back
+            if you switch again, but they are not counted and are not saved with the row.
+            {hasLegacy && " Rows marked Legacy were saved before Transaction Type and keep their original calculation until you choose Piece or gm."}
+          </Typography.Paragraph>
           <Table<Row> rowKey="key" dataSource={rows} columns={cols} size="small" pagination={false} scroll={{ x: "max-content" }} />
           <Divider style={{ margin: "12px 0" }} />
           <div style={{ display: "flex", gap: 20, flexWrap: "wrap", padding: "8px 4px", background: "#fff7ed", borderRadius: 8 }}>
