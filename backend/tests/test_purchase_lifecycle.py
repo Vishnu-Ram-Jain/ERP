@@ -9,6 +9,7 @@ import uuid
 import pytest
 
 from tests._required import dealer_required
+from tests._idem import tag_headers
 
 pytestmark = pytest.mark.asyncio
 
@@ -83,7 +84,7 @@ def _amend_body(detail, **header):
 
 async def _tag(client, h, detail, line_idx, n, gross="5"):
     it = detail["items"][line_idx]
-    r = await client.post("/api/inventory/tag", headers=h, json={
+    r = await client.post("/api/inventory/tag", headers=tag_headers(h), json={
         "receipt_no": detail["receipt_no"], "purchase_item_id": it["id"],
         "product_type_id": detail["product_type_id"], "category_id": it["category"]["id"],
         "section_id": it["section"]["id"] if it["section"] else None,
@@ -212,7 +213,8 @@ async def test_identity_fields_locked_once_tagged(client, admin_token):
     r = await client.put(f"/api/purchases/{posted['id']}/amend", headers=h, json=body)
     assert r.status_code == 200, r.text
     detail = r.json()
-    assert detail["items"][0]["locked_fields"] == ["category_id", "purity", "subcategory_id"]
+    assert detail["items"][0]["locked_fields"] == ["category_id", "purity", "subcategory_id",
+                                                  "transaction_type"]
     assert detail["items"][1]["locked_fields"] == []
 
 

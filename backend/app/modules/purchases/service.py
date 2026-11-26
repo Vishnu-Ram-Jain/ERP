@@ -18,7 +18,7 @@ from app.core.exceptions import ConflictError, PermissionDeniedError, Validation
 from app.core.uploads import has_file
 from app.modules.branches.models import Branch
 from app.modules.dealers.models import Dealer
-from app.modules.purchases import lifecycle
+from app.modules.purchases import lifecycle, pricing
 from app.modules.inventory.models import Product
 from app.modules.inventory.service import STATUS_IN_STOCK, STATUS_REVERSED
 from app.modules.purchases.models import (
@@ -84,7 +84,14 @@ async def _tax_rate_map(session: AsyncSession, tax_ids: set[int]) -> dict[int, D
 
 
 def _compute_item(src, tax_rates: dict[int, Decimal]) -> dict:
-    """Per-line derived fields. See inline notes for the assumed formulas."""
+    """Per-line derived fields. See inline notes for the assumed formulas.
+
+    The line's Transaction Type picks the pricing method (see ``pricing``):
+    ``piece`` -> Piece Rate x Pcs only; ``gm`` -> the weight-based formulas only;
+    legacy (None) -> the original combined calculation, unchanged."""
+    if src.transaction_type == pricing.PIECE:
+        return _compute_piece_item(src, tax_rates)
+    by_weight_only = src.transaction_type == pricing.GM
     gross = _d(src.gross_wt)
     net = _d(src.net_wt) or gross  # blank Net Wt falls back to Gross Wt
     pcs = int(src.pcs or 0)
@@ -113,8 +120,8 @@ def _compute_item(src, tax_rates: dict[int, Decimal]) -> dict:
     else:  # flat
         mc_amt = mc_value
         mc_per_gram = (mc_value / net) if net else _ZERO
-    # Piece rate.
-    piece_rate = _d(src.piece_rate)
+    # Piece rate (legacy lines only: a gm line is priced by weight alone).
+    piece_rate = _ZERO if by_weight_only else _d(src.piece_rate)
     tot_piece_rate = piece_rate * net if src.piece_rate_units == "gm" else piece_rate * Decimal(pcs)
     # Sub total = metal value (pure x rate/gm) + charges.
     rate_per_gram = _d(src.rate_per_gram)
@@ -134,6 +141,25 @@ def _compute_item(src, tax_rates: dict[int, Decimal]) -> dict:
         "sub_total": _q(sub_total, _MONEY_Q),
         "tax_val": _q(tax_val, _MONEY_Q),
         "total_with_tax": _q(total_with_tax, _MONEY_Q),
+    }
+
+
+def _compute_piece_item(src, tax_rates: dict[int, Decimal]) -> dict:
+    """A Piece line: Tot P.Rate = Piece Rate x Pcs. No weight-based figure is
+    calculated or added (weights, purity, wastage, touch, MC, misc, rate/gm)."""
+    tot_piece_rate = _d(src.piece_rate) * Decimal(int(src.pcs or 0))
+    sub_total = tot_piece_rate + _d(src.stone_cost)
+    tax_val = sub_total * tax_rates.get(src.tax_id, _ZERO) / Decimal("100")
+    return {
+        "net_wt": _q(src.net_wt, _WT_Q),
+        "tot_wst": _q(_ZERO, _WT_Q),
+        "pure_wt": _q(_ZERO, _WT_Q),
+        "mc_per_gram": _q(_ZERO, _MONEY_Q),
+        "mc_amt": _q(_ZERO, _MONEY_Q),
+        "tot_piece_rate": _q(tot_piece_rate, _MONEY_Q),
+        "sub_total": _q(sub_total, _MONEY_Q),
+        "tax_val": _q(tax_val, _MONEY_Q),
+        "total_with_tax": _q(sub_total + tax_val, _MONEY_Q),
     }
 
 
@@ -360,6 +386,7 @@ async def create_purchase(
     purchase.items = []
     await lifecycle.validate_classification(session, purchase, data)
     lifecycle.reconcile(purchase, data, {}, locked=False)
+    lifecycle.validate_pricing(purchase)
     await _recompute(session, purchase)
     session.add(purchase)
     await session.flush()
@@ -381,6 +408,7 @@ async def update_draft(
     tagged = await lifecycle.tagged_for(session, purchase)
     await lifecycle.validate_classification(session, purchase, data, tagged)
     lifecycle.reconcile(purchase, data, tagged, locked=False)
+    lifecycle.validate_pricing(purchase)
     await _recompute(session, purchase)
     purchase.updated_by = actor_user_id
     await record_audit(
@@ -424,6 +452,7 @@ async def amend_purchase(
     changes = lifecycle.reconcile(purchase, data, tagged, locked=True)
     if not changes:
         raise ValidationError("No changes to amend.")
+    lifecycle.validate_pricing(purchase)
     await _recompute(session, purchase)
     # R6: the amended purchase must still satisfy every posting rule. Checked on the
     # final state, before any history, audit or inventory change is written.
@@ -435,7 +464,7 @@ async def amend_purchase(
     await lifecycle.write_log(
         session, purchase, changes, reason=reason, actor=actor_user_id, amendment_no=amendment_no,
     )
-    synced = await lifecycle.propagate_to_inventory(session, purchase, changes)
+    synced = await lifecycle.propagate_to_inventory(session, purchase, changes, actor=actor_user_id)
     await record_audit(
         session, actor_user_id=actor_user_id, action="amend",
         entity_type="purchase", entity_id=purchase.id,

@@ -24,10 +24,11 @@ from app.modules.product_subcategories.models import ProductSubcategory
 from app.rbac.models import User
 
 
-def build_tag_number(cat, sub, purity_row, serial: int) -> str:
+def build_tag_number(cat, sub, purity_row, serial: int, *, purity_code: str | None = None) -> str:
     """Configurable Tag Number: [Category]-[Purity]-[Serial]. Uniqueness is
     guaranteed by the global serial (the product's own id) plus the DB unique
-    constraint on products.tag_number."""
+    constraint on products.tag_number. ``purity_code`` replaces the purity segment
+    for pieces that have no purity (piece-priced items use "PC")."""
     if sub and getattr(sub, "tag_prefix", ""):
         prefix = re.sub(r"\W", "", sub.tag_prefix).upper()
     elif sub and getattr(sub, "short_code", ""):
@@ -36,7 +37,10 @@ def build_tag_number(cat, sub, purity_row, serial: int) -> str:
         prefix = (re.sub(r"\W", "", cat.name)[:4] or "ITM").upper()
     else:
         prefix = "ITM"
-    pcode = re.sub(r"\W", "", purity_row.label) if (purity_row and purity_row.label) else "NA"
+    if purity_code:
+        pcode = purity_code
+    else:
+        pcode = re.sub(r"\W", "", purity_row.label) if (purity_row and purity_row.label) else "NA"
     return f"{prefix}-{pcode}-{serial:06d}"
 
 

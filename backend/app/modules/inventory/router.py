@@ -1,5 +1,5 @@
 """Inventory (product item) endpoints."""
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Header, Query, Response
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -18,6 +18,7 @@ from app.modules.inventory.schemas import (
     ProductListRow,
     ReceiptStatus,
     TagRequest,
+    TagRequestStatus,
     TagResult,
 )
 from app.rbac.models import User
@@ -82,12 +83,35 @@ async def receipt_status(
 @router.post("/tag", response_model=TagResult, status_code=201)
 async def tag_items(
     body: TagRequest,
+    response: Response,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     session: AsyncSession = Depends(get_session),
     user: User = Depends(CAN_CREATE),
 ):
-    """Tag N pending pieces of one purchase line into individual inventory items."""
+    """Tag N pending pieces of one purchase line into individual inventory items.
+
+    ``Idempotency-Key`` (required): one key per tagging operation, reused only to retry
+    that same operation. A retry of a completed operation returns its original result
+    (same status and body, header ``Idempotent-Replayed: true``) and tags nothing."""
     branch_id = await _default_branch_id(session)
-    return await tagging.tag_items(session, body, user.id, branch_id)
+    result, replayed = await tagging.tag_items(
+        session, body, user.id, branch_id, idempotency_key=idempotency_key,
+    )
+    if replayed:
+        response.headers["Idempotent-Replayed"] = "true"
+    return result
+
+
+@router.get("/tag-requests/{idempotency_key}", response_model=TagRequestStatus)
+async def tag_request_status(
+    idempotency_key: str,
+    session: AsyncSession = Depends(get_session),
+    user: User = Depends(CAN_READ),
+):
+    """Recovery: the outcome of the caller's own tagging request with this key (404 if
+    nothing is recorded for the caller). Needs only inventory:read, so an employee who
+    lost inventory:create can still resolve a request whose answer was lost."""
+    return await tagging.tag_request_status(session, idempotency_key, user.id)
 
 
 @router.get("/asset/{tag_number}", response_model=ProductDetail)

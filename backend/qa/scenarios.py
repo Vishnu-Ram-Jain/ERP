@@ -45,7 +45,10 @@ def H(tok):
 
 
 def call(method, path, tok=None, **kw):
-    return cli.request(method, path, headers=H(tok) if tok else {}, **kw)
+    headers = H(tok) if tok else {}
+    if method == "POST" and path == "/inventory/tag":
+        headers["Idempotency-Key"] = f"qa-{uuid.uuid4().hex}"  # one key per tagging operation
+    return cli.request(method, path, headers=headers, **kw)
 
 
 def msg(r):
@@ -660,7 +663,7 @@ pc2 = posted(items=[line(pcs=5, gross="50")])
 
 async def do_tag(ac, i):
     it = pc2["items"][0]
-    return await ac.post("/inventory/tag", headers=H(ADMIN), json={
+    return await ac.post("/inventory/tag", headers={**H(ADMIN), "Idempotency-Key": f"qa-{uuid.uuid4().hex}"}, json={
         "receipt_no": pc2["receipt_no"], "purchase_item_id": it["id"], "category_id": CAT_A,
         "subcategory_id": SUB_A, "purity_id": P925["id"], "items": [{"gross_wt": "5"}, {"gross_wt": "5"}]})
 

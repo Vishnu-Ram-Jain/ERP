@@ -2,6 +2,7 @@
 import pytest
 
 from tests._required import dealer_required
+from tests._idem import tag_headers
 
 pytestmark = pytest.mark.asyncio
 
@@ -66,7 +67,7 @@ async def test_tag_creates_individual_items(client, admin_token):
         "subcategory_id": line["subcategory_id"],
         "items": [{"gross_wt": "10.000"}, {"gross_wt": "9.500"}, {"gross_wt": "10.200"}],
     }
-    r = await client.post("/api/inventory/tag", headers=h, json=body)
+    r = await client.post("/api/inventory/tag", headers=tag_headers(h), json=body)
     assert r.status_code == 201, r.text
     res = r.json()
     assert len(res["created"]) == 3
@@ -85,15 +86,15 @@ async def test_cannot_over_tag(client, admin_token):
     base = {"receipt_no": p["receipt_no"], "purchase_item_id": line["purchase_item_id"],
             "category_id": line["category_id"], "subcategory_id": line["subcategory_id"]}
     # tag 4 of 5
-    r1 = await client.post("/api/inventory/tag", headers=h,
+    r1 = await client.post("/api/inventory/tag", headers=tag_headers(h),
                            json={**base, "items": [{"gross_wt": "1"} for _ in range(4)]})
     assert r1.status_code == 201
     # try 2 more -> only 1 pending -> 409
-    r2 = await client.post("/api/inventory/tag", headers=h,
+    r2 = await client.post("/api/inventory/tag", headers=tag_headers(h),
                            json={**base, "items": [{"gross_wt": "1"}, {"gross_wt": "1"}]})
     assert r2.status_code == 409, r2.text
     # exactly 1 more is allowed -> pending 0
-    r3 = await client.post("/api/inventory/tag", headers=h,
+    r3 = await client.post("/api/inventory/tag", headers=tag_headers(h),
                            json={**base, "items": [{"gross_wt": "1"}]})
     assert r3.status_code == 201
     assert r3.json()["line"]["pending_qty"] == 0
@@ -104,7 +105,7 @@ async def test_weight_overage_is_soft_warning(client, admin_token):
     p = await _make_purchase(client, h, pcs=2, gross="10.000")
     line = (await client.get(f"/api/inventory/receipt/{p['receipt_no']}", headers=h)).json()["lines"][0]
     # tag 2 pieces whose gross far exceeds the purchased 10g -> allowed, but warns
-    r = await client.post("/api/inventory/tag", headers=h, json={
+    r = await client.post("/api/inventory/tag", headers=tag_headers(h), json={
         "receipt_no": p["receipt_no"], "purchase_item_id": line["purchase_item_id"],
         "category_id": line["category_id"], "subcategory_id": line["subcategory_id"],
         "items": [{"gross_wt": "20.000"}, {"gross_wt": "20.000"}],
@@ -122,7 +123,7 @@ async def test_asset_lookup_by_tag(client, admin_token):
     h = await _h(admin_token)
     p = await _make_purchase(client, h, pcs=3)
     line = (await client.get(f"/api/inventory/receipt/{p['receipt_no']}", headers=h)).json()["lines"][0]
-    res = (await client.post("/api/inventory/tag", headers=h, json={
+    res = (await client.post("/api/inventory/tag", headers=tag_headers(h), json={
         "receipt_no": p["receipt_no"], "purchase_item_id": line["purchase_item_id"],
         "category_id": line["category_id"], "subcategory_id": line["subcategory_id"],
         "items": [{"gross_wt": "5.0"}]})).json()

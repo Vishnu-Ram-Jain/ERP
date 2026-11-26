@@ -92,6 +92,8 @@ class ProductListRow(BaseModel):
     id: int
     tag_number: str
     receipt_number: str = ""
+    # "piece" | "gm" (inherited from the purchase line); null = direct entry / legacy.
+    transaction_type: str | None = None
     inward_date: dt.date | None
     age_days: int = 0
     name: str
@@ -187,6 +189,10 @@ class PhotoOut(BaseModel):
 # ---------- Receipt-based tagging ----------
 class ReceiptLine(BaseModel):
     purchase_item_id: int
+    line_no: int = 0
+    # The line's pricing method (source of truth for how its pieces are tagged):
+    # "piece" -> tagged by quantity, no weight/purity; "gm" or null (legacy) -> per-piece weights.
+    transaction_type: str | None = None
     category: NameRef | None = None
     subcategory: NameRef | None = None
     section: NameRef | None = None
@@ -211,10 +217,14 @@ class ReceiptLine(BaseModel):
     wst_type: str = "%"
     piece_rate: Decimal = Decimal("0")
     piece_rate_units: str = "flat"
+    # Purchase value of the whole line (Piece: Qty x Piece Rate). Tagging never changes it.
+    sub_total: Decimal = Decimal("0")
 
 
 class ReceiptStatus(BaseModel):
     receipt_no: str
+    purchase_id: int | None = None
+    invoice_no: str = ""
     dealer: NameRef | None = None
     transaction_date: dt.date | None = None
     product_type: LabelRef | None = None
@@ -255,18 +265,35 @@ class TagRequest(BaseModel):
     stone_wt: Decimal = Field(default=Decimal("0"), ge=0)
     stone_cost: Decimal = Field(default=Decimal("0"), ge=0)
     product_video: str = ""
-    items: list[TagItemInput] = Field(min_length=1)
+    # gm (and legacy) lines: one entry per physical piece, with its weight details.
+    items: list[TagItemInput] = Field(default_factory=list)
+    # Piece lines: how many pending pieces to tag (no weight details). One asset with
+    # its own Tag Number is created per piece. The line's Transaction Type decides
+    # which of the two is required; the other must be left out.
+    quantity: int | None = Field(default=None, ge=1)
 
 
 class TaggedItemOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: int
     tag_number: str
+    transaction_type: str | None = None
     gross_wt: Decimal
     net_wt: Decimal
+    pcs_rate: Decimal = Decimal("0")
 
 
 class TagResult(BaseModel):
     created: list[TaggedItemOut] = []
     line: ReceiptLine
     warnings: list[str] = []
+
+
+class TagRequestStatus(BaseModel):
+    """A completed tagging recorded under an idempotency key, for its own user."""
+
+    status: Literal["recorded"] = "recorded"
+    receipt_no: str
+    purchase_item_id: int
+    recorded_at: dt.datetime | None = None
+    result: TagResult

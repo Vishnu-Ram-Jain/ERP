@@ -48,6 +48,10 @@ class Product(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, Base):
     purchase_item_id: Mapped[int | None] = mapped_column(
         ForeignKey("purchase_items.id"), nullable=True, index=True
     )  # the purchase line this piece was tagged from
+    # Pricing method inherited from that purchase line at tagging ("piece" / "gm") and
+    # never changed afterwards. NULL: a direct (Non-Tag) entry or a piece tagged from a
+    # legacy line. A "piece" asset has no weight or purity; its value is its piece rate.
+    transaction_type: Mapped[str | None] = mapped_column(String(10), nullable=True)
     inward_date: Mapped[dt.date | None] = mapped_column(Date, nullable=True, index=True)
     name: Mapped[str] = mapped_column(String(200), nullable=False, index=True)
 
@@ -128,3 +132,26 @@ class Product(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, Base):
     order_type: Mapped[LookupItem | None] = relationship(foreign_keys=[order_type_id], lazy="joined")
     product_label: Mapped[ProductLabel | None] = relationship(foreign_keys=[product_label_id], lazy="joined")
     dealer: Mapped[Dealer | None] = relationship(foreign_keys=[dealer_id], lazy="joined")
+
+
+class TagRequestRecord(PKMixin, TimestampMixin, Base):
+    """One completed receipt-tagging operation, by its client-generated idempotency key.
+
+    Written in the SAME transaction as the pieces it created, so a key exists if and
+    only if its pieces were committed. A retry with the same key (and the same
+    request) gets ``response`` back instead of creating pieces again; the unique
+    constraint on the key is the final guard against concurrent duplicates.
+    """
+
+    __tablename__ = "inventory_tag_requests"
+
+    idempotency_key: Mapped[str] = mapped_column(String(128), unique=True, nullable=False, index=True)
+    actor_user_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    purchase_item_id: Mapped[int] = mapped_column(
+        ForeignKey("purchase_items.id"), nullable=False, index=True
+    )
+    receipt_no: Mapped[str] = mapped_column(String(60), default="")
+    # SHA-256 of the canonical request body: the same key with another body is refused.
+    request_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    # The TagResult returned for the original request (replayed verbatim).
+    response: Mapped[dict | None] = mapped_column(JSON, nullable=True)

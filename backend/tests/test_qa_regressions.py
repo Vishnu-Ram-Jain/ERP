@@ -8,6 +8,7 @@ import uuid
 import pytest
 
 from tests._required import dealer_required
+from tests._idem import tag_headers
 
 pytestmark = pytest.mark.asyncio
 
@@ -70,7 +71,7 @@ async def test_tagging_classification_comes_from_purchase_line(client, admin_tok
     purities = (await client.get("/api/metal-rates/purities", headers=h)).json()
     p70 = next(x["id"] for x in purities if x["label"] == "70" and x["product_type"]["id"] == c["types"]["Silver"])
     other_section = c["sections"][1] if len(c["sections"]) > 1 else None
-    r = await client.post("/api/inventory/tag", headers=h, json=_tag_body(
+    r = await client.post("/api/inventory/tag", headers=tag_headers(h), json=_tag_body(
         p, [{"gross_wt": "5"}], category_id=c["cat_b"], subcategory_id=c["sub_b"],
         product_type_id=c["types"]["Silver Articles"], purity_id=p70, section_id=other_section))
     assert r.status_code == 201, r.text
@@ -91,7 +92,7 @@ async def test_tagging_rejects_line_purity_missing_from_master(client, admin_tok
     h = _h(admin_token)
     c = await _ctx(client, h)
     p = await _posted(client, h, c, lines=[_line(c, purity="33.3")])
-    r = await client.post("/api/inventory/tag", headers=h, json=_tag_body(p, [{"gross_wt": "5"}]))
+    r = await client.post("/api/inventory/tag", headers=tag_headers(h), json=_tag_body(p, [{"gross_wt": "5"}]))
     assert r.status_code == 422 and "Purity master" in r.json()["message"]
 
 
@@ -104,7 +105,7 @@ async def test_tag_weight_details_validated_server_side(client, admin_token, ite
     h = _h(admin_token)
     c = await _ctx(client, h)
     p = await _posted(client, h, c)
-    r = await client.post("/api/inventory/tag", headers=h, json=_tag_body(p, [{"gross_wt": "5"}, item]))
+    r = await client.post("/api/inventory/tag", headers=tag_headers(h), json=_tag_body(p, [{"gross_wt": "5"}, item]))
     assert r.status_code == 422, r.text
     st = (await client.get(f"/api/inventory/receipt/{p['receipt_no']}", headers=h)).json()
     assert st["tagged_qty"] == 0  # whole batch rejected, nothing saved
@@ -115,7 +116,7 @@ async def test_concurrent_tagging_never_over_tags(client, admin_token):
     c = await _ctx(client, h)
     p = await _posted(client, h, c, lines=[_line(c, pcs=5, gross="50")])
     body = _tag_body(p, [{"gross_wt": "5"}, {"gross_wt": "5"}])
-    rs = await asyncio.gather(*[client.post("/api/inventory/tag", headers=h, json=body) for _ in range(6)])
+    rs = await asyncio.gather(*[client.post("/api/inventory/tag", headers=tag_headers(h), json=body) for _ in range(6)])
     codes = sorted(r.status_code for r in rs)
     st = (await client.get(f"/api/inventory/receipt/{p['receipt_no']}", headers=h)).json()
     assert st["tagged_qty"] <= 5, codes
@@ -193,7 +194,7 @@ async def test_voided_tag_is_traceable_read_only_and_never_reused(client, admin_
     h = _h(admin_token)
     c = await _ctx(client, h)
     p = await _posted(client, h, c)
-    created = (await client.post("/api/inventory/tag", headers=h, json=_tag_body(
+    created = (await client.post("/api/inventory/tag", headers=tag_headers(h), json=_tag_body(
         p, [{"gross_wt": "5"}, {"gross_wt": "6"}]))).json()["created"]
     victim, keeper = created[0], created[1]
     tag = victim["tag_number"]
@@ -222,7 +223,7 @@ async def test_voided_tag_is_traceable_read_only_and_never_reused(client, admin_
     assert (st["tagged_qty"], st["pending_qty"]) == (1, 9)
 
     # The Tag Number is never reused — neither by re-tagging nor by a direct entry.
-    retag = (await client.post("/api/inventory/tag", headers=h, json=_tag_body(
+    retag = (await client.post("/api/inventory/tag", headers=tag_headers(h), json=_tag_body(
         p, [{"gross_wt": "5"}]))).json()["created"][0]
     assert retag["tag_number"] != tag
     dup = await client.post("/api/inventory", headers=h, json={"name": "Reuse", "gross_wt": "1", "tag_number": tag})
@@ -248,7 +249,7 @@ async def test_api_timestamps_carry_a_utc_offset(client, admin_token):
         parsed = dt.datetime.fromisoformat(detail[field])
         assert parsed.utcoffset() == dt.timedelta(0), (field, detail[field])
         assert abs(dt.datetime.now(dt.timezone.utc) - parsed) < dt.timedelta(minutes=5)
-    piece = (await client.post("/api/inventory/tag", headers=h, json=_tag_body(
+    piece = (await client.post("/api/inventory/tag", headers=tag_headers(h), json=_tag_body(
         p, [{"gross_wt": "5"}]))).json()["created"][0]
     await client.delete(f"/api/inventory/{piece['id']}?reason=Offset check", headers=h)
     a = (await client.get(f"/api/inventory/asset/{piece['tag_number']}", headers=h)).json()
@@ -257,14 +258,20 @@ async def test_api_timestamps_carry_a_utc_offset(client, admin_token):
 
 async def test_receipt_lines_expose_rate_units_for_piece_defaults(client, admin_token):
     """The tagging dialog seeds each piece from the purchase line; it needs each rate's
-    unit, since a 'flat' MC is a lot total and must not become a per-gram MC."""
+    unit, since a 'flat' MC is a lot total and must not become a per-gram MC.
+
+    (Since Transaction Type, a line is priced EITHER by weight OR per piece, so the MC
+    and the Piece Rate are exposed from a gm line and a Piece line respectively.)"""
     h = _h(admin_token)
     c = await _ctx(client, h)
-    p = await _posted(client, h, c, lines=[_line(c, mc_value="1500", mc_units="flat",
-                                                 piece_rate="40", piece_rate_units="gm")])
-    ln = (await client.get(f"/api/inventory/receipt/{p['receipt_no']}", headers=h)).json()["lines"][0]
-    assert (ln["mc_units"], ln["piece_rate_units"]) == ("flat", "gm")
-    assert ln["mc_value"] == "1500.00"
+    p = await _posted(client, h, c, lines=[
+        _line(c, mc_value="1500", mc_units="flat"),
+        _line(c, gross="0", purity="0", touch_pct="0", transaction_type="piece",
+              piece_rate="40", piece_rate_units="flat"),
+    ])
+    lines = (await client.get(f"/api/inventory/receipt/{p['receipt_no']}", headers=h)).json()["lines"]
+    assert (lines[0]["mc_units"], lines[0]["mc_value"]) == ("flat", "1500.00")
+    assert (lines[1]["piece_rate_units"], lines[1]["piece_rate"]) == ("flat", "40.00")
 
 
 async def test_tagged_piece_floor_follows_its_section(client, admin_token):
@@ -283,7 +290,7 @@ async def test_tagged_piece_floor_follows_its_section(client, admin_token):
     g, f = s_ground.json()["id"], s_first.json()["id"]
     assert g not in sections
     p = await _posted(client, h, c, lines=[_line(c, section_id=g)])
-    piece = (await client.post("/api/inventory/tag", headers=h, json=_tag_body(
+    piece = (await client.post("/api/inventory/tag", headers=tag_headers(h), json=_tag_body(
         p, [{"gross_wt": "5"}]))).json()["created"][0]
     a = (await client.get(f"/api/inventory/{piece['id']}", headers=h)).json()
     assert a["floor"]["id"] == floors["Ground Floor"] and a["section"]["id"] == g

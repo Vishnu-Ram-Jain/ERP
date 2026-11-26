@@ -50,7 +50,10 @@ def H(tok):
 
 
 def call(method, path, tok=None, **kw):
-    return cli.request(method, path, headers=H(tok) if tok else {}, **kw)
+    headers = H(tok) if tok else {}
+    if method == "POST" and path == "/inventory/tag":
+        headers["Idempotency-Key"] = f"qa-{uuid.uuid4().hex}"  # one key per tagging operation
+    return cli.request(method, path, headers=headers, **kw)
 
 
 def msg(r):

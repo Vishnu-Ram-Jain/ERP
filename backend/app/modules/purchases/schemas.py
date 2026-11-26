@@ -1,7 +1,7 @@
 """Pydantic schemas for the Dealer Purchase module."""
 import datetime as dt
 from decimal import Decimal
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
@@ -39,6 +39,9 @@ class PurchaseItemBase(BaseModel):
     category_id: int | None = None
     subcategory_id: int | None = None
     section_id: int | None = None
+    # Pricing method of this line: "piece" or "gm". Omitted: a NEW line is "gm"; an
+    # existing line keeps its stored method (legacy lines stay legacy until chosen).
+    transaction_type: Literal["piece", "gm"] | None = None
     pcs: int = Field(default=0, ge=0)
     gross_wt: Decimal = Field(default=Decimal("0"), ge=0)
     net_wt: Decimal = Field(default=Decimal("0"), ge=0)
@@ -66,6 +69,8 @@ class PurchaseItemRow(BaseModel):
     category: NameRef | None = None
     subcategory: NameRef | None = None
     section: NameRef | None = None
+    # "piece" | "gm"; null = legacy line (combined calculation, pre-dates the field).
+    transaction_type: str | None = None
     pcs: int
     gross_wt: Decimal
     net_wt: Decimal

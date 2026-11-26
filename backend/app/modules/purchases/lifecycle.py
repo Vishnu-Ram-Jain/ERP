@@ -39,6 +39,7 @@ from app.modules.product_categories.models import ProductCategory
 from app.modules.product_sections.models import ProductSection
 from app.modules.product_subcategories.models import ProductSubcategory
 from app.modules.product_types.models import ProductType
+from app.modules.purchases import pricing
 from app.modules.purchases.models import (
     STATUS_CANCELLED,
     STATUS_DRAFT,
@@ -109,14 +110,14 @@ HEADER_FIELDS = [
 HEADER_LOCKED = {"product_type_id"}
 
 LINE_FIELDS = [
-    "hsn_id", "category_id", "subcategory_id", "section_id", "pcs", "gross_wt",
+    "hsn_id", "category_id", "subcategory_id", "section_id", "transaction_type", "pcs", "gross_wt",
     "net_wt", "purity", "misc_cost", "stone_cost", "calc_type", "wastage", "wst_type",
     "touch_pct", "mc_value", "mc_units", "piece_rate", "piece_rate_units",
     "rate_per_gram", "tax_id", "remark",
 ]
 # Once a piece is tagged from a line these define what the tagged pieces ARE
-# (tag-number prefix, purity/fine weight) and cannot change.
-LINE_IDENTITY = {"category_id", "subcategory_id", "purity"}
+# (tag-number prefix, purity/fine weight, piece vs weight asset) and cannot change.
+LINE_IDENTITY = {"category_id", "subcategory_id", "purity", "transaction_type"}
 
 # Derived purchase totals reported in the change log when an amendment moves them.
 _DERIVED_TOTALS = [
@@ -129,6 +130,7 @@ _LABEL = {
     "category_id": "Category", "subcategory_id": "Subcategory", "section_id": "Section",
     "tax_id": "Tax", "tax_detail_id": "Tax Details", "pcs": "Qty (Pcs)",
     "gross_wt": "Gross Wt", "net_wt": "Net Wt", "purity": "Purity",
+    "transaction_type": "Transaction Type",
 }
 _FK_MODELS = {
     "dealer_id": (Dealer, "name"), "product_type_id": (ProductType, "name"),
@@ -244,6 +246,8 @@ def reconcile(
         if src.id is None:
             next_line += 1
             item = PurchaseItem(line_no=next_line, **{f: getattr(src, f) for f in LINE_FIELDS})
+            # A new line always has a pricing method; it is never legacy.
+            item.transaction_type = src.transaction_type or pricing.GM
             if not Decimal(src.net_wt or 0):
                 item.net_wt = src.gross_wt
             purchase.items.append(item)
@@ -261,6 +265,8 @@ def reconcile(
         for f in LINE_FIELDS:
             old = getattr(item, f)
             new = _effective_net(src) if f == "net_wt" else getattr(src, f)
+            if f == "transaction_type" and new is None:
+                new = old  # not sent: the line keeps its method (legacy stays legacy)
             if _norm(old) == _norm(new):
                 continue
             if t_qty > 0 and f in LINE_IDENTITY:
@@ -300,7 +306,7 @@ def reconcile(
 
 
 async def propagate_to_inventory(
-    session: AsyncSession, purchase: Purchase, changes: list[Change]
+    session: AsyncSession, purchase: Purchase, changes: list[Change], *, actor: int | None = None,
 ) -> int:
     """Carry approved purchase-derived changes to tagged pieces through the same
     purchase_item_id link. Only pieces still holding the OLD purchase value are
@@ -330,6 +336,9 @@ async def propagate_to_inventory(
         elif c.item is None and c.field == "invoice_no":
             await _apply([Product.purchase_order_number == (c.old or "")],
                          {"purchase_order_number": c.new or ""})
+        elif (c.item is not None and c.field == "piece_rate"
+              and c.item.transaction_type == pricing.PIECE):
+            touched += await _rerate_pieces(session, purchase, c, actor)
         elif c.item is not None and c.field == "section_id":
             new_section = await session.get(ProductSection, c.new) if c.new else None
             res = await session.execute(
@@ -344,6 +353,59 @@ async def propagate_to_inventory(
             )
             touched += res.rowcount or 0
     return touched
+
+
+# Only pieces still in stock take a corrected Piece Rate. Every other state is a
+# finished or historical record (reversed by a cancellation, voided, and any later
+# state such as a sale) and keeps the rate and value it had: an allow-list, so a
+# status added later is protected by default.
+RERATE_STATUSES = frozenset({"in_stock"})
+
+
+async def _rerate_pieces(session: AsyncSession, purchase: Purchase, c: Change, actor: int | None) -> int:
+    """Carry an amended Piece Rate to the eligible pieces of that Piece line.
+
+    Eligible = live, in stock, and still holding the OLD purchase rate (a piece whose
+    rate was set otherwise is left alone). Each re-rated piece gets its own audit
+    entry (old -> new), so its financial history stays traceable."""
+    old_rate = Decimal(c.old or 0).quantize(Decimal("0.01"))
+    new_rate = Decimal(c.new or 0).quantize(Decimal("0.01"))
+    rows = (
+        await session.execute(
+            select(Product.id, Product.tag_number, Product.status, Product.pcs_rate,
+                   Product.total_amount)
+            .where(
+                Product.purchase_item_id == c.item.id,
+                Product.is_deleted.is_(False),
+                Product.transaction_type == pricing.PIECE,
+            )
+            .order_by(Product.id)
+        )
+    ).all()
+    eligible = [r for r in rows if r.status in RERATE_STATUSES
+                and Decimal(r.pcs_rate).quantize(Decimal("0.01")) == old_rate]
+    if not eligible:
+        return 0
+    # Compare-and-set: re-checks status and rate in the UPDATE itself.
+    res = await session.execute(
+        update(Product)
+        .where(
+            Product.id.in_([r.id for r in eligible]),
+            Product.status.in_(RERATE_STATUSES),
+            Product.pcs_rate == old_rate,
+        )
+        .values(pcs_rate=new_rate, total_amount=new_rate, updated_by=actor)
+        .execution_options(synchronize_session=False)
+    )
+    for r in eligible:
+        await record_audit(
+            session, actor_user_id=actor, action="purchase_rate_amend",
+            entity_type="product", entity_id=r.id,
+            before={"tag": r.tag_number, "pcs_rate": str(r.pcs_rate), "total_amount": str(r.total_amount)},
+            after={"pcs_rate": str(new_rate), "total_amount": str(new_rate),
+                   "receipt_no": purchase.receipt_no, "line_no": c.item.line_no},
+        )
+    return res.rowcount or 0
 
 
 async def validate_classification(
@@ -370,6 +432,8 @@ async def validate_classification(
 
 # ---------------------------------------------------------------- change log
 async def _display(session: AsyncSession, field: str, value) -> str:
+    if field == "transaction_type":
+        return pricing.label(value)
     if value is None or value == "":
         return ""
     spec = _FK_MODELS.get(field)
@@ -466,12 +530,19 @@ async def posted_state_problems(session: AsyncSession, purchase: Purchase) -> li
     if not lines:
         problems.append("At least one purchase line is required")
     for it in lines:
+        by_piece = it.transaction_type == pricing.PIECE
         if int(it.pcs or 0) <= 0:
             problems.append(f"Line {it.line_no}: Qty (Pcs) must be greater than 0")
-        if Decimal(it.gross_wt or 0) <= 0:
-            problems.append(f"Line {it.line_no}: Gross Wt must be greater than 0")
-        if Decimal(it.purity or 0) <= 0:
-            problems.append(f"Line {it.line_no}: Purity % is required")
+        if by_piece:
+            # A Piece row has no weight inputs; its price is Piece Rate x Pcs.
+            if Decimal(it.piece_rate or 0) <= 0:
+                problems.append(f"Line {it.line_no}: Piece Rate must be greater than 0 on a Piece row")
+        else:
+            if Decimal(it.gross_wt or 0) <= 0:
+                problems.append(f"Line {it.line_no}: Gross Wt must be greater than 0")
+            if Decimal(it.purity or 0) <= 0:
+                problems.append(f"Line {it.line_no}: Purity % is required")
+        problems.extend(pricing.line_pricing_problems(it))
         if not it.category_id:
             problems.append(f"Line {it.line_no}: Category is required")
         if Decimal(it.net_wt or 0) > Decimal(it.gross_wt or 0):
@@ -487,11 +558,23 @@ async def posted_state_problems(session: AsyncSession, purchase: Purchase) -> li
                 problems.append(f"Line {it.line_no}: HSN does not belong to the selected Product Type")
     if purchase.bill_value_by not in SUPPORTED_BILL_VALUE_BY:
         problems.append(f"Bill Value By '{purchase.bill_value_by}' is not supported")
+    problems.extend(pricing.adjust_type_problems(purchase))
     if Decimal(purchase.total_with_tax or 0) < 0:
         problems.append("Total With Tax cannot be negative")
     if Decimal(purchase.pay_amount or 0) < 0:
         problems.append("Pay Amount cannot be negative (TDS is more than the bill)")
     return problems
+
+
+def validate_pricing(purchase: Purchase) -> None:
+    """Every save (draft, amendment): each line uses only its Transaction Type's
+    inputs, and the Txn Adjust Type is one offered for the Txn Type. Called right
+    after ``reconcile`` and before anything is recomputed or committed."""
+    problems = pricing.adjust_type_problems(purchase)
+    for it in purchase.active_items:
+        problems.extend(pricing.line_pricing_problems(it))
+    if problems:
+        raise ValidationError("Invalid pricing: " + "; ".join(problems) + ".")
 
 
 # ---------------------------------------------------------------- posting

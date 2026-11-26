@@ -149,6 +149,9 @@ class PurchaseItem(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, Base):
         ForeignKey("product_sections.id"), nullable=True
     )
 
+    # Pricing method of this line: "piece" or "gm" (see ``pricing``). NULL only on
+    # legacy lines saved before Transaction Type existed (combined calculation).
+    transaction_type: Mapped[str | None] = mapped_column(String(10), nullable=True)
     pcs: Mapped[int] = mapped_column(Integer, default=0)
     gross_wt: Mapped[Decimal] = mapped_column(_WT, default=Decimal("0"))
     net_wt: Mapped[Decimal] = mapped_column(_WT, default=Decimal("0"))
@@ -169,7 +172,7 @@ class PurchaseItem(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, Base):
     mc_amt: Mapped[Decimal] = mapped_column(_MONEY, default=Decimal("0"))
 
     piece_rate: Mapped[Decimal] = mapped_column(_MONEY, default=Decimal("0"))
-    piece_rate_units: Mapped[str] = mapped_column(String(10), default="flat")
+    piece_rate_units: Mapped[str] = mapped_column(String(10), default="flat")  # flat (= per Piece) / gm (legacy)
     tot_piece_rate: Mapped[Decimal] = mapped_column(_MONEY, default=Decimal("0"))
     rate_per_gram: Mapped[Decimal] = mapped_column(_MONEY, default=Decimal("0"))
 
