@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.database import get_session
+from app.core.exceptions import PermissionDeniedError
 from app.core.security import ACCESS, decode_token
 from app.rbac.models import User
 
@@ -61,15 +62,16 @@ async def get_current_user(
 
 
 def require_permission(*required: str):
-    """Dependency factory: allow only users holding at least one of ``required`` codes."""
+    """Dependency factory: allow only users holding at least one of ``required`` codes.
+
+    A refusal is the application's own error envelope (403, code ``permission_denied``),
+    like every other application refusal, so clients can tell it apart from a 403 of a
+    proxy or gateway. It is raised before the endpoint runs: nothing was done."""
 
     async def checker(user: User = Depends(get_current_user)) -> User:
         codes = user.effective_permission_codes
         if "*" in codes or any(code in codes for code in required):
             return user
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="You do not have permission to perform this action",
-        )
+        raise PermissionDeniedError("You do not have permission to perform this action.")
 
     return checker
