@@ -649,3 +649,47 @@ test("an unreadable entry with a key: recorded -> removed; not recorded -> clear
   assert.equal(acknowledgeIncompatible(s2.store, ack), true);
   assert.equal(readPending(s2.store, scope), null);
 });
+
+// ================================================================== DEF-06: the backend's ACTUAL 401/403 bodies
+// Captured from the running backend (POST /api/inventory/tag), 2026-11-30:
+//   403 missing inventory:create -> {code:"permission_denied", message, details:{}} (application envelope)
+//   401 no token                 -> {detail:"Not authenticated"}                  (FastAPI security)
+//   401 invalid token            -> {detail:"Could not validate credentials"}     (FastAPI security)
+const actual403 = () => new HttpError(403, {
+  code: "permission_denied", message: "You do not have permission to perform this action.", details: {},
+} as ErrorBody);
+const actual401NoToken = () => new HttpError(401, { detail: "Not authenticated" });
+const actual401BadToken = () => new HttpError(401, { detail: "Could not validate credentials" });
+
+test("actual backend 403: a first attempt is a definitive refusal and is cleared", async () => {
+  assert.equal(classifyFailure(actual403()), "definitive");
+  const s = sessionLike();
+  const out = await runWith(s.store, async () => { throw actual403(); });
+  assert.equal(out.kind, "rejected");
+  assert.equal(readPending(s.store, scope), null);
+});
+
+test("actual backend 403 on a retry after an ambiguous attempt keeps the original key and request", async () => {
+  const { s, first, retry } = await lostThenRetry(actual403());
+  assert.ok(retry.kind === "uncertain" && retry.forbidden);
+  const kept = readPending(s.store, scope);
+  assert.ok(kept && first.kind === "uncertain" && kept.key === first.op.key);
+  assert.deepEqual(kept.payload, body(2));
+  assert.equal(acknowledgeConflict(s.store, scope, kept.key), false);
+});
+
+test("actual backend 401 bodies are never definitive: the operation is kept for a retry after signing in", async () => {
+  for (const make of [actual401NoToken, actual401BadToken]) {
+    assert.equal(classifyFailure(make()), "uncertain");
+    const s = sessionLike();
+    const out = await runWith(s.store, async () => { throw make(); });
+    assert.equal(out.kind, "uncertain");
+    assert.ok(readPending(s.store, scope));
+  }
+});
+
+test("a 403 that is not the application envelope (e.g. a proxy) stays uncertain (fail-safe)", async () => {
+  const proxy403 = new HttpError(403, { detail: "You do not have permission to perform this action" });
+  assert.equal(classifyFailure(proxy403), "uncertain");
+  assert.equal(classifyFailure(new HttpError(403, "<html>Forbidden</html>")), "uncertain");
+});

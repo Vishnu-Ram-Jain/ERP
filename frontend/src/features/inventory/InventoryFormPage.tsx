@@ -30,6 +30,8 @@ import {
   useSubcategoryOptions,
 } from "@/features/products/api";
 import { useCreateProduct } from "./api";
+import { grossWtError, lessWtError, serverFieldErrors } from "./nonTagValidation";
+import { roundMoney } from "@/core/money";
 
 const { Title } = Typography;
 const num = (v: unknown) => Number(v ?? 0) || 0;
@@ -83,7 +85,14 @@ export function InventoryFormPage() {
   const netWt = num(gross) - num(less);
   const purityVal = purities?.find((p) => p.id === purityId)?.value;
   const pureWt = purityVal ? (netWt * Number(purityVal)) / 100 : 0;
-  const hmWithTax = num(hmCharge) * (1 + num(hmTax) / 100);
+  const hmBase = roundMoney(num(hmCharge));
+  const hmWithTax = roundMoney(hmBase + roundMoney((hmBase * num(hmTax)) / 100));
+  // Subcategories of the chosen Category only (the server enforces the same rule).
+  const categoryId = Form.useWatch("category_id", form);
+  const subOptions = (subs ?? [])
+    .filter((s) => !categoryId || !s.category || s.category.id === categoryId)
+    .map((s) => ({ value: s.id, label: s.name }));
+  const req = (label: string) => [{ required: true, message: `${label} is required.` }];
 
   const initialValues = {
     pcs: 1, mc_type: "/gm", wastage_type: "%", inward_date: dayjs(),
@@ -100,6 +109,9 @@ export function InventoryFormPage() {
     try {
       c = await create.mutateAsync(payload);
     } catch (e) {
+      // Field-specific server errors (422 details.field_errors) are shown on their fields.
+      const fe = serverFieldErrors(e);
+      if (Object.keys(fe).length) form.setFields(Object.entries(fe).map(([name, msg]) => ({ name, errors: [msg] })));
       message.error(errorMessage(e, "Could not save product"));
       return;
     }
@@ -129,12 +141,13 @@ export function InventoryFormPage() {
         <Card title="Product Information" style={{ marginBottom: 16 }}>
           <Row gutter={16}>
             <Col xs={24} md={6}><Form.Item name="inward_date" label="Inward Date"><DatePicker style={{ width: "100%" }} format="DD-MM-YYYY" /></Form.Item></Col>
-            <Col xs={24} md={6}><Form.Item name="product_type_id" label="Type"><Select allowClear showSearch optionFilterProp="label" options={opt(types)} /></Form.Item></Col>
-            <Col xs={24} md={6}><Form.Item name="category_id" label="Category"><Select allowClear showSearch optionFilterProp="label" options={opt(cats)} /></Form.Item></Col>
-            <Col xs={24} md={6}><Form.Item name="subcategory_id" label="Subcategory"><Select allowClear showSearch optionFilterProp="label" options={opt(subs)} /></Form.Item></Col>
-            <Col xs={24} md={6}><Form.Item name="purity_id" label="Purity"><Select allowClear showSearch optionFilterProp="label" options={opt(purities)} /></Form.Item></Col>
+            <Col xs={24} md={6}><Form.Item name="product_type_id" label="Type" rules={req("Product Type")}><Select allowClear showSearch optionFilterProp="label" options={opt(types)} /></Form.Item></Col>
+            <Col xs={24} md={6}><Form.Item name="category_id" label="Category" rules={req("Category")}><Select allowClear showSearch optionFilterProp="label" options={opt(cats)}
+              onChange={(v) => { const cur = form.getFieldValue("subcategory_id"); const s = subs?.find((x) => x.id === cur); if (cur && s?.category && s.category.id !== v) form.setFieldValue("subcategory_id", undefined); }} /></Form.Item></Col>
+            <Col xs={24} md={6}><Form.Item name="subcategory_id" label="Subcategory" rules={req("Subcategory")}><Select allowClear showSearch optionFilterProp="label" options={subOptions} /></Form.Item></Col>
+            <Col xs={24} md={6}><Form.Item name="purity_id" label="Purity" rules={req("Purity")}><Select allowClear showSearch optionFilterProp="label" options={opt(purities)} /></Form.Item></Col>
             <Col xs={24} md={6}><Form.Item name="floor_id" label="Floor"><LookupSelect category={LOOKUP.floor} placeholder="Floor" /></Form.Item></Col>
-            <Col xs={24} md={6}><Form.Item name="section_id" label="Section"><Select allowClear showSearch optionFilterProp="label" options={opt(sections)} placeholder="Section" /></Form.Item></Col>
+            <Col xs={24} md={6}><Form.Item name="section_id" label="Section" rules={req("Section")}><Select allowClear showSearch optionFilterProp="label" options={opt(sections)} placeholder="Section" /></Form.Item></Col>
             <Col xs={24} md={6}><Form.Item name="weight_range_id" label="Weight Range"><LookupSelect category={LOOKUP.weightRange} placeholder="Weight range" /></Form.Item></Col>
             <Col xs={24} md={6}><Form.Item name="inward_type_id" label="Inward Type"><LookupSelect category={LOOKUP.inwardType} placeholder="Inward type" /></Form.Item></Col>
             <Col xs={24} md={6}><Form.Item name="dealer_id" label="Dealer"><Select allowClear showSearch optionFilterProp="label" options={opt(dealers)} /></Form.Item></Col>
@@ -153,8 +166,12 @@ export function InventoryFormPage() {
             <Col xs={12} md={4}><Form.Item name="pcs" label="Pcs"><InputNumber min={0} style={{ width: "100%" }} /></Form.Item></Col>
             <Col xs={12} md={4}><Form.Item name="pcs_rate" label="Pcs Rate"><InputNumber min={0} prefix="₹" style={{ width: "100%" }} /></Form.Item></Col>
             <Col xs={12} md={4}><Form.Item name="purchase_rate" label="Purchase Rate"><InputNumber min={0} prefix="₹" style={{ width: "100%" }} /></Form.Item></Col>
-            <Col xs={12} md={4}><Form.Item name="gross_wt" label="Gross Wt (g)"><InputNumber min={0} step={0.001} style={{ width: "100%" }} /></Form.Item></Col>
-            <Col xs={12} md={4}><Form.Item name="less_wt" label="Less Wt (g)"><InputNumber min={0} step={0.001} style={{ width: "100%" }} /></Form.Item></Col>
+            <Col xs={12} md={4}><Form.Item name="gross_wt" label="Gross Wt (g)" required
+              rules={[{ validator: (_r, v) => { const e = grossWtError(v); return e ? Promise.reject(new Error(e)) : Promise.resolve(); } }]}>
+              <InputNumber step={0.001} style={{ width: "100%" }} /></Form.Item></Col>
+            <Col xs={12} md={4}><Form.Item name="less_wt" label="Less Wt (g)" dependencies={["gross_wt"]}
+              rules={[({ getFieldValue }) => ({ validator: (_r, v) => { const e = lessWtError(v, getFieldValue("gross_wt")); return e ? Promise.reject(new Error(e)) : Promise.resolve(); } })]}>
+              <InputNumber step={0.001} style={{ width: "100%" }} /></Form.Item></Col>
             <Col xs={12} md={4}><Form.Item label="Net Wt (g)"><InputNumber value={netWt} disabled style={{ width: "100%" }} /></Form.Item></Col>
             <Col xs={12} md={4}><Form.Item label="Pure Wt (g)"><InputNumber value={Number(pureWt.toFixed(3))} disabled style={{ width: "100%" }} /></Form.Item></Col>
             <Col xs={12} md={4}><Form.Item name="net_mc" label="Net M.C"><InputNumber min={0} prefix="₹" style={{ width: "100%" }} /></Form.Item></Col>

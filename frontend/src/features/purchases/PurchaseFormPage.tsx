@@ -20,6 +20,7 @@ import {
   usePostPurchase, usePurchase, useUpdatePurchase, type TransactionType,
 } from "./api";
 import { confirmCancelPurchase } from "./cancelPurchase";
+import { moneyInput as m, roundMoney as R } from "@/core/money";
 import { PurchaseHistoryDrawer } from "./PurchaseHistoryDrawer";
 
 const n = (v: unknown) => Number(v ?? 0) || 0;
@@ -76,11 +77,13 @@ function blank(): Row {
 
 // mirror of backend service._compute_item: Piece rows use Piece Rate x Pcs only,
 // gm rows the weight-based formulas only, legacy rows the original combined maths.
+// Money follows the server's convention (core/money.ts): entered amounts are taken to
+// the nearest paisa (half-up) and every amount is rounded where it is produced.
 function calcItem(r: Row, taxRate: number) {
   if (r.transaction_type === "piece") {
-    const totPR = n(r.piece_rate) * n(r.pcs);
-    const subTotal = totPR + n(r.stone_cost);
-    const taxVal = (subTotal * taxRate) / 100;
+    const totPR = R(m(r.piece_rate) * n(r.pcs));
+    const subTotal = R(totPR + m(r.stone_cost));
+    const taxVal = R((subTotal * taxRate) / 100);
     return {
       gross: 0, net: 0, totWst: 0, pure: 0, mcAmt: 0, mcPerGram: 0, misc: 0, totPR, subTotal, taxVal,
       totalWithTax: subTotal + taxVal,
@@ -95,15 +98,15 @@ function calcItem(r: Row, taxRate: number) {
   const useTouch = (r.calc_type === "Touch in %" || r.calc_type === "Both") && n(r.touch_pct) > 0;
   const fineness = useTouch ? n(r.touch_pct) : n(r.purity);
   const pure = (net * fineness) / 100 + (r.calc_type === "Wastage" || r.calc_type === "Both" ? totWst : 0);
-  const mcAmt = r.mc_units === "gm" ? n(r.mc_value) * net : n(r.mc_value);
-  const mcPerGram = r.mc_units === "gm" ? n(r.mc_value) : net ? n(r.mc_value) / net : 0;
+  const mcAmt = r.mc_units === "gm" ? R(m(r.mc_value) * net) : m(r.mc_value);
+  const mcPerGram = r.mc_units === "gm" ? m(r.mc_value) : net ? R(m(r.mc_value) / net) : 0;
   const totPR = r.transaction_type === "gm" ? 0
-    : r.piece_rate_units === "gm" ? n(r.piece_rate) * net : n(r.piece_rate) * n(r.pcs);
-  const subTotal = pure * n(r.rate_per_gram) + mcAmt + totPR + n(r.misc_cost) + n(r.stone_cost);
-  const taxVal = (subTotal * taxRate) / 100;
+    : R(r.piece_rate_units === "gm" ? m(r.piece_rate) * net : m(r.piece_rate) * n(r.pcs));
+  const subTotal = R(pure * m(r.rate_per_gram) + mcAmt + totPR + m(r.misc_cost) + m(r.stone_cost));
+  const taxVal = R((subTotal * taxRate) / 100);
   return {
-    gross: n(r.gross_wt), net, totWst, pure, mcAmt, mcPerGram, misc: n(r.misc_cost), totPR, subTotal, taxVal,
-    totalWithTax: subTotal + taxVal,
+    gross: n(r.gross_wt), net, totWst, pure, mcAmt, mcPerGram, misc: m(r.misc_cost), totPR, subTotal, taxVal,
+    totalWithTax: R(subTotal + taxVal),
   };
 }
 
@@ -243,25 +246,28 @@ export function PurchaseFormPage() {
     for (const r of rows) {
       const c = calcItem(r, taxRate.get(r.tax_id ?? -1) ?? 0);
       pcs += n(r.pcs); g += c.gross; net += c.net; pure += c.pure;
-      mcAmt += c.mcAmt; pr += c.totPR; stone += n(r.stone_cost); misc += c.misc;
+      mcAmt += c.mcAmt; pr += c.totPR; stone += m(r.stone_cost); misc += c.misc;
       lineSub += c.subTotal; lineTax += c.taxVal;
     }
-    const charges = mcAmt + pr + misc + stone;
+    const charges = R(mcAmt + pr + misc + stone);
+    const rate = m(currentRate);
     let bill = 0;
-    if (billValueBy === "Pure Weight") bill = pure * currentRate;
-    else if (billValueBy === "Net Weight") bill = net * currentRate;
+    if (billValueBy === "Pure Weight") bill = pure * rate;
+    else if (billValueBy === "Net Weight") bill = net * rate;
     else if (billValueBy === "MC & Other Charge") bill = charges;
-    else if (billValueBy === "Net Weight & Value") bill = net * currentRate + charges;
-    else if (billValueBy === "Pure Weight & Value") bill = pure * currentRate + charges;
+    else if (billValueBy === "Net Weight & Value") bill = net * rate + charges;
+    else if (billValueBy === "Pure Weight & Value") bill = pure * rate + charges;
     else if (billValueBy === "Cash For Purchase") bill = lineSub;
-    const hmTaxValue = (hallmarkCharge * hmTaxPct) / 100;
-    const hmTaxWithCharge = hallmarkCharge + hmTaxValue;
-    const headerTax = taxDetailId ? (bill * (taxRate.get(taxDetailId) ?? 0)) / 100 : lineTax;
-    const totalWithTax = bill + hmTaxWithCharge + headerTax + tcs + roundOff;
-    const tdsAmt = (tdsApplicable * tdsSlab) / 100;
+    bill = R(bill);
+    const hm = m(hallmarkCharge);
+    const hmTaxValue = R((hm * hmTaxPct) / 100);
+    const hmTaxWithCharge = R(hm + hmTaxValue);
+    const headerTax = taxDetailId ? R((bill * (taxRate.get(taxDetailId) ?? 0)) / 100) : R(lineTax);
+    const totalWithTax = R(bill + hmTaxWithCharge + headerTax + m(tcs) + m(roundOff));
+    const tdsAmt = R((m(tdsApplicable) * tdsSlab) / 100);
     return {
-      pcs, g, net, pure, mcAmt, pr, stone, misc, bill, hmTaxValue, hmTaxWithCharge,
-      headerTax, totalWithTax, tdsAmt, payAmt: totalWithTax - tdsAmt,
+      pcs, g, net, pure, mcAmt: R(mcAmt), pr: R(pr), stone: R(stone), misc: R(misc), bill, hmTaxValue, hmTaxWithCharge,
+      headerTax, totalWithTax, tdsAmt, payAmt: R(totalWithTax - tdsAmt),
     };
   }, [rows, taxRate, billValueBy, currentRate, hallmarkCharge, hmTaxPct, taxDetailId, tcs, roundOff, tdsApplicable, tdsSlab]);
 

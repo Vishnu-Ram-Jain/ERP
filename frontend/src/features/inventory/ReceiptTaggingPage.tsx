@@ -21,6 +21,7 @@ import {
   acknowledgeConflict, acknowledgeIncompatible, listPending, resolveByStatus, runTagOperation, usableStorage,
   type IncompatibleAck, type PendingTagOperation, type TagPayload,
 } from "./tagOperations";
+import { checkTagQuantity } from "./tagQuantity";
 
 /** Unresolved tagging operations live in sessionStorage: they survive a page reload
  *  in this tab (so a request with an unknown outcome can be retried with its original
@@ -144,7 +145,8 @@ function TagModal({ line, status, pendingOp, running, onRun, onAcknowledge, onCh
   // The purchase line's own Transaction Type decides the flow; it is never re-chosen here.
   const byPiece = line?.transaction_type === "piece";
   // Piece lines: how many pending pieces to tag now (one asset + Tag Number each).
-  const [qty, setQty] = useState(0);
+  // The employee's entry, kept exactly as typed (null = empty / not a number); never clamped.
+  const [qty, setQty] = useState<number | null>(0);
   const [rows, setRows] = useState<ItemRow[]>([]);
   // Product Details (batch — the classification applied to every tagged piece)
   const [inwardTypeId, setInwardTypeId] = useState<number | null>(null);
@@ -188,7 +190,6 @@ function TagModal({ line, status, pendingOp, running, onRun, onAcknowledge, onCh
     setQty(pending);
     setInwardTypeId(null);
   }, [lineId, pendingOp?.key]);
-  useEffect(() => { setQty((q) => Math.max(0, Math.min(q, pending))); }, [pending]);
 
   function setCell(key: string, patch: Partial<ItemRow>) {
     setRows((rs) => rs.map((r) => (r.key === key ? { ...r, ...patch } : r)));
@@ -203,6 +204,7 @@ function TagModal({ line, status, pendingOp, running, onRun, onAcknowledge, onCh
     return r.wstType === "%" ? (g * r.wastage) / 100 : r.wstType === "/gm" ? g * r.wastage : r.wastage;
   };
   const enteredG = useMemo(() => rows.reduce((s, r) => s + num(r.gross_wt), 0), [rows]);
+  const qtyCheck = checkTagQuantity(qty, pending);
 
   async function save() {
     if (!line) return;
@@ -210,10 +212,13 @@ function TagModal({ line, status, pendingOp, running, onRun, onAcknowledge, onCh
     if (pendingOp?.conflict || pendingOp?.incompatible) return; // never re-sent
     if (pendingOp) { if (await onRun(pendingOp.payload)) onClose(); return; }
     if (byPiece) {
-      if (qty < 1 || qty > pending) { message.error(`Enter 1 to ${pending} piece(s).`); return; }
+      // Checked before anything is stored or sent: an invalid quantity creates no
+      // tagging operation and no request.
+      const check = checkTagQuantity(qty, pending);
+      if (!check.ok) { message.error(check.message); return; }
       if (await onRun({
         receipt_no: status.receipt_no, purchase_item_id: line.purchase_item_id,
-        inward_type_id: inwardTypeId, quantity: qty,
+        inward_type_id: inwardTypeId, quantity: check.quantity,
       })) onClose();
       return;
     }
@@ -306,7 +311,7 @@ function TagModal({ line, status, pendingOp, running, onRun, onAcknowledge, onCh
             <span>Pending: <b style={{ color: C.pending }}>{line.pending_qty}</b></span>
             <span style={{ color: "#94a3b8" }}>|</span>
             {byPiece ? (
-              <span>Tagging now: <b>{qty}</b> piece(s)</span>
+              <span>Tagging now: <b>{qtyCheck.ok ? qtyCheck.quantity : "—"}</b> piece(s)</span>
             ) : (
               <>
                 <span>Entering: <b>{rows.length}</b></span>
@@ -337,10 +342,12 @@ function TagModal({ line, status, pendingOp, running, onRun, onAcknowledge, onCh
               <Row gutter={[16, 12]} align="bottom">
                 <Col xs={12} md={5}>
                   <label style={{ fontSize: 12, color: "#475569" }}>Pieces to tag *</label>
-                  <InputNumber min={1} max={pending} precision={0} style={{ width: "100%" }} value={qty} onChange={(v) => setQty(Math.trunc(num(v)))} />
+                  <InputNumber style={{ width: "100%" }} value={qty} status={qtyCheck.ok ? undefined : "error"}
+                    onChange={(v) => setQty(typeof v === "number" && Number.isFinite(v) ? v : null)} />
+                  {!qtyCheck.ok && <div role="alert" style={{ color: "#dc2626", fontSize: 12, marginTop: 4 }}>{qtyCheck.message}</div>}
                 </Col>
                 <Col xs={12} md={5}><ReadOnlyField label="Piece Rate (from purchase)" value={`₹${money(line.piece_rate)}`} /></Col>
-                <Col xs={12} md={6}><ReadOnlyField label="Value of these pieces" value={`₹${money(num(line.piece_rate) * qty)}`} /></Col>
+                <Col xs={12} md={6}><ReadOnlyField label="Value of these pieces" value={qtyCheck.ok ? `₹${money(num(line.piece_rate) * qtyCheck.quantity)}` : "—"} /></Col>
                 <Col xs={12} md={8}><ReadOnlyField label="Purchase line value (unchanged)" value={`₹${money(line.sub_total ?? 0)}`} /></Col>
               </Row>
               <Typography.Paragraph type="secondary" style={{ fontSize: 12, margin: "10px 0 0" }}>
@@ -498,7 +505,10 @@ export function ReceiptTaggingPage() {
       return false;
     }
     if (out.kind === "rejected") {
-      message.error(errorMessage(out.error));
+      const status403 = (out.error as { response?: { status?: number } } | null)?.response?.status === 403;
+      message.error(status403
+        ? "You do not have permission to tag inventory. Nothing was tagged. Ask an administrator for the 'Add inventory / products' permission."
+        : errorMessage(out.error), status403 ? 8 : undefined);
       return false;
     }
     if (out.forbidden) {
