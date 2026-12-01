@@ -775,6 +775,41 @@ by a status check of their key. Unresolved operations end when the browser tab i
 migration `a9d4e1c7f3b2`): one small row per successful tagging operation. There is no
 cleanup or retention job by decision; revisit only if the table's size ever matters.
 
+## 11.17 QA Defect Resolution Sprint 1 (2026-11-30)
+
+**Money convention** (`app/common/money.py`, frontend `src/core/money.ts`): two decimals,
+nearest paisa, **ROUND_HALF_UP**. Money inputs (purchase: piece rate, rate/gm, MC value,
+misc/stone cost, current rate, hallmark, TCS, round-off, TDS applicable amount; Non-Tag:
+pcs/purchase rate, net MC, H/M charge, stone cost, total) are normalised on receipt, and
+every calculated amount is rounded where it is produced; totals are sums of rounded
+amounts (sub total + tax = total). Stored value, API answer, recalculation and tagged
+asset values therefore agree and an unchanged re-save never drifts. Weights and
+percentages are not money and keep their own precision (weight rounding: open decision).
+Existing purchases are recalculated with this convention only when they are next edited
+or amended (no automatic rewrite); the amendment log records any derived difference.
+
+**Non-Tag Entry rules** (`inventory.service.validate_non_tag_entry`, mirrored in the form):
+Product Type, Category, Subcategory, Purity, Section and Gross Wt (> 0) are required;
+Less Wt must be between 0 and Gross Wt (Net Wt 0..Gross); Subcategory must belong to the
+Category; Dealer and Product Label are optional. One 422 lists every problem in
+`details.field_errors`; nothing is created.
+
+**Master-data references** (`app/common/references.py`): new or changed ids (dealer,
+product type, tax details, HSN, category, subcategory, section, tax, purity, product label,
+floor / weight range / inward type / order type lookups) must exist and not be deleted,
+else a field-specific 422 (`details.field_errors`, e.g. `items.0.category_id`). Checked
+after authorisation; references a record already holds are not re-checked.
+
+**Permission refusals** (`auth.deps.require_permission`) use the application error
+envelope `{code: "permission_denied", message, details}` (403). 401s keep FastAPI's
+`{detail}` shape. The tagging client treats a first-attempt envelope 403 as a definitive
+refusal and keeps an earlier unresolved operation on a retry's 403 (status check remains
+the recovery path).
+
+**Piece tagging quantity**: the dialog keeps exactly what was typed and refuses empty,
+zero, negative, fractional and over-pending quantities before any operation is stored or
+sent (`features/inventory/tagQuantity.ts`).
+
 ## 12. Open Items (to confirm as we reach them)
 
 - **Silver purities** the shop deals in (to seed the purity master) — needed for Phase 1. Admin can also add more via master data.
@@ -783,4 +818,5 @@ cleanup or retention job by decision; revisit only if the table's size ever matt
 - **Real staff permission needs** — to fine-tune the Employee permission catalog.
 - **Branding**: logo/primary color for the Silvix shell (optional; sensible default used otherwise).
 - **Sales module**: sold pieces must leave `in_stock` so purchase amendments never rewrite them (see §11.16).
+- **Open business decisions from QA (2026-11-30)**: duplicate dealer invoice policy (PUR-029); tax-inclusive purchase entry (CALC-015); weight rounding convention (CALC-016); voided assets in the inventory list (INV-012); meaning of a gm asset's Purchase Rate (INV-015); negative pending Gross Wt display (GM-012); recovery of an unreadable tagging operation without a usable key (IDEM-024B).
 ```
