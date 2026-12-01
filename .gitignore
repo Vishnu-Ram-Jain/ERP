@@ -46,3 +46,7 @@ backend/qa/uat_db_audit.txt
 
 # Private uploaded files (served only via authenticated API endpoints)
 backend/storage/
+
+# QA evidence: raw HTTP logs may hold test credentials; only the sanitized copies are tracked
+backend/qa/reports/evidence/live_api_http_log_*.jsonl
+!backend/qa/reports/evidence/live_api_http_log_*.sanitized.jsonl
