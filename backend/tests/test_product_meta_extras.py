@@ -1,5 +1,6 @@
 """Tests for the new Meta Data tables: Section, HSN, Tax master."""
 import pytest
+from tests._nontag import nontag_refs
 
 pytestmark = pytest.mark.asyncio
 
@@ -72,6 +73,7 @@ async def test_inventory_uses_section_table(client, admin_token):
     sections = (await client.get("/api/product-sections", headers=h)).json()
     sec = sections[0]
     prod = await client.post("/api/inventory", headers=h, json={
+        **await nontag_refs(client, h),
         "tag_number": "SECTEST01", "name": "Section Test",
         "gross_wt": "2", "less_wt": "0", "section_id": sec["id"],
     })

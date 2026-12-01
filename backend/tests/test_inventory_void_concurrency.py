@@ -36,6 +36,7 @@ from app.modules.purchases import lifecycle
 from app.modules.purchases import service as purchase_service
 from app.modules.purchases.models import Purchase
 from tests.test_purchase_lifecycle import _amend_body, _h, _posted, _tag
+from tests._nontag import nontag_refs
 
 pytestmark = pytest.mark.asyncio
 
@@ -174,7 +175,7 @@ async def test_void_locks_the_purchase_before_the_piece(client, admin_token, gat
 
 async def test_direct_entry_void_takes_only_the_piece_lock(client, admin_token, gate):
     h = _h(admin_token)
-    r = await client.post("/api/inventory", headers=h, json={"name": "Direct piece", "gross_wt": "2"})
+    r = await client.post("/api/inventory", headers=h, json={**await nontag_refs(client, h), "name": "Direct piece", "gross_wt": "2"})
     assert r.status_code == 201, r.text
     gate.locks.clear()
     assert (await _void(client, h, r.json()["id"])).status_code == 204

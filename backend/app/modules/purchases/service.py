@@ -13,6 +13,7 @@ from sqlalchemy.orm import aliased, selectinload
 from app.audit.service import record_audit
 from app.common.list_query import ListParams, apply_list_query, paginate
 from app.common.locking import lock_row
+from app.common.money import money
 from app.core.config import settings
 from app.core.exceptions import ConflictError, PermissionDeniedError, ValidationError
 from app.core.uploads import has_file
@@ -88,7 +89,11 @@ def _compute_item(src, tax_rates: dict[int, Decimal]) -> dict:
 
     The line's Transaction Type picks the pricing method (see ``pricing``):
     ``piece`` -> Piece Rate x Pcs only; ``gm`` -> the weight-based formulas only;
-    legacy (None) -> the original combined calculation, unchanged."""
+    legacy (None) -> the original combined calculation, unchanged.
+
+    Money (``app.common.money``): every currency figure is rounded to the nearest paisa
+    (ROUND_HALF_UP) where it is produced, and totals are sums of those rounded figures,
+    so sub total + tax = total exactly. Weights keep their own 3-dp quantization."""
     if src.transaction_type == pricing.PIECE:
         return _compute_piece_item(src, tax_rates)
     by_weight_only = src.transaction_type == pricing.GM
@@ -113,53 +118,52 @@ def _compute_item(src, tax_rates: dict[int, Decimal]) -> dict:
     add_wst = tot_wst if src.calc_type in ("Wastage", "Both") else _ZERO
     pure_wt = base_fine + add_wst
     # Making charge.
-    mc_value = _d(src.mc_value)
+    mc_value = money(src.mc_value)
     if src.mc_units == "gm":
         mc_per_gram = mc_value
-        mc_amt = mc_value * net
+        mc_amt = money(mc_value * net)
     else:  # flat
         mc_amt = mc_value
-        mc_per_gram = (mc_value / net) if net else _ZERO
+        mc_per_gram = money(mc_value / net) if net else _ZERO
     # Piece rate (legacy lines only: a gm line is priced by weight alone).
-    piece_rate = _ZERO if by_weight_only else _d(src.piece_rate)
-    tot_piece_rate = piece_rate * net if src.piece_rate_units == "gm" else piece_rate * Decimal(pcs)
-    # Sub total = metal value (pure x rate/gm) + charges.
-    rate_per_gram = _d(src.rate_per_gram)
-    misc = _d(src.misc_cost)
-    stone = _d(src.stone_cost)
-    sub_total = pure_wt * rate_per_gram + mc_amt + tot_piece_rate + misc + stone
-    tax_rate = tax_rates.get(src.tax_id, _ZERO)
-    tax_val = sub_total * tax_rate / Decimal("100")
-    total_with_tax = sub_total + tax_val
+    piece_rate = _ZERO if by_weight_only else money(src.piece_rate)
+    tot_piece_rate = money(piece_rate * net if src.piece_rate_units == "gm" else piece_rate * Decimal(pcs))
+    # Sub total = metal value (pure x rate/gm) + charges. The metal value uses the
+    # unrounded pure weight, as before (weight rounding is a separate, open decision).
+    rate_per_gram = money(src.rate_per_gram)
+    misc = money(src.misc_cost)
+    stone = money(src.stone_cost)
+    sub_total = money(pure_wt * rate_per_gram + mc_amt + tot_piece_rate + misc + stone)
+    tax_val = money(sub_total * tax_rates.get(src.tax_id, _ZERO) / Decimal("100"))
     return {
         "net_wt": _q(net, _WT_Q),
         "tot_wst": _q(tot_wst, _WT_Q),
         "pure_wt": _q(pure_wt, _WT_Q),
-        "mc_per_gram": _q(mc_per_gram, _MONEY_Q),
-        "mc_amt": _q(mc_amt, _MONEY_Q),
-        "tot_piece_rate": _q(tot_piece_rate, _MONEY_Q),
-        "sub_total": _q(sub_total, _MONEY_Q),
-        "tax_val": _q(tax_val, _MONEY_Q),
-        "total_with_tax": _q(total_with_tax, _MONEY_Q),
+        "mc_per_gram": mc_per_gram,
+        "mc_amt": mc_amt,
+        "tot_piece_rate": tot_piece_rate,
+        "sub_total": sub_total,
+        "tax_val": tax_val,
+        "total_with_tax": sub_total + tax_val,
     }
 
 
 def _compute_piece_item(src, tax_rates: dict[int, Decimal]) -> dict:
     """A Piece line: Tot P.Rate = Piece Rate x Pcs. No weight-based figure is
     calculated or added (weights, purity, wastage, touch, MC, misc, rate/gm)."""
-    tot_piece_rate = _d(src.piece_rate) * Decimal(int(src.pcs or 0))
-    sub_total = tot_piece_rate + _d(src.stone_cost)
-    tax_val = sub_total * tax_rates.get(src.tax_id, _ZERO) / Decimal("100")
+    tot_piece_rate = money(money(src.piece_rate) * Decimal(int(src.pcs or 0)))
+    sub_total = tot_piece_rate + money(src.stone_cost)
+    tax_val = money(sub_total * tax_rates.get(src.tax_id, _ZERO) / Decimal("100"))
     return {
         "net_wt": _q(src.net_wt, _WT_Q),
         "tot_wst": _q(_ZERO, _WT_Q),
         "pure_wt": _q(_ZERO, _WT_Q),
-        "mc_per_gram": _q(_ZERO, _MONEY_Q),
-        "mc_amt": _q(_ZERO, _MONEY_Q),
-        "tot_piece_rate": _q(tot_piece_rate, _MONEY_Q),
-        "sub_total": _q(sub_total, _MONEY_Q),
-        "tax_val": _q(tax_val, _MONEY_Q),
-        "total_with_tax": _q(sub_total + tax_val, _MONEY_Q),
+        "mc_per_gram": money(_ZERO),
+        "mc_amt": money(_ZERO),
+        "tot_piece_rate": tot_piece_rate,
+        "sub_total": sub_total,
+        "tax_val": tax_val,
+        "total_with_tax": sub_total + tax_val,
     }
 
 
@@ -168,14 +172,15 @@ def _compute_header(data, items: list[PurchaseItem], tax_rates: dict[int, Decima
     gross = sum((_d(i.gross_wt) for i in items), _ZERO)
     net = sum((_d(i.net_wt) for i in items), _ZERO)
     pure = sum((_d(i.pure_wt) for i in items), _ZERO)
-    mc_amt = sum((_d(i.mc_amt) for i in items), _ZERO)
-    piece_rate = sum((_d(i.tot_piece_rate) for i in items), _ZERO)
-    stone = sum((_d(i.stone_cost) for i in items), _ZERO)
-    misc = sum((_d(i.misc_cost) for i in items), _ZERO)
-    line_sub = sum((_d(i.sub_total) for i in items), _ZERO)
-    line_tax = sum((_d(i.tax_val) for i in items), _ZERO)
+    # Line money figures are already rounded to the paisa: their sums are exact.
+    mc_amt = sum((money(i.mc_amt) for i in items), _ZERO)
+    piece_rate = sum((money(i.tot_piece_rate) for i in items), _ZERO)
+    stone = sum((money(i.stone_cost) for i in items), _ZERO)
+    misc = sum((money(i.misc_cost) for i in items), _ZERO)
+    line_sub = sum((money(i.sub_total) for i in items), _ZERO)
+    line_tax = sum((money(i.tax_val) for i in items), _ZERO)
 
-    rate = _d(data.current_rate)
+    rate = money(data.current_rate)
     charges = mc_amt + piece_rate + misc + stone
     by = data.bill_value_by
     if by == "Pure Weight":
@@ -192,38 +197,39 @@ def _compute_header(data, items: list[PurchaseItem], tax_rates: dict[int, Decima
         bill_value = line_sub
     else:  # NIL
         bill_value = _ZERO
+    bill_value = money(bill_value)
 
-    hm_charge = _d(data.hallmark_charge)
-    hm_tax_value = hm_charge * _d(data.hm_tax_pct) / Decimal("100")
+    hm_charge = money(data.hallmark_charge)
+    hm_tax_value = money(hm_charge * _d(data.hm_tax_pct) / Decimal("100"))
     hm_tax_with_charge = hm_charge + hm_tax_value
 
     # Header tax: from the chosen Tax Details rate on the bill value, else the
     # sum of the line taxes.
     if data.tax_detail_id:
-        tax_amount = bill_value * tax_rates.get(data.tax_detail_id, _ZERO) / Decimal("100")
+        tax_amount = money(bill_value * tax_rates.get(data.tax_detail_id, _ZERO) / Decimal("100"))
     else:
         tax_amount = line_tax
 
-    round_off = _d(data.round_off)
-    tcs = _d(data.tcs_collected)
+    round_off = money(data.round_off)
+    tcs = money(data.tcs_collected)
     total_with_tax = bill_value + hm_tax_with_charge + tax_amount + tcs + round_off
 
-    tds_amt = _d(data.tds_applicable_amt) * _d(data.tds_slab_pct) / Decimal("100")
+    tds_amt = money(money(data.tds_applicable_amt) * _d(data.tds_slab_pct) / Decimal("100"))
     pay_amount = total_with_tax - tds_amt
 
     return {
         "total_pcs": pcs,
         "gross_wt": _q(gross, _WT_Q), "net_wt": _q(net, _WT_Q), "pure_wt": _q(pure, _WT_Q),
-        "mc_amt": _q(mc_amt, _MONEY_Q), "tot_piece_rate": _q(piece_rate, _MONEY_Q),
-        "stone_cost": _q(stone, _MONEY_Q), "misc_cost": _q(misc, _MONEY_Q),
-        "hm_tax_value": _q(hm_tax_value, _MONEY_Q),
-        "hm_tax_with_charge": _q(hm_tax_with_charge, _MONEY_Q),
-        "bill_value": _q(bill_value, _MONEY_Q),
-        "tax_amount": _q(tax_amount, _MONEY_Q),
-        "total_with_tax": _q(total_with_tax, _MONEY_Q),
-        "tds_amount": _q(tds_amt, _MONEY_Q),
-        "pay_amount": _q(pay_amount, _MONEY_Q),
-        "curr_txn_value": _q(total_with_tax, _MONEY_Q),
+        "mc_amt": mc_amt, "tot_piece_rate": piece_rate,
+        "stone_cost": stone, "misc_cost": misc,
+        "hm_tax_value": hm_tax_value,
+        "hm_tax_with_charge": hm_tax_with_charge,
+        "bill_value": bill_value,
+        "tax_amount": tax_amount,
+        "total_with_tax": money(total_with_tax),
+        "tds_amount": tds_amt,
+        "pay_amount": money(pay_amount),
+        "curr_txn_value": money(total_with_tax),
         "curr_txn_metal": _q(pure, _WT_Q),
     }
 
@@ -238,7 +244,7 @@ def _cr_dr(purchase: Purchase) -> DealerCrDr:
         debit_metal=_d(d.debit_metal) if d else _ZERO,
         curr_txn_value=_d(purchase.curr_txn_value),
         curr_txn_metal=_d(purchase.curr_txn_metal),
-        bal_value=_q(credit_value + _d(purchase.curr_txn_value) - debit_value, _MONEY_Q),
+        bal_value=money(credit_value + _d(purchase.curr_txn_value) - debit_value),
     )
 
 
@@ -384,6 +390,7 @@ async def create_purchase(
         created_by=actor_user_id, updated_by=actor_user_id,
     )
     purchase.items = []
+    await lifecycle.validate_master_references(session, purchase, data)
     await lifecycle.validate_classification(session, purchase, data)
     lifecycle.reconcile(purchase, data, {}, locked=False)
     lifecycle.validate_pricing(purchase)
@@ -405,6 +412,7 @@ async def update_draft(
     """Edit a DRAFT. Lines are reconciled in place — ids are preserved."""
     purchase = await lifecycle.load(session, purchase_id, for_update=True)
     lifecycle.ensure_can(purchase, "edit")  # posted -> amend; cancelled -> final
+    await lifecycle.validate_master_references(session, purchase, data)
     tagged = await lifecycle.tagged_for(session, purchase)
     await lifecycle.validate_classification(session, purchase, data, tagged)
     lifecycle.reconcile(purchase, data, tagged, locked=False)
@@ -446,6 +454,7 @@ async def amend_purchase(
     """Controlled, field-audited change to a POSTED purchase (lines updated in place)."""
     purchase = await lifecycle.load(session, purchase_id, for_update=True)
     lifecycle.ensure_can(purchase, "amend")
+    await lifecycle.validate_master_references(session, purchase, data)
     tagged = await lifecycle.tagged_for(session, purchase)
     before = lifecycle.snapshot_totals(purchase)
     await lifecycle.validate_classification(session, purchase, data, tagged)

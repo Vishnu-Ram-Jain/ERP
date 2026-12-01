@@ -19,6 +19,7 @@ from app.core.database import engine
 from app.modules.inventory import tagging
 from app.modules.purchases import lifecycle
 from tests._idem import new_key, tag_headers
+from tests._nontag import nontag_refs
 from tests.test_purchase_transaction_type import (
     _create, _ctx, _h, _post, _resubmit, gm_line, payload, piece_line,
 )
@@ -406,7 +407,7 @@ async def test_tagging_waits_for_a_running_qty_amendment(client, admin_token, mo
 # ====================================================================== legacy & Non-Tag
 async def test_non_tag_entry_assets_keep_working_with_no_transaction_type(client, admin_token):
     h = _h(admin_token)
-    r = await client.post("/api/inventory", headers=h, json={"name": "Non-tag ring", "gross_wt": "5", "pcs": 1})
+    r = await client.post("/api/inventory", headers=h, json={**await nontag_refs(client, h), "name": "Non-tag ring", "gross_wt": "5", "pcs": 1})
     assert r.status_code == 201, r.text
     a = r.json()
     assert a["transaction_type"] is None and float(a["gross_wt"]) == 5 and float(a["net_wt"]) == 5

@@ -1,0 +1,198 @@
+"""DEF-02 / DEF-03 — money convention: two decimals, nearest paisa, ROUND_HALF_UP.
+
+* every currency figure of a purchase (line tax, header tax, totals, hallmark tax,
+  TCS, round-off, TDS, pay amount, amendment recalculations) rounds exact half-paisa
+  values UP;
+* money inputs with more than two decimals are normalised once (half-up) before they
+  are calculated with or stored, so the stored value, the API answer, a later
+  recalculation and the tagged assets all agree, and an unchanged re-save never drifts.
+Weights keep their own 3-dp precision (not money).
+"""
+from decimal import Decimal
+
+import pytest
+from sqlalchemy import text
+
+from app.common.money import money
+from app.core.database import engine
+from tests._idem import tag_headers
+from tests._nontag import nontag_refs
+from tests.test_purchase_transaction_type import _ctx, _create, _h, _post, _resubmit, gm_line, payload, piece_line
+
+pytestmark = pytest.mark.asyncio
+D = Decimal
+
+
+async def _tax_1_5(client, h):
+    taxes = (await client.get("/api/taxes", headers=h)).json()
+    return next(t["id"] for t in taxes if D(str(t["rate"])) == D("1.5"))
+
+
+# ------------------------------------------------------------------ the helper itself
+@pytest.mark.parametrize("value, expected", [
+    ("0.045", "0.05"), ("14.625", "14.63"), ("10.125", "10.13"), ("1.005", "1.01"), ("162.565", "162.57"),
+    ("0.044", "0.04"), ("-0.125", "-0.13"), ("250", "250.00"), (0.045, "0.05"), (None, "0.00"),
+])
+async def test_money_rounds_half_up_to_the_paisa(value, expected):
+    assert money(value) == D(expected)
+
+
+# ------------------------------------------------------------------ DEF-02: exact half-paisa results
+async def test_line_tax_half_paisa_rounds_up(client, admin_token):
+    h = _h(admin_token)
+    c = await _ctx(client, h)
+    p = await _create(client, h, payload(c, [piece_line(c, pcs=1, rate="3.00", tax_id=await _tax_1_5(client, h))]))
+    it = p["items"][0]
+    assert (it["tax_val"], it["total_with_tax"]) == ("0.05", "3.05")        # 0.045 -> 0.05
+    assert (p["tax_amount"], p["total_with_tax"]) == ("0.05", "3.05")
+
+
+async def test_header_tax_details_half_paisa_rounds_up(client, admin_token):
+    h = _h(admin_token)
+    c = await _ctx(client, h)
+    p = await _create(client, h, payload(c, [piece_line(c, pcs=1, rate="3.00", tax_id=None)],
+                                         tax_detail_id=await _tax_1_5(client, h)))
+    assert (p["bill_value"], p["tax_amount"], p["total_with_tax"]) == ("3.00", "0.05", "3.05")
+
+
+async def test_gm_line_tax_half_paisa_rounds_up_and_total_is_the_sum(client, admin_token):
+    h = _h(admin_token)
+    c = await _ctx(client, h)
+    # 10 g @ 92.5 x 100 + MC 50 = 975.00; 1.5% = 14.625 -> 14.63
+    line = gm_line(c, pcs=2, gross="10", touch_pct="0", tax_id=await _tax_1_5(client, h))
+    p = await _create(client, h, payload(c, [line], bill_value_by="Cash For Purchase"))
+    it = p["items"][0]
+    assert (it["sub_total"], it["tax_val"], it["total_with_tax"]) == ("975.00", "14.63", "989.63")
+    assert D(it["sub_total"]) + D(it["tax_val"]) == D(it["total_with_tax"])
+
+
+async def test_hallmark_tds_tcs_round_off_and_pay_amount(client, admin_token):
+    h = _h(admin_token)
+    c = await _ctx(client, h)
+    p = await _create(client, h, payload(c, [piece_line(c, pcs=10, rate="100", tax_id=None)],
+                                         hallmark_charge="0.25", hm_tax_pct="18",       # 0.045 -> 0.05
+                                         tcs_collected="1.005", round_off="-0.125",      # inputs -> 1.01 / -0.13
+                                         tds_applicable_amt="4.50", tds_slab_pct="1"))  # 0.045 -> 0.05
+    assert (p["hm_tax_value"], p["hm_tax_with_charge"]) == ("0.05", "0.30")
+    assert (p["tcs_collected"], p["round_off"]) == ("1.01", "-0.13")
+    # bill 1000.00 (Net Weight & Value, net 0) + 0.30 + 0 + 1.01 - 0.13
+    assert p["total_with_tax"] == "1001.18"
+    assert (p["tds_amount"], p["pay_amount"]) == ("0.05", "1001.13")
+
+
+# ------------------------------------------------------------------ DEF-03: normalised money inputs
+async def test_piece_rate_with_three_decimals_is_normalised_and_never_drifts(client, admin_token):
+    h = _h(admin_token)
+    c = await _ctx(client, h)
+    p = await _create(client, h, payload(c, [piece_line(c, pcs=2, rate="10.125", tax_id=None)]))
+    it = p["items"][0]
+    assert (it["piece_rate"], it["tot_piece_rate"], it["sub_total"]) == ("10.13", "20.26", "20.26")
+    async with engine.connect() as conn:                  # stored value == answered value
+        stored = (await conn.execute(text("SELECT piece_rate, tot_piece_rate FROM purchase_items WHERE id = :i"),
+                                     {"i": it["id"]})).one()
+    assert (money(stored[0]), money(stored[1])) == (D("10.13"), D("20.26"))
+    again = (await client.get(f"/api/purchases/{p['id']}", headers=h)).json()
+    assert again["items"][0]["tot_piece_rate"] == "20.26"
+    for _ in range(2):                                    # unchanged re-saves never drift
+        r = await client.put(f"/api/purchases/{p['id']}", headers=h, json=_resubmit(again))
+        assert r.status_code == 200, r.text
+        again = r.json()
+        assert (again["items"][0]["piece_rate"], again["items"][0]["tot_piece_rate"], again["total_with_tax"]) == \
+            ("10.13", "20.26", "20.26")
+    posted = await _post(client, h, p["id"])
+    t = await client.post("/api/inventory/tag", headers=tag_headers(h), json={
+        "receipt_no": posted["receipt_no"], "purchase_item_id": it["id"], "quantity": 2})
+    assert t.status_code == 201, t.text
+    assets = t.json()["created"]
+    assert [a["pcs_rate"] for a in assets] == ["10.13", "10.13"]
+    assert sum(D(a["pcs_rate"]) for a in assets) == D("20.26")     # assets add up to the line value
+
+
+async def test_every_purchase_money_input_is_normalised(client, admin_token):
+    h = _h(admin_token)
+    c = await _ctx(client, h)
+    line = gm_line(c, pcs=1, gross="10", mc="12.345", rate_per_gram="99.995", misc_cost="0.005",
+                   stone_cost="1.115", tax_id=None)
+    p = await _create(client, h, payload(c, [line], current_rate="90.125", hallmark_charge="10.005",
+                                         tds_applicable_amt="100.005"))
+    it = p["items"][0]
+    assert (it["mc_value"], it["rate_per_gram"], it["misc_cost"], it["stone_cost"]) == ("12.35", "100.00", "0.01", "1.12")
+    assert (p["current_rate"], p["hallmark_charge"], p["tds_applicable_amt"]) == ("90.13", "10.01", "100.01")
+
+
+async def test_amendment_recalculates_with_the_same_convention(client, admin_token):
+    h = _h(admin_token)
+    c = await _ctx(client, h)
+    tax = await _tax_1_5(client, h)
+    p = await _post(client, h, (await _create(client, h, payload(c, [piece_line(c, pcs=1, rate="2", tax_id=tax)])))["id"])
+    body = _resubmit(p, reason="Rate per dealer bill")
+    body["items"][0]["piece_rate"] = "3.004"                # -> 3.00; tax 0.045 -> 0.05
+    r = await client.put(f"/api/purchases/{p['id']}/amend", headers=h, json=body)
+    assert r.status_code == 200, r.text
+    it = r.json()["items"][0]
+    assert (it["piece_rate"], it["tax_val"], it["total_with_tax"]) == ("3.00", "0.05", "3.05")
+
+
+async def test_rate_amendment_propagates_the_normalised_rate_to_pieces(client, admin_token):
+    h = _h(admin_token)
+    c = await _ctx(client, h)
+    p = await _post(client, h, (await _create(client, h, payload(c, [piece_line(c, pcs=2, rate="250", tax_id=None)])))["id"])
+    await client.post("/api/inventory/tag", headers=tag_headers(h), json={
+        "receipt_no": p["receipt_no"], "purchase_item_id": p["items"][0]["id"], "quantity": 2})
+    body = _resubmit(p, reason="Rate per dealer bill")
+    body["items"][0]["piece_rate"] = "260.555"             # -> 260.56
+    r = await client.put(f"/api/purchases/{p['id']}/amend", headers=h, json=body)
+    assert r.status_code == 200, r.text
+    assets = (await client.get(f"/api/inventory?search={p['receipt_no']}", headers=h)).json()["items"]
+    assert sorted(a["pcs_rate"] for a in assets) == ["260.56", "260.56"]
+    assert r.json()["items"][0]["tot_piece_rate"] == "521.12"
+
+
+async def test_non_tag_money_inputs_are_normalised(client, admin_token):
+    h = _h(admin_token)
+    r = await client.post("/api/inventory", headers=h, json={
+        **await nontag_refs(client, h), "gross_wt": "2", "pcs": 2, "pcs_rate": "10.125",
+        "purchase_rate": "99.995", "hm_charge": "0.25", "hm_tax_pct": "18"})
+    assert r.status_code == 201, r.text
+    a = r.json()
+    assert (a["pcs_rate"], a["purchase_rate"], a["total_amount"], a["hm_with_tax"]) == ("10.13", "100.00", "20.26", "0.30")
+
+
+async def test_weights_keep_their_own_precision(client, admin_token):
+    """Weights are not money: 4.5 g x 92.5% = 4.1625 g stays on the existing 3-dp rule
+    (open decision CALC-016), untouched by the money fix."""
+    h = _h(admin_token)
+    r = await client.post("/api/inventory", headers=h, json={**await nontag_refs(client, h), "gross_wt": "4.5"})
+    assert r.status_code == 201, r.text
+    assert r.json()["pure_wt"] == "4.162"
+
+
+async def test_gm_tagging_money_inputs_are_normalised_and_asset_values_consistent(client, admin_token):
+    """gm receipt tagging: per-piece MC (rate per gram or per piece), H/M charge, piece rate
+    and stone cost are taken to the nearest paisa (half-up) before they are used, so the
+    asset's stored values agree with each other; weights keep the 3-dp rule."""
+    h = _h(admin_token)
+    c = await _ctx(client, h)
+    p = await _post(client, h, (await _create(client, h, payload(c, [gm_line(c, pcs=2, gross="20", tax_id=None)])))["id"])
+    r = await client.post("/api/inventory/tag", headers=tag_headers(h), json={
+        "receipt_no": p["receipt_no"], "purchase_item_id": p["items"][0]["id"], "stone_cost": "1.005",
+        "items": [
+            {"gross_wt": "10.000", "mc": "12.345", "mc_type": "/gm", "piece_rate": "99.995",
+             "hm_charge": "10.005", "hm_tax_pct": "18"},
+            {"gross_wt": "9.999", "mc": "5.555", "mc_type": "/pcs", "piece_rate": "0.005",
+             "hm_charge": "0.25", "hm_tax_pct": "18"},
+        ]})
+    assert r.status_code == 201, r.text
+    a, b = [(await client.get(f"/api/inventory/{x['id']}", headers=h)).json() for x in r.json()["created"]]
+    # piece 1: MC 12.345/gm -> 12.35; Net MC = 12.35 x 10.000 = 123.50; H/M 10.005 -> 10.01,
+    # tax 18% = 1.8018 -> 1.80, with tax 11.81; rate 99.995 -> 100.00 = total
+    assert (a["mc"], a["net_mc"], a["hm_charge"], a["hm_with_tax"], a["pcs_rate"], a["total_amount"], a["stone_cost"]) == \
+        ("12.35", "123.50", "10.01", "11.81", "100.00", "100.00", "1.01")
+    # piece 2: MC 5.555/pcs -> 5.56 = Net MC; H/M 0.25 x 18% = 0.045 -> 0.05, with tax 0.30; rate 0.005 -> 0.01
+    assert (b["mc"], b["net_mc"], b["hm_charge"], b["hm_with_tax"], b["pcs_rate"], b["total_amount"]) == \
+        ("5.56", "5.56", "0.25", "0.30", "0.01", "0.01")
+    assert (b["gross_wt"], b["net_wt"], b["pure_wt"]) == ("9.999", "9.999", "9.249")   # 9.999 x 92.5% = 9.249075
+    for x in (a, b):                                       # internal consistency
+        assert D(x["hm_with_tax"]) == D(x["hm_charge"]) + money(D(x["hm_charge"]) * D("18") / 100)
+        assert D(x["total_amount"]) == D(x["pcs_rate"])
+    assert D(a["net_mc"]) == money(D(a["mc"]) * D(a["net_wt"]))

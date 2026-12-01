@@ -30,6 +30,8 @@ from sqlalchemy.orm import selectinload
 
 from app.audit.service import record_audit
 from app.common.locking import lock_row
+from app.common.money import money
+from app.common.references import Ref, validate_references
 from app.core.exceptions import ConflictError, NotFoundError, ValidationError
 from app.modules.dealers.models import Dealer
 from app.modules.hsn_codes.models import HsnCode
@@ -368,8 +370,8 @@ async def _rerate_pieces(session: AsyncSession, purchase: Purchase, c: Change, a
     Eligible = live, in stock, and still holding the OLD purchase rate (a piece whose
     rate was set otherwise is left alone). Each re-rated piece gets its own audit
     entry (old -> new), so its financial history stays traceable."""
-    old_rate = Decimal(c.old or 0).quantize(Decimal("0.01"))
-    new_rate = Decimal(c.new or 0).quantize(Decimal("0.01"))
+    old_rate = money(c.old)
+    new_rate = money(c.new)
     rows = (
         await session.execute(
             select(Product.id, Product.tag_number, Product.status, Product.pcs_rate,
@@ -383,7 +385,7 @@ async def _rerate_pieces(session: AsyncSession, purchase: Purchase, c: Change, a
         )
     ).all()
     eligible = [r for r in rows if r.status in RERATE_STATUSES
-                and Decimal(r.pcs_rate).quantize(Decimal("0.01")) == old_rate]
+                and money(r.pcs_rate) == old_rate]
     if not eligible:
         return 0
     # Compare-and-set: re-checks status and rate in the UPDATE itself.
@@ -406,6 +408,33 @@ async def _rerate_pieces(session: AsyncSession, purchase: Purchase, c: Change, a
                    "receipt_no": purchase.receipt_no, "line_no": c.item.line_no},
         )
     return res.rowcount or 0
+
+
+_HEADER_REFS = (("dealer_id", "Dealer", Dealer), ("product_type_id", "Product Type", ProductType),
+                ("tax_detail_id", "Tax Details", Tax))
+_LINE_REFS = (("hsn_id", "HSN", HsnCode), ("category_id", "Category", ProductCategory),
+              ("subcategory_id", "Subcategory", ProductSubcategory), ("section_id", "Section", ProductSection),
+              ("tax_id", "Tax", Tax))
+
+
+async def validate_master_references(session: AsyncSession, purchase: Purchase, data) -> None:
+    """Every NEW or CHANGED master-data reference (dealer, product type, tax details;
+    per line HSN, category, subcategory, section, tax) must exist and not be deleted —
+    a 422 naming the field instead of a database conflict. References a purchase already
+    holds are not re-checked, so history never blocks an unrelated edit."""
+    stored = {it.id: it for it in purchase.items if it.id is not None}
+    refs: list[Ref] = []
+    for f, label, model in _HEADER_REFS:
+        new = getattr(data, f)
+        if purchase.id is None or getattr(purchase, f) != new:
+            refs.append(Ref(f, label, model, new))
+    for n, src in enumerate(data.items):
+        old = stored.get(src.id) if src.id is not None else None
+        for f, label, model in _LINE_REFS:
+            new = getattr(src, f)
+            if old is None or getattr(old, f) != new:
+                refs.append(Ref(f"items.{n}.{f}", f"Row {n + 1}: {label}", model, new))
+    await validate_references(session, refs)
 
 
 async def validate_classification(

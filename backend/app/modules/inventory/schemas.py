@@ -5,6 +5,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.common.money import Money
+
 
 class LabelRef(BaseModel):
     model_config = ConfigDict(from_attributes=True)
@@ -52,24 +54,26 @@ class ProductBase(BaseModel):
     purchase_order_number: str = ""
 
     pcs: int = 1
-    pcs_rate: Decimal = Decimal("0")
-    purchase_rate: Decimal = Decimal("0")
+    # Money inputs are normalised to the nearest paisa (ROUND_HALF_UP) on receipt.
+    pcs_rate: Money = Decimal("0")
+    purchase_rate: Money = Decimal("0")
+    # Required on a Non-Tag Entry (> 0); checked in service.validate_non_tag_entry.
     gross_wt: Decimal = Decimal("0")
     less_wt: Decimal = Decimal("0")
 
-    net_mc: Decimal = Decimal("0")
+    net_mc: Money = Decimal("0")
     mc: Decimal = Decimal("0")
     mc_type: str = "/gm"
     wastage: Decimal = Decimal("0")
     wastage_type: str = "%"
-    hm_charge: Decimal = Decimal("0")
+    hm_charge: Money = Decimal("0")
     hm_tax_pct: Decimal = Decimal("0")
-    total_amount: Decimal | None = None  # editable; computed if omitted
+    total_amount: Money | None = None  # editable; computed if omitted
 
     is_stone_product: bool = False
     stone_pcs: int = 0
     stone_wt: Decimal = Decimal("0")
-    stone_cost: Decimal = Decimal("0")
+    stone_cost: Money = Decimal("0")
 
     specifications: list[SpecItem] = []
     additional_charges: list[ChargeItem] = []

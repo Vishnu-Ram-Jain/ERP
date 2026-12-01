@@ -9,6 +9,7 @@ import pytest
 
 from tests._required import dealer_required
 from tests._idem import tag_headers
+from tests._nontag import nontag_refs
 
 pytestmark = pytest.mark.asyncio
 
@@ -226,7 +227,7 @@ async def test_voided_tag_is_traceable_read_only_and_never_reused(client, admin_
     retag = (await client.post("/api/inventory/tag", headers=tag_headers(h), json=_tag_body(
         p, [{"gross_wt": "5"}]))).json()["created"][0]
     assert retag["tag_number"] != tag
-    dup = await client.post("/api/inventory", headers=h, json={"name": "Reuse", "gross_wt": "1", "tag_number": tag})
+    dup = await client.post("/api/inventory", headers=h, json={**await nontag_refs(client, h), "name": "Reuse", "gross_wt": "1", "tag_number": tag})
     assert dup.status_code == 409
 
     # A voided piece does not block cancelling the purchase, and stays voided after it.

@@ -10,8 +10,11 @@ from sqlalchemy.orm import aliased
 from app.audit.service import record_audit
 from app.common.list_query import ListParams, apply_list_query, paginate
 from app.common.locking import lock_row
+from app.common.money import money
+from app.common.references import Ref, raise_field_errors, reference_errors
 from app.core.exceptions import ConflictError, NotFoundError, ValidationError
 from app.modules.dealers.models import Dealer
+from app.modules.lookups.models import LookupCategory, LookupItem
 from app.modules.inventory.models import Product
 from app.modules.inventory.schemas import (
     InventorySummary,
@@ -20,7 +23,10 @@ from app.modules.inventory.schemas import (
 )
 from app.modules.metal_rates.models import Purity
 from app.modules.product_categories.models import ProductCategory
+from app.modules.product_labels.models import ProductLabel
+from app.modules.product_sections.models import ProductSection
 from app.modules.product_subcategories.models import ProductSubcategory
+from app.modules.product_types.models import ProductType
 from app.rbac.models import User
 
 
@@ -70,7 +76,6 @@ async def _purity_value(session: AsyncSession, purity_id: int | None) -> Decimal
 
 
 _WT_Q = Decimal("0.001")
-_MONEY_Q = Decimal("0.01")
 
 
 def _q(value: Decimal, q: Decimal) -> Decimal:
@@ -81,18 +86,69 @@ async def _compute(session: AsyncSession, data) -> dict:
     net_wt = (data.gross_wt or Decimal("0")) - (data.less_wt or Decimal("0"))
     pv = await _purity_value(session, data.purity_id)
     pure_wt = (net_wt * pv / Decimal("100")) if pv else Decimal("0")
-    hm_with_tax = (data.hm_charge or Decimal("0")) * (
-        Decimal("1") + (data.hm_tax_pct or Decimal("0")) / Decimal("100")
-    )
+    hm_charge = money(data.hm_charge)
+    hm_with_tax = hm_charge + money(hm_charge * (data.hm_tax_pct or Decimal("0")) / Decimal("100"))
     total = data.total_amount
     if total is None:
-        total = (data.pcs_rate or Decimal("0")) * Decimal(data.pcs or 0)
+        total = money(data.pcs_rate) * Decimal(data.pcs or 0)
     return {
         "net_wt": _q(net_wt, _WT_Q),
         "pure_wt": _q(pure_wt, _WT_Q),
-        "hm_with_tax": _q(hm_with_tax, _MONEY_Q),
-        "total_amount": _q(total, _MONEY_Q),
+        "hm_with_tax": hm_with_tax,
+        "total_amount": money(total),
     }
+
+
+# Non-Tag Entry: the master-data fields that must be chosen (approved business rule).
+_NON_TAG_REQUIRED = (
+    ("product_type_id", "Product Type", ProductType),
+    ("category_id", "Category", ProductCategory),
+    ("subcategory_id", "Subcategory", ProductSubcategory),
+    ("purity_id", "Purity", Purity),
+    ("section_id", "Section", ProductSection),
+)
+# Optional references: checked only when given.
+_NON_TAG_OPTIONAL = (
+    ("dealer_id", "Dealer", Dealer, None),
+    ("product_label_id", "Product Label", ProductLabel, None),
+    ("floor_id", "Floor", LookupItem, LookupCategory.FLOOR),
+    ("weight_range_id", "Weight Range", LookupItem, LookupCategory.WEIGHT_RANGE),
+    ("inward_type_id", "Inward Type", LookupItem, LookupCategory.INWARD_TYPE),
+    ("order_type_id", "Order Type", LookupItem, LookupCategory.ORDER_TYPE),
+)
+
+
+async def validate_non_tag_entry(session: AsyncSession, data: ProductCreate) -> None:
+    """Approved Non-Tag Entry rules, checked before anything is written:
+
+    * Product Type, Category, Subcategory, Purity and Section are required, and every
+      chosen reference (also the optional Dealer, Product Label and lookups) must exist;
+    * the Subcategory must belong to the Category (same rule as purchase lines);
+    * Gross Wt is required and > 0; Less Wt may not be negative or exceed Gross Wt, so
+      Net Wt (= Gross - Less) stays between 0 and Gross Wt.
+
+    Raises one 422 with every problem in ``details.field_errors`` ({field: message})."""
+    errors: dict[str, str] = {}
+    for f, label, _model in _NON_TAG_REQUIRED:
+        if getattr(data, f) is None:
+            errors[f] = f"{label} is required."
+    gross = data.gross_wt
+    less = data.less_wt or Decimal("0")
+    if gross is None or gross <= 0:
+        errors["gross_wt"] = "Gross Wt is required and must be greater than 0."
+    if less < 0:
+        errors["less_wt"] = "Less Wt cannot be negative (Net Wt cannot be more than Gross Wt)."
+    elif gross is not None and gross > 0 and less > gross:
+        errors["less_wt"] = "Less Wt cannot be more than Gross Wt (Net Wt cannot be negative)."
+    refs = [Ref(f, label, model, getattr(data, f)) for f, label, model in _NON_TAG_REQUIRED]
+    refs += [Ref(f, label, model, getattr(data, f), cat) for f, label, model, cat in _NON_TAG_OPTIONAL]
+    for f, msg in (await reference_errors(session, refs)).items():
+        errors.setdefault(f, msg)
+    if "category_id" not in errors and "subcategory_id" not in errors and data.subcategory_id:
+        sub = await session.get(ProductSubcategory, data.subcategory_id)
+        if sub is not None and sub.category_id is not None and sub.category_id != data.category_id:
+            errors["subcategory_id"] = f"Subcategory '{sub.name}' does not belong to the selected Category."
+    raise_field_errors(errors, "Cannot save this Non-Tag Entry: ")
 
 
 def _age_days(inward: dt.date | None) -> int:
@@ -301,6 +357,7 @@ async def create_product(
             "Receipt Number cannot be entered on a direct entry. Items received on a "
             "purchase must be tagged from the receipt (Products → Add)."
         )
+    await validate_non_tag_entry(session, data)
     tag = (data.tag_number or "").strip()
     if tag:
         await _check_tag_unique(session, tag)

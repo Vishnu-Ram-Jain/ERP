@@ -36,6 +36,8 @@ from sqlalchemy.orm import selectinload
 
 from app.audit.service import record_audit
 from app.common.locking import lock_row
+from app.common.money import money
+from app.common.references import Ref, validate_references
 from app.core.exceptions import AppError, ConflictError, NotFoundError, ValidationError
 from app.modules.inventory.models import Product, TagRequestRecord
 from app.modules.inventory.schemas import (
@@ -49,6 +51,7 @@ from app.modules.inventory.schemas import (
     TagResult,
 )
 from app.modules.inventory.service import build_tag_number
+from app.modules.lookups.models import LookupCategory, LookupItem
 from app.modules.metal_rates.models import Purity
 from app.modules.product_categories.models import ProductCategory
 from app.modules.product_subcategories.models import ProductSubcategory
@@ -59,7 +62,6 @@ from app.modules.purchases.pricing import PIECE
 PIECE_TAG_CODE = "PC"
 
 _WT_Q = Decimal("0.001")
-_MONEY_Q = Decimal("0.01")
 _ZERO = Decimal("0")
 _WT_TOLERANCE = Decimal("0.050")  # gross-weight slack (g) before warning
 
@@ -132,8 +134,8 @@ def _line_status(it: PurchaseItem, tagged_qty: int, tagged_g: Decimal) -> Receip
         total_qty=int(it.pcs or 0),
         total_g_wt=_q(gross, _WT_Q),
         wst=_q(it.tot_wst, _WT_Q),
-        mc=_q(it.mc_amt, _MONEY_Q),
-        stone_cost=_q(it.stone_cost, _MONEY_Q),
+        mc=money(it.mc_amt),
+        stone_cost=money(it.stone_cost),
         tagged_qty=tagged_qty,
         tagged_g_wt=_q(tagged_g, _WT_Q),
         pending_qty=max(int(it.pcs or 0) - tagged_qty, 0),
@@ -141,13 +143,13 @@ def _line_status(it: PurchaseItem, tagged_qty: int, tagged_g: Decimal) -> Receip
         category_id=it.category_id,
         subcategory_id=it.subcategory_id,
         section_id=it.section_id,
-        mc_value=_q(it.mc_value, _MONEY_Q),
+        mc_value=money(it.mc_value),
         mc_units=it.mc_units,
         wastage=Decimal(it.wastage or 0),
         wst_type=it.wst_type,
-        piece_rate=_q(it.piece_rate, _MONEY_Q),
+        piece_rate=money(it.piece_rate),
         piece_rate_units=it.piece_rate_units,
-        sub_total=_q(it.sub_total, _MONEY_Q),
+        sub_total=money(it.sub_total),
     )
 
 
@@ -373,6 +375,9 @@ async def _tag_items(
     line = next((it for it in purchase.active_items if it.id == req.purchase_item_id), None)
     if line is None:
         raise ValidationError("That purchase line does not belong to this receipt.")
+    await validate_references(session, [
+        Ref("inward_type_id", "Inward Type", LookupItem, req.inward_type_id, LookupCategory.INWARD_TYPE),
+    ])
     by_piece = line.transaction_type == PIECE
     if by_piece:
         if req.items:
@@ -440,11 +445,12 @@ async def _tag_items(
         net = gross
         pure = net * pv / Decimal("100") if pv else _ZERO
         # Net MC: per-piece when charged /pcs, else rate × net weight (/gm).
-        mc_amount = Decimal(item.mc or 0)
-        net_mc = mc_amount if item.mc_type == "/pcs" else mc_amount * net
-        hm_charge = Decimal(item.hm_charge or 0)
+        # Money (nearest paisa, half-up): inputs are normalised before they are used.
+        mc_amount = money(item.mc)
+        net_mc = mc_amount if item.mc_type == "/pcs" else money(mc_amount * net)
+        hm_charge = money(item.hm_charge)
         hm_tax_pct = Decimal(item.hm_tax_pct or 0)
-        hm_with_tax = hm_charge * (Decimal("1") + hm_tax_pct / Decimal("100"))
+        hm_with_tax = hm_charge + money(hm_charge * hm_tax_pct / Decimal("100"))
         p = Product(
             branch_id=branch_id, created_by=actor_user_id, updated_by=actor_user_id,
             tag_number=f"__pending__{req.purchase_item_id}_{len(created)}_{dt.datetime.now().timestamp()}",
@@ -457,18 +463,18 @@ async def _tag_items(
             floor_id=line.section.floor_id if line.section else None,  # floor of that section
             inward_type_id=req.inward_type_id,
             dealer_id=purchase.dealer_id, purchase_order_number=purchase.invoice_no,
-            pcs=1, pcs_rate=_q(item.piece_rate, _MONEY_Q),
+            pcs=1, pcs_rate=money(item.piece_rate),
             gross_wt=_q(gross, _WT_Q), less_wt=_ZERO,
             net_wt=_q(net, _WT_Q), pure_wt=_q(pure, _WT_Q), avail_wt=_q(net, _WT_Q),
-            mc=_q(mc_amount, _MONEY_Q), mc_type=item.mc_type, net_mc=_q(net_mc, _MONEY_Q),
+            mc=money(mc_amount), mc_type=item.mc_type, net_mc=money(net_mc),
             wastage=Decimal(item.wastage or 0), wastage_type=item.wastage_type,
-            hm_charge=_q(hm_charge, _MONEY_Q), hm_tax_pct=hm_tax_pct,
-            hm_with_tax=_q(hm_with_tax, _MONEY_Q),
+            hm_charge=money(hm_charge), hm_tax_pct=hm_tax_pct,
+            hm_with_tax=money(hm_with_tax),
             huid="", rfid_tag_number="",
             is_stone_product=req.is_stone_product,
-            stone_wt=_q(req.stone_wt, _WT_Q), stone_cost=_q(req.stone_cost, _MONEY_Q),
+            stone_wt=_q(req.stone_wt, _WT_Q), stone_cost=money(req.stone_cost),
             product_video=req.product_video or "", status="in_stock",
-            total_amount=_q(item.piece_rate, _MONEY_Q),
+            total_amount=money(item.piece_rate),
             specifications=[], additional_charges=[],
         )
         session.add(p)
@@ -497,7 +503,7 @@ async def _tag_piece_line(
     """One asset per physical piece of a Piece line. No weight, purity or gram-based
     figure: each piece carries the line's Piece Rate as its rate and value, so the
     pieces of a fully tagged line add up to the line's piece value (Qty x Piece Rate)."""
-    rate = _q(line.piece_rate, _MONEY_Q)
+    rate = money(line.piece_rate)
     created: list[Product] = []
     for i in range(count):
         p = Product(
@@ -518,7 +524,7 @@ async def _tag_piece_line(
             hm_charge=_ZERO, hm_tax_pct=_ZERO, hm_with_tax=_ZERO,
             huid="", rfid_tag_number="",
             is_stone_product=req.is_stone_product,
-            stone_wt=_q(req.stone_wt, _WT_Q), stone_cost=_q(req.stone_cost, _MONEY_Q),
+            stone_wt=_q(req.stone_wt, _WT_Q), stone_cost=money(req.stone_cost),
             product_video=req.product_video or "", status="in_stock",
             total_amount=rate,
             specifications=[], additional_charges=[],

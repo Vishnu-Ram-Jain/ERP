@@ -5,6 +5,8 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
+from app.common.money import Money
+
 # A reason a user must give (amendment, cancellation): 5-500 characters AFTER trimming
 # surrounding whitespace, so blank or padded-short text is rejected and the reason that
 # is stored is the trimmed text.
@@ -46,17 +48,18 @@ class PurchaseItemBase(BaseModel):
     gross_wt: Decimal = Field(default=Decimal("0"), ge=0)
     net_wt: Decimal = Field(default=Decimal("0"), ge=0)
     purity: Decimal = Field(default=Decimal("0"), ge=0, le=100)
-    misc_cost: Decimal = Field(default=Decimal("0"), ge=0)
-    stone_cost: Decimal = Field(default=Decimal("0"), ge=0)
+    # Money inputs are normalised to the nearest paisa (ROUND_HALF_UP) on receipt.
+    misc_cost: Money = Field(default=Decimal("0"), ge=0)
+    stone_cost: Money = Field(default=Decimal("0"), ge=0)
     calc_type: str = "Touch in %"
     wastage: Decimal = Field(default=Decimal("0"), ge=0)
     wst_type: str = "%"
     touch_pct: Decimal = Field(default=Decimal("0"), ge=0, le=100)
-    mc_value: Decimal = Field(default=Decimal("0"), ge=0)
+    mc_value: Money = Field(default=Decimal("0"), ge=0)
     mc_units: str = "flat"
-    piece_rate: Decimal = Field(default=Decimal("0"), ge=0)
+    piece_rate: Money = Field(default=Decimal("0"), ge=0)
     piece_rate_units: str = "flat"
-    rate_per_gram: Decimal = Field(default=Decimal("0"), ge=0)
+    rate_per_gram: Money = Field(default=Decimal("0"), ge=0)
     tax_id: int | None = None
     remark: str = ""
 
@@ -122,15 +125,16 @@ class PurchaseBase(BaseModel):
     credit_date: dt.date | None = None
     transaction_date: dt.date | None = None
     bill_value_by: str = "Net Weight & Value"
-    hallmark_charge: Decimal = Field(default=Decimal("0"), ge=0)
+    # Money inputs are normalised to the nearest paisa (ROUND_HALF_UP) on receipt.
+    hallmark_charge: Money = Field(default=Decimal("0"), ge=0)
     hm_tax_pct: Decimal = Field(default=Decimal("0"), ge=0, le=100)
-    current_rate: Decimal = Field(default=Decimal("0"), ge=0)
+    current_rate: Money = Field(default=Decimal("0"), ge=0)
     tax_detail_id: int | None = None
-    round_off: Decimal = Decimal("0")
-    tcs_collected: Decimal = Decimal("0")
+    round_off: Money = Decimal("0")
+    tcs_collected: Money = Decimal("0")
     payment_mode: str = ""
     remark: str = ""
-    tds_applicable_amt: Decimal = Field(default=Decimal("0"), ge=0)
+    tds_applicable_amt: Money = Field(default=Decimal("0"), ge=0)
     tds_slab_pct: Decimal = Field(default=Decimal("0"), ge=0, le=100)
     items: list[PurchaseItemBase] = Field(default_factory=list)
 

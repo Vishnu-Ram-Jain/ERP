@@ -1,5 +1,6 @@
 """Tests for the Inventory (product item) module."""
 import pytest
+from tests._nontag import nontag_refs
 
 pytestmark = pytest.mark.asyncio
 
@@ -36,7 +37,7 @@ async def test_create_inventory_computes_weights(client, admin_token):
         "specifications": [{"name": "SIZE", "value": "5"}],
         "additional_charges": [{"charge_type": "Polish", "units": "pcs", "pieces": 1, "value": "50"}],
     }
-    resp = await client.post("/api/inventory", headers=h, json=payload)
+    resp = await client.post("/api/inventory", headers=h, json={**await nontag_refs(client, h), **payload})
     assert resp.status_code == 201, resp.text
     body = resp.json()
     assert body["net_wt"] == "10.000"          # 12.5 - 2.5
@@ -50,9 +51,9 @@ async def test_create_inventory_computes_weights(client, admin_token):
 async def test_tag_number_unique(client, admin_token):
     h = await _h(admin_token)
     base = {"tag_number": "DUPTAG", "name": "X", "gross_wt": "1", "less_wt": "0"}
-    r1 = await client.post("/api/inventory", headers=h, json=base)
+    r1 = await client.post("/api/inventory", headers=h, json={**await nontag_refs(client, h), **base})
     assert r1.status_code == 201
-    r2 = await client.post("/api/inventory", headers=h, json=base)
+    r2 = await client.post("/api/inventory", headers=h, json={**await nontag_refs(client, h), **base})
     assert r2.status_code == 409
 
 
@@ -71,7 +72,7 @@ async def test_tagged_item_is_read_only(client, admin_token):
     h = await _h(admin_token)
     created = (
         await client.post("/api/inventory", headers=h,
-                          json={"tag_number": "TMPTAG", "name": "Temp",
+                          json={**await nontag_refs(client, h), "tag_number": "TMPTAG", "name": "Temp",
                                 "gross_wt": "5", "less_wt": "1"})
     ).json()
     pid = created["id"]
@@ -92,7 +93,7 @@ async def test_tagged_item_is_read_only(client, admin_token):
 async def test_void_requires_reason(client, admin_token):
     h = await _h(admin_token)
     pid = (await client.post("/api/inventory", headers=h,
-                             json={"name": "Void me", "gross_wt": "2"})).json()["id"]
+                             json={**await nontag_refs(client, h), "name": "Void me", "gross_wt": "2"})).json()["id"]
     assert (await client.delete(f"/api/inventory/{pid}", headers=h)).status_code == 422
     dele = await client.delete(f"/api/inventory/{pid}?reason=Tagged by mistake", headers=h)
     assert dele.status_code == 204
