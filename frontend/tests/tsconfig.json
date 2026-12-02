@@ -11,5 +11,5 @@
     "incremental": false,
     "types": ["node"]
   },
-  "include": ["./*.ts"]
+  "include": ["./*.ts", "./*.tsx"]
 }

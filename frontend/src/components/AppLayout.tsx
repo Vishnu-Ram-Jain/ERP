@@ -15,6 +15,7 @@ import { useQuery } from "@tanstack/react-query";
 import { api } from "@/core/api";
 import { useAuth } from "@/core/auth";
 import { LiveRateWidget } from "./LiveRateWidget";
+import { FailedDialogHost } from "./FailedDialog";
 import { BRAND } from "@/theme";
 import { findActive, flattenNav, visibleNav } from "./navigation/navConfig";
 import { TopNav } from "./navigation/TopNav";
@@ -213,6 +214,7 @@ export function AppLayout() {
 
       <Content style={{ margin: isDesktop ? 24 : 12, minWidth: 0 }}>
         <Outlet />
+        <FailedDialogHost />
       </Content>
     </Layout>
   );

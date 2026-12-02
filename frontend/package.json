@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "test": "tsc -p tests/tsconfig.json && node --test .test-build/tests/tagOperations.test.js .test-build/tests/assetDisplay.test.js .test-build/tests/tagQuantity.test.js .test-build/tests/money.test.js .test-build/tests/nonTagValidation.test.js"
+    "test": "tsc -p tests/tsconfig.json && node --test .test-build/tests/tagOperations.test.js .test-build/tests/assetDisplay.test.js .test-build/tests/tagQuantity.test.js .test-build/tests/money.test.js .test-build/tests/nonTagValidation.test.js .test-build/tests/failedDialog.test.js .test-build/tests/failedDialogContent.test.js .test-build/tests/tagWeight.test.js"
   },
   "dependencies": {
     "@ant-design/icons": "5.5.2",

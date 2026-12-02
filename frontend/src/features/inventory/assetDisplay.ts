@@ -6,25 +6,47 @@
 /** The asset fields the purchase-rate display depends on. */
 export interface PurchaseRateSource {
   transaction_type?: string | null;
+  /** The purchase line the asset was tagged from; null/absent for a Non-Tag entry. */
+  purchase_item_id?: number | null;
   pcs_rate: string;
   purchase_rate: string;
 }
 
+/** "piece": the line's Piece Rate. "g_pure": the line's Rate/Grm, per gram of pure
+ *  (fine) weight. null: a Non-Tag entry's own Purchase Rate, which has no unit. */
+export type PurchaseRateUnit = "piece" | "g_pure" | null;
+
 export interface PurchaseRateDisplay {
   /** The amount to show (string as the API returns it). */
   amount: string;
-  /** True when the amount is a per-piece rate (Piece assets). */
-  perPiece: boolean;
+  unit: PurchaseRateUnit;
 }
 
+export const PURCHASE_RATE_UNIT_LABEL: Readonly<Record<Exclude<PurchaseRateUnit, null>, string>> = {
+  piece: "/ piece",
+  g_pure: "/ g (pure)",
+};
+
 /**
- * Purchase rate of an asset. A Piece asset's purchase cost IS its Piece Rate (its
- * separate ``purchase_rate`` field is not used and stays 0), so that rate is shown,
- * marked per piece. Every other asset — gm, and legacy / Non-Tag Entry items with no
- * Transaction Type — keeps showing ``purchase_rate`` exactly as before.
+ * Purchase rate of an asset (INV-015, owner-confirmed 2026-12-01):
+ * - Piece asset: its Piece Rate, per piece (its ``purchase_rate`` field is unused).
+ * - gm asset, and an asset of a legacy line (no Transaction Type but tagged from a
+ *   purchase line): ``purchase_rate`` = the line's Rate/Grm, per gram of pure weight.
+ * - Non-Tag entry (no purchase line): ``purchase_rate`` as typed on its form, no unit.
  */
 export function purchaseRateDisplay(p: PurchaseRateSource): PurchaseRateDisplay {
-  return p.transaction_type === "piece"
-    ? { amount: p.pcs_rate, perPiece: true }
-    : { amount: p.purchase_rate, perPiece: false };
+  if (p.transaction_type === "piece") return { amount: p.pcs_rate, unit: "piece" };
+  if (p.purchase_item_id != null) return { amount: p.purchase_rate, unit: "g_pure" };
+  return { amount: p.purchase_rate, unit: null };
+}
+
+const twoDecimals = (v: string) =>
+  Number(v || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+/** The text shown in the Inventory List, Asset Details and the printed asset sheet:
+ *  "₹250.00 / piece", "₹800.00 / g (pure)" — identical everywhere. A Non-Tag entry keeps
+ *  each view's existing plain number (``formatNonTag``), with no unit. */
+export function purchaseRateText(p: PurchaseRateSource, formatNonTag: (v: string) => string = twoDecimals): string {
+  const d = purchaseRateDisplay(p);
+  return d.unit ? `₹${twoDecimals(d.amount)} ${PURCHASE_RATE_UNIT_LABEL[d.unit]}` : formatNonTag(d.amount);
 }

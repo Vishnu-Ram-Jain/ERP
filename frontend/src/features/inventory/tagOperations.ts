@@ -308,14 +308,17 @@ export type FailureKind = "definitive" | "uncertain";
  * Anything else is uncertain: no response, timeouts, any 5xx, a 4xx without the
  * application envelope (e.g. from a proxy or gateway), 401 (re-authentication; the
  * same request is retried after signing in), FastAPI's own request-validation 422,
- * and 409 "idempotency_conflict". Whether such a refusal also settles an EARLIER
- * attempt is decided in runTagOperation (see ``idempotencyChecked``).
+ * 409 "idempotency_conflict", and 503 "database_busy" (a lock wait ran out: nothing was
+ * saved, but the same request is simply retried). Whether such a refusal also settles an
+ * EARLIER attempt is decided in runTagOperation (see ``idempotencyChecked``).
+ * 409 "tag_weight_exceeded" (GM-012) is checked under the purchase lock before anything
+ * is written, so it proves nothing was tagged, like the piece-quantity 409 "conflict".
  */
-const DEFINITIVE_APP_ERRORS: Readonly<Record<number, string>> = {
-  403: "permission_denied",
-  404: "not_found",
-  409: "conflict",
-  422: "validation_error",
+const DEFINITIVE_APP_ERRORS: Readonly<Record<number, readonly string[]>> = {
+  403: ["permission_denied"],
+  404: ["not_found"],
+  409: ["conflict", "tag_weight_exceeded"],
+  422: ["validation_error"],
 };
 
 export function classifyFailure(error: unknown): FailureKind {
@@ -324,7 +327,7 @@ export function classifyFailure(error: unknown): FailureKind {
   const data = res.data as { code?: unknown; message?: unknown } | null | undefined;
   const code = data && typeof data === "object" ? data.code : undefined;
   const isEnvelope = typeof code === "string" && typeof data?.message === "string";
-  return isEnvelope && DEFINITIVE_APP_ERRORS[res.status] === code ? "definitive" : "uncertain";
+  return isEnvelope && (DEFINITIVE_APP_ERRORS[res.status] ?? []).includes(code as string) ? "definitive" : "uncertain";
 }
 
 /** True when the server states it looked the key up (under the purchase lock) and found

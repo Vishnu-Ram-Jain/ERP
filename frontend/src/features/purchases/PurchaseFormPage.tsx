@@ -22,6 +22,7 @@ import {
 import { confirmCancelPurchase } from "./cancelPurchase";
 import { moneyInput as m, roundMoney as R } from "@/core/money";
 import { PurchaseHistoryDrawer } from "./PurchaseHistoryDrawer";
+import { failedDialogMessage, showFailed } from "@/components/failedDialogState";
 
 const n = (v: unknown) => Number(v ?? 0) || 0;
 const wt = (v: number) => v.toFixed(3);
@@ -305,6 +306,14 @@ export function PurchaseFormPage() {
     };
   }
 
+  /** PUR-029: a duplicate dealer invoice is acknowledged in the Failed dialog; any other
+   *  error keeps the usual message. The form keeps everything the user entered. */
+  function reportError(e: unknown) {
+    const failed = failedDialogMessage(e);
+    if (failed && showFailed(failed)) return;
+    message.error(errorMessage(e));
+  }
+
   /** Save a draft (create or edit), optionally posting it straight after. */
   async function saveDraft(andPost: boolean) {
     if (!dealerId) { message.error("Select a dealer"); return; }
@@ -313,7 +322,7 @@ export function PurchaseFormPage() {
     try {
       if (isEdit) await update.mutateAsync(buildPayload());
       else savedId = (await create.mutateAsync(buildPayload())).id;
-    } catch (e) { message.error(errorMessage(e)); return; }
+    } catch (e) { reportError(e); return; }
     if (!andPost) {
       message.success("Draft saved");
       navigate("/dealers-purchase");
@@ -324,7 +333,7 @@ export function PurchaseFormPage() {
       message.success(`Posted — Receipt No ${p.receipt_no}. The purchase is now locked.`);
       navigate("/dealers-purchase");
     } catch (e) {
-      message.error(errorMessage(e));
+      reportError(e);
       if (!isEdit) navigate(`/dealers-purchase/${savedId}/edit`); // kept as a draft
     }
   }
@@ -336,7 +345,7 @@ export function PurchaseFormPage() {
       await amend.mutateAsync({ ...buildPayload(), reason: reason.trim() });
       message.success("Amendment saved and recorded in the change history.");
       setReason("");
-    } catch (e) { message.error(errorMessage(e)); }
+    } catch (e) { reportError(e); }
   }
 
   const opt = (arr: { id: number; name?: string; label?: string }[] | undefined) =>

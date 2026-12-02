@@ -15,7 +15,10 @@ import { GoldButton } from "@/components/GoldButton";
 import { useAuth } from "@/core/auth";
 import { errorMessage } from "@/core/api";
 import { useInventory, useDeleteProduct, type Product } from "./api";
-import { purchaseRateDisplay } from "./assetDisplay";
+import { purchaseRateDisplay, purchaseRateText } from "./assetDisplay";
+
+/** A Non-Tag entry's Purchase Rate, formatted as this list always has. */
+const plainRate = (v: string) => Number(v).toFixed(2);
 
 const inr = (v: string) => `₹${Number(v).toLocaleString("en-IN")}`;
 const wt = (v: string) => Number(v).toFixed(3);
@@ -108,14 +111,11 @@ export function InventoryListPage() {
     { key: "pcs_rate", title: "Pcs Rate", align: "right", render: (r) => Number(r.pcs_rate).toLocaleString("en-IN"), exportValue: (r) => r.pcs_rate },
     { key: "dealer", title: "Dealer", render: (r) => r.dealer?.name ?? "—", exportValue: (r) => r.dealer?.name ?? "" },
     {
-      // Piece assets: their Piece Rate, marked per piece; gm / legacy / Non-Tag: unchanged.
+      // INV-015: Piece "₹X / piece"; gm and legacy "₹X / g (pure)" (the line's Rate/Grm);
+      // a Non-Tag entry keeps its plain Purchase Rate. Same text as Asset Details.
       key: "purchase_rate", title: "Purchase Rate", align: "right",
-      render: (r) => {
-        const pr = purchaseRateDisplay(r);
-        return pr.perPiece
-          ? <span>{Number(pr.amount).toFixed(2)} <Typography.Text type="secondary" style={{ fontSize: 12 }}>/ piece</Typography.Text></span>
-          : Number(pr.amount).toFixed(2);
-      },
+      render: (r) => purchaseRateText(r, plainRate),
+      // Exports keep the plain amount (a number in spreadsheets), as before.
       exportValue: (r) => purchaseRateDisplay(r).amount,
     },
     { key: "gross_wt", title: "G.Wt", align: "right", render: (r) => pwt(r, r.gross_wt), exportValue: (r) => r.gross_wt },

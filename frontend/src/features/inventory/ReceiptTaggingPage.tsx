@@ -22,6 +22,8 @@ import {
   type IncompatibleAck, type PendingTagOperation, type TagPayload,
 } from "./tagOperations";
 import { checkTagQuantity } from "./tagQuantity";
+import { checkTagWeight } from "./tagWeight";
+import { failedDialogMessage, showFailed } from "@/components/failedDialogState";
 
 /** Unresolved tagging operations live in sessionStorage: they survive a page reload
  *  in this tab (so a request with an unknown outcome can be retried with its original
@@ -204,6 +206,7 @@ function TagModal({ line, status, pendingOp, running, onRun, onAcknowledge, onCh
     return r.wstType === "%" ? (g * r.wastage) / 100 : r.wstType === "/gm" ? g * r.wastage : r.wastage;
   };
   const enteredG = useMemo(() => rows.reduce((s, r) => s + num(r.gross_wt), 0), [rows]);
+  const overweight = !byPiece && !!line && !checkTagWeight(rows.map((r) => r.gross_wt), line.pending_g_wt).ok;
   const qtyCheck = checkTagQuantity(qty, pending);
 
   async function save() {
@@ -224,6 +227,10 @@ function TagModal({ line, status, pendingOp, running, onRun, onAcknowledge, onCh
     }
     if (rows.length > pending) { message.error(`Only ${pending} piece(s) pending.`); return; }
     if (rows.some((r) => num(r.gross_wt) <= 0)) { message.error("Each piece needs a Gross Weight > 0."); return; }
+    // GM-012: never more gross weight than the line has left (zero tolerance). Checked
+    // before anything is stored or sent; the server enforces the same rule regardless.
+    const weight = checkTagWeight(rows.map((r) => r.gross_wt), line.pending_g_wt);
+    if (!weight.ok) { if (!showFailed(weight.message)) message.error(weight.message, 8); return; }
     {
       const done = await onRun({
         receipt_no: status.receipt_no, purchase_item_id: line.purchase_item_id,
@@ -315,7 +322,10 @@ function TagModal({ line, status, pendingOp, running, onRun, onAcknowledge, onCh
             ) : (
               <>
                 <span>Entering: <b>{rows.length}</b></span>
-                <span>Entered G.Wt: <b>{wt(enteredG)}</b> / Pending {wt(line.pending_g_wt)}</span>
+                <span style={overweight ? { color: "#D32F2F" } : undefined}>
+                  Entered G.Wt: <b>{wt(enteredG)}</b> / Pending {wt(line.pending_g_wt)}
+                  {overweight && " — more than is left to tag"}
+                </span>
               </>
             )}
           </Space>
@@ -505,6 +515,10 @@ export function ReceiptTaggingPage() {
       return false;
     }
     if (out.kind === "rejected") {
+      // GM-012: an overweight refusal is acknowledged in the Failed dialog (the counts
+      // were already refreshed by runTagOperation).
+      const failed = failedDialogMessage(out.error);
+      if (failed && showFailed(failed)) return false;
       const status403 = (out.error as { response?: { status?: number } } | null)?.response?.status === 403;
       message.error(status403
         ? "You do not have permission to tag inventory. Nothing was tagged. Ask an administrator for the 'Add inventory / products' permission."

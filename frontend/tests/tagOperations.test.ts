@@ -693,3 +693,42 @@ test("a 403 that is not the application envelope (e.g. a proxy) stays uncertain 
   assert.equal(classifyFailure(proxy403), "uncertain");
   assert.equal(classifyFailure(new HttpError(403, "<html>Forbidden</html>")), "uncertain");
 });
+
+// ================================================================== GM-012: overweight refusal, lock timeout
+// Backend body (POST /api/inventory/tag), raised under the purchase lock before anything
+// is written: 409 {code:"tag_weight_exceeded", message:"Cannot tag 5.000 g. Only 4.500 g
+// is available for tagging against this purchase.", details:{attempted_g, available_g,
+// idempotency_checked:true}}. A lock wait that ran out: 503 {code:"database_busy", ...}.
+const overweight = () => appError(409, "tag_weight_exceeded",
+  "Cannot tag 5.000 g. Only 4.500 g is available for tagging against this purchase.",
+  { attempted_g: "5.000", available_g: "4.500", idempotency_checked: true });
+const busy = () => appError(503, "database_busy",
+  "The system is busy with another save of the same records. Nothing was saved. Please try again in a moment.");
+
+test("overweight refusal: definitive on a first attempt, so the operation is cleared", async () => {
+  assert.equal(classifyFailure(overweight()), "definitive");
+  const s = sessionLike();
+  const out = await runWith(s.store, async () => { throw overweight(); });
+  assert.equal(out.kind, "rejected");
+  assert.equal(readPending(s.store, scope), null);
+});
+
+test("overweight refusal of a retry clears it too (the server checked the key under the lock)", async () => {
+  const r = await lostThenRetry(overweight());
+  assert.equal(r.retry.kind, "rejected");
+  assert.equal(readPending(r.s.store, scope), null);
+});
+
+test("an overweight refusal without the key-check marker never settles an earlier attempt", async () => {
+  const r = await lostThenRetry(appError(409, "tag_weight_exceeded", "Cannot tag 5.000 g."));
+  assert.equal(r.retry.kind, "uncertain");
+  assert.ok(readPending(r.s.store, scope));
+});
+
+test("a lock timeout (503 database_busy) keeps the operation for an identical retry", async () => {
+  assert.equal(classifyFailure(busy()), "uncertain");
+  const s = sessionLike();
+  const out = await runWith(s.store, async () => { throw busy(); });
+  assert.equal(out.kind, "uncertain");
+  assert.ok(readPending(s.store, scope));
+});

@@ -4,7 +4,7 @@ import dayjs from "dayjs";
 import { BRAND } from "@/theme";
 import { escapeHtml } from "@/core/html";
 import type { Product } from "./api";
-import { purchaseRateDisplay } from "./assetDisplay";
+import { purchaseRateDisplay, purchaseRateText } from "./assetDisplay";
 
 const wt = (v?: string) => Number(v ?? 0).toFixed(3);
 const money = (v?: string) => Number(v ?? 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -138,9 +138,13 @@ export function AssetDetails({ p }: { p: Product }) {
           item("Piece Rate", money(p.pcs_rate)),
           // A Piece asset's purchase cost IS its Piece Rate (shared rule, see assetDisplay);
           // gm and legacy / Non-Tag assets keep showing their purchase rate.
-          purchaseRateDisplay(p).perPiece
-            ? item("Purchase Rate", <span>{money(purchaseRateDisplay(p).amount)} <Typography.Text type="secondary">per piece (purchase Piece Rate)</Typography.Text></span>)
-            : item("Purchase Rate", money(purchaseRateDisplay(p).amount)),
+          // INV-015: same text as the Inventory List; the note says where the rate comes from.
+          item("Purchase Rate", (() => {
+            const unit = purchaseRateDisplay(p).unit;
+            const note = unit === "piece" ? "purchase Piece Rate"
+              : unit === "g_pure" ? "purchase Rate/Grm, per gram of pure weight" : null;
+            return <span>{purchaseRateText(p, money)}{note && <Typography.Text type="secondary"> ({note})</Typography.Text>}</span>;
+          })()),
           item("Wastage", `${Number(p.wastage)} ${p.wastage_type}`),
           item("MC", `${money(p.mc)} ${p.mc_type}`),
           item("Net MC", money(p.net_mc)),
@@ -234,7 +238,7 @@ export function printAsset(p: Product) {
     ${p.status === "voided" ? section("Void Information", row("Voided By", p.voided_by_name || "—") + row("Voided On", dtm(p.voided_at)) + row("Reason", p.void_reason || "—")) : ""}
     ${section("Purchase Information", row("Dealer", p.dealer?.name || "—") + row("Purchase / Order No", p.purchase_order_number || "—") + row("Product Type", p.product_type?.label || "—") + row("Category", p.category?.name || "—") + row("Subcategory", p.subcategory?.name || "—"))}
     ${section("Location & Quality", row("Floor", p.floor?.label || "—") + row("Section", p.section?.label || "—") + row("Transaction Type", txnLabel(p.transaction_type)) + row("Purity", p.purity?.label || "—") + row("HUID", p.huid || "—") + row("RFID", p.rfid_tag_number || "—"))}
-    ${section("Weight & Pricing", row("Pieces", p.pcs) + row("Gross Wt", pieceWt(p, p.gross_wt)) + row("Less Wt", pieceWt(p, p.less_wt)) + row("Net Wt", pieceWt(p, p.net_wt)) + row("Pure Wt", pieceWt(p, p.pure_wt)) + row("Piece Rate", money(p.pcs_rate)) + row("Wastage", Number(p.wastage) + " " + p.wastage_type) + row("MC", money(p.mc) + " " + p.mc_type) + row("Total Amount", "₹" + money(p.total_amount)))}
+    ${section("Weight & Pricing", row("Pieces", p.pcs) + row("Gross Wt", pieceWt(p, p.gross_wt)) + row("Less Wt", pieceWt(p, p.less_wt)) + row("Net Wt", pieceWt(p, p.net_wt)) + row("Pure Wt", pieceWt(p, p.pure_wt)) + row("Piece Rate", money(p.pcs_rate)) + row("Purchase Rate", purchaseRateText(p, money)) + row("Wastage", Number(p.wastage) + " " + p.wastage_type) + row("MC", money(p.mc) + " " + p.mc_type) + row("Total Amount", "₹" + money(p.total_amount)))}
   </body></html>`;
   const w = window.open("", "_blank");
   if (!w) return;
