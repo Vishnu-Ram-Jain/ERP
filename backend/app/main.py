@@ -4,9 +4,14 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.auth.router import router as auth_router
 from app.core.config import settings
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 
-from app.core.exceptions import AppError, app_error_handler, integrity_error_handler
+from app.core.exceptions import (
+    AppError,
+    app_error_handler,
+    database_error_handler,
+    integrity_error_handler,
+)
 from app.core.uploads import UploadSizeLimitMiddleware
 from app.modules.branches.router import router as branches_router
 from app.modules.customers.router import router as customers_router
@@ -47,6 +52,8 @@ app.add_middleware(UploadSizeLimitMiddleware)
 
 app.add_exception_handler(AppError, app_error_handler)
 app.add_exception_handler(IntegrityError, integrity_error_handler)
+# Lock timeouts -> 503 "database_busy" (nothing saved, retry); other DB errors re-raised.
+app.add_exception_handler(DBAPIError, database_error_handler)
 
 # Uploaded files are NOT served statically: they live in private storage and are
 # returned only by authenticated, permission-checked endpoints (app/core/uploads.py).

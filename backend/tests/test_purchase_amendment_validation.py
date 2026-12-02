@@ -8,6 +8,8 @@ history, audit entry or inventory update is written. A rejected amendment change
 nothing: purchase, lines, tagged pieces, history, audit log and Receipt Nos are compared
 row-for-row before and after.
 """
+import uuid
+
 import pytest
 
 from tests.test_purchase_lifecycle import _amend_body, _h, _line, _payload, _posted, _refs, _tag
@@ -263,14 +265,15 @@ async def test_history_records_only_accepted_amendments(client, admin_token):
     bad["items"][1]["pcs"] = 0
     assert (await _amend(client, h, posted["id"], bad)).status_code == 422
 
-    good = _amend_body(posted, invoice_no="INV-FIXED", reason="Dealer re-issued invoice")
+    fixed = f"INV-FIXED-{uuid.uuid4().hex[:8]}"
+    good = _amend_body(posted, invoice_no=fixed, reason="Dealer re-issued invoice")
     r = await _amend(client, h, posted["id"], good)
     assert r.status_code == 200 and r.json()["amendment_count"] == 1, r.text
     hist = (await client.get(f"/api/purchases/{posted['id']}/history", headers=h)).json()
     amend_rows = [x for x in hist if x["amendment_no"] > 0]
     assert {x["amendment_no"] for x in amend_rows} == {1}        # the rejected attempt used no number
     inv = next(x for x in amend_rows if x["field"] == "Invoice No")
-    assert (inv["old_value"], inv["new_value"], inv["reason"]) == ("INV-LC", "INV-FIXED", "Dealer re-issued invoice")
+    assert (inv["old_value"], inv["new_value"], inv["reason"]) == (posted["invoice_no"], fixed, "Dealer re-issued invoice")
     assert not any("BAD" in (x["new_value"] or "") for x in hist)
 
 

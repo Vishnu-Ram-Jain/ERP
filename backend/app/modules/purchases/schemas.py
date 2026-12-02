@@ -114,7 +114,8 @@ class PurchaseItemRow(BaseModel):
 
 # ---------- Header ----------
 class PurchaseBase(BaseModel):
-    invoice_no: str = ""
+    # Leading/trailing spaces are never part of a dealer invoice number (PUR-029).
+    invoice_no: Annotated[str, StringConstraints(strip_whitespace=True)] = ""
     dealer_id: int | None = None
     product_type_id: int | None = None
     received_type: str = "Direct Purchase"

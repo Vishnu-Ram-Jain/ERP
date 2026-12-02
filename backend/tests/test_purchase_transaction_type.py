@@ -62,7 +62,7 @@ def piece_line(c, pcs=4, rate="250", **kw):
 
 
 def payload(c, lines, **hdr):
-    return {"invoice_no": "TT-1", "dealer_id": c["dealer"], "product_type_id": c["silver"],
+    return {"invoice_no": f"TT-{uuid.uuid4().hex[:8]}", "dealer_id": c["dealer"], "product_type_id": c["silver"],
             "received_type": "Direct Purchase", "txn_type": "Metal", "txn_adjust_type": "Pure Wt",
             "business_model": "Credit", "cr_days": 0, "credit_date": "2026-11-20",
             "transaction_date": "2026-11-20", "bill_value_by": "Net Weight & Value",

@@ -410,6 +410,56 @@ async def _rerate_pieces(session: AsyncSession, purchase: Purchase, c: Change, a
     return res.rowcount or 0
 
 
+# ---------------------------------------------------------------- invoice uniqueness
+# PUR-029 (owner-confirmed 2026-12-01): a dealer's invoice number may be held by only one
+# purchase of that dealer. Drafts and posted purchases hold it; cancelled purchases and
+# deleted drafts release it. Comparison ignores leading/trailing spaces and letter case;
+# inner spaces and punctuation are significant. A blank invoice (drafts only) never
+# conflicts. A database unique index is deferred to the final clean-database step.
+INVOICE_RESERVING_STATUSES = (STATUS_DRAFT, STATUS_POSTED)
+
+
+class DuplicateInvoiceError(ConflictError):
+    code = "duplicate_invoice"
+
+
+def invoice_key(invoice_no: str | None) -> str:
+    """The one normalisation used to compare dealer invoice numbers."""
+    return (invoice_no or "").strip().casefold()
+
+
+def invoice_pair(purchase: Purchase) -> tuple[int | None, str]:
+    return purchase.dealer_id, invoice_key(purchase.invoice_no)
+
+
+async def ensure_invoice_unique(session: AsyncSession, purchase: Purchase) -> None:
+    """Refuse the save when another live draft/posted purchase of the same dealer holds
+    this invoice number.
+
+    Takes the dealer's write lock first, so concurrent saves of the same dealer are
+    serialised and the second one sees the first one's committed purchase (on SQLite
+    the database write lock; on PostgreSQL the dealer row lock). The lock writes
+    ``updated_at`` to itself, so the dealer row is not modified. Callers that also lock
+    the purchase take that lock BEFORE this one (lock order: purchase, then dealer)."""
+    key = invoice_key(purchase.invoice_no)
+    if not key or not purchase.dealer_id:
+        return
+    await lock_row(session, Dealer, purchase.dealer_id, "updated_at")
+    stmt = select(Purchase.invoice_no).where(
+        Purchase.dealer_id == purchase.dealer_id,
+        Purchase.is_deleted.is_(False),
+        Purchase.status.in_(INVOICE_RESERVING_STATUSES),
+    )
+    if purchase.id is not None:
+        stmt = stmt.where(Purchase.id != purchase.id)
+    if any(invoice_key(v) == key for v in (await session.execute(stmt)).scalars()):
+        shown = (purchase.invoice_no or "").strip()
+        raise DuplicateInvoiceError(
+            f"{shown} - Invoice Already Generated. Try Another",
+            details={"invoice_no": shown, "dealer_id": purchase.dealer_id},
+        )
+
+
 _HEADER_REFS = (("dealer_id", "Dealer", Dealer), ("product_type_id", "Product Type", ProductType),
                 ("tax_detail_id", "Tax Details", Tax))
 _LINE_REFS = (("hsn_id", "HSN", HsnCode), ("category_id", "Category", ProductCategory),

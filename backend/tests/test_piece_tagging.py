@@ -69,7 +69,7 @@ async def test_four_bangles_become_four_assets_and_the_purchase_stays_1000(clien
     r = await _receipt(client, h, p["receipt_no"])
     assert r.status_code == 200, r.text
     rs = r.json()
-    assert (rs["purchase_id"], rs["invoice_no"], rs["dealer"]["id"]) == (p["id"], "TT-1", c["dealer"])
+    assert (rs["purchase_id"], rs["invoice_no"], rs["dealer"]["id"]) == (p["id"], p["invoice_no"], c["dealer"])
     assert rs["product_type_id"] == c["silver"]
     rl = rs["lines"][0]
     assert rl["transaction_type"] == "piece"
@@ -93,7 +93,7 @@ async def test_four_bangles_become_four_assets_and_the_purchase_stays_1000(clien
         assert (a["transaction_type"], a["pcs"], a["pcs_rate"], a["total_amount"]) == ("piece", 1, "250.00", "250.00")
         assert (D(a["gross_wt"]), D(a["net_wt"]), D(a["pure_wt"]), a["purity"]) == (0, 0, 0, None)
         assert (a["purchase_item_id"], a["purchase_id"], a["receipt_number"]) == (line["id"], p["id"], p["receipt_no"])
-        assert (a["dealer"]["id"], a["purchase_order_number"], a["status"]) == (c["dealer"], "TT-1", "in_stock")
+        assert (a["dealer"]["id"], a["purchase_order_number"], a["status"]) == (c["dealer"], p["invoice_no"], "in_stock")
         assert (a["category"]["id"], a["subcategory"]["id"]) == (c["cat"], c["sub"])
         assert a["mc_type"] == "/pcs"
     assert sum(asset_values) == D("1000.00")   # the pieces add up to the line value

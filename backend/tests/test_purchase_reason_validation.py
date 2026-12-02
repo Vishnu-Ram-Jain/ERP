@@ -5,6 +5,8 @@ afterwards, so a reason of only spaces cancelled or amended a purchase with an e
 stored reason. A rejected request must change nothing; an accepted one stores the
 trimmed reason (purchase, change history and audit log).
 """
+import uuid
+
 import pytest
 from sqlalchemy import text
 
@@ -93,7 +95,8 @@ async def test_amend_rejects_reasons_without_5_to_500_meaningful_chars(client, a
 async def test_amend_accepts_and_stores_the_trimmed_reason(client, admin_token, sent, stored):
     h = _h(admin_token)
     posted = await _tagged_purchase(client, h)
-    body = _amend_body(posted, invoice_no="INV-REASON-OK", reason=sent)
+    inv_ok = f"INV-REASON-OK-{uuid.uuid4().hex[:8]}"  # unique per run (PUR-029)
+    body = _amend_body(posted, invoice_no=inv_ok, reason=sent)
     r = await client.put(f"/api/purchases/{posted['id']}/amend", headers=h, json=body)
     assert r.status_code == 200, r.text
     amend_rows = [x for x in await _history(client, h, posted["id"]) if x["amendment_no"] >= 1]
@@ -101,4 +104,4 @@ async def test_amend_accepts_and_stores_the_trimmed_reason(client, admin_token, 
     audit = await _audit(posted["id"], "amend")
     assert len(audit) == 1 and f'"reason": "{stored}"' in audit[0]["after"]
     pieces = (await _snapshot(posted["id"]))["products"]
-    assert all(p["purchase_order_number"] == "INV-REASON-OK" for p in pieces)  # propagation unchanged
+    assert all(p["purchase_order_number"] == inv_ok for p in pieces)  # propagation unchanged

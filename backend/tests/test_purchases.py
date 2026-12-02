@@ -1,4 +1,6 @@
 """Tests for the Dealer Purchase module."""
+import uuid
+
 import pytest
 
 from tests._required import dealer_required
@@ -36,7 +38,7 @@ async def _refs(client, h):
 async def _payload(client, h):
     silver, dealer, igst3, cat, section = await _refs(client, h)
     return {
-        "invoice_no": "INV-900", "dealer_id": dealer, "product_type_id": silver,
+        "invoice_no": f"INV-900-{uuid.uuid4().hex[:8]}", "dealer_id": dealer, "product_type_id": silver,
         "received_type": "Direct Purchase", "txn_type": "Metal",
         "txn_adjust_type": "Pure Wt With Mc(Value)", "business_model": "Credit",
         "cr_days": 30, "transaction_date": "2026-02-02", "credit_date": "2026-02-02",

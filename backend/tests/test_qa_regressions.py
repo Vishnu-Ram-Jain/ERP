@@ -47,7 +47,7 @@ def _line(c, pcs=10, gross="100", purity="92.5", **kw):
 
 
 def _payload(c, lines=None, **hdr):
-    return {"invoice_no": "RG-1", "dealer_id": c["dealer"], "product_type_id": c["types"]["Silver"],
+    return {"invoice_no": f"RG-{uuid.uuid4().hex[:8]}", "dealer_id": c["dealer"], "product_type_id": c["types"]["Silver"],
             "received_type": "Direct Purchase", "txn_type": "Metal", "business_model": "Credit",
             "cr_days": 0, "credit_date": "2026-09-30", "transaction_date": "2026-09-30",
             "bill_value_by": "Net Weight & Value", "current_rate": "90",

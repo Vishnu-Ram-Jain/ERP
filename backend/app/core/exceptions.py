@@ -53,6 +53,38 @@ async def integrity_error_handler(_request: Request, exc) -> JSONResponse:
     )
 
 
+# Lock waits that ran out: SQLite's busy timeout ("database is locked"/"busy") and
+# PostgreSQL lock_not_available, deadlock_detected and serialization_failure.
+_LOCK_SQLSTATES = {"55P03", "40P01", "40001"}
+
+
+def is_lock_timeout(exc) -> bool:
+    orig = getattr(exc, "orig", None)
+    state = getattr(orig, "sqlstate", None) or getattr(orig, "pgcode", None)
+    if state in _LOCK_SQLSTATES:
+        return True
+    text = str(orig if orig is not None else exc).lower()
+    return "database is locked" in text or "database table is locked" in text or "database is busy" in text
+
+
+async def database_error_handler(_request: Request, exc) -> JSONResponse:
+    """A write that could not get its lock in time (another save of the same records was
+    still running). The transaction was rolled back, so nothing was saved; the caller
+    may simply retry. Any other database error is re-raised unchanged (a real 500)."""
+    if not is_lock_timeout(exc):
+        raise exc
+    return JSONResponse(
+        status_code=503,
+        headers={"Retry-After": "2"},
+        content={
+            "code": "database_busy",
+            "message": "The system is busy with another save of the same records. Nothing was "
+                       "saved. Please try again in a moment.",
+            "details": {},
+        },
+    )
+
+
 async def app_error_handler(_request: Request, exc: AppError) -> JSONResponse:
     return JSONResponse(
         status_code=exc.status_code,

@@ -42,7 +42,7 @@ def _line(cat, section, pcs=10, gross="100", **kw):
 async def _payload(client, h, lines=None):
     silver, dealers, cats, sections = await _refs(client, h)
     return {
-        "invoice_no": "INV-LC", "dealer_id": dealers[0]["id"], "product_type_id": silver,
+        "invoice_no": f"INV-LC-{uuid.uuid4().hex[:8]}", "dealer_id": dealers[0]["id"], "product_type_id": silver,
         "received_type": "Direct Purchase", "txn_type": "Metal", "business_model": "Credit",
         "cr_days": 0, "transaction_date": "2026-06-10", "credit_date": "2026-06-10", "bill_value_by": "Net Weight & Value",
         "current_rate": "90",
@@ -274,14 +274,15 @@ async def test_new_line_appended_with_new_id(client, admin_token):
 async def test_amendment_is_field_audited_with_reason(client, admin_token):
     h = _h(admin_token)
     posted = await _posted(client, h)
-    body = _amend_body(posted, invoice_no="INV-LC-FIXED", reason="Dealer re-issued invoice")
+    fixed = f"INV-LC-FIXED-{uuid.uuid4().hex[:8]}"
+    body = _amend_body(posted, invoice_no=fixed, reason="Dealer re-issued invoice")
     body["items"][0]["pcs"] = 11
     r = await client.put(f"/api/purchases/{posted['id']}/amend", headers=h, json=body)
     assert r.status_code == 200, r.text
     assert r.json()["amendment_count"] == 1
     hist = (await client.get(f"/api/purchases/{posted['id']}/history", headers=h)).json()
     inv = next(x for x in hist if x["field"] == "Invoice No")
-    assert inv["old_value"] == "INV-LC" and inv["new_value"] == "INV-LC-FIXED"
+    assert inv["old_value"] == posted["invoice_no"] and inv["new_value"] == fixed
     assert inv["reason"] == "Dealer re-issued invoice" and inv["changed_by_name"]
     qty = next(x for x in hist if x["field"] == "Qty (Pcs)")
     assert (qty["old_value"], qty["new_value"], qty["line_no"]) == ("10", "11", 1)

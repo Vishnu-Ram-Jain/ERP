@@ -19,6 +19,7 @@ stale state), so they genuinely exercise the lock and not just ``ensure_can``.
 import asyncio
 import contextvars
 import time
+import uuid
 
 import pytest
 
@@ -26,6 +27,9 @@ from app.modules.purchases import lifecycle
 from tests.test_purchase_lifecycle import _amend_body, _h, _payload, _posted, _tag
 
 pytestmark = pytest.mark.asyncio
+
+# A per-run invoice: amendments to one fixed number would collide (PUR-029).
+AMENDED = f"AMENDED-FIRST-{uuid.uuid4().hex[:8]}"
 
 _role: contextvars.ContextVar[str | None] = contextvars.ContextVar("lock_role", default=None)
 HOLD_SECONDS = 0.6  # well under SQLite's 5 s busy timeout
@@ -97,8 +101,8 @@ def gate(monkeypatch):
 
 
 # ------------------------------------------------------------------ helpers
-async def _draft(client, h, invoice="INV-RACE"):
-    payload = {**await _payload(client, h), "invoice_no": invoice}
+async def _draft(client, h, invoice=None):
+    payload = {**await _payload(client, h), "invoice_no": invoice or f"INV-RACE-{uuid.uuid4().hex[:8]}"}
     r = await client.post("/api/purchases", headers=h, json=payload)
     assert r.status_code == 201, r.text
     return (await client.get(f"/api/purchases/{r.json()['id']}", headers=h)).json()
@@ -266,18 +270,18 @@ async def test_amend_in_flight_then_cancel_reverses_the_amended_purchase(client,
     posted, tags = await _posted_with_tags(client, h)
     pid = posted["id"]
     amend = client.put(f"/api/purchases/{pid}/amend", headers=h,
-                       json=_amend_body(posted, invoice_no="AMENDED-FIRST"))
+                       json=_amend_body(posted, invoice_no=AMENDED))
 
     ra, rb, early = await gate.race(amend, _cancel(client, h, pid))
     gate.assert_serialised(early)
 
     assert ra.status_code == 200 and rb.status_code == 200, (ra.text, rb.text)
     d = rb.json()
-    assert d["status"] == "cancelled" and d["invoice_no"] == "AMENDED-FIRST"
+    assert d["status"] == "cancelled" and d["invoice_no"] == AMENDED
     hist = sorted(await _history(client, h, pid), key=lambda x: x["id"])
     amend_ids = [x["id"] for x in hist if x["field"] == "Invoice No"]
     cancel_ids = [x["id"] for x in hist if x["change_type"] == "cancel"]
     assert len(amend_ids) == 1 and len(cancel_ids) == 1 and amend_ids[0] < cancel_ids[0]
     for tag in tags:  # amendment reached the pieces, then cancel reversed them
         a = await _asset(client, h, tag)
-        assert a["status"] == "reversed" and a["purchase_order_number"] == "AMENDED-FIRST"
+        assert a["status"] == "reversed" and a["purchase_order_number"] == AMENDED

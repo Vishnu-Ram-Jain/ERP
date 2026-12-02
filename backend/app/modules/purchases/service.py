@@ -395,6 +395,8 @@ async def create_purchase(
     lifecycle.reconcile(purchase, data, {}, locked=False)
     lifecycle.validate_pricing(purchase)
     await _recompute(session, purchase)
+    # PUR-029: under the dealer lock, before the purchase is written.
+    await lifecycle.ensure_invoice_unique(session, purchase)
     session.add(purchase)
     await session.flush()
     await record_audit(
@@ -415,9 +417,13 @@ async def update_draft(
     await lifecycle.validate_master_references(session, purchase, data)
     tagged = await lifecycle.tagged_for(session, purchase)
     await lifecycle.validate_classification(session, purchase, data, tagged)
+    pair_before = lifecycle.invoice_pair(purchase)
     lifecycle.reconcile(purchase, data, tagged, locked=False)
     lifecycle.validate_pricing(purchase)
     await _recompute(session, purchase)
+    if lifecycle.invoice_pair(purchase) != pair_before:
+        # PUR-029: purchase lock (taken by load) first, then the dealer lock.
+        await lifecycle.ensure_invoice_unique(session, purchase)
     purchase.updated_by = actor_user_id
     await record_audit(
         session, actor_user_id=actor_user_id, action="update",
@@ -438,6 +444,8 @@ async def post_purchase(
     # Serialise Receipt No issuance per branch: without this, simultaneous posts read
     # the same max sequence and collide on the unique constraint.
     await lock_row(session, Branch, purchase.branch_id, "code")
+    # PUR-029: posting re-checks the invoice under the dealer lock (taken last).
+    await lifecycle.ensure_invoice_unique(session, purchase)
     receipt_no = await _next_receipt_no(session, branch_code, purchase.transaction_date)
     await lifecycle.post(session, purchase, actor=actor_user_id, receipt_no=receipt_no)
     await record_audit(
@@ -458,11 +466,15 @@ async def amend_purchase(
     tagged = await lifecycle.tagged_for(session, purchase)
     before = lifecycle.snapshot_totals(purchase)
     await lifecycle.validate_classification(session, purchase, data, tagged)
+    pair_before = lifecycle.invoice_pair(purchase)
     changes = lifecycle.reconcile(purchase, data, tagged, locked=True)
     if not changes:
         raise ValidationError("No changes to amend.")
     lifecycle.validate_pricing(purchase)
     await _recompute(session, purchase)
+    if lifecycle.invoice_pair(purchase) != pair_before:
+        # PUR-029: purchase lock (taken by load) first, then the dealer lock.
+        await lifecycle.ensure_invoice_unique(session, purchase)
     # R6: the amended purchase must still satisfy every posting rule. Checked on the
     # final state, before any history, audit or inventory change is written.
     await lifecycle.validate_amended_state(session, purchase)

@@ -1,4 +1,6 @@
 """Tests for receipt-based inventory tagging."""
+import uuid
+
 import pytest
 
 from tests._required import dealer_required
@@ -28,7 +30,7 @@ async def _make_purchase(client, h, *, pcs=10, gross="100.000"):
     subs = (await client.get("/api/product-subcategories", headers=h)).json()
     dealer = await _ensure_dealer(client, h)
     payload = {
-        "invoice_no": "INV-TAG", "dealer_id": dealer, "product_type_id": silver,
+        "invoice_no": f"INV-TAG-{uuid.uuid4().hex[:8]}", "dealer_id": dealer, "product_type_id": silver,
         "received_type": "Direct Purchase", "txn_type": "Metal", "business_model": "Credit",
         "cr_days": 0, "transaction_date": "2026-02-02", "credit_date": "2026-02-02", "bill_value_by": "Net Weight & Value",
         "current_rate": "90", "tds_applicable_amt": "0",
