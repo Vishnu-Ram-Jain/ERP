@@ -463,6 +463,8 @@ async def _tag_items(
             floor_id=line.section.floor_id if line.section else None,  # floor of that section
             inward_type_id=req.inward_type_id,
             dealer_id=purchase.dealer_id, purchase_order_number=purchase.invoice_no,
+            # INV-015: the line's Rate/Grm (per gram of pure weight), inherited at tagging.
+            purchase_rate=money(line.rate_per_gram),
             pcs=1, pcs_rate=money(item.piece_rate),
             gross_wt=_q(gross, _WT_Q), less_wt=_ZERO,
             net_wt=_q(net, _WT_Q), pure_wt=_q(pure, _WT_Q), avail_wt=_q(net, _WT_Q),

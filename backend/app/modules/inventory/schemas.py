@@ -98,6 +98,9 @@ class ProductListRow(BaseModel):
     receipt_number: str = ""
     # "piece" | "gm" (inherited from the purchase line); null = direct entry / legacy.
     transaction_type: str | None = None
+    # The purchase line a receipt-tagged asset came from; null for a Non-Tag (direct)
+    # entry. With transaction_type it decides the Purchase Rate unit (INV-015).
+    purchase_item_id: int | None = None
     inward_date: dt.date | None
     age_days: int = 0
     name: str
@@ -141,7 +144,6 @@ class ProductListRow(BaseModel):
 
 
 class ProductDetail(ProductListRow):
-    purchase_item_id: int | None = None
     # Resolved live from the linked purchase line (source of truth).
     purchase_id: int | None = None
     purchase_line_no: int | None = None

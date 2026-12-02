@@ -24,7 +24,7 @@ import datetime as dt
 from dataclasses import dataclass
 from decimal import Decimal
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -341,6 +341,9 @@ async def propagate_to_inventory(
         elif (c.item is not None and c.field == "piece_rate"
               and c.item.transaction_type == pricing.PIECE):
             touched += await _rerate_pieces(session, purchase, c, actor)
+        elif (c.item is not None and c.field == "rate_per_gram"
+              and c.item.transaction_type != pricing.PIECE):
+            touched += await _rerate_weight_assets(session, purchase, c, actor)
         elif c.item is not None and c.field == "section_id":
             new_section = await session.get(ProductSection, c.new) if c.new else None
             res = await session.execute(
@@ -405,6 +408,55 @@ async def _rerate_pieces(session: AsyncSession, purchase: Purchase, c: Change, a
             entity_type="product", entity_id=r.id,
             before={"tag": r.tag_number, "pcs_rate": str(r.pcs_rate), "total_amount": str(r.total_amount)},
             after={"pcs_rate": str(new_rate), "total_amount": str(new_rate),
+                   "receipt_no": purchase.receipt_no, "line_no": c.item.line_no},
+        )
+    return res.rowcount or 0
+
+
+async def _rerate_weight_assets(session: AsyncSession, purchase: Purchase, c: Change,
+                                actor: int | None) -> int:
+    """Carry an amended Rate/Grm to the eligible assets of that gm (or legacy) line.
+
+    The asset's Purchase Rate is the line's Rate/Grm — a rate per gram of pure weight —
+    stored at tagging (INV-015). Only that stored rate changes: the asset's Pcs Rate,
+    MC, H/M and Total Amount are its own tagging values and are never recalculated.
+    Eligible = live, in stock (``RERATE_STATUSES``) and still holding the OLD rate, like
+    ``_rerate_pieces``; voided, reversed and any later state keep their historical
+    rate. Each re-rated asset gets its own audit entry (old -> new)."""
+    old_rate = money(c.old)
+    new_rate = money(c.new)
+    rows = (
+        await session.execute(
+            select(Product.id, Product.tag_number, Product.status, Product.purchase_rate)
+            .where(
+                Product.purchase_item_id == c.item.id,
+                Product.is_deleted.is_(False),
+                or_(Product.transaction_type.is_(None), Product.transaction_type != pricing.PIECE),
+            )
+            .order_by(Product.id)
+        )
+    ).all()
+    eligible = [r for r in rows if r.status in RERATE_STATUSES
+                and money(r.purchase_rate) == old_rate]
+    if not eligible:
+        return 0
+    # Compare-and-set: re-checks status and rate in the UPDATE itself.
+    res = await session.execute(
+        update(Product)
+        .where(
+            Product.id.in_([r.id for r in eligible]),
+            Product.status.in_(RERATE_STATUSES),
+            Product.purchase_rate == old_rate,
+        )
+        .values(purchase_rate=new_rate, updated_by=actor)
+        .execution_options(synchronize_session=False)
+    )
+    for r in eligible:
+        await record_audit(
+            session, actor_user_id=actor, action="purchase_rate_amend",
+            entity_type="product", entity_id=r.id,
+            before={"tag": r.tag_number, "purchase_rate": str(r.purchase_rate)},
+            after={"purchase_rate": str(new_rate), "unit": "per gram (pure)",
                    "receipt_no": purchase.receipt_no, "line_no": c.item.line_no},
         )
     return res.rowcount or 0
