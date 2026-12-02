@@ -328,6 +328,7 @@ def line(detail, n):
 # ================================================================== A. PURCHASES
 def section_purchases(A):
     M = "Purchase"
+    S = STATE
 
     @case("PUR-001", M, "Create a new gm purchase (draft)", "QA dealer/category; gm line 2 pcs 10.000 g 92.5%",
           "201; status draft; no Receipt No; line transaction_type 'gm'; values computed server-side")
@@ -571,7 +572,7 @@ def section_purchases(A):
         for tt in ("Value", "Metal"):
             for bm in ("Credit", "Cash and Carry"):
                 for adj in ("Bill Value", "Bill Value With Tax"):
-                    r = create(A, header(f"P027-{tt[0]}{bm[0]}{adj[-3:]}", [piece_line(1, "10")], txn_type=tt,
+                    r = create(A, header(f"P027-{tt[0]}{'Cr' if bm == 'Credit' else 'CC'}{adj[-3:]}", [piece_line(1, "10")], txn_type=tt,
                                          business_model=bm, txn_adjust_type=adj))
                     p = A.post(f"/purchases/{r.body['id']}/post") if r.status_code == 201 else None
                     good = r.status_code == 201 and p is not None and p.status_code == 200 and p.body["txn_adjust_type"] == adj
@@ -587,22 +588,90 @@ def section_purchases(A):
         r = create(A, header("P028", [piece_line(1, "10")], txn_type="Value", txn_adjust_type="Pure Wt"))
         return r.status_code == 422 and "not available" in str(r.body), short(r), "http log P028"
 
-    def _pur029():
-        a = create(A, header("P029", [piece_line(1, "10")]))
-        b = create(A, header("P029", [piece_line(1, "10")]))
-        pa = A.post(f"/purchases/{a.body['id']}/post"); pb = A.post(f"/purchases/{b.body['id']}/post")
-        for p in (pa, pb):
-            if p.status_code == 200:
-                STATE["created"].setdefault("receipts", []).append(p.body["receipt_no"])
-        record("PUR-029", M, "Duplicate dealer invoice number", f"Two purchases, same QA dealer, Invoice No {RUN}-P029",
-               "Undefined — no uniqueness rule exists for dealer invoice numbers (code or docs)",
-               f"Both saved and posted: {pa.status_code} {pa.body.get('receipt_no')} / {pb.status_code} {pb.body.get('receipt_no')} (duplicates allowed)",
-               "BLOCKED", f"purchase ids {a.body['id']}, {b.body['id']}",
-               "BLOCKED — BUSINESS RULE CLARIFICATION REQUIRED: should one dealer's invoice number be accepted twice?")
-    try:
-        _pur029()
-    except Exception as e:  # noqa: BLE001
-        record("PUR-029", M, "Duplicate dealer invoice number", "-", "-", f"Harness exception {e}", "BLOCKED", traceback.format_exc()[-800:])
+    # ---- PUR-029 (owner-confirmed 2026-12-01): one invoice number per dealer.
+    dup_msg = "{} - Invoice Already Generated. Try Another"
+
+    def is_dup(r, shown):
+        return (r.status_code == 409 and r.body.get("code") == "duplicate_invoice"
+                and r.body.get("message") == dup_msg.format(shown))
+
+    def pair_rows(dealer, inv):
+        key = inv.strip().casefold()
+        rows = qa("select invoice_no from purchases where dealer_id=? and is_deleted=0 and status in ('draft','posted')", dealer)
+        return sum(1 for (v,) in rows if (v or "").strip().casefold() == key)
+
+    @case("PUR-029", M, "Duplicate dealer invoice number is rejected (same dealer)",
+          f"Dealer A purchase {RUN}-P029 posted; a second purchase with the same dealer and invoice",
+          "Second save 409 duplicate_invoice '<invoice> - Invoice Already Generated. Try Another'; nothing saved")
+    def _():
+        inv = f"{RUN}-P029"
+        first = create_posted(A, "P029", [piece_line(1, "10")])
+        before = q1("select count(*) from purchases")[0]
+        r = create(A, header("P029", [piece_line(1, "10")]))
+        ok = first["invoice_no"] == inv and is_dup(r, inv) and q1("select count(*) from purchases")[0] == before
+        return ok, f"first {first['receipt_no']}; second {short(r)}; rows for pair {pair_rows(S['dealer_a'], inv)}", "http log P029"
+
+    @case("PUR-033", M, "Same invoice number for a different dealer is accepted",
+          f"{RUN}-P029 held by Dealer A", "Dealer B, same invoice: 201 and posts 200")
+    def _():
+        inv = f"{RUN}-P029"
+        r = create(A, header("P029", [piece_line(1, "10")], dealer_id=S["dealer_b"]))
+        p = A.post(f"/purchases/{r.body['id']}/post") if r.status_code == 201 else None
+        if p is not None and p.status_code == 200:
+            STATE["created"].setdefault("receipts", []).append(p.body["receipt_no"])
+        ok = r.status_code == 201 and p is not None and p.status_code == 200 and pair_rows(S["dealer_b"], inv) == 1
+        return ok, f"create {short(r)}; post {short(p) if p is not None else '-'}", "http log P029 (dealer B)"
+
+    @case("PUR-034", M, "Invoice comparison ignores letter case and outer spaces, not inner spaces",
+          f"{RUN}-P034 saved with outer spaces", "Stored trimmed; '  <lower case>  ' rejected (409); inner-space variant accepted")
+    def _():
+        inv = f"{RUN}-P034"
+        a = create(A, header("P034", [piece_line(1, "10")], invoice_no=f"   {inv}   "))
+        b = create(A, header("P034", [piece_line(1, "10")], invoice_no=f"  {inv.lower()} "))
+        spaced = inv.replace("-P034", " P034")
+        c = create(A, header("P034", [piece_line(1, "10")], invoice_no=spaced))
+        ok = (a.status_code == 201 and a.body["invoice_no"] == inv and is_dup(b, inv.lower())
+              and c.status_code == 201 and pair_rows(S["dealer_a"], inv) == 1)
+        return ok, f"outer spaces {short(a)} stored {a.body.get('invoice_no')!r}; lower case {short(b)}; inner space {short(c)}", "http log P034"
+
+    @case("PUR-035", M, "Simultaneous saves of one dealer/invoice pair (true parallel HTTP)",
+          f"4 concurrent creates of {RUN}-P035 (case/space variants), Dealer A",
+          "Exactly one 201, three 409 duplicate_invoice; one purchase holds the pair", method="Live concurrent API")
+    def _():
+        inv = f"{RUN}-P035"
+        variants = [inv, f" {inv.lower()} ", inv.upper(), f"{inv}  "]
+
+        async def go():
+            async with httpx.AsyncClient(timeout=60) as c:
+                h = {"Authorization": f"Bearer {A.token}"}
+                t = []
+
+                async def one(v):
+                    t0 = time.time()
+                    r = await c.post(f"{BASE}/purchases", headers=h, json=header("P035", [piece_line(1, "10")], invoice_no=v))
+                    t.append((t0, time.time()))
+                    return r
+                return await asyncio.gather(*[one(v) for v in variants]), t
+        rs, t = asyncio.run(go())
+        overlap = max(a for a, _ in t) < min(b for _, b in t)
+        for r in rs:
+            if r.status_code == 201:
+                STATE["created"].setdefault("purchases", []).append(r.json()["id"])
+        sts = sorted(r.status_code for r in rs)
+        codes = sorted({r.json().get("code") for r in rs if r.status_code == 409})
+        ok = sts == [201, 409, 409, 409] and codes == ["duplicate_invoice"] and pair_rows(S["dealer_a"], inv) == 1
+        return ok, f"statuses {sts}; codes {codes}; rows for pair {pair_rows(S['dealer_a'], inv)}; all requests in flight together={overlap}", "http log P035"
+
+    @case("PUR-036", M, "A cancelled purchase releases its invoice number",
+          f"{RUN}-P036 posted then cancelled", "New purchase with the same dealer and invoice: 201")
+    def _():
+        inv = f"{RUN}-P036"
+        p = create_posted(A, "P036", [piece_line(1, "10")])
+        held = create(A, header("P036", [piece_line(1, "10")]))
+        x = A.post(f"/purchases/{p['id']}/cancel", json={"reason": f"{RUN} entered twice"})
+        r = create(A, header("P036", [piece_line(1, "10")]))
+        ok = is_dup(held, inv) and x.status_code == 200 and r.status_code == 201 and pair_rows(S["dealer_a"], inv) == 1
+        return ok, f"while posted {short(held)}; cancel {x.status_code}; after cancel {short(r)}", "http log P036"
 
     @case("PUR-030", M, "Operations on a cancelled purchase", "Posted purchase cancelled with a reason",
           "PUT, post, amend, delete and a second cancel all 409; record kept")
@@ -1018,13 +1087,25 @@ def section_gm_tagging(A, C):
             outs.append(r.status_code)
         return outs == [422] * 4 and n_products(GA) == 2, f"statuses {outs}; live pieces {n_products(GA)}", "http log"
 
-    @case("GM-004", M, "Overweight beyond the 0.050 g tolerance is a soft warning", "pending 7.655 g; tag 1 piece of 8.000 g",
-          "201; piece created; warnings[] says tagged weight 30.345g exceeds 30.000g")
+    @case("GM-004", M, "Overweight gm tagging is rejected (GM-012, zero tolerance)", "pending 7.655 g; tag 1 piece of 8.000 g",
+          "409 tag_weight_exceeded 'Cannot tag 8.000 g. Only 7.655 g is available for tagging against this purchase.'; "
+          "nothing created; no key record; refusal carries idempotency_checked")
     def _():
         r, k, _ = tag(C, GR, GA, items=[{"gross_wt": "8.000"}])
-        w = r.body.get("warnings") or []
-        ok = r.status_code == 201 and len(w) == 1 and "30.345" in w[0]
-        return ok, f"{short(r)}; warnings {w}", f"key {k}"
+        ok = (r.status_code == 409 and r.body.get("code") == "tag_weight_exceeded"
+              and r.body.get("message") == "Cannot tag 8.000 g. Only 7.655 g is available for tagging against this purchase."
+              and (r.body.get("details") or {}).get("idempotency_checked") is True
+              and n_products(GA) == 2 and n_records(k) == 0)
+        return ok, f"{short(r)}; live pieces {n_products(GA)}; key records {n_records(k)}", f"key {k}"
+
+    @case("GM-015", M, "Weight within the remaining purchased limit is accepted", "pending 7.655 g; tag exactly 7.655 g",
+          "201; line 3/3, tagged 30.000 g, pending 0.000 g; no warning")
+    def _():
+        r, k, _ = tag(C, GR, GA, items=[{"gross_wt": "7.655"}])
+        ln = r.body.get("line") or {}
+        ok = (r.status_code == 201 and r.body.get("warnings") == [] and ln.get("pending_qty") == 0
+              and D(ln.get("tagged_g_wt", 0)) == D("30.000") and D(ln.get("pending_g_wt", 1)) == D("0.000"))
+        return ok, f"{short(r)}; tagged_g {ln.get('tagged_g_wt')} pending_g {ln.get('pending_g_wt')}", f"key {k}"
 
     @case("GM-005", M, "More weight items than pending pieces", "gm line fully tagged (3/3)", "409 'Only 0 piece(s) pending'")
     def _():
@@ -1055,15 +1136,55 @@ def section_gm_tagging(A, C):
         ok = r.status_code == 201 and all("-PC-" in c["tag_number"] and D(c["pcs_rate"]) == 75 for c in r.body["created"])
         return ok, f"{short(r)}; {[c['tag_number'] for c in r.body['created']]}", f"key {k}"
 
-    @case("GM-010", M, "gm void and retag", "gm line fully tagged",
-          "void 204 -> pending 1 & pending_g up by that weight; retag 1 piece 201 with a new tag")
+    @case("GM-010", M, "gm void releases its weight; retag within it", "gm line fully tagged (30.000 g)",
+          "void 204 -> pending 1, tagged 22.345 g, pending_g 7.655 g; 7.656 g refused; retag 7.600 g 201")
     def _():
         pid = q1("select id from products where purchase_item_id=? and is_deleted=0 order by id desc limit 1", GA)[0]
         x = C.delete(f"/inventory/{pid}", params={"reason": f"{RUN} gm void"})
         ln = C.get(f"/inventory/receipt/{GR}").body["lines"][0]
+        over, _, _ = tag(C, GR, GA, items=[{"gross_wt": "7.656"}])
         r, k, _ = tag(C, GR, GA, items=[{"gross_wt": "7.600"}])
-        ok = x.status_code == 204 and ln["pending_qty"] == 1 and D(ln["tagged_g_wt"]) == D("22.345") and r.status_code == 201 and r.body["line"]["pending_qty"] == 0
-        return ok, f"void {x.status_code}; after void pending {ln['pending_qty']} tagged_g {ln['tagged_g_wt']}; retag {short(r)}", f"product {pid}"
+        ok = (x.status_code == 204 and ln["pending_qty"] == 1 and D(ln["tagged_g_wt"]) == D("22.345")
+              and D(ln["pending_g_wt"]) == D("7.655") and over.status_code == 409
+              and over.body.get("code") == "tag_weight_exceeded" and r.status_code == 201 and r.body["line"]["pending_qty"] == 0)
+        return ok, (f"void {x.status_code}; after void pending {ln['pending_qty']} tagged_g {ln['tagged_g_wt']} "
+                    f"pending_g {ln['pending_g_wt']}; 7.656 g {short(over)}; retag {short(r)}"), f"product {pid}"
+
+    @case("GM-016", M, "Simultaneous gm taggings that together exceed the available weight (true parallel HTTP)",
+          "new gm line 12.000 g / 6 pcs, 7.500 g tagged; two concurrent requests of 3.000 g (different keys)",
+          "Exactly one 201 and one 409 tag_weight_exceeded 'Only 1.500 g is available'; tagged 10.500 g <= 12.000 g",
+          method="Live concurrent API")
+    def _():
+        w = create_posted(C, "G-CONC", [gm_line(6, "12.000")])
+        WR, WL = w["receipt_no"], w["items"][0]["id"]
+        first, _, _ = tag(C, WR, WL, items=[{"gross_wt": "7.500"}])
+        ka, kb = new_key("wa"), new_key("wb")
+        body = {"receipt_no": WR, "purchase_item_id": WL, "items": [{"gross_wt": "3.000"}]}
+
+        async def go():
+            async with httpx.AsyncClient(timeout=60) as c:
+                h = {"Authorization": f"Bearer {C.token}"}
+                t = []
+
+                async def one(key):
+                    t0 = time.time()
+                    r = await c.post(f"{BASE}/inventory/tag", json=body, headers={**h, "Idempotency-Key": key})
+                    t.append((t0, time.time()))
+                    return r
+                return await asyncio.gather(one(ka), one(kb)), t
+        rs, t = asyncio.run(go())
+        overlap = max(a for a, _ in t) < min(b for _, b in t)
+        for r in rs:
+            if r.status_code == 201:
+                STATE["created"].setdefault("tags", []).extend(c["tag_number"] for c in r.json()["created"])
+        sts = sorted(r.status_code for r in rs)
+        refused = [r.json() for r in rs if r.status_code == 409]
+        tagged_g = D(str(q1("select coalesce(sum(gross_wt),0) from products where purchase_item_id=? and is_deleted=0", WL)[0])).quantize(Q3)
+        ok = (first.status_code == 201 and sts == [201, 409] and refused and refused[0].get("code") == "tag_weight_exceeded"
+              and "Only 1.500 g is available" in refused[0].get("message", "") and tagged_g == D("10.500")
+              and n_records(ka) + n_records(kb) == 1)
+        return ok, (f"statuses {sts}; refusal {[x.get('message') for x in refused]}; tagged {tagged_g} g of 12.000 g; "
+                    f"records {n_records(ka)}+{n_records(kb)}; all requests in flight together={overlap}"), f"receipt {WR}; keys {ka}, {kb}"
 
     @case("GM-011", M, "Purchase-to-inventory traceability (asset detail overlay)", "a gm asset of this receipt",
           "GET /inventory/{id}: purchase_id, purchase_line_no 1, receipt_number, dealer, invoice (purchase_order_number) all from the purchase")
