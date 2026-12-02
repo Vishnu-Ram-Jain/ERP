@@ -102,18 +102,23 @@ async def test_cannot_over_tag(client, admin_token):
     assert r3.json()["line"]["pending_qty"] == 0
 
 
-async def test_weight_overage_is_soft_warning(client, admin_token):
+async def test_weight_overage_is_rejected(client, admin_token):
+    """GM-012: tagging more gross weight than the line has left is refused outright
+    (it used to be allowed with a warning); nothing is tagged."""
     h = await _h(admin_token)
     p = await _make_purchase(client, h, pcs=2, gross="10.000")
     line = (await client.get(f"/api/inventory/receipt/{p['receipt_no']}", headers=h)).json()["lines"][0]
-    # tag 2 pieces whose gross far exceeds the purchased 10g -> allowed, but warns
     r = await client.post("/api/inventory/tag", headers=tag_headers(h), json={
         "receipt_no": p["receipt_no"], "purchase_item_id": line["purchase_item_id"],
         "category_id": line["category_id"], "subcategory_id": line["subcategory_id"],
         "items": [{"gross_wt": "20.000"}, {"gross_wt": "20.000"}],
     })
-    assert r.status_code == 201
-    assert r.json()["warnings"] and "exceeds" in r.json()["warnings"][0]
+    assert r.status_code == 409, r.text
+    assert r.json()["code"] == "tag_weight_exceeded"
+    assert r.json()["message"] == (
+        "Cannot tag 40.000 g. Only 10.000 g is available for tagging against this purchase.")
+    after = (await client.get(f"/api/inventory/receipt/{p['receipt_no']}", headers=h)).json()["lines"][0]
+    assert (after["tagged_qty"], after["pending_g_wt"]) == (0, "10.000")
 
 
 async def test_unknown_receipt_404(client, admin_token):

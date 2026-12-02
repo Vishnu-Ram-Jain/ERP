@@ -3,8 +3,9 @@
 Turns purchased quantities into individual tagged inventory items. Each physical
 piece becomes one ``Product`` (pcs = 1) with a unique, auto-generated Tag Number,
 linked to its purchase line (``purchase_item_id``) and Receipt No. Tagged Qty can
-never exceed Purchased Qty (hard block, transactional); a gross-weight overage
-beyond the precision tolerance is a soft warning, not a block.
+never exceed Purchased Qty, and the tagged gross weight of a weight-based line can
+never exceed its purchased Gross Wt (GM-012: zero tolerance). Both are hard blocks,
+checked under the purchase lock before anything is written (quantity first).
 
 How a line is tagged follows the line's own, persisted Transaction Type:
 
@@ -63,11 +64,37 @@ PIECE_TAG_CODE = "PC"
 
 _WT_Q = Decimal("0.001")
 _ZERO = Decimal("0")
-_WT_TOLERANCE = Decimal("0.050")  # gross-weight slack (g) before warning
+
+
+class TagWeightExceededError(ConflictError):
+    """GM-012: the request would tag more gross weight than the line has left."""
+
+    code = "tag_weight_exceeded"
 
 
 def _q(v, q) -> Decimal:
     return Decimal(v or 0).quantize(q)
+
+
+def check_weight_available(line: PurchaseItem, already_g: Decimal, items) -> None:
+    """GM-012 (owner-confirmed): the cumulative tagged gross weight of a line may equal
+    but never exceed its purchased Gross Wt — no tolerance. Weights are compared exactly
+    as they are stored (3 decimals): each piece rounded like ``gross_wt`` is stored, the
+    already-tagged total (live assets; voided ones excluded) and the purchased weight.
+    Called under the purchase lock, after the quantity check and before anything is
+    written, so a refusal creates nothing and concurrent requests cannot together
+    exceed the line."""
+    attempted = sum((_q(Decimal(str(i.gross_wt)), _WT_Q) for i in items), _ZERO)
+    available = _q(Decimal(line.gross_wt or 0), _WT_Q) - _q(already_g, _WT_Q)
+    if attempted > available:
+        shown = max(available, _ZERO)
+        raise TagWeightExceededError(
+            f"Cannot tag {attempted:.3f} g. Only {shown:.3f} g is available for tagging "
+            "against this purchase.",
+            details={"attempted_g": f"{attempted:.3f}", "available_g": f"{shown:.3f}",
+                     "purchased_g": f"{_q(line.gross_wt, _WT_Q):.3f}",
+                     "tagged_g": f"{_q(already_g, _WT_Q):.3f}"},
+        )
 
 
 def _nref(obj) -> NameRef | None:
@@ -409,6 +436,9 @@ async def _tag_items(
         raise ConflictError(
             f"Only {pending} piece(s) pending for this line; cannot tag {count}."
         )
+    if not by_piece:
+        # GM-012: then the gross weight, on the same recount under the same lock.
+        check_weight_available(line, already_g, req.items)
 
     # Claim the key inside this transaction, before any piece is created. It is
     # committed together with the pieces, or rolled back with them.
@@ -483,19 +513,11 @@ async def _tag_items(
         await session.flush()  # assigns p.id
         p.tag_number = build_tag_number(cat, sub, purity_row, p.id)
         created.append(p)
-        new_g += gross
+        new_g += _q(gross, _WT_Q)  # as stored, so the returned Pending G.Wt matches the DB
 
-    # Soft weight warning (does not block).
-    warnings: list[str] = []
-    total_after = already_g + new_g
-    if total_after > Decimal(line.gross_wt or 0) + _WT_TOLERANCE:
-        warnings.append(
-            f"Tagged gross weight {_q(total_after, _WT_Q)}g now exceeds the purchased "
-            f"{_q(line.gross_wt, _WT_Q)}g for this line."
-        )
-
+    # The weight limit was enforced before anything was written (check_weight_available).
     return await _finish(session, purchase, line, created, already, already_g, new_g,
-                         warnings, actor_user_id, record)
+                         [], actor_user_id, record)
 
 
 async def _tag_piece_line(

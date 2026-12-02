@@ -199,14 +199,16 @@ async def test_gm_line_keeps_the_weight_workflow(client, admin_token):
     p = await _posted(client, h, c, [gm_line(c)])       # 2 pcs, 10 g @ 92.5
     by_qty = await _tag_qty(client, h, p, 0, 1)
     assert by_qty.status_code == 422 and "priced by weight" in by_qty.json()["message"]
-    t = await _tag_weights(client, h, p, 0, ["4", "7"])  # 11 g > 10 g: soft warning only
+    over = await _tag_weights(client, h, p, 0, ["4", "7"])  # 11 g > 10 g: refused (GM-012)
+    assert over.status_code == 409 and over.json()["code"] == "tag_weight_exceeded", over.text
+    t = await _tag_weights(client, h, p, 0, ["4", "6"])     # exactly 10 g: accepted
     assert t.status_code == 201, t.text
     body = t.json()
-    assert body["warnings"] and "exceeds the purchased" in body["warnings"][0]
+    assert body["warnings"] == []
     a = await _asset(client, h, body["created"][0]["tag_number"])
     assert (a["transaction_type"], a["gross_wt"], a["net_wt"], a["pure_wt"]) == ("gm", "4.000", "4.000", "3.700")
     assert a["purity"] is not None and "-PC-" not in a["tag_number"]
-    assert (body["line"]["tagged_g_wt"], body["line"]["pending_g_wt"]) == ("11.000", "-1.000")
+    assert (body["line"]["tagged_g_wt"], body["line"]["pending_g_wt"]) == ("10.000", "0.000")
 
 
 async def test_mixed_receipt_tags_each_line_by_its_own_type(client, admin_token):
