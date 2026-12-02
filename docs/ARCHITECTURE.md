@@ -818,5 +818,468 @@ sent (`features/inventory/tagQuantity.ts`).
 - **Real staff permission needs** — to fine-tune the Employee permission catalog.
 - **Branding**: logo/primary color for the Silvix shell (optional; sensible default used otherwise).
 - **Sales module**: sold pieces must leave `in_stock` so purchase amendments never rewrite them (see §11.16).
-- **Open business decisions from QA (2026-11-30)**: duplicate dealer invoice policy (PUR-029); tax-inclusive purchase entry (CALC-015); weight rounding convention (CALC-016); voided assets in the inventory list (INV-012); meaning of a gm asset's Purchase Rate (INV-015); negative pending Gross Wt display (GM-012); recovery of an unreadable tagging operation without a usable key (IDEM-024B).
+- **Business decisions from QA (2026-11-30)**: three are now owner-approved (§12.1);
+  five remain open (§12.2).
+
+### 12.1 Owner-approved QA decisions (approved and confirmed 2026-12-01 — implemented, steps 2–3 done)
+
+**Implementation status (2026-12-01).** PUR-029, INV-015 and GM-012 are implemented with
+their automated tests (sequence steps 2–3 below).
+- *Still pending:*
+  - the dataset script, the deferred PUR-029 unique-index migration and the single
+    reset (steps 4–8);
+  - assets tagged before INV-015 keep `purchase_rate = 0` (shown as `₹0.00 / g (pure)`)
+    until that reset replaces them.
+- *Additions made while implementing:*
+  - A lock wait that runs out (SQLite "database is locked"; PostgreSQL
+    lock_not_available / deadlock / serialization failure) now answers 503
+    `database_busy` ("Nothing was saved. Please try again"), not an unexplained 500.
+    The tagging client keeps such an operation for an identical retry.
+  - The Inventory List rows now include `purchase_item_id` (used for the Purchase Rate
+    unit).
+  - The returned Pending G.Wt after tagging is computed from the stored 3-decimal
+    weights.
+
+These are approved requirements. On 2026-12-01 the owner reviewed the recommended
+defaults for every implementation detail and confirmed them. **All earlier questions
+are resolved**, and nothing in this section may be reinterpreted during
+implementation. The only item intentionally left for later is the database-level
+unique index for PUR-029 (deferred, see below).
+
+**Implementation sequence (agreed 2026-12-01):**
+1. Finalise the implementation requirements (this section).
+2. Implement PUR-029, INV-015 and GM-012 (application code and automated tests).
+3. Review the code and run the full automated and regression QA.
+4. Prepare the reproducible test-dataset script under `backend/qa/` and show it for
+   review (not run before approval).
+5. Write, review and test the deferred PUR-029 unique-index migration (final
+   clean-database step).
+6. Run the single full database reset (§12.3): build the clean database with the
+   approved migrations, including the deferred index, and the seed.
+7. Create the approved test dataset and verify the new database.
+8. Back up the old database (verified), swap, rotate `SECRET_KEY`, restart, and run
+   browser QA on the same local backend and database.
+
+#### PUR-029 — Duplicate dealer invoice numbers are rejected
+
+**Approved rule.** A dealer's invoice number is accepted only once for that dealer.
+The same invoice number may be used by a different dealer. A duplicate is rejected
+with an error dialog; nothing is saved.
+
+**Error dialog.**
+- Header: `Failed`.
+- Message: `<invoice no> - Invoice Already Generated. Try Another`. The invoice number
+  is filled in as the user entered it, trimmed (e.g. `1234568 - Invoice Already
+  Generated. Try Another`).
+- One button: `OK`.
+- Style: red header, failure icon, the message, an acknowledgement button — following
+  the owner's error-dialog reference.
+
+**Owner-confirmed rules (resolved 2026-12-01).**
+
+| Topic | Rule |
+|---|---|
+| Who reserves an invoice no | **Drafts and posted purchases** reserve their Dealer + Invoice No. **Cancelled purchases and deleted (soft-deleted) drafts release it.** |
+| When it is checked | On every save that **creates or changes** the Dealer + Invoice No combination: draft creation, draft edit, posting and amendment. A purchase is never a duplicate of itself. |
+| Spaces | Leading and trailing spaces are removed (also in the stored value). |
+| Case | Comparison is case-insensitive: `inv-101` = `INV-101`. |
+| Inner spaces / punctuation | Significant: `INV 101` ≠ `INV-101` ≠ `INV101`. |
+| Blank invoice no | Allowed on drafts and never a duplicate. Posting still requires an Invoice No (existing rule). |
+| Enforcement | Server-side check under the **dealer-row lock**. Two simultaneous requests for the same dealer/invoice pair can never both succeed. |
+| Database unique index | **Deferred** to the final clean-database stage (below). The application-level protection is complete without it and is not weakened. |
+
+**Examples / acceptance criteria.**
+
+| # | Dealer | Invoice No | Already on file | Expected |
+|---|---|---|---|---|
+| 1 | Dealer A | INV-101 | — | Accepted |
+| 2 | Dealer A | INV-101 | Dealer A / INV-101 (draft or posted) | Rejected: `INV-101 - Invoice Already Generated. Try Another` |
+| 3 | Dealer A | INV-102 | Dealer A / INV-101 | Accepted |
+| 4 | Dealer B | INV-101 | Dealer A / INV-101 | Accepted |
+| 5 | Dealer A | ` inv-101 ` | Dealer A / INV-101 | Rejected: `inv-101 - Invoice Already Generated. Try Another` |
+| 6 | Dealer A | INV 101 | Dealer A / INV-101 | Accepted (inner space is significant) |
+| 7 | Dealer A | INV-101 | Dealer A / INV-101, **cancelled** | Accepted (cancelled releases) |
+| 8 | Dealer A | INV-101 | Dealer A / INV-101, **deleted draft** | Accepted (deleted draft releases) |
+| 9 | Dealer A | (blank, draft) | another Dealer A draft with a blank invoice | Accepted |
+| 10 | Amendment: Dealer B → Dealer A on a posted INV-101 | | Dealer A / INV-101 | Rejected |
+| 11 | Amendment of other fields only | | (its own pair) | Accepted |
+| 12 | Two simultaneous creates: Dealer A / INV-200 | | — | Exactly one accepted, the other rejected |
+
+A rejected save creates and changes nothing: no purchase, line, audit or change-log
+row.
+
+**Implementation plan.**
+
+- *Backend.*
+  - `purchases/schemas.py`: `invoice_no` is stripped of leading and trailing spaces on
+    input.
+  - New shared helpers in `purchases/lifecycle.py`:
+    - `invoice_key()`: trimmed, case-insensitive key computed in Python, one
+      function used everywhere;
+    - `ensure_invoice_unique(session, purchase, dealer_id, invoice_no)`.
+  - What `ensure_invoice_unique` does:
+    - When the invoice is blank or the dealer is missing, it does nothing.
+    - Otherwise it takes `lock_row(session, Dealer, dealer_id)`.
+    - It then selects that dealer's purchases that are not deleted, have status
+      draft or posted, and are not this purchase.
+    - It compares their keys and raises `DuplicateInvoiceError`: 409, code
+      `duplicate_invoice`, message as above, details `{invoice_no, dealer_id}`.
+  - Called from `service.create_purchase`, `update_draft` and `amend_purchase` when
+    the pair is new or changed, and always from `post_purchase`.
+  - Placement: after authorisation, reference validation and loading. Lock order is
+    always purchase → dealer, so no deadlock with other purchase operations.
+  - Cancellation (`cancel_purchase`) and draft deletion need no change: their status
+    and `is_deleted` already exclude them.
+- *Frontend.*
+  - New shared `FailedDialog` component: red header `Failed`, failure icon, message,
+    `OK`.
+  - `PurchaseFormPage.tsx` shows it for `duplicate_invoice` on Save Draft, Save &
+    Post and Amend; the form keeps its values.
+  - The server is authoritative; there is no client-side duplicate list.
+- *Migration now:* none (deferred, below).
+- *Concurrency:* serialised by the dealer-row lock (a write lock on SQLite and a row
+  lock on PostgreSQL). It is tested with concurrent requests on SQLite; the
+  PostgreSQL variant is added to the opt-in PostgreSQL tests.
+- *Tests.*
+  - New: a backend test file with acceptance rows 1–12, plus:
+    - case and space normalisation;
+    - posting a draft whose pair is held by another draft;
+    - a rejected save leaves no rows;
+    - concurrent creates.
+  - New: frontend tests for the dialog message.
+  - Existing tests and QA harness cases that create the same invoice twice for one
+    dealer (e.g. PUR-029, the P027 cases) are updated to use distinct invoices or to
+    expect the rejection.
+
+**Deferred — database-level unique index (planned final clean-database step; NOT
+implemented now).**
+- *What.*
+  - A new Alembic revision adds `purchases.invoice_no_key`: String(60), not null,
+    default `''`, the normalised key written by the application on every save.
+  - It also adds a partial unique index `uq_purchases_dealer_invoice_key` on
+    `(dealer_id, invoice_no_key)`, covering only rows that are not deleted, have
+    status draft or posted, have a non-blank key and have a dealer. It uses
+    `sqlite_where` / `postgresql_where`, which both engines support.
+  - In the same change, the `Purchase` model declares the column and index, the
+    helpers write and query `invoice_no_key`, and an `IntegrityError` on this index is
+    mapped to the same `duplicate_invoice` 409. The dealer-row lock and the
+    application check stay in place: the index is a safety net, not a replacement.
+- *Where it sits in Alembic.*
+  - It is appended to the chain as the new head, with `down_revision` set to the head
+    at that time (today `a9d4e1c7f3b2`).
+  - It is written only after the three features are implemented and reviewed, so the
+    clean database is built by `alembic upgrade head` straight through it.
+  - `upgrade()`:
+    - adds the column;
+    - fills it for existing rows with the same Python normalisation (a no-op on the
+      clean database);
+    - checks for reserving duplicates and **aborts with a clear message if any exist**
+      (it never deletes or changes data);
+    - creates the index.
+  - `downgrade()` drops the index and then the column (batch mode on SQLite).
+- *How it is tested before the reset.*
+  - `alembic upgrade head` on an empty file, then `alembic check` (models and
+    migrations agree).
+  - A `downgrade -1` / `upgrade head` round trip on a scratch file.
+  - `upgrade head` on a **copy** of the old dummy database must **abort** on its
+    duplicates. This proves the guard; the real file is never touched.
+  - Backend tests: the index rejects a duplicate that bypasses the application check;
+    cancelled and deleted rows are outside the index; the API answer is the same
+    `duplicate_invoice` 409.
+  - The full suite (tests build the schema from the models, so they include the
+    index). PostgreSQL, if a test server is available.
+- *Approval.* The migration and its model change are application changes and are
+  shown for review before they are applied to the clean database.
+
+#### INV-015 — Every asset shows its purchase line's rate with its unit
+
+**Approved rule (display confirmed 2026-12-01).**
+
+| Transaction Type | Purchase Rate shown | Source |
+|---|---|---|
+| Piece | `₹250.00 / piece` | the line's Piece Rate (`products.pcs_rate`, copied at tagging, re-rated by amendments while `in_stock`, §11.16) |
+| gm (and legacy lines) | `₹800.00 / g (pure)` | the line's Rate/Grm (`purchase_items.rate_per_gram`), the rate per gram of **pure (fine)** weight, not gross weight |
+| Non-Tag Entry | unchanged: the Purchase Rate typed on its form, with **no** unit | the asset's own `purchase_rate` |
+
+**Owner-confirmed rules (resolved 2026-12-01).**
+- gm assets inherit the line's Rate/Grm **at tagging**.
+- A later authorised **Rate/Grm amendment** updates the stored and displayed rate of
+  the line's assets that are still **`in_stock`**, with one audit entry per asset.
+  **Voided and reversed** assets keep their historical rate; future sold assets must
+  too (§11.16 Sales dependency).
+- **Legacy lines** (no Transaction Type) are treated as gm.
+- The gm tagging dialog's existing **per-piece rate field is unchanged**: it still
+  sets the asset's Pcs Rate and Total Amount.
+- **No change** to the Pcs Rate, MC, H/M or Total Amount calculations; no new
+  pricing formula.
+- The Inventory List and Asset Details (and the printed asset sheet) show the same
+  amount and unit.
+- Purchase-to-inventory links (`purchase_item_id`, Receipt No) are kept.
+
+**Acceptance criteria.**
+
+| # | Scenario | Expected |
+|---|---|---|
+| 1 | Piece line, Piece Rate 250 → tag 1 | List and Details: `₹250.00 / piece` |
+| 2 | gm line, Rate/Grm 800 → tag 2 pieces | each asset `purchase_rate` = 800.00; List and Details: `₹800.00 / g (pure)` |
+| 3 | Same, tagging dialog per-piece rate 40 | Pcs Rate 40.00 and Total Amount 40.00, unchanged by INV-015 |
+| 4 | Amend that line's Rate/Grm 800 → 820 (one asset in stock, one voided) | in-stock asset `₹820.00 / g (pure)` + one `purchase_rate_amend` audit entry; voided asset keeps `₹800.00 / g (pure)`, no entry |
+| 5 | Cancel a purchase whose gm assets were re-rated | reversed assets keep the rate they had |
+| 6 | Non-Tag entry with Purchase Rate 125.50 | shows `125.50` with no unit, as today |
+| 7 | Legacy-line asset | shown like gm (`/ g (pure)`) |
+
+**Implementation plan.**
+- *Backend.*
+  - `inventory/tagging.py`, gm path: set `purchase_rate = money(line.rate_per_gram)`
+    on each new asset. Nothing else changes.
+  - `purchases/lifecycle.py`: extend the amendment propagation. A changed
+    `rate_per_gram` on a gm or legacy line updates `purchase_rate` on that line's
+    `in_stock` assets only (the same `RERATE_STATUSES` allow-list as Piece), with a
+    `purchase_rate_amend` audit entry each (old → new).
+  - No schema change (the existing `products.purchase_rate` column is used); the API
+    shape is unchanged.
+- *Frontend.*
+  - `assetDisplay.purchaseRateDisplay` returns the amount and a unit:
+    - Piece → `piece`;
+    - an asset with a purchase line that is not Piece → `g (pure)`;
+    - Non-Tag (no purchase line) → none.
+  - `InventoryListPage.tsx` (column and export), `AssetDetails.tsx` (details and
+    printed sheet) use it.
+- *Migration:* none.
+- *Tests.*
+  - New backend: acceptance rows 2–5 and 7; the amendment re-rate is limited to
+    `in_stock` assets and writes its audit entries.
+  - Frontend `assetDisplay.test.ts` updated for the unit rules (rows 1, 2, 6, 7).
+  - Existing Piece re-rating tests must still pass unchanged.
+
+#### GM-012 — Overweight tagging is blocked
+
+**Approved rule.** The cumulative gross weight tagged against a purchase line may never
+exceed the line's purchased gross weight. A request that would exceed it is rejected
+completely: no asset is created and Pending G.Wt does not change. Both earlier display
+options (a negative Pending G.Wt, or zero with a warning) are rejected by the owner.
+
+**Error dialog.**
+- Header: `Failed`.
+- Message: `Cannot tag X g. Only Y g is available for tagging against this purchase.`
+  X is the request's total gross weight and Y the line's available gross weight,
+  both to 3 decimals.
+
+**Owner-confirmed rules (resolved 2026-12-01).**
+- **Zero tolerance.** The tagged total may **equal** the purchased gross weight but
+  never exceed it. The existing 0.050 g tolerance and the after-the-fact warning are
+  removed.
+- **Precision.** Each piece's gross weight is rounded to 3 decimals exactly as it is
+  stored, the pieces are summed, and the total is compared with the stored purchased
+  Gross Wt minus the stored tagged weight. There is no other tolerance. CALC-016
+  stays open; the check follows the stored precision automatically.
+- **Voided assets release their weight**, as they release their quantity. Reversed
+  assets exist only on cancelled purchases, which cannot be tagged.
+- **Legacy lines** follow the same strict rule (every line tagged by weight).
+- **Order of checks:** piece quantity first, then gross weight. A request over both
+  limits gets the piece-quantity error.
+- A rejected request creates no asset, writes no idempotency record and leaves Pending
+  G.Wt unchanged. The frontend treats it as a **definitive refusal**: its stored
+  operation is cleared, not retried.
+- The backend enforces the rule under the existing **purchase lock**. The frontend
+  prevents the request when it can, but the backend is authoritative.
+
+**Example / acceptance criteria.**
+
+| # | Purchased G.Wt | Already tagged | Available | Attempt | Expected |
+|---|---:|---:|---:|---:|---|
+| 1 | 12.000 g | 7.500 g | 4.500 g | 5.000 g | Rejected: `Cannot tag 5.000 g. Only 4.500 g is available for tagging against this purchase.` |
+| 2 | 12.000 g | 7.500 g | 4.500 g | 4.500 g | Accepted; Pending G.Wt 0.000 g |
+| 3 | 12.000 g | 7.500 g | 4.500 g | 4.501 g | Rejected (no tolerance) |
+| 4 | 12.000 g | 7.500 g | 4.500 g | 2.000 g + 2.000 g (one request) | Accepted; Pending G.Wt 0.500 g |
+| 5 | 12.000 g | 7.500 g | 4.500 g | 2.500 g + 2.500 g (one request) | Rejected; nothing tagged |
+| 6 | 12.000 g | 7.500 g | 4.500 g | two simultaneous requests of 3.000 g | One accepted; the other rejected: `Cannot tag 3.000 g. Only 1.500 g is available …` |
+| 7 | 12.000 g | 12.000 g, then one 2.000 g asset voided → 10.000 g | 2.000 g | 2.000 g | Accepted (voided weight released) |
+| 8 | line of 2 pcs / 12.000 g, nothing tagged | | | 3 pieces totalling 13.000 g | Rejected with the **piece-quantity** message |
+| 9 | Any rejection | | | | No asset and no idempotency record; Pending unchanged; refusal carries `idempotency_checked = true` |
+| 10 | Replay of an accepted request (same key) | | | | Original result returned; not re-checked; nothing tagged twice |
+
+**Implementation plan.**
+- *Backend* — `inventory/tagging._tag_items`, for weight-based lines (gm and legacy).
+  - Right after the existing quantity check, still under the purchase lock and
+    before the idempotency record and any asset is written:
+    - attempted = Σ `_q(piece gross, 3 dp)`;
+    - available = `_q(line.gross_wt)` − tagged gross (`tagged_totals`, which already
+      excludes voided assets).
+  - If attempted > available, raise `TagWeightExceededError`: 409, code
+    `tag_weight_exceeded`, message as above, details `{attempted_g, available_g}`.
+  - The existing wrapper adds `idempotency_checked = true` to every refusal raised
+    after the key is re-checked under the lock.
+  - Remove `_WT_TOLERANCE` and the weight warning. `TagResult.warnings` stays in the
+    API (empty) for compatibility.
+  - An amendment still may not reduce a line's Gross Wt below its tagged weight
+    (unchanged, §11.13).
+- *Frontend.*
+  - `ReceiptTaggingPage.tsx`, gm dialog: block Save when the entered total (3 dp)
+    exceeds the line's Pending G.Wt. Show the same message in the `FailedDialog`, and
+    send no request and store nothing.
+  - Show the server's `tag_weight_exceeded` refusal in the `FailedDialog` and refresh
+    the line figures.
+  - `tagOperations.ts`: the refusal (409 envelope with `idempotency_checked`) clears
+    the stored operation, like the existing quantity refusal.
+- *Migration:* none.
+- *Concurrency:* the purchase-row lock already serialises tagging, amendment, void and
+  cancellation of a purchase, and the weight is recounted inside it. New concurrency
+  test: two simultaneous requests (row 6) on SQLite → exactly one 201, one 409, and
+  the tagged total ≤ purchased. The PostgreSQL variant goes in the opt-in tests.
+- *Idempotency:*
+  - a replayed accepted request returns its original result before any check
+    (row 10);
+  - a rejected request records no key, so the same key may be used for a corrected
+    request.
+- *Tests.*
+  - New backend tests for rows 1–10.
+  - New frontend tests for the pre-send block, the message and the definitive
+    refusal.
+  - Existing tests that expect the overweight warning (`test_tagging.py` near
+    line 107, `test_piece_tagging.py` near line 205) and QA harness cases
+    (E2E-015 / gm overweight) are updated to expect the rejection.
+
+#### Regression scope for the implementation (all three)
+
+- Run the full backend suite, frontend tests, typecheck and production build.
+- Re-run the live and isolated QA harnesses with expectations updated for the three
+  rules.
+- Specific flows to re-test:
+  - gm tagging and Piece tagging (quantity rules unchanged);
+  - idempotent replay, conflict and recovery;
+  - purchase create / edit / post / amend (including the Piece re-rating) / cancel /
+    delete draft;
+  - void and re-tag;
+  - permission refusals;
+  - money rounding (Sprint 1);
+  - the inventory list export and the asset print sheet.
+
+### 12.2 Open QA decisions (unresolved — do not implement)
+
+- **CALC-015** — tax-inclusive purchase entry.
+- **CALC-016** — weight rounding convention.
+- **INV-012** — voided assets in the Inventory List.
+- **IDEM-024B** — recovery of an unreadable tagging operation without a usable key.
+- **DB-014** — the old QA database record written before the money fix (purchase 63,
+  line 70: Piece Rate 10.125, Tot P.Rate 20.24). **Cleanup authorised 2026-12-01**:
+  it is removed by the controlled reset in §12.3. It stays listed here until the reset
+  has been executed and verified.
+
+### 12.3 Development database reset (approved 2026-12-01 — runs ONCE, after implementation; NOT executed)
+
+`backend/silvix.db` holds only dummy/testing data — no shop or production data,
+including records not labelled QA. The owner prefers a clean, consistent dummy
+database to keeping old QA records.
+
+**Approvals (2026-12-01).**
+- **Full reset — approved.** The whole database is replaced; rows are not deleted
+  selectively. All relationships and integrity must hold in the new database.
+- **Test-only dataset script — approved to prepare** under `backend/qa/`. The script
+  is shown to the owner, with its execution flow, before it is ever run. It must:
+  - create records through the application's API and business logic;
+  - never bypass validations or write tables directly;
+  - be reproducible;
+  - refuse to run outside the development/testing environment.
+- **`SECRET_KEY` rotation — approved**, during the reset. A new secure value is
+  generated into `backend/.env` (git-ignored). It is never printed to the terminal,
+  reports or tracked files. Every existing access and refresh token becomes invalid,
+  so everyone signs in again.
+- **Timing — once, after implementation.** The database is reset only after PUR-029,
+  INV-015 and GM-012 are implemented, reviewed and covered by the full automated and
+  regression QA. It also waits for the test-dataset script to be reviewed and for the
+  deferred PUR-029 unique-index migration to be written, reviewed and tested (§12.1,
+  implementation sequence steps 1–5). Until then the current dummy database stays as
+  it is.
+- **PUR-029 unique index — deferred to this reset.** It is not created now. It is
+  included in the migration chain the clean database is built from (step 1 below).
+  The application-level check under the dealer-row lock is complete without it.
+
+**Why a full reset rather than deleting selected rows.**
+- The transactional data forms one graph:
+  - `purchases` → `purchase_items` → `products` / `inventory_tag_requests` /
+    `purchase_change_logs`;
+  - `audit_logs` points to purchases, lines, products, users and other records by
+    `entity_type` / `entity_id`, with no foreign key;
+  - QA master data (dealers, categories, subcategories, users) is referenced by
+    those rows.
+- Removing only the anomalies would leave receipt-number gaps, change logs and audit
+  entries for records that no longer exist, and lines whose tagged/pending figures
+  were derived from deleted pieces.
+- Rebuilding from migrations and the seed, then creating a small dataset through the
+  API, gives:
+  - foreign-key integrity;
+  - an audit entry for every record;
+  - purchase totals computed by the current code;
+  - data created entirely under the new rules.
+- The reset removes the 12 duplicate dealer invoices, the 3 over-weight lines, the 39
+  gm assets without a Purchase Rate, legacy lines, and DB-014.
+
+**Procedure (stop on any failure; `backend/silvix.db` is untouched until step 6).**
+
+1. **Build the new database beside the old one** (`backend/silvix_new.db`,
+   git-ignored). The running backend is not affected.
+   - With `DATABASE_URL` pointing to the new file: `alembic upgrade head` (latest
+     migrations, ending with the reviewed PUR-029 unique-index revision), then
+     `python -m app.seed` (masters and the seed admin from `.env`).
+   - The seed prints the admin password, so its output goes to a git-ignored file and
+     is never shown.
+   - Check: Alembic at head, `alembic check` clean, `integrity_check` ok,
+     `foreign_key_check` empty, and `uq_purchases_dealer_invoice_key` present.
+2. **Create the test dataset.** Run the approved script against the new file only.
+   - It drives the FastAPI application in-process through its real HTTP API, so
+     authentication, permissions, validation, services and audit all apply.
+   - Generated passwords go to git-ignored files under `backend/backups/`.
+   - The dataset has no duplicate dealer invoice and no over-weight line. It
+     exercises the new rules (rejected duplicate, rejected overweight tagging,
+     Purchase Rate per gram) as part of its own checks.
+3. **Verify the new database (read-only).**
+   - integrity ok; 0 foreign-key violations; Alembic at head;
+   - purchase header totals = the sum of their active lines, recomputed with the
+     current money rules;
+   - for every line: tagged pieces ≤ Purchased Qty, and tagged G.Wt ≤ purchased
+     G.Wt;
+   - Piece assets carry their line's Piece Rate, and gm assets their line's
+     Rate/Grm;
+   - every idempotency record's tags exist on its line; no orphan inventory;
+   - no dealer/invoice duplicates;
+   - every created user can sign in with its recorded credentials, and refused users
+     are refused.
+4. **Back up the old database (verified).**
+   - Stop the backend; it holds the SQLite file open.
+   - Copy `backend/silvix.db` with SQLite's backup API to
+     `backend/backups/silvix_pre_reset_<timestamp>.db`.
+   - Verify the copy: `integrity_check` ok; same row counts as the original;
+     SHA-256 recorded.
+5. **Rotate `SECRET_KEY`** in `backend/.env`.
+   - First copy the current `.env` to `backend/backups/` (git-ignored) for rollback.
+   - Then write a new random value without displaying it. Only the presence and length of the key are checked.
+6. **Swap.**
+   - Rename the old file to `backend/backups/silvix_replaced_<timestamp>.db`.
+   - Move `silvix_new.db` to `backend/silvix.db`.
+   - Restart the existing local backend (same command, port 8000). The frontend keeps
+     running.
+7. **Check authentication.**
+   - Old tokens are refused (401).
+   - The seed admin, `dev_admin` and the test users sign in.
+   - Permission refusals return the `permission_denied` envelope.
+8. **Manual browser QA** on the same local backend and database. This includes the
+   PUR-029, INV-015 and GM-012 acceptance scenarios and the main regression flows.
+9. **Rollback** (any time before the new database is accepted):
+   - stop the backend;
+   - restore the backup to `backend/silvix.db`;
+   - restore the previous `SECRET_KEY` from a git-ignored copy made at step 5;
+   - restart.
+
+   The old-database backup is kept at least until the new database is verified and
+   accepted.
+
+**Consequences.**
+- All existing dummy users, customers, employees, dealers, purchases, inventory,
+  rates and audit history are replaced.
+- Receipt numbers restart at `…0001`.
+- Historical QA reports keep describing the database of their run (their record ids
+  and receipt numbers no longer exist) and are not edited.
+- The old QA credential files become obsolete. They are kept in `backups/`
+  (git-ignored) with the old database backup.
 ```
