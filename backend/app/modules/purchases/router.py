@@ -82,10 +82,8 @@ async def dealer_balance(
     ).scalar_one_or_none()
     if d is None:
         raise NotFoundError("Dealer not found")
-    return DealerCrDr(
-        credit_value=d.credit_value, debit_value=d.debit_value,
-        credit_metal=d.credit_metal, debit_metal=d.debit_metal,
-    )
+    # Opening position (dealer master) + every dealer ledger entry.
+    return await service.dealer_balance(session, d)
 
 
 @router.get("/{purchase_id}", response_model=PurchaseDetail)

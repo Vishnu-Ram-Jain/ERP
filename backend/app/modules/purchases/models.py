@@ -107,12 +107,32 @@ class Purchase(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, Base):
     curr_txn_value: Mapped[Decimal] = mapped_column(_MONEY, default=Decimal("0"))
     curr_txn_metal: Mapped[Decimal] = mapped_column(_WT, default=Decimal("0"))
 
+    # ---- Settlement rules (owner decisions 2026-12-04; see ``pricing``) ----
+    # 2 = saved under the settlement rules. NULL = historical: keeps its original
+    # calculation (Bill Value / Charges section, line tax) and is never in the ledger.
+    calc_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Purchase-level tax: basis ("Whole Purchase" / "Other Charges Only") and type
+    # ("IGST" -> tax_detail_id is an IGST row; "CGST + SGST" -> tax_detail_id is the
+    # CGST row and tax_detail_sgst_id the SGST row).
+    tax_basis: Mapped[str] = mapped_column(String(30), default="", server_default="")
+    tax_type: Mapped[str] = mapped_column(String(20), default="", server_default="")
+    tax_detail_sgst_id: Mapped[int | None] = mapped_column(ForeignKey("taxes.id"), nullable=True)
+    # Summary figures (each a separate concept; formulas in service._compute_settlement).
+    metal_value: Mapped[Decimal] = mapped_column(_MONEY, default=Decimal("0"), server_default="0")
+    other_charges: Mapped[Decimal] = mapped_column(_MONEY, default=Decimal("0"), server_default="0")
+    gross_value: Mapped[Decimal] = mapped_column(_MONEY, default=Decimal("0"), server_default="0")
+    tax_base: Mapped[Decimal] = mapped_column(_MONEY, default=Decimal("0"), server_default="0")
+    charges_wt: Mapped[Decimal] = mapped_column(_WT, default=Decimal("0"), server_default="0")
+    settle_pure_wt: Mapped[Decimal] = mapped_column(_WT, default=Decimal("0"), server_default="0")
+    total_cost_value: Mapped[Decimal] = mapped_column(_MONEY, default=Decimal("0"), server_default="0")
+
     # Relationships
     dealer: Mapped[Dealer | None] = relationship(foreign_keys=[dealer_id], lazy="joined")
     product_type: Mapped[ProductType | None] = relationship(
         foreign_keys=[product_type_id], lazy="joined"
     )
     tax_detail: Mapped[Tax | None] = relationship(foreign_keys=[tax_detail_id], lazy="joined")
+    tax_detail_sgst: Mapped[Tax | None] = relationship(foreign_keys=[tax_detail_sgst_id], lazy="joined")
     # No delete-orphan: purchase lines are never hard-deleted (their ids are
     # referenced by tagged inventory). Removal is a soft delete.
     items: Mapped[list["PurchaseItem"]] = relationship(
@@ -128,6 +148,11 @@ class Purchase(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, Base):
     @property
     def is_posted(self) -> bool:
         return self.status == STATUS_POSTED
+
+    @property
+    def is_settlement(self) -> bool:
+        """Saved under the settlement rules (not a historical purchase)."""
+        return self.calc_version == 2
 
 
 class PurchaseItem(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, Base):
@@ -175,6 +200,9 @@ class PurchaseItem(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, Base):
     piece_rate_units: Mapped[str] = mapped_column(String(10), default="flat")  # flat (= per Piece) / gm (legacy)
     tot_piece_rate: Mapped[Decimal] = mapped_column(_MONEY, default=Decimal("0"))
     rate_per_gram: Mapped[Decimal] = mapped_column(_MONEY, default=Decimal("0"))
+    # Other charges converted to weight at this line's Rate/Grm (Pure Wt With Charges
+    # As Wt only; 0 otherwise).
+    charges_wt: Mapped[Decimal] = mapped_column(_WT, default=Decimal("0"), server_default="0")
 
     sub_total: Mapped[Decimal] = mapped_column(_MONEY, default=Decimal("0"))
     tax_id: Mapped[int | None] = mapped_column(ForeignKey("taxes.id"), nullable=True)

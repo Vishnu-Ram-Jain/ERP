@@ -19,6 +19,9 @@ const wt = (v: string) => Number(v).toFixed(3);
 const money = (v: string) => Number(v).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const d = (v: string | null) => (v ? dayjs(v).format("DD-MM-YYYY") : "—");
 const dt = (v: string) => (v ? dayjs(v).format("DD-MM-YYYY HH:mm") : "—");
+// A purchase recorded before the settlement rules keeps its original calculation.
+const legacy = (r: Purchase) => r.calc_version == null;
+const NA = <Typography.Text type="secondary">—</Typography.Text>;
 
 const SORT_OPTS = [
   { value: "transaction_date", label: "Txn Date" },
@@ -110,10 +113,14 @@ export function PurchaseListPage() {
     { key: "net_wt", title: "Net Wt", align: "right", render: (r) => wt(r.net_wt), exportValue: (r) => r.net_wt },
     { key: "tot_piece_rate", title: "Tot Piece Rate", align: "right", render: (r) => money(r.tot_piece_rate), exportValue: (r) => r.tot_piece_rate },
     { key: "pure_wt", title: "Pure Wt", align: "right", render: (r) => wt(r.pure_wt), exportValue: (r) => r.pure_wt },
-    { key: "bill_value", title: "Bill Value", align: "right", render: (r) => money(r.bill_value), exportValue: (r) => r.bill_value },
+    // Bill Value and Metal Rate belong to the historical calculation only (calc_version null).
+    { key: "bill_value", title: "Bill Value", align: "right", render: (r) => (legacy(r) ? money(r.bill_value) : NA), exportValue: (r) => (legacy(r) ? r.bill_value : "") },
+    { key: "settle_pure_wt", title: "Settlement Pure Wt", align: "right", render: (r) => (legacy(r) ? NA : wt(r.settle_pure_wt)), exportValue: (r) => (legacy(r) ? "" : r.settle_pure_wt) },
+    { key: "total_cost_value", title: "Total Cost (Value)", align: "right", render: (r) => (legacy(r) ? NA : money(r.total_cost_value)), exportValue: (r) => (legacy(r) ? "" : r.total_cost_value) },
     { key: "tax_amount", title: "Tax", align: "right", render: (r) => money(r.tax_amount), exportValue: (r) => r.tax_amount },
     { key: "total_with_tax", title: "Total With Tax", align: "right", render: (r) => money(r.total_with_tax), exportValue: (r) => r.total_with_tax },
-    { key: "current_rate", title: "Metal Rate", align: "right", render: (r) => money(r.current_rate), exportValue: (r) => r.current_rate },
+    { key: "pay_amount", title: "Net Payable", align: "right", render: (r) => money(r.pay_amount), exportValue: (r) => r.pay_amount },
+    { key: "current_rate", title: "Metal Rate", align: "right", render: (r) => (legacy(r) ? money(r.current_rate) : NA), exportValue: (r) => (legacy(r) ? r.current_rate : "") },
     { key: "updated_at", title: "Updated At", render: (r) => dt(r.updated_at), exportValue: (r) => dt(r.updated_at) },
   ];
 
@@ -161,7 +168,8 @@ export function PurchaseListPage() {
             { label: "G.Wt", value: wt(s.gross_wt) },
             { label: "N.Wt", value: wt(s.net_wt) },
             { label: "Pure.Wt", value: wt(s.pure_wt), tone: "emerald" },
-            { label: "Bill Value", value: `₹${money(s.bill_value)}` },
+            { label: "Bill Value (historical)", value: `₹${money(s.bill_value)}` },
+            { label: "Total Cost (Value)", value: `₹${money(s.total_cost_value)}` },
             { label: "Total With Tax", value: `₹${money(s.total_with_tax)}`, tone: "gold" },
           ]}
         />

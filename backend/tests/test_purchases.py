@@ -42,14 +42,13 @@ async def _payload(client, h):
         "received_type": "Direct Purchase", "txn_type": "Metal",
         "txn_adjust_type": "Pure Wt With Mc(Value)", "business_model": "Credit",
         "cr_days": 30, "transaction_date": "2026-02-02", "credit_date": "2026-02-02",
-        "bill_value_by": "Pure Weight & Value",
-        "current_rate": "100", "tds_applicable_amt": "0",
+        "tax_basis": "Whole Purchase", "tax_type": "IGST", "tax_detail_id": igst3,
+        "tds_applicable_amt": "0",
         "items": [{
             "category_id": cat, "section_id": section, "pcs": 1,
             "gross_wt": "10", "net_wt": "0", "purity": "92.5",
             "calc_type": "Touch in %", "touch_pct": "92.5",
             "mc_value": "50", "mc_units": "flat", "rate_per_gram": "100",
-            "tax_id": igst3,
         }],
     }
 
@@ -74,14 +73,18 @@ async def test_create_purchase_computes(client, admin_token):
     assert it["pure_wt"] == "9.250"        # 10 * 92.5% (touch)
     assert it["mc_amt"] == "50.00"         # flat
     assert it["sub_total"] == "975.00"     # 9.25*100 + 50
-    assert it["tax_val"] == "29.25"        # 975 * 3%
-    assert it["total_with_tax"] == "1004.25"
-    # header
-    assert b["bill_value"] == "975.00"     # pure*rate + charges = 925 + 50
-    assert b["tax_amount"] == "29.25"      # sum of line tax
-    assert b["total_with_tax"] == "1004.25"
-    assert b["pure_wt"] == "9.250"
-    assert b["cr_dr"]["curr_txn_value"] == "1004.25"
+    assert it["tax_val"] == "0.00"         # no line tax: tax is purchase-level
+    assert it["total_with_tax"] == "975.00"
+    # header (settlement rules, Pure Wt With Mc(Value), IGST 3% on the whole purchase)
+    assert (b["metal_value"], b["other_charges"], b["gross_value"]) == ("925.00", "50.00", "975.00")
+    assert b["bill_value"] == "0.00"       # Bill Value is historical only
+    assert b["tax_base"] == "975.00"
+    assert b["tax_amount"] == "29.25"      # 975 * 3%, once
+    assert b["total_cost_value"] == "50.00"            # MC settles in money
+    assert b["total_with_tax"] == "79.25"              # 50 + 29.25
+    assert b["pay_amount"] == "79.25"
+    assert (b["pure_wt"], b["settle_pure_wt"]) == ("9.250", "9.250")
+    assert b["cr_dr"]["curr_txn_value"] == "79.25"
 
 
 async def test_receipt_no_is_the_reference(client, admin_token):

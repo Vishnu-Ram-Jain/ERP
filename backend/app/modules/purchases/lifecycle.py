@@ -102,9 +102,9 @@ def _refusal(purchase: Purchase, action: str) -> str:
 HEADER_FIELDS = [
     "invoice_no", "dealer_id", "product_type_id", "received_type", "txn_type",
     "txn_adjust_type", "business_model", "cr_days", "credit_date", "transaction_date",
-    "bill_value_by", "hallmark_charge", "hm_tax_pct", "current_rate", "tax_detail_id",
-    "round_off", "tcs_collected", "payment_mode", "remark", "tds_applicable_amt",
-    "tds_slab_pct",
+    "bill_value_by", "hallmark_charge", "hm_tax_pct", "current_rate", "tax_basis", "tax_type",
+    "tax_detail_id", "tax_detail_sgst_id", "round_off", "tcs_collected", "payment_mode", "remark",
+    "tds_applicable_amt", "tds_slab_pct",
 ]
 # Root classification: drives HSN, purity masters, categories and tag numbering
 # of everything received. A wrong type means a wrong document -> delete (only
@@ -123,14 +123,15 @@ LINE_IDENTITY = {"category_id", "subcategory_id", "purity", "transaction_type"}
 
 # Derived purchase totals reported in the change log when an amendment moves them.
 _DERIVED_TOTALS = [
-    "total_pcs", "gross_wt", "net_wt", "pure_wt", "bill_value", "tax_amount",
-    "total_with_tax", "tds_amount", "pay_amount",
+    "total_pcs", "gross_wt", "net_wt", "pure_wt", "bill_value", "gross_value", "charges_wt",
+    "settle_pure_wt", "total_cost_value", "tax_amount", "total_with_tax", "tds_amount", "pay_amount",
 ]
 
 _LABEL = {
     "dealer_id": "Dealer", "product_type_id": "Product Type", "hsn_id": "HSN",
     "category_id": "Category", "subcategory_id": "Subcategory", "section_id": "Section",
-    "tax_id": "Tax", "tax_detail_id": "Tax Details", "pcs": "Qty (Pcs)",
+    "tax_id": "Tax", "tax_detail_id": "Tax Details", "tax_detail_sgst_id": "Tax Details (SGST)",
+    "tax_basis": "Tax Basis", "tax_type": "Tax Type", "pcs": "Qty (Pcs)",
     "gross_wt": "Gross Wt", "net_wt": "Net Wt", "purity": "Purity",
     "transaction_type": "Transaction Type",
 }
@@ -138,7 +139,7 @@ _FK_MODELS = {
     "dealer_id": (Dealer, "name"), "product_type_id": (ProductType, "name"),
     "hsn_id": (HsnCode, "hsn_name"), "category_id": (ProductCategory, "name"),
     "subcategory_id": (ProductSubcategory, "name"), "section_id": (ProductSection, "name"),
-    "tax_id": (Tax, "label"), "tax_detail_id": (Tax, "label"),
+    "tax_id": (Tax, "label"), "tax_detail_id": (Tax, "label"), "tax_detail_sgst_id": (Tax, "label"),
 }
 
 
@@ -513,7 +514,7 @@ async def ensure_invoice_unique(session: AsyncSession, purchase: Purchase) -> No
 
 
 _HEADER_REFS = (("dealer_id", "Dealer", Dealer), ("product_type_id", "Product Type", ProductType),
-                ("tax_detail_id", "Tax Details", Tax))
+                ("tax_detail_id", "Tax Details", Tax), ("tax_detail_sgst_id", "Tax Details (SGST)", Tax))
 _LINE_REFS = (("hsn_id", "HSN", HsnCode), ("category_id", "Category", ProductCategory),
               ("subcategory_id", "Subcategory", ProductSubcategory), ("section_id", "Section", ProductSection),
               ("tax_id", "Tax", Tax))
@@ -559,6 +560,175 @@ async def validate_classification(
             raise ValidationError(
                 f"Row {n}: Subcategory '{sub.name}' does not belong to the selected Category."
             )
+
+
+# ---------------------------------------------------------------- calculation inputs
+# Inputs of the historical calculation (the Bill Value / Charges section). Under the
+# settlement rules they take no part: they must be 0 (Bill Value By is ignored).
+_LEGACY_AMOUNTS = {"hallmark_charge": "Hallmark Charge", "hm_tax_pct": "H/M Tax (%)",
+                   "current_rate": "Current Rate"}
+# A historical purchase keeps these exactly as recorded (its calculation is preserved).
+_LEGACY_FROZEN = ("bill_value_by", "hallmark_charge", "hm_tax_pct", "current_rate", "tax_detail_id")
+_SETTLEMENT_TAX = {"tax_basis": "", "tax_type": "", "tax_detail_sgst_id": None}
+
+
+def prepare_inputs(purchase: Purchase, data) -> None:
+    """Check and normalise the calculation inputs of a save, BEFORE ``reconcile``.
+
+    Settlement rules (``purchase.calc_version == 2``): Hallmark Charge, H/M Tax and
+    Current Rate are no longer used and must be 0; line-level Tax is no longer used
+    (tax is purchase-level, Tax Details). Refused rather than silently dropped.
+
+    Historical purchase (amendment of one saved before the settlement rules): its
+    Bill Value / Charges inputs, Tax Details and line taxes stay exactly as recorded, so
+    its original calculation is preserved; the settlement-only tax fields stay empty."""
+    sent = data.model_fields_set
+    problems: list[str] = []
+    if purchase.is_settlement:
+        for f, name in _LEGACY_AMOUNTS.items():
+            if f in sent and Decimal(getattr(data, f) or 0) != 0:
+                problems.append(f"{name} is no longer used in purchase calculations (leave it at 0)")
+            setattr(data, f, Decimal("0"))
+        # Not an amount (nothing can be dropped): cleared on the purchase itself too, so a
+        # new purchase never takes the column's historical default.
+        data.bill_value_by = ""
+        purchase.bill_value_by = ""
+        for n, src in enumerate(data.items, start=1):
+            if src.tax_id is not None:
+                problems.append(f"Row {n}: line Tax is no longer used — tax is calculated once for "
+                                "the whole purchase in Tax Details")
+            # Stone Cost is a historical field: never part of a new purchase's figures.
+            if Decimal(src.stone_cost or 0) != 0:
+                problems.append(f"Row {n}: Stone Cost is no longer used for new purchases (leave it at 0)")
+    else:
+        for f in _LEGACY_FROZEN:
+            if f in sent and _norm(getattr(data, f)) != _norm(getattr(purchase, f)):
+                problems.append(f"{label(f)} of a purchase recorded before the current purchase rules "
+                                "cannot be changed")
+            setattr(data, f, getattr(purchase, f))
+        for f, empty in _SETTLEMENT_TAX.items():
+            if f in sent and getattr(data, f) not in ("", None):
+                problems.append(f"{label(f)} applies only to purchases recorded under the current rules")
+            setattr(data, f, empty)
+        stored = {it.id: it for it in purchase.items if it.id is not None}
+        for n, src in enumerate(data.items, start=1):
+            old = stored.get(src.id) if src.id is not None else None
+            keep = old.tax_id if old is not None else None
+            if "tax_id" in src.model_fields_set and src.tax_id != keep:
+                problems.append(f"Row {n}: line Tax of a purchase recorded before the current purchase "
+                                "rules cannot be changed")
+            src.tax_id = keep
+    if problems:
+        raise ValidationError("Invalid purchase: " + "; ".join(problems) + ".")
+
+
+def _pct(rate) -> str:
+    """A tax rate as written in the Tax master (1.50 -> 1.5)."""
+    d = Decimal(rate or 0).normalize()
+    return f"{d:f}"
+
+
+async def tax_selection_problems(session: AsyncSession, purchase: Purchase, *, posting: bool) -> list[str]:
+    """Purchase-level tax (settlement rules). On every save: the chosen Tax master rows
+    must be the components of the chosen Tax Type, every row must be a Purchase tax
+    (purpose "Purchase"), and the CGST and SGST rates of CGST + SGST must be equal. When
+    posting: a started selection must be complete (basis, type and row(s)). Tax master
+    records are only read, never changed."""
+    if not purchase.is_settlement:
+        return []
+    problems: list[str] = []
+    rows = {f: (await session.get(Tax, getattr(purchase, f)) if getattr(purchase, f) else None)
+            for f in ("tax_detail_id", "tax_detail_sgst_id")}
+    if purchase.tax_type:
+        main, second = pricing.TAX_COMPONENTS[purchase.tax_type]
+        row = rows["tax_detail_id"]
+        if row is not None and row.tax_type != main:
+            problems.append(f"Tax Details must be a {main} tax for {purchase.tax_type} ('{row.label}' is {row.tax_type or 'not set'})")
+        srow = rows["tax_detail_sgst_id"]
+        if second is None and srow is not None:
+            problems.append(f"An SGST tax applies only to CGST + SGST, not {purchase.tax_type}")
+        if second is not None and srow is not None and srow.tax_type != second:
+            problems.append(f"Tax Details (SGST) must be an SGST tax ('{srow.label}' is {srow.tax_type or 'not set'})")
+        if (second is not None and row is not None and srow is not None
+                and Decimal(row.rate or 0) != Decimal(srow.rate or 0)):
+            problems.append(
+                f"CGST and SGST rates must be equal: '{row.label}' is {_pct(row.rate)}% and "
+                f"'{srow.label}' is {_pct(srow.rate)}%")
+    elif rows["tax_detail_id"] is not None or rows["tax_detail_sgst_id"] is not None:
+        problems.append("Choose the Tax Type (IGST or CGST + SGST) for the selected Tax Details")
+    for f, name in (("tax_detail_id", "Tax Details"), ("tax_detail_sgst_id", "Tax Details (SGST)")):
+        row = rows[f]
+        if row is not None and (row.purpose or "") != pricing.TAX_PURPOSE:
+            problems.append(f"{name} must be a {pricing.TAX_PURPOSE} tax ('{row.label}' is for "
+                            f"{row.purpose or 'no purpose'})")
+    if posting and pricing.tax_selected(purchase) and not pricing.tax_is_complete(purchase):
+        problems.append("Tax Details are incomplete: choose the Tax Basis, the Tax Type and its tax(es), "
+                        "or clear them")
+    return problems
+
+
+async def validate_tax_selection(session: AsyncSession, purchase: Purchase) -> None:
+    problems = await tax_selection_problems(session, purchase, posting=False)
+    if problems:
+        raise ValidationError("Invalid Tax Details: " + "; ".join(problems) + ".")
+
+
+def settlement_problems(purchase: Purchase) -> list[str]:
+    """Rules of the Txn Adjust Type for posting (settlement rules; figures recomputed)."""
+    adj = purchase.txn_adjust_type or ""
+    if not adj:
+        return ["Txn Adjust Type is required to post"]
+    if pricing.settles(adj) is None:
+        return [f"Txn Adjust Type '{adj}' is no longer available; choose another type"]
+    problems: list[str] = []
+    lines = purchase.active_items
+    non_metal = [(name, money(getattr(purchase, f))) for f, name in (
+        ("mc_amt", "MC Value"), ("tot_piece_rate", "Piece Value"), ("misc_cost", "Misc Cost"),
+        ("stone_cost", "Stone Cost"))]
+    if adj == pricing.PURE_WT and any(v != 0 for _, v in non_metal):
+        parts = ", ".join(f"{name} {v}" for name, v in non_metal if v != 0)
+        problems.append(
+            f"Pure Wt settles metal only, but this purchase has non-metal values that would not be "
+            f"settled ({parts}). Choose {pricing.PURE_WT_MC} (paid in money)"
+            + ("" if money(purchase.tot_piece_rate) != 0 else
+               f" or {pricing.PURE_WT_CHARGES_AS_WT} (charges converted to weight)"))
+    if adj == pricing.PURE_WT_CHARGES_AS_WT:
+        not_gm = [str(it.line_no) for it in lines if it.transaction_type != pricing.GM]
+        if not_gm:
+            problems.append(
+                f"{pricing.PURE_WT_CHARGES_AS_WT} cannot include Piece lines (line {', '.join(not_gm)}): "
+                "a Piece line has no Rate/Grm to convert its value to weight. Enter them in a separate "
+                "purchase or choose another Txn Adjust Type")
+        for it in lines:
+            if it.transaction_type == pricing.GM and pricing.line_charges(it) > 0 and money(it.rate_per_gram) <= 0:
+                problems.append(f"Line {it.line_no}: Rate/Grm must be greater than 0 to convert its "
+                                f"charges ({pricing.line_charges(it)}) to weight")
+    if adj == pricing.BILL_VALUE and pricing.tax_selected(purchase):
+        problems.append("Bill Value does not carry purchase tax: choose Bill Value With Tax, or clear Tax Details")
+    if adj == pricing.BILL_VALUE_WITH_TAX and not pricing.tax_is_complete(purchase):
+        problems.append("Bill Value With Tax requires Tax Details: choose the Tax Basis, the Tax Type and its tax(es)")
+    if money(purchase.round_off) != 0 and not pricing.has_monetary_settlement(purchase):
+        problems.append("Round Off applies only when the purchase has a monetary settlement (this one "
+                        "settles in metal only)")
+    problems.extend(tds_problems(purchase))
+    return problems
+
+
+def tds_problems(purchase: Purchase) -> list[str]:
+    """TDS is deducted only from the monetary settlement (Total Cost + Tax + TCS + Round
+    Off), never from metal: it must be 0 without a monetary settlement and can never be
+    more than it (so Net Payable is never negative)."""
+    tds = money(purchase.tds_amount)
+    if tds <= 0:
+        return []
+    if not pricing.has_monetary_settlement(purchase):
+        return [f"TDS ({tds}) can only be deducted from a monetary settlement, and this purchase settles "
+                "in metal only: TDS must be 0 (clear TDS Applicable Amt or Slab)"]
+    available = money(purchase.total_with_tax)
+    if tds > available:
+        return [f"TDS ({tds}) is more than the available monetary settlement ({available}): reduce "
+                "TDS Applicable Amt or Slab"]
+    return []
 
 
 # ---------------------------------------------------------------- change log
@@ -687,9 +857,18 @@ async def posted_state_problems(session: AsyncSession, purchase: Purchase) -> li
             hsn = await session.get(HsnCode, it.hsn_id)
             if hsn is not None and hsn.product_type_id not in (None, purchase.product_type_id):
                 problems.append(f"Line {it.line_no}: HSN does not belong to the selected Product Type")
+    # The stored value was checked when it was saved; a historical legacy type stays valid.
+    problems.extend(pricing.adjust_type_problems(purchase, kept=purchase.txn_adjust_type))
+    if purchase.is_settlement:
+        problems.extend(settlement_problems(purchase))
+        problems.extend(await tax_selection_problems(session, purchase, posting=True))
+        if Decimal(purchase.total_with_tax or 0) < 0:
+            problems.append("The monetary settlement cannot be negative")
+        # A negative Net Payable can only come from TDS above the settlement (tds_problems).
+        return problems
+    # Historical purchase: its original rules.
     if purchase.bill_value_by not in SUPPORTED_BILL_VALUE_BY:
         problems.append(f"Bill Value By '{purchase.bill_value_by}' is not supported")
-    problems.extend(pricing.adjust_type_problems(purchase))
     if Decimal(purchase.total_with_tax or 0) < 0:
         problems.append("Total With Tax cannot be negative")
     if Decimal(purchase.pay_amount or 0) < 0:
@@ -697,11 +876,12 @@ async def posted_state_problems(session: AsyncSession, purchase: Purchase) -> li
     return problems
 
 
-def validate_pricing(purchase: Purchase) -> None:
+def validate_pricing(purchase: Purchase, *, previous_adjust_type: str | None = None) -> None:
     """Every save (draft, amendment): each line uses only its Transaction Type's
-    inputs, and the Txn Adjust Type is one offered for the Txn Type. Called right
+    inputs, and the Txn Adjust Type is one offered for the Txn Type (a withdrawn type
+    only when the purchase already held it: ``previous_adjust_type``). Called right
     after ``reconcile`` and before anything is recomputed or committed."""
-    problems = pricing.adjust_type_problems(purchase)
+    problems = pricing.adjust_type_problems(purchase, kept=previous_adjust_type)
     for it in purchase.active_items:
         problems.extend(pricing.line_pricing_problems(it))
     if problems:
@@ -710,6 +890,12 @@ def validate_pricing(purchase: Purchase) -> None:
 
 # ---------------------------------------------------------------- posting
 async def validate_for_posting(session: AsyncSession, purchase: Purchase) -> None:
+    if not purchase.is_settlement:
+        # A draft saved before the settlement rules: its stored figures come from the
+        # historical calculation. Saving it applies the current rules (shown in the form).
+        raise ValidationError(
+            "Cannot post this purchase: it was saved before the current purchase rules. Open it, "
+            "review the figures and save it, then post.")
     problems = await posted_state_problems(session, purchase)
     if problems:
         raise ValidationError("Cannot post this purchase: " + "; ".join(problems) + ".")

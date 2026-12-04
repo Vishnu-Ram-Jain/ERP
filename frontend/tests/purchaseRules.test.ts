@@ -1,0 +1,362 @@
+/**
+ * Purchase header rules (src/features/purchases/purchaseRules.ts): the Cash and Carry
+ * credit rule, the withdrawn Txn Adjust Types and the settlement rules (mirror of the
+ * backend service._compute_settlement / lifecycle.settlement_problems). Run with:  npm test
+ */
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import {
+  ADJUST_BY_TXN, CASH_AND_CARRY, LEGACY_ADJUST_TYPES, SETTLEMENT, TAX_COMPONENTS, adjustTypeOptions, chargeWeight,
+  creditFields, crDr, isAdjustTypeAllowed, matchingSgst, purchaseTaxOptions, roundWeight, roundWeightHalfEven, settle,
+  settlementProblems, taxComplete, taxRowProblems, tdsProblems,
+  type NonMetalTotals, type SettlementInput, type SettlementLine, type TaxRow, type TaxSelection,
+} from "../src/features/purchases/purchaseRules.ts";
+
+const WITHDRAWN = ["Pure Wt With Mc&Tax", "Pure Wt Mc Add.ch & Tax"];
+
+// ------------------------------------------------------------------ Cash and Carry
+test("Cash and Carry disables Cr.Days and Credit Date: 0 days, Credit Date = Transaction Date", () => {
+  assert.deepEqual(creditFields(CASH_AND_CARRY, 0, "2026-12-01", "2026-12-01"),
+    { disabled: true, crDays: 0, creditDate: "2026-12-01" });
+});
+
+test("stale credit values never reach a Cash and Carry purchase", () => {
+  assert.deepEqual(creditFields(CASH_AND_CARRY, 45, "2027-01-15", "2026-12-03"),
+    { disabled: true, crDays: 0, creditDate: "2026-12-03" });
+  assert.deepEqual(creditFields(CASH_AND_CARRY, 45, "2027-01-15", null),
+    { disabled: true, crDays: 0, creditDate: null });
+});
+
+test("Credit keeps the entered values editable", () => {
+  assert.deepEqual(creditFields("Credit", 30, "2027-01-01", "2026-12-01"),
+    { disabled: false, crDays: 30, creditDate: "2027-01-01" });
+});
+
+test("switching Credit -> Cash and Carry -> Credit brings the typed values back", () => {
+  const typed = { crDays: 15, creditDate: "2026-12-16" };
+  const cash = creditFields(CASH_AND_CARRY, typed.crDays, typed.creditDate, "2026-12-01");
+  assert.equal(cash.disabled, true);
+  assert.equal(cash.crDays, 0);
+  const back = creditFields("Credit", typed.crDays, typed.creditDate, "2026-12-01");
+  assert.deepEqual(back, { disabled: false, ...typed });
+});
+
+test("only the exact Business Model 'Cash and Carry' disables the credit fields", () => {
+  for (const bm of ["Credit", "cash and carry", "Cash", ""]) {
+    assert.equal(creditFields(bm, 5, "2026-12-06", "2026-12-01").disabled, false);
+  }
+});
+
+// ------------------------------------------------------------------ withdrawn adjust types
+test("the two withdrawn types are not offered for a new purchase", () => {
+  for (const t of ["Metal", "Value"]) {
+    const values = adjustTypeOptions(t).map((o) => o.value);
+    for (const w of WITHDRAWN) assert.equal(values.includes(w), false, `${w} offered for ${t}`);
+  }
+  assert.deepEqual([...ADJUST_BY_TXN.Metal],
+    ["Pure Wt", "Pure Wt With Mc(Value)", "Pure Wt With Charges As Wt", "Bill Value", "Bill Value With Tax"]);
+  assert.deepEqual([...LEGACY_ADJUST_TYPES.Metal], WITHDRAWN);
+});
+
+test("a purchase that already holds a withdrawn type still shows it, marked", () => {
+  for (const w of WITHDRAWN) {
+    const opts = adjustTypeOptions("Metal", w);
+    const held = opts.find((o) => o.value === w);
+    assert.ok(held, `${w} not listed for the purchase that holds it`);
+    assert.equal(held!.label, `${w} (no longer offered)`);
+    assert.equal(opts.length, ADJUST_BY_TXN.Metal.length + 1);
+  }
+  assert.equal(adjustTypeOptions("Metal", "Pure Wt").length, ADJUST_BY_TXN.Metal.length);  // nothing extra
+});
+
+test("a withdrawn type can be kept, never newly chosen", () => {
+  const w = WITHDRAWN[0];
+  assert.equal(isAdjustTypeAllowed("Metal", w, w), true);            // kept unchanged
+  assert.equal(isAdjustTypeAllowed("Metal", w, "Pure Wt"), false);   // newly chosen
+  assert.equal(isAdjustTypeAllowed("Metal", w, null), false);        // new purchase
+  assert.equal(isAdjustTypeAllowed("Value", w, w), false);           // not under Value
+  assert.equal(isAdjustTypeAllowed("Metal", "Pure Wt", null), true);
+  assert.equal(isAdjustTypeAllowed("Metal", "", null), true);
+});
+
+test("Direct Receipt In Value is withdrawn from Value; only Bill Value and Bill Value With Tax remain", () => {
+  assert.deepEqual([...ADJUST_BY_TXN.Value], ["Bill Value", "Bill Value With Tax"]);
+  assert.equal(adjustTypeOptions("Value").some((o) => o.value === "Direct Receipt In Value"), false);
+  assert.deepEqual([...LEGACY_ADJUST_TYPES.Value], ["Direct Receipt In Value"]);
+  // a historical purchase holding it still displays it, marked
+  assert.equal(adjustTypeOptions("Value", "Direct Receipt In Value").at(-1)!.label, "Direct Receipt In Value (no longer offered)");
+  assert.equal(isAdjustTypeAllowed("Value", "Direct Receipt In Value", null), false);
+  assert.equal(SETTLEMENT["Direct Receipt In Value"], undefined);  // never posts under the new rules
+});
+
+// ------------------------------------------------------------------ settlement rules
+// A gm line: Pure Wt 92.500, Rate/Grm 161, charges 400 (MC 300 + Misc 100).
+const GM: SettlementLine = { transactionType: "gm", pure: 92.5, subTotal: 15292.5, charges: 400, pieceValue: 0, ratePerGram: 161 };
+// A Piece line: Piece Value 1200 (Piece Rate x Pcs). It is not a charge.
+const PIECE: SettlementLine = { transactionType: "piece", pure: 0, subTotal: 1200, charges: 0, pieceValue: 1200, ratePerGram: 0 };
+const input = (adjustType: string, lines: SettlementLine[], extra: Partial<SettlementInput> = {}): SettlementInput =>
+  ({ adjustType, lines, taxBasis: "", taxRates: [], tcs: 0, roundOff: 0, tds: 0, ...extra });
+const NO_TAX: TaxSelection = { basis: "", type: "", mainId: null, sgstId: null };
+const IGST3: TaxSelection = { basis: "Whole Purchase", type: "IGST", mainId: 1, sgstId: null };
+const MC = (s: { otherCharges: number; pieceValue: number }): NonMetalTotals =>
+  ({ mcAmt: s.otherCharges, pieceValue: s.pieceValue, misc: 0, stone: 0 });
+
+test("Summary concepts stay separate: metal value, other charges, gross value", () => {
+  const s = settle(input("Bill Value", [GM]));
+  assert.equal(s.metalValue, 14892.5);   // 15292.50 - 400
+  assert.equal(s.otherCharges, 400);
+  assert.equal(s.grossValue, 15292.5);
+});
+
+test("each Txn Adjust Type settles metal / money per the mapping table", () => {
+  const cases: [string, number, number][] = [
+    ["Pure Wt", 92.5, 0],                         // metal only
+    ["Pure Wt With Mc(Value)", 92.5, 400],         // pure + charges in money
+    ["Pure Wt With Charges As Wt", 94.984, 0],     // pure + 400/161 = 2.484
+    ["Bill Value", 0, 15292.5],                    // full value in money
+    ["Bill Value With Tax", 0, 15292.5],           // + tax (none selected here)
+  ];
+  for (const [adj, pure, cost] of cases) {
+    const s = settle(input(adj, [GM]));
+    assert.equal(s.settlePure, pure, adj);
+    assert.equal(s.totalCost, cost, adj);
+  }
+});
+
+test("Charges as Wt: 400 / 161 = 2.484 g, per line at that line's own rate, then summed", () => {
+  assert.equal(chargeWeight(400, 161), 2.484);
+  const other: SettlementLine = { transactionType: "gm", pure: 10, subTotal: 1750, charges: 50, pieceValue: 0, ratePerGram: 170 };
+  const s = settle(input("Pure Wt With Charges As Wt", [GM, other]));
+  assert.deepEqual(s.lineChargesWt, [2.484, 0.294]);   // 50/170 = 0.29411…
+  assert.equal(s.chargesWt, 2.778);                     // summed, not 450 / average rate
+  assert.equal(s.settlePure, 105.278);
+  assert.equal(s.totalCost, 0);
+});
+
+test("charge weight is 3 dp ROUND_HALF_UP", () => {
+  assert.equal(chargeWeight(1, 2000), 0.001);   // 0.0005 -> 0.001
+  assert.equal(chargeWeight(5, 2000), 0.003);   // 0.0025 -> 0.003
+  assert.equal(chargeWeight(3, 2000), 0.002);   // 0.0015 -> 0.002
+  assert.equal(roundWeight(2.4845), 2.485);
+  assert.equal(chargeWeight(0, 161), 0);
+  assert.equal(chargeWeight(400, 0), 0);
+});
+
+test("Charges as Wt refuses Piece lines and a gm line without Rate/Grm", () => {
+  const zeroRate = { ...GM, ratePerGram: 0 };
+  const s = settle(input("Pure Wt With Charges As Wt", [GM, PIECE, zeroRate]));
+  const p = settlementProblems("Pure Wt With Charges As Wt", [GM, PIECE, zeroRate], s, NO_TAX, MC(s));
+  assert.ok(p.some((x) => x.includes("cannot include Piece lines (line 2)")), p.join("|"));
+  assert.ok(p.some((x) => x.startsWith("Line 3: Rate/Grm must be greater than 0")), p.join("|"));
+});
+
+test("Tax on Whole Purchase vs Tax Only on Other Charges", () => {
+  const whole = settle(input("Bill Value With Tax", [GM], { taxBasis: "Whole Purchase", taxRates: [3] }));
+  assert.equal(whole.taxBase, 15292.5);
+  assert.equal(whole.taxAmount, 458.78);         // 458.775 half-up
+  assert.equal(whole.monetary, 15751.28);
+  const charges = settle(input("Pure Wt With Mc(Value)", [GM], { taxBasis: "Other Charges Only", taxRates: [3] }));
+  assert.equal(charges.taxBase, 400);
+  assert.equal(charges.taxAmount, 12);
+  assert.equal(charges.monetary, 412);
+});
+
+test("CGST + SGST: each component rounded separately, tax calculated once", () => {
+  const line: SettlementLine = { transactionType: "gm", pure: 0, subTotal: 1975, charges: 1975, pieceValue: 0, ratePerGram: 0 };
+  const s = settle(input("Bill Value With Tax", [line], { taxBasis: "Whole Purchase", taxRates: [1.5, 1.5] }));
+  assert.deepEqual(s.taxLines, [29.63, 29.63]);  // 29.625 each, half-up
+  assert.equal(s.taxAmount, 59.26);
+  assert.deepEqual([...TAX_COMPONENTS["CGST + SGST"]], ["CGST", "SGST"]);
+  assert.equal(taxComplete({ basis: "Whole Purchase", type: "CGST + SGST", mainId: 2, sgstId: null }), false);
+  assert.equal(taxComplete({ basis: "Whole Purchase", type: "CGST + SGST", mainId: 2, sgstId: 3 }), true);
+  assert.equal(taxComplete({ ...IGST3, basis: "" }), false);
+});
+
+test("Charges as Wt: header tax stays money, it is not converted to weight", () => {
+  const s = settle(input("Pure Wt With Charges As Wt", [GM], { taxBasis: "Other Charges Only", taxRates: [3] }));
+  assert.equal(s.settlePure, 94.984);
+  assert.equal(s.taxAmount, 12);
+  assert.equal(s.monetary, 12);
+});
+
+test("Net Payable = Total Cost + Tax + TCS + Round Off - TDS (no double counting)", () => {
+  const s = settle(input("Pure Wt With Mc(Value)", [GM], { taxBasis: "Other Charges Only", taxRates: [3], tcs: 5, roundOff: 0.25, tds: 10 }));
+  assert.equal(s.totalCost, 400);
+  assert.equal(s.monetary, 417.25);   // 400 + 12 + 5 + 0.25
+  assert.equal(s.netPayable, 407.25);
+  assert.equal(s.grossValue, 15292.5); // gross is reported, not added in
+});
+
+test("Round Off is only enabled with a monetary settlement", () => {
+  assert.equal(settle(input("Pure Wt", [{ ...GM, charges: 0, subTotal: 14892.5 }])).hasMonetary, false);
+  assert.equal(settle(input("Pure Wt With Charges As Wt", [GM])).hasMonetary, false);
+  assert.equal(settle(input("Pure Wt With Mc(Value)", [GM])).hasMonetary, true);
+  assert.equal(settle(input("Pure Wt", [GM], { tcs: 1 })).hasMonetary, true);
+  // Round Off alone does not make a settlement monetary
+  assert.equal(settle(input("Pure Wt", [{ ...GM, charges: 0 }], { roundOff: 0.5 })).hasMonetary, false);
+});
+
+test("posting problems: blank type, Pure Wt with charges, Bill Value tax rules, incomplete tax", () => {
+  const s = settle(input("Pure Wt", [GM]));
+  assert.deepEqual(settlementProblems("", [GM], s, NO_TAX, MC(s)), ["Choose a Txn Adjust Type before posting."]);
+  assert.match(settlementProblems("Pure Wt", [GM], s, NO_TAX, MC(s))[0], /^Pure Wt settles metal only, but this purchase has non-metal values that would not be settled \(MC Value 400.00\)\. Choose Pure Wt With Mc\(Value\) \(paid in money\) or Pure Wt With Charges As Wt/);
+  assert.match(settlementProblems("Direct Receipt In Value", [GM], s, NO_TAX, MC(s))[0], /no longer available/);
+  assert.match(settlementProblems("Bill Value", [GM], s, IGST3, MC(s))[0], /^Bill Value does not carry purchase tax/);
+  assert.match(settlementProblems("Bill Value With Tax", [GM], s, NO_TAX, MC(s))[0], /^Bill Value With Tax requires Tax Details/);
+  assert.match(settlementProblems("Pure Wt With Mc(Value)", [GM], s, { ...IGST3, mainId: null }, MC(s))[0], /^Tax Details are incomplete/);
+  assert.deepEqual(settlementProblems("Pure Wt With Mc(Value)", [GM], s, IGST3, MC(s)), []);
+  const clean = settle(input("Pure Wt", [{ ...GM, charges: 0 }]));
+  assert.deepEqual(settlementProblems("Pure Wt", [{ ...GM, charges: 0 }], clean, NO_TAX, MC(clean)), []);
+});
+
+test("Cr/Dr display: positive = Cr (shop owes dealer), negative = Dr (dealer owes shop)", () => {
+  assert.equal(crDr(5050, 2), "5050.00 Cr");
+  assert.equal(crDr(-91.25, 3), "91.250 Dr");
+  assert.equal(crDr(0, 2), "0.00");
+  assert.equal(crDr(-0.0001, 3), "0.000");
+});
+
+// ------------------------------------------------------------------ weight rounding parity
+test("weights round 3 dp ROUND_HALF_UP, like the backend (pricing.round_weight)", () => {
+  const halfway = (4.5 * 92.5) / 100;            // 4.1625 g: an exact halfway case
+  assert.equal(roundWeight(halfway), 4.163);      // half-up (half-even would give 4.162)
+  assert.equal(roundWeight((4.5 * 2.5) / 100), 0.113);   // Tot Wst 0.1125
+  assert.equal(roundWeight(2.4845), 2.485);
+  assert.equal(roundWeight(0.0005), 0.001);
+  assert.equal(roundWeight(-4.1625), -4.163);     // symmetric (ROUND_HALF_UP rounds away from zero)
+  assert.equal(roundWeight(4.16249), 4.162);
+  assert.equal(roundWeight(0.1 + 0.2), 0.3);      // float noise does not leak through
+});
+
+test("a historical purchase is shown with its original half-even rounding", () => {
+  assert.equal(roundWeightHalfEven((4.5 * 92.5) / 100), 4.162);
+  assert.equal(roundWeightHalfEven(4.1635), 4.164);
+  assert.equal(roundWeightHalfEven(4.16251), 4.163);
+  assert.equal(roundWeightHalfEven(-4.1625), -4.162);
+});
+
+test("settlement totals are sums of the rounded line weights (same as stored and posted)", () => {
+  const raw = (4.5 * 92.5) / 100;
+  const line: SettlementLine = { transactionType: "gm", pure: roundWeight(raw), subTotal: 0, charges: 0, pieceValue: 0, ratePerGram: 0 };
+  const s = settle(input("Pure Wt", [line, line]));
+  assert.equal(s.pure, 8.326);                    // 4.163 + 4.163, not round(8.325)
+  assert.equal(s.settlePure, 8.326);
+  assert.notEqual(roundWeight(raw + raw), s.pure); // rounding the raw sum would differ
+  // converted charge weight uses the same rule: 0.5 / 200 = 0.0025 -> 0.003
+  const caw = settle(input("Pure Wt With Charges As Wt", [{ ...line, charges: 0.5, ratePerGram: 200 }]));
+  assert.deepEqual([caw.chargesWt, caw.settlePure], [0.003, 4.166]);
+});
+
+// ------------------------------------------------------------------ Piece Value (owner decisions 2026-12-05)
+test("Piece Value is its own Summary figure, never an Other Charge", () => {
+  const s = settle(input("Bill Value", [GM, PIECE]));
+  assert.equal(s.metalValue, 14892.5);
+  assert.equal(s.pieceValue, 1200);
+  assert.equal(s.otherCharges, 400);               // MC + Misc only
+  assert.equal(s.grossValue, 16492.5);             // metal + piece + charges
+  assert.equal(s.totalCost, 16492.5);              // Bill Value: everything in money
+});
+
+test("Pure Wt With Mc(Value) settles Piece Value in money, beside the charges", () => {
+  const s = settle(input("Pure Wt With Mc(Value)", [GM, PIECE]));
+  assert.equal(s.settlePure, 92.5);
+  assert.equal(s.totalCost, 1600);                 // 1200 Piece Value + 400 Other Charges
+});
+
+test("Tax Only on Other Charges excludes metal and Piece Value; Whole Purchase taxes everything", () => {
+  const only = settle(input("Bill Value With Tax", [GM, PIECE], { taxBasis: "Other Charges Only", taxRates: [3] }));
+  assert.equal(only.taxBase, 400);
+  assert.equal(only.taxAmount, 12);
+  const whole = settle(input("Bill Value With Tax", [GM, PIECE], { taxBasis: "Whole Purchase", taxRates: [3] }));
+  assert.equal(whole.taxBase, 16492.5);
+  assert.equal(whole.taxAmount, 494.78);           // 494.775 half-up
+});
+
+test("Pure Wt with a Piece line names Piece Value and does not offer Charges As Wt", () => {
+  const s = settle(input("Pure Wt", [PIECE]));
+  const [msg] = settlementProblems("Pure Wt", [PIECE], s, NO_TAX, MC(s));
+  assert.match(msg, /\(Piece Value 1200\.00\)\. Choose Pure Wt With Mc\(Value\) \(paid in money\)\.$/);
+  const named = settlementProblems("Pure Wt", [GM], s, NO_TAX, { mcAmt: 300, pieceValue: 0, misc: 100, stone: 0 })[0];
+  assert.match(named, /\(MC Value 300\.00, Misc Cost 100\.00\)/);
+});
+
+test("Charges As Wt still refuses a Piece line (it has no Rate/Grm)", () => {
+  const s = settle(input("Pure Wt With Charges As Wt", [GM, PIECE]));
+  assert.ok(settlementProblems("Pure Wt With Charges As Wt", [GM, PIECE], s, NO_TAX, MC(s))
+    .some((x) => x.includes("cannot include Piece lines (line 2)")));
+  assert.equal(s.chargesWt, 2.484);                // only the gm line's charges are converted
+});
+
+// ------------------------------------------------------------------ Metal Value from the stored weight
+test("Metal Value uses the stored (rounded) Pure Wt x each line's own rate", () => {
+  // 4.5 g x 92.5% = 4.1625 -> 4.163 g stored. 4.163 x 161 = 670.243 -> 670.24
+  // (the unrounded weight would give 670.16); 4.163 x 165 = 686.895 -> 686.90 (not 686.81).
+  const a: SettlementLine = { transactionType: "gm", pure: 4.163, subTotal: 670.24, charges: 0, pieceValue: 0, ratePerGram: 161 };
+  const b: SettlementLine = { transactionType: "gm", pure: 4.163, subTotal: 686.9, charges: 0, pieceValue: 0, ratePerGram: 165 };
+  const s = settle(input("Bill Value", [a, b]));
+  assert.equal(s.metalValue, 1357.14);
+  assert.equal(s.grossValue, 1357.14);
+  assert.equal(s.totalCost, 1357.14);
+  assert.equal(Math.round(roundWeight(4.1625) * 161 * 100) / 100, 670.24);
+  assert.notEqual(Math.round(4.1625 * 161 * 100) / 100, 670.24);
+});
+
+// ------------------------------------------------------------------ TDS
+test("TDS: valid, equal to the monetary settlement, exceeding it, and on a metal-only purchase", () => {
+  const mc = (tds: number) => settle(input("Pure Wt With Mc(Value)", [GM], { tds }));
+  assert.deepEqual(tdsProblems(mc(10)), []);
+  assert.equal(mc(10).netPayable, 390);
+  assert.deepEqual(tdsProblems(mc(400)), []);                     // equal: Net Payable 0
+  assert.equal(mc(400).netPayable, 0);
+  assert.deepEqual(tdsProblems(mc(401)),
+    ["TDS (401.00) is more than the available monetary settlement (400.00): reduce TDS Applicable Amt or Slab."]);
+  const metal = settle(input("Pure Wt With Charges As Wt", [GM], { tds: 1 }));
+  assert.match(tdsProblems(metal)[0], /^TDS \(1\.00\) can only be deducted from a monetary settlement/);
+  assert.ok(settlementProblems("Pure Wt With Charges As Wt", [GM], metal, NO_TAX, MC(metal))
+    .some((x) => x.startsWith("TDS (1.00) can only")));
+});
+
+test("TDS never changes the metal settled", () => {
+  for (const adj of ["Pure Wt With Mc(Value)", "Pure Wt With Charges As Wt"]) {
+    assert.equal(settle(input(adj, [GM], { tds: 50 })).settlePure, settle(input(adj, [GM])).settlePure, adj);
+  }
+});
+
+// ------------------------------------------------------------------ Purchase tax rows
+const TAXES: TaxRow[] = [
+  { id: 1, label: "IGST - 3 (Purchase)", tax_type: "IGST", rate: "3.000", purpose: "Purchase" },
+  { id: 2, label: "IGST - 3 (Sale_Others)", tax_type: "IGST", rate: "3.000", purpose: "Sale_Others" },
+  { id: 3, label: "CGST - 1.5 (Purchase)", tax_type: "CGST", rate: "1.500", purpose: "Purchase" },
+  { id: 4, label: "SGST - 1.5 (Purchase)", tax_type: "SGST", rate: "1.500", purpose: "Purchase" },
+  { id: 5, label: "CGST - 1.5 (Sale)", tax_type: "CGST", rate: "1.500", purpose: "Sale" },
+  { id: 6, label: "SGST - 9 (Accessories)", tax_type: "SGST", rate: "9.000", purpose: "Accessories" },
+  { id: 7, label: "SGST - 2.5 (Purchase)", tax_type: "SGST", rate: "2.500", purpose: "Purchase" },
+];
+const row = (id: number) => TAXES.find((t) => t.id === id)!;
+
+test("tax dropdowns list Purchase rows only; SGST only at the CGST rate", () => {
+  assert.deepEqual(purchaseTaxOptions(TAXES, "IGST").map((t) => t.id), [1]);
+  assert.deepEqual(purchaseTaxOptions(TAXES, "CGST").map((t) => t.id), [3]);
+  assert.deepEqual(purchaseTaxOptions(TAXES, "SGST").map((t) => t.id), [4, 7]);
+  assert.deepEqual(purchaseTaxOptions(TAXES, "SGST", row(3)).map((t) => t.id), [4]);
+  assert.deepEqual(purchaseTaxOptions(TAXES, undefined), []);
+});
+
+test("choosing CGST pre-selects the only matching Purchase SGST", () => {
+  assert.equal(matchingSgst(TAXES, row(3))?.id, 4);
+  assert.equal(matchingSgst(TAXES, null), null);
+  // two Purchase SGST rows at the same rate: nothing is guessed
+  const twin = [...TAXES, { id: 8, label: "SGST - 1.5 (Purchase) B", tax_type: "SGST", rate: "1.5", purpose: "Purchase" }];
+  assert.equal(matchingSgst(twin, row(3)), null);
+});
+
+test("taxRowProblems mirrors the backend: wrong purpose and mismatched CGST/SGST rates", () => {
+  assert.deepEqual(taxRowProblems("CGST + SGST", row(3), row(4)), []);
+  assert.deepEqual(taxRowProblems("IGST", row(1), null), []);
+  assert.deepEqual(taxRowProblems("IGST", row(2), null),
+    ["Tax Details must be a Purchase tax ('IGST - 3 (Sale_Others)' is for Sale_Others)."]);
+  assert.deepEqual(taxRowProblems("CGST + SGST", row(3), row(7)),
+    ["CGST and SGST rates must be equal: 'CGST - 1.5 (Purchase)' is 1.5% and 'SGST - 2.5 (Purchase)' is 2.5%."]);
+  const both = taxRowProblems("CGST + SGST", row(5), row(6));
+  assert.equal(both.length, 3);                    // two purposes + the rate mismatch
+});

@@ -1,0 +1,294 @@
+/**
+ * Purchase header rules shared by the purchase form (pure; unit-tested). They mirror
+ * the backend (purchases/pricing.py, service._compute_settlement and the PurchaseBase
+ * schema), which enforces them on every save and is authoritative.
+ */
+import { roundMoney as R } from "../../core/money.ts";
+
+/** Txn Adjust Types that can be chosen, per Txn Type. */
+export const ADJUST_BY_TXN: Readonly<Record<string, readonly string[]>> = {
+  Value: ["Bill Value", "Bill Value With Tax"],
+  Metal: ["Pure Wt", "Pure Wt With Mc(Value)", "Pure Wt With Charges As Wt", "Bill Value", "Bill Value With Tax"],
+};
+
+/** Withdrawn by the owner: never offered for a new choice. A purchase that already
+ *  holds one keeps it (shown, marked, and accepted by the server while unchanged). */
+export const LEGACY_ADJUST_TYPES: Readonly<Record<string, readonly string[]>> = {
+  Value: ["Direct Receipt In Value"],
+  Metal: ["Pure Wt With Mc&Tax", "Pure Wt Mc Add.ch & Tax"],
+};
+
+export const CASH_AND_CARRY = "Cash and Carry";
+
+export interface Option { value: string; label: string; disabled?: boolean }
+
+/** Options of the Txn Adjust Type select. ``held`` is the value the saved purchase
+ *  already holds: a withdrawn type is listed only then, so it can still be displayed. */
+export function adjustTypeOptions(txnType: string, held?: string | null): Option[] {
+  const options: Option[] = (ADJUST_BY_TXN[txnType] ?? []).map((v) => ({ value: v, label: v }));
+  if (held && (LEGACY_ADJUST_TYPES[txnType] ?? []).includes(held)) {
+    options.push({ value: held, label: `${held} (no longer offered)` });
+  }
+  return options;
+}
+
+/** True when the value may be kept on this save: offered, blank, or the withdrawn type
+ *  the purchase already held. */
+export function isAdjustTypeAllowed(txnType: string, value: string, held?: string | null): boolean {
+  return !value || (ADJUST_BY_TXN[txnType] ?? []).includes(value)
+    || (value === held && (LEGACY_ADJUST_TYPES[txnType] ?? []).includes(value));
+}
+
+export interface CreditFields {
+  /** Cr.Days and Credit Date cannot be edited. */
+  disabled: boolean;
+  crDays: number;
+  /** "YYYY-MM-DD", or null when unknown. */
+  creditDate: string | null;
+}
+
+/** Cr.Days / Credit Date as shown and saved. Cash and Carry has no credit period: 0 days
+ *  and the Credit Date is the Transaction Date, whatever was typed before switching (the
+ *  typed values come back if the user switches to Credit again). */
+export function creditFields(businessModel: string, crDays: number, creditDate: string | null,
+                             transactionDate: string | null): CreditFields {
+  return businessModel === CASH_AND_CARRY
+    ? { disabled: true, crDays: 0, creditDate: transactionDate }
+    : { disabled: false, crDays, creditDate };
+}
+
+// ---------------------------------------------------------------- settlement rules
+export const PURE_WT = "Pure Wt";
+export const PURE_WT_MC = "Pure Wt With Mc(Value)";
+export const PURE_WT_CHARGES_AS_WT = "Pure Wt With Charges As Wt";
+export const BILL_VALUE = "Bill Value";
+export const BILL_VALUE_WITH_TAX = "Bill Value With Tax";
+
+/** What each Txn Adjust Type settles: [metal, money] (backend pricing.SETTLEMENT).
+ *  metal: "pure" | "pure+charges" | "";
+ *  money: "non_metal" (Piece Value + Other Charges) | "full" (Metal + Piece Value + Other
+ *  Charges) | "". */
+export const SETTLEMENT: Readonly<Record<string, readonly [string, string]>> = {
+  [PURE_WT]: ["pure", ""],
+  [PURE_WT_MC]: ["pure", "non_metal"],
+  [PURE_WT_CHARGES_AS_WT]: ["pure+charges", ""],
+  [BILL_VALUE]: ["", "full"],
+  [BILL_VALUE_WITH_TAX]: ["", "full"],
+};
+
+export const TAX_BASES = ["Whole Purchase", "Other Charges Only"] as const;
+export const TAX_TYPES = ["IGST", "CGST + SGST"] as const;
+/** Only Tax master rows of this purpose may be used as purchase tax. */
+export const TAX_PURPOSE = "Purchase";
+/** The Tax master component (tax_type) each selected row must be, per Tax Type. */
+export const TAX_COMPONENTS: Readonly<Record<string, readonly [string, string | null]>> = {
+  IGST: ["IGST", null],
+  "CGST + SGST": ["CGST", "SGST"],
+};
+
+/** Weight to 3 decimals, ROUND_HALF_UP — the approved rule (backend pricing.round_weight).
+ *  Decimal-text based (like roundMoney), so binary float noise cannot flip a halfway
+ *  case: 4.5 x 92.5 / 100 = 4.1625 -> 4.163. */
+export function roundWeight(value: number): number {
+  return roundWeightWith(value, "half-up");
+}
+
+/** Weight to 3 decimals, ROUND_HALF_EVEN: only to show a HISTORICAL purchase exactly as
+ *  the backend keeps it (its original rounding; 4.1625 -> 4.162). */
+export function roundWeightHalfEven(value: number): number {
+  return roundWeightWith(value, "half-even");
+}
+
+function roundWeightWith(value: number, mode: "half-up" | "half-even"): number {
+  if (!Number.isFinite(value)) return value;
+  const sign = value < 0 ? -1 : 1;
+  const [int, frac = ""] = Math.abs(value).toFixed(10).split(".");
+  const kept = Number(int) * 1000 + Number(frac.slice(0, 3));
+  const rest = frac.slice(3);                      // 7 digits after the third decimal
+  const up = mode === "half-up"
+    ? rest[0] >= "5"
+    : rest > "5000000" || (rest === "5000000" && kept % 2 === 1);
+  const rounded = (sign * (kept + (up ? 1 : 0))) / 1000;
+  return rounded === 0 ? 0 : rounded;
+}
+
+/** Charges converted to weight at the line's own Rate/Grm (0 when nothing to convert or no rate). */
+export function chargeWeight(charges: number, ratePerGram: number): number {
+  return charges > 0 && ratePerGram > 0 ? roundWeight(charges / ratePerGram) : 0;
+}
+
+export interface TaxSelection {
+  basis: string;
+  type: string;
+  mainId: number | null;
+  sgstId: number | null;
+}
+
+/** Basis, type and its Tax master row(s) are all chosen. */
+export function taxComplete(t: TaxSelection): boolean {
+  if (!(TAX_BASES as readonly string[]).includes(t.basis) || !(TAX_TYPES as readonly string[]).includes(t.type)) return false;
+  if (!t.mainId) return false;
+  return t.type !== "CGST + SGST" || Boolean(t.sgstId);
+}
+
+export const taxSelected = (t: TaxSelection) => Boolean(t.basis || t.type || t.mainId || t.sgstId);
+
+export interface SettlementLine {
+  transactionType: string | null;
+  /** Line Pure Wt (3 dp, as stored). */
+  pure: number;
+  /** Line Sub Total (Metal Value + Piece Value + Other Charges), to the paisa. */
+  subTotal: number;
+  /** Other Charges: MC Amt + Misc Cost + Stone Cost, to the paisa (Piece Value excluded). */
+  charges: number;
+  /** Piece Value: Tot P.Rate (Piece Rate x Pcs), to the paisa. Not a charge. */
+  pieceValue: number;
+  ratePerGram: number;
+}
+
+export interface SettlementInput {
+  adjustType: string;
+  lines: SettlementLine[];
+  taxBasis: string;
+  /** Rates (%) of the chosen components when the tax selection is complete; else []. */
+  taxRates: number[];
+  tcs: number;
+  roundOff: number;
+  tds: number;
+}
+
+export interface Settlement {
+  pure: number;
+  /** Stored Pure Wt x each line's own Rate/Grm, summed. */
+  metalValue: number;
+  pieceValue: number;
+  /** MC + Misc + Stone. */
+  otherCharges: number;
+  /** Metal Value + Piece Value + Other Charges. */
+  grossValue: number;
+  lineChargesWt: number[];
+  chargesWt: number;
+  settlePure: number;
+  totalCost: number;
+  taxBase: number;
+  taxLines: number[];
+  taxAmount: number;
+  tcs: number;
+  roundOff: number;
+  /** Available Monetary Settlement: Total Cost + Tax + TCS + Round Off (stored as total_with_tax). */
+  monetary: number;
+  tds: number;
+  /** Monetary settlement - TDS (stored as pay_amount). */
+  netPayable: number;
+  /** Money changes hands: Round Off and TDS apply. */
+  hasMonetary: boolean;
+}
+
+/** The Summary figures (mirror of backend service._compute_settlement). */
+export function settle(i: SettlementInput): Settlement {
+  const pure = roundWeight(i.lines.reduce((a, l) => a + l.pure, 0));
+  const otherCharges = R(i.lines.reduce((a, l) => a + l.charges, 0));
+  const pieceValue = R(i.lines.reduce((a, l) => a + l.pieceValue, 0));
+  const metalValue = R(i.lines.reduce((a, l) => a + R(l.subTotal - l.charges - l.pieceValue), 0));
+  const grossValue = R(metalValue + pieceValue + otherCharges);
+  const [metalMode, moneyMode] = SETTLEMENT[i.adjustType] ?? ["", ""];
+  const lineChargesWt = i.lines.map((l) =>
+    metalMode === "pure+charges" && l.transactionType === "gm" ? chargeWeight(l.charges, l.ratePerGram) : 0);
+  const chargesWt = roundWeight(lineChargesWt.reduce((a, w) => a + w, 0));
+  const settlePure = metalMode === "pure" ? pure : metalMode === "pure+charges" ? roundWeight(pure + chargesWt) : 0;
+  const totalCost = moneyMode === "non_metal" ? R(pieceValue + otherCharges) : moneyMode === "full" ? grossValue : 0;
+  const taxBase = i.taxBasis === "Whole Purchase" ? grossValue : i.taxBasis === "Other Charges Only" ? otherCharges : 0;
+  const taxLines = i.taxRates.map((r) => R((taxBase * r) / 100));
+  const taxAmount = R(taxLines.reduce((a, t) => a + t, 0));
+  const tcs = R(i.tcs);
+  const roundOff = R(i.roundOff);
+  const monetary = R(totalCost + taxAmount + tcs + roundOff);
+  const tds = R(i.tds);
+  return {
+    pure, metalValue, pieceValue, otherCharges, grossValue, lineChargesWt, chargesWt, settlePure, totalCost, taxBase,
+    taxLines, taxAmount, tcs, roundOff, monetary, tds, netPayable: R(monetary - tds),
+    hasMonetary: R(totalCost + taxAmount + tcs) !== 0,
+  };
+}
+
+/** Line component totals named in posting messages. */
+export interface NonMetalTotals { mcAmt: number; pieceValue: number; misc: number; stone: number }
+
+/** Reasons posting would be refused by the settlement rules (the backend decides; this
+ *  only warns early). Lines are numbered from 1 in form order. */
+export function settlementProblems(adjustType: string, lines: SettlementLine[], s: Settlement,
+                                   tax: TaxSelection, mc: NonMetalTotals): string[] {
+  if (!adjustType) return ["Choose a Txn Adjust Type before posting."];
+  if (!SETTLEMENT[adjustType]) return [`Txn Adjust Type '${adjustType}' is no longer available; choose another type.`];
+  const out: string[] = [];
+  const nonMetal = ([["MC Value", mc.mcAmt], ["Piece Value", mc.pieceValue], ["Misc Cost", mc.misc], ["Stone Cost", mc.stone]] as const)
+    .filter(([, v]) => v !== 0);
+  if (adjustType === PURE_WT && nonMetal.length) {
+    out.push(`Pure Wt settles metal only, but this purchase has non-metal values that would not be settled (${
+      nonMetal.map(([k, v]) => `${k} ${v.toFixed(2)}`).join(", ")}). Choose ${PURE_WT_MC} (paid in money)${
+      mc.pieceValue !== 0 ? "" : ` or ${PURE_WT_CHARGES_AS_WT} (charges converted to weight)`}.`);
+  }
+  if (adjustType === PURE_WT_CHARGES_AS_WT) {
+    const notGm = lines.map((l, n) => (l.transactionType !== "gm" ? n + 1 : 0)).filter(Boolean);
+    if (notGm.length) out.push(`${PURE_WT_CHARGES_AS_WT} cannot include Piece lines (line ${notGm.join(", ")}): a Piece line has no Rate/Grm to convert its value to weight.`);
+    lines.forEach((l, n) => {
+      if (l.transactionType === "gm" && l.charges > 0 && l.ratePerGram <= 0) out.push(`Line ${n + 1}: Rate/Grm must be greater than 0 to convert its charges to weight.`);
+    });
+  }
+  if (adjustType === BILL_VALUE && taxSelected(tax)) out.push("Bill Value does not carry purchase tax: choose Bill Value With Tax, or clear Tax Details.");
+  if (adjustType === BILL_VALUE_WITH_TAX && !taxComplete(tax)) out.push("Bill Value With Tax requires Tax Details: choose the Tax Basis, the Tax Type and its tax(es).");
+  else if (taxSelected(tax) && !taxComplete(tax)) out.push("Tax Details are incomplete: choose the Tax Basis, the Tax Type and its tax(es), or clear them.");
+  out.push(...tdsProblems(s));
+  return out;
+}
+
+/** TDS is deducted only from the monetary settlement, never from metal (backend
+ *  lifecycle.tds_problems): 0 without a monetary settlement, never above it. */
+export function tdsProblems(s: Pick<Settlement, "tds" | "monetary" | "hasMonetary">): string[] {
+  if (s.tds <= 0) return [];
+  if (!s.hasMonetary) {
+    return [`TDS (${s.tds.toFixed(2)}) can only be deducted from a monetary settlement, and this purchase settles in metal only: TDS must be 0 (clear TDS Applicable Amt or Slab).`];
+  }
+  if (s.tds > s.monetary) {
+    return [`TDS (${s.tds.toFixed(2)}) is more than the available monetary settlement (${s.monetary.toFixed(2)}): reduce TDS Applicable Amt or Slab.`];
+  }
+  return [];
+}
+
+/** A Tax master row as the purchase form sees it. */
+export interface TaxRow { id: number; label: string; tax_type: string; rate: string | number; purpose: string }
+
+/** Rows that may be chosen for one component of the purchase tax: Purchase purpose, the
+ *  right component (IGST / CGST / SGST) and, for SGST, the CGST row's rate. */
+export function purchaseTaxOptions<T extends TaxRow>(taxes: readonly T[], component: string | null | undefined,
+                                                     sameRateAs?: TaxRow | null): T[] {
+  if (!component) return [];
+  return taxes.filter((t) => t.tax_type === component && t.purpose === TAX_PURPOSE
+    && (sameRateAs == null || Number(t.rate) === Number(sameRateAs.rate)));
+}
+
+/** The SGST row to pre-select for a CGST row: the only Purchase SGST at the same rate. */
+export function matchingSgst<T extends TaxRow>(taxes: readonly T[], cgst: TaxRow | null | undefined): T | null {
+  if (!cgst) return null;
+  const same = purchaseTaxOptions(taxes, "SGST", cgst);
+  return same.length === 1 ? same[0] : null;
+}
+
+/** The backend's tax-row rules (lifecycle.tax_selection_problems), for a loaded purchase. */
+export function taxRowProblems(type: string, main: TaxRow | null | undefined, sgst: TaxRow | null | undefined): string[] {
+  const out: string[] = [];
+  for (const [name, row] of [["Tax Details", main], ["Tax Details (SGST)", sgst]] as const) {
+    if (row && row.purpose !== TAX_PURPOSE) out.push(`${name} must be a ${TAX_PURPOSE} tax ('${row.label}' is for ${row.purpose || "no purpose"}).`);
+  }
+  if (type === "CGST + SGST" && main && sgst && Number(main.rate) !== Number(sgst.rate)) {
+    out.push(`CGST and SGST rates must be equal: '${main.label}' is ${Number(main.rate)}% and '${sgst.label}' is ${Number(sgst.rate)}%.`);
+  }
+  return out;
+}
+
+/** Signed dealer balance as text: "1,234.50 Cr" (shop owes dealer) / "Dr" (dealer owes shop). */
+export function crDr(value: number, digits: number): string {
+  const v = Number(value.toFixed(digits));
+  if (v === 0) return (0).toFixed(digits);
+  return `${Math.abs(v).toFixed(digits)} ${v > 0 ? "Cr" : "Dr"}`;
+}

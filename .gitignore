@@ -50,3 +50,6 @@ backend/storage/
 # QA evidence: raw HTTP logs may hold test credentials; only the sanitized copies are tracked
 backend/qa/reports/evidence/live_api_http_log_*.jsonl
 !backend/qa/reports/evidence/live_api_http_log_*.sanitized.jsonl
+
+# QA evidence is kept local-only and is never published (owner decision 2026-12-05).
+backend/qa/reports/evidence/

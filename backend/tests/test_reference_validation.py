@@ -26,7 +26,7 @@ def _assert_field_error(r, field):
     return j
 
 
-@pytest.mark.parametrize("field", ["dealer_id", "product_type_id", "tax_detail_id"])
+@pytest.mark.parametrize("field", ["dealer_id", "product_type_id", "tax_detail_id", "tax_detail_sgst_id"])
 async def test_unknown_header_reference_on_create(client, admin_token, field):
     h = _h(admin_token)
     c = await _ctx(client, h)
@@ -36,7 +36,9 @@ async def test_unknown_header_reference_on_create(client, admin_token, field):
     assert await _count("purchases") == before
 
 
-@pytest.mark.parametrize("field", ["category_id", "subcategory_id", "section_id", "hsn_id", "tax_id"])
+# Line tax no longer exists (purchase-level tax): a line tax_id is refused outright
+# (test_purchase_settlement.py), so it is not a line reference any more.
+@pytest.mark.parametrize("field", ["category_id", "subcategory_id", "section_id", "hsn_id"])
 async def test_unknown_line_reference_on_create(client, admin_token, field):
     h = _h(admin_token)
     c = await _ctx(client, h)

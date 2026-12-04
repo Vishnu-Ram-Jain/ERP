@@ -44,8 +44,8 @@ async def _payload(client, h, lines=None):
     return {
         "invoice_no": f"INV-LC-{uuid.uuid4().hex[:8]}", "dealer_id": dealers[0]["id"], "product_type_id": silver,
         "received_type": "Direct Purchase", "txn_type": "Metal", "business_model": "Credit",
-        "cr_days": 0, "transaction_date": "2026-06-10", "credit_date": "2026-06-10", "bill_value_by": "Net Weight & Value",
-        "current_rate": "90",
+        "cr_days": 0, "transaction_date": "2026-06-10", "credit_date": "2026-06-10",
+        "txn_adjust_type": "Pure Wt With Mc(Value)",
         "items": lines or [_line(cats[0]["id"], sections[0]["id"])],
     }
 
@@ -62,7 +62,7 @@ def _amend_body(detail, **header):
     """Re-submit a detail as an amendment payload (line ids included)."""
     keep = ["invoice_no", "dealer_id", "product_type_id", "received_type", "txn_type",
             "txn_adjust_type", "business_model", "cr_days", "credit_date", "transaction_date",
-            "bill_value_by", "hallmark_charge", "hm_tax_pct", "current_rate", "tax_detail_id",
+            "tax_basis", "tax_type", "tax_detail_id", "tax_detail_sgst_id",
             "round_off", "tcs_collected", "payment_mode", "remark", "tds_applicable_amt",
             "tds_slab_pct"]
     body = {k: detail[k] for k in keep}
@@ -75,7 +75,6 @@ def _amend_body(detail, **header):
                               "calc_type", "wastage", "wst_type", "touch_pct", "mc_value",
                               "mc_units", "piece_rate", "piece_rate_units", "rate_per_gram",
                               "remark"]},
-        "tax_id": it["tax"]["id"] if it["tax"] else None,
     } for it in detail["items"]]
     body.update(reason="Correction as per dealer bill")
     body.update(header)
@@ -157,7 +156,7 @@ async def test_amend_preserves_ids_and_tagged_links(client, admin_token):
     res = await _tag(client, h, posted, 0, 3)
     tagged_ids = [c["id"] for c in res["created"]]
 
-    body = _amend_body(posted, current_rate="95")
+    body = _amend_body(posted, tds_applicable_amt="95")
     body["items"][0]["mc_value"] = "12"
     r = await client.put(f"/api/purchases/{posted['id']}/amend", headers=h, json=body)
     assert r.status_code == 200, r.text

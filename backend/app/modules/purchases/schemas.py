@@ -3,9 +3,13 @@ import datetime as dt
 from decimal import Decimal
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from app.common.money import Money
+from app.modules.purchases.pricing import CASH_AND_CARRY
+
+TaxBasis = Literal["", "Whole Purchase", "Other Charges Only"]
+TaxType = Literal["", "IGST", "CGST + SGST"]
 
 # A reason a user must give (amendment, cancellation): 5-500 characters AFTER trimming
 # surrounding whitespace, so blank or padded-short text is rejected and the reason that
@@ -94,6 +98,7 @@ class PurchaseItemRow(BaseModel):
     piece_rate_units: str
     tot_piece_rate: Decimal
     rate_per_gram: Decimal
+    charges_wt: Decimal = Decimal("0")
     sub_total: Decimal
     tax: LabelRef | None = None
     tax_val: Decimal
@@ -130,7 +135,13 @@ class PurchaseBase(BaseModel):
     hallmark_charge: Money = Field(default=Decimal("0"), ge=0)
     hm_tax_pct: Decimal = Field(default=Decimal("0"), ge=0, le=100)
     current_rate: Money = Field(default=Decimal("0"), ge=0)
+    # Purchase-level tax (the only tax of a purchase under the settlement rules):
+    # basis, type and the Tax master row(s) — tax_detail_id is the IGST row, or the
+    # CGST row with tax_detail_sgst_id the SGST row.
+    tax_basis: TaxBasis = ""
+    tax_type: TaxType = ""
     tax_detail_id: int | None = None
+    tax_detail_sgst_id: int | None = None
     round_off: Money = Decimal("0")
     tcs_collected: Money = Decimal("0")
     payment_mode: str = ""
@@ -138,6 +149,17 @@ class PurchaseBase(BaseModel):
     tds_applicable_amt: Money = Field(default=Decimal("0"), ge=0)
     tds_slab_pct: Decimal = Field(default=Decimal("0"), ge=0, le=100)
     items: list[PurchaseItemBase] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _cash_and_carry_has_no_credit(self):
+        """Cash and Carry has no credit period (owner rule): whatever credit values were
+        sent (e.g. left over from Credit), the purchase is stored with Cr.Days 0 and the
+        Credit Date equal to the Transaction Date — as every existing Cash and Carry
+        purchase already is. Applies to every save: create, draft edit and amendment."""
+        if self.business_model == CASH_AND_CARRY:
+            self.cr_days = 0
+            self.credit_date = self.transaction_date
+        return self
 
 
 class PurchaseCreate(PurchaseBase):
@@ -174,14 +196,37 @@ class ChangeLogOut(BaseModel):
     changed_at: dt.datetime
 
 
+class TaxLine(BaseModel):
+    """One purchase-level tax component (IGST, or CGST and SGST)."""
+    label: str
+    tax_type: str
+    rate: Decimal
+    amount: Decimal
+
+
 class DealerCrDr(BaseModel):
+    """Dealer CR/DR Details. Signed figures: + Credit (the shop owes the dealer),
+    - Debit (the dealer owes the shop). See ``dealers.ledger``."""
+    # Imported opening position, as stored on the dealer master (one side of each pair is 0).
     credit_value: Decimal = Decimal("0")
     debit_value: Decimal = Decimal("0")
     credit_metal: Decimal = Decimal("0")
     debit_metal: Decimal = Decimal("0")
+    opening_value: Decimal = Decimal("0")
+    opening_metal: Decimal = Decimal("0")
+    # Opening + ledger, without this purchase's own entries.
+    previous_value: Decimal = Decimal("0")
+    previous_metal: Decimal = Decimal("0")
+    # This purchase's settlement (Net Payable value / Settlement Pure Wt).
     curr_txn_value: Decimal = Decimal("0")
     curr_txn_metal: Decimal = Decimal("0")
+    # What it adds to the outstanding balance (0 for Cash and Carry / historical).
+    added_value: Decimal = Decimal("0")
+    added_metal: Decimal = Decimal("0")
     bal_value: Decimal = Decimal("0")
+    bal_metal: Decimal = Decimal("0")
+    # False for a historical purchase (saved before the dealer ledger existed).
+    in_ledger: bool = True
 
 
 class PurchaseListRow(BaseModel):
@@ -207,6 +252,11 @@ class PurchaseListRow(BaseModel):
     tax_amount: Decimal
     total_with_tax: Decimal
     current_rate: Decimal
+    # 2 = settlement rules; null = historical (original calculation).
+    calc_version: int | None = None
+    total_cost_value: Decimal = Decimal("0")
+    settle_pure_wt: Decimal = Decimal("0")
+    pay_amount: Decimal = Decimal("0")
     updated_at: dt.datetime
 
 
@@ -226,6 +276,16 @@ class PurchaseDetail(PurchaseListRow):
     hm_tax_with_charge: Decimal
     tax_detail_id: int | None = None
     tax_detail: LabelRef | None = None
+    tax_basis: str = ""
+    tax_type: str = ""
+    tax_detail_sgst_id: int | None = None
+    tax_detail_sgst: LabelRef | None = None
+    tax_lines: list[TaxLine] = Field(default_factory=list)
+    metal_value: Decimal = Decimal("0")
+    other_charges: Decimal = Decimal("0")
+    gross_value: Decimal = Decimal("0")
+    tax_base: Decimal = Decimal("0")
+    charges_wt: Decimal = Decimal("0")
     round_off: Decimal
     tcs_collected: Decimal
     payment_mode: str
@@ -234,7 +294,6 @@ class PurchaseDetail(PurchaseListRow):
     tds_applicable_amt: Decimal
     tds_slab_pct: Decimal
     tds_amount: Decimal
-    pay_amount: Decimal
     total_pcs: int
     mc_amt: Decimal
     stone_cost: Decimal
@@ -256,6 +315,7 @@ class PurchaseSummary(BaseModel):
     pure_wt: Decimal
     bill_value: Decimal
     total_with_tax: Decimal
+    total_cost_value: Decimal = Decimal("0")
 
 
 class PagedPurchases(BaseModel):

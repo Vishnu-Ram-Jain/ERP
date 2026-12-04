@@ -50,7 +50,7 @@ def _payload(c, lines=None, **hdr):
     return {"invoice_no": f"RG-{uuid.uuid4().hex[:8]}", "dealer_id": c["dealer"], "product_type_id": c["types"]["Silver"],
             "received_type": "Direct Purchase", "txn_type": "Metal", "business_model": "Credit",
             "cr_days": 0, "credit_date": "2026-09-30", "transaction_date": "2026-09-30",
-            "bill_value_by": "Net Weight & Value", "current_rate": "90",
+            "txn_adjust_type": "Pure Wt With Mc(Value)",
             "items": lines or [_line(c)], **hdr}
 
 

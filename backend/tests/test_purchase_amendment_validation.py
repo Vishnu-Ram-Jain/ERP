@@ -144,7 +144,8 @@ async def test_category_cannot_be_cleared_on_an_untagged_line(client, admin_toke
 
 # ------------------------------------------------------------------ 5. financial configuration
 @pytest.mark.parametrize("where,field,value,needle", [
-    ("header", "bill_value_by", "Gross Weight", "Bill Value By 'Gross Weight' is not supported"),
+    # MC charges with a metal-only settlement (Bill Value By is no longer a purchase input)
+    ("header", "txn_adjust_type", "Pure Wt", "Pure Wt settles metal only, but this purchase has non-metal values"),
     ("line", "calc_type", "Magic", "Line 2: Calc Type 'Magic' is not supported"),
     ("line", "wst_type", "kg", "Line 2: Wst Type 'kg' is not supported"),
     ("line", "mc_units", "per piece", "Line 2: MC Units 'per piece' is not supported"),
@@ -165,7 +166,7 @@ async def test_amendment_that_makes_the_payable_negative_is_rejected(client, adm
     h = _h(admin_token)
     posted, _ = await _two_line_posted(client, h)
     body = _amend_body(posted, tds_applicable_amt="1000000", tds_slab_pct="100")
-    await _assert_rejected(client, h, posted, body, needle="Pay Amount cannot be negative")
+    await _assert_rejected(client, h, posted, body, needle="is more than the available monetary settlement")
 
 
 async def test_all_problems_are_reported_together(client, admin_token):
@@ -223,7 +224,8 @@ async def test_valid_amendment_without_tagged_pieces(client, admin_token):
     assert (l2["pcs"], l2["gross_wt"], l2["net_wt"], l2["purity"]) == (5, "50.000", "48.000", "91.600")
     assert d["total_pcs"] == 15 and d["gross_wt"] == "150.000" and d["net_wt"] == "148.000"
     assert d["receipt_no"] == posted["receipt_no"] and d["status"] == "posted"
-    assert d["bill_value"] != posted["bill_value"]               # recomputed
+    assert d["gross_value"] != posted["gross_value"]             # recomputed
+    assert d["settle_pure_wt"] != posted["settle_pure_wt"]
 
 
 # ------------------------------------------------------------------ 9. valid, tagged (incl. voided piece)
@@ -311,7 +313,7 @@ async def test_posting_and_amendment_share_the_same_rules(client, admin_token):
     """Drafts may be incomplete; posting refuses what an amendment refuses."""
     h = _h(admin_token)
     payload = await _payload(client, h)
-    payload["bill_value_by"] = "Gross Weight"
+    payload["txn_adjust_type"] = "Pure Wt"                        # but the lines carry MC
     payload["items"][0]["pcs"] = 0
     draft = await client.post("/api/purchases", headers=h, json=payload)
     assert draft.status_code == 201, draft.text                  # a draft can be saved incomplete
@@ -319,6 +321,6 @@ async def test_posting_and_amendment_share_the_same_rules(client, admin_token):
     assert r.status_code == 422, r.text
     msg = r.json()["message"]
     assert msg.startswith("Cannot post this purchase:")
-    assert "Line 1: Qty (Pcs) must be greater than 0" in msg and "Bill Value By 'Gross Weight' is not supported" in msg
+    assert "Line 1: Qty (Pcs) must be greater than 0" in msg and "Pure Wt settles metal only" in msg
     d = (await client.get(f"/api/purchases/{draft.json()['id']}", headers=h)).json()
     assert d["status"] == "draft" and d["receipt_no"] is None

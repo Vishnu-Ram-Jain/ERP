@@ -23,19 +23,28 @@ import { confirmCancelPurchase } from "./cancelPurchase";
 import { moneyInput as m, roundMoney as R } from "@/core/money";
 import { PurchaseHistoryDrawer } from "./PurchaseHistoryDrawer";
 import { failedDialogMessage, showFailed } from "@/components/failedDialogState";
+// Txn Adjust Type options (withdrawn types: a purchase that holds one keeps it), the Cash
+// and Carry credit rule and the settlement rules — mirrors of the backend (pricing.py,
+// service._compute_settlement), which is authoritative.
+import {
+  ADJUST_BY_TXN, PURE_WT_CHARGES_AS_WT, TAX_BASES, TAX_COMPONENTS, TAX_TYPES, adjustTypeOptions, crDr,
+  creditFields, isAdjustTypeAllowed, matchingSgst, purchaseTaxOptions, roundWeight, roundWeightHalfEven, settle,
+  settlementProblems, taxComplete, taxRowProblems, type NonMetalTotals, type SettlementLine, type TaxSelection,
+} from "./purchaseRules";
 
 const n = (v: unknown) => Number(v ?? 0) || 0;
-const wt = (v: number) => v.toFixed(3);
+// Weights are shown exactly as the backend stores them: callers round with the purchase's
+// rule first (rw below); this only formats (and absorbs float noise in sums of 3-dp values).
+const wt = (v: number) => roundWeight(v).toFixed(3);
 const money = (v: number) => v.toFixed(2);
 
+/** Tax select options; a held row that is not among them stays listed, flagged. */
+function withHeld(rows: { id: number; label: string }[], held: { id: number; label: string } | null, why: string) {
+  const options = rows.map((t) => ({ value: t.id, label: t.label }));
+  return held && !rows.some((t) => t.id === held.id) ? [...options, { value: held.id, label: `${held.label} (${why})` }] : options;
+}
+
 const RECEIVED_TYPES = ["Direct Purchase", "Wornout", "Approval", "Job Work"];
-// Txn Adjust Type options per Txn Type (mirrors backend purchases/pricing.py).
-// "Bill Value" and "Bill Value With Tax" are offered for both Txn Types; Business
-// Model never filters them.
-const ADJUST_BY_TXN: Record<string, string[]> = {
-  Value: ["Bill Value", "Bill Value With Tax", "Direct Receipt In Value"],
-  Metal: ["Pure Wt", "Pure Wt With Mc(Value)", "Pure Wt With Mc&Tax", "Pure Wt With Charges As Wt", "Pure Wt Mc Add.ch & Tax", "Bill Value", "Bill Value With Tax"],
-};
 const TRANSACTION_TYPES: { value: TransactionType; label: string }[] = [
   { value: "piece", label: "Piece" },
   { value: "gm", label: "gm" },
@@ -80,7 +89,10 @@ function blank(): Row {
 // gm rows the weight-based formulas only, legacy rows the original combined maths.
 // Money follows the server's convention (core/money.ts): entered amounts are taken to
 // the nearest paisa (half-up) and every amount is rounded where it is produced.
-function calcItem(r: Row, taxRate: number) {
+// settlementRules (a purchase under the current rules): Metal Value = the STORED Pure Wt
+// (3 dp, half-up) x this line's Rate/Grm, to the paisa. A historical purchase keeps its
+// original calculation (unrounded Pure Wt x Rate/Grm inside the Sub Total).
+function calcItem(r: Row, taxRate: number, settlementRules = false) {
   if (r.transaction_type === "piece") {
     const totPR = R(m(r.piece_rate) * n(r.pcs));
     const subTotal = R(totPR + m(r.stone_cost));
@@ -103,7 +115,9 @@ function calcItem(r: Row, taxRate: number) {
   const mcPerGram = r.mc_units === "gm" ? m(r.mc_value) : net ? R(m(r.mc_value) / net) : 0;
   const totPR = r.transaction_type === "gm" ? 0
     : R(r.piece_rate_units === "gm" ? m(r.piece_rate) * net : m(r.piece_rate) * n(r.pcs));
-  const subTotal = R(pure * m(r.rate_per_gram) + mcAmt + totPR + m(r.misc_cost) + m(r.stone_cost));
+  const subTotal = settlementRules
+    ? R(R(roundWeight(pure) * m(r.rate_per_gram)) + mcAmt + totPR + m(r.misc_cost) + m(r.stone_cost))
+    : R(pure * m(r.rate_per_gram) + mcAmt + totPR + m(r.misc_cost) + m(r.stone_cost));
   const taxVal = R((subTotal * taxRate) / 100);
   return {
     gross: n(r.gross_wt), net, totWst, pure, mcAmt, mcPerGram, misc: m(r.misc_cost), totPR, subTotal, taxVal,
@@ -158,6 +172,8 @@ export function PurchaseFormPage() {
   const [invoiceNo, setInvoiceNo] = useState("");
   const [txnType, setTxnType] = useState<"Value" | "Metal">("Metal");
   const [txnAdjustType, setTxnAdjustType] = useState("Pure Wt With Mc(Value)");
+  // The Txn Adjust Type the saved purchase holds (a withdrawn type stays usable only then).
+  const [heldAdjustType, setHeldAdjustType] = useState<string | null>(null);
   const [businessModel, setBusinessModel] = useState("Credit");
   const [crDays, setCrDays] = useState(0);
   const [creditDate, setCreditDate] = useState(dayjs());
@@ -168,6 +184,10 @@ export function PurchaseFormPage() {
   const [hmTaxPct, setHmTaxPct] = useState(0);
   const [currentRate, setCurrentRate] = useState(0);
   const [taxDetailId, setTaxDetailId] = useState<number | null>(null);
+  // Purchase-level tax (settlement rules): basis, type, and the SGST row of CGST + SGST.
+  const [taxBasis, setTaxBasis] = useState("");
+  const [taxType, setTaxType] = useState("");
+  const [taxSgstId, setTaxSgstId] = useState<number | null>(null);
   const [roundOff, setRoundOff] = useState(0);
   const [tcs, setTcs] = useState(0);
   const [paymentMode, setPaymentMode] = useState<string | undefined>(undefined);
@@ -175,20 +195,31 @@ export function PurchaseFormPage() {
   const [tdsApplicable, setTdsApplicable] = useState(0);
   const [tdsSlab, setTdsSlab] = useState(0);
 
-  const { data: liveBalance } = useDealerBalance(isEdit ? null : dealerId);
-  const balance = existing?.cr_dr ?? liveBalance;
+  // A purchase recorded before the settlement rules keeps its original calculation
+  // (Bill Value / Charges, line tax) and is not in the dealer ledger. A historical DRAFT
+  // is shown under the current rules: saving it applies them.
+  const legacy = Boolean(existing && existing.calc_version == null && existing.status !== "draft");
+  const historicalDraft = Boolean(existing && existing.calc_version == null && existing.status === "draft");
+
+  // Dealer CR/DR: the dealer's balance without this purchase (opening + ledger).
+  const { data: liveBalance } = useDealerBalance(dealerId);
+  const sameDealer = Boolean(existing && existing.dealer_id === dealerId);
+  const prevValue = n(sameDealer ? existing?.cr_dr.previous_value : liveBalance?.bal_value);
+  const prevMetal = n(sameDealer ? existing?.cr_dr.previous_metal : liveBalance?.bal_metal);
+  const opening = sameDealer ? existing?.cr_dr : liveBalance;
 
   useEffect(() => {
     if (!existing) return;
     setDealerId(existing.dealer_id); setProductTypeId(existing.product_type_id);
     setReceivedType(existing.received_type); setInvoiceNo(existing.invoice_no);
-    setTxnType(existing.txn_type as "Value" | "Metal"); setTxnAdjustType(existing.txn_adjust_type);
+    setTxnType(existing.txn_type as "Value" | "Metal"); setTxnAdjustType(existing.txn_adjust_type); setHeldAdjustType(existing.txn_adjust_type);
     setBusinessModel(existing.business_model); setCrDays(existing.cr_days);
     if (existing.credit_date) setCreditDate(dayjs(existing.credit_date));
     if (existing.transaction_date) setTxnDate(dayjs(existing.transaction_date));
     setBillValueBy(existing.bill_value_by);
     setHallmarkCharge(n(existing.hallmark_charge)); setHmTaxPct(n(existing.hm_tax_pct));
     setCurrentRate(n(existing.current_rate)); setTaxDetailId(existing.tax_detail_id);
+    setTaxBasis(existing.tax_basis ?? ""); setTaxType(existing.tax_type ?? ""); setTaxSgstId(existing.tax_detail_sgst_id ?? null);
     setRoundOff(n(existing.round_off)); setTcs(n(existing.tcs_collected));
     setPaymentMode(existing.payment_mode || undefined); setRemark(existing.remark);
     setTdsApplicable(n(existing.tds_applicable_amt)); setTdsSlab(n(existing.tds_slab_pct));
@@ -241,14 +272,32 @@ export function PurchaseFormPage() {
     setRows((rs) => rs.map((r) => (r.hsn_id != null && !allowed.has(r.hsn_id) ? { ...r, hsn_id: null } : r)));
   }, [productTypeId, hsnCodes]);
 
+  const tax: TaxSelection = { basis: taxBasis, type: taxType, mainId: taxDetailId, sgstId: taxSgstId };
+  // Weight rounding, 3 dp: ROUND_HALF_UP (approved rule); a historical purchase keeps its
+  // original half-even rounding, exactly as the backend stores it.
+  const rw = legacy ? roundWeightHalfEven : roundWeight;
+  // Line tax exists only on historical purchases (read-only); the current rules have none.
+  const lineTaxRate = (r: Row) => (legacy ? taxRate.get(r.tax_id ?? -1) ?? 0 : 0);
+  const lineCalc = (r: Row) => calcItem(r, lineTaxRate(r), !legacy);
+  // Purchase tax rows (settlement rules): Purchase purpose only; SGST at the CGST row's rate.
+  const taxRow = (taxId: number | null) => (taxes ?? []).find((t) => t.id === taxId) ?? null;
+  const mainTaxRow = taxRow(taxDetailId);
+  const sgstTaxRow = taxRow(taxSgstId);
+
   // live totals + header calc
   const calc = useMemo(() => {
     let pcs = 0, g = 0, net = 0, pure = 0, mcAmt = 0, pr = 0, stone = 0, misc = 0, lineSub = 0, lineTax = 0;
+    const sLines: SettlementLine[] = [];
     for (const r of rows) {
-      const c = calcItem(r, taxRate.get(r.tax_id ?? -1) ?? 0);
-      pcs += n(r.pcs); g += c.gross; net += c.net; pure += c.pure;
+      const c = lineCalc(r);
+      // Totals are sums of the rounded line weights, as the backend stores them.
+      pcs += n(r.pcs); g += rw(c.gross); net += rw(c.net); pure += rw(c.pure);
       mcAmt += c.mcAmt; pr += c.totPR; stone += m(r.stone_cost); misc += c.misc;
       lineSub += c.subTotal; lineTax += c.taxVal;
+      sLines.push({
+        transactionType: r.transaction_type, pure: rw(c.pure), subTotal: c.subTotal,
+        charges: R(c.mcAmt + c.misc + m(r.stone_cost)), pieceValue: c.totPR, ratePerGram: m(r.rate_per_gram),
+      });
     }
     const charges = R(mcAmt + pr + misc + stone);
     const rate = m(currentRate);
@@ -266,11 +315,34 @@ export function PurchaseFormPage() {
     const headerTax = taxDetailId ? R((bill * (taxRate.get(taxDetailId) ?? 0)) / 100) : R(lineTax);
     const totalWithTax = R(bill + hmTaxWithCharge + headerTax + m(tcs) + m(roundOff));
     const tdsAmt = R((m(tdsApplicable) * tdsSlab) / 100);
+    // Settlement rules: purchase-level tax on the chosen basis, Txn Adjust Type settlement.
+    const rates = taxComplete(tax)
+      ? [taxRate.get(taxDetailId ?? -1) ?? 0, ...(taxType === "CGST + SGST" ? [taxRate.get(taxSgstId ?? -1) ?? 0] : [])]
+      : [];
+    const base = { adjustType: txnAdjustType, lines: sLines, taxBasis, taxRates: rates, tcs: m(tcs), tds: tdsAmt };
+    const withRoundOff = settle({ ...base, roundOff: m(roundOff) });
+    // Round Off only applies with a monetary settlement (it does not decide that itself).
+    const s = withRoundOff.hasMonetary ? withRoundOff : settle({ ...base, roundOff: 0 });
+    const totals: NonMetalTotals = { mcAmt: R(mcAmt), pieceValue: R(pr), misc: R(misc), stone: R(stone) };
+    // Stone Cost is historical only: a purchase under the current rules must have none.
+    const stoneRows = rows.map((r, i) => (m(r.stone_cost) !== 0 ? i + 1 : 0)).filter(Boolean)
+      .map((i) => `Row ${i}: Stone Cost is no longer used for new purchases (it must be 0).`);
     return {
       pcs, g, net, pure, mcAmt: R(mcAmt), pr: R(pr), stone: R(stone), misc: R(misc), bill, hmTaxValue, hmTaxWithCharge,
       headerTax, totalWithTax, tdsAmt, payAmt: R(totalWithTax - tdsAmt),
+      s, problems: [...stoneRows, ...taxRowProblems(taxType, mainTaxRow, sgstTaxRow),
+        ...settlementProblems(txnAdjustType, sLines, s, tax, totals)],
     };
-  }, [rows, taxRate, billValueBy, currentRate, hallmarkCharge, hmTaxPct, taxDetailId, tcs, roundOff, tdsApplicable, tdsSlab]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rows, taxRate, taxes, billValueBy, currentRate, hallmarkCharge, hmTaxPct, taxDetailId, taxSgstId, taxBasis, taxType,
+    txnAdjustType, tcs, roundOff, tdsApplicable, tdsSlab, legacy]);
+  const roundOffOn = legacy || calc.s.hasMonetary;
+  // What this purchase settles and adds to the dealer's outstanding balance.
+  const currValue = legacy ? n(existing?.cr_dr.curr_txn_value) : calc.s.netPayable;
+  const currMetal = legacy ? n(existing?.cr_dr.curr_txn_metal) : calc.s.settlePure;
+  const credit_ = !legacy && !isCancelled && businessModel === "Credit";
+  const addedValue = credit_ ? currValue : 0;
+  const addedMetal = credit_ ? currMetal : 0;
 
   /** One row as sent to the API. Only the row's own pricing method's inputs are sent:
    *  values left in the other method's (disabled) fields are kept on screen while
@@ -286,20 +358,29 @@ export function PurchaseFormPage() {
       stone_cost: String(r.stone_cost), calc_type: r.calc_type, wastage: w(r.wastage), wst_type: r.wst_type,
       touch_pct: w(r.touch_pct), mc_value: w(r.mc_value), mc_units: r.mc_units,
       piece_rate: String(gm ? 0 : r.piece_rate), piece_rate_units: piece ? "flat" : r.piece_rate_units,
-      rate_per_gram: w(r.rate_per_gram), tax_id: r.tax_id, remark: r.remark,
+      rate_per_gram: w(r.rate_per_gram), remark: r.remark,
+      // Line tax exists only on historical purchases (kept unchanged, never re-entered).
+      ...(legacy ? { tax_id: r.tax_id } : {}),
     };
   }
+
+  // Cr.Days / Credit Date as shown and saved (Cash and Carry: 0 days, Credit Date = Transaction Date).
+  const credit = creditFields(businessModel, crDays, creditDate.format("YYYY-MM-DD"), txnDate.format("YYYY-MM-DD"));
 
   function buildPayload() {
     return {
       invoice_no: invoiceNo, dealer_id: dealerId, product_type_id: productTypeId,
       received_type: receivedType, txn_type: txnType, txn_adjust_type: txnAdjustType,
-      business_model: businessModel, cr_days: crDays,
-      credit_date: creditDate.format("YYYY-MM-DD"), transaction_date: txnDate.format("YYYY-MM-DD"),
-      bill_value_by: billValueBy,
-      hallmark_charge: String(hallmarkCharge), hm_tax_pct: String(hmTaxPct),
-      current_rate: String(currentRate), tax_detail_id: taxDetailId,
-      round_off: String(roundOff), tcs_collected: String(tcs),
+      business_model: businessModel, cr_days: credit.crDays,
+      credit_date: credit.creditDate, transaction_date: txnDate.format("YYYY-MM-DD"),
+      // Historical purchases keep their frozen Bill Value / Hallmark / Current Rate / tax
+      // inputs (the backend keeps them when not sent). The settlement rules use the
+      // purchase-level tax and send Round Off only with a monetary settlement.
+      ...(legacy ? {} : {
+        tax_basis: taxBasis, tax_type: taxType, tax_detail_id: taxDetailId,
+        tax_detail_sgst_id: taxType === "CGST + SGST" ? taxSgstId : null,
+      }),
+      round_off: String(roundOffOn ? roundOff : 0), tcs_collected: String(tcs),
       payment_mode: paymentMode ?? "", remark,
       tds_applicable_amt: String(tdsApplicable), tds_slab_pct: String(tdsSlab),
       items: rows.map(rowPayload),
@@ -400,9 +481,9 @@ export function PurchaseFormPage() {
     { title: "Calc Type", width: 110, onCell: wCell, render: (_v: unknown, r: Row) => <Select style={{ width: 104 }} disabled={byPiece(r)} value={r.calc_type} options={["Wastage", "Touch in %", "Both"].map((x) => ({ value: x, label: x }))} onChange={(v) => setCell(r.key, { calc_type: v })} /> },
     { title: "Wastage", width: 80, onCell: wCell, render: (_v: unknown, r: Row) => <InputNumber min={0} disabled={wstDisabled(r)} style={{ width: 72 }} value={r.wastage} onChange={(v) => setCell(r.key, { wastage: n(v) })} /> },
     { title: "Wst Type", width: 84, onCell: wCell, render: (_v: unknown, r: Row) => <Select disabled={wstDisabled(r)} style={{ width: 78 }} value={r.wst_type} options={["/gm", "flat", "%", "/pcs"].map((x) => ({ value: x, label: x }))} onChange={(v) => setCell(r.key, { wst_type: v })} /> },
-    { title: "Tot Wst", width: 78, align: "right" as const, onCell: wCell, render: (_v: unknown, r: Row) => byPiece(r) ? NA : <b>{wt(calcItem(r, 0).totWst)}</b> },
+    { title: "Tot Wst", width: 78, align: "right" as const, onCell: wCell, render: (_v: unknown, r: Row) => byPiece(r) ? NA : <b>{wt(rw(calcItem(r, 0).totWst))}</b> },
     { title: "Touch%", width: 80, onCell: wCell, render: (_v: unknown, r: Row) => <InputNumber min={0} max={100} disabled={touchDisabled(r)} style={{ width: 72 }} value={r.touch_pct} onChange={(v) => setCell(r.key, { touch_pct: n(v) })} /> },
-    { title: "Pure Wt", width: 80, align: "right" as const, onCell: wCell, render: (_v: unknown, r: Row) => byPiece(r) ? NA : <b>{wt(calcItem(r, 0).pure)}</b> },
+    { title: "Pure Wt", width: 80, align: "right" as const, onCell: wCell, render: (_v: unknown, r: Row) => byPiece(r) ? NA : <b>{wt(rw(calcItem(r, 0).pure))}</b> },
     { title: "MC Value", width: 84, onCell: wCell, render: (_v: unknown, r: Row) => <InputNumber min={0} disabled={byPiece(r)} style={{ width: 76 }} value={r.mc_value} onChange={(v) => setCell(r.key, { mc_value: n(v) })} /> },
     { title: "MC Units", width: 80, onCell: wCell, render: (_v: unknown, r: Row) => <Select style={{ width: 72 }} disabled={byPiece(r)} value={r.mc_units} options={["flat", "gm"].map((x) => ({ value: x, label: x }))} onChange={(v) => setCell(r.key, { mc_units: v })} /> },
     { title: "MC/Grm", width: 78, align: "right" as const, onCell: wCell, render: (_v: unknown, r: Row) => byPiece(r) ? NA : money(calcItem(r, 0).mcPerGram) },
@@ -420,10 +501,18 @@ export function PurchaseFormPage() {
     },
     { title: "Tot P.Rate", width: 90, align: "right" as const, onCell: pCell, render: (_v: unknown, r: Row) => byGm(r) ? NA : money(calcItem(r, 0).totPR) },
     { title: "Rate/Grm", width: 88, onCell: wCell, render: (_v: unknown, r: Row) => <InputNumber min={0} disabled={byPiece(r)} style={{ width: 80 }} value={r.rate_per_gram} onChange={(v) => setCell(r.key, { rate_per_gram: n(v) })} /> },
-    { title: "Sub Total", width: 96, align: "right" as const, render: (_v: unknown, r: Row) => <b>{money(calcItem(r, taxRate.get(r.tax_id ?? -1) ?? 0).subTotal)}</b> },
-    { title: "Tax", width: 150, render: (_v: unknown, r: Row) => <Select showSearch optionFilterProp="label" placeholder="Tax" style={{ width: 140 }} allowClear value={r.tax_id ?? undefined} options={(taxes ?? []).map((t) => ({ value: t.id, label: t.label }))} onChange={(v) => setCell(r.key, { tax_id: v ?? null })} /> },
-    { title: "Tax Val", width: 82, align: "right" as const, render: (_v: unknown, r: Row) => money(calcItem(r, taxRate.get(r.tax_id ?? -1) ?? 0).taxVal) },
-    { title: "Total + Tax", width: 96, align: "right" as const, render: (_v: unknown, r: Row) => money(calcItem(r, taxRate.get(r.tax_id ?? -1) ?? 0).totalWithTax) },
+    { title: "Sub Total", width: 96, align: "right" as const, render: (_v: unknown, r: Row) => <b>{money(lineCalc(r).subTotal)}</b> },
+    // Converted charge weight (Pure Wt With Charges as Wt): the line's charges / its Rate/Grm.
+    ...(!legacy && txnAdjustType === PURE_WT_CHARGES_AS_WT ? [
+      { title: <Tooltip title="Other Charges (MC + Misc) ÷ this line's Rate/Grm, 3 dp half-up">Chg Wt</Tooltip>, width: 80, align: "right" as const,
+        render: (_v: unknown, r: Row) => wt(calc.s.lineChargesWt[rows.indexOf(r)] ?? 0) },
+    ] : []),
+    // Historical purchases only: their line tax, read-only.
+    ...(legacy ? [
+      { title: "Tax", width: 150, render: (_v: unknown, r: Row) => <Select disabled style={{ width: 140 }} value={r.tax_id ?? undefined} options={(taxes ?? []).map((t) => ({ value: t.id, label: t.label }))} /> },
+      { title: "Tax Val", width: 82, align: "right" as const, render: (_v: unknown, r: Row) => money(calcItem(r, lineTaxRate(r)).taxVal) },
+      { title: "Total + Tax", width: 96, align: "right" as const, render: (_v: unknown, r: Row) => money(calcItem(r, lineTaxRate(r)).totalWithTax) },
+    ] : []),
     { title: "Remark", width: 120, render: (_v: unknown, r: Row) => <Input placeholder="Remark" style={{ width: 110 }} value={r.remark} onChange={(e) => setCell(r.key, { remark: e.target.value })} /> },
     {
       title: "Actions", width: 84, fixed: "right" as const,
@@ -491,6 +580,16 @@ export function PurchaseFormPage() {
         <Alert type="info" showIcon style={{ marginBottom: 14 }}
           message="Draft — not posted yet. The Receipt No is issued when you post; after posting the purchase is locked." />
       )}
+      {historicalDraft && (
+        <Alert type="warning" showIcon style={{ marginBottom: 14 }}
+          message="This draft was saved before the current purchase rules."
+          description="Its line tax, Bill Value By, Hallmark and Current Rate are no longer used. Review the figures and choose the purchase-level Tax Details; saving applies the current rules, then it can be posted." />
+      )}
+      {legacy && (
+        <Alert type="info" showIcon style={{ marginBottom: 14 }}
+          message="Historical purchase — recorded before the current purchase rules."
+          description="It keeps its original calculation (Bill Value / Charges and line tax, shown read-only) and is not part of the dealer ledger." />
+      )}
 
       <ConfigProvider componentDisabled={readOnly}>
         {/* Header */}
@@ -507,11 +606,21 @@ export function PurchaseFormPage() {
             </Col>
             <Col xs={12} md={4}><L>Received Type *</L><Select style={{ width: "100%" }} value={receivedType} onChange={setReceivedType} options={RECEIVED_TYPES.map((x) => ({ value: x, label: x }))} /></Col>
             <Col xs={12} md={4}><L>Purchase Invoice No *</L><Input value={invoiceNo} onChange={(e) => setInvoiceNo(e.target.value)} placeholder="Invoice No" /></Col>
-            <Col xs={12} md={4}><L>Txn Type</L><br /><Switch checked={txnType === "Metal"} onChange={(c) => { const t = c ? "Metal" : "Value"; setTxnType(t); setTxnAdjustType((cur) => (ADJUST_BY_TXN[t].includes(cur) ? cur : ADJUST_BY_TXN[t][0])); }} checkedChildren="Metal" unCheckedChildren="Value" /></Col>
-            <Col xs={12} md={5}><L>Txn Adjust Type</L><Select style={{ width: "100%" }} value={txnAdjustType} onChange={setTxnAdjustType} options={ADJUST_BY_TXN[txnType].map((x) => ({ value: x, label: x }))} /></Col>
+            <Col xs={12} md={4}><L>Txn Type</L><br /><Switch checked={txnType === "Metal"} onChange={(c) => { const t = c ? "Metal" : "Value"; setTxnType(t); setTxnAdjustType((cur) => (isAdjustTypeAllowed(t, cur, heldAdjustType) ? cur : ADJUST_BY_TXN[t][0])); }} checkedChildren="Metal" unCheckedChildren="Value" /></Col>
+            <Col xs={12} md={5}><L>Txn Adjust Type</L><Select style={{ width: "100%" }} value={txnAdjustType} onChange={setTxnAdjustType} options={adjustTypeOptions(txnType, heldAdjustType)} /></Col>
             <Col xs={12} md={4}><L>Business Model *</L><Select style={{ width: "100%" }} value={businessModel} onChange={setBusinessModel} options={["Cash and Carry", "Credit"].map((x) => ({ value: x, label: x }))} /></Col>
-            <Col xs={12} md={3}><L>Cr.Days *</L><InputNumber min={0} style={{ width: "100%" }} value={crDays} onChange={(v) => setCrDays(n(v))} /></Col>
-            <Col xs={12} md={4}><L>Credit Date *</L><DatePicker style={{ width: "100%" }} format="DD-MM-YYYY" value={creditDate} onChange={(v) => v && setCreditDate(v)} allowClear={false} /></Col>
+            <Col xs={12} md={3}>
+              <L>Cr.Days *</L>
+              <Tooltip title={credit.disabled ? "Cash and Carry has no credit period" : undefined}>
+                <InputNumber min={0} style={{ width: "100%" }} disabled={credit.disabled} value={credit.crDays} onChange={(v) => setCrDays(n(v))} />
+              </Tooltip>
+            </Col>
+            <Col xs={12} md={4}>
+              <L>Credit Date *</L>
+              <Tooltip title={credit.disabled ? "Cash and Carry: the Credit Date is the Transaction Date" : undefined}>
+                <DatePicker style={{ width: "100%" }} format="DD-MM-YYYY" disabled={credit.disabled} value={credit.creditDate ? dayjs(credit.creditDate) : null} onChange={(v) => v && setCreditDate(v)} allowClear={false} />
+              </Tooltip>
+            </Col>
             <Col xs={12} md={4}>
               <L>Transaction Date *</L>
               <Tooltip title={isPosted ? "Must stay in the Receipt No's financial year" : undefined}>
@@ -539,15 +648,45 @@ export function PurchaseFormPage() {
             <span>G.Wt: <b>{wt(calc.g)}</b></span>
             <span>N.Wt: <b>{wt(calc.net)}</b></span>
             <span>Pure Wt: <b>{wt(calc.pure)}</b></span>
-            <span>MC Amt: <b>{money(calc.mcAmt)}</b></span>
-            <span>Piece Rate: <b>{money(calc.pr)}</b></span>
-            <span>Stone Cost: <b>{money(calc.stone)}</b></span>
-            <span>Misc Cost: <b>{money(calc.misc)}</b></span>
+            {legacy && (<>
+              <span>MC Amt: <b>{money(calc.mcAmt)}</b></span>
+              <span>Piece Rate: <b>{money(calc.pr)}</b></span>
+              <span>Stone Cost: <b>{money(calc.stone)}</b></span>
+              <span>Misc Cost: <b>{money(calc.misc)}</b></span>
+            </>)}
           </div>
+          {!legacy && (
+            <div style={{ display: "flex", gap: 20, flexWrap: "wrap", padding: "8px 4px", marginTop: 8, background: "#f0f9ff", borderRadius: 8 }}>
+              <Typography.Text strong>Settlement:</Typography.Text>
+              <Tooltip title="Stored Pure Wt x each gm line's own Rate/Grm"><span>Metal Value: <b>{money(calc.s.metalValue)}</b></span></Tooltip>
+              <Tooltip title="Making charges (MC Amt)"><span>MC Value: <b>{money(calc.mcAmt)}</b></span></Tooltip>
+              <Tooltip title="Piece Rate x Pieces: the value of piece-priced goods (not a charge)"><span>Piece Value: <b>{money(calc.s.pieceValue)}</b></span></Tooltip>
+              <span>Misc Cost: <b>{money(calc.misc)}</b></span>
+              {calc.stone !== 0 && <Tooltip title="Historical field: not used for new purchases"><span>Stone Cost (historical): <b>{money(calc.stone)}</b></span></Tooltip>}
+              <Tooltip title="MC Value + Misc Cost (+ historical Stone Cost)"><span>Other Charges: <b>{money(calc.s.otherCharges)}</b></span></Tooltip>
+              <Tooltip title="Metal Value + Piece Value + Other Charges"><span>Gross Value: <b>{money(calc.s.grossValue)}</b></span></Tooltip>
+              {txnAdjustType === PURE_WT_CHARGES_AS_WT && <span>Charges as Wt: <b>{wt(calc.s.chargesWt)}</b></span>}
+              <span>Settlement Pure Wt: <b>{wt(calc.s.settlePure)}</b></span>
+              <span>Total Cost (Value): <b>{money(calc.s.totalCost)}</b></span>
+              <span>Tax Base: <b>{money(calc.s.taxBase)}</b></span>
+              <span>Tax: <b>{money(calc.s.taxAmount)}</b></span>
+              <span>TCS: <b>{money(calc.s.tcs)}</b></span>
+              <span>Round Off: <b>{money(calc.s.roundOff)}</b></span>
+              <span>Monetary Settlement: <b>{money(calc.s.monetary)}</b></span>
+              <span>TDS: <b>{money(calc.s.tds)}</b></span>
+              <span>Net Payable: <b>{money(calc.s.netPayable)}</b></span>
+            </div>
+          )}
+          {!legacy && !readOnly && calc.problems.length > 0 && (
+            <Alert type="warning" showIcon style={{ marginTop: 8 }} message="This purchase cannot be posted yet"
+              description={<ul style={{ margin: 0, paddingLeft: 18 }}>{calc.problems.map((p) => <li key={p}>{p}</li>)}</ul>} />
+          )}
         </Card>
 
-        {/* Bill Value / Charges */}
-        <Card size="small" title="Bill Value / Charges" style={{ marginBottom: 14 }}>
+        {/* Bill Value / Charges: historical purchases only (read-only; not used by the settlement rules) */}
+        {legacy && (
+        <Card size="small" title="Bill Value / Charges (historical)" style={{ marginBottom: 14 }}>
+          <ConfigProvider componentDisabled>
           <div style={{ marginBottom: 12 }}>
             <L>Bill Value By</L><br />
             <Radio.Group value={billValueBy} onChange={(e) => setBillValueBy(e.target.value)}>
@@ -562,15 +701,64 @@ export function PurchaseFormPage() {
             <Col xs={12} md={4}><L>Current Rate</L><InputNumber min={0} style={{ width: "100%" }} value={currentRate} onChange={(v) => setCurrentRate(n(v))} /></Col>
             <Col xs={12} md={4}><RO label="Bill Value" value={money(calc.bill)} /></Col>
           </Row>
+          </ConfigProvider>
         </Card>
+        )}
 
         {/* Tax / Payment */}
         <Card size="small" title="Tax / Payment" style={{ marginBottom: 14 }}>
           <Row gutter={[14, 12]}>
-            <Col xs={12} md={5}><L>Tax Details</L><Select showSearch optionFilterProp="label" allowClear placeholder="Select tax" style={{ width: "100%" }} value={taxDetailId ?? undefined} onChange={(v) => setTaxDetailId(v ?? null)} options={(taxes ?? []).map((t) => ({ value: t.id, label: t.label }))} /></Col>
-            <Col xs={12} md={4}><RO label="Tax" value={money(calc.headerTax)} /></Col>
-            <Col xs={12} md={4}><RO label="Total With Tax" value={money(calc.totalWithTax)} /></Col>
-            <Col xs={12} md={3}><L>Round Off</L><InputNumber style={{ width: "100%" }} value={roundOff} onChange={(v) => setRoundOff(n(v))} /></Col>
+            {legacy ? (<>
+              <Col xs={12} md={5}><L>Tax Details</L><Select disabled style={{ width: "100%" }} value={taxDetailId ?? undefined} options={(taxes ?? []).map((t) => ({ value: t.id, label: t.label }))} /></Col>
+              <Col xs={12} md={4}><RO label="Tax" value={money(calc.headerTax)} /></Col>
+              <Col xs={12} md={4}><RO label="Total With Tax" value={money(calc.totalWithTax)} /></Col>
+            </>) : (<>
+              <Col xs={12} md={5}>
+                <L>Tax Basis</L>
+                <Select allowClear placeholder="No tax" style={{ width: "100%" }} value={taxBasis || undefined}
+                  onChange={(v) => setTaxBasis(v ?? "")}
+                  options={TAX_BASES.map((b) => ({ value: b, label: b === "Whole Purchase" ? "Tax on Whole Purchase" : "Tax Only on Other Charges" }))} />
+              </Col>
+              <Col xs={12} md={4}>
+                <L>Tax Type</L>
+                <Select allowClear placeholder="Select" style={{ width: "100%" }} value={taxType || undefined}
+                  onChange={(v) => { setTaxType(v ?? ""); setTaxDetailId(null); setTaxSgstId(null); }}
+                  options={TAX_TYPES.map((t) => ({ value: t, label: t }))} />
+              </Col>
+              <Col xs={12} md={5}>
+                <L>Tax Details{taxType === "CGST + SGST" ? " (CGST)" : ""}</L>
+                <Select showSearch optionFilterProp="label" allowClear placeholder={taxType ? "Select tax" : "Choose Tax Type first"} disabled={!taxType}
+                  style={{ width: "100%" }} value={taxDetailId ?? undefined}
+                  onChange={(v) => {
+                    setTaxDetailId(v ?? null);
+                    if (taxType === "CGST + SGST") {
+                      // Keep the SGST row if it matches the new CGST rate, else pre-select the match.
+                      const cgst = taxRow(v ?? null);
+                      const keep = cgst && sgstTaxRow
+                        && purchaseTaxOptions(taxes ?? [], "SGST", cgst).some((t) => t.id === sgstTaxRow.id);
+                      setTaxSgstId(keep ? sgstTaxRow.id : matchingSgst(taxes ?? [], cgst)?.id ?? null);
+                    }
+                  }}
+                  options={withHeld(purchaseTaxOptions(taxes ?? [], TAX_COMPONENTS[taxType]?.[0]), mainTaxRow, "not a Purchase tax")} />
+              </Col>
+              {taxType === "CGST + SGST" && (
+                <Col xs={12} md={5}>
+                  <L>Tax Details (SGST)</L>
+                  <Select showSearch optionFilterProp="label" allowClear placeholder="Select tax" style={{ width: "100%" }}
+                    value={taxSgstId ?? undefined} onChange={(v) => setTaxSgstId(v ?? null)}
+                    options={withHeld(purchaseTaxOptions(taxes ?? [], "SGST", mainTaxRow), sgstTaxRow, "does not match")} />
+                </Col>
+              )}
+              <Col xs={12} md={4}><RO label={`Tax${calc.s.taxLines.length > 1 ? ` (${calc.s.taxLines.map(money).join(" + ")})` : ""}`} value={money(calc.s.taxAmount)} /></Col>
+              <Col xs={12} md={4}><RO label="Tax Base" value={money(calc.s.taxBase)} /></Col>
+              <Col xs={12} md={4}><RO label="Monetary Settlement" value={money(calc.s.monetary)} /></Col>
+            </>)}
+            <Col xs={12} md={3}>
+              <L>Round Off</L>
+              <Tooltip title={roundOffOn ? undefined : "Round Off applies only when the purchase settles money (Total Cost, Tax or TCS)"}>
+                <InputNumber style={{ width: "100%" }} step={0.01} precision={2} disabled={!roundOffOn} value={roundOffOn ? roundOff : 0} onChange={(v) => setRoundOff(n(v))} />
+              </Tooltip>
+            </Col>
             <Col xs={12} md={4}><L>TCS Collected</L><InputNumber min={0} style={{ width: "100%" }} value={tcs} onChange={(v) => setTcs(n(v))} /></Col>
             <Col xs={12} md={4}><L>Payment Mode</L><Select allowClear placeholder="Select" style={{ width: "100%" }} value={paymentMode} onChange={setPaymentMode} options={PAYMENT_MODES.map((x) => ({ value: x, label: x }))} /></Col>
             <Col xs={24} md={12}><L>Remark</L><Input.TextArea rows={2} value={remark} onChange={(e) => setRemark(e.target.value)} /></Col>
@@ -585,19 +773,28 @@ export function PurchaseFormPage() {
                 <Col xs={12} md={8}><L>Slab in %</L><InputNumber min={0} max={100} step={0.1} style={{ width: "100%" }} value={tdsSlab} onChange={(v) => setTdsSlab(n(v))} /></Col>
                 <Col xs={12} md={8}><RO label="TDS Amount" value={money(calc.tdsAmt)} /></Col>
               </Row>
-              <div style={{ marginTop: 10 }}><b>TDS: Rs {money(calc.tdsAmt)}</b> &nbsp;·&nbsp; <b>Pay Amt: Rs {money(calc.payAmt)}</b></div>
+              <div style={{ marginTop: 10 }}><b>TDS: Rs {money(calc.tdsAmt)}</b> &nbsp;·&nbsp; <b>Net Payable: Rs {money(legacy ? calc.payAmt : calc.s.netPayable)}</b></div>
             </Card>
           </Col>
           <Col xs={24} md={12}>
             <Card size="small" title="Dealer CR/DR Details" style={{ marginBottom: 14 }}>
+              <Typography.Paragraph type="secondary" style={{ fontSize: 12, marginBottom: 8 }}>
+                Cr = the shop owes the dealer · Dr = the dealer owes the shop.
+                {legacy ? " Recorded before the dealer ledger: this purchase is not part of the balance (its position is in the imported opening balance)."
+                  : businessModel === "Credit" ? " A Credit purchase adds what it settles to the dealer's balance when posted."
+                  : " Cash and Carry is settled at once: it leaves no outstanding balance."}
+              </Typography.Paragraph>
               <Row gutter={[8, 6]}>
-                <Col span={12}>Credit Value: <b>{money(n(balance?.credit_value))}</b></Col>
-                <Col span={12}>Debit Value: <b>{money(n(balance?.debit_value))}</b></Col>
-                <Col span={12}>Credit Metal: <b>{wt(n(balance?.credit_metal))}</b></Col>
-                <Col span={12}>Debit Metal: <b>{wt(n(balance?.debit_metal))}</b></Col>
-                <Col span={12}>Curr. Txn Value: <b>{money(calc.totalWithTax)}</b></Col>
-                <Col span={12}>Curr. Txn Metal: <b>{wt(calc.pure)}</b></Col>
-                <Col span={24}>Bal Value: <b>{money(n(balance?.credit_value) + calc.totalWithTax - n(balance?.debit_value))}</b></Col>
+                <Col span={12}>Opening Value: <b>{crDr(n(opening?.opening_value), 2)}</b></Col>
+                <Col span={12}>Opening Metal: <b>{crDr(n(opening?.opening_metal), 3)}</b></Col>
+                <Col span={12}>Previous Value: <b>{crDr(prevValue, 2)}</b></Col>
+                <Col span={12}>Previous Metal: <b>{crDr(prevMetal, 3)}</b></Col>
+                <Col span={12}>Curr. Txn Value: <b>{money(currValue)}</b></Col>
+                <Col span={12}>Curr. Txn Metal: <b>{wt(currMetal)}</b></Col>
+                <Col span={12}>Added to Balance: <b>{money(addedValue)}</b></Col>
+                <Col span={12}>Added Metal: <b>{wt(addedMetal)}</b></Col>
+                <Col span={12}>Bal Value: <b>{crDr(prevValue + addedValue, 2)}</b></Col>
+                <Col span={12}>Bal Metal: <b>{crDr(prevMetal + addedMetal, 3)}</b></Col>
               </Row>
             </Card>
           </Col>

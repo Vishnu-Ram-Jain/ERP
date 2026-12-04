@@ -1,0 +1,197 @@
+"""Purchase header rules confirmed by the owner (2026-12-03).
+
+* Cash and Carry has no credit period: Cr.Days is stored as 0 and the Credit Date as
+  the Transaction Date on every save (create, draft edit, amendment), whatever credit
+  values were sent, so stale values can never be stored or posted.
+* Txn Adjust Types "Pure Wt With Mc&Tax" and "Pure Wt Mc Add.ch & Tax" (2026-12-03) and
+  "Direct Receipt In Value" (2026-12-04) are withdrawn: never accepted as a new choice; a
+  purchase that already holds one keeps it (readable, editable, amendable while the value
+  itself is unchanged). They have no settlement mapping, so a draft under the settlement
+  rules cannot be POSTED with one; a historical posted purchase keeps it.
+* Regression: the Business Model (and stale credit values) change no purchase figure —
+  it only decides whether the dealer ledger is touched (tests/test_dealer_ledger.py).
+"""
+import pytest
+from sqlalchemy import text
+
+from app.core.database import engine
+from tests.test_purchase_transaction_type import _create, _ctx, _h, _post, _resubmit, gm_line, payload, piece_line
+
+pytestmark = pytest.mark.asyncio
+
+CC = "Cash and Carry"
+WITHDRAWN = [("Metal", "Pure Wt With Mc&Tax"), ("Metal", "Pure Wt Mc Add.ch & Tax"),
+             ("Value", "Direct Receipt In Value")]
+FIGURES = ["bill_value", "tax_amount", "total_with_tax", "pay_amount", "total_pcs", "gross_wt", "net_wt",
+           "pure_wt", "mc_amt", "tot_piece_rate", "hm_tax_value", "tds_amount", "metal_value", "other_charges",
+           "gross_value", "charges_wt", "settle_pure_wt", "total_cost_value"]
+LINE_FIGURES = ["pure_wt", "mc_amt", "tot_piece_rate", "sub_total", "tax_val", "total_with_tax"]
+
+
+async def _stored(pid):
+    async with engine.connect() as conn:
+        return (await conn.execute(text(
+            "SELECT business_model, cr_days, credit_date, transaction_date, txn_adjust_type FROM purchases WHERE id=:i"),
+            {"i": pid})).one()
+
+
+# ------------------------------------------------------------------ Cash and Carry
+async def test_cash_and_carry_stores_no_credit_period_whatever_was_sent(client, admin_token):
+    h = _h(admin_token)
+    c = await _ctx(client, h)
+    p = await _create(client, h, payload(c, [piece_line(c)], business_model=CC, cr_days=45,
+                                         credit_date="2027-01-15", transaction_date="2026-11-20"))
+    assert (p["cr_days"], p["credit_date"]) == (0, "2026-11-20")
+    row = await _stored(p["id"])
+    assert (row.cr_days, str(row.credit_date)) == (0, "2026-11-20")
+    posted = await _post(client, h, p["id"])
+    assert (posted["status"], posted["cr_days"], posted["credit_date"]) == ("posted", 0, "2026-11-20")
+
+
+async def test_credit_keeps_its_credit_values(client, admin_token):
+    h = _h(admin_token)
+    c = await _ctx(client, h)
+    p = await _create(client, h, payload(c, [piece_line(c)], business_model="Credit", cr_days=30,
+                                         credit_date="2026-12-20", transaction_date="2026-11-20"))
+    assert (p["business_model"], p["cr_days"], p["credit_date"]) == ("Credit", 30, "2026-12-20")
+
+
+async def test_switching_on_a_draft(client, admin_token):
+    h = _h(admin_token)
+    c = await _ctx(client, h)
+    p = await _create(client, h, payload(c, [piece_line(c)], business_model="Credit", cr_days=30,
+                                         credit_date="2026-12-20", transaction_date="2026-11-20"))
+    r = await client.put(f"/api/purchases/{p['id']}", headers=h, json=_resubmit(p, business_model=CC))
+    assert r.status_code == 200, r.text
+    assert (r.json()["business_model"], r.json()["cr_days"], r.json()["credit_date"]) == (CC, 0, "2026-11-20")
+    back = _resubmit(r.json(), business_model="Credit", cr_days=10, credit_date="2026-11-30")
+    r = await client.put(f"/api/purchases/{p['id']}", headers=h, json=back)
+    assert (r.json()["business_model"], r.json()["cr_days"], r.json()["credit_date"]) == ("Credit", 10, "2026-11-30")
+
+
+async def test_cash_and_carry_follows_the_transaction_date(client, admin_token):
+    h = _h(admin_token)
+    c = await _ctx(client, h)
+    p = await _create(client, h, payload(c, [piece_line(c)], business_model=CC, transaction_date="2026-11-20"))
+    r = await client.put(f"/api/purchases/{p['id']}", headers=h,
+                         json=_resubmit(p, transaction_date="2026-11-25", cr_days=7, credit_date="2026-12-31"))
+    assert (r.json()["cr_days"], r.json()["credit_date"], r.json()["transaction_date"]) == (0, "2026-11-25", "2026-11-25")
+
+
+async def test_amendment_cannot_store_stale_credit_values(client, admin_token):
+    h = _h(admin_token)
+    c = await _ctx(client, h)
+    p = await _post(client, h, (await _create(client, h, payload(
+        c, [piece_line(c)], business_model=CC, transaction_date="2026-11-20")))["id"])
+    # Only stale credit values sent: nothing to amend (they are normalised away).
+    r = await client.put(f"/api/purchases/{p['id']}/amend", headers=h,
+                         json=_resubmit(p, cr_days=60, credit_date="2027-02-01", reason="Credit terms typed by mistake"))
+    assert r.status_code == 422 and "No changes to amend" in r.text
+    # A posted Credit purchase amended to Cash and Carry loses its credit period.
+    q = await _post(client, h, (await _create(client, h, payload(
+        c, [piece_line(c)], business_model="Credit", cr_days=30, credit_date="2026-12-20",
+        transaction_date="2026-11-20")))["id"])
+    r = await client.put(f"/api/purchases/{q['id']}/amend", headers=h,
+                         json=_resubmit(q, business_model=CC, reason="Paid in cash on the day"))
+    assert r.status_code == 200, r.text
+    assert (r.json()["business_model"], r.json()["cr_days"], r.json()["credit_date"]) == (CC, 0, "2026-11-20")
+
+
+# ------------------------------------------------------------------ withdrawn adjust types
+def _ok_type(txn):
+    return "Bill Value" if txn == "Value" else "Pure Wt With Mc(Value)"
+
+
+@pytest.mark.parametrize("txn,adj", WITHDRAWN)
+async def test_withdrawn_types_are_refused_for_a_new_purchase(client, admin_token, txn, adj):
+    h = _h(admin_token)
+    c = await _ctx(client, h)
+    r = await client.post("/api/purchases", headers=h,
+                          json=payload(c, [gm_line(c)], txn_type=txn, txn_adjust_type=adj))
+    assert r.status_code == 422 and "no longer available" in r.text
+
+
+@pytest.mark.parametrize("txn,adj", WITHDRAWN)
+async def test_withdrawn_types_cannot_be_chosen_on_an_existing_purchase(client, admin_token, txn, adj):
+    h = _h(admin_token)
+    c = await _ctx(client, h)
+    d = await _create(client, h, payload(c, [gm_line(c)], txn_type=txn, txn_adjust_type=_ok_type(txn)))
+    r = await client.put(f"/api/purchases/{d['id']}", headers=h, json=_resubmit(d, txn_adjust_type=adj))
+    assert r.status_code == 422 and "no longer available" in r.text
+    p = await _post(client, h, (await _create(client, h, payload(
+        c, [gm_line(c)], txn_type=txn, txn_adjust_type=_ok_type(txn))))["id"])
+    r = await client.put(f"/api/purchases/{p['id']}/amend", headers=h,
+                         json=_resubmit(p, txn_adjust_type=adj, reason="Adjust type changed"))
+    assert r.status_code == 422 and "no longer available" in r.text
+
+
+async def _set(pid, **cols):
+    sets = ", ".join(f"{k}=:{k}" for k in cols)
+    async with engine.begin() as conn:
+        await conn.execute(text(f"UPDATE purchases SET {sets} WHERE id=:i"), {**cols, "i": pid})
+
+
+@pytest.mark.parametrize("txn,adj", WITHDRAWN)
+async def test_a_draft_holding_a_withdrawn_type_is_kept_but_cannot_post(client, admin_token, txn, adj):
+    h = _h(admin_token)
+    c = await _ctx(client, h)
+    d = await _create(client, h, payload(c, [gm_line(c)], txn_type=txn, txn_adjust_type=_ok_type(txn)))
+    await _set(d["id"], txn_adjust_type=adj)                                  # as old data would hold it
+    d = (await client.get(f"/api/purchases/{d['id']}", headers=h)).json()
+    assert d["txn_adjust_type"] == adj                                        # readable
+    r = await client.put(f"/api/purchases/{d['id']}", headers=h, json=_resubmit(d, remark="edited"))
+    assert r.status_code == 200 and r.json()["txn_adjust_type"] == adj        # editable, kept
+    r = await client.post(f"/api/purchases/{d['id']}/post", headers=h)     # no settlement mapping
+    assert r.status_code == 422 and f"Txn Adjust Type '{adj}' is no longer available" in r.text
+    r = await client.put(f"/api/purchases/{d['id']}", headers=h,
+                         json=_resubmit(d, txn_adjust_type=_ok_type(txn)))
+    assert r.status_code == 200
+    await _post(client, h, d["id"])                                           # posts once replaced
+
+
+@pytest.mark.parametrize("txn,adj", WITHDRAWN)
+async def test_historical_posted_purchase_with_a_withdrawn_type_stays_usable(client, admin_token, txn, adj):
+    """A purchase posted before the settlement rules (calc_version NULL, original
+    calculation) keeps its withdrawn type: readable, amendable, listed."""
+    h = _h(admin_token)
+    c = await _ctx(client, h)
+    p = await _post(client, h, (await _create(client, h, payload(
+        c, [gm_line(c)], txn_type=txn, txn_adjust_type=_ok_type(txn))))["id"])
+    await _set(p["id"], txn_adjust_type=adj, calc_version=None, bill_value_by="Net Weight & Value")
+    posted = (await client.get(f"/api/purchases/{p['id']}", headers=h)).json()
+    assert (posted["txn_adjust_type"], posted["calc_version"]) == (adj, None)
+    body = _resubmit(posted, remark="amended remark", reason="Remark corrected")
+    for f in ("tax_basis", "tax_type", "tax_detail_sgst_id"):
+        body.pop(f)
+    r = await client.put(f"/api/purchases/{posted['id']}/amend", headers=h, json=body)
+    assert r.status_code == 200, r.text
+    assert (r.json()["txn_adjust_type"], r.json()["calc_version"]) == (adj, None)   # kept, still historical
+    listed = (await client.get("/api/purchases?page_size=200", headers=h)).json()["items"]
+    assert any(x["id"] == posted["id"] for x in listed)
+    # Moving away from it is allowed; it cannot be chosen again afterwards.
+    body = _resubmit(r.json(), txn_adjust_type=_ok_type(txn), reason="Adjust type replaced")
+    for f in ("tax_basis", "tax_type", "tax_detail_sgst_id"):
+        body.pop(f)
+    r = await client.put(f"/api/purchases/{posted['id']}/amend", headers=h, json=body)
+    assert r.status_code == 200, r.text
+    body = _resubmit(r.json(), txn_adjust_type=adj, reason="Adjust type restored")
+    for f in ("tax_basis", "tax_type", "tax_detail_sgst_id"):
+        body.pop(f)
+    r = await client.put(f"/api/purchases/{posted['id']}/amend", headers=h, json=body)
+    assert r.status_code == 422 and "no longer available" in r.text
+
+
+# ------------------------------------------------------------------ regression: figures unchanged
+@pytest.mark.parametrize("adj", ["Pure Wt With Mc(Value)", "Pure Wt With Charges As Wt", "Bill Value", ""])
+async def test_business_model_does_not_change_any_figure(client, admin_token, adj):
+    """The Business Model (and stale credit values) is not part of the purchase
+    calculation: Cash and Carry and Credit give identical figures for each adjust type."""
+    h = _h(admin_token)
+    c = await _ctx(client, h)
+    lines = [gm_line(c)] if adj == "Pure Wt With Charges As Wt" else [gm_line(c), piece_line(c)]
+    figures = set()
+    for bm, cr in (("Credit", 0), ("Credit", 30), (CC, 45), (CC, 0)):
+        p = await _create(client, h, payload(c, lines, business_model=bm, txn_adjust_type=adj, cr_days=cr))
+        figures.add((tuple(p[f] for f in FIGURES),
+                     tuple(tuple(it[f] for f in LINE_FIGURES) for it in p["items"])))
+    assert len(figures) == 1, figures

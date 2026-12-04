@@ -1,10 +1,17 @@
 """Dealer Purchase business logic.
 
-Calculation formulas here are best-effort silver-trade defaults (documented at
-each step) and are meant to be refined once the shop confirms exact rules.
+Two calculations exist side by side:
+
+* the **settlement rules** (``Purchase.calc_version == 2``, every purchase saved since
+  the owner decisions of 2026-12-04): line figures without line tax, then
+  ``_compute_settlement`` — purchase-level tax, Txn Adjust Type settlement, Summary
+  figures — and the dealer ledger (``dealers.ledger``);
+* the **historical** calculation (calc_version NULL), unchanged: ``_compute_header_legacy``
+  (Bill Value / Charges section, line tax). Historical purchases keep it on amendment
+  and never enter the dealer ledger.
 """
 import datetime as dt
-from decimal import Decimal
+from decimal import ROUND_HALF_EVEN, ROUND_HALF_UP, Decimal
 
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -18,12 +25,14 @@ from app.core.config import settings
 from app.core.exceptions import ConflictError, PermissionDeniedError, ValidationError
 from app.core.uploads import has_file
 from app.modules.branches.models import Branch
+from app.modules.dealers import ledger
 from app.modules.dealers.models import Dealer
 from app.modules.purchases import lifecycle, pricing
 from app.modules.inventory.models import Product
 from app.modules.inventory.service import STATUS_IN_STOCK, STATUS_REVERSED
 from app.modules.purchases.models import (
     STATUS_CANCELLED,
+    STATUS_DRAFT,
     STATUS_POSTED,
     Purchase,
     PurchaseChangeLog,
@@ -39,6 +48,7 @@ from app.modules.purchases.schemas import (
     PurchaseListRow,
     PurchaseSummary,
     PurchaseUpdate,
+    TaxLine,
 )
 from app.modules.taxes.models import Tax
 from app.rbac.models import User
@@ -52,8 +62,11 @@ def _d(v) -> Decimal:
     return Decimal(v or 0)
 
 
-def _q(v, q) -> Decimal:
-    return Decimal(v or 0).quantize(q)
+def _q(v, q, rounding=ROUND_HALF_EVEN) -> Decimal:
+    """Quantize. ROUND_HALF_EVEN is Decimal's default and the historical rule for
+    weights; purchases under the settlement rules round weights with
+    ``pricing.round_weight`` (ROUND_HALF_UP) instead."""
+    return Decimal(v or 0).quantize(q, rounding=rounding)
 
 
 def _fy_code(day: dt.date) -> str:
@@ -84,7 +97,7 @@ async def _tax_rate_map(session: AsyncSession, tax_ids: set[int]) -> dict[int, D
     return {r.id: _d(r.rate) for r in rows}
 
 
-def _compute_item(src, tax_rates: dict[int, Decimal]) -> dict:
+def _compute_item(src, tax_rates: dict[int, Decimal], *, settlement: bool = False) -> dict:
     """Per-line derived fields. See inline notes for the assumed formulas.
 
     The line's Transaction Type picks the pricing method (see ``pricing``):
@@ -93,9 +106,16 @@ def _compute_item(src, tax_rates: dict[int, Decimal]) -> dict:
 
     Money (``app.common.money``): every currency figure is rounded to the nearest paisa
     (ROUND_HALF_UP) where it is produced, and totals are sums of those rounded figures,
-    so sub total + tax = total exactly. Weights keep their own 3-dp quantization."""
+    so sub total + tax = total exactly.
+
+    ``settlement`` (a purchase under the settlement rules): weights are rounded to 3 dp
+    ROUND_HALF_UP (the approved rule) and the metal value is the STORED (rounded) Pure Wt x
+    Rate/Grm, to the paisa, so the value matches the weight the user sees. Otherwise (a
+    historical purchase) the original calculation is kept exactly: weights ROUND_HALF_EVEN
+    and the metal value from the unrounded pure weight, so amending one never shifts it."""
+    wt_rounding = ROUND_HALF_UP if settlement else ROUND_HALF_EVEN
     if src.transaction_type == pricing.PIECE:
-        return _compute_piece_item(src, tax_rates)
+        return _compute_piece_item(src, tax_rates, wt_rounding=wt_rounding)
     by_weight_only = src.transaction_type == pricing.GM
     gross = _d(src.gross_wt)
     net = _d(src.net_wt) or gross  # blank Net Wt falls back to Gross Wt
@@ -128,17 +148,22 @@ def _compute_item(src, tax_rates: dict[int, Decimal]) -> dict:
     # Piece rate (legacy lines only: a gm line is priced by weight alone).
     piece_rate = _ZERO if by_weight_only else money(src.piece_rate)
     tot_piece_rate = money(piece_rate * net if src.piece_rate_units == "gm" else piece_rate * Decimal(pcs))
-    # Sub total = metal value (pure x rate/gm) + charges. The metal value uses the
-    # unrounded pure weight, as before (weight rounding is a separate, open decision).
+    # Sub total = metal value (pure x rate/gm) + Piece Value + charges.
     rate_per_gram = money(src.rate_per_gram)
     misc = money(src.misc_cost)
     stone = money(src.stone_cost)
-    sub_total = money(pure_wt * rate_per_gram + mc_amt + tot_piece_rate + misc + stone)
+    if settlement:
+        # Metal value from the final (stored, displayed) Pure Wt, to the paisa.
+        metal_value = money(_q(pure_wt, _WT_Q, wt_rounding) * rate_per_gram)
+        sub_total = metal_value + mc_amt + tot_piece_rate + misc + stone
+    else:
+        # Historical: the original calculation (unrounded pure weight).
+        sub_total = money(pure_wt * rate_per_gram + mc_amt + tot_piece_rate + misc + stone)
     tax_val = money(sub_total * tax_rates.get(src.tax_id, _ZERO) / Decimal("100"))
     return {
-        "net_wt": _q(net, _WT_Q),
-        "tot_wst": _q(tot_wst, _WT_Q),
-        "pure_wt": _q(pure_wt, _WT_Q),
+        "net_wt": _q(net, _WT_Q, wt_rounding),
+        "tot_wst": _q(tot_wst, _WT_Q, wt_rounding),
+        "pure_wt": _q(pure_wt, _WT_Q, wt_rounding),
         "mc_per_gram": mc_per_gram,
         "mc_amt": mc_amt,
         "tot_piece_rate": tot_piece_rate,
@@ -148,14 +173,14 @@ def _compute_item(src, tax_rates: dict[int, Decimal]) -> dict:
     }
 
 
-def _compute_piece_item(src, tax_rates: dict[int, Decimal]) -> dict:
+def _compute_piece_item(src, tax_rates: dict[int, Decimal], *, wt_rounding=ROUND_HALF_EVEN) -> dict:
     """A Piece line: Tot P.Rate = Piece Rate x Pcs. No weight-based figure is
     calculated or added (weights, purity, wastage, touch, MC, misc, rate/gm)."""
     tot_piece_rate = money(money(src.piece_rate) * Decimal(int(src.pcs or 0)))
     sub_total = tot_piece_rate + money(src.stone_cost)
     tax_val = money(sub_total * tax_rates.get(src.tax_id, _ZERO) / Decimal("100"))
     return {
-        "net_wt": _q(src.net_wt, _WT_Q),
+        "net_wt": _q(src.net_wt, _WT_Q, wt_rounding),
         "tot_wst": _q(_ZERO, _WT_Q),
         "pure_wt": _q(_ZERO, _WT_Q),
         "mc_per_gram": money(_ZERO),
@@ -167,7 +192,9 @@ def _compute_piece_item(src, tax_rates: dict[int, Decimal]) -> dict:
     }
 
 
-def _compute_header(data, items: list[PurchaseItem], tax_rates: dict[int, Decimal]) -> dict:
+def _compute_header_legacy(data, items: list[PurchaseItem], tax_rates: dict[int, Decimal]) -> dict:
+    """The ORIGINAL purchase calculation, kept for historical purchases (calc_version
+    NULL): Bill Value By x Current Rate, Hallmark / H-M tax, line or Tax Details tax."""
     pcs = sum(int(i.pcs or 0) for i in items)
     gross = sum((_d(i.gross_wt) for i in items), _ZERO)
     net = sum((_d(i.net_wt) for i in items), _ZERO)
@@ -234,17 +261,116 @@ def _compute_header(data, items: list[PurchaseItem], tax_rates: dict[int, Decima
     }
 
 
-def _cr_dr(purchase: Purchase) -> DealerCrDr:
+def _compute_settlement(data, items: list[PurchaseItem], tax_rates: dict[int, Decimal]) -> dict:
+    """Header figures under the settlement rules (formulas: ``pricing`` and below).
+
+    Lines carry no tax. Per line: MV = stored Pure Wt x Rate/Grm (to the paisa), PV =
+    Tot P.Rate (Piece Value), C = MC Amt + Misc + Stone (Other Charges); Sub Total =
+    MV + PV + C. Then:
+
+    * Metal Value        = sum MV                (metal at each line's own Rate/Grm)
+    * MC Value / Piece Value / Misc Cost / Stone Cost = sums of the line figures
+    * Other Charges      = sum C                 (MC + Misc + Stone; Piece Value excluded)
+    * Gross Value        = Metal Value + Piece Value + Other Charges
+    * Charges as Wt      = sum C / Rate/Grm per gm line, 3 dp half-up (that type only)
+    * Settlement Pure Wt = by Txn Adjust Type (pricing.SETTLEMENT)
+    * Total Cost (Value) = by Txn Adjust Type: Piece Value + Other Charges / Gross Value / 0
+    * Tax Base           = Gross Value (Whole Purchase) or Other Charges (Other Charges Only)
+    * Tax Amount         = sum of money(Tax Base x component rate / 100), once, when complete
+    * Monetary Settlement (total_with_tax) = Total Cost + Tax + TCS + Round Off
+    * TDS                = money(TDS Applicable x Slab / 100); only from money (posting
+                           refuses TDS without a monetary settlement or above it)
+    * Net Payable (pay_amount)             = Monetary Settlement - TDS
+    """
+    lines = list(items)
+    pure = sum((_d(i.pure_wt) for i in lines), _ZERO)
+    charges = {id(i): pricing.line_charges(i) for i in lines}
+    other_charges = sum(charges.values(), _ZERO)
+    piece_value = sum((pricing.line_piece_value(i) for i in lines), _ZERO)
+    # Metal value: the line's Sub Total less its Piece Value and charges, i.e. exactly the
+    # stored Pure Wt x Rate/Grm the line was priced with (_compute_item, settlement=True).
+    metal_value = sum((money(i.sub_total) - charges[id(i)] - pricing.line_piece_value(i) for i in lines), _ZERO)
+    gross_value = metal_value + piece_value + other_charges
+
+    metal_mode, money_mode = pricing.settles(data.txn_adjust_type) or ("", "")
+    converting = metal_mode == "pure+charges"
+    w = pricing.round_weight                       # 3 dp, ROUND_HALF_UP (approved rule)
+    charges_wt = w(_ZERO)
+    for i in lines:
+        i.charges_wt = (pricing.charge_weight(charges[id(i)], i.rate_per_gram)
+                        if converting and i.transaction_type == pricing.GM else w(_ZERO))
+        charges_wt += i.charges_wt
+    settle_pure = {"pure": pure, "pure+charges": pure + charges_wt}.get(metal_mode, _ZERO)
+    total_cost = {"non_metal": piece_value + other_charges, "full": gross_value}.get(money_mode, _ZERO)
+
+    tax_base = {pricing.TAX_BASIS_WHOLE: gross_value, pricing.TAX_BASIS_CHARGES: other_charges}.get(
+        data.tax_basis, _ZERO)
+    tax_amount = _ZERO
+    if pricing.tax_is_complete(data):
+        for tid in pricing.tax_row_ids(data):
+            tax_amount += money(tax_base * tax_rates.get(tid, _ZERO) / Decimal("100"))
+
+    round_off = money(data.round_off)
+    tcs = money(data.tcs_collected)
+    settlement_value = total_cost + tax_amount + tcs + round_off
+    tds_amt = money(money(data.tds_applicable_amt) * _d(data.tds_slab_pct) / Decimal("100"))
+    pay_amount = settlement_value - tds_amt
+    return {
+        "total_pcs": sum(int(i.pcs or 0) for i in lines),
+        "gross_wt": w(sum((_d(i.gross_wt) for i in lines), _ZERO)),
+        "net_wt": w(sum((_d(i.net_wt) for i in lines), _ZERO)),
+        "pure_wt": w(pure),
+        "mc_amt": sum((money(i.mc_amt) for i in lines), _ZERO),
+        "tot_piece_rate": sum((money(i.tot_piece_rate) for i in lines), _ZERO),
+        "stone_cost": sum((money(i.stone_cost) for i in lines), _ZERO),
+        "misc_cost": sum((money(i.misc_cost) for i in lines), _ZERO),
+        # The Bill Value / Charges section does not take part.
+        "hm_tax_value": _ZERO, "hm_tax_with_charge": _ZERO, "bill_value": _ZERO,
+        "metal_value": metal_value, "other_charges": other_charges, "gross_value": gross_value,
+        "charges_wt": w(charges_wt), "settle_pure_wt": w(settle_pure),
+        "total_cost_value": total_cost,
+        "tax_base": tax_base, "tax_amount": tax_amount,
+        "total_with_tax": money(settlement_value),
+        "tds_amount": tds_amt,
+        "pay_amount": money(pay_amount),
+        "curr_txn_value": money(pay_amount),
+        "curr_txn_metal": w(settle_pure),
+    }
+
+
+async def _cr_dr(session: AsyncSession, purchase: Purchase) -> DealerCrDr:
+    """Dealer CR/DR Details of a purchase. Signed: + Credit (shop owes dealer)."""
     d = purchase.dealer
-    credit_value = _d(d.credit_value) if d else _ZERO
-    debit_value = _d(d.debit_value) if d else _ZERO
+    out = DealerCrDr(in_ledger=purchase.is_settlement)
+    if d is None:
+        return out
+    out.credit_value, out.debit_value = _d(d.credit_value), _d(d.debit_value)
+    out.credit_metal, out.debit_metal = _d(d.credit_metal), _d(d.debit_metal)
+    bal = await ledger.balance(session, d, exclude_purchase_id=purchase.id)
+    out.opening_value, out.opening_metal = bal.opening_value, bal.opening_metal
+    out.previous_value, out.previous_metal = bal.value, bal.metal
+    out.curr_txn_value, out.curr_txn_metal = _d(purchase.curr_txn_value), _d(purchase.curr_txn_metal)
+    if not purchase.is_settlement:
+        added = (money(_ZERO), _q(_ZERO, _WT_Q))                  # historical: not in the ledger
+    elif purchase.status == STATUS_DRAFT:
+        added = ledger.would_leave(purchase)                      # preview, nothing written
+    else:
+        added = await ledger.purchase_movement(session, purchase.id, d.id)  # what the ledger holds
+    out.added_value, out.added_metal = added
+    out.bal_value = money(out.previous_value + out.added_value)
+    out.bal_metal = _q(out.previous_metal + out.added_metal, _WT_Q)
+    return out
+
+
+async def dealer_balance(session: AsyncSession, dealer: Dealer) -> DealerCrDr:
+    """A dealer's current position (opening + ledger), for a new purchase's CR/DR."""
+    bal = await ledger.balance(session, dealer)
     return DealerCrDr(
-        credit_value=credit_value, debit_value=debit_value,
-        credit_metal=_d(d.credit_metal) if d else _ZERO,
-        debit_metal=_d(d.debit_metal) if d else _ZERO,
-        curr_txn_value=_d(purchase.curr_txn_value),
-        curr_txn_metal=_d(purchase.curr_txn_metal),
-        bal_value=money(credit_value + _d(purchase.curr_txn_value) - debit_value),
+        credit_value=dealer.credit_value, debit_value=dealer.debit_value,
+        credit_metal=dealer.credit_metal, debit_metal=dealer.debit_metal,
+        opening_value=bal.opening_value, opening_metal=bal.opening_metal,
+        previous_value=bal.value, previous_metal=bal.metal,
+        bal_value=bal.value, bal_metal=bal.metal,
     )
 
 
@@ -304,12 +430,13 @@ async def list_purchases(session: AsyncSession, params: ListParams, *, filters=N
                 func.coalesce(func.sum(sub.c.pure_wt), 0),
                 func.coalesce(func.sum(sub.c.bill_value), 0),
                 func.coalesce(func.sum(sub.c.total_with_tax), 0),
+                func.coalesce(func.sum(sub.c.total_cost_value), 0),
             ).select_from(sub)
         )
     ).one()
     summary = PurchaseSummary(
         count=agg[0], gross_wt=_d(agg[1]), net_wt=_d(agg[2]), pure_wt=_d(agg[3]),
-        bill_value=_d(agg[4]), total_with_tax=_d(agg[5]),
+        bill_value=_d(agg[4]), total_with_tax=_d(agg[5]), total_cost_value=_d(agg[6]),
     )
     return rows, result.total, summary
 
@@ -354,7 +481,8 @@ async def build_detail(session: AsyncSession, purchase: Purchase) -> PurchaseDet
         items.append(r)
     detail.items = items
     detail.tagged_qty = sum(i.tagged_qty for i in items)
-    detail.cr_dr = _cr_dr(purchase)
+    detail.cr_dr = await _cr_dr(session, purchase)
+    detail.tax_lines = await _tax_lines(session, purchase)
     names = await _user_names(session, {purchase.posted_by, purchase.cancelled_by})
     detail.posted_by_name = names.get(purchase.posted_by, "")
     detail.cancelled_by_name = names.get(purchase.cancelled_by, "")
@@ -369,15 +497,39 @@ async def build_detail(session: AsyncSession, purchase: Purchase) -> PurchaseDet
     return detail
 
 
+async def _tax_lines(session: AsyncSession, purchase: Purchase) -> list[TaxLine]:
+    """The purchase-level tax components and their amounts (settlement rules only)."""
+    if not purchase.is_settlement or not pricing.tax_is_complete(purchase):
+        return []
+    out = []
+    for tid in pricing.tax_row_ids(purchase):
+        row = await session.get(Tax, tid)
+        if row is not None:
+            rate = _d(row.rate)
+            out.append(TaxLine(label=row.label, tax_type=row.tax_type, rate=rate,
+                               amount=money(_d(purchase.tax_base) * rate / Decimal("100"))))
+    return out
+
+
 async def _recompute(session: AsyncSession, purchase: Purchase) -> None:
-    """Recompute every derived line and header figure from the stored inputs."""
+    """Recompute every derived line and header figure from the stored inputs, with the
+    purchase's own calculation (settlement rules, or historical)."""
     lines = purchase.active_items
-    tax_ids = {i.tax_id for i in lines} | {purchase.tax_detail_id}
-    tax_rates = await _tax_rate_map(session, {t for t in tax_ids if t})
-    for it in lines:
-        for k, v in _compute_item(it, tax_rates).items():
-            setattr(it, k, v)
-    for k, v in _compute_header(purchase, lines, tax_rates).items():
+    if purchase.is_settlement:
+        tax_rates = await _tax_rate_map(session, set(pricing.tax_row_ids(purchase)))
+        for it in lines:
+            # No line tax under the settlement rules (tax is purchase-level only).
+            for k, v in _compute_item(it, {}, settlement=True).items():
+                setattr(it, k, v)
+        header = _compute_settlement(purchase, lines, tax_rates)
+    else:
+        tax_ids = {i.tax_id for i in lines} | {purchase.tax_detail_id}
+        tax_rates = await _tax_rate_map(session, {t for t in tax_ids if t})
+        for it in lines:
+            for k, v in _compute_item(it, tax_rates).items():
+                setattr(it, k, v)
+        header = _compute_header_legacy(purchase, lines, tax_rates)
+    for k, v in header.items():
         setattr(purchase, k, v)
 
 
@@ -390,10 +542,13 @@ async def create_purchase(
         created_by=actor_user_id, updated_by=actor_user_id,
     )
     purchase.items = []
+    purchase.calc_version = pricing.CALC_SETTLEMENT
+    lifecycle.prepare_inputs(purchase, data)
     await lifecycle.validate_master_references(session, purchase, data)
     await lifecycle.validate_classification(session, purchase, data)
     lifecycle.reconcile(purchase, data, {}, locked=False)
     lifecycle.validate_pricing(purchase)
+    await lifecycle.validate_tax_selection(session, purchase)
     await _recompute(session, purchase)
     # PUR-029: under the dealer lock, before the purchase is written.
     await lifecycle.ensure_invoice_unique(session, purchase)
@@ -414,12 +569,18 @@ async def update_draft(
     """Edit a DRAFT. Lines are reconciled in place — ids are preserved."""
     purchase = await lifecycle.load(session, purchase_id, for_update=True)
     lifecycle.ensure_can(purchase, "edit")  # posted -> amend; cancelled -> final
+    # A draft has no accounting yet: saving it (also a historical draft) applies the
+    # settlement rules.
+    purchase.calc_version = pricing.CALC_SETTLEMENT
+    lifecycle.prepare_inputs(purchase, data)
     await lifecycle.validate_master_references(session, purchase, data)
     tagged = await lifecycle.tagged_for(session, purchase)
     await lifecycle.validate_classification(session, purchase, data, tagged)
     pair_before = lifecycle.invoice_pair(purchase)
+    adjust_before = purchase.txn_adjust_type
     lifecycle.reconcile(purchase, data, tagged, locked=False)
-    lifecycle.validate_pricing(purchase)
+    lifecycle.validate_pricing(purchase, previous_adjust_type=adjust_before)
+    await lifecycle.validate_tax_selection(session, purchase)
     await _recompute(session, purchase)
     if lifecycle.invoice_pair(purchase) != pair_before:
         # PUR-029: purchase lock (taken by load) first, then the dealer lock.
@@ -448,9 +609,12 @@ async def post_purchase(
     await lifecycle.ensure_invoice_unique(session, purchase)
     receipt_no = await _next_receipt_no(session, branch_code, purchase.transaction_date)
     await lifecycle.post(session, purchase, actor=actor_user_id, receipt_no=receipt_no)
+    # Same transaction: the purchase and its ledger entry commit (or roll back) together.
+    entries = await ledger.sync_purchase(session, purchase, operation=ledger.OP_POST, actor=actor_user_id)
     await record_audit(
         session, actor_user_id=actor_user_id, action="post",
-        entity_type="purchase", entity_id=purchase.id, after={"receipt_no": receipt_no},
+        entity_type="purchase", entity_id=purchase.id,
+        after={"receipt_no": receipt_no, "ledger_entries": [e.id for e in entries]},
     )
     await session.commit()
     return await get_purchase(session, purchase.id)
@@ -462,15 +626,19 @@ async def amend_purchase(
     """Controlled, field-audited change to a POSTED purchase (lines updated in place)."""
     purchase = await lifecycle.load(session, purchase_id, for_update=True)
     lifecycle.ensure_can(purchase, "amend")
+    # A historical purchase keeps its original calculation inputs (see prepare_inputs).
+    lifecycle.prepare_inputs(purchase, data)
     await lifecycle.validate_master_references(session, purchase, data)
     tagged = await lifecycle.tagged_for(session, purchase)
     before = lifecycle.snapshot_totals(purchase)
     await lifecycle.validate_classification(session, purchase, data, tagged)
     pair_before = lifecycle.invoice_pair(purchase)
+    adjust_before = purchase.txn_adjust_type
     changes = lifecycle.reconcile(purchase, data, tagged, locked=True)
     if not changes:
         raise ValidationError("No changes to amend.")
-    lifecycle.validate_pricing(purchase)
+    lifecycle.validate_pricing(purchase, previous_adjust_type=adjust_before)
+    await lifecycle.validate_tax_selection(session, purchase)
     await _recompute(session, purchase)
     if lifecycle.invoice_pair(purchase) != pair_before:
         # PUR-029: purchase lock (taken by load) first, then the dealer lock.
@@ -486,6 +654,9 @@ async def amend_purchase(
         session, purchase, changes, reason=reason, actor=actor_user_id, amendment_no=amendment_no,
     )
     synced = await lifecycle.propagate_to_inventory(session, purchase, changes, actor=actor_user_id)
+    # Reversal + replacement when what is outstanding (or the dealer) changed.
+    entries = await ledger.sync_purchase(session, purchase, operation=ledger.OP_AMEND,
+                                         actor=actor_user_id, amendment_no=amendment_no)
     await record_audit(
         session, actor_user_id=actor_user_id, action="amend",
         entity_type="purchase", entity_id=purchase.id,
@@ -493,6 +664,7 @@ async def amend_purchase(
             "receipt_no": purchase.receipt_no, "amendment_no": amendment_no,
             "fields": sorted({c.field for c in changes}),
             "inventory_rows_synced": synced, "reason": reason,
+            "ledger_entries": [e.id for e in entries],
         },
     )
     await session.commit()
@@ -593,16 +765,19 @@ async def cancel_purchase(
     purchase.cancelled_by = actor_user_id
     purchase.cancel_reason = reason
     purchase.updated_by = actor_user_id
+    cancel_no = await lifecycle.next_amendment_no(session, purchase.id)
     await lifecycle.write_log(
-        session, purchase, changes, reason=reason, actor=actor_user_id,
-        amendment_no=await lifecycle.next_amendment_no(session, purchase.id),
+        session, purchase, changes, reason=reason, actor=actor_user_id, amendment_no=cancel_no,
     )
+    entries = await ledger.sync_purchase(session, purchase, operation=ledger.OP_CANCEL_REVERSAL,
+                                         actor=actor_user_id, amendment_no=cancel_no)
     await record_audit(
         session, actor_user_id=actor_user_id, action="cancel",
         entity_type="purchase", entity_id=purchase.id,
         after={
             "receipt_no": purchase.receipt_no, "reason": reason,
             "reversed_tags": [p.tag_number for p in pieces],
+            "ledger_entries": [e.id for e in entries],
         },
     )
     await session.commit()

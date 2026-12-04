@@ -5,7 +5,11 @@
   drafts, posting and amendments. Legacy lines (NULL) keep the original combined
   calculation.
 * Txn Adjust Type (header): "Bill Value" and "Bill Value With Tax" are accepted for
-  both Txn Types and both Business Models; every existing option keeps working.
+  both Txn Types and both Business Models; every offered option keeps working.
+
+Purchases here are created under the settlement rules (2026-12-04): no line tax, no
+Bill Value / Charges inputs; the default Txn Adjust Type is Pure Wt With Mc(Value). The
+settlement figures themselves are tested in tests/test_purchase_settlement.py.
 """
 import uuid
 from decimal import Decimal
@@ -40,33 +44,45 @@ async def _ctx(client, h):
             **await dealer_required(client, h)})
         dealers = (await client.get("/api/dealers?page_size=5", headers=h)).json()["items"]
     taxes = (await client.get("/api/taxes", headers=h)).json()
-    igst3 = next(t["id"] for t in taxes if t["label"] == "IGST - 3 (Purchase)")
+    by_label = {t["label"]: t["id"] for t in taxes}
     sections = (await client.get("/api/product-sections", headers=h)).json()
-    return dict(silver=types["Silver"], cat=cat, sub=sub, dealer=dealers[0]["id"], tax=igst3,
-                section=sections[0]["id"] if sections else None)
+    return dict(silver=types["Silver"], cat=cat, sub=sub, dealer=dealers[0]["id"],
+                tax=by_label["IGST - 3 (Purchase)"], cgst=by_label["CGST - 1.5 (Purchase)"],
+                sgst=by_label["SGST - 1.5 (Purchase)"], section=sections[0]["id"] if sections else None)
+
+
+def igst(c, basis="Whole Purchase"):
+    """Purchase-level tax: IGST 3% (Purchase) on the given basis."""
+    return {"tax_basis": basis, "tax_type": "IGST", "tax_detail_id": c["tax"]}
+
+
+def cgst_sgst(c, basis="Whole Purchase"):
+    """Purchase-level tax: CGST 1.5% + SGST 1.5% (Purchase) on the given basis."""
+    return {"tax_basis": basis, "tax_type": "CGST + SGST", "tax_detail_id": c["cgst"],
+            "tax_detail_sgst_id": c["sgst"]}
 
 
 def gm_line(c, pcs=2, gross="10", mc="50", mc_units="flat", **kw):
-    """10 g @ 92.5, MC 50 flat, 100/g -> pure 9.250, sub 975.00, tax 29.25."""
+    """10 g @ 92.5, MC 50 flat, 100/g -> pure 9.250, metal 925.00 + MC 50 = sub 975.00."""
     return {"transaction_type": "gm", "category_id": c["cat"], "subcategory_id": c["sub"],
             "section_id": c["section"], "pcs": pcs, "gross_wt": gross, "net_wt": "0",
             "purity": "92.5", "calc_type": "Touch in %", "touch_pct": "92.5",
-            "mc_value": mc, "mc_units": mc_units, "rate_per_gram": "100", "tax_id": c["tax"], **kw}
+            "mc_value": mc, "mc_units": mc_units, "rate_per_gram": "100", **kw}
 
 
 def piece_line(c, pcs=4, rate="250", **kw):
-    """4 pcs x 250 -> Tot P.Rate 1000.00, tax 30.00. No weight inputs at all."""
+    """4 pcs x 250 -> Tot P.Rate 1000.00. No weight inputs at all."""
     return {"transaction_type": "piece", "category_id": c["cat"], "subcategory_id": c["sub"],
             "section_id": c["section"], "pcs": pcs, "piece_rate": rate,
-            "piece_rate_units": "flat", "tax_id": c["tax"], **kw}
+            "piece_rate_units": "flat", **kw}
 
 
 def payload(c, lines, **hdr):
     return {"invoice_no": f"TT-{uuid.uuid4().hex[:8]}", "dealer_id": c["dealer"], "product_type_id": c["silver"],
-            "received_type": "Direct Purchase", "txn_type": "Metal", "txn_adjust_type": "Pure Wt",
+            "received_type": "Direct Purchase", "txn_type": "Metal",
+            "txn_adjust_type": "Pure Wt With Mc(Value)",
             "business_model": "Credit", "cr_days": 0, "credit_date": "2026-11-20",
-            "transaction_date": "2026-11-20", "bill_value_by": "Net Weight & Value",
-            "current_rate": "90", "items": lines, **hdr}
+            "transaction_date": "2026-11-20", "items": lines, **hdr}
 
 
 async def _create(client, h, body):
@@ -85,7 +101,7 @@ def _resubmit(detail, **header):
     """A detail as a PUT / amend body. Line ids and Transaction Type are sent back."""
     keep = ["invoice_no", "dealer_id", "product_type_id", "received_type", "txn_type",
             "txn_adjust_type", "business_model", "cr_days", "credit_date", "transaction_date",
-            "bill_value_by", "hallmark_charge", "hm_tax_pct", "current_rate", "tax_detail_id",
+            "tax_basis", "tax_type", "tax_detail_id", "tax_detail_sgst_id",
             "round_off", "tcs_collected", "payment_mode", "remark", "tds_applicable_amt",
             "tds_slab_pct"]
     body = {k: detail[k] for k in keep}
@@ -99,7 +115,6 @@ def _resubmit(detail, **header):
                               "calc_type", "wastage", "wst_type", "touch_pct", "mc_value",
                               "mc_units", "piece_rate", "piece_rate_units", "rate_per_gram",
                               "remark"]},
-        "tax_id": it["tax"]["id"] if it["tax"] else None,
     } for it in detail["items"]]
     body.update(header)
     return body
@@ -117,15 +132,16 @@ async def test_piece_row_is_priced_by_piece_rate_times_pcs_only(client, admin_to
     it = p["items"][0]
     assert it["transaction_type"] == "piece"
     assert (it["tot_piece_rate"], it["sub_total"], it["tax_val"], it["total_with_tax"]) == \
-        ("1000.00", "1000.00", "30.00", "1030.00")
+        ("1000.00", "1000.00", "0.00", "1000.00")
     for f in ("gross_wt", "net_wt", "pure_wt", "tot_wst"):
         assert D(it[f]) == 0, f
     assert (D(it["mc_amt"]), D(it["mc_per_gram"])) == (0, 0)
-    # Header: no weight comes from the Piece row; the piece amount is a charge.
+    # Header: no weight comes from the Piece row; its amount is Piece Value, not a charge.
     assert (D(p["gross_wt"]), D(p["pure_wt"])) == (0, 0)
     assert p["tot_piece_rate"] == "1000.00"
-    assert p["bill_value"] == "1000.00"          # Net Weight & Value: 0 x 90 + charges
-    assert p["total_with_tax"] == "1030.00"
+    assert (p["metal_value"], p["other_charges"], p["gross_value"]) == ("0.00", "0.00", "1000.00")
+    assert p["total_cost_value"] == "1000.00"    # Pure Wt With Mc(Value): Piece Value in money
+    assert p["total_with_tax"] == "1000.00"
 
 
 @pytest.mark.parametrize("field,value,label", [
@@ -200,8 +216,8 @@ async def test_gm_row_keeps_the_existing_weight_calculation(client, admin_token)
     assert (it["net_wt"], it["pure_wt"], it["mc_amt"], it["mc_per_gram"]) == \
         ("10.000", "9.250", "50.00", "5.00")
     assert (it["tot_piece_rate"], it["sub_total"], it["tax_val"], it["total_with_tax"]) == \
-        ("0.00", "975.00", "29.25", "1004.25")
-    assert p["bill_value"] == "950.00"           # 10 g x 90 + MC 50
+        ("0.00", "975.00", "0.00", "975.00")
+    assert (p["metal_value"], p["other_charges"], p["gross_value"]) == ("925.00", "50.00", "975.00")
 
 
 async def test_gm_row_rejects_a_piece_rate(client, admin_token):
@@ -242,21 +258,21 @@ async def test_one_purchase_mixes_piece_and_gm_rows(client, admin_token):
     rows = p["items"]
     assert [r["transaction_type"] for r in rows] == ["piece", "gm", "piece", "gm"]
     assert [r["sub_total"] for r in rows] == ["1000.00", "975.00", "360.00", "2050.00"]
-    assert [r["tax_val"] for r in rows] == ["30.00", "29.25", "10.80", "61.50"]
+    assert [r["tax_val"] for r in rows] == ["0.00", "0.00", "0.00", "0.00"]
     assert [r["tot_piece_rate"] for r in rows] == ["1000.00", "0.00", "360.00", "0.00"]
     assert [r["pure_wt"] for r in rows] == ["0.000", "9.250", "0.000", "18.500"]
     # Header: weights only from gm rows, piece amounts only from Piece rows.
     assert (p["total_pcs"], p["gross_wt"], p["net_wt"], p["pure_wt"]) == (10, "30.000", "30.000", "27.750")
     assert (p["mc_amt"], p["tot_piece_rate"]) == ("250.00", "1360.00")
-    assert p["bill_value"] == "4310.00"          # 30 g x 90 + (250 + 1360)
-    assert p["tax_amount"] == "131.55"           # sum of line taxes
-    assert p["total_with_tax"] == "4441.55"
+    # Piece Value 1360 is separate from the charges (MC 250).
+    assert (p["metal_value"], p["other_charges"], p["gross_value"]) == ("2775.00", "250.00", "4385.00")
+    assert p["total_with_tax"] == "1610.00"      # Pure Wt With Mc(Value): Piece Value + charges in money
     posted = await _post(client, h, p["id"])
-    assert posted["total_with_tax"] == "4441.55"
+    assert posted["total_with_tax"] == "1610.00"
 
-    # Cash For Purchase bills the line sub totals: every row counted once, by its own method.
-    cash = await _create(client, h, payload(c, [piece_line(c), gm_line(c)], bill_value_by="Cash For Purchase"))
-    assert cash["bill_value"] == "1975.00"
+    # Bill Value bills the line sub totals: every row counted once, by its own method.
+    full = await _create(client, h, payload(c, [piece_line(c), gm_line(c)], txn_adjust_type="Bill Value"))
+    assert full["total_cost_value"] == "1975.00"
 
 
 async def test_switching_one_row_leaves_the_other_rows_alone(client, admin_token):
@@ -404,25 +420,24 @@ async def test_bill_value_adjust_types_work_for_every_business_model(
     h = _h(admin_token)
     c = await _ctx(client, h)
     lines = [gm_line(c), piece_line(c)]
-    baseline_adjust = "Direct Receipt In Value" if txn_type == "Value" else "Pure Wt"
-    base = await _create(client, h, payload(c, lines, txn_type=txn_type,
-                                            business_model=business_model, txn_adjust_type=baseline_adjust))
+    tax = igst(c) if adjust == "Bill Value With Tax" else {}
     p = await _create(client, h, payload(c, lines, txn_type=txn_type,
-                                         business_model=business_model, txn_adjust_type=adjust))
+                                         business_model=business_model, txn_adjust_type=adjust, **tax))
     assert (p["txn_adjust_type"], p["txn_type"], p["business_model"]) == (adjust, txn_type, business_model)
-    # The adjust type is recorded; it does not alter any computed figure.
-    for f in ("bill_value", "tax_amount", "total_with_tax", "pay_amount", "pure_wt"):
-        assert p[f] == base[f], f
-    assert p["bill_value"] == "1950.00"         # 10 g x 90 + MC 50 + 1000 piece
-    assert p["total_with_tax"] == "2009.25"     # + line taxes 29.25 + 30.00
+    # Bill Value settles the full value in money (metal 925 + MC 50 + 1000 piece), no metal.
+    assert (p["total_cost_value"], p["settle_pure_wt"]) == ("1975.00", "0.000")
+    expected = "2034.25" if tax else "1975.00"   # + IGST 3% of 1975.00 = 59.25
+    assert p["total_with_tax"] == expected
     posted = await _post(client, h, p["id"])
     assert posted["txn_adjust_type"] == adjust
 
 
 @pytest.mark.parametrize("txn_type,adjust", [
-    ("Value", "Bill Value"), ("Value", "Bill Value With Tax"), ("Value", "Direct Receipt In Value"),
-    ("Metal", "Pure Wt"), ("Metal", "Pure Wt With Mc(Value)"), ("Metal", "Pure Wt With Mc&Tax"),
-    ("Metal", "Pure Wt With Charges As Wt"), ("Metal", "Pure Wt Mc Add.ch & Tax"),
+    ("Value", "Bill Value"), ("Value", "Bill Value With Tax"),
+    # "Pure Wt With Mc&Tax" and "Pure Wt Mc Add.ch & Tax" (2026-12-03) and "Direct Receipt
+    # In Value" (2026-12-04) were withdrawn: see tests/test_purchase_header_rules.py.
+    ("Metal", "Pure Wt"), ("Metal", "Pure Wt With Mc(Value)"),
+    ("Metal", "Pure Wt With Charges As Wt"),
     ("Metal", "Bill Value"), ("Metal", "Bill Value With Tax"), ("Metal", ""), ("Value", ""),
 ])
 async def test_every_offered_adjust_type_is_accepted(client, admin_token, txn_type, adjust):
@@ -430,12 +445,14 @@ async def test_every_offered_adjust_type_is_accepted(client, admin_token, txn_ty
     c = await _ctx(client, h)
     p = await _create(client, h, payload(c, [gm_line(c)], txn_type=txn_type, txn_adjust_type=adjust))
     assert p["txn_adjust_type"] == adjust
-    assert p["total_with_tax"] == "979.25"      # 900 + 50 + 29.25, whatever the adjust type
+    # The underlying purchase value is the same whatever the adjust type.
+    assert (p["metal_value"], p["other_charges"], p["gross_value"]) == ("925.00", "50.00", "975.00")
 
 
 @pytest.mark.parametrize("txn_type,adjust,needle", [
     ("Value", "Pure Wt", "Txn Adjust Type 'Pure Wt' is not available for Txn Type Value"),
     ("Metal", "Direct Receipt In Value", "is not available for Txn Type Metal"),
+    ("Value", "Direct Receipt In Value", "is no longer available"),
     ("Metal", "Bill Value with TAX", "is not available for Txn Type Metal"),
     ("Gold", "Bill Value", "Txn Type 'Gold' is not supported"),
 ])
@@ -453,12 +470,11 @@ async def test_amendment_to_an_unavailable_adjust_type_is_rejected(client, admin
     c = await _ctx(client, h)
     p = await _post(client, h, (await _create(client, h, payload(c, [gm_line(c)])))["id"])
     ok = await client.put(f"/api/purchases/{p['id']}/amend", headers=h,
-                           json=_resubmit(p, txn_adjust_type="Bill Value With Tax", reason="Settle in value"))
+                           json=_resubmit(p, txn_adjust_type="Bill Value", reason="Settle in value"))
     assert ok.status_code == 200, ok.text
-    assert ok.json()["txn_adjust_type"] == "Bill Value With Tax"
+    assert ok.json()["txn_adjust_type"] == "Bill Value"
     bad = await client.put(f"/api/purchases/{p['id']}/amend", headers=h,
                             json=_resubmit(ok.json(), txn_adjust_type="Direct Receipt In Value",
                                            reason="Wrong option for Metal"))
     assert bad.status_code == 422
-    assert (await client.get(f"/api/purchases/{p['id']}", headers=h)).json()["txn_adjust_type"] == \
-        "Bill Value With Tax"
+    assert (await client.get(f"/api/purchases/{p['id']}", headers=h)).json()["txn_adjust_type"] == "Bill Value"

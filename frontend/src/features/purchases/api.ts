@@ -37,6 +37,8 @@ export interface PurchaseItem {
   piece_rate_units: string;
   tot_piece_rate: string;
   rate_per_gram: string;
+  /** Other charges converted to weight at this line's Rate/Grm (Charges As Wt only). */
+  charges_wt: string;
   sub_total: string;
   tax: LabelRef | null;
   tax_val: string;
@@ -66,15 +68,30 @@ export interface ChangeLog {
   changed_at: string;
 }
 
+/** Dealer CR/DR Details. Signed figures: + Credit (the shop owes the dealer),
+ *  - Debit (the dealer owes the shop). Balance = opening (dealer master) + ledger. */
 export interface DealerCrDr {
   credit_value: string;
   debit_value: string;
   credit_metal: string;
   debit_metal: string;
+  opening_value: string;
+  opening_metal: string;
+  /** Opening + ledger, without this purchase's own entries. */
+  previous_value: string;
+  previous_metal: string;
   curr_txn_value: string;
   curr_txn_metal: string;
+  /** What this purchase adds to the outstanding balance (0 for Cash and Carry). */
+  added_value: string;
+  added_metal: string;
   bal_value: string;
+  bal_metal: string;
+  /** false: a historical purchase, recorded before the dealer ledger. */
+  in_ledger: boolean;
 }
+
+export interface TaxLine { label: string; tax_type: string; rate: string; amount: string }
 
 export interface Purchase {
   id: number;
@@ -98,6 +115,11 @@ export interface Purchase {
   tax_amount: string;
   total_with_tax: string;
   current_rate: string;
+  /** 2 = settlement rules; null = historical (original calculation, not in the ledger). */
+  calc_version: number | null;
+  total_cost_value: string;
+  settle_pure_wt: string;
+  pay_amount: string;
   updated_at: string;
 }
 
@@ -117,6 +139,16 @@ export interface PurchaseDetail extends Purchase {
   hm_tax_with_charge: string;
   tax_detail_id: number | null;
   tax_detail: LabelRef | null;
+  tax_basis: string;
+  tax_type: string;
+  tax_detail_sgst_id: number | null;
+  tax_detail_sgst: LabelRef | null;
+  tax_lines: TaxLine[];
+  metal_value: string;
+  other_charges: string;
+  gross_value: string;
+  tax_base: string;
+  charges_wt: string;
   round_off: string;
   tcs_collected: string;
   payment_mode: string;
@@ -125,7 +157,6 @@ export interface PurchaseDetail extends Purchase {
   tds_applicable_amt: string;
   tds_slab_pct: string;
   tds_amount: string;
-  pay_amount: string;
   total_pcs: number;
   mc_amt: string;
   stone_cost: string;
@@ -147,6 +178,7 @@ export interface PurchaseSummary {
   pure_wt: string;
   bill_value: string;
   total_with_tax: string;
+  total_cost_value: string;
 }
 
 export interface PagedPurchases {
@@ -223,6 +255,8 @@ function useInvalidatePurchase() {
     qc.invalidateQueries({ queryKey: ["purchase-history", id] });
     qc.invalidateQueries({ queryKey: ["receipt"] });
     qc.invalidateQueries({ queryKey: ["inventory"] });
+    // Posting, amending and cancelling move dealer ledger balances.
+    qc.invalidateQueries({ queryKey: ["dealer-balance"] });
   };
 }
 
