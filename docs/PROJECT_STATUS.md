@@ -1,0 +1,96 @@
+# Project Status
+
+**As of 2026-12-05**, integration branch `feature/purchase-settlement-manual-qa` at `d949667`. Update this file in every pull
+request that changes the status of anything below.
+
+Labels: **Implemented** (code + automated tests) · **Manually verified** (the owner tested it by hand and said so) ·
+**Pending** (approved, not done) · **Future scope** (not designed or approved).
+
+## 1. Where the code is
+
+| Item | State |
+|---|---|
+| GitHub repository | Private repository on GitHub (access by invitation) |
+| Integration branch | `feature/purchase-settlement-manual-qa` @ `d949667` "feat(purchases): implement settlement calculations and dealer ledger" |
+| `master` | README-only initial commit `8c36469` (not the code baseline) |
+| Alembic head | `c7e2f4a9b1d5` (single head) |
+| Not on GitHub, by owner decision | `.env`, `silvix.db` and backups, `backend/qa/reports/evidence/`, `backend/qa/dataset/`, `backend/tests/test_dataset_script.py`, uploads |
+| Published history | Rewritten before publication to exclude QA evidence; differs from the owner's older local `master` |
+
+## 2. Implemented
+
+| Area | Status | Owner sign-off |
+|---|---|---|
+| Auth (JWT + refresh), RBAC (32 permissions, per-user grants), audit log | Implemented | Committed (no dated sign-off recorded) |
+| Employees, Customers, Dealers (master data, codes, opening balances) | Implemented | Committed (no dated sign-off recorded) |
+| Product meta data (types, purities, categories, subcategories, sections, HSN, taxes, labels, specifications) | Implemented | Committed (no dated sign-off recorded) |
+| Silver rates: single 99.9 base rate, derived purities | Implemented | Approved for commit 2026-11-18 |
+| Purchase lifecycle (draft / post / amend / cancel, reasons, change log, R1/R2/R6) | Implemented | Approved for commit 2026-11-16 and 2026-11-19 |
+| Piece / gm Transaction Types, piece tagging, idempotent tagging | Implemented | Approved for commit 2026-11-26 |
+| PUR-029 duplicate invoice, INV-015 Purchase Rate, GM-012 overweight block | Implemented | Approved for commit 2026-12-02 |
+| **Purchase settlement rules** (Txn Adjust Type mapping, purchase-level tax, Charges As Wt, Piece Value, TDS, Round Off, rounding, Cash and Carry, withdrawn types, hallmark/Stone exclusion) | Implemented; automated tests pass | Approved for publication 2026-12-05; **owner's manual test Pending** |
+| **Dealer ledger** (append-only, Credit only, reversals, dealer change, Dealer CR/DR card) | Implemented; automated tests pass | Approved for publication 2026-12-05; **owner's manual test Pending** |
+| Inventory: receipt tagging, read-only list, asset details, Find the Asset, void, Non-Tag Entry | Implemented | Committed (no dated sign-off recorded) |
+| Horizontal navigation | Implemented | Approved for commit 2026-11-19 |
+
+"Approved for commit" means the owner reviewed the implementation report and approved committing it (dates from the owner's instructions). It is **not** a record of
+owner manual testing. The repository records no item as **Manually verified** by the owner. Earlier scripted QA/UAT runs
+(2026-09-30, 2026-10-04, 2026-11-30) are documented in the reports listed in [TESTING_AND_QA.md §7](TESTING_AND_QA.md#7-qa-scripts-and-reports-in-the-repository-historical).
+
+Automated results: backend 544 passed, 1 skipped (PostgreSQL-only); frontend 118 passed; type-check and build pass
+([TESTING_AND_QA.md](TESTING_AND_QA.md)).
+
+## 3. Next: manual testing (Pending)
+
+The owner and the second developer test the settlement round with
+[PURCHASE_MODULE.md §12](PURCHASE_MODULE.md#12-manual-testing-checklist). Items 13–14 (historical purchases and drafts)
+can only be run on the owner's database. Findings go into issues or a fix branch; nothing merges into the integration branch
+until the owner agrees.
+
+## 4. Pending (approved, not done)
+
+From the approved 2026-12-01 milestone ([history doc §12.1–12.3](history/ARCHITECTURE_PLAN_AND_PHASES.md)):
+
+| # | Item | Notes |
+|---|---|---|
+| 1 | Review and finish the **test-dataset script** | A draft exists only in the owner's working tree. It was written **before** the settlement rules and must be brought up to date before it is reviewed. It must not run before the owner approves it |
+| 2 | **PUR-029 unique-index migration** | Partial unique index on (dealer, normalised invoice no) as a safety net; design in history §12.1. Needs a new migration after `c7e2f4a9b1d5`, with owner approval |
+| 3 | **One full development-database reset** (owner's database) | Rebuild from migrations + seed, create the dataset via the API, rotate `SECRET_KEY`, verify. Approved 2026-12-01; **not executed**. Never run it without the owner's explicit go-ahead on the day |
+| 4 | DB-014 cleanup | Done by the reset |
+| 5 | Assets tagged before INV-015 show Purchase Rate 0 | Replaced by the reset |
+
+## 5. Open owner decisions (do not implement)
+
+| ID | Question |
+|---|---|
+| CALC-015 | Tax-inclusive purchase entry |
+| INV-012 | Voided assets in the Inventory List |
+| IDEM-024B | Recovering an unreadable tagging operation without a usable key |
+| CALC-016 (inventory) | Weight rounding for tagging/inventory (purchases are decided: 3 dp half-up) |
+| — | Lock or separately audit dealer opening balances after the old-ERP import? |
+| — | Enforce dealer Min/Max Credit Value? |
+
+## 6. Known limitations
+
+- The bill image can be uploaded only through the API; the purchase form has no upload control.
+- Dealer opening-balance fields are editable by anyone with `dealer:update`, and balances follow immediately.
+- A historical draft holding a Stone Cost cannot be saved (no input to clear it); none existed when this was implemented.
+- Inventory weights use Decimal's default half-even rounding.
+- No production deployment, backups, HTTPS or CI exist. The code runs on SQLite; PostgreSQL support is tested only by the
+  optional run.
+- Old documents (`docs/history/`, QA/UAT reports, `backend/qa/`) describe earlier states; see the notes at their top.
+
+## 7. Future scope (needs requirements and approval)
+
+Dealer Transaction screen (settling dealer balances) · Sales (sold status, profit, customer figures) · Purchase Invoice ·
+Dealer Approved List · Product Import · Non Sale · Product Orders · Repairs · Section transfers · old-ERP data migration
+(including dealer opening balances) · tag printing (TVS LP 46 NEO) · messaging · weighing-scale integration · production
+deployment.
+
+## 8. Needs owner approval before anyone starts
+
+- Anything in §4 and §5.
+- Any change to purchase calculations, tax, rounding, the settlement mapping or the ledger.
+- Any new migration or schema change.
+- Any change to permissions or roles.
+- Merging this documentation pull request and any later pull request.

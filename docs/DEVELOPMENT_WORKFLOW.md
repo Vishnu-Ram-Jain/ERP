@@ -1,0 +1,106 @@
+# Development Workflow
+
+How work is done on Silvix, by people and by Claude Code sessions. The short version is in [CLAUDE.md](../CLAUDE.md).
+
+## 1. The ten steps
+
+| # | Step | Details |
+|---|---|---|
+| 1 | Read `CLAUDE.md` | Standing rules |
+| 2 | Read [PROJECT_STATUS.md](PROJECT_STATUS.md) | What is done, pending and awaiting approval |
+| 3 | Read the module docs | e.g. [PURCHASE_MODULE.md](PURCHASE_MODULE.md), [BUSINESS_RULES.md](BUSINESS_RULES.md), [DECISION_LOG.md](DECISION_LOG.md) |
+| 4 | Inspect Git | `git status`, `git branch -a`, `git log --oneline -15`, `git fetch` |
+| 5 | Inspect the code and tests | The code is the source of truth; report any doc/code disagreement |
+| 6 | Separate implemented from pending | Never redo finished work; never assume a pending item is done |
+| 7 | Do not rely on old conversations | Everything needed must be in the repository. If it is not, ask the owner, then write it down |
+| 8 | Get approval | The owner approves any change to calculations, accounting, tax, rounding, ledger, permissions or schema **before** implementation (plan with worked example first) |
+| 9 | Work on a feature branch | One concern per branch, created from the integration branch |
+| 10 | Open a pull request | Into the integration branch, with tests, docs and an exact report; the owner merges |
+
+## 2. Branches (actual situation, 2026-12-05)
+
+| Branch | Role |
+|---|---|
+| `master` | GitHub's initial README-only commit (`8c36469`). **Not** the code baseline. Do not push to it or base work on it. It may later become the stable branch; that is the owner's decision |
+| `feature/purchase-settlement-manual-qa` | **The integration branch.** The whole project plus the purchase settlement work (`d949667`). Base all work on it and target all pull requests at it |
+| `docs/complete-project-context` | This documentation (pull request into the integration branch) |
+
+There is **no** `main` or `develop` branch. Do not create one without the owner's agreement.
+
+**Published history:** the GitHub history was rewritten **before** the first publication so that it contains no QA evidence
+files. It is therefore not identical to the owner's older local `master`. Commits on GitHub are the reference. Never
+force-push, and never rewrite published history.
+
+### Naming
+
+- `feature/<topic>`: new functionality (e.g. `feature/dealer-transaction-screen`)
+- `fix/<topic>`: a bug fix
+- `docs/<topic>`: documentation only
+- `chore/<topic>`: tooling, dependencies
+
+### Life of a change
+
+```mermaid
+flowchart LR
+    I[integration branch<br/>feature/purchase-settlement-manual-qa] -->|git switch -c| F[feature/topic]
+    F -->|commits, tests, docs| P[Pull request into integration]
+    P -->|owner review + manual test| M{Owner merges?}
+    M -->|yes| I
+    M -->|changes requested| F
+```
+
+Keep your branch current with `git fetch` and `git merge origin/feature/purchase-settlement-manual-qa` (a merge, not a
+rebase of anything already pushed).
+
+## 3. Commits
+
+- **Stage by explicit path.** Never `git add -A`, `git add .` or `git commit -a`. Some local-only folders are not
+  git-ignored ([LOCAL_DEVELOPMENT_SETUP.md §7](LOCAL_DEVELOPMENT_SETUP.md#7-things-that-must-stay-local)).
+- Review `git diff --cached --stat` and `git diff --cached` before every commit.
+- One logical change per commit. Messages follow the existing style: `feat(purchases): …`, `fix(inventory): …`,
+  `docs: …`, `test(qa): …`, `chore(db): …`.
+- **Line endings are mixed** in this repository (some files CRLF, some LF). Keep each file's existing endings. Check with
+  `git ls-files --eol <file>`, and run `git diff --check` before committing.
+- Claude Code sessions commit, push or open pull requests **only when the task explicitly asks for it**.
+
+## 4. Pull requests
+
+Each pull request should contain:
+- what changed and why, with the owner decision it implements (link [DECISION_LOG.md](DECISION_LOG.md));
+- formulas with a worked example for any calculation change;
+- migrations (if any), with upgrade/downgrade tested ([DATABASE_AND_MIGRATIONS.md](DATABASE_AND_MIGRATIONS.md));
+- exact test results: backend passed/failed/skipped, frontend tests, `npm run build`;
+- what was **not** tested, and the manual checks still needed by the owner;
+- updated docs: `PROJECT_STATUS.md`, `DECISION_LOG.md`, the module doc.
+
+Only the owner merges. Never merge your own pull request without the owner's explicit approval.
+
+## 5. What always needs the owner's approval
+
+See [CLAUDE.md §6–§7](../CLAUDE.md#6-never-do-without-explicit-owner-approval). In particular: calculations, rounding, tax,
+settlement mapping, ledger and accounting; schema and migrations; permissions; resetting or modifying anyone's database;
+secrets; publishing anything under `backend/qa/reports/evidence/` or `backend/qa/dataset/`; force-push and history rewrites.
+
+## 6. Security rules
+
+- Never commit `.env`, credentials, secrets, tokens or private keys.
+- Never commit `silvix.db` or database backups.
+- Never commit customer/dealer/business data.
+- Never upload local QA evidence unless explicitly approved.
+- Never reset the owner's existing development database without explicit approval.
+- Never change `SECRET_KEY` or other secrets.
+- Never force-push.
+- Never rewrite shared branch history without explicit approval.
+- Never run destructive database commands without explicit owner approval.
+- Never use production data in automated tests.
+- Use isolated test databases for integration and concurrency tests.
+
+## 7. Two developers
+
+- Each developer has their own clone, `.env`, `SECRET_KEY`, admin password and `backend/silvix.db`. Nothing is shared except
+  the repository.
+- Coordinate before touching the same area. Purchase calculation files (`purchases/service.py`, `lifecycle.py`,
+  `pricing.py`, `purchaseRules.ts`, `PurchaseFormPage.tsx`) and migrations conflict easily.
+- **Migrations:** only one open pull request with a new migration at a time. If two branches each add one, the second
+  must re-point its `down_revision` to the new head after the first is merged, so there is always exactly one head.
+- Record every owner decision you receive in `DECISION_LOG.md`, so the other developer and future sessions see it.

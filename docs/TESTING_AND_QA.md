@@ -1,0 +1,108 @@
+# Testing and QA
+
+How Silvix is tested, what the results were when this was last checked, and how to test safely without touching anyone's
+data. Commands are in [LOCAL_DEVELOPMENT_SETUP.md §6](LOCAL_DEVELOPMENT_SETUP.md#6-tests).
+
+## 1. Current results
+
+| Suite | Result | Where it was run |
+|---|---|---|
+| Backend, published branch (`d949667`) | **544 passed, 1 skipped** | Clean clone of `feature/purchase-settlement-manual-qa` |
+| Backend, owner's working tree | 560 passed, 2 skipped | Includes the local-only dataset test (§7) |
+| Frontend unit tests | **118 passed** | `npm test` |
+| Frontend type-check + build | passed | `npm run build` |
+| `alembic check` on a fresh database | no differences between the models and the migrations | — |
+| **Owner's manual test of the settlement rules** | **Pending** | Checklist: [PURCHASE_MODULE.md §12](PURCHASE_MODULE.md#12-manual-testing-checklist) |
+
+The skipped backend test is `test_inventory_void_concurrency.py::test_postgres_cancel_refuses_when_a_lock_skipping_void_commits_mid_cancel`,
+which needs PostgreSQL (§4). Any other skip or failure is new and must be investigated.
+
+## 2. Backend tests (`backend/tests/`)
+
+- **Framework:** pytest + pytest-asyncio (`pytest.ini`: `asyncio_mode = auto`, session-scoped event loop). There are no
+  separate unit and integration folders. Most tests are **API-level integration tests** that call the real FastAPI app
+  through `httpx` (fixture `client`) and sign in as the seeded admin (fixture `admin_token`). A few call service functions
+  directly.
+- **Isolation (`conftest.py`):** before the app is imported, `DATABASE_URL` is pointed at a **new temporary SQLite file**, and
+  `STORAGE_DIR` at a temporary folder. The schema is created and the seed run once per session. The run **aborts** if the
+  resolved database is `backend/silvix.db`. Your development database and uploads are never touched.
+- **Helpers:** `_idem.py` (a fresh `Idempotency-Key` per tagging call), `_nontag.py` (valid Non-Tag Entry references),
+  `_required.py` (mandatory master fields), `_pg_target.py` (PostgreSQL safety gate).
+- **Coverage map:** which test file covers which rule is listed per rule in [BUSINESS_RULES.md](BUSINESS_RULES.md), and for
+  purchases in [PURCHASE_MODULE.md §11](PURCHASE_MODULE.md#11-tests).
+- **Concurrency tests** (`test_purchase_concurrency.py`, `test_inventory_void_concurrency.py`, the race tests in
+  `test_duplicate_invoice.py`, `test_gm_weight_limit.py`, `test_daily_base_rate.py`) run real parallel requests. Some include a
+  "control" test that removes the lock to prove the race is real. A control test is **expected** to show the anomaly.
+
+## 3. Frontend tests (`frontend/tests/`)
+
+Node's built-in runner. `npm test` compiles `tests/` with `tests/tsconfig.json` into `.test-build/` and runs the listed files:
+`purchaseRules`, `money`, `failedDialog`, `failedDialogContent`, `tagOperations`, `tagQuantity`, `tagWeight`,
+`nonTagValidation`, `assetDisplay`. They test the **pure rule modules** (no browser, no React rendering apart from
+`failedDialogContent`). A new test file must be added to the `test` script in `frontend/package.json`, or it will not run.
+
+When a backend rule is mirrored in the frontend (e.g. `purchaseRules.ts`), test both sides with the same example numbers.
+
+## 4. Optional PostgreSQL run
+
+The code supports PostgreSQL, and a few tests need its row locks. The run **destroys every table** in the target database, so
+it is protected by three environment variables (`backend/tests/_pg_target.py`):
+
+| Variable | Meaning |
+|---|---|
+| `TEST_POSTGRES_URL` | `postgresql+asyncpg://…` of a **dedicated, throw-away** database |
+| `TEST_POSTGRES_CONFIRM_WIPE` | Must equal that database's name (explicit consent to wipe it) |
+| `TEST_POSTGRES_ALLOWED_HOSTS` | Comma-separated hosts allowed besides the loopback |
+
+Never point it at a database that holds anything you want to keep. No PostgreSQL run is recorded for the current branch.
+
+## 5. Migration testing
+
+For a new migration ([DATABASE_AND_MIGRATIONS.md §8](DATABASE_AND_MIGRATIONS.md#8-safe-migration-practice)):
+1. `alembic heads`: exactly one head.
+2. On a **new scratch file** (set `DATABASE_URL` for the command only): `upgrade head` → `check` → `downgrade -1` →
+   `upgrade head`.
+3. On a **copy** of your own development database (never the original): `upgrade head` and confirm the existing rows are
+   unchanged, especially historical purchases.
+4. Run the full backend suite.
+
+## 6. Manual QA
+
+- Manual testing is done in the browser against **your own** development database. For anything risky (migrations,
+  cancellations of many records, scripts), test against a **copy**: stop the backend, copy `backend/silvix.db` to a scratch
+  file, and start a second backend with `DATABASE_URL` pointing at the copy on another port. Then run the frontend with
+  `$env:SILVIX_API="http://127.0.0.1:<port>"`.
+- The current manual checklist is [PURCHASE_MODULE.md §12](PURCHASE_MODULE.md#12-manual-testing-checklist).
+- **Historical data cannot be reproduced on a fresh database.** Historical purchases (`calc_version NULL`), historical drafts,
+  legacy lines, withdrawn adjust types and the old QA anomalies exist only in the owner's database. Those checklist items
+  can only be run by the owner. Do not try to fabricate such rows with SQL to "test" them. Ask the owner, and record who ran
+  what.
+- **Reporting results:** state exactly what was run, on which database (fresh / copy / own), the record ids, the expected
+  and actual values, and screenshots where useful. A manual test counts as **Manually verified** only when the owner
+  confirms it.
+
+## 7. QA scripts and reports in the repository (historical)
+
+| Path | What it is | Status |
+|---|---|---|
+| `docs/QA-REPORT-2026-09-30.md`, `docs/UAT-REPORT-2026-10-04.md` | Earlier QA/UAT reports | Historical records |
+| `backend/qa/scenarios.py`, `backend/qa/uat.py` | Black-box API scenario runners (2026-09/10) against an isolated server (default `:8001`, `qa/qa.db`) | Historical; predate the piece, ledger and settlement rules |
+| `backend/qa/db_audit.py` | Read-only integrity audit of a SQLite file | Historical; still uses the old 0.050 g tagging tolerance (GM-012 is now zero tolerance) |
+| `backend/qa/reports/SILVIX_*_REPORT*.md` | Comprehensive QA report (2026-11-30) and Sprint 1 report | Historical. They cite evidence files under `backend/qa/reports/evidence/`, which are **not published** (local only, by owner decision), so those links do not resolve in a clone |
+| `backend/qa/reports/harness/` | Live API campaign (`live_api_campaign.py`), isolated campaign, credential/redaction helper; see its `README.md` | Usable with care: the live campaign **creates records that are never cleaned up** in the target database. Run it only against a copy. Its README still says sanitized logs are committed; since 2026-12-05 the whole evidence folder is git-ignored |
+
+**Local-only, never published** (owner decision): `backend/qa/dataset/` (the draft test-dataset script, written before the
+settlement rules; not yet reviewed or run), `backend/tests/test_dataset_script.py` (its tests) and
+`backend/qa/reports/evidence/`. A fresh clone does not have them, and the published suite does not need them.
+
+## 8. When a test fails
+
+1. Re-run the single test: `.\.venv\Scripts\python.exe -m pytest -q tests/<file>.py::<test>`.
+2. Check the environment first: `SEED_ADMIN_PASSWORD` override (login errors), a second backend holding a lock, Node
+   version.
+3. Read the test's docstring. Most tests state the rule and the decision they protect.
+4. If the code is wrong: fix it on your branch and add or adjust a test that would have caught it.
+   If the **test** encodes an owner decision that seems wrong: **do not change the expectation**. Report it to the owner
+   with the evidence ([DECISION_LOG.md](DECISION_LOG.md)).
+5. Never skip, delete or weaken a test to make a run pass. Never report a run you did not execute. Report exact counts
+   (passed / failed / skipped / errors).
