@@ -57,6 +57,19 @@ export function creditFields(businessModel: string, crDays: number, creditDate: 
     : { disabled: false, crDays, creditDate };
 }
 
+/** Mirror of backend lifecycle.PAYMENT_MODE_REQUIRED. */
+export const PAYMENT_MODE_REQUIRED = "Payment Mode is required for Cash and Carry purchases";
+
+/** Payment Mode is mandatory for Cash and Carry (optional for Credit). */
+export const paymentModeRequired = (businessModel: string) => businessModel === CASH_AND_CARRY;
+
+/** Mirror of backend lifecycle.payment_mode_problems: a Cash and Carry purchase cannot be
+ *  posted or amended without a Payment Mode (missing, empty or blank). A draft may still
+ *  be saved without one. Returns the problem, or null. */
+export function paymentModeProblem(businessModel: string, paymentMode: string | null | undefined): string | null {
+  return paymentModeRequired(businessModel) && !(paymentMode ?? "").trim() ? PAYMENT_MODE_REQUIRED : null;
+}
+
 // ---------------------------------------------------------------- settlement rules
 export const PURE_WT = "Pure Wt";
 export const PURE_WT_MC = "Pure Wt With Mc(Value)";

@@ -30,6 +30,7 @@ Labels: **Implemented** (code + automated tests) · **Manually verified** (the o
 | PUR-029 duplicate invoice, INV-015 Purchase Rate, GM-012 overweight block | Implemented | Approved for commit 2026-12-02 |
 | **Purchase settlement rules** (Txn Adjust Type mapping, purchase-level tax, Charges As Wt, Piece Value, TDS, Round Off, rounding, Cash and Carry, withdrawn types, hallmark/Stone exclusion) | Implemented; automated tests pass | Approved for publication 2026-12-05; **owner's manual test Pending** |
 | **Dealer ledger** (append-only, Credit only, reversals, dealer change, Dealer CR/DR card) | Implemented; automated tests pass | Approved for publication 2026-12-05; **owner's manual test Pending** |
+| Cash and Carry requires a Payment Mode to post or amend (2026-12-06) | Implemented on `feature/friend-development`; automated tests pass; **not merged** | Owner confirmation and review Pending |
 | Inventory: receipt tagging, read-only list, asset details, Find the Asset, void, Non-Tag Entry | Implemented | Committed (no dated sign-off recorded) |
 | Horizontal navigation | Implemented | Approved for commit 2026-11-19 |
 

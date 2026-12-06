@@ -421,8 +421,10 @@ async def test_bill_value_adjust_types_work_for_every_business_model(
     c = await _ctx(client, h)
     lines = [gm_line(c), piece_line(c)]
     tax = igst(c) if adjust == "Bill Value With Tax" else {}
+    # A Cash and Carry purchase needs a Payment Mode to be posted (test_purchase_header_rules.py).
+    pay = {"payment_mode": "Cash"} if business_model == "Cash and Carry" else {}
     p = await _create(client, h, payload(c, lines, txn_type=txn_type,
-                                         business_model=business_model, txn_adjust_type=adjust, **tax))
+                                         business_model=business_model, txn_adjust_type=adjust, **tax, **pay))
     assert (p["txn_adjust_type"], p["txn_type"], p["business_model"]) == (adjust, txn_type, business_model)
     # Bill Value settles the full value in money (metal 925 + MC 50 + 1000 piece), no metal.
     assert (p["total_cost_value"], p["settle_pure_wt"]) == ("1975.00", "0.000")

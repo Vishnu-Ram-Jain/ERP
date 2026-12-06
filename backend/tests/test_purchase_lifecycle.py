@@ -126,6 +126,35 @@ async def test_post_requires_complete_purchase(client, admin_token):
     assert r.status_code == 422 and "Qty" in r.json()["message"]
 
 
+async def test_existing_cash_and_carry_draft_needs_a_payment_mode_to_post(client, admin_token):
+    """A Cash and Carry draft stored without a Payment Mode (e.g. saved before the rule)
+    can still be opened and re-saved as a draft, but posts only once one is chosen."""
+    from sqlalchemy import text
+
+    from app.core.database import engine
+
+    h = _h(admin_token)
+    d = (await client.post("/api/purchases", headers=h, json=await _payload(client, h))).json()
+    async with engine.begin() as conn:
+        await conn.execute(text("UPDATE purchases SET business_model='Cash and Carry', payment_mode='' "
+                                "WHERE id=:i"), {"i": d["id"]})
+    d = (await client.get(f"/api/purchases/{d['id']}", headers=h)).json()
+    assert (d["business_model"], d["payment_mode"]) == ("Cash and Carry", "")
+    r = await client.post(f"/api/purchases/{d['id']}/post", headers=h)
+    assert r.status_code == 422 and "Payment Mode is required for Cash and Carry purchases" in r.json()["message"]
+    body = _amend_body(d, remark="re-saved")
+    body.pop("reason")
+    r = await client.put(f"/api/purchases/{d['id']}", headers=h, json=body)
+    assert r.status_code == 200 and r.json()["status"] == "draft", r.text
+    r = await client.post(f"/api/purchases/{d['id']}/post", headers=h)
+    assert r.status_code == 422, r.text
+    body["payment_mode"] = "Cheque"
+    assert (await client.put(f"/api/purchases/{d['id']}", headers=h, json=body)).status_code == 200
+    r = await client.post(f"/api/purchases/{d['id']}/post", headers=h)
+    assert r.status_code == 200, r.text
+    assert (r.json()["status"], r.json()["payment_mode"]) == ("posted", "Cheque") and r.json()["receipt_no"]
+
+
 async def test_posted_is_locked_for_regular_employee(client, admin_token):
     h = _h(admin_token)
     posted = await _posted(client, h)

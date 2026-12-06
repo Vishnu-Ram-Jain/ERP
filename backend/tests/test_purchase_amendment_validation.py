@@ -133,6 +133,44 @@ async def test_mandatory_fields_cannot_be_cleared(client, admin_token, field, va
     await _assert_rejected(client, h, posted, _amend_body(posted, **{field: value}), needle=needle)
 
 
+# ------------------------------------------------------------------ Cash and Carry: Payment Mode
+PM_REFUSED = "Cannot amend this purchase: Payment Mode is required for Cash and Carry purchases."
+
+
+async def _ledger(pid):
+    from tests.test_dealer_ledger import _entries
+    return await _entries(pid)
+
+
+async def test_amendment_to_cash_and_carry_needs_a_payment_mode(client, admin_token):
+    h = _h(admin_token)
+    posted, _ = await _two_line_posted(client, h)                 # Credit, no Payment Mode
+    assert posted["payment_mode"] == ""
+    entries = await _ledger(posted["id"])
+    r = await _assert_rejected(client, h, posted, _amend_body(posted, business_model="Cash and Carry"),
+                               needle=PM_REFUSED)
+    assert r.json()["code"] == "validation_error"
+    assert await _ledger(posted["id"]) == entries                 # no reversal written
+
+
+@pytest.mark.parametrize("mode", ["", "   "])
+async def test_payment_mode_of_a_cash_and_carry_purchase_cannot_be_cleared(client, admin_token, mode):
+    h = _h(admin_token)
+    payload = await _payload(client, h)
+    payload.update(business_model="Cash and Carry", payment_mode="Cash")
+    posted = await _posted(client, h, payload)
+    await _assert_rejected(client, h, posted, _amend_body(posted, payment_mode=mode), needle=PM_REFUSED)
+
+
+async def test_amendment_to_cash_and_carry_with_a_payment_mode_is_accepted(client, admin_token):
+    h = _h(admin_token)
+    posted, _ = await _two_line_posted(client, h)
+    r = await _amend(client, h, posted["id"], _amend_body(posted, business_model="Cash and Carry",
+                                                          payment_mode="UPI"))
+    assert r.status_code == 200, r.text
+    assert (r.json()["business_model"], r.json()["payment_mode"]) == ("Cash and Carry", "UPI")
+
+
 async def test_category_cannot_be_cleared_on_an_untagged_line(client, admin_token):
     h = _h(admin_token)
     posted, _ = await _two_line_posted(client, h)

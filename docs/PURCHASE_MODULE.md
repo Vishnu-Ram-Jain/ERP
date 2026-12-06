@@ -67,7 +67,7 @@ then post." (`lifecycle.validate_for_posting`). The form shows a historical draf
 3. **Bill Value / Charges (historical)**: shown read-only, only for historical purchases.
 4. **Tax / Payment**: Tax Basis ("Tax on Whole Purchase" / "Tax Only on Other Charges") · Tax Type (IGST / CGST + SGST) ·
    Tax Details (IGST row or CGST row) · Tax Details (SGST) · Tax (component amounts) · Tax Base · Monetary Settlement ·
-   Round Off · TCS Collected · Payment Mode · Remark.
+   Round Off · TCS Collected · Payment Mode (\* for Cash and Carry) · Remark.
 5. **TDS Details**: TDS Applicable Amt (entered by the user; nothing pre-fills it) · Slab in % · TDS Amount · Net Payable.
 6. **Dealer CR/DR Details**: Opening Value/Metal · Previous Value/Metal · Curr. Txn Value/Metal · Added to Balance / Added
    Metal · Bal Value / Bal Metal (see [DEALER_LEDGER_AND_ACCOUNTING.md §6](DEALER_LEDGER_AND_ACCOUNTING.md#6-dealer-crdr-details-on-the-purchase-form)).
@@ -86,6 +86,13 @@ Additional TX". They are never offered for a new choice. A purchase that already
 **Cash and Carry** (`schemas.PurchaseBase._cash_and_carry_has_no_credit`, `purchaseRules.creditFields`): Cr.Days and Credit
 Date are disabled. On every save (create, draft edit, amendment) the server stores Cr.Days = 0 and Credit Date = Transaction
 Date, whatever was sent. If the user switches back to Credit, the form restores the values typed earlier.
+
+**Payment Mode for Cash and Carry** (`lifecycle.payment_mode_problems`, `purchaseRules.paymentModeProblem`): the label
+shows "Payment Mode \*" while the Business Model is Cash and Carry. A Cash and Carry purchase cannot be **posted** or
+**amended** without a Payment Mode (missing, empty or blank): "Payment Mode is required for Cash and Carry purchases".
+The server enforces it in `posted_state_problems` (so a direct API call is refused too); the form refuses Save & Post and
+Save Amendment, highlights the field and keeps every input. A draft can still be saved without one. Credit keeps it
+optional. Cancellation does not check it. Nothing is pre-selected.
 
 ## 4. Received Metal Details (lines)
 
@@ -310,7 +317,7 @@ post entries. Full details and examples: [DEALER_LEDGER_AND_ACCOUNTING.md](DEALE
 | Settlement mapping, tax basis/type, line-tax refusal, Pure Wt / Charges As Wt rules, hallmark fields, Bill Value section, Round Off, Summary separation, weight rounding, metal value from the rounded weight, historical compatibility | `test_purchase_settlement.py` (32 tests) | `purchaseRules.test.ts` |
 | Purchase-purpose tax rows, CGST = SGST, TDS limits | `test_purchase_tax_master_and_tds.py` (10) | `purchaseRules.test.ts` |
 | Dealer ledger | `test_dealer_ledger.py` (11) | `purchaseRules.test.ts` (Cr/Dr display) |
-| Cash and Carry, withdrawn adjust types | `test_purchase_header_rules.py` (10) | `purchaseRules.test.ts` |
+| Cash and Carry (credit period, Payment Mode), withdrawn adjust types | `test_purchase_header_rules.py` (29) | `purchaseRules.test.ts` |
 | Transaction Type (Piece/gm/legacy) | `test_purchase_transaction_type.py` (22) | — |
 | Lifecycle, amendment field rules, terminal state, reasons, R6 | `test_purchase_lifecycle.py`, `test_purchase_amendment_validation.py`, `test_purchase_terminal_state.py`, `test_purchase_reason_validation.py` | — |
 | Concurrency | `test_purchase_concurrency.py`, `test_inventory_void_concurrency.py` | — |
@@ -333,7 +340,7 @@ create a dealer (Dealer → Dealer Details → Add) and, for the CR/DR checks, g
 | 6 | Bill Value / Bill Value With Tax | Total Cost = Gross Value; With Tax requires Tax Details; Bill Value refuses any tax |
 | 7 | Tax | Only Purchase rows listed; CGST 1.5 pre-selects SGST 1.5; Whole Purchase vs Other Charges Only changes Tax Base (metal and Piece Value excluded) |
 | 8 | TDS | Equal to the Monetary Settlement → posts with Net Payable 0.00; above it → warning and posting refused; any TDS on Pure Wt / Charges As Wt with no money → refused |
-| 9 | Cash and Carry | Cr.Days / Credit Date disabled; after posting, the dealer's Bal Value/Metal does not change |
+| 9 | Cash and Carry | Cr.Days / Credit Date disabled; "Payment Mode \*"; Save Draft works without a Payment Mode, Save & Post and Save Amendment are refused with "Payment Mode is required for Cash and Carry purchases." and the field is highlighted; switching to Credit removes the requirement; after posting, the dealer's Bal Value/Metal does not change |
 | 10 | Credit: post → amend → cancel | Each step moves Bal Value / Bal Metal; changing the dealer on an amendment moves the balance between dealers; cancel returns it to the previous balance |
 | 11 | Hallmark / Current Rate | Not editable on new purchases; the API refuses non-zero values |
 | 12 | Duplicate invoice for the same dealer | Failed dialog "<invoice> - Invoice Already Generated. Try Another"; a different dealer accepts it |

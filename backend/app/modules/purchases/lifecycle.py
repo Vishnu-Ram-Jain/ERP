@@ -812,6 +812,18 @@ SUPPORTED_BILL_VALUE_BY = frozenset({
 })
 
 
+PAYMENT_MODE_REQUIRED = "Payment Mode is required for Cash and Carry purchases"
+
+
+def payment_mode_problems(purchase: Purchase) -> list[str]:
+    """A posted Cash and Carry purchase must record its Payment Mode (missing, empty
+    or blank is refused). Checked when posting and on every amendment (``posted_state_problems``);
+    a draft may still be saved without one. Credit purchases keep it optional."""
+    if purchase.business_model == pricing.CASH_AND_CARRY and not (purchase.payment_mode or "").strip():
+        return [PAYMENT_MODE_REQUIRED]
+    return []
+
+
 async def posted_state_problems(session: AsyncSession, purchase: Purchase) -> list[str]:
     """Every rule a POSTED purchase must satisfy, checked on its current (in-memory)
     state with derived figures already recomputed. Shared by posting and amendment, so
@@ -827,6 +839,7 @@ async def posted_state_problems(session: AsyncSession, purchase: Purchase) -> li
         problems.append("Transaction Date is required")
     if purchase.credit_date is None:
         problems.append("Credit Date is required")
+    problems.extend(payment_mode_problems(purchase))
     lines = purchase.active_items
     if not lines:
         problems.append("At least one purchase line is required")

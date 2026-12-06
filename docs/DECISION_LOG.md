@@ -94,6 +94,7 @@ To add a decision: append a row (never rewrite an old one; mark it Superseded an
 | 2026-12-04 | — | Update the local dataset test to discover the Alembic head dynamically | Stale hard-coded head | Done in the owner's local working tree only (the test is not published) | — |
 | 2026-12-05 | — | Publish to a **private** GitHub repository on `feature/purchase-settlement-manual-qa`; leave `master` as the README-only commit; never publish `.env`, databases, backups, QA evidence or the dataset | Collaboration with a second developer | Done (`d949667`) | [DEVELOPMENT_WORKFLOW.md](DEVELOPMENT_WORKFLOW.md) |
 | 2026-12-05 | — | Write complete project documentation for new developers and new Claude sessions | Handover | This pull request | `CLAUDE.md`, `docs/` |
+| 2026-12-06 | — | **Cash and Carry requires a Payment Mode** ("Payment Mode is required for Cash and Carry purchases"): enforced when posting (also by a direct API call) and on every amendment; a draft may still be saved without one (like other required fields). Credit keeps it optional. Dropdown options unchanged; no default; no schema change | Record how a Cash and Carry purchase was paid | Implemented on `feature/friend-development` (not merged). Assigned to the second developer; **owner confirmation to be recorded** | `lifecycle.payment_mode_problems`; `PurchaseFormPage`; `purchaseRules.paymentModeProblem`; tests listed in [BUSINESS_RULES.md §3](BUSINESS_RULES.md#3-purchase-header-and-workflow) |
 
 Code comments in `purchases/pricing.py` date some line-figure rules "2026-12-05". That is when they were implemented (after
 midnight IST). The owner's instruction is dated 2026-12-04.
@@ -104,5 +105,7 @@ These are not decisions. They are gaps found while writing this documentation:
 - Should the dealer opening-balance fields be locked (or audited separately) after the old-ERP import? Today they are freely
   editable with `dealer:update`.
 - Should Min/Max Credit Value be enforced at posting?
+- The Payment Mode list offers **"Credit"**, which a Cash and Carry purchase can also choose. Keep it, or restrict the options
+  for Cash and Carry?
 - Should inventory (tagging) weights also use 3 dp ROUND_HALF_UP (CALC-016 for inventory)?
 - The design of the Dealer Transaction screen ([DEALER_LEDGER_AND_ACCOUNTING.md §7](DEALER_LEDGER_AND_ACCOUNTING.md#7-future-dealer-transaction-screen-boundaries)).

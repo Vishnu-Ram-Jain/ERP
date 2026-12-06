@@ -28,8 +28,9 @@ import { failedDialogMessage, showFailed } from "@/components/failedDialogState"
 // service._compute_settlement), which is authoritative.
 import {
   ADJUST_BY_TXN, PURE_WT_CHARGES_AS_WT, TAX_BASES, TAX_COMPONENTS, TAX_TYPES, adjustTypeOptions, crDr,
-  creditFields, isAdjustTypeAllowed, matchingSgst, purchaseTaxOptions, roundWeight, roundWeightHalfEven, settle,
-  settlementProblems, taxComplete, taxRowProblems, type NonMetalTotals, type SettlementLine, type TaxSelection,
+  creditFields, isAdjustTypeAllowed, matchingSgst, paymentModeProblem, paymentModeRequired, purchaseTaxOptions,
+  roundWeight, roundWeightHalfEven, settle, settlementProblems, taxComplete, taxRowProblems, type NonMetalTotals,
+  type SettlementLine, type TaxSelection,
 } from "./purchaseRules";
 
 const n = (v: unknown) => Number(v ?? 0) || 0;
@@ -191,6 +192,8 @@ export function PurchaseFormPage() {
   const [roundOff, setRoundOff] = useState(0);
   const [tcs, setTcs] = useState(0);
   const [paymentMode, setPaymentMode] = useState<string | undefined>(undefined);
+  // Highlight a missing Payment Mode once Save & Post / Save Amendment was refused for it.
+  const [showPaymentModeError, setShowPaymentModeError] = useState(false);
   const [remark, setRemark] = useState("");
   const [tdsApplicable, setTdsApplicable] = useState(0);
   const [tdsSlab, setTdsSlab] = useState(0);
@@ -366,6 +369,16 @@ export function PurchaseFormPage() {
 
   // Cr.Days / Credit Date as shown and saved (Cash and Carry: 0 days, Credit Date = Transaction Date).
   const credit = creditFields(businessModel, crDays, creditDate.format("YYYY-MM-DD"), txnDate.format("YYYY-MM-DD"));
+  // Cash and Carry needs a Payment Mode to be posted or amended (a draft saves without one).
+  const paymentModeError = paymentModeProblem(businessModel, paymentMode);
+  const postProblems = paymentModeError ? [...calc.problems, paymentModeError] : calc.problems;
+  /** Refuses Save & Post / Save Amendment without a required Payment Mode, keeping every input. */
+  function paymentModeBlocks(): boolean {
+    if (!paymentModeError) return false;
+    setShowPaymentModeError(true);
+    message.error(`${paymentModeError}.`);
+    return true;
+  }
 
   function buildPayload() {
     return {
@@ -399,6 +412,7 @@ export function PurchaseFormPage() {
   async function saveDraft(andPost: boolean) {
     if (!dealerId) { message.error("Select a dealer"); return; }
     if (!invoiceNo.trim()) { message.error("Purchase Invoice No is required"); return; }
+    if (andPost && paymentModeBlocks()) return;
     let savedId = pid;
     try {
       if (isEdit) await update.mutateAsync(buildPayload());
@@ -422,6 +436,7 @@ export function PurchaseFormPage() {
   /** Controlled amendment of a posted purchase (authorised roles only). */
   async function saveAmendment() {
     if (reason.trim().length < 5) { message.error("Enter the reason for this amendment (min 5 characters)."); return; }
+    if (paymentModeBlocks()) return;
     try {
       await amend.mutateAsync({ ...buildPayload(), reason: reason.trim() });
       message.success("Amendment saved and recorded in the change history.");
@@ -677,9 +692,9 @@ export function PurchaseFormPage() {
               <span>Net Payable: <b>{money(calc.s.netPayable)}</b></span>
             </div>
           )}
-          {!legacy && !readOnly && calc.problems.length > 0 && (
+          {!legacy && !readOnly && postProblems.length > 0 && (
             <Alert type="warning" showIcon style={{ marginTop: 8 }} message="This purchase cannot be posted yet"
-              description={<ul style={{ margin: 0, paddingLeft: 18 }}>{calc.problems.map((p) => <li key={p}>{p}</li>)}</ul>} />
+              description={<ul style={{ margin: 0, paddingLeft: 18 }}>{postProblems.map((p) => <li key={p}>{p}</li>)}</ul>} />
           )}
         </Card>
 
@@ -760,7 +775,13 @@ export function PurchaseFormPage() {
               </Tooltip>
             </Col>
             <Col xs={12} md={4}><L>TCS Collected</L><InputNumber min={0} style={{ width: "100%" }} value={tcs} onChange={(v) => setTcs(n(v))} /></Col>
-            <Col xs={12} md={4}><L>Payment Mode</L><Select allowClear placeholder="Select" style={{ width: "100%" }} value={paymentMode} onChange={setPaymentMode} options={PAYMENT_MODES.map((x) => ({ value: x, label: x }))} /></Col>
+            <Col xs={12} md={4}>
+              <L>{paymentModeRequired(businessModel) ? "Payment Mode *" : "Payment Mode"}</L>
+              <Select allowClear placeholder="Select" style={{ width: "100%" }} value={paymentMode} onChange={setPaymentMode}
+                status={showPaymentModeError && paymentModeError ? "error" : undefined}
+                options={PAYMENT_MODES.map((x) => ({ value: x, label: x }))} />
+              {showPaymentModeError && paymentModeError && <Typography.Text type="danger" style={{ fontSize: 12 }}>{paymentModeError}.</Typography.Text>}
+            </Col>
             <Col xs={24} md={12}><L>Remark</L><Input.TextArea rows={2} value={remark} onChange={(e) => setRemark(e.target.value)} /></Col>
           </Row>
         </Card>

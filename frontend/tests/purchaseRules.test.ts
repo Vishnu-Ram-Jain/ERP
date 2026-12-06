@@ -1,13 +1,14 @@
 /**
  * Purchase header rules (src/features/purchases/purchaseRules.ts): the Cash and Carry
- * credit rule, the withdrawn Txn Adjust Types and the settlement rules (mirror of the
+ * credit and Payment Mode rules, the withdrawn Txn Adjust Types and the settlement rules (mirror of the
  * backend service._compute_settlement / lifecycle.settlement_problems). Run with:  npm test
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   ADJUST_BY_TXN, CASH_AND_CARRY, LEGACY_ADJUST_TYPES, SETTLEMENT, TAX_COMPONENTS, adjustTypeOptions, chargeWeight,
-  creditFields, crDr, isAdjustTypeAllowed, matchingSgst, purchaseTaxOptions, roundWeight, roundWeightHalfEven, settle,
+  PAYMENT_MODE_REQUIRED, creditFields, crDr, isAdjustTypeAllowed, matchingSgst, paymentModeProblem, paymentModeRequired,
+  purchaseTaxOptions, roundWeight, roundWeightHalfEven, settle,
   settlementProblems, taxComplete, taxRowProblems, tdsProblems,
   type NonMetalTotals, type SettlementInput, type SettlementLine, type TaxRow, type TaxSelection,
 } from "../src/features/purchases/purchaseRules.ts";
@@ -30,6 +31,28 @@ test("stale credit values never reach a Cash and Carry purchase", () => {
 test("Credit keeps the entered values editable", () => {
   assert.deepEqual(creditFields("Credit", 30, "2027-01-01", "2026-12-01"),
     { disabled: false, crDays: 30, creditDate: "2027-01-01" });
+});
+
+// ------------------------------------------------------------------ Cash and Carry: Payment Mode
+test("Payment Mode is mandatory for Cash and Carry only", () => {
+  assert.equal(paymentModeRequired(CASH_AND_CARRY), true);
+  assert.equal(paymentModeRequired("Credit"), false);
+});
+
+test("Cash and Carry without a Payment Mode (missing, empty or blank) cannot be posted", () => {
+  for (const mode of [undefined, null, "", "   "]) {
+    assert.equal(paymentModeProblem(CASH_AND_CARRY, mode), PAYMENT_MODE_REQUIRED);
+  }
+  assert.equal(PAYMENT_MODE_REQUIRED, "Payment Mode is required for Cash and Carry purchases");
+});
+
+test("a chosen Payment Mode satisfies Cash and Carry; Credit never needs one", () => {
+  for (const mode of ["Cash", "Bank Transfer", "UPI", "Cheque", "Credit"]) {
+    assert.equal(paymentModeProblem(CASH_AND_CARRY, mode), null);
+  }
+  for (const mode of [undefined, null, "", "   ", "Cash"]) {
+    assert.equal(paymentModeProblem("Credit", mode), null);
+  }
 });
 
 test("switching Credit -> Cash and Carry -> Credit brings the typed values back", () => {

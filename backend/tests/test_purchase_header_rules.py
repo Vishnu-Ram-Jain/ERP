@@ -8,6 +8,9 @@
   purchase that already holds one keeps it (readable, editable, amendable while the value
   itself is unchanged). They have no settlement mapping, so a draft under the settlement
   rules cannot be POSTED with one; a historical posted purchase keeps it.
+* Cash and Carry needs a Payment Mode to be POSTED or AMENDED (missing, empty or blank is
+  refused, through the API too); a draft may still be saved without one; Credit keeps it
+  optional; cancellation is not affected.
 * Regression: the Business Model (and stale credit values) change no purchase figure —
   it only decides whether the dealer ledger is touched (tests/test_dealer_ledger.py).
 """
@@ -40,7 +43,8 @@ async def test_cash_and_carry_stores_no_credit_period_whatever_was_sent(client, 
     h = _h(admin_token)
     c = await _ctx(client, h)
     p = await _create(client, h, payload(c, [piece_line(c)], business_model=CC, cr_days=45,
-                                         credit_date="2027-01-15", transaction_date="2026-11-20"))
+                                         credit_date="2027-01-15", transaction_date="2026-11-20",
+                                         payment_mode="Cash"))
     assert (p["cr_days"], p["credit_date"]) == (0, "2026-11-20")
     row = await _stored(p["id"])
     assert (row.cr_days, str(row.credit_date)) == (0, "2026-11-20")
@@ -82,7 +86,7 @@ async def test_amendment_cannot_store_stale_credit_values(client, admin_token):
     h = _h(admin_token)
     c = await _ctx(client, h)
     p = await _post(client, h, (await _create(client, h, payload(
-        c, [piece_line(c)], business_model=CC, transaction_date="2026-11-20")))["id"])
+        c, [piece_line(c)], business_model=CC, transaction_date="2026-11-20", payment_mode="Cash")))["id"])
     # Only stale credit values sent: nothing to amend (they are normalised away).
     r = await client.put(f"/api/purchases/{p['id']}/amend", headers=h,
                          json=_resubmit(p, cr_days=60, credit_date="2027-02-01", reason="Credit terms typed by mistake"))
@@ -92,9 +96,80 @@ async def test_amendment_cannot_store_stale_credit_values(client, admin_token):
         c, [piece_line(c)], business_model="Credit", cr_days=30, credit_date="2026-12-20",
         transaction_date="2026-11-20")))["id"])
     r = await client.put(f"/api/purchases/{q['id']}/amend", headers=h,
-                         json=_resubmit(q, business_model=CC, reason="Paid in cash on the day"))
+                         json=_resubmit(q, business_model=CC, payment_mode="Cash", reason="Paid in cash on the day"))
     assert r.status_code == 200, r.text
     assert (r.json()["business_model"], r.json()["cr_days"], r.json()["credit_date"]) == (CC, 0, "2026-11-20")
+
+
+# ------------------------------------------------------------------ Cash and Carry: Payment Mode
+PM_REQUIRED = "Payment Mode is required for Cash and Carry purchases"
+
+
+async def _post_refused(client, h, pid):
+    r = await client.post(f"/api/purchases/{pid}/post", headers=h)
+    assert r.status_code == 422, r.text
+    assert r.json()["code"] == "validation_error"
+    assert r.json()["message"] == f"Cannot post this purchase: {PM_REQUIRED}."
+    d = (await client.get(f"/api/purchases/{pid}", headers=h)).json()
+    assert (d["status"], d["receipt_no"]) == ("draft", None)
+
+
+@pytest.mark.parametrize("mode", [None, "", "   "])
+async def test_cash_and_carry_draft_saves_without_payment_mode_but_cannot_post(client, admin_token, mode):
+    h = _h(admin_token)
+    c = await _ctx(client, h)
+    extra = {} if mode is None else {"payment_mode": mode}
+    p = await _create(client, h, payload(c, [piece_line(c)], business_model=CC, **extra))
+    assert p["status"] == "draft"
+    await _post_refused(client, h, p["id"])
+
+
+async def test_cash_and_carry_posts_with_a_payment_mode(client, admin_token):
+    h = _h(admin_token)
+    c = await _ctx(client, h)
+    p = await _create(client, h, payload(c, [piece_line(c)], business_model=CC, payment_mode="UPI"))
+    posted = await _post(client, h, p["id"])
+    assert (posted["status"], posted["business_model"], posted["payment_mode"]) == ("posted", CC, "UPI")
+
+
+async def test_credit_posts_without_payment_mode(client, admin_token):
+    h = _h(admin_token)
+    c = await _ctx(client, h)
+    p = await _create(client, h, payload(c, [piece_line(c)], business_model="Credit"))
+    posted = await _post(client, h, p["id"])
+    assert (posted["status"], posted["payment_mode"]) == ("posted", "")
+
+
+async def test_switching_business_model_switches_the_payment_mode_requirement(client, admin_token):
+    h = _h(admin_token)
+    c = await _ctx(client, h)
+    p = await _create(client, h, payload(c, [piece_line(c)], business_model="Credit"))
+    r = await client.put(f"/api/purchases/{p['id']}", headers=h, json=_resubmit(p, business_model=CC))
+    assert r.status_code == 200, r.text                      # the draft itself still saves
+    await _post_refused(client, h, p["id"])
+    r = await client.put(f"/api/purchases/{p['id']}", headers=h, json=_resubmit(r.json(), business_model="Credit"))
+    assert r.status_code == 200, r.text
+    assert (await _post(client, h, p["id"]))["status"] == "posted"
+
+
+async def test_clearing_the_payment_mode_of_a_cash_and_carry_draft_blocks_posting(client, admin_token):
+    h = _h(admin_token)
+    c = await _ctx(client, h)
+    p = await _create(client, h, payload(c, [piece_line(c)], business_model=CC, payment_mode="Cash"))
+    r = await client.put(f"/api/purchases/{p['id']}", headers=h, json=_resubmit(p, payment_mode=""))
+    assert r.status_code == 200 and r.json()["payment_mode"] == "", r.text
+    await _post_refused(client, h, p["id"])
+
+
+async def test_cancellation_does_not_need_a_payment_mode(client, admin_token):
+    h = _h(admin_token)
+    c = await _ctx(client, h)
+    p = await _post(client, h, (await _create(client, h, payload(
+        c, [piece_line(c)], business_model=CC, payment_mode="Cash")))["id"])
+    async with engine.begin() as conn:      # as a Cash and Carry purchase posted before the rule
+        await conn.execute(text("UPDATE purchases SET payment_mode='' WHERE id=:i"), {"i": p["id"]})
+    r = await client.post(f"/api/purchases/{p['id']}/cancel", headers=h, json={"reason": "Returned to dealer"})
+    assert r.status_code == 200 and r.json()["status"] == "cancelled", r.text
 
 
 # ------------------------------------------------------------------ withdrawn adjust types
