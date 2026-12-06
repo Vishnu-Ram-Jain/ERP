@@ -26,7 +26,8 @@ Make sure the backend is running first (see `../backend/README.md`), then:
 npm run dev
 ```
 
-Open http://localhost:5173 and sign in with `admin` / `admin123`.
+Open http://127.0.0.1:5173 (the dev server listens on the IPv4 loopback only) and sign in with the admin user from your
+`backend/.env`. Set `SILVIX_API` to proxy to a different backend (default `http://localhost:8000`).
 
 ## Build (production)
 
@@ -50,16 +51,17 @@ disabled). They have been run only on Node 22.20.
 
 ```
 src/
-  core/         api client (JWT + refresh), auth context, query client
-  components/   AppLayout (shell), ProtectedRoute, LiveRateWidget
-  features/
-    auth/       LoginPage
-    dashboard/  DashboardPage
-    metal-rates/ RateEntryPage + typed API hooks
-  theme.ts      Ant Design theme (silver/slate + teal)
+  core/         api client (JWT + refresh), auth context, query client, money helpers
+  components/   app shell, navigation (top mega menu), shared components
+  features/     one folder per module: pages + api.ts (TanStack Query hooks) + pure rule
+                modules, e.g. purchases/purchaseRules.ts (unit-tested in tests/)
+  theme.ts      Ant Design theme
   App.tsx       routes
   main.tsx      providers (AntD, React Query, Router, Auth)
 ```
+
+A new test file must be added to the `test` script in `package.json`. Full description:
+[docs/ARCHITECTURE.md](../docs/ARCHITECTURE.md).
 
 ## Notes
 

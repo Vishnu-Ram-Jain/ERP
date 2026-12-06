@@ -1,0 +1,160 @@
+# CLAUDE.md — Silvix ERP
+
+Standing instructions for every Claude Code session in this repository. Keep this file short.
+Detailed explanations are in `docs/`, linked below.
+
+## 1. Start of every session (mandatory)
+
+1. Read this file, then [docs/PROJECT_STATUS.md](docs/PROJECT_STATUS.md).
+2. Read the documentation of the area you will touch (map in §9). Purchase work requires
+   [docs/PURCHASE_MODULE.md](docs/PURCHASE_MODULE.md), [docs/BUSINESS_RULES.md](docs/BUSINESS_RULES.md) and
+   [docs/DEALER_LEDGER_AND_ACCOUNTING.md](docs/DEALER_LEDGER_AND_ACCOUNTING.md).
+3. Check the Git state: `git status`, `git branch -a`, `git log --oneline -15`.
+4. Read the actual source code and tests of that area. **The code is the source of truth**. Documentation can be out of
+   date; if it disagrees with the code, say so and do not silently pick one.
+5. Work out what is already implemented and what is pending before proposing anything. Never redo finished work.
+6. Do not assume any earlier conversation is available. Everything a session needs must be in the repository.
+7. Before changing a business calculation, an accounting rule, a permission or the database schema, get the owner's approval
+   (§6).
+8. Work on a feature branch and open a pull request. Never push directly to `master` or to the integration branch.
+
+## 2. Project in one paragraph
+
+Silvix is a custom ERP for a single-branch **silver jewellery shop** (branch "Manikonda", code `M`), replacing the shop's old
+ERP ("Zinger"). It is used by the shop Admin and employees only; there is no customer or dealer login. Money is INR, weights
+are grams. Built so far: auth and RBAC, employees, customers, dealers (suppliers), product master data, daily silver rates,
+**dealer purchases** (draft → posted → amended/cancelled, with settlement rules and a dealer ledger), and **receipt-based
+inventory tagging**. Sales, the Dealer Transaction (payment/settlement) screen, and many other screens are not built yet.
+Details: [docs/PROJECT_OVERVIEW.md](docs/PROJECT_OVERVIEW.md).
+
+## 3. Stack and layout
+
+| Layer | Technology (versions pinned in `backend/requirements.txt`, `frontend/package.json`) |
+|---|---|
+| Backend | Python 3.12, FastAPI, async SQLAlchemy 2.0, Alembic, Pydantic v2, JWT (PyJWT) + Argon2 |
+| Database | SQLite (`backend/silvix.db`, local, git-ignored). PostgreSQL is supported by the code (`asyncpg`) but not deployed |
+| Frontend | React 18 + TypeScript + Vite 6 + Ant Design 5 + TanStack Query 5 + axios |
+| Tests | pytest + pytest-asyncio (`backend/tests`), Node's built-in test runner (`frontend/tests`) |
+
+```
+backend/app/core/        config, database, security (JWT), exceptions (error envelope), uploads
+backend/app/common/      money rounding, row locking, list-query engine, reference validation, UTC type
+backend/app/auth|rbac|audit/   login/refresh/me, roles+permissions, audit log
+backend/app/modules/<m>/ models.py · schemas.py · service.py · router.py  (purchases also: pricing.py, lifecycle.py)
+backend/alembic/versions/      migrations (single head: c7e2f4a9b1d5)
+frontend/src/core/       API client (JWT refresh), auth context, money helpers
+frontend/src/features/<m>/     pages + api.ts (TanStack Query hooks) + pure rule modules (unit-tested)
+```
+
+Architecture details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Database: [docs/DATABASE_AND_MIGRATIONS.md](docs/DATABASE_AND_MIGRATIONS.md).
+
+## 4. Branches
+
+- `master`: GitHub's original README-only commit `8c36469`. It is **not** the code baseline yet. Do not push to it.
+- `feature/purchase-settlement-manual-qa`: the **shared development (integration) branch**. It holds the full project and the
+  Purchase settlement implementation (`d949667`). Branch from it and target pull requests at it.
+- Feature branches: `feature/<topic>`, `fix/<topic>`, `docs/<topic>`. One concern per branch.
+
+Workflow details: [docs/DEVELOPMENT_WORKFLOW.md](docs/DEVELOPMENT_WORKFLOW.md).
+
+## 5. Business-critical rules (summary; details in docs/BUSINESS_RULES.md)
+
+- **Money**: always `Decimal`, 2 dp, **ROUND_HALF_UP**, rounded where it is produced (`app/common/money.py`,
+  `frontend/src/core/money.ts`). Never use float for money.
+- **Weights of new purchases**: 3 dp **ROUND_HALF_UP** (`purchases/pricing.round_weight`). Historical purchases keep their
+  original half-even rounding.
+- **Two purchase calculations coexist.** `purchases.calc_version = 2` means the settlement rules (every purchase saved since
+  2026-12-04). `NULL` means historical: it keeps its original calculation and **never enters the dealer ledger**. Never
+  recalculate or migrate historical purchases.
+- **Txn Adjust Type decides the settlement** (Pure Wt / Pure Wt With Mc(Value) / Pure Wt With Charges As Wt / Bill Value /
+  Bill Value With Tax). Tax is purchase-level only, applied once. Piece Value is not a charge. TDS comes only out of money.
+  Formulas are in [docs/PURCHASE_MODULE.md](docs/PURCHASE_MODULE.md).
+- **Dealer ledger**: append-only. `balance = dealer opening balance (master fields) + Σ ledger entries`. Credit (+) = the shop
+  owes the dealer; Debit (−) = the dealer owes the shop. Only Credit purchases under the settlement rules post entries; Cash
+  and Carry posts none. See [docs/DEALER_LEDGER_AND_ACCOUNTING.md](docs/DEALER_LEDGER_AND_ACCOUNTING.md).
+- **Lifecycle**: draft → posted → cancelled (terminal). Posted purchases are never deleted; they are amended (with a reason,
+  field-audited) or cancelled. Purchase lines are never deleted and recreated (ids are stable; tagged inventory points at
+  them).
+- **Inventory**: tagged inventory is read-only. Tagged qty ≤ purchased qty, and tagged gross weight ≤ purchased gross weight
+  (zero tolerance). Tagging needs an `Idempotency-Key`. Wrong pieces are voided (with a reason), never edited.
+- **Backend is authoritative.** Frontend rule modules (e.g. `purchaseRules.ts`) mirror the backend for display and early
+  warnings. A rule change must be made in both places, with tests in both.
+- **Soft delete everywhere.** Business rows are never hard-deleted.
+
+## 6. Never do without explicit owner approval
+
+- Change a business calculation, rounding rule, tax rule, settlement mapping, ledger sign or accounting behaviour.
+- Add, change or drop a migration, or change the schema. Migrations must be additive and reversible.
+- Reset, recreate, clean, reseed or run destructive commands against any developer's database, including `backend/silvix.db`.
+- Change `SECRET_KEY` or any secret, or edit someone's `.env`.
+- Commit, push, open or merge a pull request (unless the task explicitly asks for it), force-push, or rewrite shared history.
+- Change permissions or what a role can do.
+- Publish QA evidence, datasets or anything under `backend/qa/reports/evidence/` or `backend/qa/dataset/`.
+
+## 7. Never, under any circumstances
+
+- Commit `.env`, credentials, passwords, tokens, private keys, `*.db` files, database backups (`backups/`), uploads
+  (`backend/storage/`) or customer/dealer/business data. Never print secrets in output, reports or commits.
+- Use real or production data in automated tests. Tests run on a throw-away SQLite file (`backend/tests/conftest.py` refuses to
+  run against `backend/silvix.db`); the optional PostgreSQL tests require a dedicated database they are allowed to wipe.
+- Use `git add -A` / `git add .` / `git commit -a`. Stage files by explicit path and review `git diff --cached`.
+- Force-push, or delete or overwrite a remote branch.
+
+## 8. How to handle a feature request
+
+1. Restate the requirement. Read the related docs, code and tests.
+2. Report what already exists, the gaps, and any conflict with the rules above or with an earlier owner decision
+   ([docs/DECISION_LOG.md](docs/DECISION_LOG.md)). If a field mapping or formula is ambiguous, stop and show the evidence.
+   Never guess.
+3. Propose a plan: the files, the formulas with a worked example, the migration (if any), and the tests. Wait for approval.
+4. Implement on a feature branch. Update the backend and the frontend mirror together.
+5. Run the automated tests (§10), then a manual check on a **scratch copy** of the database, never the developer's main one.
+6. Update the docs (`PROJECT_STATUS.md`, `DECISION_LOG.md`, the module doc) in the same pull request.
+7. Report exact test counts. Never claim a test or a manual check passed unless it was actually run.
+
+## 9. Documentation map
+
+| File | Read it for |
+|---|---|
+| [docs/PROJECT_STATUS.md](docs/PROJECT_STATUS.md) | What is implemented, tested, pending; what needs approval |
+| [docs/PROJECT_OVERVIEW.md](docs/PROJECT_OVERVIEW.md) | Business, users, processes, modules, scope |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Backend/frontend structure, request flow, auth, errors, conventions |
+| [docs/DATABASE_AND_MIGRATIONS.md](docs/DATABASE_AND_MIGRATIONS.md) | Tables, relationships, Alembic chain, safe migration practice |
+| [docs/BUSINESS_RULES.md](docs/BUSINESS_RULES.md) | Every owner-confirmed rule, its code location and its tests |
+| [docs/PURCHASE_MODULE.md](docs/PURCHASE_MODULE.md) | Purchase form, formulas, Txn Adjust Types with worked examples |
+| [docs/DEALER_LEDGER_AND_ACCOUNTING.md](docs/DEALER_LEDGER_AND_ACCOUNTING.md) | Ledger design, signs, posting/reversal examples |
+| [docs/DECISION_LOG.md](docs/DECISION_LOG.md) | Chronological owner decisions and their status |
+| [docs/DEVELOPMENT_WORKFLOW.md](docs/DEVELOPMENT_WORKFLOW.md) | Branches, approvals, PRs, commit hygiene |
+| [docs/LOCAL_DEVELOPMENT_SETUP.md](docs/LOCAL_DEVELOPMENT_SETUP.md) | Fresh-clone setup, run, test, build |
+| [docs/TESTING_AND_QA.md](docs/TESTING_AND_QA.md) | Test structure, scratch databases, manual QA, exclusions |
+| `docs/history/`, `docs/QA-REPORT-*.md`, `docs/UAT-REPORT-*.md`, `backend/qa/reports/` | Historical records; not current specs |
+| `requirements/*.md` | The owner's original field specifications (Customer, Dealer, Employee, Purchase) |
+
+## 10. Commands (Windows PowerShell; run from the folder shown)
+
+```powershell
+# backend/
+.\.venv\Scripts\python.exe -m pytest -q                      # full backend suite (~6–10 min)
+.\.venv\Scripts\python.exe -m alembic heads                  # must print exactly one head
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --reload  # API on http://127.0.0.1:8000 (docs at /docs)
+# frontend/
+npm test             # unit tests
+npm run build        # type-check (tsc --noEmit) + production build
+npm run dev          # http://127.0.0.1:5173 (proxies /api to :8000)
+```
+
+The backend tests sign in as `admin` / `admin123`. If your `.env` sets another `SEED_ADMIN_PASSWORD`, run them with
+`$env:SEED_ADMIN_PASSWORD="admin123"` (an environment variable overrides `.env`). Full setup is in
+[docs/LOCAL_DEVELOPMENT_SETUP.md](docs/LOCAL_DEVELOPMENT_SETUP.md).
+
+## 11. Code conventions
+
+- Business logic lives in `service.py` / `lifecycle.py` / `pricing.py`, not in routers or React components.
+- Refusals raise the typed errors in `app/core/exceptions.py`: 422 `validation_error`, 409 `conflict`, 403
+  `permission_denied`, 404 `not_found`, 503 `database_busy`. The body is always `{code, message, details}`.
+- Every write that checks a quantity or balance first takes the row lock (`app/common/locking.lock_row`). The lock order is
+  purchase → branch → dealer.
+- New or changed foreign-key ids are validated (`app/common/references.py`), giving a field-specific 422.
+- Important writes call `record_audit` (`app/audit/service.py`). Purchase amendments also write `purchase_change_logs`.
+- Line endings are mixed in this repo. Preserve each file's existing endings; check with `git ls-files --eol <file>`.
+- Tests: add a backend test for every rule, plus a frontend test when the form mirrors it.

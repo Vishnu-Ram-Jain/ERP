@@ -1,0 +1,171 @@
+# Database and Migrations — Silvix ERP
+
+Verified 2026-12-05 against the code and a fresh `alembic upgrade head` (33 tables including `alembic_version`).
+
+## 1. Technology and configuration
+
+| Item | Value |
+|---|---|
+| ORM | SQLAlchemy 2.0, async (`backend/app/core/database.py`) |
+| Local database | SQLite through `aiosqlite`. `DATABASE_URL=sqlite+aiosqlite:///./silvix.db`, so the file is `backend/silvix.db`, relative to the `backend/` folder you start from |
+| PostgreSQL | Supported by the code (`asyncpg`, e.g. `postgresql+asyncpg://user:pass@host:5432/silvix`). Not deployed. Used only by the opt-in tests |
+| Configuration | `DATABASE_URL` in `backend/.env` (git-ignored; template `backend/.env.example`). An environment variable overrides `.env` |
+| Foreign keys on SQLite | Enforced: `PRAGMA foreign_keys=ON` on every connection |
+| Naming convention | `Base.metadata` names every index and constraint (`ix_…`, `uq_…`, `fk_…`, `pk_…`) so SQLite batch migrations can alter them |
+| Precision | Money `NUMERIC(14,2)`; weights `NUMERIC(12,3)`; percentages `NUMERIC(8,3)` (purchases) / `NUMERIC(6,3)` (purity, tax rate). SQLite does not round `NUMERIC`, so the application rounds every value before storing it |
+| Timestamps | `UTCDateTime` (`app/common/types.py`): stored UTC, read back timezone-aware |
+
+`backend/silvix.db`, `*.db`, `backups/`, `backend/storage/` and `.env` are git-ignored. **Each developer has their own
+database.** No database file, backup or business record is ever committed.
+
+## 2. Common columns (mixins, `app/common/models.py`)
+
+| Mixin | Columns |
+|---|---|
+| `PKMixin` | `id` integer PK |
+| `TimestampMixin` | `created_at`, `updated_at` |
+| `AuditMixin` | `created_by`, `updated_by` (user ids, no FK) |
+| `SoftDeleteMixin` | `is_deleted`, `deleted_at`. Business rows are never hard-deleted |
+
+## 3. Entities by module
+
+| Module (owner) | Tables | Notes |
+|---|---|---|
+| rbac | `users`, `roles`, `permissions`, `role_permissions`, `user_permissions` | `users.employee_id` links a login to an employee (plain integer, no FK). Admin role `is_superuser` |
+| audit | `audit_logs` | actor, action, `entity_type` + `entity_id` (no FK), before/after JSON |
+| branches | `branches` | One row: Manikonda, code `M` |
+| lookups | `lookup_items` | Generic dropdown values by `category` (department, designation, dealer type, floor, inward type, …). Unique (category, label) |
+| geo | `pincode_cache` | Cached pincode lookups |
+| employees | `employees`, `employee_bank`, `employee_salary`, `employee_documents` | `reports_to` → employees; bank and salary are 1:1 and separately permissioned |
+| customers | `customers` | Code `MCUST000001`; lookup FKs |
+| dealers | `dealers`, **`dealer_ledger_entries`** | `dealers.credit_value/debit_value/credit_metal/debit_metal` = the **imported opening balance**. The ledger is defined in `app/modules/dealers/ledger.py` |
+| product_types | `product_types` | 12 metals/types (Silver, Silver Articles, Gold, …). Unique name |
+| metal_rates | `purities`, `daily_rates` | `purities` → product_types (unique type+value); `daily_rates` unique (purity_id, rate_date) |
+| product meta | `product_categories`, `product_subcategories`, `product_specifications`, `product_labels`, `product_sections`, `metal_standards`, `hsn_codes`, `taxes` | `hsn_codes` → product_types and → taxes; `product_sections.floor_id` → lookup; `taxes` has `tax_type` (IGST/CGST/SGST), `rate`, `purpose` |
+| purchases | `purchases`, `purchase_items`, `purchase_change_logs` | See §4 |
+| inventory | `products`, `inventory_tag_requests` | `products.tag_number` unique; `products.purchase_item_id` → purchase_items; `inventory_tag_requests.idempotency_key` unique |
+
+## 4. Purchase, inventory and ledger relationships
+
+```mermaid
+erDiagram
+    dealers ||--o{ purchases : "dealer_id"
+    dealers ||--o{ dealer_ledger_entries : "dealer_id"
+    branches ||--o{ purchases : "branch_id"
+    product_types ||--o{ purchases : "product_type_id"
+    taxes ||--o{ purchases : "tax_detail_id / tax_detail_sgst_id"
+    purchases ||--o{ purchase_items : "purchase_id"
+    purchases ||--o{ purchase_change_logs : "purchase_id"
+    purchase_items ||--o{ products : "purchase_item_id"
+    purchase_items ||--o{ inventory_tag_requests : "purchase_item_id"
+    purchase_items }o--|| product_categories : "category_id"
+    purchase_items }o--o| product_subcategories : "subcategory_id"
+    purchase_items }o--o| product_sections : "section_id"
+    purchase_items }o--o| hsn_codes : "hsn_id"
+    purchase_items }o--o| taxes : "tax_id (historical line tax)"
+    dealer_ledger_entries |o--o| dealer_ledger_entries : "reverses_id"
+    purchases ||..o{ dealer_ledger_entries : "source_type='purchase', source_id (no FK)"
+```
+
+- `purchase_items.purchase_id` has `ON DELETE CASCADE`, but purchases are never hard-deleted. The ORM relationship
+  deliberately has **no `delete-orphan`**: lines are soft-deleted only, because `products.purchase_item_id` points at them.
+- `products.receipt_number` holds the purchase Receipt No as text (indexed). Denormalised copies on `products` (dealer,
+  invoice no, section, …) are kept in sync by purchase amendments.
+- `dealer_ledger_entries.source_id` has no foreign key on purpose. The ledger is meant to take entries from other sources
+  later (the future Dealer Transaction screen). `(source_type, source_id, source_ref)` identifies the origin.
+- `purchases.receipt_no` is unique and NULL until posting.
+- **Not yet in the schema:** the PUR-029 unique index on (dealer, normalised invoice no). It is approved but deferred (see
+  [DECISION_LOG.md](DECISION_LOG.md)); duplicate invoices are blocked by the application under the dealer-row lock.
+
+### 4.1 Key columns added by the settlement rules (migration `c7e2f4a9b1d5`)
+
+| Table.column | Meaning |
+|---|---|
+| `purchases.calc_version` | `2` = saved under the settlement rules; `NULL` = historical (original calculation, never in the ledger) |
+| `purchases.tax_basis` | `"Whole Purchase"` / `"Other Charges Only"` / `""` |
+| `purchases.tax_type` | `"IGST"` / `"CGST + SGST"` / `""` |
+| `purchases.tax_detail_sgst_id` | SGST tax row (FK `taxes`) when the type is CGST + SGST; `tax_detail_id` holds the IGST or CGST row |
+| `purchases.metal_value`, `other_charges`, `gross_value`, `tax_base`, `total_cost_value` | Summary money figures |
+| `purchases.charges_wt`, `settle_pure_wt` | Converted charge weight, Settlement Pure Wt |
+| `purchase_items.charges_wt` | That line's converted charge weight (Charges As Wt only) |
+| `dealer_ledger_entries.*` | `dealer_id`, `entry_date`, `source_type/id/ref`, `operation` (`post`, `amend`, `amend_reversal`, `cancel_reversal`), `amendment_no`, signed `value` / `metal`, `reverses_id`, `narration`, `created_by`, `created_at` |
+
+Reused purchase columns (meaning under the settlement rules): `total_with_tax` = Monetary Settlement; `pay_amount` = Net
+Payable; `curr_txn_value` = Net Payable; `curr_txn_metal` = Settlement Pure Wt. The columns of the original calculation
+(`bill_value_by`, `hallmark_charge`, `hm_tax_pct`, `hm_tax_value`, `hm_tax_with_charge`, `current_rate`, `bill_value`,
+`purchase_items.tax_id/tax_val/total_with_tax`, `stone_cost`) are kept for historical purchases and are zero or empty on new
+ones.
+
+## 5. Migration chain
+
+Single linear chain. Head: **`c7e2f4a9b1d5`**.
+
+| # | Revision | Purpose |
+|---|---|---|
+| 1 | `550d0116e8a6` | Initial schema (squashed during early development) |
+| 2 | `b7214954af23` | Inventory products |
+| 3 | `20b87f1e44e9` | Dealer lots (later removed) |
+| 4 | `6be772941019` | Sections, HSN, taxes; drop category HSN text |
+| 5 | `5435d7283acd` | Dealer purchases |
+| 6 | `20f0b99c4611` | Remove lots; Receipt No becomes the reference |
+| 7 | `d513b88065b0` | `products.purchase_item_id` |
+| 8 | `a3c1f9e2b7d4` | Purchase lifecycle (status, change log); existing purchases classified as posted |
+| 9 | `b8e2d4f6a1c3` | Purchase cancellation |
+| 10 | `c5f3a7d9e2b1` | Product void info (voided_at/by/reason) |
+| 11 | `e4a7c2d9b6f1` | `purchase_items.transaction_type` (NULL = legacy line) |
+| 12 | `f2c8a4e6b1d3` | `products.transaction_type` |
+| 13 | `a9d4e1c7f3b2` | `inventory_tag_requests` (idempotency) |
+| 14 | `c7e2f4a9b1d5` | **Settlement rules + dealer ledger**: additive only; nothing is backfilled or recalculated; every existing purchase keeps `calc_version = NULL` |
+
+Every model module must be imported in `backend/alembic/env.py`, or autogenerate will not see it (the ledger was added there).
+`env.py` uses `render_as_batch=True` (needed for SQLite ALTERs) and `compare_type=True`, and reads the URL from the app settings.
+
+## 6. Historical compatibility strategy
+
+- **Never rewrite history in place.** New rules apply to records saved under them. Historical purchases keep their stored
+  figures and their original calculation, including on amendment (`lifecycle.prepare_inputs` freezes their Bill Value /
+  Charges inputs and line taxes).
+- A **historical draft** (`calc_version NULL`, status draft) is moved to the settlement rules when it is next saved. Posting
+  it without saving first is refused.
+- New migrations add nullable or defaulted columns. They do not drop data that history needs. Withdrawn values (e.g. old Txn
+  Adjust Types) stay readable.
+- Dealer balances from the old ERP are to be **imported as opening balances** (dealer master fields). Historical purchases
+  never post to the ledger, so nothing is counted twice.
+
+## 7. Local database handling
+
+| Situation | What to do |
+|---|---|
+| New developer | Create **your own** database: `alembic upgrade head`, then `python -m app.seed` ([LOCAL_DEVELOPMENT_SETUP.md](LOCAL_DEVELOPMENT_SETUP.md)). The seed creates master data only: no dealers, purchases, inventory or daily rates |
+| Owner's database | `backend/silvix.db` on the owner's machine holds dummy development data (including historical purchases). It is never shared, reset or modified without the owner's explicit approval |
+| Testing a change by hand | Copy your database to a scratch file and point `DATABASE_URL` at the copy (see [TESTING_AND_QA.md](TESTING_AND_QA.md)) |
+| Automated tests | Always a throw-away SQLite file in the temp folder (`backend/tests/conftest.py` refuses to run against `backend/silvix.db`) |
+
+A fresh clone cannot reproduce the owner's historical purchases. Those exist only in the owner's local database.
+
+## 8. Safe migration practice
+
+1. Get approval for the schema change first (it is an application change).
+2. Change the model and import it in `alembic/env.py` if it is a new module. Then generate:
+   `.\.venv\Scripts\python.exe -m alembic revision --autogenerate -m "short description"`.
+3. **Read and edit the generated file.** It must be additive and reversible, with an explicit `downgrade()`, batch mode for
+   SQLite, and no data deletion. If data must be transformed, use the same Python rules as the application, and abort with a
+   clear message instead of guessing.
+4. Test on scratch files only:
+   - empty file: `alembic upgrade head`, then `alembic check` ("No new upgrade operations detected");
+   - round trip: `alembic downgrade -1`, then `alembic upgrade head`;
+   - a **copy** of a populated database: `upgrade head`, then `PRAGMA integrity_check` and `PRAGMA foreign_key_check`.
+5. `alembic heads` must show exactly one head.
+6. Run the full backend suite (it builds the schema from the models, so model and migration must agree; `alembic check`
+   proves they do).
+7. Before applying to a real database: stop the backend, back up the file with SQLite's backup API (or copy it while the
+   backend is stopped), verify the copy, then upgrade. Rollback = restore the backup (or `alembic downgrade <rev>` when the
+   downgrade is known to be lossless).
+
+To point any Alembic command at a scratch file without touching `.env`:
+
+```powershell
+$env:DATABASE_URL = "sqlite+aiosqlite:///C:/path/to/scratch.db"
+.\.venv\Scripts\python.exe -m alembic upgrade head
+Remove-Item Env:DATABASE_URL
+```
