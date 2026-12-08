@@ -135,23 +135,23 @@ async def test_update_and_delete_purchase(client, admin_token):
     assert (await client.get(f"/api/purchases/{pid}", headers=h)).status_code == 404
 
 
-async def test_direct_api_post_of_cash_and_carry_needs_a_payment_mode(client, admin_token):
-    """The Payment Mode rule is enforced by the server, not only by the form: a Cash and
-    Carry draft saved through the API without one (blank here) cannot be posted."""
+async def test_direct_api_post_of_cash_and_carry_needs_payments(client, admin_token):
+    """The payment rule is enforced by the server, not only by the form: a Cash and Carry
+    draft saved through the API without payments (a blank Payment Mode here) cannot be posted."""
     h = await _h(admin_token)
     payload = await _payload(client, h)
     payload.update(business_model="Cash and Carry", payment_mode="   ")
     draft = await client.post("/api/purchases", headers=h, json=payload)
     assert draft.status_code == 201, draft.text
-    pid = draft.json()["id"]
+    pid, net = draft.json()["id"], draft.json()["pay_amount"]
     r = await client.post(f"/api/purchases/{pid}/post", headers=h)
     assert r.status_code == 422, r.text
     assert r.json()["code"] == "validation_error"
-    assert "Payment Mode is required for Cash and Carry purchases" in r.json()["message"]
+    assert f"Payments total 0.00 but Net Payable is {net}" in r.json()["message"]
     d = (await client.get(f"/api/purchases/{pid}", headers=h)).json()
     assert (d["status"], d["receipt_no"]) == ("draft", None)
-    # With a Payment Mode the same draft posts.
-    payload.update(payment_mode="Bank Transfer")
+    # With a payment of the full Net Payable the same draft posts.
+    payload.update(payments=[{"mode": "Bank Transfer", "amount": net}])
     payload["items"][0]["id"] = draft.json()["items"][0]["id"]
     assert (await client.put(f"/api/purchases/{pid}", headers=h, json=payload)).status_code == 200
     r = await client.post(f"/api/purchases/{pid}/post", headers=h)

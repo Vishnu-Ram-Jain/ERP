@@ -87,6 +87,12 @@ LEGACY_ADJUST_TYPES: dict[str, tuple[str, ...]] = {
 # Business Model: a Cash and Carry purchase has no credit period.
 CASH_AND_CARRY = "Cash and Carry"
 
+# Split payments of a Cash and Carry purchase (owner decision 2026-12-08). "Credit" is not a
+# way of paying and is not offered; Credit purchases keep their single Payment Mode.
+PAYMENT_MODES = ("Cash", "Bank Transfer", "UPI", "Cheque")
+# purchases.payment_mode of a Cash and Carry purchase with two or more payment rows.
+SPLIT_PAYMENT = "Split"
+
 # Inputs that belong to weight-based pricing, with their labels for messages.
 WEIGHT_INPUTS: dict[str, str] = {
     "gross_wt": "Gross Wt", "net_wt": "Net Wt", "purity": "Purity %",

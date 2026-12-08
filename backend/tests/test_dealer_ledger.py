@@ -17,7 +17,7 @@ from sqlalchemy import text
 from app.core.database import engine
 from tests._required import dealer_required
 from tests.test_purchase_transaction_type import (
-    _create, _ctx, _h, _post, _resubmit, gm_line, igst, payload, piece_line,
+    _create, _create_paid, _ctx, _h, _post, _resubmit, gm_line, igst, paid_in_full, payload, piece_line,
 )
 
 pytestmark = pytest.mark.asyncio
@@ -95,8 +95,8 @@ async def test_cash_and_carry_leaves_no_outstanding_balance(client, admin_token)
     h = _h(admin_token)
     c = await _ctx(client, h)
     dealer = await _dealer(client, h, credit_value="700")
-    p = await _post(client, h, (await _create(client, h, payload(
-        c, [gm_line(c), piece_line(c)], dealer_id=dealer, business_model=CC, payment_mode="Cash")))["id"])
+    p = await _post(client, h, (await _create_paid(client, h, payload(
+        c, [gm_line(c), piece_line(c)], dealer_id=dealer, business_model=CC)))["id"])
     assert await _entries(p["id"]) == []
     assert await _balance(client, h, dealer) == ("700.00", "0.000")
     cr = p["cr_dr"]
@@ -211,10 +211,11 @@ async def test_switching_between_credit_and_cash_and_carry(client, admin_token):
     c = await _ctx(client, h)
     dealer = await _dealer(client, h)
     p = await _post(client, h, (await _create(client, h, payload(c, [gm_line(c)], dealer_id=dealer)))["id"])
-    cash = await _amend(client, h, p, business_model=CC, payment_mode="Cash", reason="Paid on the day")
+    cash = await _amend(client, h, p, business_model=CC, payments=paid_in_full(p), reason="Paid on the day")
     assert await _balance(client, h, dealer) == ("0.00", "0.000")
+    # Back to Credit: the payments must be removed explicitly (payments: []).
     await _amend(client, h, cash, business_model="Credit", cr_days=15, credit_date="2026-12-05",
-                 reason="Payment deferred")
+                 payments=[], reason="Payment deferred")
     assert [_vm(e) for e in await _entries(p["id"])] == [
         ("post", "50.00", "9.250"), ("amend_reversal", "-50.00", "-9.250"), ("amend", "50.00", "9.250")]
     assert await _balance(client, h, dealer) == ("50.00", "9.250")
@@ -238,9 +239,10 @@ async def test_historical_purchases_never_enter_the_ledger(client, admin_token):
     h = _h(admin_token)
     c = await _ctx(client, h)
     dealer = await _dealer(client, h, credit_value="1000")
-    p = await _post(client, h, (await _create(client, h, payload(c, [gm_line(c)], dealer_id=dealer,
-                                                                 business_model=CC, payment_mode="Cash")))["id"])
+    p = await _post(client, h, (await _create_paid(client, h, payload(c, [gm_line(c)], dealer_id=dealer,
+                                                                      business_model=CC)))["id"])
     async with engine.begin() as conn:                      # as a purchase posted before the ledger
+        await conn.execute(text("UPDATE purchase_payments SET is_deleted=1 WHERE purchase_id=:i"), {"i": p["id"]})
         await conn.execute(text("UPDATE purchases SET calc_version=NULL, bill_value_by='Net Weight & Value', "
                                 "business_model='Credit' WHERE id=:i"), {"i": p["id"]})
     old = (await client.get(f"/api/purchases/{p['id']}", headers=h)).json()

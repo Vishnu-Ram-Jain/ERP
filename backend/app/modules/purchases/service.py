@@ -41,6 +41,7 @@ from app.modules.purchases.models import (
 from app.modules.purchases.schemas import (
     ChangeLogOut,
     DealerCrDr,
+    PaymentOut,
     PurchaseAmend,
     PurchaseCreate,
     PurchaseDetail,
@@ -483,6 +484,9 @@ async def build_detail(session: AsyncSession, purchase: Purchase) -> PurchaseDet
     detail.tagged_qty = sum(i.tagged_qty for i in items)
     detail.cr_dr = await _cr_dr(session, purchase)
     detail.tax_lines = await _tax_lines(session, purchase)
+    detail.payments = [PaymentOut.model_validate(p) for p in purchase.active_payments]
+    for k, v in lifecycle.payment_state(purchase).items():
+        setattr(detail, k, v)
     names = await _user_names(session, {purchase.posted_by, purchase.cancelled_by})
     detail.posted_by_name = names.get(purchase.posted_by, "")
     detail.cancelled_by_name = names.get(purchase.cancelled_by, "")
@@ -490,7 +494,8 @@ async def build_detail(session: AsyncSession, purchase: Purchase) -> PurchaseDet
         await session.execute(
             select(func.count(func.distinct(PurchaseChangeLog.amendment_no))).where(
                 PurchaseChangeLog.purchase_id == purchase.id,
-                PurchaseChangeLog.change_type.in_(["update", "add_line", "remove_line", "image"]),
+                PurchaseChangeLog.change_type.in_(
+                    ["update", "add_line", "remove_line", "add_payment", "remove_payment", "image"]),
             )
         )
     ).scalar_one()
@@ -542,11 +547,14 @@ async def create_purchase(
         created_by=actor_user_id, updated_by=actor_user_id,
     )
     purchase.items = []
+    purchase.payments = []
     purchase.calc_version = pricing.CALC_SETTLEMENT
     lifecycle.prepare_inputs(purchase, data)
+    lifecycle.prepare_payment_inputs(purchase, data)
     await lifecycle.validate_master_references(session, purchase, data)
     await lifecycle.validate_classification(session, purchase, data)
     lifecycle.reconcile(purchase, data, {}, locked=False)
+    lifecycle.reconcile_payments(purchase, data, previous_business_model=None, actor=actor_user_id)
     lifecycle.validate_pricing(purchase)
     await lifecycle.validate_tax_selection(session, purchase)
     await _recompute(session, purchase)
@@ -573,12 +581,15 @@ async def update_draft(
     # settlement rules.
     purchase.calc_version = pricing.CALC_SETTLEMENT
     lifecycle.prepare_inputs(purchase, data)
+    lifecycle.prepare_payment_inputs(purchase, data)
     await lifecycle.validate_master_references(session, purchase, data)
     tagged = await lifecycle.tagged_for(session, purchase)
     await lifecycle.validate_classification(session, purchase, data, tagged)
     pair_before = lifecycle.invoice_pair(purchase)
     adjust_before = purchase.txn_adjust_type
+    model_before = purchase.business_model
     lifecycle.reconcile(purchase, data, tagged, locked=False)
+    lifecycle.reconcile_payments(purchase, data, previous_business_model=model_before, actor=actor_user_id)
     lifecycle.validate_pricing(purchase, previous_adjust_type=adjust_before)
     await lifecycle.validate_tax_selection(session, purchase)
     await _recompute(session, purchase)
@@ -614,7 +625,9 @@ async def post_purchase(
     await record_audit(
         session, actor_user_id=actor_user_id, action="post",
         entity_type="purchase", entity_id=purchase.id,
-        after={"receipt_no": receipt_no, "ledger_entries": [e.id for e in entries]},
+        after={"receipt_no": receipt_no, "ledger_entries": [e.id for e in entries],
+               "payments": [{"mode": p.mode, "amount": str(p.amount), "reference": p.reference}
+                            for p in purchase.active_payments]},
     )
     await session.commit()
     return await get_purchase(session, purchase.id)
@@ -628,13 +641,17 @@ async def amend_purchase(
     lifecycle.ensure_can(purchase, "amend")
     # A historical purchase keeps its original calculation inputs (see prepare_inputs).
     lifecycle.prepare_inputs(purchase, data)
+    lifecycle.prepare_payment_inputs(purchase, data)
     await lifecycle.validate_master_references(session, purchase, data)
     tagged = await lifecycle.tagged_for(session, purchase)
     before = lifecycle.snapshot_totals(purchase)
     await lifecycle.validate_classification(session, purchase, data, tagged)
     pair_before = lifecycle.invoice_pair(purchase)
     adjust_before = purchase.txn_adjust_type
+    model_before = purchase.business_model
     changes = lifecycle.reconcile(purchase, data, tagged, locked=True)
+    changes += lifecycle.reconcile_payments(purchase, data, previous_business_model=model_before,
+                                            actor=actor_user_id)
     if not changes:
         raise ValidationError("No changes to amend.")
     lifecycle.validate_pricing(purchase, previous_adjust_type=adjust_before)
@@ -683,6 +700,9 @@ async def delete_purchase(session: AsyncSession, purchase_id: int, actor_user_id
     for it in purchase.active_items:  # soft only — line ids stay intact
         it.is_deleted = True
         it.deleted_at = now
+    for p in purchase.active_payments:
+        p.is_deleted = True
+        p.deleted_at = now
     await record_audit(
         session, actor_user_id=actor_user_id, action="delete",
         entity_type="purchase", entity_id=purchase.id, before={"status": purchase.status},

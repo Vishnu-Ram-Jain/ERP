@@ -49,6 +49,7 @@ from app.modules.purchases.models import (
     Purchase,
     PurchaseChangeLog,
     PurchaseItem,
+    PurchasePayment,
 )
 from app.modules.taxes.models import Tax
 
@@ -144,7 +145,11 @@ _FK_MODELS = {
 
 
 def label(field: str) -> str:
-    return _LABEL.get(field, field.replace("_", " ").title())
+    """A column name made readable ("tds_slab_pct" -> "Tds Slab Pct"); a field already
+    written as a label (e.g. "Payment (UPI)") is kept as it is."""
+    if field in _LABEL or " " not in field:
+        return _LABEL.get(field, field.replace("_", " ").title())
+    return field
 
 
 def _norm(v) -> str:
@@ -862,16 +867,145 @@ async def line_classification_problems(
     return problems
 
 
-PAYMENT_MODE_REQUIRED = "Payment Mode is required for Cash and Carry purchases"
+# ---------------------------------------------------------------- split payments
+# A Cash and Carry purchase records how it was paid as one row per mode (Cash / Bank
+# Transfer / UPI / Cheque). To be posted or amended, the rows must add up exactly to its
+# Net Payable (after TDS); Net Payable 0 needs none. Credit purchases keep their single
+# Payment Mode. Owner decision 2026-12-08; no calculation or ledger change.
+PAYMENT_LABEL = "Payment"
 
 
-def payment_mode_problems(purchase: Purchase) -> list[str]:
-    """A posted Cash and Carry purchase must record its Payment Mode (missing, empty
-    or blank is refused). Checked when posting and on every amendment (``posted_state_problems``);
-    a draft may still be saved without one. Credit purchases keep it optional."""
-    if purchase.business_model == pricing.CASH_AND_CARRY and not (purchase.payment_mode or "").strip():
-        return [PAYMENT_MODE_REQUIRED]
-    return []
+def _amount(v) -> str:
+    return f"{money(v):.2f}"
+
+
+def _payment_text(mode: str, amount, reference: str = "") -> str:
+    return f"{mode} {_amount(amount)}" + (f" (ref {reference})" if reference else "")
+
+
+def payment_summary(rows) -> str:
+    """``purchases.payment_mode`` of a Cash and Carry purchase: its one mode, "Split" for
+    two or more, "" for none."""
+    if not rows:
+        return ""
+    return rows[0].mode if len(rows) == 1 else pricing.SPLIT_PAYMENT
+
+
+def prepare_payment_inputs(purchase: Purchase, data) -> None:
+    """Before ``reconcile``: the Payment Mode a client sends for a Cash and Carry purchase is
+    ignored (it is derived from the payment rows by ``reconcile_payments``), so a stale value
+    can never be saved. Credit keeps the sent value, as before."""
+    if data.business_model == pricing.CASH_AND_CARRY:
+        data.payment_mode = purchase.payment_mode or ""
+
+
+def reconcile_payments(purchase: Purchase, data, *, previous_business_model: str | None,
+                       actor: int | None) -> list[Change]:
+    """Apply ``data.payments`` to the purchase's payment rows, AFTER ``reconcile`` (so the
+    Business Model is the new one). Every save: modes from ``pricing.PAYMENT_MODES``, each
+    at most once, amounts >= 0 (schema), payments only on Cash and Carry. Rows are matched by
+    mode: updated in place, added, or soft-deleted; never recreated. Sums are a posting rule
+    (``payment_problems``), so a draft may be incomplete.
+
+    ``data.payments`` None keeps the stored rows. A Credit purchase may not keep rows: the
+    client must send [] to remove them, so switching to Credit never drops payments silently."""
+    cash_and_carry = purchase.business_model == pricing.CASH_AND_CARRY
+    active = {p.mode: p for p in purchase.active_payments}
+    sent = data.payments
+    if not cash_and_carry:
+        if sent:
+            raise ValidationError("Payments can be recorded only for Cash and Carry purchases "
+                                  "(a Credit purchase keeps a single Payment Mode).")
+        if sent is None and active:
+            listed = ", ".join(_payment_text(m, p.amount) for m, p in active.items())
+            raise ValidationError(f"A Credit purchase cannot keep split payments: remove the payments "
+                                  f"({listed}) before switching to Credit.")
+    changes: list[Change] = []
+    if sent is not None:
+        problems: list[str] = []
+        seen: set[str] = set()
+        for n, p in enumerate(sent, start=1):
+            if p.mode not in pricing.PAYMENT_MODES:
+                problems.append(f"Payment {n}: '{p.mode}' is not a Cash and Carry payment mode "
+                                f"(choose {', '.join(pricing.PAYMENT_MODES[:-1])} or {pricing.PAYMENT_MODES[-1]})")
+            elif p.mode in seen:
+                problems.append(f"{p.mode} is listed twice: each payment mode can be used once")
+            seen.add(p.mode)
+        if problems:
+            raise ValidationError("Invalid payments: " + "; ".join(problems) + ".")
+        now = dt.datetime.now(dt.timezone.utc)
+        next_no = max((p.line_no for p in purchase.payments), default=0)
+        for p in sent:
+            row = active.get(p.mode)
+            field = f"{PAYMENT_LABEL} ({p.mode})"
+            if row is None:
+                next_no += 1
+                purchase.payments.append(PurchasePayment(
+                    line_no=next_no, mode=p.mode, amount=p.amount, reference=p.reference,
+                    created_by=actor, updated_by=actor))
+                changes.append(Change(field, "", _payment_text(p.mode, p.amount, p.reference), "add_payment"))
+                continue
+            if money(row.amount) != money(p.amount):
+                changes.append(Change(field, _amount(row.amount), _amount(p.amount)))
+                row.amount, row.updated_by = p.amount, actor
+            if (row.reference or "") != p.reference:
+                changes.append(Change(f"{field} reference", row.reference or "", p.reference))
+                row.reference, row.updated_by = p.reference, actor
+        for mode, row in active.items():
+            if mode not in seen:
+                row.is_deleted, row.deleted_at, row.updated_by = True, now, actor
+                changes.append(Change(f"{PAYMENT_LABEL} ({mode})",
+                                      _payment_text(mode, row.amount, row.reference), "removed", "remove_payment"))
+    switched_in = cash_and_carry and previous_business_model != pricing.CASH_AND_CARRY
+    if cash_and_carry and (changes or switched_in):
+        summary = payment_summary(purchase.active_payments)
+        if _norm(purchase.payment_mode) != summary:
+            changes.append(Change("payment_mode", purchase.payment_mode or "", summary))
+            purchase.payment_mode = summary
+    return changes
+
+
+def payment_problems(purchase: Purchase) -> list[str]:
+    """Posting and every amendment (``posted_state_problems``): a Cash and Carry purchase's
+    payments are each > 0 and add up exactly to its Net Payable; Net Payable 0 needs none
+    (a negative one is refused, though the settlement rules already prevent it)."""
+    if purchase.business_model != pricing.CASH_AND_CARRY:
+        return []
+    net = money(purchase.pay_amount)
+    rows = purchase.active_payments
+    if net < 0:
+        return [f"Net Payable ({_amount(net)}) cannot be negative"]
+    problems = [f"Payment {n} ({p.mode}): amount must be greater than 0"
+                for n, p in enumerate(rows, start=1) if money(p.amount) <= 0]
+    total = money(sum((money(p.amount) for p in rows), _ZERO))
+    if net == 0:
+        if rows:
+            problems.append("No payments are needed: Net Payable is 0.00. Remove the payment rows")
+        return problems
+    if total != net:
+        diff = net - total
+        problems.append(f"Payments total {_amount(total)} but Net Payable is {_amount(net)}: "
+                        + (f"{_amount(diff)} still to be paid" if diff > 0 else f"{_amount(-diff)} overpaid"))
+    return problems
+
+
+def payment_state(purchase: Purchase) -> dict[str, object]:
+    """Payment figures for the purchase detail (see ``schemas.PurchaseDetail``)."""
+    rows = purchase.active_payments
+    total = money(sum((money(p.amount) for p in rows), _ZERO))
+    net = money(purchase.pay_amount)
+    if purchase.business_model != pricing.CASH_AND_CARRY:
+        status = "not_applicable"
+    elif net == 0 and not rows:
+        status = "not_required"
+    else:
+        status = "complete" if total == net else ("incomplete" if total < net else "overpaid")
+    recorded = (purchase.payment_mode or "").strip()
+    return {
+        "payments_total": total, "payment_balance": money(net - total), "payment_status": status,
+        "recorded_payment_mode": recorded if purchase.business_model == pricing.CASH_AND_CARRY
+        and not rows and recorded else None,
+    }
 
 
 async def posted_state_problems(
@@ -893,7 +1027,7 @@ async def posted_state_problems(
         problems.append("Transaction Date is required")
     if purchase.credit_date is None:
         problems.append("Credit Date is required")
-    problems.extend(payment_mode_problems(purchase))
+    problems.extend(payment_problems(purchase))
     lines = purchase.active_items
     if not lines:
         problems.append("At least one purchase line is required")
