@@ -120,6 +120,8 @@ export function PurchaseListPage() {
     { key: "tax_amount", title: "Tax", align: "right", render: (r) => money(r.tax_amount), exportValue: (r) => r.tax_amount },
     { key: "total_with_tax", title: "Total With Tax", align: "right", render: (r) => money(r.total_with_tax), exportValue: (r) => r.total_with_tax },
     { key: "pay_amount", title: "Net Payable", align: "right", render: (r) => money(r.pay_amount), exportValue: (r) => r.pay_amount },
+    // Credit: the chosen mode; Cash and Carry: its one payment mode, or "Split" for several.
+    { key: "payment_mode", title: "Payment Mode", render: (r) => r.payment_mode || "—", exportValue: (r) => r.payment_mode },
     { key: "current_rate", title: "Metal Rate", align: "right", render: (r) => (legacy(r) ? money(r.current_rate) : NA), exportValue: (r) => (legacy(r) ? r.current_rate : "") },
     { key: "updated_at", title: "Updated At", render: (r) => dt(r.updated_at), exportValue: (r) => dt(r.updated_at) },
   ];

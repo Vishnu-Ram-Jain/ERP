@@ -3,7 +3,7 @@
  * the backend (purchases/pricing.py, service._compute_settlement and the PurchaseBase
  * schema), which enforces them on every save and is authoritative.
  */
-import { roundMoney as R } from "../../core/money.ts";
+import { moneyInput, roundMoney as R } from "../../core/money.ts";
 
 /** Txn Adjust Types that can be chosen, per Txn Type. */
 export const ADJUST_BY_TXN: Readonly<Record<string, readonly string[]>> = {
@@ -57,17 +57,116 @@ export function creditFields(businessModel: string, crDays: number, creditDate: 
     : { disabled: false, crDays, creditDate };
 }
 
-/** Mirror of backend lifecycle.PAYMENT_MODE_REQUIRED. */
-export const PAYMENT_MODE_REQUIRED = "Payment Mode is required for Cash and Carry purchases";
+// ---------------------------------------------------------------- Cash and Carry payments
+/** Mirror of backend pricing.PAYMENT_MODES: how a Cash and Carry purchase is paid (split
+ *  payments, owner decision 2026-12-08). Each mode at most once; never "Credit". */
+export const PAYMENT_MODES = ["Cash", "Bank Transfer", "UPI", "Cheque"] as const;
+/** A Credit purchase keeps its single, optional Payment Mode (unchanged). */
+export const CREDIT_PAYMENT_MODES = [...PAYMENT_MODES, "Credit"] as const;
+/** Mirror of backend pricing.SPLIT_PAYMENT: the Payment Mode of two or more payments. */
+export const SPLIT_PAYMENT = "Split";
+/** Mirror of backend schemas.PaymentIn.reference (max_length). */
+export const PAYMENT_REFERENCE_MAX = 60;
 
-/** Payment Mode is mandatory for Cash and Carry (optional for Credit). */
-export const paymentModeRequired = (businessModel: string) => businessModel === CASH_AND_CARRY;
+/** Payments are recorded for Cash and Carry purchases only. */
+export const paymentsApply = (businessModel: string) => businessModel === CASH_AND_CARRY;
 
-/** Mirror of backend lifecycle.payment_mode_problems: a Cash and Carry purchase cannot be
- *  posted or amended without a Payment Mode (missing, empty or blank). A draft may still
- *  be saved without one. Returns the problem, or null. */
-export function paymentModeProblem(businessModel: string, paymentMode: string | null | undefined): string | null {
-  return paymentModeRequired(businessModel) && !(paymentMode ?? "").trim() ? PAYMENT_MODE_REQUIRED : null;
+/** One payment row as the form holds it (mode null = not chosen yet). */
+export interface PaymentRow { mode: string | null; amount: number | null; reference?: string }
+
+export interface PaymentBalance {
+  net: number; paid: number;
+  /** Net - paid when positive (still to be paid), else 0. */
+  remaining: number;
+  /** Paid - net when positive, else 0. */
+  overpaid: number;
+}
+
+/** Net Payable, Total Paid and what is left (or overpaid); every amount rounded to the
+ *  paisa first, as the backend stores it. */
+export function paymentBalance(net: number, rows: readonly PaymentRow[]): PaymentBalance {
+  const paid = R(rows.reduce((t, r) => t + moneyInput(r.amount), 0));
+  const diff = R(R(net) - paid);
+  return { net: R(net), paid, remaining: diff > 0 ? diff : 0, overpaid: diff < 0 ? R(-diff) : 0 };
+}
+
+/** Modes row ``index`` may choose: its own, and any not used by another row. */
+export function availableModes(rows: readonly PaymentRow[], index: number): string[] {
+  const taken = new Set(rows.filter((_, i) => i !== index).map((r) => r.mode));
+  return PAYMENT_MODES.filter((m) => !taken.has(m));
+}
+
+/** The amount a row gets when its mode is chosen: what the OTHER rows leave unpaid (never
+ *  below 0). The user may then edit it; it is never changed again automatically. */
+export function defaultPaymentAmount(net: number, rows: readonly PaymentRow[], index: number): number {
+  return paymentBalance(net, rows.filter((_, i) => i !== index)).remaining;
+}
+
+/** Mirror of backend lifecycle.payment_summary: the purchase's Payment Mode. */
+export function paymentSummary(rows: readonly PaymentRow[]): string {
+  const chosen = rows.filter((r) => r.mode);
+  return chosen.length === 0 ? "" : chosen.length === 1 ? chosen[0].mode! : SPLIT_PAYMENT;
+}
+
+/** Problems that block EVERY save (the backend refuses them on a draft too): a row with an
+ *  amount but no mode, a mode used twice, a mode that is not a Cash and Carry mode. Rows
+ *  with neither a mode nor an amount are simply not sent (``paymentsPayload``). */
+export function paymentEntryProblems(rows: readonly PaymentRow[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  rows.forEach((r, i) => {
+    if (!r.mode) {
+      if (moneyInput(r.amount) !== 0) out.push(`Payment ${i + 1}: choose a payment mode`);
+      return;
+    }
+    if (!(PAYMENT_MODES as readonly string[]).includes(r.mode)) {
+      out.push(`Payment ${i + 1}: '${r.mode}' is not a Cash and Carry payment mode`);
+    } else if (seen.has(r.mode)) out.push(`${r.mode} is listed twice: each payment mode can be used once`);
+    seen.add(r.mode);
+  });
+  return out;
+}
+
+/** Mirror of backend lifecycle.payment_problems (posting and amendment): each payment > 0
+ *  and the total exactly equal to Net Payable; Net Payable 0 needs no payment. Rows are
+ *  numbered as sent (rows without a mode are not sent). */
+export function paymentProblems(businessModel: string, net: number, rows: readonly PaymentRow[]): string[] {
+  if (!paymentsApply(businessModel)) return [];
+  const sent = rows.filter((r) => r.mode);
+  const b = paymentBalance(net, sent);
+  if (b.net < 0) return [`Net Payable (${b.net.toFixed(2)}) cannot be negative`];
+  const out = sent.flatMap((r, i) => (moneyInput(r.amount) <= 0 ? [`Payment ${i + 1} (${r.mode}): amount must be greater than 0`] : []));
+  if (b.net === 0) {
+    if (sent.length) out.push("No payments are needed: Net Payable is 0.00. Remove the payment rows");
+    return out;
+  }
+  if (b.remaining > 0) out.push(`Payments total ${b.paid.toFixed(2)} but Net Payable is ${b.net.toFixed(2)}: ${b.remaining.toFixed(2)} still to be paid`);
+  if (b.overpaid > 0) out.push(`Payments total ${b.paid.toFixed(2)} but Net Payable is ${b.net.toFixed(2)}: ${b.overpaid.toFixed(2)} overpaid`);
+  return out;
+}
+
+/** ``payments`` as sent to the API: Cash and Carry rows that have a mode; [] for Credit
+ *  (which removes any stored rows, after the user confirmed the switch). */
+export function paymentsPayload(businessModel: string, rows: readonly PaymentRow[]) {
+  if (!paymentsApply(businessModel)) return [];
+  return rows.filter((r) => r.mode).map((r) => ({
+    mode: r.mode!, amount: moneyInput(r.amount).toFixed(2), reference: (r.reference ?? "").trim(),
+  }));
+}
+
+/** The rows a saved purchase opens with. A Cash and Carry purchase recorded with a single
+ *  Payment Mode before split payments (``recorded_payment_mode``, no rows) gets that mode
+ *  pre-filled for the full Net Payable, editable; "Credit" or an unknown mode is not
+ *  pre-filled (the payments must be entered again). */
+export function initialPayments(
+  saved: readonly { mode: string; amount: string | number; reference: string }[],
+  recordedMode: string | null | undefined, net: number,
+): PaymentRow[] {
+  if (saved.length) return saved.map((p) => ({ mode: p.mode, amount: moneyInput(p.amount), reference: p.reference }));
+  if (recordedMode && (PAYMENT_MODES as readonly string[]).includes(recordedMode) && R(net) > 0) {
+    return [{ mode: recordedMode, amount: R(net), reference: "" }];
+  }
+  return [];
 }
 
 // ---------------------------------------------------------------- Received Metal Details lines

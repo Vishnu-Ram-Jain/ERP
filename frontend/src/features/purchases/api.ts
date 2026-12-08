@@ -120,7 +120,18 @@ export interface Purchase {
   total_cost_value: string;
   settle_pure_wt: string;
   pay_amount: string;
+  /** Credit: the chosen mode. Cash and Carry: derived from the payments (one mode, "Split", or ""). */
+  payment_mode: string;
   updated_at: string;
+}
+
+/** One payment of a Cash and Carry purchase (split payments, 2026-12-08). */
+export interface PurchasePayment {
+  id: number;
+  line_no: number;
+  mode: string;
+  amount: string;
+  reference: string;
 }
 
 export interface PurchaseDetail extends Purchase {
@@ -151,8 +162,16 @@ export interface PurchaseDetail extends Purchase {
   charges_wt: string;
   round_off: string;
   tcs_collected: string;
-  payment_mode: string;
   remark: string;
+  /** Cash and Carry payments (empty for Credit). */
+  payments: PurchasePayment[];
+  payments_total: string;
+  /** Net Payable - payments total (negative when overpaid). */
+  payment_balance: string;
+  payment_status: "not_applicable" | "not_required" | "complete" | "incomplete" | "overpaid";
+  /** A Cash and Carry purchase recorded with a single Payment Mode before split payments
+   *  (no payment rows): that mode; else null. */
+  recorded_payment_mode: string | null;
   image_path: string;
   tds_applicable_amt: string;
   tds_slab_pct: string;

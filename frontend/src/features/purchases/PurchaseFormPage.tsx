@@ -29,9 +29,11 @@ import { failedDialogMessage, showFailed } from "@/components/failedDialogState"
 import {
   ADJUST_BY_TXN, PURE_WT_CHARGES_AS_WT, TAX_BASES, TAX_COMPONENTS, TAX_TYPES, adjustTypeOptions, crDr,
   SUBCATEGORY_MASTER, creditFields, isAdjustTypeAllowed, keepSubcategory, lineClassificationProblems, matchingSgst,
-  mismatchedSubcategory, missingLineFields, paymentModeProblem, paymentModeRequired, purchaseTaxOptions,
+  mismatchedSubcategory, missingLineFields, purchaseTaxOptions,
   roundWeight, roundWeightHalfEven, settle, settlementProblems, subcategoriesFor, taxComplete, taxRowProblems,
-  type LineRequiredField, type NonMetalTotals, type SettlementLine, type TaxSelection,
+  CASH_AND_CARRY, CREDIT_PAYMENT_MODES, PAYMENT_MODES, PAYMENT_REFERENCE_MAX, availableModes, defaultPaymentAmount,
+  initialPayments, paymentBalance, paymentEntryProblems, paymentProblems, paymentSummary, paymentsApply, paymentsPayload,
+  type LineRequiredField, type NonMetalTotals, type PaymentRow, type SettlementLine, type TaxSelection,
 } from "./purchaseRules";
 
 const n = (v: unknown) => Number(v ?? 0) || 0;
@@ -54,7 +56,10 @@ const TRANSACTION_TYPES: { value: TransactionType; label: string }[] = [
 // Cells of the pricing method a row does not use: greyed so they read as inactive.
 const INACTIVE_CELL = { style: { background: "#f1f5f9" } };
 const BILL_VALUE_BY = ["Pure Weight", "Net Weight", "MC & Other Charge", "Net Weight & Value", "Pure Weight & Value", "Cash For Purchase", "NIL"];
-const PAYMENT_MODES = ["Cash", "Bank Transfer", "UPI", "Cheque", "Credit"];
+/** A payment row of the form (Cash and Carry split payments). */
+interface PayRow extends PaymentRow { key: string }
+let payKey = 0;
+const payRow = (p: PaymentRow = { mode: null, amount: null, reference: "" }): PayRow => ({ ...p, key: `p${++payKey}` });
 
 interface Row {
   key: string;
@@ -192,8 +197,10 @@ export function PurchaseFormPage() {
   const [taxSgstId, setTaxSgstId] = useState<number | null>(null);
   const [roundOff, setRoundOff] = useState(0);
   const [tcs, setTcs] = useState(0);
+  // Credit: an optional single Payment Mode. Cash and Carry: payments (one row per mode).
   const [paymentMode, setPaymentMode] = useState<string | undefined>(undefined);
-  // Highlight missing required inputs (line Category / Subcategory / Section, Payment Mode)
+  const [payments, setPayments] = useState<PayRow[]>([]);
+  // Highlight missing required inputs (line Category / Subcategory / Section, payments)
   // once Save & Post / Save Amendment was refused for them.
   const [showRequired, setShowRequired] = useState(false);
   const [remark, setRemark] = useState("");
@@ -227,6 +234,11 @@ export function PurchaseFormPage() {
     setTaxBasis(existing.tax_basis ?? ""); setTaxType(existing.tax_type ?? ""); setTaxSgstId(existing.tax_detail_sgst_id ?? null);
     setRoundOff(n(existing.round_off)); setTcs(n(existing.tcs_collected));
     setPaymentMode(existing.payment_mode || undefined); setRemark(existing.remark);
+    // A purchase recorded with a single Payment Mode before split payments opens (when it
+    // can be edited) with that mode pre-filled for the full Net Payable, to be checked.
+    const editable = existing.status === "draft" || (existing.status === "posted" && can("purchase:amend"));
+    setPayments(initialPayments(existing.payments ?? [], editable ? existing.recorded_payment_mode : null,
+      n(existing.pay_amount)).map(payRow));
     setTdsApplicable(n(existing.tds_applicable_amt)); setTdsSlab(n(existing.tds_slab_pct));
     setRows(existing.items.map((it) => ({
       key: String(it.id),
@@ -242,6 +254,7 @@ export function PurchaseFormPage() {
       piece_rate_units: it.piece_rate_units, rate_per_gram: n(it.rate_per_gram),
       tax_id: it.tax?.id ?? null, remark: it.remark,
     })));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [existing]);
 
   function setCell(key: string, patch: Partial<Row>) {
@@ -375,15 +388,29 @@ export function PurchaseFormPage() {
 
   // Cr.Days / Credit Date as shown and saved (Cash and Carry: 0 days, Credit Date = Transaction Date).
   const credit = creditFields(businessModel, crDays, creditDate.format("YYYY-MM-DD"), txnDate.format("YYYY-MM-DD"));
-  // Cash and Carry needs a Payment Mode to be posted or amended (a draft saves without one).
-  const paymentModeError = paymentModeProblem(businessModel, paymentMode);
+  // Cash and Carry payments: what must be paid (Net Payable after TDS) and what is entered.
+  const cashAndCarry = paymentsApply(businessModel);
+  const netPayable = legacy ? calc.payAmt : calc.s.netPayable;
+  const payBalance = paymentBalance(netPayable, payments.filter((p) => p.mode));
+  // Blocks every save (the backend refuses them on a draft too).
+  const paymentEntryErrors = cashAndCarry ? paymentEntryProblems(payments) : [];
+  // Posting / amending: the payments must equal Net Payable (a draft may be incomplete).
+  const paymentErrors = paymentProblems(businessModel, netPayable, payments);
   // Every line needs a Category, a matching Subcategory and a Section to be posted or amended.
   const lineProblems = lineClassificationProblems(rows, subcategories ?? [], categories ?? []);
-  const requiredProblems = [...lineProblems, ...(paymentModeError ? [paymentModeError] : [])];
+  const requiredProblems = [...lineProblems, ...paymentEntryErrors, ...paymentErrors];
   // Historical purchases keep their original calculation: only the required inputs are listed.
   const postProblems = [...(legacy ? [] : calc.problems), ...requiredProblems];
+  /** Refuses Save Draft while a payment row cannot be saved (no mode, a mode twice). */
+  function entryBlocks(): boolean {
+    if (paymentEntryErrors.length === 0) return false;
+    setShowRequired(true);
+    message.error(`${paymentEntryErrors[0]}.`);
+    return true;
+  }
   /** Refuses Save & Post / Save Amendment while a required input is missing (line Category,
-   *  Subcategory, Section; Cash and Carry Payment Mode), keeping every input and highlighting them. */
+   *  Subcategory, Section; Cash and Carry payments equal to Net Payable), keeping every input
+   *  and highlighting them. */
   function requiredBlocks(): boolean {
     if (requiredProblems.length === 0) return false;
     setShowRequired(true);
@@ -406,7 +433,9 @@ export function PurchaseFormPage() {
         tax_detail_sgst_id: taxType === "CGST + SGST" ? taxSgstId : null,
       }),
       round_off: String(roundOffOn ? roundOff : 0), tcs_collected: String(tcs),
-      payment_mode: paymentMode ?? "", remark,
+      // Cash and Carry: the payments (its Payment Mode is derived from them by the server).
+      // Credit: the optional single mode, and payments [] (removes any, after confirmation).
+      payment_mode: cashAndCarry ? "" : paymentMode ?? "", payments: paymentsPayload(businessModel, payments), remark,
       tds_applicable_amt: String(tdsApplicable), tds_slab_pct: String(tdsSlab),
       items: rows.map(rowPayload),
     };
@@ -420,10 +449,43 @@ export function PurchaseFormPage() {
     message.error(errorMessage(e));
   }
 
+  // ---------------------------------------------------------------- payments
+  const setPay = (key: string, patch: Partial<PaymentRow>) =>
+    setPayments((ps) => ps.map((p) => (p.key === key ? { ...p, ...patch } : p)));
+  /** Choosing a mode fills an EMPTY amount with what the other rows leave unpaid; an
+   *  entered amount is never overwritten. */
+  function choosePayMode(key: string, mode: string | null) {
+    setPayments((ps) => ps.map((p, i) => (p.key !== key ? p : {
+      ...p, mode, amount: mode && p.amount == null ? defaultPaymentAmount(netPayable, ps, i) : p.amount,
+    })));
+  }
+  const addPayment = () => setPayments((ps) => (ps.length < PAYMENT_MODES.length ? [...ps, payRow()] : ps));
+  const removePayment = (key: string) => setPayments((ps) => ps.filter((p) => p.key !== key));
+  /** Credit <-> Cash and Carry. Leaving Cash and Carry removes the payments, after a
+   *  confirmation when any were entered; entering it starts with one empty payment row. */
+  function changeBusinessModel(next: string) {
+    if (next === businessModel) return;
+    if (next === CASH_AND_CARRY) {
+      setBusinessModel(next);
+      setPayments((ps) => (ps.length ? ps : [payRow()]));
+      return;
+    }
+    const entered = payments.filter((p) => p.mode || p.amount);
+    if (entered.length === 0) { setPayments([]); setBusinessModel(next); return; }
+    modal.confirm({
+      title: `Switch to ${next}?`,
+      content: `The payments entered (${entered.map((p) => `${p.mode ?? "no mode"} ${money(m(p.amount))}`).join(", ")}) will be removed: `
+        + "a Credit purchase records no payments here. Its outstanding amount goes to the dealer's balance when posted.",
+      okText: `Switch to ${next}`, cancelText: "Keep Cash and Carry",
+      onOk: () => { setPayments([]); setBusinessModel(next); },
+    });
+  }
+
   /** Save a draft (create or edit), optionally posting it straight after. */
   async function saveDraft(andPost: boolean) {
     if (!dealerId) { message.error("Select a dealer"); return; }
     if (!invoiceNo.trim()) { message.error("Purchase Invoice No is required"); return; }
+    if (entryBlocks()) return;
     if (andPost && requiredBlocks()) return;
     let savedId = pid;
     try {
@@ -448,7 +510,7 @@ export function PurchaseFormPage() {
   /** Controlled amendment of a posted purchase (authorised roles only). */
   async function saveAmendment() {
     if (reason.trim().length < 5) { message.error("Enter the reason for this amendment (min 5 characters)."); return; }
-    if (requiredBlocks()) return;
+    if (entryBlocks() || requiredBlocks()) return;
     try {
       await amend.mutateAsync({ ...buildPayload(), reason: reason.trim() });
       message.success("Amendment saved and recorded in the change history.");
@@ -650,7 +712,7 @@ export function PurchaseFormPage() {
             <Col xs={12} md={4}><L>Purchase Invoice No *</L><Input value={invoiceNo} onChange={(e) => setInvoiceNo(e.target.value)} placeholder="Invoice No" /></Col>
             <Col xs={12} md={4}><L>Txn Type</L><br /><Switch checked={txnType === "Metal"} onChange={(c) => { const t = c ? "Metal" : "Value"; setTxnType(t); setTxnAdjustType((cur) => (isAdjustTypeAllowed(t, cur, heldAdjustType) ? cur : ADJUST_BY_TXN[t][0])); }} checkedChildren="Metal" unCheckedChildren="Value" /></Col>
             <Col xs={12} md={5}><L>Txn Adjust Type</L><Select style={{ width: "100%" }} value={txnAdjustType} onChange={setTxnAdjustType} options={adjustTypeOptions(txnType, heldAdjustType)} /></Col>
-            <Col xs={12} md={4}><L>Business Model *</L><Select style={{ width: "100%" }} value={businessModel} onChange={setBusinessModel} options={["Cash and Carry", "Credit"].map((x) => ({ value: x, label: x }))} /></Col>
+            <Col xs={12} md={4}><L>Business Model *</L><Select style={{ width: "100%" }} value={businessModel} onChange={changeBusinessModel} options={["Cash and Carry", "Credit"].map((x) => ({ value: x, label: x }))} /></Col>
             <Col xs={12} md={3}>
               <L>Cr.Days *</L>
               <Tooltip title={credit.disabled ? "Cash and Carry has no credit period" : undefined}>
@@ -802,15 +864,76 @@ export function PurchaseFormPage() {
               </Tooltip>
             </Col>
             <Col xs={12} md={4}><L>TCS Collected</L><InputNumber min={0} style={{ width: "100%" }} value={tcs} onChange={(v) => setTcs(n(v))} /></Col>
-            <Col xs={12} md={4}>
-              <L>{paymentModeRequired(businessModel) ? "Payment Mode *" : "Payment Mode"}</L>
-              <Select allowClear placeholder="Select" style={{ width: "100%" }} value={paymentMode} onChange={setPaymentMode}
-                status={showRequired && paymentModeError ? "error" : undefined}
-                options={PAYMENT_MODES.map((x) => ({ value: x, label: x }))} />
-              {showRequired && paymentModeError && <Typography.Text type="danger" style={{ fontSize: 12 }}>{paymentModeError}.</Typography.Text>}
-            </Col>
+            {!cashAndCarry && (
+              <Col xs={12} md={4}>
+                <L>Payment Mode</L>
+                <Select allowClear placeholder="Select" style={{ width: "100%" }} value={paymentMode} onChange={setPaymentMode}
+                  options={CREDIT_PAYMENT_MODES.map((x) => ({ value: x, label: x }))} />
+              </Col>
+            )}
             <Col xs={24} md={12}><L>Remark</L><Input.TextArea rows={2} value={remark} onChange={(e) => setRemark(e.target.value)} /></Col>
           </Row>
+          {cashAndCarry && (<>
+            <Divider orientation="left" orientationMargin={0} style={{ margin: "14px 0 8px", fontSize: 13 }}>
+              Payments{netPayable > 0 ? " *" : ""}
+            </Divider>
+            {existing?.recorded_payment_mode && (
+              <Alert type="info" showIcon style={{ marginBottom: 8 }}
+                message={`Recorded before split payments with a single Payment Mode: ${existing.recorded_payment_mode}.`}
+                description={readOnly ? undefined : (PAYMENT_MODES as readonly string[]).includes(existing.recorded_payment_mode)
+                  ? "It is pre-filled below for the full Net Payable: check it before saving."
+                  : "Enter how this purchase was paid before saving."} />
+            )}
+            {payments.length > 0 && (
+              <Table<PayRow> size="small" pagination={false} rowKey="key" dataSource={payments} style={{ maxWidth: 760 }}
+                columns={[
+                  { title: "#", width: 40, render: (_v, _r, i) => i + 1 },
+                  {
+                    title: "Payment Mode *", width: 190, render: (_v, p, i) => (
+                      <Select placeholder="Select" style={{ width: "100%" }} value={p.mode ?? undefined}
+                        status={(showRequired || m(p.amount) !== 0) && !p.mode ? "error" : undefined}
+                        onChange={(v) => choosePayMode(p.key, v ?? null)}
+                        options={availableModes(payments, i).map((x) => ({ value: x, label: x }))} />
+                    ),
+                  },
+                  {
+                    title: "Amount *", width: 170, render: (_v, p) => (
+                      <InputNumber min={0} precision={2} step={0.01} style={{ width: "100%" }} value={p.amount}
+                        status={showRequired && p.mode && m(p.amount) <= 0 ? "error" : undefined}
+                        onChange={(v) => setPay(p.key, { amount: v == null ? null : n(v) })} />
+                    ),
+                  },
+                  {
+                    title: "Reference", render: (_v, p) => (
+                      <Input maxLength={PAYMENT_REFERENCE_MAX} placeholder="UTR / UPI ref / cheque no (optional)"
+                        value={p.reference} onChange={(e) => setPay(p.key, { reference: e.target.value })} />
+                    ),
+                  },
+                  {
+                    title: "", width: 48, render: (_v, p) => (readOnly ? null :
+                      <Tooltip title="Remove Payment">
+                        <Button size="small" danger icon={<DeleteOutlined />} onClick={() => removePayment(p.key)} />
+                      </Tooltip>
+                    ),
+                  },
+                ]} />
+            )}
+            {!readOnly && (
+              <Button size="small" icon={<PlusOutlined />} style={{ marginTop: 8 }} onClick={addPayment}
+                disabled={payments.length >= PAYMENT_MODES.length}>Add Payment</Button>
+            )}
+            <div style={{ display: "flex", gap: 24, flexWrap: "wrap", marginTop: 10 }}>
+              <span>Net Payable: <b>{money(payBalance.net)}</b></span>
+              <span>Total Paid: <b>{money(payBalance.paid)}</b></span>
+              {payBalance.overpaid > 0
+                ? <Typography.Text type="danger">Overpaid: <b>{money(payBalance.overpaid)}</b></Typography.Text>
+                : <span>Remaining: <Typography.Text strong type={payBalance.remaining > 0 ? "warning" : "success"}>{money(payBalance.remaining)}</Typography.Text></span>}
+              <span>Payment Mode: <b>{paymentSummary(payments) || "—"}</b></span>
+            </div>
+            {!readOnly && (showRequired || paymentEntryErrors.length > 0) && [...paymentEntryErrors, ...paymentErrors].map((p) => (
+              <div key={p}><Typography.Text type="danger" style={{ fontSize: 12 }}>{p}.</Typography.Text></div>
+            ))}
+          </>)}
         </Card>
 
         <Row gutter={14}>

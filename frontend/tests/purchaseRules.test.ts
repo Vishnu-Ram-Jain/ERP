@@ -1,13 +1,15 @@
 /**
  * Purchase header rules (src/features/purchases/purchaseRules.ts): the Cash and Carry
- * credit and Payment Mode rules, the required line fields (Category / Subcategory / Section), the withdrawn Txn Adjust Types and the settlement rules (mirror of the
+ * credit rule and split payments, the required line fields (Category / Subcategory / Section), the withdrawn Txn Adjust Types and the settlement rules (mirror of the
  * backend service._compute_settlement / lifecycle.settlement_problems). Run with:  npm test
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   ADJUST_BY_TXN, CASH_AND_CARRY, LEGACY_ADJUST_TYPES, SETTLEMENT, TAX_COMPONENTS, adjustTypeOptions, chargeWeight,
-  PAYMENT_MODE_REQUIRED, creditFields, crDr, isAdjustTypeAllowed, matchingSgst, paymentModeProblem, paymentModeRequired,
+  CREDIT_PAYMENT_MODES, PAYMENT_MODES, availableModes, creditFields, crDr, defaultPaymentAmount, initialPayments,
+  isAdjustTypeAllowed, matchingSgst, paymentBalance, paymentEntryProblems, paymentProblems, paymentSummary,
+  paymentsApply, paymentsPayload, type PaymentRow,
   purchaseTaxOptions, roundWeight, roundWeightHalfEven, settle,
   settlementProblems, taxComplete, taxRowProblems, tdsProblems,
   SUBCATEGORY_MASTER, keepSubcategory, lineClassificationProblems, mismatchedSubcategory, missingLineFields,
@@ -35,26 +37,79 @@ test("Credit keeps the entered values editable", () => {
     { disabled: false, crDays: 30, creditDate: "2027-01-01" });
 });
 
-// ------------------------------------------------------------------ Cash and Carry: Payment Mode
-test("Payment Mode is mandatory for Cash and Carry only", () => {
-  assert.equal(paymentModeRequired(CASH_AND_CARRY), true);
-  assert.equal(paymentModeRequired("Credit"), false);
+// ------------------------------------------------------------------ Cash and Carry: split payments
+const P = (mode: string | null, amount: number | null, reference = ""): PaymentRow => ({ mode, amount, reference });
+
+test("payments apply to Cash and Carry only; Credit keeps its single Payment Mode", () => {
+  assert.equal(paymentsApply(CASH_AND_CARRY), true);
+  assert.equal(paymentsApply("Credit"), false);
+  assert.deepEqual([...PAYMENT_MODES], ["Cash", "Bank Transfer", "UPI", "Cheque"]);
+  assert.deepEqual([...CREDIT_PAYMENT_MODES], ["Cash", "Bank Transfer", "UPI", "Cheque", "Credit"]);
+  assert.deepEqual(paymentProblems("Credit", 1000, []), []);
+  assert.deepEqual(paymentsPayload("Credit", [P("Cash", 1000)]), []);
 });
 
-test("Cash and Carry without a Payment Mode (missing, empty or blank) cannot be posted", () => {
-  for (const mode of [undefined, null, "", "   "]) {
-    assert.equal(paymentModeProblem(CASH_AND_CARRY, mode), PAYMENT_MODE_REQUIRED);
-  }
-  assert.equal(PAYMENT_MODE_REQUIRED, "Payment Mode is required for Cash and Carry purchases");
+test("Total Paid, Remaining and Overpaid are rounded to the paisa", () => {
+  assert.deepEqual(paymentBalance(15000, [P("Cash", 5000), P("UPI", 10000)]),
+    { net: 15000, paid: 15000, remaining: 0, overpaid: 0 });
+  assert.deepEqual(paymentBalance(1000, [P("Cash", 400.005)]), { net: 1000, paid: 400.01, remaining: 599.99, overpaid: 0 });
+  assert.deepEqual(paymentBalance(1000, [P("Cash", 0.1), P("UPI", 0.2), P("Cheque", 1000)]),
+    { net: 1000, paid: 1000.3, remaining: 0, overpaid: 0.3 });
+  assert.deepEqual(paymentBalance(1000, [P(null, null)]), { net: 1000, paid: 0, remaining: 1000, overpaid: 0 });
 });
 
-test("a chosen Payment Mode satisfies Cash and Carry; Credit never needs one", () => {
-  for (const mode of ["Cash", "Bank Transfer", "UPI", "Cheque", "Credit"]) {
-    assert.equal(paymentModeProblem(CASH_AND_CARRY, mode), null);
-  }
-  for (const mode of [undefined, null, "", "   ", "Cash"]) {
-    assert.equal(paymentModeProblem("Credit", mode), null);
-  }
+test("posting needs the payments to equal Net Payable exactly (backend payment_problems)", () => {
+  assert.deepEqual(paymentProblems(CASH_AND_CARRY, 15000, [P("Cash", 5000), P("UPI", 10000)]), []);
+  assert.deepEqual(paymentProblems(CASH_AND_CARRY, 15000, [P("Cash", 5000)]),
+    ["Payments total 5000.00 but Net Payable is 15000.00: 10000.00 still to be paid"]);
+  assert.deepEqual(paymentProblems(CASH_AND_CARRY, 1000, [P("Cash", 400), P("UPI", 600.01)]),
+    ["Payments total 1000.01 but Net Payable is 1000.00: 0.01 overpaid"]);
+  assert.deepEqual(paymentProblems(CASH_AND_CARRY, 1000, []),
+    ["Payments total 0.00 but Net Payable is 1000.00: 1000.00 still to be paid"]);
+  assert.deepEqual(paymentProblems(CASH_AND_CARRY, 1000, [P("Cash", 1000), P("UPI", 0)]),
+    ["Payment 2 (UPI): amount must be greater than 0"]);
+});
+
+test("Net Payable 0 needs no payment rows; a negative one is refused", () => {
+  assert.deepEqual(paymentProblems(CASH_AND_CARRY, 0, []), []);
+  assert.deepEqual(paymentProblems(CASH_AND_CARRY, 0, [P("Cash", 10)]),
+    ["No payments are needed: Net Payable is 0.00. Remove the payment rows"]);
+  assert.deepEqual(paymentProblems(CASH_AND_CARRY, -5, [P("Cash", 10)]), ["Net Payable (-5.00) cannot be negative"]);
+});
+
+test("a mode can be used once: each row offers its own mode and the unused ones", () => {
+  const rows = [P("Cash", 5000), P("UPI", 10000), P(null, null)];
+  assert.deepEqual(availableModes(rows, 0), ["Cash", "Bank Transfer", "Cheque"]);
+  assert.deepEqual(availableModes(rows, 2), ["Bank Transfer", "Cheque"]);
+  assert.deepEqual(paymentEntryProblems([P("UPI", 1), P("UPI", 2)]), ["UPI is listed twice: each payment mode can be used once"]);
+  assert.deepEqual(paymentEntryProblems([P("Credit", 1)]), ["Payment 1: 'Credit' is not a Cash and Carry payment mode"]);
+  assert.deepEqual(paymentEntryProblems([P("Cash", 1), P(null, 5)]), ["Payment 2: choose a payment mode"]);
+  assert.deepEqual(paymentEntryProblems([P("Cash", 1), P(null, null), P(null, 0)]), []);
+});
+
+test("choosing a mode defaults its amount to what the other rows leave unpaid", () => {
+  const rows = [P("Cash", 5000), P("UPI", null)];
+  assert.equal(defaultPaymentAmount(15000, rows, 1), 10000);
+  assert.equal(defaultPaymentAmount(15000, [P("Cash", 15000), P(null, null)], 1), 0);
+  assert.equal(defaultPaymentAmount(15000, [P("Cash", 16000), P(null, null)], 1), 0);   // overpaid: never negative
+  assert.equal(defaultPaymentAmount(1000, [P(null, null)], 0), 1000);
+});
+
+test("Payment Mode summary and the payload sent to the API", () => {
+  assert.equal(paymentSummary([]), "");
+  assert.equal(paymentSummary([P("UPI", 1000)]), "UPI");
+  assert.equal(paymentSummary([P("Cash", 400), P("UPI", 600)]), "Split");
+  assert.deepEqual(paymentsPayload(CASH_AND_CARRY, [P("Cash", 400.005, " CASH-1 "), P(null, null), P("UPI", 599.99)]), [
+    { mode: "Cash", amount: "400.01", reference: "CASH-1" }, { mode: "UPI", amount: "599.99", reference: "" }]);
+});
+
+test("a saved purchase opens with its payments, or its recorded single mode pre-filled", () => {
+  assert.deepEqual(initialPayments([{ mode: "UPI", amount: "600.00", reference: "U-1" }], null, 600),
+    [{ mode: "UPI", amount: 600, reference: "U-1" }]);
+  assert.deepEqual(initialPayments([], "Bank Transfer", 1500), [{ mode: "Bank Transfer", amount: 1500, reference: "" }]);
+  assert.deepEqual(initialPayments([], "Credit", 1500), []);          // must be entered again
+  assert.deepEqual(initialPayments([], "", 1500), []);
+  assert.deepEqual(initialPayments([], "Cash", 0), []);               // nothing to pay
 });
 
 test("switching Credit -> Cash and Carry -> Credit brings the typed values back", () => {
