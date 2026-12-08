@@ -645,7 +645,7 @@ async def amend_purchase(
         await lifecycle.ensure_invoice_unique(session, purchase)
     # R6: the amended purchase must still satisfy every posting rule. Checked on the
     # final state, before any history, audit or inventory change is written.
-    await lifecycle.validate_amended_state(session, purchase)
+    await lifecycle.validate_amended_state(session, purchase, tagged)
     changes += lifecycle.derived_changes(before, purchase)
     purchase.updated_by = actor_user_id
     reason = data.reason.strip()

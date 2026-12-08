@@ -70,6 +70,73 @@ export function paymentModeProblem(businessModel: string, paymentMode: string | 
   return paymentModeRequired(businessModel) && !(paymentMode ?? "").trim() ? PAYMENT_MODE_REQUIRED : null;
 }
 
+// ---------------------------------------------------------------- Received Metal Details lines
+/** Mirror of backend lifecycle.LINE_REQUIRED: every line needs these to be posted or amended
+ *  (a draft may be incomplete). */
+export const LINE_REQUIRED = [
+  ["category_id", "Category"], ["subcategory_id", "Subcategory"], ["section_id", "Section"],
+] as const;
+export type LineRequiredField = (typeof LINE_REQUIRED)[number][0];
+/** Where subcategories are set up (mirror of backend lifecycle.SUBCATEGORY_MASTER). */
+export const SUBCATEGORY_MASTER = "Products > Master Data > Subcategory";
+
+export interface ClassifiedLine {
+  category_id: number | null; subcategory_id: number | null; section_id: number | null;
+  /** Fields locked because pieces are already tagged from the line (API ``locked_fields``). */
+  locked: readonly string[];
+}
+export interface SubcategoryOption { id: number; name: string; category: { id: number } | null }
+export interface CategoryOption { id: number; name: string }
+
+/** Subcategories that can be chosen for a Category: its own, and those tied to no Category
+ *  (the backend accepts both). With no Category chosen, every subcategory. */
+export function subcategoriesFor<T extends SubcategoryOption>(subs: readonly T[], categoryId: number | null): T[] {
+  return subs.filter((s) => categoryId == null || !s.category || s.category.id === categoryId);
+}
+
+/** The Subcategory to keep when the Category changes: kept only if it fits the new Category. */
+export function keepSubcategory(subs: readonly SubcategoryOption[], subcategoryId: number | null,
+                                categoryId: number | null): number | null {
+  return subcategoryId != null && subcategoriesFor(subs, categoryId).some((s) => s.id === subcategoryId)
+    ? subcategoryId : null;
+}
+
+/** Required fields missing on a line. A missing field that is locked because pieces are
+ *  tagged from the line (a historical tagged line) can never be filled, so it is not reported
+ *  (mirror of backend lifecycle.line_classification_problems). */
+export function missingLineFields(line: ClassifiedLine): LineRequiredField[] {
+  return LINE_REQUIRED.map(([f]) => f).filter((f) => !line[f] && !line.locked.includes(f));
+}
+
+/** The line's Subcategory, if it belongs to another Category (null otherwise). A locked
+ *  (tagged) pair is never reported: it cannot be changed. */
+export function mismatchedSubcategory<T extends SubcategoryOption>(line: ClassifiedLine, subs: readonly T[]): T | null {
+  if (!line.category_id || !line.subcategory_id || line.locked.includes("subcategory_id")) return null;
+  const sub = subs.find((s) => s.id === line.subcategory_id);
+  return sub && sub.category && sub.category.id !== line.category_id ? sub : null;
+}
+
+/** Why the lines cannot be posted or amended yet, one message per problem ("Row N: ...",
+ *  numbered as the form shows the rows). Mirror of backend lifecycle.line_classification_problems. */
+export function lineClassificationProblems(lines: readonly ClassifiedLine[], subs: readonly SubcategoryOption[],
+                                           categories: readonly CategoryOption[]): string[] {
+  const problems: string[] = [];
+  lines.forEach((line, i) => {
+    for (const f of missingLineFields(line)) {
+      const name = LINE_REQUIRED.find(([k]) => k === f)![1];
+      let problem = `Row ${i + 1}: ${name} is required`;
+      if (f === "subcategory_id" && line.category_id && subcategoriesFor(subs, line.category_id).length === 0) {
+        const category = categories.find((c) => c.id === line.category_id)?.name ?? "this Category";
+        problem += ` (Category '${category}' has no subcategories: add one under ${SUBCATEGORY_MASTER})`;
+      }
+      problems.push(problem);
+    }
+    const sub = mismatchedSubcategory(line, subs);
+    if (sub) problems.push(`Row ${i + 1}: Subcategory '${sub.name}' does not belong to the selected Category`);
+  });
+  return problems;
+}
+
 // ---------------------------------------------------------------- settlement rules
 export const PURE_WT = "Pure Wt";
 export const PURE_WT_MC = "Pure Wt With Mc(Value)";

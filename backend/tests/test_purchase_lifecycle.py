@@ -8,7 +8,7 @@ import uuid
 
 import pytest
 
-from tests._required import dealer_required
+from tests._required import dealer_required, subcategory_by_category
 from tests._idem import tag_headers
 
 pytestmark = pytest.mark.asyncio
@@ -30,11 +30,20 @@ async def _refs(client, h):
         dealers = (await client.get("/api/dealers?page_size=5", headers=h)).json()["items"]
     cats = (await client.get("/api/product-categories", headers=h)).json()
     sections = (await client.get("/api/product-sections", headers=h)).json()
+    # Every posted line needs a Category, its Subcategory and a Section: categories that
+    # have a Subcategory come first, and _line() fills that Subcategory in.
+    _SUBCATEGORY.update(await subcategory_by_category(client, h))
+    cats.sort(key=lambda c: c["id"] not in _SUBCATEGORY)
     return silver, dealers, cats, sections
 
 
+# Category id -> one of its Subcategory ids (filled by _refs from the seeded master data).
+_SUBCATEGORY: dict[int, int] = {}
+
+
 def _line(cat, section, pcs=10, gross="100", **kw):
-    return {"category_id": cat, "section_id": section, "pcs": pcs, "gross_wt": gross,
+    return {"category_id": cat, "subcategory_id": _SUBCATEGORY.get(cat), "section_id": section,
+            "pcs": pcs, "gross_wt": gross,
             "net_wt": "0", "purity": "92.5", "calc_type": "Touch in %", "touch_pct": "92.5",
             "mc_value": "10", "mc_units": "flat", "rate_per_gram": "90", **kw}
 
@@ -238,6 +247,7 @@ async def test_identity_fields_locked_once_tagged(client, admin_token):
     body = _amend_body(posted)
     body["items"][1]["purity"] = "80"
     body["items"][1]["category_id"] = other_cat
+    body["items"][1]["subcategory_id"] = _SUBCATEGORY.get(other_cat)  # must belong to the new Category
     r = await client.put(f"/api/purchases/{posted['id']}/amend", headers=h, json=body)
     assert r.status_code == 200, r.text
     detail = r.json()

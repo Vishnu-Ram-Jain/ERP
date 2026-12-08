@@ -28,9 +28,10 @@ import { failedDialogMessage, showFailed } from "@/components/failedDialogState"
 // service._compute_settlement), which is authoritative.
 import {
   ADJUST_BY_TXN, PURE_WT_CHARGES_AS_WT, TAX_BASES, TAX_COMPONENTS, TAX_TYPES, adjustTypeOptions, crDr,
-  creditFields, isAdjustTypeAllowed, matchingSgst, paymentModeProblem, paymentModeRequired, purchaseTaxOptions,
-  roundWeight, roundWeightHalfEven, settle, settlementProblems, taxComplete, taxRowProblems, type NonMetalTotals,
-  type SettlementLine, type TaxSelection,
+  SUBCATEGORY_MASTER, creditFields, isAdjustTypeAllowed, keepSubcategory, lineClassificationProblems, matchingSgst,
+  mismatchedSubcategory, missingLineFields, paymentModeProblem, paymentModeRequired, purchaseTaxOptions,
+  roundWeight, roundWeightHalfEven, settle, settlementProblems, subcategoriesFor, taxComplete, taxRowProblems,
+  type LineRequiredField, type NonMetalTotals, type SettlementLine, type TaxSelection,
 } from "./purchaseRules";
 
 const n = (v: unknown) => Number(v ?? 0) || 0;
@@ -192,8 +193,9 @@ export function PurchaseFormPage() {
   const [roundOff, setRoundOff] = useState(0);
   const [tcs, setTcs] = useState(0);
   const [paymentMode, setPaymentMode] = useState<string | undefined>(undefined);
-  // Highlight a missing Payment Mode once Save & Post / Save Amendment was refused for it.
-  const [showPaymentModeError, setShowPaymentModeError] = useState(false);
+  // Highlight missing required inputs (line Category / Subcategory / Section, Payment Mode)
+  // once Save & Post / Save Amendment was refused for them.
+  const [showRequired, setShowRequired] = useState(false);
   const [remark, setRemark] = useState("");
   const [tdsApplicable, setTdsApplicable] = useState(0);
   const [tdsSlab, setTdsSlab] = useState(0);
@@ -251,10 +253,14 @@ export function PurchaseFormPage() {
     setRows((rs) => (rs.length > 1 ? rs.filter((r) => r.key !== key || r.tagged_qty > 0) : rs));
   const isLocked = (r: Row, f: string) => r.locked.includes(f);
   // A Subcategory must belong to its row's Category (enforced by the backend too).
-  const subsFor = (catId: number | null) =>
-    (subcategories ?? []).filter((s) => catId == null || !s.category || s.category.id === catId);
-  const subOf = (subId: number | null, catId: number | null) =>
-    subId != null && subsFor(catId).some((s) => s.id === subId) ? subId : null;
+  const subsFor = (catId: number | null) => subcategoriesFor(subcategories ?? [], catId);
+  // Changing the Category clears a Subcategory that does not belong to the new one.
+  const subOf = (subId: number | null, catId: number | null) => keepSubcategory(subcategories ?? [], subId, catId);
+  /** Highlights a required line input left empty (or a Subcategory of another Category)
+   *  after posting / amending was refused. */
+  const lineStatus = (r: Row, f: LineRequiredField) =>
+    showRequired && (missingLineFields(r).includes(f)
+      || (f === "subcategory_id" && mismatchedSubcategory(r, subcategories ?? []) != null)) ? "error" as const : undefined;
 
   const dealerShort = (dealers ?? []).find((dl) => dl.id === dealerId)?.short_code ?? "";
 
@@ -371,12 +377,18 @@ export function PurchaseFormPage() {
   const credit = creditFields(businessModel, crDays, creditDate.format("YYYY-MM-DD"), txnDate.format("YYYY-MM-DD"));
   // Cash and Carry needs a Payment Mode to be posted or amended (a draft saves without one).
   const paymentModeError = paymentModeProblem(businessModel, paymentMode);
-  const postProblems = paymentModeError ? [...calc.problems, paymentModeError] : calc.problems;
-  /** Refuses Save & Post / Save Amendment without a required Payment Mode, keeping every input. */
-  function paymentModeBlocks(): boolean {
-    if (!paymentModeError) return false;
-    setShowPaymentModeError(true);
-    message.error(`${paymentModeError}.`);
+  // Every line needs a Category, a matching Subcategory and a Section to be posted or amended.
+  const lineProblems = lineClassificationProblems(rows, subcategories ?? [], categories ?? []);
+  const requiredProblems = [...lineProblems, ...(paymentModeError ? [paymentModeError] : [])];
+  // Historical purchases keep their original calculation: only the required inputs are listed.
+  const postProblems = [...(legacy ? [] : calc.problems), ...requiredProblems];
+  /** Refuses Save & Post / Save Amendment while a required input is missing (line Category,
+   *  Subcategory, Section; Cash and Carry Payment Mode), keeping every input and highlighting them. */
+  function requiredBlocks(): boolean {
+    if (requiredProblems.length === 0) return false;
+    setShowRequired(true);
+    const more = requiredProblems.length - 1;
+    message.error(`${requiredProblems[0]}.${more > 0 ? ` (${more} more listed in the form)` : ""}`);
     return true;
   }
 
@@ -412,7 +424,7 @@ export function PurchaseFormPage() {
   async function saveDraft(andPost: boolean) {
     if (!dealerId) { message.error("Select a dealer"); return; }
     if (!invoiceNo.trim()) { message.error("Purchase Invoice No is required"); return; }
-    if (andPost && paymentModeBlocks()) return;
+    if (andPost && requiredBlocks()) return;
     let savedId = pid;
     try {
       if (isEdit) await update.mutateAsync(buildPayload());
@@ -436,7 +448,7 @@ export function PurchaseFormPage() {
   /** Controlled amendment of a posted purchase (authorised roles only). */
   async function saveAmendment() {
     if (reason.trim().length < 5) { message.error("Enter the reason for this amendment (min 5 characters)."); return; }
-    if (paymentModeBlocks()) return;
+    if (requiredBlocks()) return;
     try {
       await amend.mutateAsync({ ...buildPayload(), reason: reason.trim() });
       message.success("Amendment saved and recorded in the change history.");
@@ -470,9 +482,24 @@ export function PurchaseFormPage() {
     { title: "#", width: 38, fixed: "left" as const, render: (_v: unknown, _r: Row, i: number) => i + 1 },
     ...(isPosted || isCancelled ? [taggedCol] : []),
     { title: "HSN", width: 150, render: (_v: unknown, r: Row) => <Select showSearch optionFilterProp="label" placeholder={productTypeId ? "HSN" : "Select Product Type"} style={{ width: 140 }} allowClear value={r.hsn_id ?? undefined} options={hsnOptions} notFoundContent={productTypeId ? "No HSN for this type" : "Select Product Type first"} onChange={(v) => setCell(r.key, { hsn_id: v ?? null })} /> },
-    { title: "Category", width: 140, render: (_v: unknown, r: Row) => <Select showSearch optionFilterProp="label" placeholder="Category" style={{ width: 130 }} disabled={isLocked(r, "category_id")} allowClear value={r.category_id ?? undefined} options={opt(categories)} onChange={(v) => setCell(r.key, { category_id: v ?? null, subcategory_id: subOf(r.subcategory_id, v ?? null) })} /> },
-    { title: "Subcategory", width: 140, render: (_v: unknown, r: Row) => <Select showSearch optionFilterProp="label" placeholder="Sub" style={{ width: 130 }} disabled={isLocked(r, "subcategory_id")} allowClear value={r.subcategory_id ?? undefined} options={opt(subsFor(r.category_id))} onChange={(v) => setCell(r.key, { subcategory_id: v ?? null })} /> },
-    { title: "Section", width: 140, render: (_v: unknown, r: Row) => <Select showSearch optionFilterProp="label" placeholder="Section" style={{ width: 130 }} allowClear value={r.section_id ?? undefined} options={opt(sections)} onChange={(v) => setCell(r.key, { section_id: v ?? null })} /> },
+    { title: "Category *", width: 140, render: (_v: unknown, r: Row) => <Select showSearch optionFilterProp="label" placeholder="Category" style={{ width: 130 }} status={lineStatus(r, "category_id")} disabled={isLocked(r, "category_id")} allowClear value={r.category_id ?? undefined} options={opt(categories)} onChange={(v) => setCell(r.key, { category_id: v ?? null, subcategory_id: subOf(r.subcategory_id, v ?? null) })} /> },
+    {
+      title: "Subcategory *", width: 140,
+      render: (_v: unknown, r: Row) => {
+        // A Category with no subcategories cannot be posted: say where to add one.
+        const none = r.category_id != null && subsFor(r.category_id).length === 0;
+        const hint = `No subcategories for this Category. Add one under ${SUBCATEGORY_MASTER}.`;
+        return (
+          <Tooltip title={none && !isLocked(r, "subcategory_id") ? hint : undefined}>
+            <Select showSearch optionFilterProp="label" placeholder={none ? "None set up" : "Sub"} style={{ width: 130 }}
+              status={lineStatus(r, "subcategory_id")} disabled={isLocked(r, "subcategory_id")} allowClear
+              value={r.subcategory_id ?? undefined} options={opt(subsFor(r.category_id))}
+              notFoundContent={none ? hint : undefined} onChange={(v) => setCell(r.key, { subcategory_id: v ?? null })} />
+          </Tooltip>
+        );
+      },
+    },
+    { title: "Section *", width: 140, render: (_v: unknown, r: Row) => <Select showSearch optionFilterProp="label" placeholder="Section" style={{ width: 130 }} status={lineStatus(r, "section_id")} allowClear value={r.section_id ?? undefined} options={opt(sections)} onChange={(v) => setCell(r.key, { section_id: v ?? null })} /> },
     {
       title: "Transaction Type", width: 118,
       render: (_v: unknown, r: Row) => (
@@ -692,7 +719,7 @@ export function PurchaseFormPage() {
               <span>Net Payable: <b>{money(calc.s.netPayable)}</b></span>
             </div>
           )}
-          {!legacy && !readOnly && postProblems.length > 0 && (
+          {!readOnly && postProblems.length > 0 && (
             <Alert type="warning" showIcon style={{ marginTop: 8 }} message="This purchase cannot be posted yet"
               description={<ul style={{ margin: 0, paddingLeft: 18 }}>{postProblems.map((p) => <li key={p}>{p}</li>)}</ul>} />
           )}
@@ -778,9 +805,9 @@ export function PurchaseFormPage() {
             <Col xs={12} md={4}>
               <L>{paymentModeRequired(businessModel) ? "Payment Mode *" : "Payment Mode"}</L>
               <Select allowClear placeholder="Select" style={{ width: "100%" }} value={paymentMode} onChange={setPaymentMode}
-                status={showPaymentModeError && paymentModeError ? "error" : undefined}
+                status={showRequired && paymentModeError ? "error" : undefined}
                 options={PAYMENT_MODES.map((x) => ({ value: x, label: x }))} />
-              {showPaymentModeError && paymentModeError && <Typography.Text type="danger" style={{ fontSize: 12 }}>{paymentModeError}.</Typography.Text>}
+              {showRequired && paymentModeError && <Typography.Text type="danger" style={{ fontSize: 12 }}>{paymentModeError}.</Typography.Text>}
             </Col>
             <Col xs={24} md={12}><L>Remark</L><Input.TextArea rows={2} value={remark} onChange={(e) => setRemark(e.target.value)} /></Col>
           </Row>

@@ -104,11 +104,22 @@ Each line has a **Transaction Type**:
 | **Piece** | Pcs\*, Piece Rate (PR Units fixed "Piece") | every weight, purity, wastage, touch, MC, Misc and Rate/Grm input |
 | **Legacy** (`NULL`, only on lines saved before Transaction Type existed) | the original combined inputs, including PR Units Piece/gm | — (choose Piece or gm to convert the line) |
 
-Always available: HSN (filtered by the header Product Type), Category, Subcategory (must belong to the Category), Section,
-Pcs\*, Remark. Wastage/Wst Type are disabled when Calc Type = "Touch in %". Touch% is disabled when Calc Type = "Wastage".
+Always available: HSN (filtered by the header Product Type), Category\*, Subcategory\* (must belong to the Category),
+Section\*, Pcs\*, Remark. Wastage/Wst Type are disabled when Calc Type = "Touch in %". Touch% is disabled when Calc Type = "Wastage".
 After a piece is tagged from a line, its Category, Subcategory, Purity and Transaction Type are locked, Pcs cannot go below
 the tagged quantity, and Gross Wt cannot go below the tagged gross weight. **There is no Stone Cost input**: the column holds
 historical values only.
+
+**Category, Subcategory and Section are required** (`lifecycle.line_classification_problems`,
+`purchaseRules.lineClassificationProblems`). A draft may be saved without them, but Save & Post and Save Amendment are refused
+until every line has all three, with a Subcategory that belongs to its Category: the form lists each problem ("Row 2:
+Subcategory is required") and outlines the empty cells; the server refuses the same ("Line 2: Subcategory is required"),
+also on a direct API call. Changing the Category clears a Subcategory that does not belong to it. When a Category has no
+subcategories, the Subcategory cell says "None set up" and the message points to **Products > Master Data > Subcategory**;
+nothing is created automatically. **Exception for historical tagged lines:** a line's Category and Subcategory are locked once
+pieces are tagged, so a tagged line posted before this rule without one can never be completed. That missing, unchanged,
+locked field (and the Category/Subcategory match of such a line) is not reported, so the purchase can still be amended. Section
+is never locked and is always required; new and untagged lines get no exception.
 
 The server refuses conflicting inputs on every save (`pricing.line_pricing_problems`). A Piece row may not carry any weight
 input or a PR Units other than per piece. A gm row may not carry a Piece Rate.
@@ -282,8 +293,9 @@ stateDiagram-v2
 
 **Posting** (`posted_state_problems` + `settlement_problems` + tax rules), also re-checked on every amendment (R6):
 - Dealer, Product Type, Purchase Invoice No, Transaction Date and Credit Date are required, plus at least one line.
-- Per line: Pcs > 0; Piece → Piece Rate > 0; gm/legacy → Gross Wt > 0 and Purity > 0; Category required; Net ≤ Gross;
-  Purity ≤ 100; supported Calc Type / Wst Type / MC Units / PR Units; HSN must belong to the Product Type.
+- Per line: Pcs > 0; Piece → Piece Rate > 0; gm/legacy → Gross Wt > 0 and Purity > 0; Net ≤ Gross; Purity ≤ 100;
+  supported Calc Type / Wst Type / MC Units / PR Units; HSN must belong to the Product Type; Category, Subcategory (belonging
+  to the Category) and Section required, except a missing locked field of a tagged line (§4).
 - Txn Adjust Type rules (§7), tax completeness (§6), Round Off and TDS (§8). The monetary settlement may not be negative.
 
 **Posted purchase: field rules** (`lifecycle.HEADER_LOCKED`, `LINE_IDENTITY`, `reconcile`):
@@ -319,6 +331,7 @@ post entries. Full details and examples: [DEALER_LEDGER_AND_ACCOUNTING.md](DEALE
 | Dealer ledger | `test_dealer_ledger.py` (11) | `purchaseRules.test.ts` (Cr/Dr display) |
 | Cash and Carry (credit period, Payment Mode), withdrawn adjust types | `test_purchase_header_rules.py` (29) | `purchaseRules.test.ts` |
 | Transaction Type (Piece/gm/legacy) | `test_purchase_transaction_type.py` (22) | — |
+| Required line Category / Subcategory / Section, historical tagged-line exception | `test_purchase_line_classification.py` (17) | `purchaseRules.test.ts` |
 | Lifecycle, amendment field rules, terminal state, reasons, R6 | `test_purchase_lifecycle.py`, `test_purchase_amendment_validation.py`, `test_purchase_terminal_state.py`, `test_purchase_reason_validation.py` | — |
 | Concurrency | `test_purchase_concurrency.py`, `test_inventory_void_concurrency.py` | — |
 | Duplicate invoice (PUR-029) | `test_duplicate_invoice.py` | `failedDialog.test.ts`, `failedDialogContent.test.tsx` |
@@ -346,6 +359,7 @@ create a dealer (Dealer → Dealer Details → Add) and, for the CR/DR checks, g
 | 12 | Duplicate invoice for the same dealer | Failed dialog "<invoice> - Invoice Already Generated. Try Another"; a different dealer accepts it |
 | 13 | Historical purchase (owner's database only) | Original Summary and the read-only Bill Value card; no ledger effect |
 | 14 | Historical draft (owner's database only) | Saving it applies the current rules; posting before saving is refused |
+| 15 | Required line fields | Headers show "Category \*", "Subcategory \*", "Section \*"; Save Draft works with empty cells; Save & Post / Save Amendment are refused, the warning lists "Row N: … is required" and the empty cells are outlined in red; changing the Category clears a Subcategory of another Category; a Category with no subcategories shows "None set up" and points to Products > Master Data > Subcategory |
 
 ## 13. Known edge cases and limitations
 

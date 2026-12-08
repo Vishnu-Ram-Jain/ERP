@@ -3,7 +3,7 @@ import uuid
 
 import pytest
 
-from tests._required import dealer_required
+from tests._required import dealer_required, line_classification
 
 pytestmark = pytest.mark.asyncio
 
@@ -30,13 +30,11 @@ async def _refs(client, h):
     dealer = await _ensure_dealer(client, h)
     taxes = (await client.get("/api/taxes", headers=h)).json()
     igst3 = next(t["id"] for t in taxes if t["label"] == "IGST - 3 (Purchase)")
-    cats = (await client.get("/api/product-categories", headers=h)).json()
-    sections = (await client.get("/api/product-sections", headers=h)).json()
-    return silver, dealer, igst3, cats[0]["id"], sections[0]["id"]
+    return silver, dealer, igst3, await line_classification(client, h)
 
 
 async def _payload(client, h):
-    silver, dealer, igst3, cat, section = await _refs(client, h)
+    silver, dealer, igst3, classification = await _refs(client, h)
     return {
         "invoice_no": f"INV-900-{uuid.uuid4().hex[:8]}", "dealer_id": dealer, "product_type_id": silver,
         "received_type": "Direct Purchase", "txn_type": "Metal",
@@ -45,7 +43,7 @@ async def _payload(client, h):
         "tax_basis": "Whole Purchase", "tax_type": "IGST", "tax_detail_id": igst3,
         "tds_applicable_amt": "0",
         "items": [{
-            "category_id": cat, "section_id": section, "pcs": 1,
+            **classification, "pcs": 1,
             "gross_wt": "10", "net_wt": "0", "purity": "92.5",
             "calc_type": "Touch in %", "touch_pct": "92.5",
             "mc_value": "50", "mc_units": "flat", "rate_per_gram": "100",

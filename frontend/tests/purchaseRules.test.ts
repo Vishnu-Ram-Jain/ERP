@@ -1,6 +1,6 @@
 /**
  * Purchase header rules (src/features/purchases/purchaseRules.ts): the Cash and Carry
- * credit and Payment Mode rules, the withdrawn Txn Adjust Types and the settlement rules (mirror of the
+ * credit and Payment Mode rules, the required line fields (Category / Subcategory / Section), the withdrawn Txn Adjust Types and the settlement rules (mirror of the
  * backend service._compute_settlement / lifecycle.settlement_problems). Run with:  npm test
  */
 import { test } from "node:test";
@@ -10,6 +10,8 @@ import {
   PAYMENT_MODE_REQUIRED, creditFields, crDr, isAdjustTypeAllowed, matchingSgst, paymentModeProblem, paymentModeRequired,
   purchaseTaxOptions, roundWeight, roundWeightHalfEven, settle,
   settlementProblems, taxComplete, taxRowProblems, tdsProblems,
+  SUBCATEGORY_MASTER, keepSubcategory, lineClassificationProblems, mismatchedSubcategory, missingLineFields,
+  subcategoriesFor, type ClassifiedLine,
   type NonMetalTotals, type SettlementInput, type SettlementLine, type TaxRow, type TaxSelection,
 } from "../src/features/purchases/purchaseRules.ts";
 
@@ -68,6 +70,63 @@ test("only the exact Business Model 'Cash and Carry' disables the credit fields"
   for (const bm of ["Credit", "cash and carry", "Cash", ""]) {
     assert.equal(creditFields(bm, 5, "2026-12-06", "2026-12-01").disabled, false);
   }
+});
+
+// ------------------------------------------------------------------ Received Metal Details: required line fields
+// Master data: Category 1 BAR SILVER has Subcategory 10; Category 2 SILVER COIN has 20; Category 3 LINKS has none.
+const CATS = [{ id: 1, name: "BAR SILVER" }, { id: 2, name: "SILVER COIN" }, { id: 3, name: "LINKS" }];
+const SUBS = [{ id: 10, name: "Bar Silver", category: { id: 1 } }, { id: 20, name: "Coin 10g", category: { id: 2 } }];
+const line = (o: Partial<ClassifiedLine> = {}): ClassifiedLine =>
+  ({ category_id: 1, subcategory_id: 10, section_id: 5, locked: [], ...o });
+
+test("a complete line has no problems; each missing field is reported per row", () => {
+  assert.deepEqual(lineClassificationProblems([line()], SUBS, CATS), []);
+  assert.deepEqual(missingLineFields(line({ category_id: null, subcategory_id: null, section_id: null })),
+    ["category_id", "subcategory_id", "section_id"]);
+  assert.deepEqual(lineClassificationProblems([line(), line({ subcategory_id: null }), line({ section_id: null })], SUBS, CATS),
+    ["Row 2: Subcategory is required", "Row 3: Section is required"]);
+});
+
+test("several incomplete lines: every row and every missing field is listed", () => {
+  assert.deepEqual(lineClassificationProblems(
+    [line({ category_id: null, subcategory_id: null }), line(), line({ subcategory_id: null, section_id: null })], SUBS, CATS),
+    ["Row 1: Category is required", "Row 1: Subcategory is required",
+     "Row 3: Subcategory is required", "Row 3: Section is required"]);
+});
+
+test("a Category with no subcategories says where to add one (nothing is created)", () => {
+  assert.deepEqual(lineClassificationProblems([line({ category_id: 3, subcategory_id: null })], SUBS, CATS),
+    [`Row 1: Subcategory is required (Category 'LINKS' has no subcategories: add one under ${SUBCATEGORY_MASTER})`]);
+  assert.equal(SUBCATEGORY_MASTER, "Products > Master Data > Subcategory");
+});
+
+test("a Subcategory of another Category is refused", () => {
+  assert.deepEqual(lineClassificationProblems([line({ category_id: 2, subcategory_id: 10 })], SUBS, CATS),
+    ["Row 1: Subcategory 'Bar Silver' does not belong to the selected Category"]);
+  assert.equal(mismatchedSubcategory(line({ category_id: 1, subcategory_id: 10 }), SUBS), null);
+});
+
+test("changing the Category keeps only a Subcategory that belongs to it", () => {
+  assert.equal(keepSubcategory(SUBS, 10, 1), 10);
+  assert.equal(keepSubcategory(SUBS, 10, 2), null);
+  assert.equal(keepSubcategory(SUBS, null, 2), null);
+  // A subcategory tied to no Category fits every Category (the backend accepts it).
+  const withFree = [...SUBS, { id: 30, name: "Assorted", category: null }];
+  assert.equal(keepSubcategory(withFree, 30, 2), 30);
+  assert.deepEqual(subcategoriesFor(withFree, 3).map((s) => s.id), [30]);
+  assert.deepEqual(subcategoriesFor(SUBS, null).map((s) => s.id), [10, 20]);
+});
+
+test("historical tagged line: a missing locked Category/Subcategory is exempt, Section is not", () => {
+  const tagged = ["category_id", "purity", "subcategory_id", "transaction_type"];
+  assert.deepEqual(missingLineFields(line({ subcategory_id: null, locked: tagged })), []);
+  assert.deepEqual(missingLineFields(line({ category_id: null, subcategory_id: null, locked: tagged })), []);
+  assert.deepEqual(lineClassificationProblems([line({ subcategory_id: null, section_id: null, locked: tagged })], SUBS, CATS),
+    ["Row 1: Section is required"]);
+  // A locked pair is never reported as mismatched (it cannot be changed).
+  assert.equal(mismatchedSubcategory(line({ category_id: 2, subcategory_id: 10, locked: tagged }), SUBS), null);
+  // The same gaps on an untagged (editable) line are reported.
+  assert.deepEqual(missingLineFields(line({ subcategory_id: null })), ["subcategory_id"]);
 });
 
 // ------------------------------------------------------------------ withdrawn adjust types

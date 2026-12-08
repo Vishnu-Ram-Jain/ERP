@@ -812,6 +812,56 @@ SUPPORTED_BILL_VALUE_BY = frozenset({
 })
 
 
+# Received Metal Details: every line needs these to be posted or amended (a draft may be
+# incomplete). Category and Subcategory are LINE_IDENTITY fields (locked once tagged).
+LINE_REQUIRED = (("category_id", "Category"), ("subcategory_id", "Subcategory"), ("section_id", "Section"))
+SUBCATEGORY_MASTER = "Products > Master Data > Subcategory"
+
+
+async def _has_subcategories(session: AsyncSession, category_id: int) -> bool:
+    """Whether any subcategory can be chosen for this Category: one of its own, or one not
+    tied to any Category (the form offers those for every Category)."""
+    found = await session.execute(
+        select(ProductSubcategory.id).where(
+            ProductSubcategory.is_deleted.is_(False),
+            or_(ProductSubcategory.category_id == category_id, ProductSubcategory.category_id.is_(None)),
+        ).limit(1)
+    )
+    return found.first() is not None
+
+
+async def line_classification_problems(
+    session: AsyncSession, purchase: Purchase, tagged: dict[int, tuple[int, Decimal]] | None = None,
+) -> list[str]:
+    """Every line of a posted purchase needs a Category, a Subcategory belonging to that
+    Category, and a Section. Checked when posting and on every amendment
+    (``posted_state_problems``); a draft may still be saved without them.
+
+    The one exception: once pieces are tagged from a line, its Category and Subcategory are
+    locked (``LINE_IDENTITY``; ``reconcile`` refuses any change), so a historical tagged line
+    posted without one can never be corrected. That missing, unchanged, locked field is not
+    reported, and neither is the Category/Subcategory match of such a line. Section is never
+    locked, so it is always required. New and untagged lines get no exception."""
+    tagged = tagged or {}
+    problems: list[str] = []
+    for it in purchase.active_items:
+        locked = it.id is not None and tagged.get(it.id, (0, _ZERO))[0] > 0
+        for f, name in LINE_REQUIRED:
+            if getattr(it, f) or (locked and f in LINE_IDENTITY):
+                continue
+            problem = f"Line {it.line_no}: {name} is required"
+            if f == "subcategory_id" and it.category_id and not await _has_subcategories(session, it.category_id):
+                category = await session.get(ProductCategory, it.category_id)
+                problem += (f" (Category '{category.name if category else it.category_id}' has no subcategories: "
+                            f"add one under {SUBCATEGORY_MASTER})")
+            problems.append(problem)
+        if not locked and it.category_id and it.subcategory_id:
+            sub = await session.get(ProductSubcategory, it.subcategory_id)
+            if sub is not None and sub.category_id is not None and sub.category_id != it.category_id:
+                problems.append(f"Line {it.line_no}: Subcategory '{sub.name}' does not belong to the selected Category")
+    return problems
+
+
 PAYMENT_MODE_REQUIRED = "Payment Mode is required for Cash and Carry purchases"
 
 
@@ -824,10 +874,14 @@ def payment_mode_problems(purchase: Purchase) -> list[str]:
     return []
 
 
-async def posted_state_problems(session: AsyncSession, purchase: Purchase) -> list[str]:
+async def posted_state_problems(
+    session: AsyncSession, purchase: Purchase, tagged: dict[int, tuple[int, Decimal]] | None = None,
+) -> list[str]:
     """Every rule a POSTED purchase must satisfy, checked on its current (in-memory)
     state with derived figures already recomputed. Shared by posting and amendment, so
-    an amendment can never leave a posted purchase in a state posting would refuse."""
+    an amendment can never leave a posted purchase in a state posting would refuse.
+    ``tagged`` (amendments) is what is tagged from each line, for the locked-field exception
+    of ``line_classification_problems``."""
     problems: list[str] = []
     if not purchase.dealer_id:
         problems.append("Dealer is required")
@@ -857,8 +911,6 @@ async def posted_state_problems(session: AsyncSession, purchase: Purchase) -> li
             if Decimal(it.purity or 0) <= 0:
                 problems.append(f"Line {it.line_no}: Purity % is required")
         problems.extend(pricing.line_pricing_problems(it))
-        if not it.category_id:
-            problems.append(f"Line {it.line_no}: Category is required")
         if Decimal(it.net_wt or 0) > Decimal(it.gross_wt or 0):
             problems.append(f"Line {it.line_no}: Net Wt cannot be more than Gross Wt")
         if Decimal(it.purity or 0) > 100:
@@ -870,6 +922,7 @@ async def posted_state_problems(session: AsyncSession, purchase: Purchase) -> li
             hsn = await session.get(HsnCode, it.hsn_id)
             if hsn is not None and hsn.product_type_id not in (None, purchase.product_type_id):
                 problems.append(f"Line {it.line_no}: HSN does not belong to the selected Product Type")
+    problems.extend(await line_classification_problems(session, purchase, tagged))
     # The stored value was checked when it was saved; a historical legacy type stays valid.
     problems.extend(pricing.adjust_type_problems(purchase, kept=purchase.txn_adjust_type))
     if purchase.is_settlement:
@@ -914,12 +967,14 @@ async def validate_for_posting(session: AsyncSession, purchase: Purchase) -> Non
         raise ValidationError("Cannot post this purchase: " + "; ".join(problems) + ".")
 
 
-async def validate_amended_state(session: AsyncSession, purchase: Purchase) -> None:
+async def validate_amended_state(
+    session: AsyncSession, purchase: Purchase, tagged: dict[int, tuple[int, Decimal]] | None = None,
+) -> None:
     """The purchase as it WOULD BE after the amendment (lines reconciled, figures
     recomputed, nothing logged or propagated yet) must still be a valid posted
     purchase. Raising here leaves nothing behind: the caller's transaction is never
     committed, so the purchase, its lines, its pieces and its history stay as they were."""
-    problems = await posted_state_problems(session, purchase)
+    problems = await posted_state_problems(session, purchase, tagged)
     if problems:
         raise ValidationError("Cannot amend this purchase: " + "; ".join(problems) + ".")
 

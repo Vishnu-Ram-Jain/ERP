@@ -3,7 +3,7 @@ import uuid
 
 import pytest
 
-from tests._required import dealer_required
+from tests._required import dealer_required, line_classification
 from tests._idem import tag_headers
 
 pytestmark = pytest.mark.asyncio
@@ -26,8 +26,6 @@ async def _ensure_dealer(client, h) -> int:
 async def _make_purchase(client, h, *, pcs=10, gross="100.000"):
     types = (await client.get("/api/product-types", headers=h)).json()
     silver = next(t["id"] for t in types if t["name"] == "Silver")
-    cats = (await client.get("/api/product-categories", headers=h)).json()
-    subs = (await client.get("/api/product-subcategories", headers=h)).json()
     dealer = await _ensure_dealer(client, h)
     payload = {
         "invoice_no": f"INV-TAG-{uuid.uuid4().hex[:8]}", "dealer_id": dealer, "product_type_id": silver,
@@ -35,9 +33,8 @@ async def _make_purchase(client, h, *, pcs=10, gross="100.000"):
         "cr_days": 0, "transaction_date": "2026-02-02", "credit_date": "2026-02-02",
         "txn_adjust_type": "Pure Wt With Mc(Value)", "tds_applicable_amt": "0",
         "items": [{
-            # a subcategory must belong to its category
-            "category_id": (subs[0]["category"] or {}).get("id") or cats[0]["id"] if subs else cats[0]["id"],
-            "subcategory_id": subs[0]["id"] if subs else None,
+            # Category, its Subcategory and a Section: required to post
+            **await line_classification(client, h),
             "pcs": pcs, "gross_wt": gross, "net_wt": "0", "purity": "92.5",
             "calc_type": "Touch in %", "touch_pct": "92.5", "rate_per_gram": "90",
         }],
