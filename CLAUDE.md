@@ -41,7 +41,7 @@ backend/app/core/        config, database, security (JWT), exceptions (error env
 backend/app/common/      money rounding, row locking, list-query engine, reference validation, UTC type
 backend/app/auth|rbac|audit/   login/refresh/me, roles+permissions, audit log
 backend/app/modules/<m>/ models.py · schemas.py · service.py · router.py  (purchases also: pricing.py, lifecycle.py)
-backend/alembic/versions/      migrations (single head: c7e2f4a9b1d5)
+backend/alembic/versions/      migrations (single head: d4b8e2f6a1c3)
 frontend/src/core/       API client (JWT refresh), auth context, money helpers
 frontend/src/features/<m>/     pages + api.ts (TanStack Query hooks) + pure rule modules (unit-tested)
 ```

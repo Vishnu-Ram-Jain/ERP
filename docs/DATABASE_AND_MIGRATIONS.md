@@ -42,7 +42,7 @@ database.** No database file, backup or business record is ever committed.
 | product_types | `product_types` | 12 metals/types (Silver, Silver Articles, Gold, …). Unique name |
 | metal_rates | `purities`, `daily_rates` | `purities` → product_types (unique type+value); `daily_rates` unique (purity_id, rate_date) |
 | product meta | `product_categories`, `product_subcategories`, `product_specifications`, `product_labels`, `product_sections`, `metal_standards`, `hsn_codes`, `taxes` | `hsn_codes` → product_types and → taxes; `product_sections.floor_id` → lookup; `taxes` has `tax_type` (IGST/CGST/SGST), `rate`, `purpose` |
-| purchases | `purchases`, `purchase_items`, `purchase_change_logs` | See §4 |
+| purchases | `purchases`, `purchase_items`, `purchase_change_logs`, `purchase_payments` | See §4 |
 | inventory | `products`, `inventory_tag_requests` | `products.tag_number` unique; `products.purchase_item_id` → purchase_items; `inventory_tag_requests.idempotency_key` unique |
 
 ## 4. Purchase, inventory and ledger relationships
@@ -56,6 +56,7 @@ erDiagram
     taxes ||--o{ purchases : "tax_detail_id / tax_detail_sgst_id"
     purchases ||--o{ purchase_items : "purchase_id"
     purchases ||--o{ purchase_change_logs : "purchase_id"
+    purchases ||--o{ purchase_payments : "purchase_id"
     purchase_items ||--o{ products : "purchase_item_id"
     purchase_items ||--o{ inventory_tag_requests : "purchase_item_id"
     purchase_items }o--|| product_categories : "category_id"
@@ -98,7 +99,8 @@ ones.
 
 ## 5. Migration chain
 
-Single linear chain. Head: **`c7e2f4a9b1d5`**.
+Single linear chain. Head: **`d4b8e2f6a1c3`** (on `feature/friend-development`; `c7e2f4a9b1d5` on the integration branch until
+it is merged).
 
 | # | Revision | Purpose |
 |---|---|---|
@@ -116,6 +118,7 @@ Single linear chain. Head: **`c7e2f4a9b1d5`**.
 | 12 | `f2c8a4e6b1d3` | `products.transaction_type` |
 | 13 | `a9d4e1c7f3b2` | `inventory_tag_requests` (idempotency) |
 | 14 | `c7e2f4a9b1d5` | **Settlement rules + dealer ledger**: additive only; nothing is backfilled or recalculated; every existing purchase keeps `calc_version = NULL` |
+| 15 | `d4b8e2f6a1c3` | **`purchase_payments`** (split payments of Cash and Carry purchases, 2026-12-08): one new table, additive only. Columns `purchase_id` (FK), `line_no`, `mode`, `amount` NUMERIC(14,2) with check `amount >= 0`, `reference` (≤ 60), plus the timestamp, audit and soft-delete mixins. Partial unique index `ux_purchase_payments_active_mode` on (`purchase_id`, `mode`) where not deleted. No backfill: a purchase recorded with a single `payment_mode` keeps it. Downgrade drops the table (and the payments recorded since) |
 
 Every model module must be imported in `backend/alembic/env.py`, or autogenerate will not see it (the ledger was added there).
 `env.py` uses `render_as_batch=True` (needed for SQLite ALTERs) and `compare_type=True`, and reads the URL from the app settings.

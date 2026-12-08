@@ -13,7 +13,7 @@ Labels: **Implemented** (code + automated tests) · **Manually verified** (the o
 | GitHub repository | Private repository on GitHub (access by invitation) |
 | Integration branch | `feature/purchase-settlement-manual-qa` @ `d949667` "feat(purchases): implement settlement calculations and dealer ledger" |
 | `master` | README-only initial commit `8c36469` (not the code baseline) |
-| Alembic head | `c7e2f4a9b1d5` (single head) |
+| Alembic head | `c7e2f4a9b1d5` (single head) on the integration branch; `d4b8e2f6a1c3` on `feature/friend-development` (split payments, not merged) |
 | Not on GitHub, by owner decision | `.env`, `silvix.db` and backups, `backend/qa/reports/evidence/`, `backend/qa/dataset/`, `backend/tests/test_dataset_script.py`, uploads |
 | Published history | Rewritten before publication to exclude QA evidence; differs from the owner's older local `master` |
 
@@ -30,8 +30,9 @@ Labels: **Implemented** (code + automated tests) · **Manually verified** (the o
 | PUR-029 duplicate invoice, INV-015 Purchase Rate, GM-012 overweight block | Implemented | Approved for commit 2026-12-02 |
 | **Purchase settlement rules** (Txn Adjust Type mapping, purchase-level tax, Charges As Wt, Piece Value, TDS, Round Off, rounding, Cash and Carry, withdrawn types, hallmark/Stone exclusion) | Implemented; automated tests pass | Approved for publication 2026-12-05; **owner's manual test Pending** |
 | **Dealer ledger** (append-only, Credit only, reversals, dealer change, Dealer CR/DR card) | Implemented; automated tests pass | Approved for publication 2026-12-05; **owner's manual test Pending** |
-| Cash and Carry requires a Payment Mode to post or amend (2026-12-06) | Implemented on `feature/friend-development`; automated tests pass; **not merged** | Owner confirmation and review Pending |
-| Purchase lines require Category, Subcategory and Section to post or amend (historical tagged-line exception) (2026-12-08) | Implemented on `feature/friend-development`; automated tests pass; **not merged** | Owner confirmation and review Pending |
+| Cash and Carry requires a Payment Mode to post or amend (2026-12-06) | Superseded by split payments (2026-12-08) | Owner confirmed 2026-12-08 |
+| Purchase lines require Category, Subcategory and Section to post or amend (historical tagged-line exception) (2026-12-08) | Implemented on `feature/friend-development`; automated tests pass; **not merged** | Owner confirmed 2026-12-08; review Pending |
+| **Cash and Carry split payments** (one row per mode, total = Net Payable to post or amend, derived Payment Mode, amendment history; table `purchase_payments`, migration `d4b8e2f6a1c3`) (2026-12-08) | Implemented on `feature/friend-development`; automated tests pass; checked by hand on a scratch database; **not merged** | Owner approved 2026-12-08; owner's manual test Pending |
 | Inventory: receipt tagging, read-only list, asset details, Find the Asset, void, Non-Tag Entry | Implemented | Committed (no dated sign-off recorded) |
 | Horizontal navigation | Implemented | Approved for commit 2026-11-19 |
 
@@ -40,7 +41,8 @@ owner manual testing. The repository records no item as **Manually verified** by
 (2026-09-30, 2026-10-04, 2026-11-30) are documented in the reports listed in [TESTING_AND_QA.md §7](TESTING_AND_QA.md#7-qa-scripts-and-reports-in-the-repository-historical).
 
 Automated results: backend 544 passed, 1 skipped (PostgreSQL-only); frontend 118 passed; type-check and build pass
-([TESTING_AND_QA.md](TESTING_AND_QA.md)).
+([TESTING_AND_QA.md](TESTING_AND_QA.md)). On `feature/friend-development` with split payments (2026-12-08): backend 601
+passed, 1 skipped; frontend 132 passed; type-check and build pass.
 
 ## 3. Next: manual testing (Pending)
 

@@ -67,7 +67,7 @@ then post." (`lifecycle.validate_for_posting`). The form shows a historical draf
 3. **Bill Value / Charges (historical)**: shown read-only, only for historical purchases.
 4. **Tax / Payment**: Tax Basis ("Tax on Whole Purchase" / "Tax Only on Other Charges") · Tax Type (IGST / CGST + SGST) ·
    Tax Details (IGST row or CGST row) · Tax Details (SGST) · Tax (component amounts) · Tax Base · Monetary Settlement ·
-   Round Off · TCS Collected · Payment Mode (\* for Cash and Carry) · Remark.
+   Round Off · TCS Collected · Payment Mode (Credit only) · Remark · **Payments** (Cash and Carry only, see below).
 5. **TDS Details**: TDS Applicable Amt (entered by the user; nothing pre-fills it) · Slab in % · TDS Amount · Net Payable.
 6. **Dealer CR/DR Details**: Opening Value/Metal · Previous Value/Metal · Curr. Txn Value/Metal · Added to Balance / Added
    Metal · Bal Value / Bal Metal (see [DEALER_LEDGER_AND_ACCOUNTING.md §6](DEALER_LEDGER_AND_ACCOUNTING.md#6-dealer-crdr-details-on-the-purchase-form)).
@@ -87,12 +87,35 @@ Additional TX". They are never offered for a new choice. A purchase that already
 Date are disabled. On every save (create, draft edit, amendment) the server stores Cr.Days = 0 and Credit Date = Transaction
 Date, whatever was sent. If the user switches back to Credit, the form restores the values typed earlier.
 
-**Payment Mode for Cash and Carry** (`lifecycle.payment_mode_problems`, `purchaseRules.paymentModeProblem`): the label
-shows "Payment Mode \*" while the Business Model is Cash and Carry. A Cash and Carry purchase cannot be **posted** or
-**amended** without a Payment Mode (missing, empty or blank): "Payment Mode is required for Cash and Carry purchases".
-The server enforces it in `posted_state_problems` (so a direct API call is refused too); the form refuses Save & Post and
-Save Amendment, highlights the field and keeps every input. A draft can still be saved without one. Credit keeps it
-optional. Cancellation does not check it. Nothing is pre-selected.
+**Split payments for Cash and Carry** (2026-12-08; table `purchase_payments`; `lifecycle.reconcile_payments`,
+`lifecycle.payment_problems`, `purchaseRules.paymentProblems`). For Cash and Carry the single Payment Mode dropdown is
+replaced by a **Payments** section: rows of Payment Mode (Cash, Bank Transfer, UPI, Cheque; a mode already used is not
+offered again), Amount (2 decimals) and an optional Reference (UTR / UPI ref / cheque no, ≤ 60 characters), with Add Payment
+and Remove Payment. Below it: Net Payable, Total Paid, Remaining (or **Overpaid**, in red) and the derived Payment Mode.
+
+- Choosing a mode fills an **empty** amount with what the other rows leave unpaid; the user may edit it. An entered amount is
+  never changed automatically, also when Net Payable changes (the balance is recalculated instead).
+- **Posting and amending** need every amount > 0 and the total equal to Net Payable (after TDS) exactly:
+  "Payments total 5000.00 but Net Payable is 15000.00: 10000.00 still to be paid" / "… 500.00 overpaid".
+  "Payment 2 (UPI): amount must be greater than 0". Net Payable 0.00 needs no row: "No payments are needed: Net Payable is
+  0.00. Remove the payment rows". The server enforces it in `posted_state_problems`; the form refuses Save & Post and Save
+  Amendment and keeps every input. A **draft** may be saved incomplete. A row with an amount but no mode blocks every save.
+- `purchases.payment_mode` of a Cash and Carry purchase is **derived**: its one mode, "Split" for two or more, or blank. A
+  value sent by a client is ignored. The Purchase List shows it in an optional **Payment Mode** column.
+- **API:** `payments: [{mode, amount, reference}]` on create, draft edit and amendment. Omitted = keep the stored rows; `[]` =
+  remove them. Rows are matched by mode: updated in place, added (next `line_no`), or soft-deleted; never recreated. The
+  detail returns `payments`, `payments_total`, `payment_balance`, `payment_status` (`not_applicable`, `not_required`,
+  `complete`, `incomplete`, `overpaid`) and `recorded_payment_mode`.
+- **Credit** is unchanged: an optional single Payment Mode ("Credit" still offered) and no payments. Switching a purchase with
+  payments to Credit asks for confirmation in the form and then sends `payments: []`; without it the server refuses
+  ("remove the payments … before switching to Credit"). Switching to Cash and Carry starts with one empty payment row.
+- **Recorded before split payments**: a Cash and Carry purchase posted with a single Payment Mode and no payment rows keeps it
+  (`recorded_payment_mode`). The form shows a notice; on amendment a valid recorded mode is pre-filled for the full Net
+  Payable, to be checked; a recorded "Credit" or blank must be entered again. Nothing is migrated.
+- **Amendments** log every payment change with the reason: `Payment (UPI)` 10000.00 → 9000.00 (`update`), added
+  (`add_payment`, e.g. "Bank Transfer 700.00 (ref NEFT 9921)"), removed (`remove_payment`), reference changes, and the
+  derived Payment Mode.
+- **Cancellation** keeps the payment rows. **No dealer ledger effect**: Cash and Carry still posts no entry.
 
 ## 4. Received Metal Details (lines)
 
@@ -328,8 +351,9 @@ post entries. Full details and examples: [DEALER_LEDGER_AND_ACCOUNTING.md](DEALE
 |---|---|---|
 | Settlement mapping, tax basis/type, line-tax refusal, Pure Wt / Charges As Wt rules, hallmark fields, Bill Value section, Round Off, Summary separation, weight rounding, metal value from the rounded weight, historical compatibility | `test_purchase_settlement.py` (32 tests) | `purchaseRules.test.ts` |
 | Purchase-purpose tax rows, CGST = SGST, TDS limits | `test_purchase_tax_master_and_tds.py` (10) | `purchaseRules.test.ts` |
-| Dealer ledger | `test_dealer_ledger.py` (11) | `purchaseRules.test.ts` (Cr/Dr display) |
-| Cash and Carry (credit period, Payment Mode), withdrawn adjust types | `test_purchase_header_rules.py` (29) | `purchaseRules.test.ts` |
+| Dealer ledger | `test_dealer_ledger.py` (14) | `purchaseRules.test.ts` (Cr/Dr display) |
+| Cash and Carry (credit period, payments required), withdrawn adjust types | `test_purchase_header_rules.py` (30) | `purchaseRules.test.ts` |
+| Cash and Carry split payments (drafts, posting, amounts, modes, Net Payable 0, TDS, Credit switch, reconciliation by mode, amendments and history, recorded single mode, cancellation) | `test_purchase_payments.py` (24) | `purchaseRules.test.ts` |
 | Transaction Type (Piece/gm/legacy) | `test_purchase_transaction_type.py` (22) | — |
 | Required line Category / Subcategory / Section, historical tagged-line exception | `test_purchase_line_classification.py` (17) | `purchaseRules.test.ts` |
 | Lifecycle, amendment field rules, terminal state, reasons, R6 | `test_purchase_lifecycle.py`, `test_purchase_amendment_validation.py`, `test_purchase_terminal_state.py`, `test_purchase_reason_validation.py` | — |
@@ -353,13 +377,14 @@ create a dealer (Dealer → Dealer Details → Add) and, for the CR/DR checks, g
 | 6 | Bill Value / Bill Value With Tax | Total Cost = Gross Value; With Tax requires Tax Details; Bill Value refuses any tax |
 | 7 | Tax | Only Purchase rows listed; CGST 1.5 pre-selects SGST 1.5; Whole Purchase vs Other Charges Only changes Tax Base (metal and Piece Value excluded) |
 | 8 | TDS | Equal to the Monetary Settlement → posts with Net Payable 0.00; above it → warning and posting refused; any TDS on Pure Wt / Charges As Wt with no money → refused |
-| 9 | Cash and Carry | Cr.Days / Credit Date disabled; "Payment Mode \*"; Save Draft works without a Payment Mode, Save & Post and Save Amendment are refused with "Payment Mode is required for Cash and Carry purchases." and the field is highlighted; switching to Credit removes the requirement; after posting, the dealer's Bal Value/Metal does not change |
+| 9 | Cash and Carry | Cr.Days / Credit Date disabled; the Payment Mode dropdown is replaced by the Payments section; Save Draft works without payments, Save & Post and Save Amendment are refused while the payments do not equal Net Payable; after posting, the dealer's Bal Value/Metal does not change |
 | 10 | Credit: post → amend → cancel | Each step moves Bal Value / Bal Metal; changing the dealer on an amendment moves the balance between dealers; cancel returns it to the previous balance |
 | 11 | Hallmark / Current Rate | Not editable on new purchases; the API refuses non-zero values |
 | 12 | Duplicate invoice for the same dealer | Failed dialog "<invoice> - Invoice Already Generated. Try Another"; a different dealer accepts it |
 | 13 | Historical purchase (owner's database only) | Original Summary and the read-only Bill Value card; no ledger effect |
 | 14 | Historical draft (owner's database only) | Saving it applies the current rules; posting before saving is refused |
 | 15 | Required line fields | Headers show "Category \*", "Subcategory \*", "Section \*"; Save Draft works with empty cells; Save & Post / Save Amendment are refused, the warning lists "Row N: … is required" and the empty cells are outlined in red; changing the Category clears a Subcategory of another Category; a Category with no subcategories shows "None set up" and points to Products > Master Data > Subcategory |
+| 16 | Split payments (Cash and Carry, Net Payable 15000.00) | Add Payment, choose Cash → amount 15000.00; change it to 5000 → Remaining 10000.00; Add Payment: Cash is not offered, choose UPI → 10000.00, Payment Mode "Split"; UPI 10500 → "Overpaid 500.00" in red and Save & Post refused, Save Draft works; correct it and post → the list shows "Split"; amend the amounts → the Change History lists "Payment (Cash)" and "Payment (UPI)"; switching to Credit asks for confirmation ("Keep Cash and Carry" changes nothing) |
 
 ## 13. Known edge cases and limitations
 

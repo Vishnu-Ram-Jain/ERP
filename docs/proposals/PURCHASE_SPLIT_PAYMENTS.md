@@ -1,8 +1,12 @@
 # Proposal: Split payments for Cash and Carry purchases (Change 2)
 
-**Status:** Design for owner review. **Not implemented.** The schema part (a new table and a migration) needs Vishnu's
-explicit approval before any code is written (CLAUDE.md §6). Written 2026-12-08 against `feature/friend-development`
-(Alembic head `c7e2f4a9b1d5`).
+**Status:** **Implemented** on `feature/friend-development` (2026-12-08, not merged), after the product owner approved this
+design and the open decisions: an optional Reference per payment (≤ 60 characters); the Payment Mode a client sends for Cash
+and Carry is ignored (derived from the payments); a valid recorded single mode is pre-filled on amendment, a recorded
+"Credit" or blank must be re-entered; "Credit" stays offered for Credit purchases only. The current behaviour is described in
+[PURCHASE_MODULE.md](../PURCHASE_MODULE.md) (Split payments) and [DECISION_LOG.md](../DECISION_LOG.md); this file is kept as
+the design record. Written 2026-12-08 against `feature/friend-development` (Alembic head then `c7e2f4a9b1d5`; now
+`d4b8e2f6a1c3`).
 
 ## 1. What the shop asked for
 
