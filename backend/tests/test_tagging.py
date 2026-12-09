@@ -64,7 +64,7 @@ async def test_tag_creates_individual_items(client, admin_token):
         "receipt_no": p["receipt_no"], "purchase_item_id": line["purchase_item_id"],
         "product_type_id": st["product_type_id"], "category_id": line["category_id"],
         "subcategory_id": line["subcategory_id"],
-        "items": [{"gross_wt": "10.000"}, {"gross_wt": "9.500"}, {"gross_wt": "10.200"}],
+        "items": [{"gross_wt": "10.000", "sale_mc": "10"}, {"gross_wt": "9.500", "sale_mc": "10"}, {"gross_wt": "10.200", "sale_mc": "10"}],
     }
     r = await client.post("/api/inventory/tag", headers=tag_headers(h), json=body)
     assert r.status_code == 201, r.text
@@ -86,15 +86,15 @@ async def test_cannot_over_tag(client, admin_token):
             "category_id": line["category_id"], "subcategory_id": line["subcategory_id"]}
     # tag 4 of 5
     r1 = await client.post("/api/inventory/tag", headers=tag_headers(h),
-                           json={**base, "items": [{"gross_wt": "1"} for _ in range(4)]})
+                           json={**base, "items": [{"gross_wt": "1", "sale_mc": "10"} for _ in range(4)]})
     assert r1.status_code == 201
     # try 2 more -> only 1 pending -> 409
     r2 = await client.post("/api/inventory/tag", headers=tag_headers(h),
-                           json={**base, "items": [{"gross_wt": "1"}, {"gross_wt": "1"}]})
+                           json={**base, "items": [{"gross_wt": "1", "sale_mc": "10"}, {"gross_wt": "1", "sale_mc": "10"}]})
     assert r2.status_code == 409, r2.text
     # exactly 1 more is allowed -> pending 0
     r3 = await client.post("/api/inventory/tag", headers=tag_headers(h),
-                           json={**base, "items": [{"gross_wt": "1"}]})
+                           json={**base, "items": [{"gross_wt": "1", "sale_mc": "10"}]})
     assert r3.status_code == 201
     assert r3.json()["line"]["pending_qty"] == 0
 
@@ -108,7 +108,7 @@ async def test_weight_overage_is_rejected(client, admin_token):
     r = await client.post("/api/inventory/tag", headers=tag_headers(h), json={
         "receipt_no": p["receipt_no"], "purchase_item_id": line["purchase_item_id"],
         "category_id": line["category_id"], "subcategory_id": line["subcategory_id"],
-        "items": [{"gross_wt": "20.000"}, {"gross_wt": "20.000"}],
+        "items": [{"gross_wt": "20.000", "sale_mc": "10"}, {"gross_wt": "20.000", "sale_mc": "10"}],
     })
     assert r.status_code == 409, r.text
     assert r.json()["code"] == "tag_weight_exceeded"
@@ -130,7 +130,7 @@ async def test_asset_lookup_by_tag(client, admin_token):
     res = (await client.post("/api/inventory/tag", headers=tag_headers(h), json={
         "receipt_no": p["receipt_no"], "purchase_item_id": line["purchase_item_id"],
         "category_id": line["category_id"], "subcategory_id": line["subcategory_id"],
-        "items": [{"gross_wt": "5.0"}]})).json()
+        "items": [{"gross_wt": "5.0", "sale_mc": "10"}]})).json()
     tag = res["created"][0]["tag_number"]
     asset = await client.get(f"/api/inventory/asset/{tag}", headers=h)
     assert asset.status_code == 200, asset.text

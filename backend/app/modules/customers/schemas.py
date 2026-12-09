@@ -19,7 +19,7 @@ class CustomerBase(BaseModel):
     customer_type_id: int | None = None
     is_chit_customer: bool = False
 
-    address: str = Field(min_length=1)
+    address: str = ""          # optional (Phase 3, item 6); Pincode stays mandatory
     pincode: str = Field(min_length=1, max_length=10)
     city: str = ""
     state: str = ""
@@ -120,3 +120,18 @@ class PagedCustomers(BaseModel):
 
 class SetActiveIn(BaseModel):
     is_active: bool
+
+
+class MobileCheckCustomer(BaseModel):
+    id: int
+    code: str
+    name: str
+    is_active: bool
+
+
+class MobileCheck(BaseModel):
+    """Whether a mobile number is free (Phase 3, item 7). ``customer`` names the holder
+    only for a user allowed to read customers."""
+    normalized: str | None
+    available: bool
+    customer: MobileCheckCustomer | None = None

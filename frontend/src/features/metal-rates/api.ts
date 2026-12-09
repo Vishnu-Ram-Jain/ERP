@@ -58,6 +58,9 @@ export function useLiveRates({ enabled = true }: { enabled?: boolean } = {}) {
 /** The permission codes GET /metal-rates/live accepts (backend READ dependency). */
 export const RATE_READ_PERMS = ["metal_rate:read", "metal_rate:manage"];
 
+/** The Silver Rate screen (Rates > Silver Rate). */
+export const SILVER_RATE_PATH = "/metal-rates";
+
 /** Save the day's single manual rate (99.9 purity, per gram); the backend calculates the rest. */
 export function useSetBaseRate() {
   const qc = useQueryClient();
@@ -83,5 +86,33 @@ export function useRatePreview(baseRate: string | null) {
     enabled: baseRate !== null,
     staleTime: 60_000,
     placeholderData: (prev) => prev,
+  });
+}
+
+/** One stored rate of one purity (GET /metal-rates/history). */
+export interface RateHistoryRow {
+  rate_date: string;
+  rate_per_gram: string;
+}
+
+export interface RateHistoryQuery {
+  purity_id: number;
+  date_from: string;
+  date_to: string;
+}
+
+/** Stored rates of one purity, newest first (Rate History, Phase 3 item 2). */
+export async function fetchRateHistory(q: RateHistoryQuery): Promise<RateHistoryRow[]> {
+  const params: Record<string, string | number> = { purity_id: q.purity_id };
+  if (q.date_from) params.date_from = q.date_from;
+  if (q.date_to) params.date_to = q.date_to;
+  return (await api.get<RateHistoryRow[]>("/metal-rates/history", { params })).data;
+}
+
+export function useRateHistory(q: RateHistoryQuery | null) {
+  return useQuery({
+    queryKey: ["metal-rates", "history", q],
+    queryFn: () => fetchRateHistory(q!),
+    enabled: q !== null,
   });
 }

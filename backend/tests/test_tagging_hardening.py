@@ -41,7 +41,7 @@ def _piece_body(p, qty, line_idx=0):
 
 def _gm_body(p, grams, line_idx=0):
     return {"receipt_no": p["receipt_no"], "purchase_item_id": p["items"][line_idx]["id"],
-            "items": [{"gross_wt": g} for g in grams]}
+            "items": [{"gross_wt": g, "sale_mc": "10"} for g in grams]}
 
 
 async def _tag(client, h, body, key=None):

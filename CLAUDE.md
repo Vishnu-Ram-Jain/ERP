@@ -23,8 +23,8 @@ Detailed explanations are in `docs/`, linked below.
 Silvix is a custom ERP for a single-branch **silver jewellery shop** (branch "Manikonda", code `M`), replacing the shop's old
 ERP ("Zinger"). It is used by the shop Admin and employees only; there is no customer or dealer login. Money is INR, weights
 are grams. Built so far: auth and RBAC, employees, customers, dealers (suppliers), product master data, daily silver rates,
-**dealer purchases** (draft → posted → amended/cancelled, with settlement rules and a dealer ledger), and **receipt-based
-inventory tagging**. Sales, the Dealer Transaction (payment/settlement) screen, and many other screens are not built yet.
+**dealer purchases** (draft → posted → amended/cancelled, with settlement rules and a dealer ledger), **receipt-based
+inventory tagging** (Tag and Multi-tag) and a read-only **dashboard summary**. Sales, the Dealer Transaction (payment/settlement) screen, and many other screens are not built yet.
 Details: [docs/PROJECT_OVERVIEW.md](docs/PROJECT_OVERVIEW.md).
 
 ## 3. Stack and layout
@@ -41,7 +41,7 @@ backend/app/core/        config, database, security (JWT), exceptions (error env
 backend/app/common/      money rounding, row locking, list-query engine, reference validation, UTC type
 backend/app/auth|rbac|audit/   login/refresh/me, roles+permissions, audit log
 backend/app/modules/<m>/ models.py · schemas.py · service.py · router.py  (purchases also: pricing.py, lifecycle.py)
-backend/alembic/versions/      migrations (single head: f6d2b8e4a7c1 on feature/purchase-improvements-2)
+backend/alembic/versions/      migrations (single head: b8d4f0e2c6a3 on feature/phase3-improvements)
 frontend/src/core/       API client (JWT refresh), auth context, money helpers
 frontend/src/features/<m>/     pages + api.ts (TanStack Query hooks) + pure rule modules (unit-tested)
 ```
@@ -82,6 +82,12 @@ Workflow details: [docs/DEVELOPMENT_WORKFLOW.md](docs/DEVELOPMENT_WORKFLOW.md).
   them).
 - **Inventory**: tagged inventory is read-only. Tagged qty ≤ purchased qty, and tagged gross weight ≤ purchased gross weight
   (zero tolerance). Tagging needs an `Idempotency-Key`. Wrong pieces are voided (with a reason), never edited.
+  Phase 3 (2026-12-09): each piece has a Purchase MC and a **Sale MC** (required > 0 when tagged or entered directly, same MC Type; stored with
+  an internal `net_sale_mc`) and its **own Category / Subcategory / Section** (default: the purchase line's; the line is not
+  changed; the Tag Number follows the piece's Subcategory). Multi-tag (gm and Piece lines) is one tagging request.
+- **Customers**: mobile numbers are unique among non-deleted customers, compared in a normalised 10-digit form
+  (`customers/mobile.py`, migration `a7c3e9d1b5f2`). Address is optional; Pincode is required.
+- **Wording**: the purchase number is shown to users as **Purchase ID** (column `receipt_no` and the API are unchanged).
 - **Backend is authoritative.** Frontend rule modules (e.g. `purchaseRules.ts`) mirror the backend for display and early
   warnings. A rule change must be made in both places, with tests in both.
 - **Soft delete everywhere.** Business rows are never hard-deleted.

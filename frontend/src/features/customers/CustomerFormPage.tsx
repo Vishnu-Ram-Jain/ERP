@@ -22,7 +22,9 @@ import dayjs from "dayjs";
 import { api, errorMessage } from "@/core/api";
 import { LookupSelect } from "@/components/LookupSelect";
 import { LOOKUP } from "@/features/lookups/api";
-import { useCreateCustomer, useCustomer, useUpdateCustomer } from "./api";
+import { useCreateCustomer, useCustomer, useMobileCheck, useUpdateCustomer } from "./api";
+import { isCheckableMobile, mobileTakenMessage } from "./mobile";
+import { useDebouncedValue } from "@/core/useDebouncedValue";
 
 const { Title } = Typography;
 
@@ -38,6 +40,14 @@ export function CustomerFormPage() {
   const { data: customer, isLoading } = useCustomer(customerId);
   const create = useCreateCustomer();
   const update = useUpdateCustomer(customerId ?? 0);
+
+  // Phase 3, item 7: tell the user while typing if another customer already has the number.
+  // Debounced; the query key holds the number, so only the latest answer is ever shown.
+  const typedMobile: string | undefined = Form.useWatch("mobile", form);
+  const debouncedMobile = useDebouncedValue((typedMobile ?? "").trim(), 400);
+  const mobileCheck = useMobileCheck(isCheckableMobile(debouncedMobile) ? debouncedMobile : null, customerId);
+  const checkIsCurrent = debouncedMobile === (typedMobile ?? "").trim();
+  const mobileTaken = checkIsCurrent && mobileCheck.data && !mobileCheck.data.available ? mobileCheck.data : null;
 
   const initialValues = customer
     ? {
@@ -74,6 +84,10 @@ export function CustomerFormPage() {
   }
 
   async function onFinish(values: Record<string, unknown>) {
+    if (mobileTaken) {
+      message.error(mobileTakenMessage(mobileTaken));
+      return;
+    }
     const payload = {
       ...values,
       dob: values.dob ? dayjs(values.dob as dayjs.Dayjs).format("YYYY-MM-DD") : null,
@@ -130,7 +144,14 @@ export function CustomerFormPage() {
               </Form.Item>
             </Col>
             <Col xs={24} md={8}>
-              <Form.Item name="mobile" label="Mobile" rules={[{ required: true }]}>
+              <Form.Item
+                name="mobile"
+                label="Mobile"
+                rules={[{ required: true }]}
+                validateStatus={mobileTaken ? "error" : undefined}
+                help={mobileTaken ? mobileTakenMessage(mobileTaken) : undefined}
+                extra={checkIsCurrent && mobileCheck.isFetching ? "Checking the mobile number…" : undefined}
+              >
                 <Input />
               </Form.Item>
             </Col>
@@ -155,7 +176,7 @@ export function CustomerFormPage() {
         <Card title="Address" style={{ marginBottom: 16 }}>
           <Row gutter={16}>
             <Col xs={24} md={12}>
-              <Form.Item name="address" label="Address" rules={[{ required: true }]}>
+              <Form.Item name="address" label="Address">
                 <Input.TextArea rows={2} />
               </Form.Item>
             </Col>

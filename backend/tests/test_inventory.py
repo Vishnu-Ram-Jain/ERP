@@ -108,4 +108,4 @@ async def test_direct_entry_cannot_claim_a_receipt(client, admin_token):
     h = await _h(admin_token)
     r = await client.post("/api/inventory", headers=h,
                           json={"name": "Sneaky", "gross_wt": "1", "receipt_number": "M2627RMO0001"})
-    assert r.status_code == 422 and "Receipt Number" in r.json()["message"]
+    assert r.status_code == 422 and "Purchase ID" in r.json()["message"]   # Phase 3 wording

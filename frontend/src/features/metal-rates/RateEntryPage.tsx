@@ -16,6 +16,7 @@ import dayjs, { type Dayjs } from "dayjs";
 import { useAuth } from "@/core/auth";
 import { errorMessage } from "@/core/api";
 import { type DailyRateRow, useDailyRates, useRatePreview, useSetBaseRate } from "./api";
+import { RateHistory } from "./RateHistory";
 
 /** A positive rupee amount with at most two decimals (what the backend accepts). */
 const VALID_RATE = /^\d{1,12}(\.\d{1,2})?$/;
@@ -120,7 +121,7 @@ export function RateEntryPage() {
       >
         <div>
           <Typography.Title level={3} style={{ marginBottom: 2 }}>
-            Silver Rates
+            Silver Rate
           </Typography.Title>
           <Typography.Text type="secondary">
             Enter the day's rate for 99.9 silver. Every other purity is calculated automatically
@@ -223,6 +224,8 @@ export function RateEntryPage() {
           cannot be edited individually.
         </Typography.Paragraph>
       </Card>
+
+      <RateHistory />
     </div>
   );
 }

@@ -83,6 +83,11 @@ class Product(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, Base):
     net_mc: Mapped[Decimal] = mapped_column(_MONEY, default=Decimal("0"))
     mc: Mapped[Decimal] = mapped_column(_MONEY, default=Decimal("0"))
     mc_type: Mapped[str] = mapped_column(String(10), default="/gm")
+    # Phase 3, item 9. ``mc`` above is shown as "Purchase MC". ``sale_mc`` is the making
+    # charge to sell at, in the same MC Type; 0 = not set (pieces tagged before Phase 3).
+    # ``net_sale_mc`` is its amount for this piece (like ``net_mc``): internal, not shown.
+    sale_mc: Mapped[Decimal] = mapped_column(_MONEY, default=Decimal("0"))
+    net_sale_mc: Mapped[Decimal] = mapped_column(_MONEY, default=Decimal("0"))
     wastage: Mapped[Decimal] = mapped_column(_WT, default=Decimal("0"))
     wastage_type: Mapped[str] = mapped_column(String(10), default="%")
     hm_charge: Mapped[Decimal] = mapped_column(_MONEY, default=Decimal("0"))

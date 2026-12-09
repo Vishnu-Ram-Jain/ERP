@@ -13,6 +13,7 @@ data. Commands are in [LOCAL_DEVELOPMENT_SETUP.md §6](LOCAL_DEVELOPMENT_SETUP.m
 | Frontend type-check + build | passed | `npm run build` |
 | `alembic check` on a fresh database | no differences between the models and the migrations | — |
 | **Purchase Improvements Phase 2** (`feature/purchase-improvements-2`, 2026-12-09, uncommitted at the time) | Backend **669 passed, 1 skipped**; frontend **157 passed**; type-check + build pass; `alembic check` clean at head `f6d2b8e4a7c1`; migration reconciliation **34/34 checks passed**; manual UI check of the four list screens on a scratch database | macOS, scratch databases only (§5, §6) |
+| **Phase 3** (`feature/phase3-improvements`, 2026-12-09, uncommitted at the time) | After the release review and the final MC Type decision: backend **733 passed, 1 skipped**; frontend **183 passed**; type-check + build pass; one Alembic head `b8d4f0e2c6a3`, `alembic check` clean; migrations upgraded, downgraded and re-upgraded on a fresh database and on a read-only copy of the owner's database (row hashes of every table, purchase totals, payments, ledger sums and Tag Numbers unchanged; integrity and foreign-key checks clean); manual UI check on a scratch database | macOS, scratch databases only |
 | **Owner's manual test of the settlement rules** | **Pending** | Checklist: [PURCHASE_MODULE.md §12](PURCHASE_MODULE.md#12-manual-testing-checklist) |
 
 The skipped backend test is `test_inventory_void_concurrency.py::test_postgres_cancel_refuses_when_a_lock_skipping_void_commits_mid_cancel`,
@@ -40,7 +41,7 @@ which needs PostgreSQL (§4). Any other skip or failure is new and must be inves
 Node's built-in runner. `npm test` compiles `tests/` with `tests/tsconfig.json` into `.test-build/` and runs the listed files:
 `purchaseRules`, `money`, `failedDialog`, `failedDialogContent`, `tagOperations`, `tagQuantity`, `tagWeight`,
 `nonTagValidation`, `assetDisplay`, `dealerBalance`, `xlsxExport` (the `.xlsx` writer: unzips the workbook and checks its XML),
-`listState` (remembered list state, filter parameters, date ranges). They test the **pure rule modules** (no browser, no React rendering apart from
+`listState` (remembered list state, filter parameters, date ranges), and for Phase 3 `rateHistory`, `customerMobile`, `typeAhead`, `tagRows` (Sale MC, per-piece classification, Multi-tag) and `dashboard` (periods, trend Estimate). They test the **pure rule modules** (no browser, no React rendering apart from
 `failedDialogContent`). A new test file must be added to the `test` script in `frontend/package.json`, or it will not run.
 
 When a backend rule is mirrored in the frontend (e.g. `purchaseRules.ts`), test both sides with the same example numbers.

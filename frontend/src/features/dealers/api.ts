@@ -1,6 +1,7 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/core/api";
 import { filterParams } from "@/core/listFilters";
+import { TYPE_AHEAD_LIMIT, suggestionLabel, uniqueSuggestions, type Suggestion } from "@/core/typeAhead";
 
 export interface LookupRef {
   id: number;
@@ -159,4 +160,10 @@ export function useDeleteDealer() {
     mutationFn: async (id: number) => (await api.delete(`/dealers/${id}`)).data,
     onSuccess: () => qc.invalidateQueries({ queryKey: ["dealers"] }),
   });
+}
+
+/** Dealer List and Purchase List > Contact Number type-ahead (Phase 3, item 8): "contact, dealer". */
+export async function suggestDealerContacts(q: string, signal: AbortSignal): Promise<Suggestion[]> {
+  const { data } = await api.get<PagedDealers>("/dealers", { params: { contact_number: q, page_size: TYPE_AHEAD_LIMIT }, signal });
+  return uniqueSuggestions(data.items.map((d) => ({ value: d.contact_number, label: suggestionLabel(d.contact_number, d.name) })));
 }

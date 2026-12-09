@@ -42,6 +42,11 @@ export function nonTagErrors(values: Record<string, unknown>): Record<string, st
   if (g) errors.gross_wt = g;
   const l = lessWtError(values.less_wt, values.gross_wt);
   if (l) errors.less_wt = l;
+  // Phase 3 (2026-12-09): Sale MC is required and > 0 on a new direct entry (server: same rule).
+  const sale = Number(values.sale_mc);
+  if (values.sale_mc === null || values.sale_mc === undefined || values.sale_mc === "" || !(sale > 0)) {
+    errors.sale_mc = "Sale MC is required and must be greater than 0.";
+  }
   return errors;
 }
 

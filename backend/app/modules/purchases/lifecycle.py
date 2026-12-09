@@ -240,7 +240,7 @@ def reconcile(
             if old is not None and fy_code(new) != fy_code(old):
                 raise ConflictError(
                     f"Transaction Date must stay in financial year {fy_code(old)} — "
-                    f"Receipt No {purchase.receipt_no} was issued in that year."
+                    f"Purchase ID {purchase.receipt_no} was issued in that year."
                 )
         changes.append(Change(f, old, new))
         setattr(purchase, f, new)
@@ -1148,7 +1148,7 @@ async def post(session: AsyncSession, purchase: Purchase, *, actor: int, receipt
     and never replaced — even if a caller skipped ``ensure_can``."""
     ensure_can(purchase, "post")
     if purchase.receipt_no:
-        raise ConflictError(f"Purchase #{purchase.id} already has Receipt No {purchase.receipt_no}.")
+        raise ConflictError(f"This purchase (internal record {purchase.id}) already has Purchase ID {purchase.receipt_no}.")
     purchase.receipt_no = receipt_no
     purchase.status = STATUS_POSTED
     purchase.posted_at = dt.datetime.now(dt.timezone.utc)

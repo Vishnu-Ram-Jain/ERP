@@ -75,7 +75,7 @@ async def test_tagging_classification_comes_from_purchase_line(client, admin_tok
     p70 = next(x["id"] for x in purities if x["label"] == "70" and x["product_type"]["id"] == c["types"]["Silver"])
     other_section = c["sections"][1] if len(c["sections"]) > 1 else None
     r = await client.post("/api/inventory/tag", headers=tag_headers(h), json=_tag_body(
-        p, [{"gross_wt": "5"}], category_id=c["cat_b"], subcategory_id=c["sub_b"],
+        p, [{"gross_wt": "5", "sale_mc": "10"}], category_id=c["cat_b"], subcategory_id=c["sub_b"],
         product_type_id=c["types"]["Silver Articles"], purity_id=p70, section_id=other_section))
     assert r.status_code == 201, r.text
     pid = r.json()["created"][0]["id"]
@@ -95,20 +95,20 @@ async def test_tagging_rejects_line_purity_missing_from_master(client, admin_tok
     h = _h(admin_token)
     c = await _ctx(client, h)
     p = await _posted(client, h, c, lines=[_line(c, purity="33.3")])
-    r = await client.post("/api/inventory/tag", headers=tag_headers(h), json=_tag_body(p, [{"gross_wt": "5"}]))
+    r = await client.post("/api/inventory/tag", headers=tag_headers(h), json=_tag_body(p, [{"gross_wt": "5", "sale_mc": "10"}]))
     assert r.status_code == 422 and "Purity master" in r.json()["message"]
 
 
 @pytest.mark.parametrize("item", [
-    {"gross_wt": "0"}, {"gross_wt": "-2"}, {"gross_wt": "2", "mc_type": "flat"},
-    {"gross_wt": "2", "wastage_type": "bad"}, {"gross_wt": "2", "hm_tax_pct": "150"},
-    {"gross_wt": "2", "mc": "-1"},
+    {"gross_wt": "0", "sale_mc": "10"}, {"gross_wt": "-2", "sale_mc": "10"}, {"gross_wt": "2", "mc_type": "flat", "sale_mc": "10"},
+    {"gross_wt": "2", "wastage_type": "bad", "sale_mc": "10"}, {"gross_wt": "2", "hm_tax_pct": "150", "sale_mc": "10"},
+    {"gross_wt": "2", "mc": "-1", "sale_mc": "10"},
 ])
 async def test_tag_weight_details_validated_server_side(client, admin_token, item):
     h = _h(admin_token)
     c = await _ctx(client, h)
     p = await _posted(client, h, c)
-    r = await client.post("/api/inventory/tag", headers=tag_headers(h), json=_tag_body(p, [{"gross_wt": "5"}, item]))
+    r = await client.post("/api/inventory/tag", headers=tag_headers(h), json=_tag_body(p, [{"gross_wt": "5", "sale_mc": "10"}, item]))
     assert r.status_code == 422, r.text
     st = (await client.get(f"/api/inventory/receipt/{p['receipt_no']}", headers=h)).json()
     assert st["tagged_qty"] == 0  # whole batch rejected, nothing saved
@@ -118,7 +118,7 @@ async def test_concurrent_tagging_never_over_tags(client, admin_token):
     h = _h(admin_token)
     c = await _ctx(client, h)
     p = await _posted(client, h, c, lines=[_line(c, pcs=5, gross="50")])
-    body = _tag_body(p, [{"gross_wt": "5"}, {"gross_wt": "5"}])
+    body = _tag_body(p, [{"gross_wt": "5", "sale_mc": "10"}, {"gross_wt": "5", "sale_mc": "10"}])
     rs = await asyncio.gather(*[client.post("/api/inventory/tag", headers=tag_headers(h), json=body) for _ in range(6)])
     codes = sorted(r.status_code for r in rs)
     st = (await client.get(f"/api/inventory/receipt/{p['receipt_no']}", headers=h)).json()
@@ -168,7 +168,8 @@ async def test_deleted_dealer_short_code_is_clean_conflict(client, admin_token):
     assert r.status_code == 409 and "deleted dealer" in r.json()["message"]
 
 
-@pytest.mark.parametrize("field", ["name", "mobile", "address", "pincode"])
+# Address is optional since Phase 3 (item 6): test_customer_mobile.py::test_address_is_optional.
+@pytest.mark.parametrize("field", ["name", "mobile", "pincode"])
 async def test_customer_mandatory_fields_reject_blank(client, admin_token, field):
     h = _h(admin_token)
     body = {"name": "Blank Test", "mobile": "9000000011", "address": "X", "pincode": "500089", field: "   "}
@@ -200,7 +201,7 @@ async def test_voided_tag_is_traceable_read_only_and_never_reused(client, admin_
     c = await _ctx(client, h)
     p = await _posted(client, h, c)
     created = (await client.post("/api/inventory/tag", headers=tag_headers(h), json=_tag_body(
-        p, [{"gross_wt": "5"}, {"gross_wt": "6"}]))).json()["created"]
+        p, [{"gross_wt": "5", "sale_mc": "10"}, {"gross_wt": "6", "sale_mc": "10"}]))).json()["created"]
     victim, keeper = created[0], created[1]
     tag = victim["tag_number"]
 
@@ -229,7 +230,7 @@ async def test_voided_tag_is_traceable_read_only_and_never_reused(client, admin_
 
     # The Tag Number is never reused — neither by re-tagging nor by a direct entry.
     retag = (await client.post("/api/inventory/tag", headers=tag_headers(h), json=_tag_body(
-        p, [{"gross_wt": "5"}]))).json()["created"][0]
+        p, [{"gross_wt": "5", "sale_mc": "10"}]))).json()["created"][0]
     assert retag["tag_number"] != tag
     dup = await client.post("/api/inventory", headers=h, json={**await nontag_refs(client, h), "name": "Reuse", "gross_wt": "1", "tag_number": tag})
     assert dup.status_code == 409
@@ -255,7 +256,7 @@ async def test_api_timestamps_carry_a_utc_offset(client, admin_token):
         assert parsed.utcoffset() == dt.timedelta(0), (field, detail[field])
         assert abs(dt.datetime.now(dt.timezone.utc) - parsed) < dt.timedelta(minutes=5)
     piece = (await client.post("/api/inventory/tag", headers=tag_headers(h), json=_tag_body(
-        p, [{"gross_wt": "5"}]))).json()["created"][0]
+        p, [{"gross_wt": "5", "sale_mc": "10"}]))).json()["created"][0]
     await client.delete(f"/api/inventory/{piece['id']}?reason=Offset check", headers=h)
     a = (await client.get(f"/api/inventory/asset/{piece['tag_number']}", headers=h)).json()
     assert dt.datetime.fromisoformat(a["voided_at"]).utcoffset() == dt.timedelta(0)
@@ -296,7 +297,7 @@ async def test_tagged_piece_floor_follows_its_section(client, admin_token):
     assert g not in sections
     p = await _posted(client, h, c, lines=[_line(c, section_id=g)])
     piece = (await client.post("/api/inventory/tag", headers=tag_headers(h), json=_tag_body(
-        p, [{"gross_wt": "5"}]))).json()["created"][0]
+        p, [{"gross_wt": "5", "sale_mc": "10"}]))).json()["created"][0]
     a = (await client.get(f"/api/inventory/{piece['id']}", headers=h)).json()
     assert a["floor"]["id"] == floors["Ground Floor"] and a["section"]["id"] == g
 

@@ -5,6 +5,7 @@ import { BRAND } from "@/theme";
 import { escapeHtml } from "@/core/html";
 import type { Product } from "./api";
 import { purchaseRateDisplay, purchaseRateText } from "./assetDisplay";
+import { saleMcText } from "./tagRows";
 
 const wt = (v?: string) => Number(v ?? 0).toFixed(3);
 const money = (v?: string) => Number(v ?? 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -87,7 +88,7 @@ export function AssetDetails({ p }: { p: Product }) {
       <Group title="Identification">
         {desc([
           item("Tag Number", <b>{p.tag_number}</b>),
-          item("Receipt Number", txt(p.receipt_number)),
+          item("Purchase ID", txt(p.receipt_number)),
           item("Inventory ID", p.id),
           item("Inward Date", d(p.inward_date)),
           item("Created By", txt(p.added_by_name)),
@@ -146,8 +147,9 @@ export function AssetDetails({ p }: { p: Product }) {
             return <span>{purchaseRateText(p, money)}{note && <Typography.Text type="secondary"> ({note})</Typography.Text>}</span>;
           })()),
           item("Wastage", `${Number(p.wastage)} ${p.wastage_type}`),
-          item("MC", `${money(p.mc)} ${p.mc_type}`),
+          item("Purchase MC", `${money(p.mc)} ${p.mc_type}`),
           item("Net MC", money(p.net_mc)),
+          item("Sale MC", saleMcText(p.sale_mc, p.mc_type)),
           item("H/M Charge", money(p.hm_charge)),
           item("H/M Tax %", `${Number(p.hm_tax_pct ?? 0)} %`),
           item("H/M With Tax", money(p.hm_with_tax)),
@@ -233,12 +235,12 @@ export function printAsset(p: Product) {
     td{border:1px solid #E7EBE8;padding:5px 8px;font-size:12px} td.k{color:#5B6B63;width:180px;background:#FBFAF6}
   </style></head><body>
     <h1>${esc(p.name || "Item")} · ${esc(p.tag_number)}</h1>
-    <div class="sub">Receipt ${esc(p.receipt_number || "—")} · Inward ${d(p.inward_date)}${p.added_by_name ? " · by " + esc(p.added_by_name) : ""}</div>
-    ${section("Identification", row("Tag Number", p.tag_number) + row("Status", statusLabel(p.status)) + row("Receipt Number", p.receipt_number || "—") + row("Inventory ID", p.id) + row("Inward Date", d(p.inward_date)) + row("Created By", p.added_by_name || "—"))}
+    <div class="sub">Purchase ID ${esc(p.receipt_number || "—")} · Inward ${d(p.inward_date)}${p.added_by_name ? " · by " + esc(p.added_by_name) : ""}</div>
+    ${section("Identification", row("Tag Number", p.tag_number) + row("Status", statusLabel(p.status)) + row("Purchase ID", p.receipt_number || "—") + row("Inventory ID", p.id) + row("Inward Date", d(p.inward_date)) + row("Created By", p.added_by_name || "—"))}
     ${p.status === "voided" ? section("Void Information", row("Voided By", p.voided_by_name || "—") + row("Voided On", dtm(p.voided_at)) + row("Reason", p.void_reason || "—")) : ""}
     ${section("Purchase Information", row("Dealer", p.dealer?.name || "—") + row("Purchase / Order No", p.purchase_order_number || "—") + row("Product Type", p.product_type?.label || "—") + row("Category", p.category?.name || "—") + row("Subcategory", p.subcategory?.name || "—"))}
     ${section("Location & Quality", row("Floor", p.floor?.label || "—") + row("Section", p.section?.label || "—") + row("Transaction Type", txnLabel(p.transaction_type)) + row("Purity", p.purity?.label || "—") + row("HUID", p.huid || "—") + row("RFID", p.rfid_tag_number || "—"))}
-    ${section("Weight & Pricing", row("Pieces", p.pcs) + row("Gross Wt", pieceWt(p, p.gross_wt)) + row("Less Wt", pieceWt(p, p.less_wt)) + row("Net Wt", pieceWt(p, p.net_wt)) + row("Pure Wt", pieceWt(p, p.pure_wt)) + row("Piece Rate", money(p.pcs_rate)) + row("Purchase Rate", purchaseRateText(p, money)) + row("Wastage", Number(p.wastage) + " " + p.wastage_type) + row("MC", money(p.mc) + " " + p.mc_type) + row("Total Amount", "₹" + money(p.total_amount)))}
+    ${section("Weight & Pricing", row("Pieces", p.pcs) + row("Gross Wt", pieceWt(p, p.gross_wt)) + row("Less Wt", pieceWt(p, p.less_wt)) + row("Net Wt", pieceWt(p, p.net_wt)) + row("Pure Wt", pieceWt(p, p.pure_wt)) + row("Piece Rate", money(p.pcs_rate)) + row("Purchase Rate", purchaseRateText(p, money)) + row("Wastage", Number(p.wastage) + " " + p.wastage_type) + row("Purchase MC", money(p.mc) + " " + p.mc_type) + row("Sale MC", saleMcText(p.sale_mc, p.mc_type)) + row("Total Amount", "₹" + money(p.total_amount)))}
   </body></html>`;
   const w = window.open("", "_blank");
   if (!w) return;

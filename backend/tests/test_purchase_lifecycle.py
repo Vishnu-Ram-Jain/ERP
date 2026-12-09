@@ -96,7 +96,7 @@ async def _tag(client, h, detail, line_idx, n, gross="5"):
         "receipt_no": detail["receipt_no"], "purchase_item_id": it["id"],
         "product_type_id": detail["product_type_id"], "category_id": it["category"]["id"],
         "section_id": it["section"]["id"] if it["section"] else None,
-        "items": [{"gross_wt": gross} for _ in range(n)]})
+        "items": [{"gross_wt": gross, "sale_mc": "10"} for _ in range(n)]})
     assert r.status_code == 201, r.text
     return r.json()
 

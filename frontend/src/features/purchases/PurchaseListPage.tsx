@@ -8,6 +8,8 @@ import {
 import dayjs from "dayjs";
 import { DataTable, type DataColumn } from "@/components/DataTable";
 import { DateFilter, FilterField, FilterGrid, TextFilter } from "@/components/FilterFields";
+import { TypeAheadInput } from "@/components/TypeAheadInput";
+import { suggestDealerContacts } from "@/features/dealers/api";
 import { SummaryStrip } from "@/components/SummaryStrip";
 import { GoldButton } from "@/components/GoldButton";
 import { useAuth } from "@/core/auth";
@@ -16,7 +18,7 @@ import { dateRangeError, trimFilters } from "@/core/listFilters";
 import { activeFilterCount, DEFAULT_PAGE_SIZE, PAGE_SIZES, useListState } from "@/core/listState";
 import { useProductTypeOptions } from "@/features/products/api";
 import {
-  EMPTY_PURCHASE_FILTERS, fetchPurchasesPage, useCancelPurchase, useDeletePurchase, usePostPurchase, usePurchases,
+  EMPTY_PURCHASE_FILTERS, fetchPurchasesPage, suggestPurchaseIds, useCancelPurchase, useDeletePurchase, usePostPurchase, usePurchases,
   type Purchase, type PurchaseFilters,
 } from "./api";
 import { confirmCancelPurchase } from "./cancelPurchase";
@@ -40,7 +42,7 @@ const STATUS_OPTS = [
 
 const SORT_OPTS = [
   { value: "transaction_date", label: "Txn Date" },
-  { value: "receipt_no", label: "Receipt No" },
+  { value: "receipt_no", label: "Purchase ID" },
   { value: "invoice_no", label: "Invoice No" },
 ];
 
@@ -92,10 +94,10 @@ export function PurchaseListPage() {
   function confirmPost(row: Purchase) {
     modal.confirm({
       title: "Post this purchase?",
-      content: "A Receipt No will be issued and the purchase will be locked. After posting only an authorised user can amend it.",
+      content: "A Purchase ID will be issued and the purchase will be locked. After posting only an authorised user can amend it.",
       okText: "Post", icon: <SendOutlined />,
       onOk: async () => {
-        try { const p = await post.mutateAsync(row.id); message.success(`Posted — Receipt No ${p.receipt_no}`); }
+        try { const p = await post.mutateAsync(row.id); message.success(`Posted — Purchase ID ${p.receipt_no}`); }
         catch (e) { message.error(errorMessage(e)); }
       },
     });
@@ -139,10 +141,10 @@ export function PurchaseListPage() {
     { key: "dealer", title: "Dealer / S.Code", width: 160, render: (r) => two(r.dealer?.name ?? "—", r.dealer?.short_code ?? ""), exportValue: (r) => `${r.dealer?.name ?? ""} ${r.dealer?.short_code ?? ""}` },
     { key: "contact", title: "Contact", render: (r) => r.dealer?.contact_number ?? "—", exportValue: (r) => r.dealer?.contact_number ?? "" },
     // An earlier number (before the ERP-DEV-006 format) is shown under the current one.
-    { key: "receipt_no", title: "Receipt No", render: (r) => (r.receipt_no
+    { key: "receipt_no", title: "Purchase ID", render: (r) => (r.receipt_no
       ? (r.original_receipt_no ? two(r.receipt_no, `was ${r.original_receipt_no}`) : r.receipt_no)
       : <Typography.Text type="secondary">— on posting</Typography.Text>), exportValue: (r) => r.receipt_no ?? "" },
-    { key: "original_receipt_no", title: "Earlier Receipt No", defaultHidden: true, render: (r) => r.original_receipt_no ?? "—", exportValue: (r) => r.original_receipt_no ?? "" },
+    { key: "original_receipt_no", title: "Earlier Purchase ID", defaultHidden: true, render: (r) => r.original_receipt_no ?? "—", exportValue: (r) => r.original_receipt_no ?? "" },
     { key: "product_type", title: "Product Type", render: (r) => r.product_type?.label ?? "—", exportValue: (r) => r.product_type?.label ?? "" },
     // Right after Product Type (ERP-DEV-010): the Rate/Grm every weight line shares, or a
     // historical purchase's Current Rate; N/A when the purchase has none (Piece lines only).
@@ -185,7 +187,7 @@ export function PurchaseListPage() {
         onQueryChange={setQuery}
         search={list.search}
         onSearchChange={list.setSearch}
-        searchPlaceholder="Search Receipt No, Invoice No…"
+        searchPlaceholder="Search Purchase ID, Invoice No…"
         exportName="purchase-list"
         pageSizes={PAGE_SIZES}
         hiddenColumns={list.hidden}
@@ -207,10 +209,10 @@ export function PurchaseListPage() {
             <FilterGrid>
               <FilterField label="From Date"><DateFilter value={draft.date_from} onChange={(v) => set("date_from", v)} status={rangeError ? "error" : undefined} /></FilterField>
               <FilterField label="To Date"><DateFilter value={draft.date_to} onChange={(v) => set("date_to", v)} status={rangeError ? "error" : undefined} /></FilterField>
-              <FilterField label="Receipt No"><TextFilter value={draft.receipt_no} onChange={(v) => set("receipt_no", v)} placeholder="Current or earlier number" /></FilterField>
+              <FilterField label="Purchase ID"><TypeAheadInput value={draft.receipt_no} onChange={(v) => set("receipt_no", v)} placeholder="Current or earlier Purchase ID" queryKey={["purchase-id"]} fetchSuggestions={suggestPurchaseIds} /></FilterField>
               <FilterField label="Dealer Name"><TextFilter value={draft.dealer_name} onChange={(v) => set("dealer_name", v)} /></FilterField>
               <FilterField label="Short Code"><TextFilter value={draft.short_code} onChange={(v) => set("short_code", v)} /></FilterField>
-              <FilterField label="Contact Number"><TextFilter value={draft.contact_number} onChange={(v) => set("contact_number", v)} /></FilterField>
+              <FilterField label="Contact Number"><TypeAheadInput value={draft.contact_number} onChange={(v) => set("contact_number", v)} queryKey={["dealer-contact"]} fetchSuggestions={suggestDealerContacts} /></FilterField>
               <FilterField label="Product Type">
                 <Select allowClear style={{ width: "100%" }} placeholder="All" value={draft.product_type_id ?? undefined}
                   loading={productTypes.isLoading} showSearch optionFilterProp="label"

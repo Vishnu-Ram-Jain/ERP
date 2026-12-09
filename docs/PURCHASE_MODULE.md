@@ -7,6 +7,9 @@ Every number in the worked examples was produced by the backend functions themse
 **Status:** Implemented and covered by automated tests. **The owner's manual testing of the settlement rules is Pending**
 (checklist in §12).
 
+**Wording (Phase 3, 2026-12-09):** screens and messages call the Receipt No the **Purchase ID** (and the earlier number
+"Earlier Purchase ID"). This document keeps "Receipt No" because the column (`receipt_no`) and the API are unchanged.
+
 ## 1. Where things are
 
 | Concern | Backend | Frontend |

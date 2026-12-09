@@ -31,6 +31,7 @@ import {
 } from "@/features/products/api";
 import { useCreateProduct } from "./api";
 import { grossWtError, lessWtError, serverFieldErrors } from "./nonTagValidation";
+import { saleMcProblem } from "./tagRows";
 import { roundMoney } from "@/core/money";
 
 const { Title } = Typography;
@@ -89,6 +90,7 @@ export function InventoryFormPage() {
   const hmWithTax = roundMoney(hmBase + roundMoney((hmBase * num(hmTax)) / 100));
   // Subcategories of the chosen Category only (the server enforces the same rule).
   const categoryId = Form.useWatch("category_id", form);
+  const mcType = Form.useWatch("mc_type", form) as string | undefined;
   const subOptions = (subs ?? [])
     .filter((s) => !categoryId || !s.category || s.category.id === categoryId)
     .map((s) => ({ value: s.id, label: s.name }));
@@ -176,12 +178,18 @@ export function InventoryFormPage() {
             <Col xs={12} md={4}><Form.Item label="Pure Wt (g)"><InputNumber value={Number(pureWt.toFixed(3))} disabled style={{ width: "100%" }} /></Form.Item></Col>
             <Col xs={12} md={4}><Form.Item name="net_mc" label="Net M.C"><InputNumber min={0} prefix="₹" style={{ width: "100%" }} /></Form.Item></Col>
             <Col xs={12} md={4}>
-              <Form.Item label="MC / Type">
+              <Form.Item label="Purchase MC / Type">
                 <Space.Compact style={{ width: "100%" }}>
                   <Form.Item name="mc" noStyle><InputNumber min={0} style={{ width: "60%" }} /></Form.Item>
                   <Form.Item name="mc_type" noStyle><Select style={{ width: "40%" }} options={mcTypeOpts} /></Form.Item>
                 </Space.Compact>
               </Form.Item>
+            </Col>
+            <Col xs={12} md={4}>
+              {/* Phase 3: required > 0; Purchase MC and Sale MC share the one MC Type (shown, not chosen). */}
+              <Form.Item name="sale_mc" label="Sale MC" required tooltip="Uses the same MC Type as the Purchase MC"
+                rules={[{ validator: (_r, v) => { const e = saleMcProblem(typeof v === "number" ? v : null); return e ? Promise.reject(new Error(e)) : Promise.resolve(); } }]}>
+                <InputNumber min={0} addonAfter={mcType ?? "/gm"} style={{ width: "100%" }} /></Form.Item>
             </Col>
             <Col xs={12} md={4}>
               <Form.Item label="Wastage">

@@ -11,6 +11,8 @@ from app.modules.customers.schemas import (
     CustomerDetail,
     CustomerListRow,
     CustomerUpdate,
+    MobileCheck,
+    MobileCheckCustomer,
     PagedCustomers,
     ReferralDetail,
     SetActiveIn,
@@ -23,6 +25,30 @@ CAN_READ = require_permission("customer:read")
 CAN_CREATE = require_permission("customer:create")
 CAN_UPDATE = require_permission("customer:update")
 CAN_DELETE = require_permission("customer:delete")
+# The mobile check serves the Add and Modify forms (Phase 3, item 7).
+CAN_CHECK_MOBILE = require_permission("customer:read", "customer:create", "customer:update")
+
+
+def _can_read_customers(user: User) -> bool:
+    """Whether a duplicate-mobile message may name the customer holding the number."""
+    codes = user.effective_permission_codes
+    return "*" in codes or "customer:read" in codes
+
+
+@router.get("/mobile-check", response_model=MobileCheck)
+async def mobile_check(
+    mobile: str = Query(..., max_length=20),
+    exclude_id: int | None = Query(default=None, ge=1),
+    session: AsyncSession = Depends(get_session),
+    user: User = Depends(CAN_CHECK_MOBILE),
+):
+    """Whether a mobile number is free: compared in its normalised form against customers
+    that are not deleted (``exclude_id``: the customer being edited)."""
+    normalized, holder = await service.mobile_holder(session, mobile, exclude_id=exclude_id)
+    shown = None
+    if holder is not None and _can_read_customers(user):
+        shown = MobileCheckCustomer(id=holder.id, code=holder.code, name=holder.name, is_active=holder.is_active)
+    return MobileCheck(normalized=normalized, available=holder is None, customer=shown)
 
 
 @router.get("", response_model=PagedCustomers)
@@ -86,7 +112,7 @@ async def create_customer(
     session: AsyncSession = Depends(get_session),
     user: User = Depends(CAN_CREATE),
 ):
-    cust = await service.create_customer(session, body, user.id)
+    cust = await service.create_customer(session, body, user.id, reveal=_can_read_customers(user))
     return CustomerDetail.model_validate(cust)
 
 
@@ -97,7 +123,7 @@ async def update_customer(
     session: AsyncSession = Depends(get_session),
     user: User = Depends(CAN_UPDATE),
 ):
-    cust = await service.update_customer(session, customer_id, body, user.id)
+    cust = await service.update_customer(session, customer_id, body, user.id, reveal=_can_read_customers(user))
     return CustomerDetail.model_validate(cust)
 
 

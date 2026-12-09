@@ -2,13 +2,15 @@
 import datetime as dt
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from app.audit.service import record_audit
 from app.common.list_query import ListParams, apply_list_query, paginate
-from app.core.exceptions import NotFoundError
+from app.core.exceptions import ConflictError, NotFoundError
 from app.modules.customers.code_gen import build_customer_code, next_customer_sequence
+from app.modules.customers.mobile import normalise_mobile
 from app.modules.customers.models import Customer
 from app.modules.customers.schemas import (
     CustomerCreate,
@@ -105,8 +107,57 @@ async def get_customer(session: AsyncSession, customer_id: int) -> Customer:
     return cust
 
 
+async def mobile_holder(
+    session: AsyncSession, mobile: str | None, *, exclude_id: int | None = None
+) -> tuple[str | None, Customer | None]:
+    """The normalised form of ``mobile`` and the customer (not deleted) already holding it.
+
+    Active and inactive customers both hold their number; a deleted customer does not
+    (Phase 3, item 7). ``exclude_id`` is the customer being edited."""
+    normalized = normalise_mobile(mobile)
+    if normalized is None:
+        return None, None
+    stmt = select(Customer).where(
+        Customer.mobile_normalized == normalized, Customer.is_deleted.is_(False)
+    )
+    if exclude_id is not None:
+        stmt = stmt.where(Customer.id != exclude_id)
+    return normalized, (await session.execute(stmt.limit(1))).scalars().first()
+
+
+def _duplicate_mobile(mobile: str, holder: Customer | None, reveal: bool) -> ConflictError:
+    who = f"customer {holder.name} ({holder.code})" if (holder and reveal) else "another customer"
+    return ConflictError(
+        f"Mobile number {mobile} is already used by {who}. Each customer needs a different mobile number.",
+        details={"field": "mobile", "customer_id": holder.id if (holder and reveal) else None},
+    )
+
+
+async def _claim_mobile(
+    session: AsyncSession, cust: Customer, *, reveal: bool, exclude_id: int | None
+) -> None:
+    """Sets ``mobile_normalized`` after refusing a number another customer holds."""
+    normalized, holder = await mobile_holder(session, cust.mobile, exclude_id=exclude_id)
+    if holder is not None:
+        raise _duplicate_mobile(cust.mobile, holder, reveal)
+    cust.mobile_normalized = normalized
+
+
+async def _flush_unique_mobile(session: AsyncSession, cust: Customer, reveal: bool) -> None:
+    """Flush; a concurrent save that took the same number first (the unique index refuses
+    the second) becomes the same 409 as the check above, never a 500."""
+    try:
+        await session.flush()
+    except IntegrityError as exc:
+        if "mobile_normalized" not in str(exc.orig):
+            raise
+        await session.rollback()
+        _, holder = await mobile_holder(session, cust.mobile)
+        raise _duplicate_mobile(cust.mobile, holder, reveal) from exc
+
+
 async def create_customer(
-    session: AsyncSession, data: CustomerCreate, actor_user_id: int
+    session: AsyncSession, data: CustomerCreate, actor_user_id: int, *, reveal: bool = True
 ) -> Customer:
     seq = await next_customer_sequence(session)
     code = build_customer_code(seq)
@@ -118,8 +169,9 @@ async def create_customer(
         enroll_date=data.enroll_date or dt.date.today(),
         **{f: getattr(data, f) for f in _SCALAR_FIELDS if f != "enroll_date"},
     )
+    await _claim_mobile(session, cust, reveal=reveal, exclude_id=None)
     session.add(cust)
-    await session.flush()
+    await _flush_unique_mobile(session, cust, reveal)
     await record_audit(
         session, actor_user_id=actor_user_id, action="create",
         entity_type="customer", entity_id=cust.id,
@@ -130,7 +182,8 @@ async def create_customer(
 
 
 async def update_customer(
-    session: AsyncSession, customer_id: int, data: CustomerUpdate, actor_user_id: int
+    session: AsyncSession, customer_id: int, data: CustomerUpdate, actor_user_id: int,
+    *, reveal: bool = True,
 ) -> Customer:
     cust = await get_customer(session, customer_id)
     for f in _SCALAR_FIELDS:
@@ -138,6 +191,9 @@ async def update_customer(
     if data.enroll_date is not None:
         cust.enroll_date = data.enroll_date
     cust.updated_by = actor_user_id
+    # Keeping one's own number always succeeds (the customer itself is excluded).
+    await _claim_mobile(session, cust, reveal=reveal, exclude_id=cust.id)
+    await _flush_unique_mobile(session, cust, reveal)
     await record_audit(
         session, actor_user_id=actor_user_id, action="update",
         entity_type="customer", entity_id=cust.id,

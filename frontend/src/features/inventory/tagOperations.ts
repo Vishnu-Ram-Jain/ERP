@@ -210,7 +210,7 @@ export function beginOperation(
 ): BeginResult {
   if (payload.purchase_item_id !== scope.purchaseItemId
       || normReceipt(String(payload.receipt_no ?? "")) !== normReceipt(scope.receiptNo)) {
-    throw new Error("Tagging payload does not match its receipt line.");
+    throw new Error("Tagging payload does not match its purchase line.");
   }
   const fp = fingerprint(payload);
   const existing = readPending(store, scope);

@@ -21,7 +21,7 @@ export function confirmCancelPurchase(
     content: (
       <div>
         <p style={{ marginBottom: 6 }}>
-          The purchase is kept (with its Receipt No) but becomes read-only and drops out of the totals.
+          The purchase is kept (with its Purchase ID) but becomes read-only and drops out of the totals.
           {p.tagged_qty
             ? ` Its ${p.tagged_qty} tagged piece(s) will be reversed out of live stock — their Tag Numbers are kept for history.`
             : " Any pieces tagged from it will be reversed out of live stock."}

@@ -7,7 +7,7 @@ future modules (Sales, Advances, Visits) and are returned as 0/None for now.
 import datetime as dt
 from decimal import Decimal
 
-from sqlalchemy import Boolean, Date, ForeignKey, Integer, Numeric, String, Text
+from sqlalchemy import Boolean, Date, ForeignKey, Index, Integer, Numeric, String, Text, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.common.models import AuditMixin, PKMixin, SoftDeleteMixin, TimestampMixin
@@ -17,6 +17,14 @@ from app.modules.lookups.models import LookupItem
 
 class Customer(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, Base):
     __tablename__ = "customers"
+    __table_args__ = (
+        # Phase 3, item 7: one customer per mobile number among customers that are not
+        # deleted (active and inactive alike), compared in the normalised form.
+        Index(
+            "ux_customers_mobile_normalized_active", "mobile_normalized", unique=True,
+            sqlite_where=text("is_deleted = 0"), postgresql_where=text("is_deleted = false"),
+        ),
+    )
 
     code: Mapped[str] = mapped_column(String(40), unique=True, nullable=False, index=True)
     cust_seq: Mapped[int | None] = mapped_column(Integer, nullable=True)
@@ -24,6 +32,9 @@ class Customer(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, Base):
     # Core
     name: Mapped[str] = mapped_column(String(150), nullable=False, index=True)
     mobile: Mapped[str] = mapped_column(String(20), nullable=False, index=True)
+    # The mobile without formatting, country prefix or trunk zero (customers/mobile.py);
+    # set on every save. Unique among customers that are not deleted (index above).
+    mobile_normalized: Mapped[str | None] = mapped_column(String(20), nullable=True)
     email: Mapped[str] = mapped_column(String(150), default="")
     customer_type_id: Mapped[int | None] = mapped_column(
         ForeignKey("lookup_items.id"), nullable=True

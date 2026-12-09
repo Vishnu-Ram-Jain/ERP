@@ -10,6 +10,7 @@ import {
 import dayjs from "dayjs";
 import { DataTable, type DataColumn } from "@/components/DataTable";
 import { FilterField, FilterGrid, TextFilter } from "@/components/FilterFields";
+import { TypeAheadInput } from "@/components/TypeAheadInput";
 import { SummaryStrip } from "@/components/SummaryStrip";
 import { GoldButton } from "@/components/GoldButton";
 import { useAuth } from "@/core/auth";
@@ -18,10 +19,11 @@ import { trimFilters } from "@/core/listFilters";
 import { activeFilterCount, DEFAULT_PAGE_SIZE, PAGE_SIZES, useListState } from "@/core/listState";
 import { useCategoryOptions, useProductTypeOptions, useSections, useSubcategoryOptions } from "@/features/products/api";
 import {
-  EMPTY_INVENTORY_FILTERS, fetchInventoryPage, useInventory, useDeleteProduct,
+  EMPTY_INVENTORY_FILTERS, fetchInventoryPage, suggestTagNumbers, useInventory, useDeleteProduct,
   type InventoryFilters, type Product,
 } from "./api";
 import { purchaseRateDisplay, purchaseRateText } from "./assetDisplay";
+import { saleMcText } from "./tagRows";
 
 /** A Non-Tag entry's Purchase Rate, formatted as this list always has. */
 const plainRate = (v: string) => Number(v).toFixed(2);
@@ -124,7 +126,7 @@ export function InventoryListPage() {
       ),
     },
     { key: "stock_status", title: "Stock Status", defaultHidden: true, render: (r) => STOCK_STATUS[r.status] ?? r.status, exportValue: (r) => STOCK_STATUS[r.status] ?? r.status },
-    { key: "receipt_number", title: "Receipt No", render: (r) => r.receipt_number || "—", exportValue: (r) => r.receipt_number },
+    { key: "receipt_number", title: "Purchase ID", render: (r) => r.receipt_number || "—", exportValue: (r) => r.receipt_number },
     { key: "transaction_type", title: "Txn Type", render: (r) => txn(r), exportValue: (r) => r.transaction_type ?? "" },
     { key: "age_days", title: "Age(D)", dataIndex: "age_days", width: 70, excel: { kind: "int" } },
     { key: "name", title: "Product Name", sorter: true, dataIndex: "name", width: 180 },
@@ -150,7 +152,8 @@ export function InventoryListPage() {
     { key: "subcategory", title: "Subcategory", render: (r) => r.subcategory?.name ?? "—", exportValue: (r) => r.subcategory?.name ?? "" },
     { key: "purity", title: "Purity", render: (r) => (r.purity ? <Tag color="green">{r.purity.label}</Tag> : "—"), exportValue: (r) => r.purity?.label ?? "" },
     { key: "net_mc", title: "Net M.C", align: "right", render: (r) => Number(r.net_mc).toFixed(2), exportValue: (r) => r.net_mc, excel: { kind: "money" } },
-    { key: "mc", title: "MC / Type", render: (r) => `${Number(r.mc).toFixed(2)} ${r.mc_type}`, exportValue: (r) => `${r.mc} ${r.mc_type}` },
+    { key: "mc", title: "Purchase MC / Type", render: (r) => `${Number(r.mc).toFixed(2)} ${r.mc_type}`, exportValue: (r) => `${r.mc} ${r.mc_type}` },
+    { key: "sale_mc", title: "Sale MC / Type", render: (r) => saleMcText(r.sale_mc, r.mc_type), exportValue: (r) => saleMcText(r.sale_mc, r.mc_type) },
     { key: "wastage", title: "Wst", render: (r) => `${Number(r.wastage).toFixed(3)} ${r.wastage_type}`, exportValue: (r) => `${r.wastage} ${r.wastage_type}` },
     { key: "hm_with_tax", title: "HM With Tax", align: "right", render: (r) => Number(r.hm_with_tax).toFixed(2), exportValue: (r) => r.hm_with_tax, excel: { kind: "money" } },
     { key: "total_amount", title: "Total Amount", align: "right", sorter: true, render: (r) => inr(r.total_amount), exportValue: (r) => r.total_amount, excel: { kind: "money" } },
@@ -190,7 +193,7 @@ export function InventoryListPage() {
         onQueryChange={setQuery}
         search={list.search}
         onSearchChange={list.setSearch}
-        searchPlaceholder="Search tag, receipt no, name, HUID…"
+        searchPlaceholder="Search tag, Purchase ID, name, HUID…"
         exportName="inventory"
         pageSizes={PAGE_SIZES}
         hiddenColumns={list.hidden}
@@ -211,8 +214,8 @@ export function InventoryListPage() {
           onReset: () => { setDraft(EMPTY_INVENTORY_FILTERS); list.resetFilters(); },
           content: (
             <FilterGrid>
-              <FilterField label="Tag No"><TextFilter value={draft.tag_number} onChange={(v) => set("tag_number", v)} /></FilterField>
-              <FilterField label="Receipt No"><TextFilter value={draft.receipt_no} onChange={(v) => set("receipt_no", v)} placeholder="Current or earlier number" /></FilterField>
+              <FilterField label="Tag No"><TypeAheadInput value={draft.tag_number} onChange={(v) => set("tag_number", v)} queryKey={["tag-number", draft.status]} fetchSuggestions={(q, signal) => suggestTagNumbers(q, draft.status, signal)} /></FilterField>
+              <FilterField label="Purchase ID"><TextFilter value={draft.receipt_no} onChange={(v) => set("receipt_no", v)} placeholder="Current or earlier number" /></FilterField>
               <FilterField label="Dealer"><TextFilter value={draft.dealer} onChange={(v) => set("dealer", v)} /></FilterField>
               <FilterField label="Category">
                 <Select allowClear showSearch optionFilterProp="label" placeholder="All" style={{ width: "100%" }}

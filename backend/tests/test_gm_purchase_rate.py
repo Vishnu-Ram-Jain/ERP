@@ -71,7 +71,7 @@ async def test_gm_asset_inherits_the_line_rate_per_gram_and_keeps_its_own_values
     h = _h(admin_token)
     c = await _ctx(client, h)
     p = await _posted(client, h, c, [gm_line(c, pcs=2, gross="10", rate_per_gram="800")])
-    created = await _tag_gm(client, h, p, 0, [{"gross_wt": "4", "piece_rate": "40"}, {"gross_wt": "6"}])
+    created = await _tag_gm(client, h, p, 0, [{"gross_wt": "4", "piece_rate": "40", "sale_mc": "10"}, {"gross_wt": "6", "sale_mc": "10"}])
     a, b = [await _asset(client, h, x["tag_number"]) for x in created]
     assert (a["transaction_type"], a["purchase_rate"], a["pcs_rate"], a["total_amount"]) == ("gm", "800.00", "40.00", "40.00")
     assert (b["purchase_rate"], b["pcs_rate"], b["total_amount"]) == ("800.00", "0.00", "0.00")
@@ -107,7 +107,7 @@ async def test_rate_amendment_updates_only_in_stock_gm_assets_with_an_audit_entr
     h = _h(admin_token)
     c = await _ctx(client, h)
     p = await _posted(client, h, c, [gm_line(c, pcs=3, gross="12", rate_per_gram="800")])
-    keep, void = await _tag_gm(client, h, p, 0, [{"gross_wt": "4", "piece_rate": "40"}, {"gross_wt": "4"}])
+    keep, void = await _tag_gm(client, h, p, 0, [{"gross_wt": "4", "piece_rate": "40", "sale_mc": "10"}, {"gross_wt": "4", "sale_mc": "10"}])
     r = await client.delete(f"/api/inventory/{void['id']}?reason=Tagged by mistake", headers=h)
     assert r.status_code == 204
     before = await _asset(client, h, keep["tag_number"])
@@ -129,7 +129,7 @@ async def test_cancelled_purchase_reversed_assets_keep_their_rate(client, admin_
     h = _h(admin_token)
     c = await _ctx(client, h)
     p = await _posted(client, h, c, [gm_line(c, pcs=2, gross="10", rate_per_gram="800")])
-    (asset,) = await _tag_gm(client, h, p, 0, [{"gross_wt": "4"}])
+    (asset,) = await _tag_gm(client, h, p, 0, [{"gross_wt": "4", "sale_mc": "10"}])
     await _amend_rate(client, h, p, 0, "810")
     r = await client.post(f"/api/purchases/{p['id']}/cancel", headers=h, json={"reason": "Goods returned"})
     assert r.status_code == 200, r.text
@@ -143,7 +143,7 @@ async def test_piece_rate_amendment_does_not_touch_gm_assets_and_vice_versa(clie
     c = await _ctx(client, h)
     p = await _posted(client, h, c, [gm_line(c, pcs=2, gross="10", rate_per_gram="800"),
                                      piece_line(c, pcs=2, rate="250")])
-    (g,) = await _tag_gm(client, h, p, 0, [{"gross_wt": "4"}])
+    (g,) = await _tag_gm(client, h, p, 0, [{"gross_wt": "4", "sale_mc": "10"}])
     r = await client.post("/api/inventory/tag", headers=tag_headers(h), json={
         "receipt_no": p["receipt_no"], "purchase_item_id": p["items"][1]["id"], "quantity": 1})
     piece = r.json()["created"][0]
@@ -160,6 +160,6 @@ async def test_legacy_line_assets_are_treated_as_gm(client, admin_token):
     async with engine.begin() as conn:  # legacy lines can no longer be created via the API
         await conn.execute(text("UPDATE purchase_items SET transaction_type = NULL WHERE id = :i"),
                            {"i": p["items"][0]["id"]})
-    (asset,) = await _tag_gm(client, h, p, 0, [{"gross_wt": "4"}])
+    (asset,) = await _tag_gm(client, h, p, 0, [{"gross_wt": "4", "sale_mc": "10"}])
     a = await _asset(client, h, asset["tag_number"])
     assert (a["transaction_type"], a["purchase_rate"], a["purchase_item_id"]) == (None, "700.00", p["items"][0]["id"])
