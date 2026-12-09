@@ -22,7 +22,7 @@ Labels: **Implemented** (code + automated tests) · **Manually verified** (the o
 
 | Area | Status | Owner sign-off |
 |---|---|---|
-| Auth (JWT + refresh), RBAC (32 permissions, per-user grants), audit log | Implemented | Committed (no dated sign-off recorded) |
+| Auth (JWT + refresh), RBAC (36 permissions, per-user grants), audit log | Implemented | Committed (no dated sign-off recorded) |
 | Employees, Customers, Dealers (master data, codes, opening balances) | Implemented | Committed (no dated sign-off recorded) |
 | Product meta data (types, purities, categories, subcategories, sections, HSN, taxes, labels, specifications) | Implemented | Committed (no dated sign-off recorded) |
 | Silver rates: single 99.9 base rate, derived purities | Implemented | Approved for commit 2026-11-18 |
@@ -38,6 +38,7 @@ Labels: **Implemented** (code + automated tests) · **Manually verified** (the o
 | **Phase 3** (2026-12-09): Rate Not Set opens Silver Rate; Rates menu and Rate History with Excel; "Purchase ID" wording; customer Address optional; unique normalised customer mobile with a live check (migration `a7c3e9d1b5f2`); type-ahead on six fields (5 characters, 10 results); Purchase MC and Sale MC (migration `b8d4f0e2c6a3`; also required on new Non-Tag entries since the review); Category / Subcategory / Section per piece; Multi-tag on gm and Piece lines; dashboard summary with the Indicative Stock Metal Value (`GET /dashboard/summary`) | Implemented on `feature/phase3-improvements`; automated tests pass; migrations reconciled on a fresh database and a read-only copy of the owner's database; checked by hand on a scratch database; **owner's database migrated 2026-12-09**; Phase 3 pull request into `feature/purchase-improvements-2`, not merged | Owner approved the implementation and the release 2026-12-09 |
 | Inventory: receipt tagging, list, asset details, Find the Asset, void, Non-Tag Entry | Implemented | Committed (no dated sign-off recorded) |
 | **Inventory Improvements** (2026-12-09): Estimation removed from the dashboard (ERP-DEV-031); Category / Subcategory / Section first in Weight Details and Multi-tag (ERP-DEV-032); **editing assets in stock** with a reason, Change History, Piece Rate amendment notice (ERP-DEV-033, supersedes "tagged inventory is read-only"); no schema change | Implemented on `feature/inventory-improvements`; automated tests pass; **uncommitted, not merged** | Owner approved the requirements 2026-12-09 |
+| **Dealer Transactions** (ERP-DEV-034, 2026-12-09): Add Transaction (settle the opening balance and posted Credit purchases, partly or fully, Pay or Receive, money and/or metal with a stored conversion rate, split payments, Oldest First), history list (filters, paging, Excel), view, edit and cancel by reversal; purchase and opening-balance safeguards; permissions `dealer_transaction:*`; migration `c9e5a1f3d7b2` (three additive tables). Purchase Return not built | Implemented on `feature/dealer-transactions`; automated tests pass; manual check on a scratch copy; **uncommitted**, migration **not applied** to the owner's database | Owner specification and D-A–D-D approved 2026-12-09; **owner's manual test Pending** |
 | Horizontal navigation | Implemented | Approved for commit 2026-11-19 |
 
 "Approved for commit" means the owner reviewed the implementation report and approved committing it (dates from the owner's instructions). It is **not** a record of
@@ -48,7 +49,8 @@ Automated results: backend 544 passed, 1 skipped (PostgreSQL-only); frontend 118
 ([TESTING_AND_QA.md](TESTING_AND_QA.md)). On `feature/friend-development` with split payments (2026-12-08): backend 601
 passed, 1 skipped; frontend 132 passed; type-check and build pass. On `feature/purchase-improvements-2` (2026-12-09): backend
 669 passed, 1 skipped; frontend 157 passed; type-check and build pass. On `feature/inventory-improvements` (2026-12-09): backend 765
-passed, 1 skipped; frontend 191 passed; type-check and build pass.
+passed, 1 skipped; frontend 191 passed; type-check and build pass. On `feature/dealer-transactions` (2026-12-09): backend 753
+passed, 1 skipped; frontend 187 passed; type-check and build pass.
 
 ## 3. Next: manual testing (Pending)
 
@@ -98,7 +100,7 @@ From the approved 2026-12-01 milestone ([history doc §12.1–12.3](history/ARCH
 
 ## 7. Future scope (needs requirements and approval)
 
-Dealer Transaction screen (settling dealer balances) · Sales (sold status, profit, customer figures) · Purchase Invoice ·
+Purchase Return (Dealer Transaction) · Sales (sold status, profit, customer figures) · Purchase Invoice ·
 Dealer Approved List · Product Import · Non Sale · Product Orders · Repairs · Section transfers · old-ERP data migration
 (including dealer opening balances) · tag printing (TVS LP 46 NEO) · messaging · weighing-scale integration · production
 deployment.

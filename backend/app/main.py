@@ -16,6 +16,7 @@ from app.core.uploads import UploadSizeLimitMiddleware
 from app.modules.branches.router import router as branches_router
 from app.modules.customers.router import router as customers_router
 from app.modules.dealers.router import router as dealers_router
+from app.modules.dealer_transactions.router import router as dealer_transactions_router
 from app.modules.employees.router import router as employees_router
 from app.modules.hsn_codes.router import router as hsn_codes_router
 from app.modules.inventory.router import router as inventory_router
@@ -85,4 +86,5 @@ app.include_router(taxes_router, prefix=settings.api_prefix)
 app.include_router(hsn_codes_router, prefix=settings.api_prefix)
 app.include_router(inventory_router, prefix=settings.api_prefix)
 app.include_router(purchases_router, prefix=settings.api_prefix)
+app.include_router(dealer_transactions_router, prefix=settings.api_prefix)
 app.include_router(dashboard_router, prefix=settings.api_prefix)

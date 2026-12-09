@@ -26,6 +26,7 @@ from app.core.config import settings
 from app.core.exceptions import ConflictError, PermissionDeniedError, ValidationError
 from app.core.uploads import has_file
 from app.modules.branches.models import Branch
+from app.modules.dealer_transactions import guards as dt_guards
 from app.modules.dealers import ledger
 from app.modules.dealers.models import Dealer
 from app.modules.purchases import lifecycle, pricing, receipts
@@ -695,6 +696,7 @@ async def amend_purchase(
     pair_before = lifecycle.invoice_pair(purchase)
     adjust_before = purchase.txn_adjust_type
     model_before = purchase.business_model
+    dealer_before = purchase.dealer_id
     changes = lifecycle.reconcile(purchase, data, tagged, locked=True)
     changes += lifecycle.reconcile_payments(purchase, data, previous_business_model=model_before,
                                             actor=actor_user_id)
@@ -709,6 +711,11 @@ async def amend_purchase(
     # R6: the amended purchase must still satisfy every posting rule. Checked on the
     # final state, before any history, audit or inventory change is written.
     await lifecycle.validate_amended_state(session, purchase, tagged)
+    # ERP-DEV-034 (L): never below what Dealer Transactions have settled, never another
+    # dealer or Business Model while settlements are active.
+    await dt_guards.guard_purchase_amendment(
+        session, purchase, dealer_before=dealer_before, model_before=model_before,
+        new_outstanding=ledger.outstanding_for(purchase))
     changes += lifecycle.derived_changes(before, purchase)
     purchase.updated_by = actor_user_id
     reason = data.reason.strip()
@@ -801,6 +808,7 @@ async def cancel_purchase(
     reason = reason.strip()
     purchase = await lifecycle.load(session, purchase_id, for_update=True)
     lifecycle.ensure_can(purchase, "cancel")
+    await dt_guards.guard_purchase_cancel(session, purchase)   # ERP-DEV-034 (L)
 
     item_ids = [it.id for it in purchase.items]
     pieces = (

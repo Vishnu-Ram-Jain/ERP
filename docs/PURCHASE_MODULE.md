@@ -384,6 +384,11 @@ stateDiagram-v2
 Every tagged piece moves `in_stock → reversed`. The purchase becomes `cancelled` (terminal), is excluded from list totals,
 and its open ledger entries are reversed.
 
+**Settled purchases (ERP-DEV-034)**: while a Dealer Transaction settles part of a purchase, the purchase cannot be cancelled,
+cannot change dealer or Business Model, and cannot be amended to leave less outstanding (Net Payable or Settlement Pure Wt)
+than is already settled; increases are allowed. Edit or cancel the settlement first
+([DEALER_LEDGER_AND_ACCOUNTING.md §7](DEALER_LEDGER_AND_ACCOUNTING.md#7-dealer-transactions-settling-balances-erp-dev-034)).
+
 ## 10. Dealer ledger effect (summary)
 
 When a purchase under the settlement rules is posted with Business Model **Credit**, one ledger entry is appended:

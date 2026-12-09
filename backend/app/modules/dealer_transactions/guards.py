@@ -1,0 +1,134 @@
+"""What active Dealer Transactions have settled, and the safeguards that protect it.
+
+A settlement points at a liability: a dealer's opening balance or one posted Credit
+purchase. While a settlement is active, the liability may not shrink below what is
+settled, flip between Credit and Debit, move to another dealer or stop being a Credit
+purchase: the purchase amendment / cancellation and the dealer edit that would do so
+are refused with a message naming the transactions (owner rule L, ERP-DEV-034). Nothing
+is ever reallocated silently.
+
+"Active" = the rows of a transaction's CURRENT version while the transaction is active.
+"""
+from decimal import ROUND_HALF_UP, Decimal
+
+from sqlalchemy import and_, func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.common.money import money
+from app.core.exceptions import ConflictError
+from app.modules.dealer_transactions.models import (
+    ACTIVE,
+    OPENING,
+    PAY,
+    PURCHASE,
+    DealerTransaction,
+    DealerTransactionAllocation,
+)
+
+_WT_Q = Decimal("0.001")
+_ZERO = Decimal("0")
+A = DealerTransactionAllocation
+T = DealerTransaction
+
+
+def _w(v) -> Decimal:
+    return Decimal(v or 0).quantize(_WT_Q, rounding=ROUND_HALF_UP)
+
+
+def active_join():
+    return and_(A.transaction_id == T.id, A.version == T.version, T.status == ACTIVE, T.is_deleted.is_(False))
+
+
+async def moves(session: AsyncSession, *where) -> dict[tuple[str, int | None], tuple[Decimal, Decimal]]:
+    """Signed ledger movement of every active settlement matching ``where``, by row:
+    {("opening", None) | ("purchase", purchase_id): (value, metal)}. A Pay settles a
+    Credit balance (movement -), a Receive settles a Debit balance (movement +)."""
+    rows = await session.execute(
+        select(A.target, A.purchase_id, T.direction,
+               func.coalesce(func.sum(A.value_by_money + A.value_by_metal), 0),
+               func.coalesce(func.sum(A.metal_by_metal + A.metal_by_money), 0))
+        .join(T, active_join())
+        .where(*where)
+        .group_by(A.target, A.purchase_id, T.direction))
+    out: dict[tuple[str, int | None], tuple[Decimal, Decimal]] = {}
+    for target, pid, direction, value, metal in rows:
+        sign = -1 if direction == PAY else 1
+        v, m = out.get((target, pid), (_ZERO, _ZERO))
+        out[(target, pid)] = (money(v + sign * money(value)), _w(m + sign * _w(metal)))
+    return out
+
+
+async def _txn_nos(session: AsyncSession, *where) -> list[str]:
+    return list((await session.execute(
+        select(T.txn_no).join(A, active_join()).where(*where).distinct().order_by(T.txn_no))).scalars())
+
+
+def problem(new_original: Decimal, move: Decimal) -> bool:
+    """True when a liability of ``new_original`` (signed) can no longer carry a settled
+    movement of ``move`` (signed, toward zero): it shrank below it or changed side."""
+    if move == 0:
+        return False
+    if new_original == 0 or (new_original > 0) == (move > 0):
+        return True
+    return abs(move) > abs(new_original)
+
+
+def _fmt(v: Decimal, metal: bool) -> str:
+    side = "Cr" if v > 0 else "Dr" if v < 0 else ""
+    text = f"{abs(v):,.3f} g" if metal else f"{abs(v):,.2f}"
+    return f"{text} {side}".strip()
+
+
+async def guard_purchase_amendment(session: AsyncSession, purchase, *, dealer_before, model_before,
+                                   new_outstanding: tuple[Decimal, Decimal]) -> None:
+    """Refuse an amendment of a purchase with active settlements that would change its
+    dealer or Business Model, or leave less outstanding than is already settled."""
+    where = (A.target == PURCHASE, A.purchase_id == purchase.id)
+    mv = (await moves(session, *where)).get((PURCHASE, purchase.id))
+    if mv is None or mv == (_ZERO, _ZERO):
+        return
+    nos = ", ".join(await _txn_nos(session, *where))
+    ref = purchase.receipt_no or f"#{purchase.id}"
+    if purchase.dealer_id != dealer_before:
+        raise ConflictError(f"Purchase {ref} is settled by Dealer Transaction {nos}, so its dealer cannot change. "
+                            "Cancel those settlements first.", details={"dealer_id": "settled", "transactions": nos})
+    if purchase.business_model != model_before:
+        raise ConflictError(f"Purchase {ref} is settled by Dealer Transaction {nos}, so its Business Model cannot "
+                            "change. Cancel those settlements first.",
+                            details={"business_model": "settled", "transactions": nos})
+    errors = []
+    for new, move, metal in ((new_outstanding[0], mv[0], False), (new_outstanding[1], mv[1], True)):
+        if problem(new, move):
+            errors.append(f"{'metal' if metal else 'value'} {_fmt(-move, metal)} is settled but the amendment "
+                          f"would leave {_fmt(new, metal)}")
+    if errors:
+        raise ConflictError(f"Purchase {ref} is settled by Dealer Transaction {nos}: " + "; ".join(errors)
+                            + ". Edit or cancel those settlements first.", details={"transactions": nos})
+
+
+async def guard_purchase_cancel(session: AsyncSession, purchase) -> None:
+    where = (A.target == PURCHASE, A.purchase_id == purchase.id)
+    nos = await _txn_nos(session, *where)
+    if nos:
+        raise ConflictError(
+            f"Purchase {purchase.receipt_no or purchase.id} is settled by Dealer Transaction {', '.join(nos)}. "
+            "Cancel those settlements before cancelling the purchase.", details={"transactions": ", ".join(nos)})
+
+
+async def guard_opening_change(session: AsyncSession, dealer, new_value: Decimal, new_metal: Decimal) -> None:
+    """Refuse a dealer edit that would leave its opening balance smaller than what is
+    settled against it, or change its side (D-D). Increases are allowed."""
+    where = (A.target == OPENING, T.dealer_id == dealer.id)
+    mv = (await moves(session, *where)).get((OPENING, None))
+    if mv is None:
+        return
+    errors = []
+    for new, move, metal in ((money(new_value), mv[0], False), (_w(new_metal), mv[1], True)):
+        if problem(new, move):
+            errors.append(f"opening {'metal' if metal else 'value'} {_fmt(-move, metal)} is settled but would "
+                          f"become {_fmt(new, metal)}")
+    if errors:
+        nos = ", ".join(await _txn_nos(session, *where))
+        raise ConflictError(f"The opening balance of this dealer is settled by Dealer Transaction {nos}: "
+                            + "; ".join(errors) + ". Edit or cancel those settlements first.",
+                            details={"transactions": nos})

@@ -27,7 +27,7 @@ implemented, reviewed and tested before the next one starts.
 | Employees | Only the modules the Admin grants them | Role `Employee` has **no permissions by default**; permissions are granted per user (`user_permissions`) |
 | Customers, dealers | Do **not** log in | — |
 
-The 32 permission codes are listed in `backend/app/rbac/permissions.py` (e.g. `purchase:post`, `purchase:amend`,
+The 36 permission codes are listed in `backend/app/rbac/permissions.py` (e.g. `purchase:post`, `purchase:amend`,
 `inventory:create`, `employee.salary:read`). The server checks every request; the UI only hides what the user may not use.
 
 ## 3. Major business processes
@@ -43,7 +43,7 @@ flowchart LR
     PP -->|amend with reason| PP
     PP -->|cancel with reason| C[Cancelled: tagged pieces reversed,<br/>ledger reversed]
     I -->|void with reason| V[Voided: weight/qty released]
-    L -.->|future| DT[Dealer Transaction screen<br/>settles balances]
+    DT[Dealer Transaction<br/>settles balances] --> L
     I -.->|future| S[Sales]
 ```
 
@@ -54,8 +54,8 @@ flowchart LR
    [PURCHASE_MODULE.md](PURCHASE_MODULE.md).
 3. **Settlement and dealer balance**: the Txn Adjust Type decides what is settled in metal and what in money. A **Credit**
    purchase adds what it settles to the dealer's outstanding balance through the append-only dealer ledger. **Cash and Carry**
-   is settled at once and adds nothing (Implemented). Clearing balances through a **Dealer Transaction** screen is
-   **Future scope** (placeholder page only). See [DEALER_LEDGER_AND_ACCOUNTING.md](DEALER_LEDGER_AND_ACCOUNTING.md).
+   is settled at once and adds nothing (Implemented). Balances are cleared through **Dealer → Dealer Transaction**
+   (ERP-DEV-034: Pay / Receive, money and/or metal, edit and cancel by reversal; implemented on `feature/dealer-transactions`). See [DEALER_LEDGER_AND_ACCOUNTING.md](DEALER_LEDGER_AND_ACCOUNTING.md).
 4. **Tagging**: Products → Add takes a posted Receipt No and turns its lines into individually tagged assets (gm lines: one
    entry per piece with its weight; Piece lines: a quantity). Tagged quantity and gross weight can never exceed what was
    purchased (Implemented).
@@ -73,7 +73,8 @@ flowchart LR
 | Customer → Customer Details | Customer master, `MCUST000001` codes, referrals | `modules/customers` | `features/customers` | Implemented. Sales-related figures are 0 until Sales exists |
 | Dealer → Dealer Details | Dealer master, `MDLR000001` codes, manual short code, opening Credit/Debit value and metal | `modules/dealers` | `features/dealers` | Implemented |
 | Dealer → Purchase | Purchase entry, posting, amendment, cancellation, settlement, dealer ledger | `modules/purchases`, `modules/dealers/ledger.py` | `features/purchases` | Implemented. Owner's manual test of the settlement round is **Pending** |
-| Dealer → Purchase Invoice / Dealer Approved List / Dealer Transaction | — | — | `ComingSoonPage` | Future scope |
+| Dealer → Dealer Transaction | `/api/dealer-transactions` | `dealer_transaction:*` | `DealerTransactionListPage`, `DealerTransactionFormPage` | Implemented on `feature/dealer-transactions` (ERP-DEV-034); Purchase Return not built |
+| Dealer → Purchase Invoice / Dealer Approved List | — | — | `ComingSoonPage` | Future scope |
 | Products → Meta Data | Product Type, Product Rate, Metal Standards, Purity, Category, Subcategory, Section, HSN, Specifications | `modules/product_*`, `hsn_codes`, `metal_standards`, `taxes` | `features/products` | Implemented |
 | Products → Add / Inventory / Find the Asset / Non-Tag Entry | Receipt tagging, inventory editing and voiding | `modules/inventory` | `features/inventory` | Implemented |
 | Products → Product Import, Non Sale, Product Orders, Repair Details, Section Transfer, Non Sale Section Transfer | — | — | `ComingSoonPage` | Future scope |
@@ -97,7 +98,7 @@ component, lookups (generic dropdown master data), pincode lookup (`geo`), priva
 **Not yet implemented** (each needs owner requirements and approval before work starts):
 - Sales (and with it: sold status, profit, customer financial figures). There are fixed rules Sales must follow; see
   [BUSINESS_RULES.md §9](BUSINESS_RULES.md#9-inventory-and-tagging).
-- Dealer Transaction screen (payments and receipts that clear dealer balances), Purchase Invoice, Dealer Approved List.
+- Purchase Return (Dealer Transaction), Purchase Invoice, Dealer Approved List.
 - Product Import, Non Sale, Orders, Repairs, Section Transfers, inter-branch transfers.
 - Old-ERP data migration (including importing dealer opening balances).
 - Tag printing (an earlier request discussed a TVS LP 46 NEO printer; nothing is implemented).
