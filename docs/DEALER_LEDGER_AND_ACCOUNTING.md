@@ -35,11 +35,18 @@ flowchart LR
 
 - **Opening position** = the dealer master's Credit − Debit, for value and for metal (`ledger.opening_of`). These four fields
   hold the balance brought over from the old ERP. The Dealer form shows them as "Cr/Dr" plus an amount, so one side of each
-  pair is 0.
+  pair is 0. Since 2026-12-09 (ERP-DEV-011) they are labelled **Opening Balance** (form, list and profile).
 - **Ledger** = the table `dealer_ledger_entries` (migration `c7e2f4a9b1d5`). Rows are only ever **appended**. No code
   updates or deletes them.
 - **Balance** = opening + Σ ledger entries (`ledger.balance`). It is **reconstructed** on every read and never stored.
 - Posting **never writes to the dealer master**, so the opening balance is never overwritten and never counted twice.
+- **Current Balance (ERP-DEV-011, owner 2026-12-09)**: the reconstructed balance is shown on the **Dealer List** (columns
+  "Current Balance (Value)" and "Current Balance (Metal)") and on the dealer profile's **Credit / Debit** tab, as
+  `1,234.50 Cr` / `1,234.50 Dr` / `0.00` (metal `… gm`). The list reads the ledger sums of all dealers on the page with
+  **one grouped query** (`ledger.balances_for`; no query per dealer), and its totals strip sums Current Balance and the
+  opening fields over **every dealer matching the filters** (`ledger.ledger_total`, `PagedDealers.totals`). The API returns
+  `balance_value` and `balance_metal` on `GET /api/dealers` rows and `GET /api/dealers/{id}`. Posting, amending or
+  cancelling a purchase refreshes these screens. Display helper: `frontend/src/features/dealers/balance.ts`.
 
 > **Limitation:** the opening fields are ordinary dealer master fields. Anyone with `dealer:update` can still edit them in
 > Dealer Details, and the balance changes immediately. There is no separate opening-balance workflow and no lock. Whether to
@@ -72,10 +79,14 @@ By Txn Adjust Type (formulas in [PURCHASE_MODULE.md §5–§7](PURCHASE_MODULE.m
 | Txn Adjust Type | Value (Credit) | Metal (Credit) |
 |---|---|---|
 | Pure Wt | Net Payable (0 unless tax/TCS was added) | Pure Wt |
-| Pure Wt With Mc(Value) | Net Payable = Piece Value + Other Charges + Tax + TCS + Round Off − TDS | Pure Wt |
+| Pure Wt With Mc(Value) | Net Payable = Piece Value + Other Charges + Tax + TCS − Round Off − TDS | Pure Wt |
 | Pure Wt With Charges As Wt | Net Payable (only tax/TCS, if any) | Pure Wt + Charges as Wt |
-| Bill Value | Net Payable = Gross Value + TCS + Round Off − TDS | 0 |
-| Bill Value With Tax | Net Payable = Gross Value + Tax + TCS + Round Off − TDS | 0 |
+| Bill Value | Net Payable = Gross Value + TCS − Round Off − TDS | 0 |
+| Bill Value With Tax | Net Payable = Gross Value + Tax + TCS − Round Off − TDS | 0 |
+
+Round Off is entered as 0 or more and **deducted** (ERP-DEV-005, 2026-12-09). Migration `e5c1a7d3f9b2` flipped the stored
+sign on settlement-rule purchases, so no Net Payable and **no ledger entry changed**. The entries' `source_ref` (the Receipt
+No) was rewritten to the new format by `f6d2b8e4a7c1`; their values were not touched.
 
 **TDS**: the value posted is Net Payable, which is **after** TDS. The TDS is deducted from what the shop pays the dealer (and
 is due to the tax department instead). TDS never reduces metal.
@@ -170,4 +181,8 @@ fixes for it (`ledger.py` module docstring, owner instruction of 2026-12-04):
 each adjust type → value/metal/both · outstanding value is Net Payable after tax and TDS · refused/failed posting writes
 nothing · cancellation reversal · amendment reversal + replacement · amendment to another dealer · switching Credit ↔ Cash
 and Carry · balance reconstruction · historical purchases never enter the ledger.
-Frontend `frontend/tests/purchaseRules.test.ts` covers the `Cr`/`Dr` display.
+`backend/tests/test_dealer_current_balance.py`: zero balance · opening only (positive and negative) · Credit post, amend and
+cancel move the Current Balance · Cash and Carry leaves it unchanged · list totals cover every filtered dealer · the list
+reads balances with one grouped query (query count checked).
+Frontend `frontend/tests/purchaseRules.test.ts` covers the `Cr`/`Dr` display; `frontend/tests/dealerBalance.test.ts` the
+Current Balance text and colour.

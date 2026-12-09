@@ -41,7 +41,7 @@ backend/app/core/        config, database, security (JWT), exceptions (error env
 backend/app/common/      money rounding, row locking, list-query engine, reference validation, UTC type
 backend/app/auth|rbac|audit/   login/refresh/me, roles+permissions, audit log
 backend/app/modules/<m>/ models.py · schemas.py · service.py · router.py  (purchases also: pricing.py, lifecycle.py)
-backend/alembic/versions/      migrations (single head: d4b8e2f6a1c3)
+backend/alembic/versions/      migrations (single head: f6d2b8e4a7c1 on feature/purchase-improvements-2)
 frontend/src/core/       API client (JWT refresh), auth context, money helpers
 frontend/src/features/<m>/     pages + api.ts (TanStack Query hooks) + pure rule modules (unit-tested)
 ```
@@ -72,6 +72,11 @@ Workflow details: [docs/DEVELOPMENT_WORKFLOW.md](docs/DEVELOPMENT_WORKFLOW.md).
 - **Dealer ledger**: append-only. `balance = dealer opening balance (master fields) + Σ ledger entries`. Credit (+) = the shop
   owes the dealer; Debit (−) = the dealer owes the shop. Only Credit purchases under the settlement rules post entries; Cash
   and Carry posts none. See [docs/DEALER_LEDGER_AND_ACCOUNTING.md](docs/DEALER_LEDGER_AND_ACCOUNTING.md).
+- **Purchase rules of 2026-12-09 (Phase 2)**: Round Off is entered ≥ 0 and **deducted**; Credit purchases have no Payment
+  Mode (saved blank); every gm line needs Rate/Grm > 0 and all gm lines share one rate; Receipt No = `Y` + FY + 3 letters of
+  the dealer's Short Code + one shop-wide counter per FY (`purchases/receipts.py`). The approved data migrations
+  `e5c1a7d3f9b2` (Round Off sign) and `f6d2b8e4a7c1` (renumbering, old number kept in `original_receipt_no`, historical
+  receipts included) are the only exceptions to "never migrate historical purchases".
 - **Lifecycle**: draft → posted → cancelled (terminal). Posted purchases are never deleted; they are amended (with a reason,
   field-audited) or cancelled. Purchase lines are never deleted and recreated (ids are stable; tagged inventory points at
   them).

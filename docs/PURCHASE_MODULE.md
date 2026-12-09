@@ -67,12 +67,31 @@ then post." (`lifecycle.validate_for_posting`). The form shows a historical draf
 3. **Bill Value / Charges (historical)**: shown read-only, only for historical purchases.
 4. **Tax / Payment**: Tax Basis ("Tax on Whole Purchase" / "Tax Only on Other Charges") · Tax Type (IGST / CGST + SGST) ·
    Tax Details (IGST row or CGST row) · Tax Details (SGST) · Tax (component amounts) · Tax Base · Monetary Settlement ·
-   Round Off · TCS Collected · Payment Mode (Credit only) · Remark · **Payments** (Cash and Carry only, see below).
+   Round Off (0 or more, deducted; §8) · TCS Collected · Payment Mode (disabled for Credit: "Not applicable for Credit") ·
+   Remark · **Payments** (Cash and Carry only, see below).
 5. **TDS Details**: TDS Applicable Amt (entered by the user; nothing pre-fills it) · Slab in % · TDS Amount · Net Payable.
 6. **Dealer CR/DR Details**: Opening Value/Metal · Previous Value/Metal · Curr. Txn Value/Metal · Added to Balance / Added
    Metal · Bal Value / Bal Metal (see [DEALER_LEDGER_AND_ACCOUNTING.md §6](DEALER_LEDGER_AND_ACCOUNTING.md#6-dealer-crdr-details-on-the-purchase-form)).
 7. **Reason for amendment** (amend mode only) and the buttons: Save Draft · Save & Post (`purchase:post`) · Save Amendment ·
-   Cancel Purchase (`purchase:cancel`).
+   Cancel Purchase (`purchase:cancel`). A successful Save Amendment returns to the Purchase List, which keeps its filters,
+   sort, page, page size and columns (ERP-DEV-013).
+
+**Receipt No (ERP-DEV-006, owner 2026-12-09).** Issued at posting: `Y` + financial year + dealer code + counter, e.g.
+`Y2627AMA0001` (`purchases/receipts.py`, `service._next_receipt_no`):
+
+| Part | Rule | Example |
+|---|---|---|
+| `Y` | Fixed prefix | `Y` |
+| Financial year | April–March of the **Transaction Date**: 2026-04-01 … 2027-03-31 → `2627`; 2026-03-31 → `2526` | `2627` |
+| Dealer code | First three **letters** A–Z of the dealer's Short Code, upper case (digits, spaces and symbols skipped), padded with `X`; `XXX` without letters | `Amar` → `AMA`, `x-y 1` → `XYX`, `Ra` → `RAX`, `123` → `XXX` |
+| Counter | One **shop-wide** running counter per financial year (not per dealer): highest issued + 1; 4 digits, widening to 5 after 9999 (never truncated) | `0001` |
+
+Cancelled purchases keep their numbers, which are never reused. The number never changes after posting (a later dealer
+change on amendment does not renumber). Concurrent posts are serialised by the branch-row lock, and the unique index on
+`receipt_no` is the last guard. Numbers issued in the earlier format (`M2627RMO0001`) were renumbered by migration
+`f6d2b8e4a7c1` (see [DATABASE_AND_MIGRATIONS.md](DATABASE_AND_MIGRATIONS.md)); the earlier number is kept in
+`original_receipt_no`, shown on the form as "Earlier Receipt No" and in the list ("was …", plus an optional column), and is
+still found by the list search, the Receipt No filter, the Inventory Receipt No filter and Receipt Tagging.
 
 **Txn Type and Txn Adjust Type.** Txn Type **Value** offers *Bill Value* and *Bill Value With Tax*. Txn Type **Metal** offers
 *Pure Wt*, *Pure Wt With Mc(Value)*, *Pure Wt With Charges As Wt*, *Bill Value*, *Bill Value With Tax*. These are the exact
@@ -106,7 +125,10 @@ and Remove Payment. Below it: Net Payable, Total Paid, Remaining (or **Overpaid*
   remove them. Rows are matched by mode: updated in place, added (next `line_no`), or soft-deleted; never recreated. The
   detail returns `payments`, `payments_total`, `payment_balance`, `payment_status` (`not_applicable`, `not_required`,
   `complete`, `incomplete`, `overpaid`) and `recorded_payment_mode`.
-- **Credit** is unchanged: an optional single Payment Mode ("Credit" still offered) and no payments. Switching a purchase with
+- **Credit** (ERP-DEV-007/008, owner 2026-12-09): no Payment Mode and no payments. "Credit" is not a Payment Mode option any
+  more; the field is disabled and saved blank on every save, post and amendment, whatever a client sends (`lifecycle.
+  prepare_payment_inputs`, `service.post_purchase`). An older Credit purchase that recorded a mode shows it read-only until
+  it is amended, which clears it (logged as "Payment Mode" in the history). Switching a purchase with
   payments to Credit asks for confirmation in the form and then sends `payments: []`; without it the server refuses
   ("remove the payments … before switching to Credit"). Switching to Cash and Carry starts with one empty payment row.
 - **Recorded before split payments**: a Cash and Carry purchase posted with a single Payment Mode and no payment rows keeps it
@@ -180,12 +202,25 @@ All money is rounded to the paisa (ROUND_HALF_UP) where it is produced (`app/com
 
 **Example: Piece line.** Pcs 4, Piece Rate 250 → Piece Value **1000.00**.
 
+### 4.2 Rate/Grm (ERP-DEV-009/010, owner 2026-12-09)
+
+- In the grid, **Rate/Grm sits right after Pcs**.
+- To **post or amend**, every gm line needs Rate/Grm **> 0** ("Line N: Rate/Grm is required on a weight line (enter a
+  value greater than 0)"), and **all gm lines must have the same Rate/Grm** ("All weight lines must have the same Rate/Grm
+  (line 1 161.00, line 3 162.00): enter one Rate/Grm for the purchase, or record lines at another rate in a separate
+  purchase"). Piece lines have no Rate/Grm. A draft may be saved incomplete. A negative rate is refused on every save.
+- Checked by `lifecycle.rate_per_gram_problems` (inside `posted_state_problems`, settlement-rule purchases only); mirrored by
+  `purchaseRules.ratePerGramProblems`, which also outlines the offending cells in red. Historical purchases are not checked.
+- The Purchase List shows the purchase's **Metal Rate** right after Product Type: the shared Rate/Grm
+  (`models.Purchase.metal_rate`); a historical purchase shows its Current Rate; "—" when there is none (Piece lines only,
+  or lines saved without a rate before this rule).
+
 ## 5. Settlement (header) formulas (`service._compute_settlement`)
 
 | Summary field | Stored in | Formula |
 |---|---|---|
 | Pure Wt | `pure_wt` | round_weight(Σ line Pure Wt) |
-| Metal Value | `metal_value` | Σ line MV (each gm line at **its own** Rate/Grm; never averaged) |
+| Metal Value | `metal_value` | Σ line MV (all gm lines share one Rate/Grm, ERP-DEV-010; the value is never averaged) |
 | MC Value | `mc_amt` | Σ MC Amt |
 | Piece Value | `tot_piece_rate` | Σ Tot P.Rate. **Not a charge** |
 | Misc Cost | `misc_cost` | Σ Misc |
@@ -198,8 +233,8 @@ All money is rounded to the paisa (ROUND_HALF_UP) where it is produced (`app/com
 | Tax Base | `tax_base` | Whole Purchase: Gross Value · Other Charges Only: Other Charges · no basis: 0 |
 | Tax | `tax_amount` | Only when the tax selection is complete: Σ over components money(Tax Base × rate / 100). CGST + SGST = two components, each rounded separately |
 | TCS | `tcs_collected` | Entered |
-| Round Off | `round_off` | Entered; allowed only with a monetary settlement |
-| Monetary Settlement | `total_with_tax` | Total Cost + Tax + TCS + Round Off |
+| Round Off | `round_off` | Entered as 0 or more; allowed only with a monetary settlement (§8) |
+| Monetary Settlement | `total_with_tax` | Total Cost + Tax + TCS **−** Round Off |
 | TDS | `tds_amount` | money(TDS Applicable Amt × Slab % / 100) |
 | Net Payable | `pay_amount`, `curr_txn_value` | Monetary Settlement − TDS |
 
@@ -236,7 +271,7 @@ Off and TDS are allowed.
 |---|---|---|---|
 | **Pure Wt** | Pure Wt | 0 | Refused if MC Value, Piece Value, Misc or Stone is non-zero (nothing is silently dropped) |
 | **Pure Wt With Mc(Value)** | Pure Wt | Piece Value + Other Charges | — |
-| **Pure Wt With Charges As Wt** | Pure Wt + Charges as Wt | 0 | Refused if any line is not gm (Piece and legacy lines). Refused if a gm line has charges > 0 but Rate/Grm ≤ 0 |
+| **Pure Wt With Charges As Wt** | Pure Wt + Charges as Wt | 0 | Refused if any line is not gm (Piece and legacy lines). Every gm line needs Rate/Grm > 0 anyway (§4.2) |
 | **Bill Value** | 0 | Gross Value | Refused if any tax is selected |
 | **Bill Value With Tax** | 0 | Gross Value | Tax Details required |
 | *(blank)* | — | — | Allowed on drafts; posting refused ("Txn Adjust Type is required to post") |
@@ -264,28 +299,35 @@ settled in money but kept apart from the charges.
 Line G alone: charges 250.00 / 161 = 1.55279… → **1.553 g**. Settlement Pure Wt 9.250 + 1.553 = **10.803 g**. Total Cost
 **0.00**.
 The owner's example: charges 400 / Rate 161 = 2.48447… → **2.484 g**.
-Each gm line converts at its **own** Rate/Grm. The per-line results are rounded (3 dp half-up) and then summed. If tax is
+Each gm line converts at the purchase's one Rate/Grm (§4.2). The per-line results are rounded (3 dp half-up) and then summed. If tax is
 selected, it stays money (e.g. "Other Charges Only" IGST 3 % on 250.00 → Tax 7.50, Net Payable 7.50) and is not converted.
 Adding line P is refused: "Pure Wt With Charges As Wt cannot include Piece lines (line 2) …".
 
 ### 7.4 Bill Value
-Lines G + P, Round Off −0.25: Settlement Pure Wt **0**, Total Cost = Gross Value **2739.25**, Monetary Settlement
+Lines G + P, Round Off 0.25 (deducted): Settlement Pure Wt **0**, Total Cost = Gross Value **2739.25**, Monetary Settlement
 **2739.00**, Net Payable **2739.00**. Selecting any tax is refused ("Bill Value does not carry purchase tax: choose Bill Value
 With Tax, or clear Tax Details").
 
 ### 7.5 Bill Value With Tax
-Lines G + P, Tax Basis "Whole Purchase", CGST 1.5 % + SGST 1.5 %, Round Off −0.43, TDS Applicable 2739.25 at 0.1 %:
+Lines G + P, Tax Basis "Whole Purchase", CGST 1.5 % + SGST 1.5 %, Round Off 0.43 (deducted), TDS Applicable 2739.25 at 0.1 %:
 Total Cost **2739.25** · Tax Base 2739.25 · CGST 41.09 + SGST 41.09 = Tax **82.18** · Monetary Settlement 2739.25 + 82.18 −
 0.43 = **2821.00** · TDS money(2739.25 × 0.1 %) = **2.74** · Net Payable **2818.26**. Without complete Tax Details, posting is
 refused.
 
 ## 8. TDS and Round Off
 
-- `Available Monetary Settlement = Total Cost + Tax + TCS + Round Off`; `TDS = TDS Applicable Amt × Slab / 100`;
-  `Net Payable = Available Monetary Settlement − TDS` (owner decision 2026-12-04).
+- `Available Monetary Settlement = Total Cost + Tax + TCS − Round Off`; `TDS = TDS Applicable Amt × Slab / 100`;
+  `Net Payable = Available Monetary Settlement − TDS` (owner decisions 2026-12-04 and, for the Round Off sign, 2026-12-09).
 - TDS is never taken from metal. It must be 0 when there is no monetary settlement. It may equal the settlement (Net Payable
   0.00), but posting is refused when it is greater (`lifecycle.tds_problems`).
 - Round Off must be 0 unless there is a monetary settlement. The form disables the input in that case and sends 0.
+- **Round Off is entered as 0 or more and deducted (ERP-DEV-005, owner 2026-12-09).** Example: Total Cost 15,000.43, Round
+  Off 0.43 → Monetary Settlement **15,000.00**. A negative value is refused ("Round Off cannot be negative (…): it is deducted from
+  …"), except the value the purchase already holds: before this rule Round Off was added, and migration `e5c1a7d3f9b2`
+  flipped the stored sign of every settlement-rule purchase so that no total changed; a purchase whose Round Off had
+  increased its total therefore holds a negative value, which is kept while unchanged. The Round Off may not make the
+  settlement negative. Read-only purchases show the field disabled. Historical purchases keep adding Round Off (their
+  original calculation).
 
 ## 9. Lifecycle and validation
 
@@ -319,6 +361,7 @@ stateDiagram-v2
 - Per line: Pcs > 0; Piece → Piece Rate > 0; gm/legacy → Gross Wt > 0 and Purity > 0; Net ≤ Gross; Purity ≤ 100;
   supported Calc Type / Wst Type / MC Units / PR Units; HSN must belong to the Product Type; Category, Subcategory (belonging
   to the Category) and Section required, except a missing locked field of a tagged line (§4).
+- Rate/Grm (§4.2): every gm line > 0 and one Rate/Grm for all gm lines.
 - Txn Adjust Type rules (§7), tax completeness (§6), Round Off and TDS (§8). The monetary settlement may not be negative.
 
 **Posted purchase: field rules** (`lifecycle.HEADER_LOCKED`, `LINE_IDENTITY`, `reconcile`):
@@ -352,7 +395,10 @@ post entries. Full details and examples: [DEALER_LEDGER_AND_ACCOUNTING.md](DEALE
 | Settlement mapping, tax basis/type, line-tax refusal, Pure Wt / Charges As Wt rules, hallmark fields, Bill Value section, Round Off, Summary separation, weight rounding, metal value from the rounded weight, historical compatibility | `test_purchase_settlement.py` (32 tests) | `purchaseRules.test.ts` |
 | Purchase-purpose tax rows, CGST = SGST, TDS limits | `test_purchase_tax_master_and_tds.py` (10) | `purchaseRules.test.ts` |
 | Dealer ledger | `test_dealer_ledger.py` (14) | `purchaseRules.test.ts` (Cr/Dr display) |
-| Cash and Carry (credit period, payments required), withdrawn adjust types | `test_purchase_header_rules.py` (30) | `purchaseRules.test.ts` |
+| Cash and Carry (credit period, payments required), Credit saves a blank Payment Mode, withdrawn adjust types | `test_purchase_header_rules.py` | `purchaseRules.test.ts` |
+| Rate/Grm required and shared by every gm line; Metal Rate in the list | `test_purchase_rate_per_gram.py` (7) | `purchaseRules.test.ts` |
+| Receipt No format, shared counter, FY boundaries, old numbers searchable; renumbering migration | `test_receipt_numbers.py` (10), `test_receipt_migration.py` (1) | — |
+| Purchase List filters (AND, dates, wildcards), totals over all filtered rows, page sizes, reading every page | `test_list_filters_and_paging.py` | `listState.test.ts`, `xlsxExport.test.ts` |
 | Cash and Carry split payments (drafts, posting, amounts, modes, Net Payable 0, TDS, Credit switch, reconciliation by mode, amendments and history, recorded single mode, cancellation) | `test_purchase_payments.py` (24) | `purchaseRules.test.ts` |
 | Transaction Type (Piece/gm/legacy) | `test_purchase_transaction_type.py` (22) | — |
 | Required line Category / Subcategory / Section, historical tagged-line exception | `test_purchase_line_classification.py` (17) | `purchaseRules.test.ts` |
@@ -384,6 +430,11 @@ create a dealer (Dealer → Dealer Details → Add) and, for the CR/DR checks, g
 | 13 | Historical purchase (owner's database only) | Original Summary and the read-only Bill Value card; no ledger effect |
 | 14 | Historical draft (owner's database only) | Saving it applies the current rules; posting before saving is refused |
 | 15 | Required line fields | Headers show "Category \*", "Subcategory \*", "Section \*"; Save Draft works with empty cells; Save & Post / Save Amendment are refused, the warning lists "Row N: … is required" and the empty cells are outlined in red; changing the Category clears a Subcategory of another Category; a Category with no subcategories shows "None set up" and points to Products > Master Data > Subcategory |
+| 17 | Round Off (ERP-DEV-005) | Total Cost 15000.43, Round Off 0.43 → Monetary Settlement 15000.00; −0.43 is refused; on a posted purchase opened read-only the field is disabled |
+| 18 | Credit Payment Mode (ERP-DEV-007/008) | Business Model Credit → Payment Mode disabled "Not applicable for Credit"; no "Credit" option for Cash and Carry payments; after posting the list shows no Payment Mode |
+| 19 | Rate/Grm (ERP-DEV-009/010) | Rate/Grm is right after Pcs; a gm line with Rate/Grm 0 → Save & Post refused (cell outlined red); two gm lines at 161 and 162 → refused ("All weight lines must have the same Rate/Grm …"); the list's Metal Rate column (after Product Type) shows 161.00 |
+| 20 | Receipt No (ERP-DEV-006) | Posting gives `Y` + FY + 3 letters of the Short Code + 4 digits, continuing the shop-wide counter; searching an earlier `M…` number still finds the renumbered purchase |
+| 21 | Purchase List (ERP-DEV-012/013/015) | Filters panel: From/To date, Receipt No, Dealer Name, Short Code, Contact, Product Type, Invoice No, Status; Search applies (AND), Reset clears; From after To is refused; page sizes 50–2000; open a purchase and come back → filters, sort, page, size and hidden columns kept; Save Amendment returns to the same list; Download Page / Download All give `.xlsx` files with only the visible columns |
 | 16 | Split payments (Cash and Carry, Net Payable 15000.00) | Add Payment, choose Cash → amount 15000.00; change it to 5000 → Remaining 10000.00; Add Payment: Cash is not offered, choose UPI → 10000.00, Payment Mode "Split"; UPI 10500 → "Overpaid 500.00" in red and Save & Post refused, Save Draft works; correct it and post → the list shows "Split"; amend the amounts → the Change History lists "Payment (Cash)" and "Payment (UPI)"; switching to Credit asks for confirmation ("Keep Cash and Carry" changes nothing) |
 
 ## 13. Known edge cases and limitations
