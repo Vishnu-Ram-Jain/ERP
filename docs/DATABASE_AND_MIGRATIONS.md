@@ -100,8 +100,8 @@ ones.
 
 ## 5. Migration chain
 
-Single linear chain. Head: **`c9e5a1f3d7b2`** on `feature/dealer-transactions` (ERP-DEV-034, not merged; scratch copies only); **`b8d4f0e2c6a3`** on `feature/phase3-improvements` (Phase 3, not merged; the owner's database is at this head since 2026-12-09); `f6d2b8e4a7c1` on
-`feature/purchase-improvements-2` (Purchase Improvements Phase 2, PR #3, not merged); `d4b8e2f6a1c3` on `feature/friend-development`; `c7e2f4a9b1d5` on the integration branch until those are merged.
+Single linear chain. Head: **`c9e5a1f3d7b2`** on the integration branch (PRs #2–#6 merged 2026-12-09). The owner's database is
+at this head since 2026-12-09 (Dealer Transactions migration applied after a verified backup and a passed reconciliation).
 
 | # | Revision | Purpose |
 |---|---|---|

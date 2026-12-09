@@ -24,8 +24,8 @@ Silvix is a custom ERP for a single-branch **silver jewellery shop** (branch "Ma
 ERP ("Zinger"). It is used by the shop Admin and employees only; there is no customer or dealer login. Money is INR, weights
 are grams. Built so far: auth and RBAC, employees, customers, dealers (suppliers), product master data, daily silver rates,
 **dealer purchases** (draft → posted → amended/cancelled, with settlement rules and a dealer ledger), **receipt-based
-inventory tagging** (Tag and Multi-tag), a read-only **dashboard summary** and, on `feature/dealer-transactions`, **Dealer
-Transactions** (settling dealer balances, ERP-DEV-034). Sales, Purchase Return and many other screens are not built yet.
+inventory tagging** (Tag and Multi-tag), a read-only **dashboard summary**, audited **inventory
+editing** (ERP-DEV-033) and **Dealer Transactions** (settling dealer balances, ERP-DEV-034). Sales, Purchase Return and many other screens are not built yet.
 Details: [docs/PROJECT_OVERVIEW.md](docs/PROJECT_OVERVIEW.md).
 
 ## 3. Stack and layout
@@ -42,7 +42,7 @@ backend/app/core/        config, database, security (JWT), exceptions (error env
 backend/app/common/      money rounding, row locking, list-query engine, reference validation, UTC type
 backend/app/auth|rbac|audit/   login/refresh/me, roles+permissions, audit log
 backend/app/modules/<m>/ models.py · schemas.py · service.py · router.py  (purchases also: pricing.py, lifecycle.py)
-backend/alembic/versions/      migrations (single head: c9e5a1f3d7b2 on feature/dealer-transactions; b8d4f0e2c6a3 on feature/phase3-improvements)
+backend/alembic/versions/      migrations (single head: c9e5a1f3d7b2)
 frontend/src/core/       API client (JWT refresh), auth context, money helpers
 frontend/src/features/<m>/     pages + api.ts (TanStack Query hooks) + pure rule modules (unit-tested)
 ```
@@ -89,7 +89,7 @@ Workflow details: [docs/DEVELOPMENT_WORKFLOW.md](docs/DEVELOPMENT_WORKFLOW.md).
 - **Inventory**: assets in stock are edited only through the audited edit (ERP-DEV-033: `inventory:update`, reason
   required; Tag Number, Purchase ID, purchase line and Dealer never change; an edit never touches the purchase or the
   ledger). Tagged qty ≤ purchased qty, and tagged gross weight ≤ purchased gross weight
-  (zero tolerance). Tagging needs an `Idempotency-Key`. Wrong pieces are voided (with a reason), never edited.
+  (zero tolerance). Tagging needs an `Idempotency-Key`. A piece on the wrong purchase is voided (with a reason) and tagged again.
   Phase 3 (2026-12-09): each piece has a Purchase MC and a **Sale MC** (required > 0 when tagged or entered directly, same MC Type; stored with
   an internal `net_sale_mc`) and its **own Category / Subcategory / Section** (default: the purchase line's; the line is not
   changed; the Tag Number follows the piece's Subcategory). Multi-tag (gm and Piece lines) is one tagging request.
