@@ -145,6 +145,49 @@ async def test_credit_posts_without_payment_mode(client, admin_token):
     assert (posted["status"], posted["payment_mode"]) == ("posted", "")
 
 
+@pytest.mark.parametrize("mode", ["Credit", "Cash", "Bank Transfer", "UPI", "Cheque", "anything"])
+async def test_credit_saves_and_posts_a_blank_payment_mode(client, admin_token, mode):
+    """ERP-DEV-007/008: Credit has no Payment Mode; whatever a client sends is saved blank."""
+    h = _h(admin_token)
+    c = await _ctx(client, h)
+    p = await _create(client, h, payload(c, [piece_line(c)], business_model="Credit", payment_mode=mode))
+    assert p["payment_mode"] == ""
+    r = await client.put(f"/api/purchases/{p['id']}", headers=h, json=_resubmit(p, payment_mode=mode))
+    assert r.status_code == 200 and r.json()["payment_mode"] == "", r.text
+    posted = await _post(client, h, p["id"])
+    assert (posted["status"], posted["payment_mode"]) == ("posted", "")
+
+
+async def test_a_credit_draft_holding_a_payment_mode_posts_it_blank(client, admin_token):
+    """A Credit draft saved before ERP-DEV-008 may hold a mode: posting clears it."""
+    h = _h(admin_token)
+    c = await _ctx(client, h)
+    p = await _create(client, h, payload(c, [piece_line(c)], business_model="Credit"))
+    async with engine.begin() as conn:
+        await conn.execute(text("UPDATE purchases SET payment_mode='Cash' WHERE id=:i"), {"i": p["id"]})
+    posted = await _post(client, h, p["id"])
+    assert posted["payment_mode"] == ""
+
+
+async def test_amending_a_credit_purchase_clears_a_recorded_payment_mode(client, admin_token):
+    """A posted Credit purchase recorded with a mode keeps it until amended; the amendment
+    saves it blank and writes the change to the history."""
+    h = _h(admin_token)
+    c = await _ctx(client, h)
+    p = await _post(client, h, (await _create(client, h, payload(c, [piece_line(c)], business_model="Credit")))["id"])
+    async with engine.begin() as conn:
+        await conn.execute(text("UPDATE purchases SET payment_mode='Bank Transfer' WHERE id=:i"), {"i": p["id"]})
+    held = (await client.get(f"/api/purchases/{p['id']}", headers=h)).json()
+    assert held["payment_mode"] == "Bank Transfer"
+    body = _resubmit(held, payment_mode="Bank Transfer", reason="Corrected remark")
+    body["remark"] = "amended"
+    r = await client.put(f"/api/purchases/{p['id']}/amend", headers=h, json=body)
+    assert r.status_code == 200 and r.json()["payment_mode"] == "", r.text
+    hist = (await client.get(f"/api/purchases/{p['id']}/history", headers=h)).json()
+    assert any(e["field"] == "Payment Mode" and e["old_value"] == "Bank Transfer" and e["new_value"] == ""
+               for e in hist), hist
+
+
 async def test_switching_business_model_switches_the_payment_requirement(client, admin_token):
     h = _h(admin_token)
     c = await _ctx(client, h)

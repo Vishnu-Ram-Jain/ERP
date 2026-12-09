@@ -120,6 +120,38 @@ async def balance(session: AsyncSession, dealer: Dealer, *, exclude_purchase_id:
     return Balance(ov, om, money(value), Decimal(metal).quantize(_WT_Q, rounding=ROUND_HALF_UP))
 
 
+async def balances_for(session: AsyncSession, dealers) -> dict[int, Balance]:
+    """``balance`` of several dealers with ONE grouped query (a list page; no N+1).
+    Every dealer given is in the result, with a zero ledger when it has no entry."""
+    dealers = list(dealers)
+    ids = [d.id for d in dealers]
+    sums: dict[int, tuple[Decimal, Decimal]] = {}
+    if ids:
+        rows = await session.execute(
+            select(DealerLedgerEntry.dealer_id,
+                   func.coalesce(func.sum(DealerLedgerEntry.value), 0),
+                   func.coalesce(func.sum(DealerLedgerEntry.metal), 0))
+            .where(DealerLedgerEntry.dealer_id.in_(ids))
+            .group_by(DealerLedgerEntry.dealer_id))
+        sums = {dealer_id: (value, metal) for dealer_id, value, metal in rows}
+    out: dict[int, Balance] = {}
+    for d in dealers:
+        value, metal = sums.get(d.id, (0, 0))
+        ov, om = opening_of(d)
+        out[d.id] = Balance(ov, om, money(value), Decimal(metal).quantize(_WT_Q, rounding=ROUND_HALF_UP))
+    return out
+
+
+async def ledger_total(session: AsyncSession, dealer_ids) -> tuple[Decimal, Decimal]:
+    """Sum of the ledger entries of the dealers selected by ``dealer_ids`` (a subquery of
+    dealer ids, e.g. every dealer matching a list's filters): value, metal."""
+    value, metal = (await session.execute(
+        select(func.coalesce(func.sum(DealerLedgerEntry.value), 0),
+               func.coalesce(func.sum(DealerLedgerEntry.metal), 0))
+        .where(DealerLedgerEntry.dealer_id.in_(dealer_ids)))).one()
+    return money(value), Decimal(metal).quantize(_WT_Q, rounding=ROUND_HALF_UP)
+
+
 async def purchase_entries(session: AsyncSession, purchase_id: int) -> list[DealerLedgerEntry]:
     return list((await session.execute(
         select(DealerLedgerEntry)

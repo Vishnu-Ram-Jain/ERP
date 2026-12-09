@@ -2,17 +2,19 @@
 import datetime as dt
 from decimal import Decimal
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit.service import record_audit
-from app.common.list_query import ListParams, apply_list_query, paginate
-from app.core.exceptions import ConflictError, NotFoundError
+from app.common.list_query import ListParams, apply_list_query, ilike, paginate
+from app.core.exceptions import ConflictError, NotFoundError, ValidationError
+from app.modules.dealers import ledger
 from app.modules.dealers.code_gen import build_dealer_unique_id, next_dealer_sequence
 from app.modules.dealers.models import Dealer
 from app.modules.dealers.schemas import (
     DealerCreate,
     DealerPageTotals,
+    DealerTotals,
     DealerUpdate,
 )
 
@@ -50,8 +52,17 @@ async def list_dealers(
     metal_type_id: int | None = None,
     date_from: dt.date | None = None,
     date_to: dt.date | None = None,
+    city: str | None = None,
+    active: bool | None = None,
 ):
+    if date_from and date_to and date_from > date_to:
+        raise ValidationError(f"From date ({date_from:%d-%m-%Y}) is after To date ({date_to:%d-%m-%Y})",
+                              details={"date_from": "must be on or before To date"})
     stmt = select(Dealer).where(Dealer.is_deleted.is_(False))
+    if city and city.strip():
+        stmt = stmt.where(or_(ilike(Dealer.district, city), ilike(Dealer.taluk, city)))
+    if active is not None:
+        stmt = stmt.where(Dealer.is_active.is_(active))
     if type_id is not None:
         stmt = stmt.where(Dealer.type_id == type_id)
     if metal_type_id is not None:
@@ -79,6 +90,7 @@ async def list_dealers(
         search_fields=["name", "short_code", "unique_id", "contact_number"],
         filters=filters,
         default_sort=Dealer.enroll_date.desc(),
+        tiebreak=Dealer.id,
     )
     result = await paginate(session, stmt, params.page, params.page_size)
 
@@ -89,7 +101,27 @@ async def list_dealers(
         credit_metal=sum((d.credit_metal for d in result.items), Decimal("0")),
         debit_metal=sum((d.debit_metal for d in result.items), Decimal("0")),
     )
-    return result.items, result.total, totals
+    # Current Balance of the page's dealers: one grouped ledger query (ERP-DEV-011).
+    balances = await ledger.balances_for(session, result.items)
+    # Totals over every dealer matching the filters (ERP-DEV-011/012): aggregated in SQL.
+    ids = stmt.with_only_columns(Dealer.id).order_by(None).subquery()
+    count, cv, dv, cm, dm = (await session.execute(
+        select(func.count(), func.coalesce(func.sum(Dealer.credit_value), 0),
+               func.coalesce(func.sum(Dealer.debit_value), 0),
+               func.coalesce(func.sum(Dealer.credit_metal), 0),
+               func.coalesce(func.sum(Dealer.debit_metal), 0))
+        .where(Dealer.id.in_(select(ids.c.id))))).one()
+    lv, lm = await ledger.ledger_total(session, select(ids.c.id))
+    cv, dv, cm, dm = (Decimal(str(x)) for x in (cv, dv, cm, dm))
+    all_totals = DealerTotals(
+        count=count, credit_value=cv, debit_value=dv, credit_metal=cm, debit_metal=dm,
+        balance_value=cv - dv + lv, balance_metal=cm - dm + lm,
+    )
+    return result.items, result.total, totals, balances, all_totals
+
+
+async def dealer_balance(session: AsyncSession, dealer: Dealer) -> ledger.Balance:
+    return await ledger.balance(session, dealer)
 
 
 async def get_dealer(session: AsyncSession, dealer_id: int) -> Dealer:

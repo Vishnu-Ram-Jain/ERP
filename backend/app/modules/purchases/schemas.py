@@ -254,6 +254,8 @@ class PurchaseListRow(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: int
     receipt_no: str | None = None
+    # The number issued before the current Receipt No format (renumbered 2026-12-09), if any.
+    original_receipt_no: str | None = None
     status: str = "draft"
     posted_at: dt.datetime | None = None
     invoice_no: str
@@ -273,6 +275,9 @@ class PurchaseListRow(BaseModel):
     tax_amount: Decimal
     total_with_tax: Decimal
     current_rate: Decimal
+    # The Metal Rate shown in the Purchase List (ERP-DEV-010): the Rate/Grm shared by every
+    # weight line, or a historical purchase's Current Rate; null when there is none.
+    metal_rate: Decimal | None = None
     # 2 = settlement rules; null = historical (original calculation).
     calc_version: int | None = None
     total_cost_value: Decimal = Decimal("0")

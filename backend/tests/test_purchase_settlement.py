@@ -253,11 +253,11 @@ async def test_charges_as_weight_needs_a_positive_rate(client, admin_token):
     h = _h(admin_token)
     c = await _ctx(client, h)
     p = await _create(client, h, payload(c, [_line_for(c, rate="0")], txn_adjust_type=CAW))
-    assert "Line 1: Rate/Grm must be greater than 0 to convert its charges (400.00)" in \
-        await _post_err(client, h, p["id"])
+    assert "Line 1: Rate/Grm is required on a weight line" in await _post_err(client, h, p["id"])
+    # Since ERP-DEV-009 every weight line needs a Rate/Grm, even with no charges to convert.
     no_charges = await _create(client, h, payload(c, [_line_for(c, rate="0", mc="0", misc="0")],
                                                   txn_adjust_type=CAW))
-    await _post(client, h, no_charges["id"])                 # nothing to convert: no rate needed
+    assert "Line 1: Rate/Grm is required on a weight line" in await _post_err(client, h, no_charges["id"])
 
 
 async def test_charges_as_weight_keeps_tax_separate_in_money(client, admin_token):
@@ -349,9 +349,9 @@ async def test_round_off_needs_a_monetary_settlement(client, admin_token):
     # The same purchase with tax has money to settle: Round Off is applied once.
     taxed = await _create(client, h, payload(c, [_line_for(c)], txn_adjust_type=CAW, round_off="0.40",
                                              **igst(c, "Other Charges Only")))
-    assert (taxed["tax_amount"], taxed["round_off"], taxed["total_with_tax"]) == ("12.00", "0.40", "12.40")
+    assert (taxed["tax_amount"], taxed["round_off"], taxed["total_with_tax"]) == ("12.00", "0.40", "11.60")
     await _post(client, h, taxed["id"])
-    mc = await _create(client, h, payload(c, [gm_line(c)], round_off="-0.25"))
+    mc = await _create(client, h, payload(c, [gm_line(c)], round_off="0.25"))     # deducted
     assert (mc["total_cost_value"], mc["total_with_tax"]) == ("50.00", "49.75")
     await _post(client, h, mc["id"])
 
@@ -374,11 +374,64 @@ async def test_summary_figures_are_separate_and_counted_once(client, admin_token
         "total_cost_value": "1050.00",                 # Piece Value 1000 + charges 50 (money part)
         "tax_base": "50.00", "tax_amount": "1.50",     # once, on the charges only
         "tcs_collected": "10.00", "round_off": "0.50",
-        "total_with_tax": "1062.00",                   # 1050 + 1.50 + 10 + 0.50
-        "tds_amount": "10.00", "pay_amount": "1052.00",  # Net Payable
+        "total_with_tax": "1061.00",                   # 1050 + 1.50 + 10 - 0.50 (Round Off is deducted)
+        "tds_amount": "10.00", "pay_amount": "1051.00",  # Net Payable
     }
-    assert D(p["total_with_tax"]) == sum(D(p[f]) for f in ("total_cost_value", "tax_amount", "tcs_collected",
-                                                           "round_off"))
+    assert D(p["total_with_tax"]) == sum(D(p[f]) for f in ("total_cost_value", "tax_amount", "tcs_collected")) \
+        - D(p["round_off"])
+
+
+# ====================================================================== Round Off is deducted (2026-12-09)
+async def test_round_off_is_deducted_from_the_settlement(client, admin_token):
+    """ERP-DEV-005: 15000.43 - Round Off 0.43 = 15000.00 (it used to be added)."""
+    h = _h(admin_token)
+    c = await _ctx(client, h)
+    p = await _create(client, h, payload(c, [piece_line(c, pcs=1, rate="15000.43")], txn_adjust_type="Bill Value",
+                                         round_off="0.43"))
+    assert (p["total_cost_value"], p["round_off"], p["total_with_tax"], p["pay_amount"]) == (
+        "15000.43", "0.43", "15000.00", "15000.00")
+
+
+@pytest.mark.parametrize("value", ["-0.43", "-0.01"])
+async def test_a_negative_round_off_is_refused(client, admin_token, value):
+    h = _h(admin_token)
+    c = await _ctx(client, h)
+    r = await client.post("/api/purchases", headers=h, json=payload(
+        c, [piece_line(c)], txn_adjust_type="Bill Value", round_off=value))
+    assert r.status_code == 422 and "Round Off cannot be negative" in r.text, r.text
+
+
+async def test_round_off_cannot_make_the_settlement_negative(client, admin_token):
+    h = _h(admin_token)
+    c = await _ctx(client, h)
+    p = await _create(client, h, payload(c, [piece_line(c, pcs=1, rate="10")], txn_adjust_type="Bill Value",
+                                         round_off="10.01"))
+    assert p["total_with_tax"] == "-0.01"
+    assert "The monetary settlement cannot be negative" in await _post_err(client, h, p["id"])
+
+
+async def test_a_held_negative_round_off_is_kept_while_unchanged(client, admin_token):
+    """A purchase whose Round Off increased its total holds a negative value after migration
+    e5c1a7d3f9b2 converted the sign: its figures never change silently. It can be amended
+    while the value stays; changing it to another negative value is refused."""
+    h = _h(admin_token)
+    c = await _ctx(client, h)
+    p = await _post(client, h, (await _create(client, h, payload(
+        c, [piece_line(c)], txn_adjust_type="Bill Value", round_off="0.50")))["id"])
+    async with engine.begin() as conn:       # as converted by the migration: it ADDED 0.50 before
+        await conn.execute(text("UPDATE purchases SET round_off = -0.50, total_with_tax = 1000.50, "
+                                "pay_amount = 1000.50 WHERE id = :i"), {"i": p["id"]})
+    d = (await client.get(f"/api/purchases/{p['id']}", headers=h)).json()
+    r = await client.put(f"/api/purchases/{p['id']}/amend", headers=h,
+                         json=_resubmit(d, remark="kept", reason="Remark added to the bill"))
+    assert r.status_code == 200, r.text
+    assert (r.json()["round_off"], r.json()["total_with_tax"]) == ("-0.50", "1000.50")   # unchanged
+    r = await client.put(f"/api/purchases/{p['id']}/amend", headers=h,
+                         json=_resubmit(d, round_off="-0.40", reason="Round off corrected"))
+    assert r.status_code == 422 and "Round Off cannot be negative" in r.text
+    r = await client.put(f"/api/purchases/{p['id']}/amend", headers=h,
+                         json=_resubmit(d, round_off="0", reason="Round off removed"))
+    assert r.status_code == 200 and r.json()["total_with_tax"] == "1000.00", r.text
 
 
 # ====================================================================== weight rounding
@@ -440,12 +493,18 @@ async def test_metal_value_uses_the_stored_rounded_pure_weight(client, admin_tok
     assert D("4.163") * 161 == D("670.243") and D("4.1625") * 161 == D("670.1625")
     # Summary, purchase total and the full monetary settlement agree with the lines.
     assert (p["metal_value"], p["gross_value"], p["total_cost_value"], p["total_with_tax"]) ==         ("1357.14", "1357.14", "1357.14", "1357.14")                           # per-line rates, no average
-    posted = await _post(client, h, p["id"])
-    assert posted["pay_amount"] == "1357.14"
+    # Since ERP-DEV-010 the weight lines of a posted purchase share one Rate/Grm: this draft
+    # (161 and 165) cannot post. At one rate (161 on both): 670.24 x 2 = 1340.48.
+    r = await client.post(f"/api/purchases/{p['id']}/post", headers=h)
+    assert r.status_code == 422 and "All weight lines must have the same Rate/Grm" in r.text
+    same = await _create(client, h, payload(c, [lines[0], dict(lines[1], rate_per_gram="161")],
+                                            txn_adjust_type=BV, txn_type="Value"))
+    posted = await _post(client, h, same["id"])
+    assert posted["pay_amount"] == "1340.48"
     async with engine.connect() as conn:
         v = (await conn.execute(text("SELECT value FROM dealer_ledger_entries WHERE source_id=:i "
-                                     "AND operation='post'"), {"i": p["id"]})).scalar_one()
-    assert D(str(v)) == D("1357.14")
+                                     "AND operation='post'"), {"i": same["id"]})).scalar_one()
+    assert D(str(v)) == D("1340.48")
     # Charges as Wt converts with the same line rate; Pure Wt With Mc(Value) settles only metal weight.
     mcv = await _create(client, h, payload(c, lines, txn_adjust_type=MCV))
     assert (mcv["metal_value"], mcv["settle_pure_wt"], mcv["total_cost_value"]) == ("1357.14", "8.326", "0.00")

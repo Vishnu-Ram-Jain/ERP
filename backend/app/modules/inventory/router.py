@@ -4,7 +4,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.deps import require_permission
-from app.common.list_query import ListParams
+from app.common.list_query import MAX_PAGE_SIZE, ListParams
 from app.core.config import settings
 from app.core.database import get_session
 from app.core.exceptions import ValidationError
@@ -50,11 +50,18 @@ async def list_inventory(
     sort_by: str | None = None,
     sort_dir: str = Query("desc", pattern="^(asc|desc)$"),
     page: int = Query(1, ge=1),
-    page_size: int = Query(20, ge=1, le=200),
-    status: str | None = Query("in_stock"),
+    page_size: int = Query(20, ge=1, le=MAX_PAGE_SIZE),
+    # "in_stock" (default), "reversed", "voided", or "all".
+    status: str | None = Query("in_stock", pattern="^(in_stock|reversed|voided|all)?$"),
     f_name: str | None = None,
     f_tag_number: str | None = None,
     f_dealer: str | None = None,
+    # Filter panel (ERP-DEV-012).
+    f_receipt_no: str | None = None,
+    category_id: int | None = Query(None, ge=1),
+    subcategory_id: int | None = Query(None, ge=1),
+    section_id: int | None = Query(None, ge=1),
+    product_type_id: int | None = Query(None, ge=1),
     session: AsyncSession = Depends(get_session),
     _: User = Depends(CAN_READ),
 ):
@@ -65,7 +72,9 @@ async def list_inventory(
     filters = {"name": f_name, "tag_number": f_tag_number, "dealer": f_dealer}
     filters = {k: v for k, v in filters.items() if v}
     rows, total, summary = await service.list_inventory(
-        session, params, filters=filters, status=status
+        session, params, filters=filters, status=status, receipt_no=f_receipt_no,
+        ids={"category_id": category_id, "subcategory_id": subcategory_id, "section_id": section_id,
+             "product_type_id": product_type_id},
     )
     return PagedInventory(items=rows, total=total, page=page, page_size=page_size, summary=summary)
 

@@ -76,11 +76,11 @@ async def test_tds_tcs_round_off_and_net_payable(client, admin_token):
     h = _h(admin_token)
     c = await _ctx(client, h)
     p = await _create(client, h, payload(c, [piece_line(c, pcs=10, rate="100")],
-                                         tcs_collected="1.005", round_off="-0.125",      # inputs -> 1.01 / -0.13
+                                         tcs_collected="1.005", round_off="0.125",       # inputs -> 1.01 / 0.13
                                          tds_applicable_amt="4.50", tds_slab_pct="1"))  # 0.045 -> 0.05
     assert (p["hm_tax_value"], p["hm_tax_with_charge"]) == ("0.00", "0.00")            # Hallmark no longer used
-    assert (p["tcs_collected"], p["round_off"]) == ("1.01", "-0.13")
-    # Total Cost 1000.00 (piece value settles in money) + 0 tax + 1.01 TCS - 0.13 round off
+    assert (p["tcs_collected"], p["round_off"]) == ("1.01", "0.13")
+    # Total Cost 1000.00 (piece value settles in money) + 0 tax + 1.01 TCS - 0.13 round off (deducted)
     assert p["total_with_tax"] == "1000.88"
     assert (p["tds_amount"], p["pay_amount"]) == ("0.05", "1000.83")
 

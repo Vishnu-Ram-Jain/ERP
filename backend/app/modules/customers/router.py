@@ -3,7 +3,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.deps import require_permission
-from app.common.list_query import ListParams
+from app.common.list_query import MAX_PAGE_SIZE, ListParams
 from app.core.database import get_session
 from app.modules.customers import service
 from app.modules.customers.schemas import (
@@ -31,13 +31,14 @@ async def list_customers(
     sort_by: str | None = None,
     sort_dir: str = Query("desc", pattern="^(asc|desc)$"),
     page: int = Query(1, ge=1),
-    page_size: int = Query(20, ge=1, le=200),
+    page_size: int = Query(20, ge=1, le=MAX_PAGE_SIZE),
     chit_only: bool = Query(False),
     active: bool | None = Query(None),
     f_name: str | None = None,
     f_mobile: str | None = None,
     f_code: str | None = None,
     f_customer_type: str | None = None,
+    f_city: str | None = None,
     session: AsyncSession = Depends(get_session),
     _: User = Depends(CAN_READ),
 ):
@@ -50,6 +51,7 @@ async def list_customers(
         "mobile": f_mobile,
         "code": f_code,
         "customer_type": f_customer_type,
+        "city": f_city,
     }
     filters = {k: v for k, v in filters.items() if v}
     items, total = await service.list_customers(

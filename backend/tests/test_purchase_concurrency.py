@@ -133,7 +133,14 @@ async def _history(client, h, pid):
 
 
 async def _receipts(client, h):
-    rows = (await client.get("/api/purchases?page_size=200", headers=h)).json()["items"]
+    """Every issued Receipt No (all pages: the shared test database holds many purchases)."""
+    rows, page = [], 1
+    while True:
+        data = (await client.get(f"/api/purchases?page_size=2000&page={page}", headers=h)).json()
+        rows += data["items"]
+        if page * 2000 >= data["total"]:
+            break
+        page += 1
     return sorted(r["receipt_no"] for r in rows if r.get("receipt_no"))
 
 

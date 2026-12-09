@@ -598,6 +598,14 @@ def prepare_inputs(purchase: Purchase, data) -> None:
         # new purchase never takes the column's historical default.
         data.bill_value_by = ""
         purchase.bill_value_by = ""
+        # Round Off is deducted, so it is entered as 0 or more (2026-12-09). A negative value a
+        # purchase already holds (sign converted by migration e5c1a7d3f9b2: it increased the
+        # total) is kept while unchanged, so no posted figure changes silently.
+        held = money(purchase.round_off or 0) if purchase.id is not None else Decimal("0")
+        if money(data.round_off) < 0 and money(data.round_off) != held:
+            problems.append(f"Round Off cannot be negative ({money(data.round_off)}): it is deducted from "
+                            "the monetary settlement, so enter the amount to take off (e.g. 0.43 turns "
+                            "15000.43 into 15000.00)")
         for n, src in enumerate(data.items, start=1):
             if src.tax_id is not None:
                 problems.append(f"Row {n}: line Tax is no longer used — tax is calculated once for "
@@ -704,10 +712,8 @@ def settlement_problems(purchase: Purchase) -> list[str]:
                 f"{pricing.PURE_WT_CHARGES_AS_WT} cannot include Piece lines (line {', '.join(not_gm)}): "
                 "a Piece line has no Rate/Grm to convert its value to weight. Enter them in a separate "
                 "purchase or choose another Txn Adjust Type")
-        for it in lines:
-            if it.transaction_type == pricing.GM and pricing.line_charges(it) > 0 and money(it.rate_per_gram) <= 0:
-                problems.append(f"Line {it.line_no}: Rate/Grm must be greater than 0 to convert its "
-                                f"charges ({pricing.line_charges(it)}) to weight")
+        # A weight line's Rate/Grm, which converts its charges to weight, is required on every
+        # weight line (rate_per_gram_problems).
     if adj == pricing.BILL_VALUE and pricing.tax_selected(purchase):
         problems.append("Bill Value does not carry purchase tax: choose Bill Value With Tax, or clear Tax Details")
     if adj == pricing.BILL_VALUE_WITH_TAX and not pricing.tax_is_complete(purchase):
@@ -720,7 +726,7 @@ def settlement_problems(purchase: Purchase) -> list[str]:
 
 
 def tds_problems(purchase: Purchase) -> list[str]:
-    """TDS is deducted only from the monetary settlement (Total Cost + Tax + TCS + Round
+    """TDS is deducted only from the monetary settlement (Total Cost + Tax + TCS - Round
     Off), never from metal: it must be 0 without a monetary settlement and can never be
     more than it (so Net Payable is never negative)."""
     tds = money(purchase.tds_amount)
@@ -835,6 +841,23 @@ async def _has_subcategories(session: AsyncSession, category_id: int) -> bool:
     return found.first() is not None
 
 
+def rate_per_gram_problems(lines) -> list[str]:
+    """ERP-DEV-009/010 (owner decision 2026-12-09), settlement rules only, posting and every
+    amendment: every weight line (any line that is not a Piece line) needs a Rate/Grm greater
+    than 0, and all of them must carry the SAME Rate/Grm (compared as Decimals), which the
+    Purchase List shows as the purchase's Metal Rate. Piece lines have no Rate/Grm and are
+    exempt. A draft may still be saved without them; historical purchases are not checked."""
+    weight = [it for it in lines if it.transaction_type != pricing.PIECE]
+    problems = [f"Line {it.line_no}: Rate/Grm is required on a weight line (enter a value greater than 0)"
+                for it in weight if money(it.rate_per_gram) <= 0]
+    rated = [it for it in weight if money(it.rate_per_gram) > 0]
+    if len({money(it.rate_per_gram) for it in rated}) > 1:
+        rates = ", ".join(f"line {it.line_no} {money(it.rate_per_gram)}" for it in rated)
+        problems.append(f"All weight lines must have the same Rate/Grm ({rates}): enter one Rate/Grm "
+                        "for the purchase, or record lines at another rate in a separate purchase")
+    return problems
+
+
 async def line_classification_problems(
     session: AsyncSession, purchase: Purchase, tagged: dict[int, tuple[int, Decimal]] | None = None,
 ) -> list[str]:
@@ -894,9 +917,13 @@ def payment_summary(rows) -> str:
 def prepare_payment_inputs(purchase: Purchase, data) -> None:
     """Before ``reconcile``: the Payment Mode a client sends for a Cash and Carry purchase is
     ignored (it is derived from the payment rows by ``reconcile_payments``), so a stale value
-    can never be saved. Credit keeps the sent value, as before."""
+    can never be saved. A Credit purchase has no Payment Mode: it is saved blank, whatever a
+    client sends (owner decision 2026-12-09, ERP-DEV-007/008); an amendment that clears a
+    mode recorded earlier writes that change to the history like any other field."""
     if data.business_model == pricing.CASH_AND_CARRY:
         data.payment_mode = purchase.payment_mode or ""
+    elif data.business_model == pricing.CREDIT:
+        data.payment_mode = ""
 
 
 def reconcile_payments(purchase: Purchase, data, *, previous_business_model: str | None,
@@ -1060,6 +1087,7 @@ async def posted_state_problems(
     # The stored value was checked when it was saved; a historical legacy type stays valid.
     problems.extend(pricing.adjust_type_problems(purchase, kept=purchase.txn_adjust_type))
     if purchase.is_settlement:
+        problems.extend(rate_per_gram_problems(lines))
         problems.extend(settlement_problems(purchase))
         problems.extend(await tax_selection_problems(session, purchase, posting=True))
         if Decimal(purchase.total_with_tax or 0) < 0:

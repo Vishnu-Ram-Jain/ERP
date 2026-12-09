@@ -180,8 +180,9 @@ async def test_credit_purchase_records_no_payments(client, admin_token):
     r = await client.post("/api/purchases", headers=h, json=payload(
         c, [piece_line(c)], txn_adjust_type="Bill Value", payments=[pay("1000", "Cash")]))
     assert r.status_code == 422 and "Payments can be recorded only for Cash and Carry purchases" in r.text
+    # A Credit purchase has no Payment Mode (ERP-DEV-008): a sent value is saved blank.
     p = await _create(client, h, payload(c, [piece_line(c)], payment_mode="Bank Transfer", payments=[]))
-    assert (p["payment_mode"], p["payments"], p["payment_status"]) == ("Bank Transfer", [], "not_applicable")
+    assert (p["payment_mode"], p["payments"], p["payment_status"]) == ("", [], "not_applicable")
 
 
 async def test_switching_a_draft_to_credit_needs_the_payments_removed(client, admin_token):

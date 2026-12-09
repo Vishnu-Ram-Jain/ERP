@@ -10,15 +10,16 @@ Two calculations exist side by side:
   (Bill Value / Charges section, line tax). Historical purchases keep it on amendment
   and never enter the dealer ledger.
 """
+import dataclasses
 import datetime as dt
 from decimal import ROUND_HALF_EVEN, ROUND_HALF_UP, Decimal
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased, selectinload
 
 from app.audit.service import record_audit
-from app.common.list_query import ListParams, apply_list_query, paginate
+from app.common.list_query import ListParams, apply_list_query, ilike, paginate
 from app.common.locking import lock_row
 from app.common.money import money
 from app.core.config import settings
@@ -27,7 +28,7 @@ from app.core.uploads import has_file
 from app.modules.branches.models import Branch
 from app.modules.dealers import ledger
 from app.modules.dealers.models import Dealer
-from app.modules.purchases import lifecycle, pricing
+from app.modules.purchases import lifecycle, pricing, receipts
 from app.modules.inventory.models import Product
 from app.modules.inventory.service import STATUS_IN_STOCK, STATUS_REVERSED
 from app.modules.purchases.models import (
@@ -72,22 +73,18 @@ def _q(v, q, rounding=ROUND_HALF_EVEN) -> Decimal:
 
 def _fy_code(day: dt.date) -> str:
     """Indian financial year (Apr-Mar) as a 4-digit code, e.g. FY2025-26 -> '2526'."""
-    start = day.year if day.month >= 4 else day.year - 1
-    end = start + 1
-    return f"{start % 100:02d}{end % 100:02d}"
+    return receipts.fy_code(day)
 
 
-async def _next_receipt_no(session: AsyncSession, branch_code: str, day: dt.date) -> str:
-    prefix = f"{branch_code}{_fy_code(day)}RMO"
+async def _next_receipt_no(session: AsyncSession, day: dt.date, dealer_short_code: str | None) -> str:
+    """Next Receipt No (``receipts``): one shop-wide counter per financial year. The caller
+    holds the branch lock, so the highest counter cannot change underneath it."""
+    prefix = receipts.year_prefix(day)
     rows = (
         await session.execute(select(Purchase.receipt_no).where(Purchase.receipt_no.like(f"{prefix}%")))
     ).scalars().all()
-    max_seq = 0
-    for no in rows:
-        tail = no[len(prefix):]
-        if tail.isdigit():
-            max_seq = max(max_seq, int(tail))
-    return f"{prefix}{max_seq + 1:04d}"
+    counters = [c for c in (receipts.counter_of(no, prefix) for no in rows) if c is not None]
+    return receipts.build(day, dealer_short_code, max(counters, default=0) + 1)
 
 
 async def _tax_rate_map(session: AsyncSession, tax_ids: set[int]) -> dict[int, Decimal]:
@@ -278,7 +275,7 @@ def _compute_settlement(data, items: list[PurchaseItem], tax_rates: dict[int, De
     * Total Cost (Value) = by Txn Adjust Type: Piece Value + Other Charges / Gross Value / 0
     * Tax Base           = Gross Value (Whole Purchase) or Other Charges (Other Charges Only)
     * Tax Amount         = sum of money(Tax Base x component rate / 100), once, when complete
-    * Monetary Settlement (total_with_tax) = Total Cost + Tax + TCS + Round Off
+    * Monetary Settlement (total_with_tax) = Total Cost + Tax + TCS - Round Off (deducted, ERP-DEV-005)
     * TDS                = money(TDS Applicable x Slab / 100); only from money (posting
                            refuses TDS without a monetary settlement or above it)
     * Net Payable (pay_amount)             = Monetary Settlement - TDS
@@ -313,7 +310,10 @@ def _compute_settlement(data, items: list[PurchaseItem], tax_rates: dict[int, De
 
     round_off = money(data.round_off)
     tcs = money(data.tcs_collected)
-    settlement_value = total_cost + tax_amount + tcs + round_off
+    # Round Off is DEDUCTED (owner decision 2026-12-09, ERP-DEV-005): 15000.43 - 0.43 = 15000.00.
+    # It is entered as 0 or more (lifecycle.prepare_inputs); a negative value can only be one
+    # held by a purchase whose sign was converted by migration e5c1a7d3f9b2 (it added to the total).
+    settlement_value = total_cost + tax_amount + tcs - round_off
     tds_amt = money(money(data.tds_applicable_amt) * _d(data.tds_slab_pct) / Decimal("100"))
     pay_amount = settlement_value - tds_amt
     return {
@@ -389,16 +389,62 @@ def _to_list_row(purchase: Purchase) -> PurchaseListRow:
     return row
 
 
-async def list_purchases(session: AsyncSession, params: ListParams, *, filters=None):
+@dataclasses.dataclass
+class PurchaseFilters:
+    """The Purchase List filter panel (ERP-DEV-012). Every filter given must match (AND);
+    text is matched case-insensitively anywhere in the value; dates are inclusive whole days."""
+    date_from: dt.date | None = None
+    date_to: dt.date | None = None
+    receipt_no: str | None = None        # the current or the earlier Receipt No
+    dealer_name: str | None = None
+    short_code: str | None = None
+    contact_number: str | None = None
+    product_type_id: int | None = None
+    invoice_no: str | None = None
+    status: str | None = None
+
+    def validate(self) -> None:
+        if self.date_from and self.date_to and self.date_from > self.date_to:
+            raise ValidationError(
+                f"From date ({self.date_from:%d-%m-%Y}) is after To date ({self.date_to:%d-%m-%Y})",
+                details={"date_from": "must be on or before To date"})
+
+
+def _purchase_filter_clauses(f: PurchaseFilters | None, dealer_alias) -> list:
+    if f is None:
+        return []
+    out = []
+    if f.date_from:
+        out.append(Purchase.transaction_date >= f.date_from)
+    if f.date_to:
+        out.append(Purchase.transaction_date <= f.date_to)          # a date: the whole day
+    if f.receipt_no and f.receipt_no.strip():
+        out.append(or_(ilike(Purchase.receipt_no, f.receipt_no), ilike(Purchase.original_receipt_no, f.receipt_no)))
+    for value, column in ((f.dealer_name, dealer_alias.name), (f.short_code, dealer_alias.short_code),
+                          (f.contact_number, dealer_alias.contact_number), (f.invoice_no, Purchase.invoice_no)):
+        if value and value.strip():
+            out.append(ilike(column, value))
+    if f.product_type_id:
+        out.append(Purchase.product_type_id == f.product_type_id)
+    if f.status:
+        out.append(Purchase.status == f.status)
+    return out
+
+
+async def list_purchases(session: AsyncSession, params: ListParams, *, filters=None,
+                         panel: PurchaseFilters | None = None):
     dealer_alias = aliased(Dealer)
+    if panel is not None:
+        panel.validate()
     stmt = (
         select(Purchase)
         .options(selectinload(Purchase.items))
         .outerjoin(dealer_alias, Purchase.dealer_id == dealer_alias.id)
-        .where(Purchase.is_deleted.is_(False))
+        .where(Purchase.is_deleted.is_(False), *_purchase_filter_clauses(panel, dealer_alias))
     )
     columns = {
         "receipt_no": Purchase.receipt_no,
+        "original_receipt_no": Purchase.original_receipt_no,
         "invoice_no": Purchase.invoice_no,
         "transaction_date": Purchase.transaction_date,
         "dealer": dealer_alias.name,
@@ -407,32 +453,27 @@ async def list_purchases(session: AsyncSession, params: ListParams, *, filters=N
     }
     stmt = apply_list_query(
         stmt, columns, params,
-        search_fields=["receipt_no", "invoice_no"],
-        filters=filters, default_sort=Purchase.transaction_date.desc(),
+        # The search also finds a purchase by its earlier Receipt No (ERP-DEV-006).
+        search_fields=["receipt_no", "original_receipt_no", "invoice_no"],
+        filters=filters, default_sort=Purchase.transaction_date.desc(), tiebreak=Purchase.id,
     )
     result = await paginate(session, stmt, params.page, params.page_size)
     rows = [_to_list_row(p) for p in result.items]
 
-    # Cancelled purchases stay listed but don't count towards the totals.
-    base = select(Purchase).where(
-        Purchase.is_deleted.is_(False), Purchase.status != STATUS_CANCELLED
-    )
-    base = apply_list_query(
-        base, columns, ListParams(search=params.search, page=1, page_size=1),
-        search_fields=["receipt_no", "invoice_no"], filters=filters,
-    )
-    sub = base.subquery()
+    # Totals over EVERY row matching the search and filters (the same query, not only the
+    # page; ERP-DEV-012). Cancelled purchases stay listed but don't count towards them.
+    matching = stmt.with_only_columns(Purchase.id).order_by(None)
     agg = (
         await session.execute(
             select(
                 func.count(),
-                func.coalesce(func.sum(sub.c.gross_wt), 0),
-                func.coalesce(func.sum(sub.c.net_wt), 0),
-                func.coalesce(func.sum(sub.c.pure_wt), 0),
-                func.coalesce(func.sum(sub.c.bill_value), 0),
-                func.coalesce(func.sum(sub.c.total_with_tax), 0),
-                func.coalesce(func.sum(sub.c.total_cost_value), 0),
-            ).select_from(sub)
+                func.coalesce(func.sum(Purchase.gross_wt), 0),
+                func.coalesce(func.sum(Purchase.net_wt), 0),
+                func.coalesce(func.sum(Purchase.pure_wt), 0),
+                func.coalesce(func.sum(Purchase.bill_value), 0),
+                func.coalesce(func.sum(Purchase.total_with_tax), 0),
+                func.coalesce(func.sum(Purchase.total_cost_value), 0),
+            ).where(Purchase.id.in_(matching), Purchase.status != STATUS_CANCELLED)
         )
     ).one()
     summary = PurchaseSummary(
@@ -618,7 +659,12 @@ async def post_purchase(
     await lock_row(session, Branch, purchase.branch_id, "code")
     # PUR-029: posting re-checks the invoice under the dealer lock (taken last).
     await lifecycle.ensure_invoice_unique(session, purchase)
-    receipt_no = await _next_receipt_no(session, branch_code, purchase.transaction_date)
+    if purchase.business_model == pricing.CREDIT:
+        purchase.payment_mode = ""    # a draft saved before ERP-DEV-008 may still hold one
+    # ERP-DEV-006: Y + FY + the dealer's code + the year's shop-wide counter; fixed from now on.
+    dealer = await session.get(Dealer, purchase.dealer_id) if purchase.dealer_id else None
+    receipt_no = await _next_receipt_no(session, purchase.transaction_date,
+                                         dealer.short_code if dealer else None)
     await lifecycle.post(session, purchase, actor=actor_user_id, receipt_no=receipt_no)
     # Same transaction: the purchase and its ledger entry commit (or roll back) together.
     entries = await ledger.sync_purchase(session, purchase, operation=ledger.OP_POST, actor=actor_user_id)

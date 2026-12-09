@@ -42,6 +42,10 @@ class Purchase(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, Base):
     receipt_no: Mapped[str | None] = mapped_column(
         String(40), unique=True, nullable=True, index=True
     )
+    # The Receipt No issued before the current format (``receipts``), kept by the renumbering
+    # migration f6d2b8e4a7c1: old -> new mapping, still searchable. NULL for receipts issued
+    # in the current format.
+    original_receipt_no: Mapped[str | None] = mapped_column(String(40), nullable=True, index=True)
     # Lifecycle: draft -> posted. A posted purchase is locked for regular users;
     # only holders of ``purchase:amend`` may change it, through a controlled,
     # field-audited amendment (see ``amendment``).
@@ -166,6 +170,18 @@ class Purchase(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, Base):
     def is_settlement(self) -> bool:
         """Saved under the settlement rules (not a historical purchase)."""
         return self.calc_version == 2
+
+    @property
+    def metal_rate(self) -> Decimal | None:
+        """The Metal Rate the Purchase List shows (ERP-DEV-010). Settlement rules: the one
+        Rate/Grm shared by every weight line (posting refuses differing rates); None when the
+        purchase has no weight line with a rate, or a draft's lines still differ. Historical
+        purchases: their stored Current Rate, as before (None when 0)."""
+        if not self.is_settlement:
+            return self.current_rate if self.current_rate else None
+        rates = {Decimal(i.rate_per_gram) for i in self.active_items
+                 if i.transaction_type != "piece" and Decimal(i.rate_per_gram or 0) > 0}
+        return rates.pop() if len(rates) == 1 else None
 
 
 class PurchaseItem(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, Base):

@@ -1,4 +1,5 @@
 """Tests for the Dealer Purchase module."""
+import re
 import uuid
 
 import pytest
@@ -65,7 +66,7 @@ async def test_create_purchase_computes(client, admin_token):
     assert resp.status_code == 201, resp.text
     assert resp.json()["status"] == "draft" and resp.json()["receipt_no"] is None
     b = (await client.post(f"/api/purchases/{resp.json()['id']}/post", headers=h)).json()
-    assert b["status"] == "posted" and "RMO" in b["receipt_no"]
+    assert b["status"] == "posted" and re.fullmatch(r"Y\d{4}[A-Z]{3}\d{4,}", b["receipt_no"])
     it = b["items"][0]
     assert it["net_wt"] == "10.000"        # blank net falls back to gross
     assert it["pure_wt"] == "9.250"        # 10 * 92.5% (touch)
@@ -88,7 +89,7 @@ async def test_create_purchase_computes(client, admin_token):
 async def test_receipt_no_is_the_reference(client, admin_token):
     h = await _h(admin_token)
     b = await _create_posted(client, h)
-    assert "RMO" in b["receipt_no"]
+    assert re.fullmatch(r"Y2526[A-Z]{3}\d{4,}", b["receipt_no"])    # ERP-DEV-006 format (FY 2025-26)
     # No Lot linkage remains on the purchase.
     assert "lot_id" not in b and "lot_no" not in b
     # Receipt No is immutable across (authorised) amendments.
