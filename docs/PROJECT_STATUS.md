@@ -14,7 +14,7 @@ Labels: **Implemented** (code + automated tests) · **Manually verified** (the o
 | Integration branch | `feature/purchase-settlement-manual-qa` @ `d949667` "feat(purchases): implement settlement calculations and dealer ledger" |
 | `master` | README-only initial commit `8c36469` (not the code baseline) |
 | Alembic head | `c7e2f4a9b1d5` (single head) on the integration branch; `d4b8e2f6a1c3` on `feature/friend-development` (split payments, not merged); `f6d2b8e4a7c1` on `feature/purchase-improvements-2` (Phase 2, uncommitted) |
-| Owner's `silvix.db` | At `d4b8e2f6a1c3` (migrated 2026-12-08 with a backup). **Not** migrated to `e5c1a7d3f9b2` / `f6d2b8e4a7c1`: needs the owner's review of a reconciliation on a copy of it, then explicit approval and a verified backup. Until then, a backend running the Phase 2 code against it fails on purchase screens (the `original_receipt_no` column does not exist yet) |
+| Owner's `silvix.db` | At `f6d2b8e4a7c1` (migrated 2026-12-09 on the owner's approval, after a reconciliation on a copy passed 34 of 34 checks and a verified backup `backups/silvix-before-phase2-20261209-081940.db`). Its 2 posted purchases were renumbered M2627RMO0001/0002 → Y2627AMA0001/0002 (old numbers kept in `original_receipt_no`); totals, payments and the dealer ledger values are unchanged |
 | Not on GitHub, by owner decision | `.env`, `silvix.db` and backups, `backend/qa/reports/evidence/`, `backend/qa/dataset/`, `backend/tests/test_dataset_script.py`, uploads |
 | Published history | Rewritten before publication to exclude QA evidence; differs from the owner's older local `master` |
 
