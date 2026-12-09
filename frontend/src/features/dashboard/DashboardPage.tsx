@@ -184,11 +184,12 @@ export function DashboardPage() {
       {error && <Alert type="error" showIcon message={errorMessage(error)} style={{ marginBottom: 16 }} />}
       {nothing && <Card><Typography.Text type="secondary">Open your pages from the menu.</Typography.Text></Card>}
 
-      {/* Sales summary: the layout of the shop's old dashboard, without figures until Sales exists. */}
+      {/* Sales summary: the layout of the shop's old dashboard, without figures until Sales exists.
+          Estimation is not shown on the dashboard (ERP-DEV-031). */}
       {!nothing && <Typography.Title level={5} style={{ marginTop: 4 }}>Sales</Typography.Title>}
       {!nothing && <Row gutter={[16, 16]}>
-        {["Sales", "Estimation", "Exchange"].map((t) => (
-          <Col xs={24} md={8} key={t}>
+        {["Sales", "Exchange"].map((t) => (
+          <Col xs={24} md={12} key={t}>
             <Card size="small">
               <Statistic title={t} value="—" valueStyle={{ color: INK_MUTED }} />
               <Tag style={{ marginTop: 6 }}>{SALES_PENDING}</Tag>

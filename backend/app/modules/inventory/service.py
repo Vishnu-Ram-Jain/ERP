@@ -132,7 +132,13 @@ _NON_TAG_OPTIONAL = (
 
 
 async def validate_non_tag_entry(session: AsyncSession, data: ProductCreate) -> None:
-    """Approved Non-Tag Entry rules, checked before anything is written:
+    """Raises one 422 with every Non-Tag Entry problem (``non_tag_errors``)."""
+    raise_field_errors(await non_tag_errors(session, data), "Cannot save this Non-Tag Entry: ")
+
+
+async def non_tag_errors(session: AsyncSession, data) -> dict[str, str]:
+    """Approved Non-Tag Entry rules, checked before anything is written (also when a
+    direct entry is edited, ERP-DEV-033):
 
     * Product Type, Category, Subcategory, Purity and Section are required, and every
       chosen reference (also the optional Dealer, Product Label and lookups) must exist;
@@ -142,7 +148,7 @@ async def validate_non_tag_entry(session: AsyncSession, data: ProductCreate) -> 
     * Sale MC is required and > 0 (Phase 3, owner 2026-12-09: a direct entry is always a
       weight item, so making charges apply). Purchase MC / Net MC are unchanged.
 
-    Raises one 422 with every problem in ``details.field_errors`` ({field: message})."""
+    Returns every problem as {field: message} (``details.field_errors`` of the 422)."""
     errors: dict[str, str] = {}
     for f, label, _model in _NON_TAG_REQUIRED:
         if getattr(data, f) is None:
@@ -165,7 +171,7 @@ async def validate_non_tag_entry(session: AsyncSession, data: ProductCreate) -> 
         sub = await session.get(ProductSubcategory, data.subcategory_id)
         if sub is not None and sub.category_id is not None and sub.category_id != data.category_id:
             errors["subcategory_id"] = f"Subcategory '{sub.name}' does not belong to the selected Category."
-    raise_field_errors(errors, "Cannot save this Non-Tag Entry: ")
+    return errors
 
 
 def _age_days(inward: dt.date | None) -> int:
@@ -245,10 +251,8 @@ async def _overlay_purchase(session: AsyncSession, product: Product, detail) -> 
     detail.dealer = NameRef(id=purchase.dealer.id, name=purchase.dealer.name) if purchase.dealer else None
     if purchase.product_type:
         detail.product_type = LabelRef(id=purchase.product_type.id, label=purchase.product_type.label)
-    if item.category:
-        detail.category = NameRef(id=item.category.id, name=item.category.name)
-    if item.subcategory:
-        detail.subcategory = NameRef(id=item.subcategory.id, name=item.subcategory.name)
+    # Category / Subcategory are the piece's own (Phase 3 item 10; editable since ERP-DEV-033),
+    # so they are not replaced by the purchase line's.
 
 
 def _visible(include_voided: bool):
@@ -427,20 +431,15 @@ def is_tagged(product: Product) -> bool:
     return bool(product.tag_number) and not product.tag_number.startswith("__pending__")
 
 
-async def reject_update(session: AsyncSession, product_id: int, what: str = "edited") -> None:
-    """Tagged inventory is read-only at the API — there is no direct update path.
+async def reject_update(session: AsyncSession, product_id: int, what: str = "changed") -> None:
+    """Photo upload is not offered for inventory items (no change path for media).
 
-    Purchase-derived data changes only through an authorised, audited purchase
-    amendment; a piece entered wrongly is voided (``delete_product``) and re-tagged.
-    """
+    Business attributes are edited through ``editing.edit_product`` (ERP-DEV-033); a piece
+    entered against the wrong purchase is voided (``delete_product``) and tagged again."""
     product = await get_product(session, product_id, include_voided=True)
-    if is_tagged(product):
-        raise ConflictError(
-            f"Inventory item {product.tag_number} is tagged and read-only; it cannot be {what}. "
-            "Purchase details change only through an authorised purchase amendment; a piece "
-            "tagged wrongly must be voided and tagged again."
-        )
-    raise ConflictError("Inventory items cannot be edited directly.")
+    raise ConflictError(
+        f"The photos of inventory item {product.tag_number} cannot be {what} here."
+    )
 
 
 async def _purchase_id_of(session: AsyncSession, product_id: int) -> int | None:

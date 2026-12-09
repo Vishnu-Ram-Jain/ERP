@@ -321,9 +321,13 @@ function TagModal({ line, mode, status, pendingOp, running, onRun, onAcknowledge
     <InputNumber min={0} step={step} style={{ width }} value={r[key] as number} onChange={(v) => setCell(r.key, { [key]: num(v) } as Partial<ItemRow>)} />
   );
 
-  // Section 2 — Weight Details, one row per physical piece.
+  // Section 2 — Weight Details, one row per physical piece. Category / Subcategory /
+  // Section come first, right after the row number (ERP-DEV-032).
   const cols = [
     { title: "#", width: 40, render: (_v: unknown, _r: ItemRow, i: number) => i + 1 },
+    { title: "Category *", width: 150, render: (_v: unknown, r: ItemRow) => classPicker(r, (c) => setCell(r.key, c), "category_id") },
+    { title: "Subcategory *", width: 150, render: (_v: unknown, r: ItemRow) => classPicker(r, (c) => setCell(r.key, c), "subcategory_id") },
+    { title: "Section *", width: 140, render: (_v: unknown, r: ItemRow) => classPicker(r, (c) => setCell(r.key, c), "section_id", 130) },
     { title: "G.Wt *", width: 96, render: (_v: unknown, r: ItemRow) => nInput(r, "gross_wt", 88, 0.001) },
     { title: "Purchase MC", width: 96, render: (_v: unknown, r: ItemRow) => nInput(r, "mc", 88) },
     { title: "MC Type", width: 88, render: (_v: unknown, r: ItemRow) => <Select style={{ width: 80 }} value={r.mcType} onChange={(v) => setCell(r.key, { mcType: v })} options={["/gm", "/pcs"].map((x) => ({ value: x, label: x }))} /> },
@@ -335,9 +339,6 @@ function TagModal({ line, mode, status, pendingOp, running, onRun, onAcknowledge
     { title: "Piece Rate", width: 96, render: (_v: unknown, r: ItemRow) => nInput(r, "piece_rate", 88) },
     { title: "H/M Charge", width: 100, render: (_v: unknown, r: ItemRow) => nInput(r, "hmCharge", 88) },
     { title: "H/M Tax (%)", width: 100, render: (_v: unknown, r: ItemRow) => <InputNumber min={0} max={100} disabled={num(r.hmCharge) <= 0} style={{ width: 88 }} value={r.hmTaxPct} onChange={(v) => setCell(r.key, { hmTaxPct: num(v) })} /> },
-    { title: "Category *", width: 150, render: (_v: unknown, r: ItemRow) => classPicker(r, (c) => setCell(r.key, c), "category_id") },
-    { title: "Subcategory *", width: 150, render: (_v: unknown, r: ItemRow) => classPicker(r, (c) => setCell(r.key, c), "subcategory_id") },
-    { title: "Section *", width: 140, render: (_v: unknown, r: ItemRow) => classPicker(r, (c) => setCell(r.key, c), "section_id", 130) },
     { title: "", width: 44, fixed: "right" as const, render: (_v: unknown, r: ItemRow) => <Button size="small" danger icon={<DeleteOutlined />} onClick={() => removeRow(r.key)} /> },
   ];
 
@@ -468,6 +469,9 @@ function TagModal({ line, mode, status, pendingOp, running, onRun, onAcknowledge
             <Card size="small" title={<span>Multi-tag <Typography.Text type="secondary" style={{ fontWeight: 400, fontSize: 12 }}>— the same details for every piece</Typography.Text></span>}
               style={{ borderLeft: `3px solid ${BRAND.gold}` }}>
               <Row gutter={[12, 10]}>
+                <Col xs={12} md={8}>{lbl("Category *")}{classPicker(multiRow, (c) => setMultiRow((m) => ({ ...m, ...c })), "category_id", "100%")}</Col>
+                <Col xs={12} md={8}>{lbl("Subcategory *")}{classPicker(multiRow, (c) => setMultiRow((m) => ({ ...m, ...c })), "subcategory_id", "100%")}</Col>
+                <Col xs={12} md={8}>{lbl("Section *")}{classPicker(multiRow, (c) => setMultiRow((m) => ({ ...m, ...c })), "section_id", "100%")}</Col>
                 <Col xs={12} md={4}>{lbl("Number of Pieces *")}
                   <InputNumber style={{ width: "100%" }} value={multiCount}
                     onChange={(v) => setMultiCount(typeof v === "number" && Number.isFinite(v) ? v : null)} /></Col>
@@ -486,9 +490,6 @@ function TagModal({ line, mode, status, pendingOp, running, onRun, onAcknowledge
                 <Col xs={12} md={4}>{lbl("Piece Rate")}{mInput("piece_rate")}</Col>
                 <Col xs={12} md={4}>{lbl("H/M Charge")}{mInput("hmCharge")}</Col>
                 <Col xs={12} md={4}>{lbl("H/M Tax (%)")}{mInput("hmTaxPct", 1, num(multiRow.hmCharge) <= 0)}</Col>
-                <Col xs={12} md={8}>{lbl("Category *")}{classPicker(multiRow, (c) => setMultiRow((m) => ({ ...m, ...c })), "category_id", "100%")}</Col>
-                <Col xs={12} md={8}>{lbl("Subcategory *")}{classPicker(multiRow, (c) => setMultiRow((m) => ({ ...m, ...c })), "subcategory_id", "100%")}</Col>
-                <Col xs={12} md={8}>{lbl("Section *")}{classPicker(multiRow, (c) => setMultiRow((m) => ({ ...m, ...c })), "section_id", "100%")}</Col>
               </Row>
               {!multiCheck.ok && multiWeight !== null && (
                 <div role="alert" style={{ color: "#dc2626", fontSize: 12, marginTop: 8 }}>{multiCheck.message}</div>

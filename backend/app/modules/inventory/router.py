@@ -9,12 +9,14 @@ from app.core.config import settings
 from app.core.database import get_session
 from app.core.exceptions import ValidationError
 from app.modules.branches.models import Branch
-from app.modules.inventory import service, tagging
+from app.modules.inventory import editing, service, tagging
 from app.modules.inventory.schemas import (
+    AssetHistoryEntry,
     PagedInventory,
     PhotoOut,
     ProductCreate,
     ProductDetail,
+    ProductEdit,
     ProductListRow,
     ReceiptStatus,
     ReceiptSuggestion,
@@ -168,14 +170,28 @@ async def create_product(
     return ProductDetail.model_validate(p)
 
 
-@router.api_route("/{product_id}", methods=["PUT", "PATCH"], status_code=409)
+@router.api_route("/{product_id}", methods=["PUT", "PATCH"], response_model=ProductDetail)
 async def update_product(
     product_id: int,
+    body: ProductEdit,
     session: AsyncSession = Depends(get_session),
-    _: User = Depends(CAN_UPDATE),
+    user: User = Depends(CAN_UPDATE),
 ):
-    """Blocked: tagged inventory is read-only (always 409 for a tagged item)."""
-    await service.reject_update(session, product_id)
+    """Edit an asset that is in stock (ERP-DEV-033): only the fields sent change; a reason
+    is required. Tag Number, Purchase ID, purchase line, Dealer, status and creation
+    details never change. Recorded in the asset's Change History."""
+    p = await editing.edit_product(session, product_id, body, user.id)
+    return await service.build_detail(session, p)
+
+
+@router.get("/{product_id}/history", response_model=list[AssetHistoryEntry])
+async def product_history(
+    product_id: int,
+    session: AsyncSession = Depends(get_session),
+    _: User = Depends(CAN_READ),
+):
+    """Change History of an asset: its audit entries, oldest first."""
+    return await editing.history(session, product_id)
 
 
 @router.delete("/{product_id}", status_code=204)
@@ -196,5 +212,5 @@ async def upload_image(
     session: AsyncSession = Depends(get_session),
     _: User = Depends(CAN_UPDATE),
 ):
-    """Blocked: a tagged item's record (incl. media) is read-only."""
+    """Blocked: photos are not uploaded for inventory items (always 409)."""
     await service.reject_update(session, product_id, "changed")

@@ -175,6 +175,75 @@ class ProductDetail(ProductListRow):
     void_reason: str = ""
 
 
+class ProductEdit(BaseModel):
+    """Edit of an inventory asset (ERP-DEV-033, owner 2026-12-09). Only the fields sent are
+    changed; every other field keeps its value. ``reason`` is required (5 characters or
+    more). Which fields an asset accepts depends on how it was created (see
+    ``inventory/editing.py``): Tag Number, Purchase ID, purchase line, Dealer, status and
+    creation details are never editable, and sending a different value for one of them is
+    refused (``model_extra`` holds anything sent outside this list)."""
+
+    model_config = ConfigDict(extra="allow")
+
+    reason: str = Field(default="", max_length=255)
+
+    name: str | None = Field(default=None, max_length=200)
+    huid: str | None = Field(default=None, max_length=30)
+    rfid_tag_number: str | None = Field(default=None, max_length=60)
+    product_type_id: int | None = None
+    category_id: int | None = None
+    subcategory_id: int | None = None
+    section_id: int | None = None
+    purity_id: int | None = None
+    floor_id: int | None = None
+    weight_range_id: int | None = None
+    inward_type_id: int | None = None
+    order_type_id: int | None = None
+    product_label_id: int | None = None
+    purchase_order_number: str | None = Field(default=None, max_length=60)
+
+    pcs: int | None = Field(default=None, ge=1)
+    pcs_rate: Money | None = Field(default=None, ge=0)
+    purchase_rate: Money | None = Field(default=None, ge=0)
+    gross_wt: Decimal | None = Field(default=None, ge=0)
+    less_wt: Decimal | None = Field(default=None, ge=0)
+    mc: Decimal | None = Field(default=None, ge=0)
+    mc_type: Literal["/gm", "%", "/pcs"] | None = None
+    net_mc: Money | None = Field(default=None, ge=0)
+    sale_mc: Money | None = Field(default=None, ge=0)
+    wastage: Decimal | None = Field(default=None, ge=0)
+    wastage_type: Literal["%", "/gm", "/pcs"] | None = None
+    hm_charge: Money | None = Field(default=None, ge=0)
+    hm_tax_pct: Decimal | None = Field(default=None, ge=0, le=100)
+    total_amount: Money | None = Field(default=None, ge=0)
+
+    is_stone_product: bool | None = None
+    stone_pcs: int | None = Field(default=None, ge=0)
+    stone_wt: Decimal | None = Field(default=None, ge=0)
+    stone_cost: Money | None = Field(default=None, ge=0)
+
+    specifications: list[SpecItem] | None = None
+    additional_charges: list[ChargeItem] | None = None
+
+    product_video: str | None = Field(default=None, max_length=120)
+    brand: str | None = Field(default=None, max_length=120)
+    description: str | None = None
+    placeholder1: str | None = Field(default=None, max_length=120)
+    placeholder2: str | None = Field(default=None, max_length=120)
+    allow_ecatalogue: bool | None = None
+
+
+class AssetHistoryEntry(BaseModel):
+    """One audit-log entry of an asset, oldest first (Change History on the asset screen)."""
+
+    id: int
+    action: str
+    created_at: dt.datetime
+    actor_name: str = ""
+    before: dict | None = None
+    after: dict | None = None
+
+
 class InventorySummary(BaseModel):
     count: int
     total_pcs: int

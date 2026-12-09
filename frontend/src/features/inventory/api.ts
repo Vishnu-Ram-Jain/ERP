@@ -2,6 +2,7 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tansta
 import { api } from "@/core/api";
 import { filterParams } from "@/core/listFilters";
 import { TYPE_AHEAD_LIMIT, suggestionLabel, uniqueSuggestions, type Suggestion } from "@/core/typeAhead";
+import type { HistoryEntry } from "./assetEdit";
 
 export interface LabelRef { id: number; label: string }
 export interface NameRef { id: number; name: string }
@@ -190,6 +191,30 @@ export function useDeleteProduct() {
       qc.invalidateQueries({ queryKey: ["inventory"] });
       qc.invalidateQueries({ queryKey: ["receipt"] });
     },
+  });
+}
+
+/** Edit an asset in stock (ERP-DEV-033): the changed fields plus a reason. Refreshes the
+ *  list, the asset, the purchase's tagging availability and the dashboard. */
+export function useUpdateProduct(id: number | undefined) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (payload: Record<string, unknown>) =>
+      (await api.put<Product>(`/inventory/${id}`, payload)).data,
+    onSuccess: () => {
+      for (const key of ["inventory", "product", "asset", "receipt", "product-history", "dashboard-summary"]) {
+        qc.invalidateQueries({ queryKey: [key] });
+      }
+    },
+  });
+}
+
+/** Change History of an asset (its audit entries, oldest first). */
+export function useProductHistory(id: number | undefined) {
+  return useQuery({
+    queryKey: ["product-history", id],
+    queryFn: async () => (await api.get<HistoryEntry[]>(`/inventory/${id}/history`)).data,
+    enabled: Boolean(id),
   });
 }
 
