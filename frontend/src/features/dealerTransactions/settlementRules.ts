@@ -1,0 +1,174 @@
+/**
+ * Dealer Transaction settlement rules (ERP-DEV-034). Pure; mirrors
+ * backend/app/modules/dealer_transactions/service.py for display and early warnings
+ * (the backend decides). Amounts are handled as whole paise and milligrams, never floats.
+ *
+ * * Pay settles Credit (+) balances, Receive settles Debit (-) balances.
+ * * Per row, value (Rs) and metal (pure g) are settled separately, each with money or metal;
+ *   never more than is outstanding.
+ * * Rate R (Rs per ledger gram): metal settled with money costs round2(g x R); value settled
+ *   with metal costs round3(Rs / R) pure. Rounding ROUND_HALF_UP, per row.
+ * * Metal rows: pure = round3(gross x purity / 100).
+ */
+export type Direction = "pay" | "receive";
+
+export interface Settle {
+  value_by_money: string;
+  value_by_metal: string;
+  metal_by_metal: string;
+  metal_by_money: string;
+}
+
+export const EMPTY_SETTLE: Settle = { value_by_money: "", value_by_metal: "", metal_by_metal: "", metal_by_money: "" };
+
+export interface OutstandingLike {
+  key: string;
+  ref: string;
+  remaining_value: string;
+  remaining_metal: string;
+}
+
+/** A decimal string as an integer number of 10^-dp units, rounded half up; NaN when invalid. */
+export function scaled(text: string | number | null | undefined, dp: number): number {
+  const s = String(text ?? "").trim();
+  if (s === "") return 0;
+  const m = /^(-?)(\d*)(?:\.(\d*))?$/.exec(s);
+  if (!m || (m[2] === "" && (m[3] ?? "") === "")) return Number.NaN;
+  const frac = (m[3] ?? "").padEnd(dp + 1, "0");
+  let n = Number(m[2] || "0") * 10 ** dp + Number(frac.slice(0, dp) || "0");
+  if (Number(frac[dp]) >= 5) n += 1;
+  return m[1] === "-" ? -n : n;
+}
+
+export const paise = (s: string | number | null | undefined) => scaled(s, 2);
+export const mg = (s: string | number | null | undefined) => scaled(s, 3);
+
+/** a / b rounded half up (a >= 0, b > 0). */
+function divHalfUp(a: number, b: number): number {
+  return Math.floor((2 * a + b) / (2 * b));
+}
+
+export function formatPaise(p: number): string {
+  const sign = p < 0 ? "-" : "";
+  const a = Math.abs(p);
+  return `${sign}${Math.floor(a / 100)}.${String(a % 100).padStart(2, "0")}`;
+}
+
+export function formatMg(n: number): string {
+  const sign = n < 0 ? "-" : "";
+  const a = Math.abs(n);
+  return `${sign}${Math.floor(a / 1000)}.${String(a % 1000).padStart(3, "0")}`;
+}
+
+/** "1,257.50 Cr" / "2.250 g Dr" / "0.00". */
+export function crDr(value: string | number, metal = false): string {
+  const n = metal ? mg(value) : paise(value);
+  const text = metal ? formatMg(Math.abs(n)) : formatPaise(Math.abs(n));
+  const shown = metal ? `${Number(text).toLocaleString("en-IN", { minimumFractionDigits: 3, maximumFractionDigits: 3 })} g`
+    : Number(text).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return n > 0 ? `${shown} Cr` : n < 0 ? `${shown} Dr` : shown;
+}
+
+/** Whether a remaining amount can be settled in this direction. */
+export function settleable(direction: Direction, remaining: string): boolean {
+  const n = Number(remaining);
+  return direction === "pay" ? n > 0 : n < 0;
+}
+
+export function converts(s: Settle): boolean {
+  return paise(s.value_by_metal) > 0 || mg(s.metal_by_money) > 0;
+}
+
+export function isEmpty(s: Settle | undefined): boolean {
+  return !s || [paise(s.value_by_money), paise(s.value_by_metal), mg(s.metal_by_metal), mg(s.metal_by_money)]
+    .every((n) => !n);
+}
+
+/** What one row's settlement would leave a problem with, or null. */
+export function rowProblem(direction: Direction, row: OutstandingLike, s: Settle): string | null {
+  const parts = [paise(s.value_by_money), paise(s.value_by_metal), mg(s.metal_by_metal), mg(s.metal_by_money)];
+  if (parts.some((n) => Number.isNaN(n) || n < 0)) return "Enter amounts of 0 or more.";
+  const value = parts[0] + parts[1];
+  const metal = parts[2] + parts[3];
+  const side = direction === "pay" ? "Cr" : "Dr";
+  for (const [amount, rem, isMetal, label] of [
+    [value, paise(row.remaining_value), false, "value"], [metal, mg(row.remaining_metal), true, "metal"],
+  ] as const) {
+    if (!amount) continue;
+    if (!rem) return `${row.ref}: there is no ${label} outstanding to settle.`;
+    if ((rem > 0) !== (direction === "pay")) {
+      return `${row.ref}: its ${label} outstanding is ${crDr(isMetal ? formatMg(rem) : formatPaise(rem), isMetal)}; `
+        + `a ${direction === "pay" ? "Pay" : "Receive"} transaction settles only ${side} balances.`;
+    }
+    if (amount > Math.abs(rem)) {
+      return `${row.ref}: settling more than the ${crDr(isMetal ? formatMg(rem) : formatPaise(rem), isMetal)} outstanding. `
+        + "Advances are not allowed.";
+    }
+  }
+  return null;
+}
+
+export interface Needed {
+  /** paise of money that changes hands */
+  money: number;
+  /** mg of pure metal that changes hands */
+  metal: number;
+  /** some settlement converts between money and metal */
+  converts: boolean;
+}
+
+/** The money and pure metal a settlement needs, at rate R (null/invalid -> conversions count 0). */
+export function needed(settles: Settle[], rate: string | null | undefined): Needed {
+  const r = paise(rate);
+  const ok = r > 0;
+  let money = 0;
+  let metal = 0;
+  let conv = false;
+  for (const s of settles) {
+    money += paise(s.value_by_money) || 0;
+    metal += mg(s.metal_by_metal) || 0;
+    const m = mg(s.metal_by_money) || 0;
+    const v = paise(s.value_by_metal) || 0;
+    if (m > 0 || v > 0) conv = true;
+    if (ok && m > 0) money += divHalfUp(m * r, 1000);          // g x R, to the paisa
+    if (ok && v > 0) metal += divHalfUp(v * 1000, r);          // Rs / R, to the milligram
+  }
+  return { money, metal, converts: conv };
+}
+
+/** Pure weight (mg) of a metal row: gross x purity / 100, 3 dp half up. */
+export function pureOf(gross: string, purity: string): number {
+  const g = mg(gross);
+  const p = mg(purity);                                        // purity in thousandths of a percent
+  if (!(g > 0) || !(p > 0)) return 0;
+  return divHalfUp(g * p, 100_000);
+}
+
+/**
+ * Oldest First: fills ``value`` Rs (settled with money) and ``metal`` g (settled with metal)
+ * into the settleable rows in the order given (opening first, then purchases oldest first),
+ * each up to what the row has outstanding. Returns the settlement per row key and what was
+ * left over (more than is outstanding).
+ */
+export function oldestFirst(direction: Direction, rows: OutstandingLike[], value: string, metal: string) {
+  let v = Math.max(paise(value) || 0, 0);
+  let m = Math.max(mg(metal) || 0, 0);
+  const out: Record<string, Settle> = {};
+  for (const row of rows) {
+    const s = { ...EMPTY_SETTLE };
+    const rv = paise(row.remaining_value);
+    const rm = mg(row.remaining_metal);
+    if (v > 0 && settleable(direction, row.remaining_value)) {
+      const take = Math.min(v, Math.abs(rv));
+      s.value_by_money = formatPaise(take);
+      v -= take;
+    }
+    if (m > 0 && settleable(direction, row.remaining_metal)) {
+      const take = Math.min(m, Math.abs(rm));
+      s.metal_by_metal = formatMg(take);
+      m -= take;
+    }
+    if (!isEmpty(s)) out[row.key] = s;
+  }
+  return { settles: out, leftValue: formatPaise(v), leftMetal: formatMg(m) };
+}

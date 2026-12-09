@@ -7,7 +7,7 @@ How Silvix tracks what the shop owes its dealers (suppliers), in money and in me
 | Part | Status |
 |---|---|
 | Opening balance on the dealer master; append-only ledger; purchase posting, amendment, cancellation, dealer change; Dealer CR/DR display | **Implemented** (owner "Option B", decided 2026-12-04). Owner manual test **Pending** |
-| Dealer Transaction screen (payments/receipts that clear balances) | **Future scope**. Not designed, not built |
+| Dealer Transaction screen (payments/receipts that clear balances, ERP-DEV-034) | **Implemented** on `feature/dealer-transactions` (2026-12-09), §7. Owner manual test **Pending** |
 | Importing the old ERP's dealer balances | **Future scope** |
 | Enforcing the dealer's Min/Max Credit Value | **Not implemented**: the fields are stored on the dealer master, and nothing checks them |
 
@@ -20,7 +20,8 @@ How Silvix tracks what the shop owes its dealers (suppliers), in money and in me
 | 0 | Nothing outstanding | `0.00` / `0.000` |
 
 The same sign applies to value (INR, 2 dp) and to metal (grams of pure silver, 3 dp). Value and metal are **separate
-balances**: metal is never converted to money, and money is never converted to metal. Display:
+balances**: a balance of metal is never converted into a balance of money, or the reverse. The only conversion is inside a
+Dealer Transaction settlement, at the rate the user confirms (§7). Display:
 `frontend/src/features/purchases/purchaseRules.ts` `crDr()`.
 
 ## 2. Opening balance vs ledger
@@ -30,7 +31,7 @@ flowchart LR
     M["Dealer master (dealers table)<br/>credit_value / debit_value<br/>credit_metal / debit_metal"] -->|opening = credit − debit| B((Balance))
     E["dealer_ledger_entries<br/>append-only, signed value + metal"] -->|Σ entries| B
     P[Posted Credit purchase<br/>calc_version = 2] -->|post / amend / reversal| E
-    F[Future: Dealer Transaction screen] -.->|own source_type| E
+    F["Dealer Transaction (ERP-DEV-034)"] -->|"source_type dealer_txn"| E
 ```
 
 - **Opening position** = the dealer master's Credit − Debit, for value and for metal (`ledger.opening_of`). These four fields
@@ -160,20 +161,46 @@ permission `purchase:read`):
 For a new (unsaved) purchase, the form shows the dealer's current position (Previous = Bal = opening + ledger) as soon as a
 dealer is chosen. While typing, it previews Added from the figures on screen.
 
-## 7. Future: Dealer Transaction screen (boundaries)
+## 7. Dealer Transactions: settling balances (ERP-DEV-034)
 
-**Future scope**: not designed, not approved, not built. The menu item opens `ComingSoonPage`. What the current design already
-fixes for it (`ledger.py` module docstring, owner instruction of 2026-12-04):
+**Implemented** on `feature/dealer-transactions` (owner specification and decisions D6–D10 and D-A–D-D of 2026-12-09;
+design: [proposals/DEALER_TRANSACTIONS_DESIGN.md](proposals/DEALER_TRANSACTIONS_DESIGN.md)). Code:
+`backend/app/modules/dealer_transactions/` (`service.py`, `guards.py`), screen Dealer → Dealer Transaction. Purchase Return is
+not built (shown as not available).
 
-- It will **clear** outstanding balances by **appending** its own ledger entries with its own `source_type` (not
-  `"purchase"`). It must never edit or delete purchase entries, and never write to the dealer master opening fields.
-- It must use the same sign convention (§1) and keep value and metal separate, unless the owner approves a metal↔money
-  conversion rule.
-- `ledger.balance` already sums all entries regardless of `source_type`, so its entries will show up in Dealer CR/DR
-  automatically. `Previous` excludes only `source_type = "purchase"` entries of the purchase being viewed.
-- Still to decide with the owner: payment modes, partial settlement, settlement against a specific purchase or against the
-  running balance, receipts from the dealer (Debit balances), metal settlement, TDS deposit tracking, reports/statements,
-  permissions, and whether opening balances are locked after import.
+- **What can be settled**: the dealer's opening balance (master Credit − Debit) and each posted **Credit** purchase under the
+  settlement rules that still has something outstanding. Drafts, cancelled, Cash and Carry and historical purchases leave
+  nothing and are not listed. A purchase's original amount is what its open purchase entries hold (Net Payable, Settlement
+  Pure Wt, as posted or amended). Rows are listed oldest first: opening, then purchases by date, then id.
+- **Direction** (chosen by the user, never from the payment mode; one per transaction, D-C): **Pay** settles Credit (+)
+  balances, **Receive** settles Debit (−) balances. Settling moves the balance toward zero; never past it (no advances).
+- **Per row**, value (₹) and metal (pure g) are settled separately, each with money or with metal: `value_by_money`,
+  `value_by_metal`, `metal_by_metal`, `metal_by_money`. Partial and full settlement. **Oldest First** fills an amount into
+  the oldest rows for review; nothing is saved until the user saves.
+- **Conversion rate R** (₹ per ledger gram, D-B): defaults to the day's 99.9 rate applied as it is (the same way a purchase
+  applies Rate/Grm to pure weight), editable, > 0, stored with the transaction and never recalculated; required when there
+  is no 99.9 rate for the date. Metal settled with money costs `round2(g × R)`; value settled with metal costs
+  `round3(₹ ÷ R)` pure grams; ROUND_HALF_UP per row. This conversion happens only inside a settlement; balances stay
+  separate.
+- **What changes hands** must match exactly: money rows (Cash / Bank Transfer / UPI / Cheque, one per mode, reference ≤ 60)
+  add up to the money; metal rows (gross × purity ÷ 100 = pure, 3 dp) add up to the pure metal.
+- **No TDS at settlement** (D9): TDS is deducted on the purchase only.
+- **Ledger**: every allocation appends one entry, `source_type = "dealer_txn"`, `source_id` = transaction id,
+  `source_ref` = Transaction ID, operation `dt_post`; the allocation stores the entry id. An **edit** (reason required,
+  version + 1) appends `dt_amend_rev` reversals of the open entries and `dt_amend` entries of the new version; a **cancel**
+  (reason required, final) appends `dt_cancel_rev` reversals. Earlier versions' rows are kept.
+- **Transaction ID** (D-A): `DT` + FY + the dealer's 3-letter code + one shop-wide counter per FY, e.g. `DT2627AMA0001`;
+  kept when cancelled.
+- **Safeguards** (`guards.py`, rule L, D-D): while active settlements exist, a purchase cannot be amended below what is
+  settled (value or metal), cannot change dealer or Business Model, and cannot be cancelled; the dealer's opening balance
+  cannot be reduced below what is settled against it or change side. Increases are allowed. The refusal names the
+  transactions; nothing is reallocated silently.
+- **Concurrency**: locks purchases (ascending id) → branch (numbering) → dealer, then re-reads and re-validates; a create
+  needs an `Idempotency-Key`; an edit or cancel sends the version it changes (409 if it changed).
+
+Worked example (owner's, `test_dealer_transactions.py::test_worked_example`): outstanding 1,257.50 Cr / 9.250 g Cr; Pay
+1,000 cash, 5 g of metal and 2 g paid in cash at 95/g → money 1,190.00, metal 5.000 g pure, ledger −1,000.00 / −7.000 g,
+remaining 257.50 Cr / 2.250 g Cr.
 
 ## 8. Tests
 
@@ -184,5 +211,9 @@ and Carry · balance reconstruction · historical purchases never enter the ledg
 `backend/tests/test_dealer_current_balance.py`: zero balance · opening only (positive and negative) · Credit post, amend and
 cancel move the Current Balance · Cash and Carry leaves it unchanged · list totals cover every filtered dealer · the list
 reads balances with one grouped query (query count checked).
+`backend/tests/test_dealer_transactions.py` (ERP-DEV-034): the worked example · Transaction ID · outstanding rows · partial
+and full settlement · Pay / Receive · over-settlement and advances refused · money and metal must match · conversion and
+rounding · default 99.9 rate · no TDS · idempotency · edit and cancel · purchase and opening-balance safeguards · permissions
+· list filters and totals · concurrent settlements. Frontend `frontend/tests/settlementRules.test.ts` mirrors the rules.
 Frontend `frontend/tests/purchaseRules.test.ts` covers the `Cr`/`Dr` display; `frontend/tests/dealerBalance.test.ts` the
 Current Balance text and colour.

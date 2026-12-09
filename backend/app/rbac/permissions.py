@@ -45,6 +45,11 @@ PERMISSION_CATALOG: list[tuple[str, str, str]] = [
     ("purchase:post", "dealers", "Post a draft purchase (generates the Purchase ID and locks it)"),
     ("purchase:amend", "dealers", "Amend a posted (locked) purchase — controlled & audited"),
     ("purchase:cancel", "dealers", "Cancel a posted purchase (reverses its tagged inventory)"),
+    # Dealer — transactions (settlements, ERP-DEV-034)
+    ("dealer_transaction:read", "dealers", "View dealer transactions (settlements)"),
+    ("dealer_transaction:create", "dealers", "Add dealer transactions (settle balances)"),
+    ("dealer_transaction:update", "dealers", "Edit dealer transactions (reason required)"),
+    ("dealer_transaction:cancel", "dealers", "Cancel dealer transactions (reason required)"),
     # Master data
     ("lookup:manage", "masterdata", "Add / edit dropdown master data"),
     # User & access management

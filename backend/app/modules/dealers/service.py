@@ -6,8 +6,11 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit.service import record_audit
+from app.common.locking import lock_row
+from app.common.money import money
 from app.common.list_query import ListParams, apply_list_query, ilike, paginate
 from app.core.exceptions import ConflictError, NotFoundError, ValidationError
+from app.modules.dealer_transactions import guards as dt_guards
 from app.modules.dealers import ledger
 from app.modules.dealers.code_gen import build_dealer_unique_id, next_dealer_sequence
 from app.modules.dealers.models import Dealer
@@ -164,6 +167,12 @@ async def update_dealer(
 ) -> Dealer:
     dealer = await get_dealer(session, dealer_id)
     await _check_short_code_unique(session, data.short_code, exclude_id=dealer.id)
+    # ERP-DEV-034 (D-D): the opening balance may not drop below, or change side from,
+    # what active Dealer Transactions have settled. Dealer lock first, as settlements take it.
+    await lock_row(session, Dealer, dealer.id, "updated_at")
+    await dt_guards.guard_opening_change(
+        session, dealer, money(data.credit_value) - money(data.debit_value),
+        Decimal(data.credit_metal or 0) - Decimal(data.debit_metal or 0))
     for f in _SCALAR_FIELDS:
         setattr(dealer, f, getattr(data, f))
     if data.enroll_date is not None:

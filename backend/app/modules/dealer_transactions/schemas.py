@@ -1,0 +1,190 @@
+"""Request and response shapes of the Dealer Transaction API (ERP-DEV-034)."""
+import datetime as dt
+from decimal import ROUND_HALF_UP, Decimal
+from typing import Annotated, Literal
+
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints
+
+from app.common.money import Money
+
+_WT_Q = Decimal("0.001")
+
+
+def _weight(v: Decimal) -> Decimal:
+    return Decimal(v).quantize(_WT_Q, rounding=ROUND_HALF_UP)
+
+
+# Grams, 3 dp ROUND_HALF_UP (the weight rule of the settlement rules).
+Weight = Annotated[Decimal, AfterValidator(_weight)]
+Reason = Annotated[str, StringConstraints(strip_whitespace=True, min_length=5, max_length=500)]
+Direction = Literal["pay", "receive"]
+
+
+class AllocationIn(BaseModel):
+    """What this transaction settles on one row: the opening balance or one purchase."""
+    target: Literal["opening", "purchase"]
+    purchase_id: int | None = None
+    value_by_money: Money = Field(default=Decimal("0"), ge=0)   # Rs of the row settled with money
+    value_by_metal: Money = Field(default=Decimal("0"), ge=0)   # Rs of the row settled with metal
+    metal_by_metal: Weight = Field(default=Decimal("0"), ge=0)  # g of the row settled with metal
+    metal_by_money: Weight = Field(default=Decimal("0"), ge=0)  # g of the row settled with money
+
+
+class MoneyIn(BaseModel):
+    mode: Annotated[str, StringConstraints(strip_whitespace=True)]
+    amount: Money = Field(gt=0)
+    reference: Annotated[str, StringConstraints(strip_whitespace=True, max_length=60)] = ""
+
+
+class MetalIn(BaseModel):
+    gross_wt: Weight = Field(gt=0)
+    purity_pct: Decimal = Field(gt=0, le=100)
+
+
+class _Body(BaseModel):
+    txn_date: dt.date | None = None
+    conversion_rate: Money | None = Field(default=None, gt=0)
+    allocations: list[AllocationIn] = Field(min_length=1)
+    payments: list[MoneyIn] = []
+    metals: list[MetalIn] = []
+    remark: Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)] = ""
+
+
+class DealerTxnCreate(_Body):
+    dealer_id: int
+    direction: Direction
+
+
+class DealerTxnAmend(_Body):
+    """A new version of the transaction (same dealer and direction)."""
+    version: int = Field(ge=1)
+    reason: Reason
+
+
+class DealerTxnCancel(BaseModel):
+    version: int = Field(ge=1)
+    reason: Reason
+
+
+# ------------------------------------------------------------------ outstanding
+class OutstandingRow(BaseModel):
+    """One liability of the dealer. Signed: + Credit (shop owes dealer), - Debit."""
+    target: Literal["opening", "purchase"]
+    purchase_id: int | None = None
+    ref: str                      # "Opening Balance" or the Purchase ID
+    date: dt.date | None = None
+    txn_adjust_type: str = ""
+    original_value: Decimal
+    original_metal: Decimal
+    settled_value: Decimal        # signed movement already applied by settlements
+    settled_metal: Decimal
+    remaining_value: Decimal
+    remaining_metal: Decimal
+
+
+class DealerOutstanding(BaseModel):
+    dealer_id: int
+    dealer_name: str
+    short_code: str
+    contact_number: str
+    balance_value: Decimal        # opening + every ledger entry
+    balance_metal: Decimal
+    opening_value: Decimal
+    opening_metal: Decimal
+    rows: list[OutstandingRow]
+    today_rate: Decimal | None    # today's 99.9 rate (default conversion rate), if set
+    today_rate_date: dt.date
+
+
+# ------------------------------------------------------------------ transactions
+class AllocationOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    version: int
+    target: str
+    purchase_id: int | None
+    ref: str = ""
+    value_by_money: Decimal
+    value_by_metal: Decimal
+    metal_by_metal: Decimal
+    metal_by_money: Decimal
+    conversion_rate: Decimal | None
+    ledger_entry_id: int | None
+
+
+class ExchangeOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    version: int
+    kind: str
+    line_no: int
+    mode: str
+    amount: Decimal
+    reference: str
+    gross_wt: Decimal
+    purity_pct: Decimal
+    pure_wt: Decimal
+
+
+class VersionOut(BaseModel):
+    version: int
+    conversion_rate: Decimal | None
+    allocations: list[AllocationOut]
+    payments: list[ExchangeOut]
+    metals: list[ExchangeOut]
+    money_total: Decimal
+    metal_total: Decimal
+    value_movement: Decimal       # signed ledger movement of this version
+    metal_movement: Decimal
+
+
+class HistoryOut(BaseModel):
+    action: str
+    created_at: dt.datetime | None
+    actor_name: str
+    reason: str = ""
+    version: int | None = None
+
+
+class DealerTxnListRow(BaseModel):
+    id: int
+    txn_no: str
+    txn_date: dt.date
+    dealer_id: int
+    dealer_name: str
+    short_code: str
+    direction: str
+    status: str
+    version: int
+    money_total: Decimal
+    metal_total: Decimal
+    value_settled: Decimal        # Rs of liabilities settled (unsigned)
+    metal_settled: Decimal        # g of liabilities settled (unsigned)
+    conversion_rate: Decimal | None
+    remark: str
+    created_by_name: str = ""
+    created_at: dt.datetime | None = None
+
+
+class DealerTxnDetail(DealerTxnListRow):
+    cancel_reason: str = ""
+    cancelled_at: dt.datetime | None = None
+    current: VersionOut
+    versions: list[VersionOut]
+    history: list[HistoryOut]
+
+
+class DealerTxnSummary(BaseModel):
+    count: int
+    money_total: Decimal
+    metal_total: Decimal
+    value_settled: Decimal
+    metal_settled: Decimal
+
+
+class PagedDealerTxns(BaseModel):
+    items: list[DealerTxnListRow]
+    total: int
+    page: int
+    page_size: int
+    summary: DealerTxnSummary

@@ -137,7 +137,7 @@ export const NAV: NavModule[] = [
           { path: "/dealers-purchase-invoice", label: "Purchase Invoice", soon: true },
           { path: "/dealers-purchase", label: "Purchase", perms: ["purchase:read"] },
           { path: "/dealers-approved-list", label: "Dealer Approved List", soon: true },
-          { path: "/dealers-transaction", label: "Dealer Transaction", soon: true },
+          { path: "/dealers-transaction", label: "Dealer Transaction", perms: ["dealer_transaction:read", "dealer_transaction:create"] },
         ],
       },
     ],

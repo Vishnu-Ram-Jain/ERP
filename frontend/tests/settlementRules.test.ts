@@ -1,0 +1,64 @@
+/** Dealer Transaction settlement rules (ERP-DEV-034). Run with: npm test */
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import {
+  EMPTY_SETTLE, formatMg, formatPaise, mg, needed, oldestFirst, paise, pureOf, rowProblem, settleable,
+} from "../src/features/dealerTransactions/settlementRules.ts";
+
+const opening = { key: "opening", ref: "Opening Balance", remaining_value: "1257.50", remaining_metal: "9.250" };
+
+test("the owner's worked example: 1,000 cash + 5 g metal + 2 g paid in cash at 95/g", () => {
+  const s = { value_by_money: "1000", value_by_metal: "", metal_by_metal: "5", metal_by_money: "2" };
+  assert.equal(rowProblem("pay", opening, s), null);
+  const n = needed([s], "95");
+  assert.equal(formatPaise(n.money), "1190.00");
+  assert.equal(formatMg(n.metal), "5.000");
+  assert.equal(n.converts, true);
+  assert.equal(formatMg(pureOf("5.005", "99.9")), "5.000");
+});
+
+test("amounts are exact decimals, rounded half up", () => {
+  assert.equal(paise("1257.505"), 125751);
+  assert.equal(paise("0.1"), 10);
+  assert.equal(mg("2.0005"), 2001);
+  assert.ok(Number.isNaN(paise("12a")));
+  assert.equal(paise(""), 0);
+  // 1.333 g x 95.50 = 127.3015 -> 127.30; 100.00 / 95.50 = 1.04712.. -> 1.047 g
+  const n = needed([{ ...EMPTY_SETTLE, metal_by_money: "1.333", value_by_metal: "100" }], "95.50");
+  assert.equal(formatPaise(n.money), "127.30");
+  assert.equal(formatMg(n.metal), "1.047");
+  // No usable rate: conversions are flagged but count nothing.
+  assert.deepEqual(needed([{ ...EMPTY_SETTLE, metal_by_money: "1" }], ""), { money: 0, metal: 0, converts: true });
+});
+
+test("over-settlement, advances and the wrong side are refused", () => {
+  assert.match(rowProblem("pay", opening, { ...EMPTY_SETTLE, value_by_money: "1257.51" }) ?? "", /Advances are not allowed/);
+  assert.match(rowProblem("pay", opening, { ...EMPTY_SETTLE, metal_by_metal: "9", metal_by_money: "0.251" }) ?? "", /more than/);
+  assert.equal(rowProblem("pay", opening, { ...EMPTY_SETTLE, value_by_money: "1257.50", metal_by_metal: "9.25" }), null);
+  assert.match(rowProblem("receive", opening, { ...EMPTY_SETTLE, value_by_money: "1" }) ?? "", /settles only Dr/);
+  const dr = { key: "opening", ref: "Opening Balance", remaining_value: "-500", remaining_metal: "0" };
+  assert.equal(rowProblem("receive", dr, { ...EMPTY_SETTLE, value_by_money: "500" }), null);
+  assert.match(rowProblem("receive", dr, { ...EMPTY_SETTLE, metal_by_metal: "1" }) ?? "", /no metal outstanding/);
+  assert.equal(settleable("pay", "10"), true);
+  assert.equal(settleable("pay", "-10"), false);
+  assert.equal(settleable("receive", "-10"), true);
+});
+
+test("Oldest First fills rows in order, up to each row's outstanding", () => {
+  const rows = [
+    { key: "opening", ref: "Opening Balance", remaining_value: "100", remaining_metal: "-2" },
+    { key: "p1", ref: "Y2627AMA0001", remaining_value: "50", remaining_metal: "9.25" },
+    { key: "p2", ref: "Y2627AMA0002", remaining_value: "50", remaining_metal: "9.25" },
+  ];
+  const r = oldestFirst("pay", rows, "120", "10");
+  assert.deepEqual(r.settles.opening, { ...EMPTY_SETTLE, value_by_money: "100.00" });   // its Dr metal is skipped
+  assert.deepEqual(r.settles.p1, { ...EMPTY_SETTLE, value_by_money: "20.00", metal_by_metal: "9.250" });
+  assert.deepEqual(r.settles.p2, { ...EMPTY_SETTLE, metal_by_metal: "0.750" });
+  assert.deepEqual([r.leftValue, r.leftMetal], ["0.00", "0.000"]);
+  const over = oldestFirst("pay", rows, "1000", "");
+  assert.equal(over.leftValue, "800.00");
+  const recv = oldestFirst("receive", rows, "5", "1.5");
+  assert.deepEqual(Object.keys(recv.settles), ["opening"]);
+  assert.deepEqual(recv.settles.opening, { ...EMPTY_SETTLE, metal_by_metal: "1.500" });
+  assert.equal(recv.leftValue, "5.00");
+});

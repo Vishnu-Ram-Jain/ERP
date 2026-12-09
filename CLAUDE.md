@@ -24,7 +24,8 @@ Silvix is a custom ERP for a single-branch **silver jewellery shop** (branch "Ma
 ERP ("Zinger"). It is used by the shop Admin and employees only; there is no customer or dealer login. Money is INR, weights
 are grams. Built so far: auth and RBAC, employees, customers, dealers (suppliers), product master data, daily silver rates,
 **dealer purchases** (draft → posted → amended/cancelled, with settlement rules and a dealer ledger), **receipt-based
-inventory tagging** (Tag and Multi-tag) and a read-only **dashboard summary**. Sales, the Dealer Transaction (payment/settlement) screen, and many other screens are not built yet.
+inventory tagging** (Tag and Multi-tag), a read-only **dashboard summary** and, on `feature/dealer-transactions`, **Dealer
+Transactions** (settling dealer balances, ERP-DEV-034). Sales, Purchase Return and many other screens are not built yet.
 Details: [docs/PROJECT_OVERVIEW.md](docs/PROJECT_OVERVIEW.md).
 
 ## 3. Stack and layout
@@ -41,7 +42,7 @@ backend/app/core/        config, database, security (JWT), exceptions (error env
 backend/app/common/      money rounding, row locking, list-query engine, reference validation, UTC type
 backend/app/auth|rbac|audit/   login/refresh/me, roles+permissions, audit log
 backend/app/modules/<m>/ models.py · schemas.py · service.py · router.py  (purchases also: pricing.py, lifecycle.py)
-backend/alembic/versions/      migrations (single head: b8d4f0e2c6a3 on feature/phase3-improvements)
+backend/alembic/versions/      migrations (single head: c9e5a1f3d7b2 on feature/dealer-transactions; b8d4f0e2c6a3 on feature/phase3-improvements)
 frontend/src/core/       API client (JWT refresh), auth context, money helpers
 frontend/src/features/<m>/     pages + api.ts (TanStack Query hooks) + pure rule modules (unit-tested)
 ```
@@ -72,6 +73,11 @@ Workflow details: [docs/DEVELOPMENT_WORKFLOW.md](docs/DEVELOPMENT_WORKFLOW.md).
 - **Dealer ledger**: append-only. `balance = dealer opening balance (master fields) + Σ ledger entries`. Credit (+) = the shop
   owes the dealer; Debit (−) = the dealer owes the shop. Only Credit purchases under the settlement rules post entries; Cash
   and Carry posts none. See [docs/DEALER_LEDGER_AND_ACCOUNTING.md](docs/DEALER_LEDGER_AND_ACCOUNTING.md).
+- **Dealer Transactions (ERP-DEV-034)**: settle the opening balance and posted Credit purchases (Pay settles Cr, Receive
+  settles Dr; partial or full; never an advance); conversion rate default = the day's 99.9 rate on a pure gram, stored;
+  money and metal rows must equal what changes hands; **no TDS at settlement**; own ledger entries (`dealer_txn`), edit =
+  reversal + new version, cancel = reversal, both with a reason. A settled purchase cannot be cancelled, change dealer or
+  Business Model, or be amended below what is settled; a settled opening balance cannot shrink below it or change side.
 - **Purchase rules of 2026-12-09 (Phase 2)**: Round Off is entered ≥ 0 and **deducted**; Credit purchases have no Payment
   Mode (saved blank); every gm line needs Rate/Grm > 0 and all gm lines share one rate; Receipt No = `Y` + FY + 3 letters of
   the dealer's Short Code + one shop-wide counter per FY (`purchases/receipts.py`). The approved data migrations

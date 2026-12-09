@@ -35,6 +35,8 @@ import { AssetDetailPage } from "@/features/inventory/AssetDetailPage";
 import { FindAssetPage } from "@/features/inventory/FindAssetPage";
 import { PurchaseListPage } from "@/features/purchases/PurchaseListPage";
 import { PurchaseFormPage } from "@/features/purchases/PurchaseFormPage";
+import { DealerTransactionListPage } from "@/features/dealerTransactions/DealerTransactionListPage";
+import { DealerTransactionFormPage } from "@/features/dealerTransactions/DealerTransactionFormPage";
 
 export default function App() {
   return (
@@ -61,7 +63,10 @@ export default function App() {
           <Route path="/dealers-purchase/add" element={<PurchaseFormPage />} />
           <Route path="/dealers-purchase/:id/edit" element={<PurchaseFormPage />} />
           <Route path="/dealers-approved-list" element={<ComingSoonPage title="Dealer Approved List" />} />
-          <Route path="/dealers-transaction" element={<ComingSoonPage title="Dealer Transaction" />} />
+          <Route path="/dealers-transaction" element={<DealerTransactionListPage />} />
+          <Route path="/dealers-transaction/add" element={<DealerTransactionFormPage />} />
+          <Route path="/dealers-transaction/:id" element={<DealerTransactionFormPage />} />
+          <Route path="/dealers-transaction/:id/edit" element={<DealerTransactionFormPage />} />
 
           {/* Products / Meta Data */}
           <Route path="/products/meta/product-type" element={<ProductTypePage />} />
