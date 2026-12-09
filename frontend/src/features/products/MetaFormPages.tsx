@@ -50,7 +50,6 @@ export function SubcategoryFormPage() {
             product_type_id: editing.product_type?.id ?? null,
             category_id: editing.category?.id ?? null,
             name: editing.name,
-            short_code: editing.short_code,
             tag_prefix: editing.tag_prefix,
             min_discount: Number(editing.min_discount),
             max_discount: Number(editing.max_discount),
@@ -65,7 +64,10 @@ export function SubcategoryFormPage() {
     const rows = values.rows ?? [];
     try {
       if (isEdit) {
-        await update.mutateAsync({ id: Number(id), payload: rows[0] });
+        // Short Code is no longer entered (ERP-DEV-014). The server replaces every field on
+        // update, so the stored value is sent back unchanged: it may still be the fallback
+        // Tag Number prefix of a subcategory without a Tag Prefix (inventory build_tag_number).
+        await update.mutateAsync({ id: Number(id), payload: { ...rows[0], short_code: editing?.short_code ?? "" } });
         message.success("Subcategory updated");
       } else {
         for (const r of rows) await create.mutateAsync(r);
@@ -107,13 +109,8 @@ export function SubcategoryFormPage() {
                       <Select showSearch optionFilterProp="label" options={opts(cats)} />
                     </Form.Item>
                   </Col>
-                  <Col xs={24} md={4}>
+                  <Col xs={24} md={8}>
                     <Form.Item name={[name, "name"]} label="Name" rules={[{ required: true }]}>
-                      <Input />
-                    </Form.Item>
-                  </Col>
-                  <Col xs={24} md={4}>
-                    <Form.Item name={[name, "short_code"]} label="Short Code" rules={[{ required: true, min: 4, message: ">3 chars" }]}>
                       <Input />
                     </Form.Item>
                   </Col>
