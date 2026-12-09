@@ -17,6 +17,7 @@ from app.modules.inventory.schemas import (
     ProductDetail,
     ProductListRow,
     ReceiptStatus,
+    ReceiptSuggestion,
     TagRequest,
     TagRequestStatus,
     TagResult,
@@ -79,13 +80,25 @@ async def list_inventory(
     return PagedInventory(items=rows, total=total, page=page, page_size=page_size, summary=summary)
 
 
+@router.get("/receipt-suggestions", response_model=list[ReceiptSuggestion])
+async def receipt_suggestions(
+    q: str = Query(..., max_length=40),
+    limit: int = Query(tagging.SUGGEST_LIMIT, ge=1, le=tagging.SUGGEST_LIMIT),
+    session: AsyncSession = Depends(get_session),
+    _: User = Depends(CAN_READ),
+):
+    """Add Product type-ahead (Phase 3, item 8): up to 10 posted purchases with pieces still
+    to tag whose current or earlier Purchase ID contains ``q`` (5 characters or more)."""
+    return await tagging.receipt_suggestions(session, q, limit)
+
+
 @router.get("/receipt/{receipt_no}", response_model=ReceiptStatus)
 async def receipt_status(
     receipt_no: str,
     session: AsyncSession = Depends(get_session),
     _: User = Depends(CAN_READ),
 ):
-    """Purchase + tagging status for a Receipt No: Total / Tagged / Pending per line."""
+    """Purchase + tagging status for a Purchase ID (current or earlier): Total / Tagged / Pending per line."""
     return await tagging.receipt_status(session, receipt_no)
 
 

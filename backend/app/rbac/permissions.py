@@ -42,7 +42,7 @@ PERMISSION_CATALOG: list[tuple[str, str, str]] = [
     ("purchase:create", "dealers", "Add dealer purchases (as draft)"),
     ("purchase:update", "dealers", "Edit draft dealer purchases"),
     ("purchase:delete", "dealers", "Delete draft dealer purchases (posted ones are cancelled)"),
-    ("purchase:post", "dealers", "Post a draft purchase (generates Receipt No and locks it)"),
+    ("purchase:post", "dealers", "Post a draft purchase (generates the Purchase ID and locks it)"),
     ("purchase:amend", "dealers", "Amend a posted (locked) purchase — controlled & audited"),
     ("purchase:cancel", "dealers", "Cancel a posted purchase (reverses its tagged inventory)"),
     # Master data

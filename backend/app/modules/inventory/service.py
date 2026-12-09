@@ -61,7 +61,7 @@ _SCALAR = [
     "product_type_id", "category_id", "subcategory_id", "purity_id", "floor_id",
     "section_id", "weight_range_id", "inward_type_id", "order_type_id",
     "product_label_id", "dealer_id", "purchase_order_number", "pcs", "pcs_rate",
-    "purchase_rate", "gross_wt", "less_wt", "net_mc", "mc", "mc_type", "wastage",
+    "purchase_rate", "gross_wt", "less_wt", "net_mc", "mc", "mc_type", "sale_mc", "wastage",
     "wastage_type", "hm_charge", "hm_tax_pct", "is_stone_product", "stone_pcs",
     "stone_wt", "stone_cost", "product_video", "brand", "description",
     "placeholder1", "placeholder2", "allow_ecatalogue",
@@ -91,7 +91,20 @@ async def _compute(session: AsyncSession, data) -> dict:
     total = data.total_amount
     if total is None:
         total = money(data.pcs_rate) * Decimal(data.pcs or 0)
+    # Sale MC amount (owner 2026-12-09: Purchase MC and Sale MC share the one MC Type), the
+    # same rule as tagging: /pcs flat, /gm rate x net weight. "%" (direct entries only): the
+    # percentage is kept, but no existing calculation defines what it is a percentage of (the
+    # Purchase MC amount, Net M.C, is entered by hand), so the amount is unavailable before
+    # Sales: net_sale_mc stays 0 and the dashboard leaves the piece out and says so.
+    sale_mc = money(getattr(data, "sale_mc", None) or 0)
+    if data.mc_type == "/pcs":
+        net_sale_mc = sale_mc
+    elif data.mc_type == "/gm":
+        net_sale_mc = money(sale_mc * _q(net_wt, _WT_Q))
+    else:
+        net_sale_mc = Decimal("0")
     return {
+        "net_sale_mc": net_sale_mc,
         "net_wt": _q(net_wt, _WT_Q),
         "pure_wt": _q(pure_wt, _WT_Q),
         "hm_with_tax": hm_with_tax,
@@ -125,7 +138,9 @@ async def validate_non_tag_entry(session: AsyncSession, data: ProductCreate) -> 
       chosen reference (also the optional Dealer, Product Label and lookups) must exist;
     * the Subcategory must belong to the Category (same rule as purchase lines);
     * Gross Wt is required and > 0; Less Wt may not be negative or exceed Gross Wt, so
-      Net Wt (= Gross - Less) stays between 0 and Gross Wt.
+      Net Wt (= Gross - Less) stays between 0 and Gross Wt;
+    * Sale MC is required and > 0 (Phase 3, owner 2026-12-09: a direct entry is always a
+      weight item, so making charges apply). Purchase MC / Net MC are unchanged.
 
     Raises one 422 with every problem in ``details.field_errors`` ({field: message})."""
     errors: dict[str, str] = {}
@@ -140,6 +155,8 @@ async def validate_non_tag_entry(session: AsyncSession, data: ProductCreate) -> 
         errors["less_wt"] = "Less Wt cannot be negative (Net Wt cannot be more than Gross Wt)."
     elif gross is not None and gross > 0 and less > gross:
         errors["less_wt"] = "Less Wt cannot be more than Gross Wt (Net Wt cannot be negative)."
+    if not (data.sale_mc and data.sale_mc > 0):
+        errors["sale_mc"] = "Sale MC is required and must be greater than 0."
     refs = [Ref(f, label, model, getattr(data, f)) for f, label, model in _NON_TAG_REQUIRED]
     refs += [Ref(f, label, model, getattr(data, f), cat) for f, label, model, cat in _NON_TAG_OPTIONAL]
     for f, msg in (await reference_errors(session, refs)).items():
@@ -362,8 +379,8 @@ async def create_product(
     a piece could claim a receipt without counting towards its Tagged/Pending."""
     if (data.receipt_number or "").strip():
         raise ValidationError(
-            "Receipt Number cannot be entered on a direct entry. Items received on a "
-            "purchase must be tagged from the receipt (Products → Add)."
+            "Purchase ID cannot be entered on a direct entry. Items received on a "
+            "purchase must be tagged from that purchase (Products → Add)."
         )
     await validate_non_tag_entry(session, data)
     tag = (data.tag_number or "").strip()

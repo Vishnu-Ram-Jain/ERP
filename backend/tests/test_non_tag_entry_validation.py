@@ -68,7 +68,8 @@ async def test_empty_request_reports_every_mandatory_field(client, admin_token):
     h = _h(admin_token)
     j = await _refused(client, h, {}, "gross_wt")
     assert set(j["details"]["field_errors"]) == {
-        "product_type_id", "category_id", "subcategory_id", "purity_id", "section_id", "gross_wt"}
+        "product_type_id", "category_id", "subcategory_id", "purity_id", "section_id", "gross_wt",
+        "sale_mc"}  # Sale MC required on a direct entry since Phase 3 (2026-12-09)
 
 
 async def test_valid_entry_with_optional_fields_omitted(client, admin_token):
@@ -102,7 +103,7 @@ async def test_subcategory_must_belong_to_the_category(client, admin_token):
 async def test_receipt_number_is_still_refused_first(client, admin_token):
     h = _h(admin_token)
     r = await client.post("/api/inventory", headers=h, json=await _valid(client, h, receipt_number="M2627RMO0001"))
-    assert r.status_code == 422 and "Receipt Number" in r.json()["message"]
+    assert r.status_code == 422 and "Purchase ID" in r.json()["message"]   # Phase 3 wording
 
 
 async def test_users_without_inventory_create_still_get_403_not_validation(client, admin_token):

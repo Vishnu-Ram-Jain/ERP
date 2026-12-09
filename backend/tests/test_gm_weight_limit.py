@@ -44,7 +44,7 @@ async def _line(client, h, pcs=6, gross="12.000", legacy=False):
 def _tag(client, h, p, grams, key=None):
     return client.post("/api/inventory/tag", headers=tag_headers(h, key), json={
         "receipt_no": p["receipt_no"], "purchase_item_id": p["items"][0]["id"],
-        "items": [{"gross_wt": g} for g in grams]})
+        "items": [{"gross_wt": g, "sale_mc": "10"} for g in grams]})
 
 
 async def _status(client, h, p):

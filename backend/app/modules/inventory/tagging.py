@@ -30,12 +30,13 @@ import json
 import re
 from decimal import Decimal
 
-from sqlalchemy import func, select
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.audit.service import record_audit
+from app.common.list_query import ilike
 from app.common.locking import lock_row
 from app.common.money import money
 from app.common.references import Ref, validate_references
@@ -46,6 +47,7 @@ from app.modules.inventory.schemas import (
     NameRef,
     ReceiptLine,
     ReceiptStatus,
+    ReceiptSuggestion,
     TaggedItemOut,
     TagRequest,
     TagRequestStatus,
@@ -55,7 +57,9 @@ from app.modules.inventory.service import build_tag_number
 from app.modules.lookups.models import LookupCategory, LookupItem
 from app.modules.metal_rates.models import Purity
 from app.modules.product_categories.models import ProductCategory
+from app.modules.product_sections.models import ProductSection
 from app.modules.product_subcategories.models import ProductSubcategory
+from app.modules.dealers.models import Dealer
 from app.modules.purchases.models import STATUS_POSTED, Purchase, PurchaseItem
 from app.modules.purchases.pricing import PIECE
 
@@ -145,7 +149,7 @@ async def _get_purchase(
     )
     p = (await session.execute(stmt)).scalar_one_or_none()
     if p is None:
-        raise NotFoundError(f"No purchase found for Receipt No '{receipt_no}'")
+        raise NotFoundError(f"No purchase found for Purchase ID '{receipt_no}'")
     if p.status != STATUS_POSTED:
         state = "cancelled" if p.status == "cancelled" else "not posted yet"
         raise ValidationError(f"Purchase '{receipt_no}' is {state}; only posted purchases can be tagged.")
@@ -182,6 +186,56 @@ def _line_status(it: PurchaseItem, tagged_qty: int, tagged_g: Decimal) -> Receip
         piece_rate_units=it.piece_rate_units,
         sub_total=money(it.sub_total),
     )
+
+
+SUGGEST_MIN_CHARS = 5
+SUGGEST_LIMIT = 10
+
+
+async def receipt_suggestions(session: AsyncSession, q: str, limit: int = SUGGEST_LIMIT) -> list[ReceiptSuggestion]:
+    """Purchases the Add Product type-ahead offers for ``q`` (Phase 3, item 8).
+
+    Only purchases that can be tagged: posted (not drafts, not cancelled), not deleted, with
+    at least one piece still to tag. ``q`` matches the current or the earlier Purchase ID
+    anywhere, ignoring case. Pending pieces are counted per line exactly as the tagging
+    screen counts them (pieces - live tagged pieces, never below 0), in one aggregate query.
+    Eligibility is checked again when tagging (``tag_items``)."""
+    q = q.strip()
+    if len(q) < SUGGEST_MIN_CHARS:
+        return []
+    tagged = (
+        select(Product.purchase_item_id.label("item_id"), func.count().label("n"))
+        .where(Product.purchase_item_id.is_not(None), Product.is_deleted.is_(False))
+        .group_by(Product.purchase_item_id)
+        .subquery()
+    )
+    pcs = func.coalesce(PurchaseItem.pcs, 0)
+    done = func.coalesce(tagged.c.n, 0)
+    line_pending = case((pcs > done, pcs - done), else_=0)
+    pending = func.sum(line_pending).label("pending")
+    stmt = (
+        select(Purchase.receipt_no, Purchase.original_receipt_no, Dealer.name,
+               Purchase.transaction_date, pending)
+        .join(PurchaseItem, (PurchaseItem.purchase_id == Purchase.id) & PurchaseItem.is_deleted.is_(False))
+        .outerjoin(tagged, tagged.c.item_id == PurchaseItem.id)
+        .outerjoin(Dealer, Dealer.id == Purchase.dealer_id)
+        .where(
+            Purchase.is_deleted.is_(False),
+            Purchase.status == STATUS_POSTED,
+            Purchase.receipt_no.is_not(None),
+            or_(ilike(Purchase.receipt_no, q), ilike(Purchase.original_receipt_no, q)),
+        )
+        .group_by(Purchase.id, Purchase.receipt_no, Purchase.original_receipt_no, Dealer.name,
+                  Purchase.transaction_date)
+        .having(func.sum(line_pending) > 0)
+        .order_by(Purchase.transaction_date.desc(), Purchase.id.desc())
+        .limit(min(max(limit, 1), SUGGEST_LIMIT))
+    )
+    return [
+        ReceiptSuggestion(receipt_no=r[0], original_receipt_no=r[1], dealer_name=r[2] or "",
+                          transaction_date=r[3], pending_qty=int(r[4] or 0))
+        for r in (await session.execute(stmt)).all()
+    ]
 
 
 async def receipt_status(session: AsyncSession, receipt_no: str) -> ReceiptStatus:
@@ -314,7 +368,7 @@ def _conflict(rec: TagRequestRecord, actor_user_id: int, req: TagRequest) -> Ide
     if same_line and isinstance(rec.response, dict):
         return IdempotencyConflictError(
             "This request key was already used for a different version of a tagging request on "
-            "this receipt line, and that tagging is recorded. Nothing new was tagged. Its recorded "
+            "this purchase line, and that tagging is recorded. Nothing new was tagged. Its recorded "
             "result is returned with this answer.",
             details={
                 "tagging_performed": False, "resolution": "recorded_for_this_line",
@@ -324,13 +378,13 @@ def _conflict(rec: TagRequestRecord, actor_user_id: int, req: TagRequest) -> Ide
         )
     if same_line:
         return IdempotencyConflictError(
-            "This request key was already used on this receipt line, but its outcome cannot be "
+            "This request key was already used on this purchase line, but its outcome cannot be "
             "established. Nothing new was tagged.",
             details={"tagging_performed": False, "resolution": "undetermined"},
         )
     return IdempotencyConflictError(
         "This request key belongs to a different tagging operation. Nothing was tagged by this "
-        "request, and no tagging was ever recorded under this key for this receipt line.",
+        "request, and no tagging was ever recorded under this key for this purchase line.",
         details={"tagging_performed": False, "resolution": "not_this_operation"},
     )
 
@@ -392,6 +446,32 @@ async def tag_request_status(session: AsyncSession, key: str, actor_user_id: int
     )
 
 
+async def _classification(
+    session: AsyncSession, line: PurchaseItem, ids: tuple[int | None, int | None, int | None], where: str,
+) -> tuple[ProductCategory, ProductSubcategory, ProductSection]:
+    """Category, Subcategory and Section of one piece (Phase 3, item 10).
+
+    Each defaults to the purchase line's; the employee may choose others for a piece. All
+    three are required, must exist (not deleted), and the Subcategory must belong to the
+    Category (its own, or one tied to no Category: the purchase rule). The purchase line
+    itself is never changed. ``where`` names the piece in messages ("Piece 2: ")."""
+    cat_id = ids[0] or line.category_id
+    sub_id = ids[1] or line.subcategory_id
+    sec_id = ids[2] or line.section_id
+    for value, label in ((cat_id, "Category"), (sub_id, "Subcategory"), (sec_id, "Section")):
+        if not value:
+            raise ValidationError(f"{where}{label} is required to tag a piece.")
+    cat = await session.get(ProductCategory, cat_id)
+    sub = await session.get(ProductSubcategory, sub_id)
+    sec = await session.get(ProductSection, sec_id)
+    for obj, label in ((cat, "Category"), (sub, "Subcategory"), (sec, "Section")):
+        if obj is None or getattr(obj, "is_deleted", False):
+            raise ValidationError(f"{where}the selected {label} is not available.")
+    if sub.category_id is not None and sub.category_id != cat.id:
+        raise ValidationError(f"{where}Subcategory '{sub.name}' does not belong to Category '{cat.name}'.")
+    return cat, sub, sec
+
+
 async def _tag_items(
     session: AsyncSession, req: TagRequest, actor_user_id: int, branch_id: int,
     key: str, req_hash: str, key_checked: dict,
@@ -405,7 +485,7 @@ async def _tag_items(
     key_checked["under_lock"] = True
     line = next((it for it in purchase.active_items if it.id == req.purchase_item_id), None)
     if line is None:
-        raise ValidationError("That purchase line does not belong to this receipt.")
+        raise ValidationError("That purchase line does not belong to this purchase.")
     await validate_references(session, [
         Ref("inward_type_id", "Inward Type", LookupItem, req.inward_type_id, LookupCategory.INWARD_TYPE),
     ])
@@ -444,6 +524,18 @@ async def _tag_items(
         # GM-012: then the gross weight, on the same recount under the same lock.
         check_weight_available(line, already_g, req.items)
 
+    # Each piece's own Category / Subcategory / Section, checked before anything is written
+    # (Phase 3, item 10). A Piece line has no per-piece rows: one choice for its pieces.
+    if by_piece:
+        piece_classes = [await _classification(
+            session, line, (req.category_id, req.subcategory_id, req.section_id), "")] * count
+    else:
+        piece_classes = [
+            await _classification(session, line, (it.category_id, it.subcategory_id, it.section_id),
+                                  f"Piece {i}: " if count > 1 else "")
+            for i, it in enumerate(req.items, start=1)
+        ]
+
     # Claim the key inside this transaction, before any piece is created. It is
     # committed together with the pieces, or rolled back with them.
     record = TagRequestRecord(
@@ -453,16 +545,14 @@ async def _tag_items(
     session.add(record)
     await session.flush()
 
-    # Purchase-derived classification comes from the purchase line itself — never
-    # from the client — so a piece (and its permanent Tag Number) always matches
-    # the line it was tagged from.
-    cat = await session.get(ProductCategory, line.category_id) if line.category_id else None
-    sub = await session.get(ProductSubcategory, line.subcategory_id) if line.subcategory_id else None
-    name = (sub.name if sub else (cat.name if cat else "Item"))
-
+    # Product Type, Purity and Transaction Type always come from the purchase line. Category,
+    # Subcategory and Section are the piece's own (above, defaulting to the line's); the
+    # Tag Number is built from the piece's own Subcategory and never changes afterwards.
     if by_piece:
+        cat, sub, sec = piece_classes[0]
         created = await _tag_piece_line(
-            session, req, purchase, line, cat, sub, name, count, actor_user_id, branch_id,
+            session, req, purchase, line, cat, sub, sec, sub.name or cat.name or "Item", count,
+            actor_user_id, branch_id,
         )
         return await _finish(session, purchase, line, created, already, already_g, _ZERO,
                              [], actor_user_id, record)
@@ -472,7 +562,8 @@ async def _tag_items(
 
     created: list[Product] = []
     new_g = _ZERO
-    for item in req.items:
+    for item, (cat, sub, sec) in zip(req.items, piece_classes):
+        name = sub.name or cat.name or "Item"
         # Weight Details are captured per piece. L.Wt is no longer part of the
         # workflow: net weight == gross weight.
         gross = Decimal(item.gross_wt or 0)
@@ -482,6 +573,9 @@ async def _tag_items(
         # Money (nearest paisa, half-up): inputs are normalised before they are used.
         mc_amount = money(item.mc)
         net_mc = mc_amount if item.mc_type == "/pcs" else money(mc_amount * net)
+        # Sale MC (Phase 3, item 9): same MC Type and weight basis as Purchase MC.
+        sale_mc = money(item.sale_mc)
+        net_sale_mc = sale_mc if item.mc_type == "/pcs" else money(sale_mc * net)
         hm_charge = money(item.hm_charge)
         hm_tax_pct = Decimal(item.hm_tax_pct or 0)
         hm_with_tax = hm_charge + money(hm_charge * hm_tax_pct / Decimal("100"))
@@ -491,10 +585,10 @@ async def _tag_items(
             receipt_number=purchase.receipt_no, purchase_item_id=line.id,
             transaction_type=line.transaction_type,  # inherited, never re-chosen
             inward_date=dt.date.today(), name=name,
-            product_type_id=purchase.product_type_id, category_id=line.category_id,
-            subcategory_id=line.subcategory_id, purity_id=purity_row.id,
-            section_id=line.section_id,
-            floor_id=line.section.floor_id if line.section else None,  # floor of that section
+            product_type_id=purchase.product_type_id, category_id=cat.id,
+            subcategory_id=sub.id, purity_id=purity_row.id,
+            section_id=sec.id,
+            floor_id=sec.floor_id,  # floor of that section
             inward_type_id=req.inward_type_id,
             dealer_id=purchase.dealer_id, purchase_order_number=purchase.invoice_no,
             # INV-015: the line's Rate/Grm (per gram of pure weight), inherited at tagging.
@@ -503,6 +597,7 @@ async def _tag_items(
             gross_wt=_q(gross, _WT_Q), less_wt=_ZERO,
             net_wt=_q(net, _WT_Q), pure_wt=_q(pure, _WT_Q), avail_wt=_q(net, _WT_Q),
             mc=money(mc_amount), mc_type=item.mc_type, net_mc=money(net_mc),
+            sale_mc=sale_mc, net_sale_mc=net_sale_mc,
             wastage=Decimal(item.wastage or 0), wastage_type=item.wastage_type,
             hm_charge=money(hm_charge), hm_tax_pct=hm_tax_pct,
             hm_with_tax=money(hm_with_tax),
@@ -526,7 +621,7 @@ async def _tag_items(
 
 async def _tag_piece_line(
     session: AsyncSession, req: TagRequest, purchase: Purchase, line: PurchaseItem,
-    cat, sub, name: str, count: int, actor_user_id: int, branch_id: int,
+    cat, sub, sec, name: str, count: int, actor_user_id: int, branch_id: int,
 ) -> list[Product]:
     """One asset per physical piece of a Piece line. No weight, purity or gram-based
     figure: each piece carries the line's Piece Rate as its rate and value, so the
@@ -539,10 +634,10 @@ async def _tag_piece_line(
             tag_number=f"__pending__{line.id}_{i}_{dt.datetime.now().timestamp()}",
             receipt_number=purchase.receipt_no, purchase_item_id=line.id,
             transaction_type=PIECE, inward_date=dt.date.today(), name=name,
-            product_type_id=purchase.product_type_id, category_id=line.category_id,
-            subcategory_id=line.subcategory_id, purity_id=None,
-            section_id=line.section_id,
-            floor_id=line.section.floor_id if line.section else None,
+            product_type_id=purchase.product_type_id, category_id=cat.id,
+            subcategory_id=sub.id, purity_id=None,
+            section_id=sec.id,
+            floor_id=sec.floor_id,
             inward_type_id=req.inward_type_id,
             dealer_id=purchase.dealer_id, purchase_order_number=purchase.invoice_no,
             pcs=1, pcs_rate=rate,

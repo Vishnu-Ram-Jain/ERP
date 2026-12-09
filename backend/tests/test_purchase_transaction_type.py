@@ -220,7 +220,7 @@ async def test_piece_line_is_not_tagged_with_weight_details(client, admin_token)
     p = await _post(client, h, (await _create(client, h, payload(c, [piece_line(c)])))["id"])
     r = await client.post("/api/inventory/tag", headers=tag_headers(h), json={
         "receipt_no": p["receipt_no"], "purchase_item_id": p["items"][0]["id"],
-        "items": [{"gross_wt": "5"}]})
+        "items": [{"gross_wt": "5", "sale_mc": "10"}]})
     assert r.status_code == 422, r.text
     assert "priced per piece" in r.json()["message"]
 
@@ -382,7 +382,7 @@ async def test_tagged_line_cannot_become_a_piece_row(client, admin_token):
     p = await _post(client, h, (await _create(client, h, payload(c, [gm_line(c)])))["id"])
     t = await client.post("/api/inventory/tag", headers=tag_headers(h), json={
         "receipt_no": p["receipt_no"], "purchase_item_id": p["items"][0]["id"],
-        "items": [{"gross_wt": "5"}]})
+        "items": [{"gross_wt": "5", "sale_mc": "10"}]})
     assert t.status_code == 201, t.text
     body = _resubmit(p, reason="Try to reprice per piece")
     body["items"][0].update(transaction_type="piece", gross_wt="0", net_wt="0", purity="0",

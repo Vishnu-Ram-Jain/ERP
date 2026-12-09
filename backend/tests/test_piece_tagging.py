@@ -45,7 +45,7 @@ async def _tag_qty(client, h, p, line_idx, qty, **extra):
 async def _tag_weights(client, h, p, line_idx, grams):
     return await client.post("/api/inventory/tag", headers=tag_headers(h), json={
         "receipt_no": p["receipt_no"], "purchase_item_id": p["items"][line_idx]["id"],
-        "items": [{"gross_wt": g} for g in grams]})
+        "items": [{"gross_wt": g, "sale_mc": "10"} for g in grams]})
 
 
 async def _asset(client, h, tag):

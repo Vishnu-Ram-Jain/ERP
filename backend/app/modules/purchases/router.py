@@ -128,7 +128,7 @@ async def create_purchase(
     session: AsyncSession = Depends(get_session),
     user: User = Depends(CAN_CREATE),
 ):
-    """Create a DRAFT purchase (Receipt No is issued on posting)."""
+    """Create a DRAFT purchase (the Purchase ID is issued on posting)."""
     branch = await _default_branch(session)
     purchase = await service.create_purchase(session, body, user.id, branch.id)
     return await service.build_detail(session, purchase)
@@ -152,7 +152,7 @@ async def post_purchase(
     session: AsyncSession = Depends(get_session),
     user: User = Depends(CAN_POST),
 ):
-    """DRAFT -> POSTED: validates, issues the Receipt No and locks the purchase."""
+    """DRAFT -> POSTED: validates, issues the Purchase ID and locks the purchase."""
     branch = await _default_branch(session)
     purchase = await service.post_purchase(session, purchase_id, user.id, branch.code)
     return await service.build_detail(session, purchase)

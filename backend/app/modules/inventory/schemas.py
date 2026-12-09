@@ -64,6 +64,9 @@ class ProductBase(BaseModel):
     net_mc: Money = Decimal("0")
     mc: Decimal = Decimal("0")
     mc_type: str = "/gm"
+    # Sale MC (Phase 3), in mc_type: required > 0 on a new direct entry
+    # (service.validate_non_tag_entry); its amount net_sale_mc is calculated like tagging.
+    sale_mc: Money = Decimal("0")
     wastage: Decimal = Decimal("0")
     wastage_type: str = "%"
     hm_charge: Money = Decimal("0")
@@ -120,6 +123,8 @@ class ProductListRow(BaseModel):
     net_mc: Decimal
     mc: Decimal
     mc_type: str
+    # Sale MC (Phase 3, item 9), in mc_type; 0 = not set.
+    sale_mc: Decimal = Decimal("0")
     wastage: Decimal
     wastage_type: str
     hm_with_tax: Decimal
@@ -244,11 +249,28 @@ class ReceiptStatus(BaseModel):
     lines: list[ReceiptLine] = []
 
 
+class ReceiptSuggestion(BaseModel):
+    """A purchase offered by the Add Product Purchase ID type-ahead (Phase 3, item 8):
+    posted, with pieces still to tag."""
+    receipt_no: str
+    original_receipt_no: str | None = None
+    dealer_name: str = ""
+    transaction_date: dt.date | None = None
+    pending_qty: int
+
+
 class TagItemInput(BaseModel):
     # Weight Details are captured per individual piece.
     gross_wt: Decimal = Field(gt=0, description="G.Wt of this one piece (> 0)")
+    # Purchase MC (shown so since Phase 3; the field keeps its name).
     mc: Decimal = Field(default=Decimal("0"), ge=0)
     mc_type: Literal["/gm", "/pcs"] = "/gm"
+    # Sale MC (Phase 3, item 9): required, > 0, in the same MC Type as Purchase MC.
+    sale_mc: Decimal = Field(gt=0, description="Sale MC of this piece (> 0), in mc_type")
+    # Classification of this piece (Phase 3, item 10): defaults to the purchase line's.
+    category_id: int | None = None
+    subcategory_id: int | None = None
+    section_id: int | None = None
     wastage: Decimal = Field(default=Decimal("0"), ge=0)
     wastage_type: Literal["%", "/gm", "/pcs"] = "%"
     piece_rate: Decimal = Field(default=Decimal("0"), ge=0)
@@ -259,9 +281,10 @@ class TagItemInput(BaseModel):
 class TagRequest(BaseModel):
     """Tag N pending pieces of one purchase line.
 
-    Product Type, Category, Subcategory, Section and Purity are NOT accepted from the
-    client: they are derived from the purchase line (source of truth). Any such keys
-    sent by older clients are ignored.
+    Product Type and Purity are NOT accepted from the client: they come from the purchase
+    line (any such keys are ignored). Category, Subcategory and Section default to the
+    line's and may be chosen per piece (Phase 3, item 10): on each item of a gm line, or
+    here (``category_id`` / ``subcategory_id`` / ``section_id``) for a Piece line.
     """
 
     receipt_no: str
@@ -277,6 +300,10 @@ class TagRequest(BaseModel):
     # its own Tag Number is created per piece. The line's Transaction Type decides
     # which of the two is required; the other must be left out.
     quantity: int | None = Field(default=None, ge=1)
+    # Piece lines only (gm lines give these per item): the pieces' classification.
+    category_id: int | None = None
+    subcategory_id: int | None = None
+    section_id: int | None = None
 
 
 class TaggedItemOut(BaseModel):

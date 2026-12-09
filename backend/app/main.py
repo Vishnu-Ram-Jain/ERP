@@ -34,6 +34,7 @@ from app.modules.product_subcategories.router import (
 )
 from app.modules.product_types.router import router as product_types_router
 from app.modules.purchases.router import router as purchases_router
+from app.modules.dashboard.router import router as dashboard_router
 from app.modules.taxes.router import router as taxes_router
 from app.rbac.router import router as rbac_router
 
@@ -84,3 +85,4 @@ app.include_router(taxes_router, prefix=settings.api_prefix)
 app.include_router(hsn_codes_router, prefix=settings.api_prefix)
 app.include_router(inventory_router, prefix=settings.api_prefix)
 app.include_router(purchases_router, prefix=settings.api_prefix)
+app.include_router(dashboard_router, prefix=settings.api_prefix)

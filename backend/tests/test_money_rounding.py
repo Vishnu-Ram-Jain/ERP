@@ -182,9 +182,9 @@ async def test_gm_tagging_money_inputs_are_normalised_and_asset_values_consisten
         "receipt_no": p["receipt_no"], "purchase_item_id": p["items"][0]["id"], "stone_cost": "1.005",
         "items": [
             {"gross_wt": "10.000", "mc": "12.345", "mc_type": "/gm", "piece_rate": "99.995",
-             "hm_charge": "10.005", "hm_tax_pct": "18"},
+             "hm_charge": "10.005", "hm_tax_pct": "18", "sale_mc": "10"},
             {"gross_wt": "9.999", "mc": "5.555", "mc_type": "/pcs", "piece_rate": "0.005",
-             "hm_charge": "0.25", "hm_tax_pct": "18"},
+             "hm_charge": "0.25", "hm_tax_pct": "18", "sale_mc": "10"},
         ]})
     assert r.status_code == 201, r.text
     a, b = [(await client.get(f"/api/inventory/{x['id']}", headers=h)).json() for x in r.json()["created"]]
