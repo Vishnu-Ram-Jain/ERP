@@ -55,7 +55,7 @@ flowchart LR
 3. **Settlement and dealer balance**: the Txn Adjust Type decides what is settled in metal and what in money. A **Credit**
    purchase adds what it settles to the dealer's outstanding balance through the append-only dealer ledger. **Cash and Carry**
    is settled at once and adds nothing (Implemented). Balances are cleared through **Dealer → Dealer Transaction**
-   (ERP-DEV-034: Pay / Receive, money and/or metal, edit and cancel by reversal; implemented on `feature/dealer-transactions`). See [DEALER_LEDGER_AND_ACCOUNTING.md](DEALER_LEDGER_AND_ACCOUNTING.md).
+   (ERP-DEV-034: Pay / Receive, money and/or metal, edit and cancel by reversal; implemented). See [DEALER_LEDGER_AND_ACCOUNTING.md](DEALER_LEDGER_AND_ACCOUNTING.md).
 4. **Tagging**: Products → Add takes a posted Receipt No and turns its lines into individually tagged assets (gm lines: one
    entry per piece with its weight; Piece lines: a quantity). Tagged quantity and gross weight can never exceed what was
    purchased (Implemented).
@@ -73,7 +73,7 @@ flowchart LR
 | Customer → Customer Details | Customer master, `MCUST000001` codes, referrals | `modules/customers` | `features/customers` | Implemented. Sales-related figures are 0 until Sales exists |
 | Dealer → Dealer Details | Dealer master, `MDLR000001` codes, manual short code, opening Credit/Debit value and metal | `modules/dealers` | `features/dealers` | Implemented |
 | Dealer → Purchase | Purchase entry, posting, amendment, cancellation, settlement, dealer ledger | `modules/purchases`, `modules/dealers/ledger.py` | `features/purchases` | Implemented. Owner's manual test of the settlement round is **Pending** |
-| Dealer → Dealer Transaction | `/api/dealer-transactions` | `dealer_transaction:*` | `DealerTransactionListPage`, `DealerTransactionFormPage` | Implemented on `feature/dealer-transactions` (ERP-DEV-034); Purchase Return not built |
+| Dealer → Dealer Transaction | `/api/dealer-transactions` | `dealer_transaction:*` | `DealerTransactionListPage`, `DealerTransactionFormPage` | Implemented (ERP-DEV-034); Purchase Return not built |
 | Dealer → Purchase Invoice / Dealer Approved List | — | — | `ComingSoonPage` | Future scope |
 | Products → Meta Data | Product Type, Product Rate, Metal Standards, Purity, Category, Subcategory, Section, HSN, Specifications | `modules/product_*`, `hsn_codes`, `metal_standards`, `taxes` | `features/products` | Implemented |
 | Products → Add / Inventory / Find the Asset / Non-Tag Entry | Receipt tagging, inventory editing and voiding | `modules/inventory` | `features/inventory` | Implemented |

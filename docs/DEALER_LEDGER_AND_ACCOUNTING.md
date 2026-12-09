@@ -7,7 +7,7 @@ How Silvix tracks what the shop owes its dealers (suppliers), in money and in me
 | Part | Status |
 |---|---|
 | Opening balance on the dealer master; append-only ledger; purchase posting, amendment, cancellation, dealer change; Dealer CR/DR display | **Implemented** (owner "Option B", decided 2026-12-04). Owner manual test **Pending** |
-| Dealer Transaction screen (payments/receipts that clear balances, ERP-DEV-034) | **Implemented** on `feature/dealer-transactions` (2026-12-09), §7. Owner manual test **Pending** |
+| Dealer Transaction screen (payments/receipts that clear balances, ERP-DEV-034) | **Implemented** (2026-12-09, merged in PR #6; owner's database migrated), §7. Owner manual test **Pending** |
 | Importing the old ERP's dealer balances | **Future scope** |
 | Enforcing the dealer's Min/Max Credit Value | **Not implemented**: the fields are stored on the dealer master, and nothing checks them |
 
@@ -163,7 +163,7 @@ dealer is chosen. While typing, it previews Added from the figures on screen.
 
 ## 7. Dealer Transactions: settling balances (ERP-DEV-034)
 
-**Implemented** on `feature/dealer-transactions` (owner specification and decisions D6–D10 and D-A–D-D of 2026-12-09;
+**Implemented** (merged 2026-12-09 in PR #6; owner specification and decisions D6–D10 and D-A–D-D of 2026-12-09;
 design: [proposals/DEALER_TRANSACTIONS_DESIGN.md](proposals/DEALER_TRANSACTIONS_DESIGN.md)). Code:
 `backend/app/modules/dealer_transactions/` (`service.py`, `guards.py`), screen Dealer → Dealer Transaction. Purchase Return is
 not built (shown as not available).
