@@ -7,10 +7,10 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   ADJUST_BY_TXN, CASH_AND_CARRY, LEGACY_ADJUST_TYPES, SETTLEMENT, TAX_COMPONENTS, adjustTypeOptions, chargeWeight,
-  CREDIT_PAYMENT_MODES, PAYMENT_MODES, availableModes, creditFields, crDr, defaultPaymentAmount, initialPayments,
+  CREDIT_PAYMENT_MODE_NOTE, PAYMENT_MODES, availableModes, creditFields, crDr, defaultPaymentAmount, initialPayments,
   isAdjustTypeAllowed, matchingSgst, paymentBalance, paymentEntryProblems, paymentProblems, paymentSummary,
   paymentsApply, paymentsPayload, type PaymentRow,
-  purchaseTaxOptions, roundWeight, roundWeightHalfEven, settle,
+  commonRatePerGram, purchaseTaxOptions, ratePerGramProblems, roundOffProblems, roundWeight, roundWeightHalfEven, settle,
   settlementProblems, taxComplete, taxRowProblems, tdsProblems,
   SUBCATEGORY_MASTER, keepSubcategory, lineClassificationProblems, mismatchedSubcategory, missingLineFields,
   subcategoriesFor, type ClassifiedLine,
@@ -40,11 +40,12 @@ test("Credit keeps the entered values editable", () => {
 // ------------------------------------------------------------------ Cash and Carry: split payments
 const P = (mode: string | null, amount: number | null, reference = ""): PaymentRow => ({ mode, amount, reference });
 
-test("payments apply to Cash and Carry only; Credit keeps its single Payment Mode", () => {
+test("payments apply to Cash and Carry only; Credit has no Payment Mode (ERP-DEV-007/008)", () => {
   assert.equal(paymentsApply(CASH_AND_CARRY), true);
   assert.equal(paymentsApply("Credit"), false);
   assert.deepEqual([...PAYMENT_MODES], ["Cash", "Bank Transfer", "UPI", "Cheque"]);
-  assert.deepEqual([...CREDIT_PAYMENT_MODES], ["Cash", "Bank Transfer", "UPI", "Cheque", "Credit"]);
+  assert.equal((PAYMENT_MODES as readonly string[]).includes("Credit"), false);   // "Credit" is never a Payment Mode
+  assert.match(CREDIT_PAYMENT_MODE_NOTE, /^Not applicable/);
   assert.deepEqual(paymentProblems("Credit", 1000, []), []);
   assert.deepEqual(paymentsPayload("Credit", [P("Cash", 1000)]), []);
 });
@@ -284,7 +285,28 @@ test("Charges as Wt refuses Piece lines and a gm line without Rate/Grm", () => {
   const s = settle(input("Pure Wt With Charges As Wt", [GM, PIECE, zeroRate]));
   const p = settlementProblems("Pure Wt With Charges As Wt", [GM, PIECE, zeroRate], s, NO_TAX, MC(s));
   assert.ok(p.some((x) => x.includes("cannot include Piece lines (line 2)")), p.join("|"));
-  assert.ok(p.some((x) => x.startsWith("Line 3: Rate/Grm must be greater than 0")), p.join("|"));
+  // A missing Rate/Grm is now reported for every weight line by ratePerGramProblems (ERP-DEV-009).
+  assert.ok(ratePerGramProblems([GM, PIECE, zeroRate]).some((x) => x.startsWith("Line 3: Rate/Grm is required")));
+});
+
+test("Rate/Grm is required on every weight line; Piece lines are exempt (ERP-DEV-009)", () => {
+  assert.deepEqual(ratePerGramProblems([GM, PIECE]), []);
+  assert.deepEqual(ratePerGramProblems([PIECE]), []);
+  assert.deepEqual(ratePerGramProblems([{ ...GM, ratePerGram: 0 }, PIECE]),
+    ["Line 1: Rate/Grm is required on a weight line (enter a value greater than 0)."]);
+  // a legacy (null) line is weight-based too
+  assert.match(ratePerGramProblems([{ ...GM, transactionType: null, ratePerGram: 0 }])[0], /^Line 1: Rate\/Grm is required/);
+});
+
+test("all weight lines share one Rate/Grm, the purchase's Metal Rate (ERP-DEV-010)", () => {
+  assert.deepEqual(ratePerGramProblems([GM, PIECE, { ...GM, ratePerGram: 161.0 }]), []);
+  assert.deepEqual(ratePerGramProblems([GM, PIECE, { ...GM, ratePerGram: 161.01 }]),
+    ["All weight lines must have the same Rate/Grm (line 1 161.00, line 3 161.01): enter one Rate/Grm for the purchase, or record lines at another rate in a separate purchase."]);
+  // a missing rate is reported once, not also as a different rate
+  assert.equal(ratePerGramProblems([GM, { ...GM, ratePerGram: 0 }]).length, 1);
+  assert.equal(commonRatePerGram([GM, PIECE, GM]), 161);
+  assert.equal(commonRatePerGram([PIECE]), null);
+  assert.equal(commonRatePerGram([GM, { ...GM, ratePerGram: 170 }]), null);
 });
 
 test("Tax on Whole Purchase vs Tax Only on Other Charges", () => {
@@ -316,12 +338,33 @@ test("Charges as Wt: header tax stays money, it is not converted to weight", () 
   assert.equal(s.monetary, 12);
 });
 
-test("Net Payable = Total Cost + Tax + TCS + Round Off - TDS (no double counting)", () => {
+test("Net Payable = Total Cost + Tax + TCS - Round Off - TDS (no double counting)", () => {
   const s = settle(input("Pure Wt With Mc(Value)", [GM], { taxBasis: "Other Charges Only", taxRates: [3], tcs: 5, roundOff: 0.25, tds: 10 }));
   assert.equal(s.totalCost, 400);
-  assert.equal(s.monetary, 417.25);   // 400 + 12 + 5 + 0.25
-  assert.equal(s.netPayable, 407.25);
+  assert.equal(s.monetary, 416.75);   // 400 + 12 + 5 - 0.25 (Round Off is deducted)
+  assert.equal(s.netPayable, 406.75);
   assert.equal(s.grossValue, 15292.5); // gross is reported, not added in
+});
+
+test("Round Off is deducted: 15000.43 - 0.43 = 15000.00 (ERP-DEV-005)", () => {
+  const piece: SettlementLine = { ...PIECE, pieceValue: 15000.43, subTotal: 15000.43 };
+  const s = settle(input("Bill Value", [piece], { roundOff: 0.43 }));
+  assert.equal(s.monetary, 15000);
+  assert.equal(s.netPayable, 15000);
+});
+
+test("Round Off rule: 0 or more; a held negative value is kept; never a negative settlement", () => {
+  const s = { monetary: 100, hasMonetary: true };
+  assert.deepEqual(roundOffProblems(0, 0, s), []);
+  assert.deepEqual(roundOffProblems(0.43, 0, s), []);
+  assert.match(roundOffProblems(-0.43, 0, s)[0], /^Round Off cannot be negative \(-0.43\): it is deducted/);
+  assert.match(roundOffProblems(-0.01, 0, s)[0], /cannot be negative/);
+  // a negative value left by the sign conversion of an older purchase is kept while unchanged
+  assert.deepEqual(roundOffProblems(-0.5, -0.5, s), []);
+  assert.match(roundOffProblems(-0.4, -0.5, s)[0], /cannot be negative/);
+  assert.deepEqual(roundOffProblems(10.01, 0, { monetary: -0.01, hasMonetary: true }),
+    ["The monetary settlement cannot be negative: Round Off is more than Total Cost + Tax + TCS."]);
+  assert.deepEqual(roundOffProblems(0, 0, { monetary: 0, hasMonetary: false }), []);
 });
 
 test("Round Off is only enabled with a monetary settlement", () => {

@@ -1,5 +1,6 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/core/api";
+import { filterParams } from "@/core/listFilters";
 
 export interface LabelRef { id: number; label: string }
 export interface NameRef { id: number; name: string }
@@ -97,23 +98,56 @@ export interface Paged {
   summary: Summary;
 }
 
+/** The Inventory List filter panel (ERP-DEV-012); every field given must match. */
+export interface InventoryFilters {
+  tag_number: string;
+  receipt_no: string;          // the tag's receipt, or the purchase's earlier receipt number
+  dealer: string;
+  category_id: number | null;
+  subcategory_id: number | null;
+  section_id: number | null;
+  product_type_id: number | null;
+  /** In stock by default; reversed / voided pieces are kept for traceability. */
+  status: "in_stock" | "reversed" | "voided" | "all";
+}
+
+export const EMPTY_INVENTORY_FILTERS: InventoryFilters = {
+  tag_number: "", receipt_no: "", dealer: "", category_id: null, subcategory_id: null,
+  section_id: null, product_type_id: null, status: "in_stock",
+};
+
 export interface InventoryQuery {
   search?: string;
   sortBy?: string;
   sortDir?: "asc" | "desc";
   page: number;
   pageSize: number;
+  filters?: InventoryFilters;
+}
+
+/** One page of the Inventory List (also used, page by page, by "Download All"). */
+export async function fetchInventoryPage(q: InventoryQuery): Promise<Paged> {
+  const f = q.filters ?? EMPTY_INVENTORY_FILTERS;
+  const params: Record<string, unknown> = {
+    page: q.page,
+    page_size: q.pageSize,
+    status: f.status,
+    ...filterParams({
+      f_tag_number: f.tag_number, f_receipt_no: f.receipt_no, f_dealer: f.dealer,
+      category_id: f.category_id, subcategory_id: f.subcategory_id, section_id: f.section_id,
+      product_type_id: f.product_type_id,
+    }),
+  };
+  if (q.search) params.search = q.search;
+  if (q.sortBy) { params.sort_by = q.sortBy; params.sort_dir = q.sortDir ?? "desc"; }
+  return (await api.get<Paged>("/inventory", { params })).data;
 }
 
 export function useInventory(q: InventoryQuery) {
   return useQuery({
     queryKey: ["inventory", q],
-    queryFn: async () => {
-      const params: Record<string, unknown> = { page: q.page, page_size: q.pageSize };
-      if (q.search) params.search = q.search;
-      if (q.sortBy) { params.sort_by = q.sortBy; params.sort_dir = q.sortDir ?? "desc"; }
-      return (await api.get<Paged>("/inventory", { params })).data;
-    },
+    queryFn: () => fetchInventoryPage(q),
+    placeholderData: keepPreviousData,
   });
 }
 

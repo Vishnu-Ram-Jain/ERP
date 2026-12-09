@@ -30,8 +30,8 @@ import {
   ADJUST_BY_TXN, PURE_WT_CHARGES_AS_WT, TAX_BASES, TAX_COMPONENTS, TAX_TYPES, adjustTypeOptions, crDr,
   SUBCATEGORY_MASTER, creditFields, isAdjustTypeAllowed, keepSubcategory, lineClassificationProblems, matchingSgst,
   mismatchedSubcategory, missingLineFields, purchaseTaxOptions,
-  roundWeight, roundWeightHalfEven, settle, settlementProblems, subcategoriesFor, taxComplete, taxRowProblems,
-  CASH_AND_CARRY, CREDIT_PAYMENT_MODES, PAYMENT_MODES, PAYMENT_REFERENCE_MAX, availableModes, defaultPaymentAmount,
+  roundWeight, roundWeightHalfEven, commonRatePerGram, ratePerGramProblems, roundOffProblems, settle, settlementProblems, subcategoriesFor, taxComplete, taxRowProblems,
+  CASH_AND_CARRY, CREDIT_PAYMENT_MODE_NOTE, PAYMENT_MODES, PAYMENT_REFERENCE_MAX, availableModes, defaultPaymentAmount,
   initialPayments, paymentBalance, paymentEntryProblems, paymentProblems, paymentSummary, paymentsApply, paymentsPayload,
   type LineRequiredField, type NonMetalTotals, type PaymentRow, type SettlementLine, type TaxSelection,
 } from "./purchaseRules";
@@ -196,9 +196,10 @@ export function PurchaseFormPage() {
   const [taxType, setTaxType] = useState("");
   const [taxSgstId, setTaxSgstId] = useState<number | null>(null);
   const [roundOff, setRoundOff] = useState(0);
+  // The Round Off the saved purchase holds (a negative one is kept while unchanged, ERP-DEV-005).
+  const heldRoundOff = existing ? n(existing.round_off) : 0;
   const [tcs, setTcs] = useState(0);
   // Credit: an optional single Payment Mode. Cash and Carry: payments (one row per mode).
-  const [paymentMode, setPaymentMode] = useState<string | undefined>(undefined);
   const [payments, setPayments] = useState<PayRow[]>([]);
   // Highlight missing required inputs (line Category / Subcategory / Section, payments)
   // once Save & Post / Save Amendment was refused for them.
@@ -233,7 +234,7 @@ export function PurchaseFormPage() {
     setCurrentRate(n(existing.current_rate)); setTaxDetailId(existing.tax_detail_id);
     setTaxBasis(existing.tax_basis ?? ""); setTaxType(existing.tax_type ?? ""); setTaxSgstId(existing.tax_detail_sgst_id ?? null);
     setRoundOff(n(existing.round_off)); setTcs(n(existing.tcs_collected));
-    setPaymentMode(existing.payment_mode || undefined); setRemark(existing.remark);
+    setRemark(existing.remark);
     // A purchase recorded with a single Payment Mode before split payments opens (when it
     // can be edited) with that mode pre-filled for the full Net Payable, to be checked.
     const editable = existing.status === "draft" || (existing.status === "posted" && can("purchase:amend"));
@@ -274,6 +275,16 @@ export function PurchaseFormPage() {
   const lineStatus = (r: Row, f: LineRequiredField) =>
     showRequired && (missingLineFields(r).includes(f)
       || (f === "subcategory_id" && mismatchedSubcategory(r, subcategories ?? []) != null)) ? "error" as const : undefined;
+
+  // Rate/Grm cell: missing (once posting was tried) or not the rate the other weight lines share.
+  const rateStatus = (r: Row) => {
+    if (legacy || byPiece(r)) return undefined;
+    const rate = m(r.rate_per_gram);
+    if (rate <= 0) return showRequired ? "error" as const : undefined;
+    const lines = rows.map((x) => ({ transactionType: x.transaction_type, ratePerGram: m(x.rate_per_gram) }));
+    return commonRatePerGram(lines) == null && ratePerGramProblems(lines).some((p) => p.startsWith("All weight"))
+      ? "error" as const : undefined;
+  };
 
   const dealerShort = (dealers ?? []).find((dl) => dl.id === dealerId)?.short_code ?? "";
 
@@ -353,11 +364,13 @@ export function PurchaseFormPage() {
       pcs, g, net, pure, mcAmt: R(mcAmt), pr: R(pr), stone: R(stone), misc: R(misc), bill, hmTaxValue, hmTaxWithCharge,
       headerTax, totalWithTax, tdsAmt, payAmt: R(totalWithTax - tdsAmt),
       s, problems: [...stoneRows, ...taxRowProblems(taxType, mainTaxRow, sgstTaxRow),
-        ...settlementProblems(txnAdjustType, sLines, s, tax, totals)],
+        ...(legacy ? [] : ratePerGramProblems(sLines)),
+        ...settlementProblems(txnAdjustType, sLines, s, tax, totals),
+        ...(legacy ? [] : roundOffProblems(s.hasMonetary ? m(roundOff) : 0, heldRoundOff, s))],
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rows, taxRate, taxes, billValueBy, currentRate, hallmarkCharge, hmTaxPct, taxDetailId, taxSgstId, taxBasis, taxType,
-    txnAdjustType, tcs, roundOff, tdsApplicable, tdsSlab, legacy]);
+    txnAdjustType, tcs, roundOff, tdsApplicable, tdsSlab, legacy, heldRoundOff]);
   const roundOffOn = legacy || calc.s.hasMonetary;
   // What this purchase settles and adds to the dealer's outstanding balance.
   const currValue = legacy ? n(existing?.cr_dr.curr_txn_value) : calc.s.netPayable;
@@ -435,7 +448,8 @@ export function PurchaseFormPage() {
       round_off: String(roundOffOn ? roundOff : 0), tcs_collected: String(tcs),
       // Cash and Carry: the payments (its Payment Mode is derived from them by the server).
       // Credit: the optional single mode, and payments [] (removes any, after confirmation).
-      payment_mode: cashAndCarry ? "" : paymentMode ?? "", payments: paymentsPayload(businessModel, payments), remark,
+      // Cash and Carry: derived from the payments. Credit: always blank (ERP-DEV-008).
+      payment_mode: "", payments: paymentsPayload(businessModel, payments), remark,
       tds_applicable_amt: String(tdsApplicable), tds_slab_pct: String(tdsSlab),
       items: rows.map(rowPayload),
     };
@@ -515,7 +529,9 @@ export function PurchaseFormPage() {
       await amend.mutateAsync({ ...buildPayload(), reason: reason.trim() });
       message.success("Amendment saved and recorded in the change history.");
       setReason("");
-    } catch (e) { reportError(e); }
+      // Save and exit (ERP-DEV-013); the list keeps its filters, sorting and page (listState).
+      navigate("/dealers-purchase");
+    } catch (e) { reportError(e); }   // refused: stay here with every input kept
   }
 
   const opt = (arr: { id: number; name?: string; label?: string }[] | undefined) =>
@@ -578,6 +594,11 @@ export function PurchaseFormPage() {
       ),
     },
     { title: "Pcs*", width: 66, render: (_v: unknown, r: Row) => <InputNumber min={r.tagged_qty} style={{ width: 60 }} value={r.pcs} onChange={(v) => setCell(r.key, { pcs: n(v) })} /> },
+    // Right after Pcs (ERP-DEV-009): required (> 0) on every weight line to post or amend, and the
+    // same on all of them (ERP-DEV-010); a Piece row has none.
+    { title: <Tooltip title="Required on every weight line, and the same on all of them">Rate/Grm{legacy ? "" : "*"}</Tooltip>, width: 88, onCell: wCell,
+      render: (_v: unknown, r: Row) => <InputNumber min={0} disabled={byPiece(r)} style={{ width: 80 }} value={r.rate_per_gram}
+        status={rateStatus(r)} onChange={(v) => setCell(r.key, { rate_per_gram: n(v) })} /> },
     { title: "Gross Wt*", width: 90, onCell: wCell, render: (_v: unknown, r: Row) => <InputNumber min={r.tagged_g_wt} step={0.001} disabled={byPiece(r)} style={{ width: 82 }} value={r.gross_wt} onChange={(v) => setCell(r.key, { gross_wt: n(v) })} /> },
     { title: "Net Wt", width: 90, onCell: wCell, render: (_v: unknown, r: Row) => <InputNumber min={0} step={0.001} disabled={byPiece(r)} style={{ width: 82 }} value={r.net_wt} onChange={(v) => setCell(r.key, { net_wt: n(v) })} /> },
     { title: "Purity%*", width: 80, onCell: wCell, render: (_v: unknown, r: Row) => <InputNumber min={0} max={100} disabled={byPiece(r) || isLocked(r, "purity")} style={{ width: 72 }} value={r.purity} onChange={(v) => setCell(r.key, { purity: n(v) })} /> },
@@ -604,7 +625,6 @@ export function PurchaseFormPage() {
           : <Select style={{ width: 72 }} disabled value="flat" options={[{ value: "flat", label: "Piece" }]} />,
     },
     { title: "Tot P.Rate", width: 90, align: "right" as const, onCell: pCell, render: (_v: unknown, r: Row) => byGm(r) ? NA : money(calcItem(r, 0).totPR) },
-    { title: "Rate/Grm", width: 88, onCell: wCell, render: (_v: unknown, r: Row) => <InputNumber min={0} disabled={byPiece(r)} style={{ width: 80 }} value={r.rate_per_gram} onChange={(v) => setCell(r.key, { rate_per_gram: n(v) })} /> },
     { title: "Sub Total", width: 96, align: "right" as const, render: (_v: unknown, r: Row) => <b>{money(lineCalc(r).subTotal)}</b> },
     // Converted charge weight (Pure Wt With Charges as Wt): the line's charges / its Rate/Grm.
     ...(!legacy && txnAdjustType === PURE_WT_CHARGES_AS_WT ? [
@@ -700,6 +720,8 @@ export function PurchaseFormPage() {
         <Card size="small" title="Purchase Header" style={{ marginBottom: 14 }}>
           <Row gutter={[14, 12]}>
             {(isPosted || isCancelled) && <Col xs={12} md={4}><RO label="Receipt No" value={existing?.receipt_no ?? ""} /></Col>}
+            {/* The number issued before the 2026-12-09 format (ERP-DEV-006), still searchable. */}
+            {existing?.original_receipt_no && <Col xs={12} md={4}><RO label="Earlier Receipt No" value={existing.original_receipt_no} /></Col>}
             <Col xs={12} md={5}><L>Dealer *</L><Select showSearch optionFilterProp="label" placeholder="Dealer name / short code" style={{ width: "100%" }} value={dealerId ?? undefined} allowClear onChange={(v) => setDealerId(v ?? null)} options={(dealers ?? []).map((dl) => ({ value: dl.id, label: `${dl.name} (${dl.short_code})` }))} /></Col>
             <Col xs={12} md={3}><L>Dealer Short Code *</L><Input readOnly value={dealerShort} placeholder="—" style={{ background: "#f1f5f9" }} /></Col>
             <Col xs={12} md={4}>
@@ -860,15 +882,22 @@ export function PurchaseFormPage() {
             <Col xs={12} md={3}>
               <L>Round Off</L>
               <Tooltip title={roundOffOn ? undefined : "Round Off applies only when the purchase settles money (Total Cost, Tax or TCS)"}>
-                <InputNumber style={{ width: "100%" }} step={0.01} precision={2} disabled={!roundOffOn} value={roundOffOn ? roundOff : 0} onChange={(v) => setRoundOff(n(v))} />
+                {/* Deducted from the settlement (ERP-DEV-005): 0 or more; only a negative value an older
+                    purchase already holds is kept. Disabled like every other field when read-only. */}
+                <InputNumber style={{ width: "100%" }} step={0.01} precision={2} min={legacy ? undefined : Math.min(0, heldRoundOff)}
+                  disabled={readOnly || !roundOffOn} value={roundOffOn ? roundOff : 0} onChange={(v) => setRoundOff(n(v))} />
               </Tooltip>
             </Col>
             <Col xs={12} md={4}><L>TCS Collected</L><InputNumber min={0} style={{ width: "100%" }} value={tcs} onChange={(v) => setTcs(n(v))} /></Col>
             {!cashAndCarry && (
               <Col xs={12} md={4}>
                 <L>Payment Mode</L>
-                <Select allowClear placeholder="Select" style={{ width: "100%" }} value={paymentMode} onChange={setPaymentMode}
-                  options={CREDIT_PAYMENT_MODES.map((x) => ({ value: x, label: x }))} />
+                {/* Credit has no Payment Mode (ERP-DEV-007/008): shown disabled, saved blank. A mode an
+                    older purchase recorded is still shown read-only; amending it saves it blank. */}
+                <Tooltip title={CREDIT_PAYMENT_MODE_NOTE}>
+                  <Select disabled placeholder="Not applicable for Credit" style={{ width: "100%" }} options={[]}
+                    value={readOnly && existing?.payment_mode ? existing.payment_mode : undefined} />
+                </Tooltip>
               </Col>
             )}
             <Col xs={24} md={12}><L>Remark</L><Input.TextArea rows={2} value={remark} onChange={(e) => setRemark(e.target.value)} /></Col>

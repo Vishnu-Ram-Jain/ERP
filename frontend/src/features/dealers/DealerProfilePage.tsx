@@ -16,6 +16,7 @@ import dayjs from "dayjs";
 import { useAuth } from "@/core/auth";
 import { BRAND } from "@/theme";
 import { useDealer } from "./api";
+import { balanceColor, balanceText } from "./balance";
 
 const d = (v: string | null) => (v ? dayjs(v).format("DD MMM YYYY") : "—");
 const inr = (v: string) => `₹${Number(v).toLocaleString("en-IN")}`;
@@ -64,10 +65,17 @@ export function DealerProfilePage() {
 
   const financials = (
     <Descriptions bordered column={{ xs: 1, md: 2 }} size="middle">
-      <Descriptions.Item label="Credit Value">{inr(dl.credit_value)}</Descriptions.Item>
-      <Descriptions.Item label="Debit Value">{inr(dl.debit_value)}</Descriptions.Item>
-      <Descriptions.Item label="Credit Metal">{gm(dl.credit_metal)}</Descriptions.Item>
-      <Descriptions.Item label="Debit Metal">{gm(dl.debit_metal)}</Descriptions.Item>
+      {/* ERP-DEV-011: Current Balance = Opening Balance + dealer ledger (purchases posted on Credit). */}
+      <Descriptions.Item label="Current Balance (Value)">
+        <b style={{ color: balanceColor(dl.balance_value) }}>{balanceText(dl.balance_value, "value")}</b>
+      </Descriptions.Item>
+      <Descriptions.Item label="Current Balance (Metal)">
+        <b style={{ color: balanceColor(dl.balance_metal) }}>{balanceText(dl.balance_metal, "metal")}</b>
+      </Descriptions.Item>
+      <Descriptions.Item label="Opening Balance: Credit Value">{inr(dl.credit_value)}</Descriptions.Item>
+      <Descriptions.Item label="Opening Balance: Debit Value">{inr(dl.debit_value)}</Descriptions.Item>
+      <Descriptions.Item label="Opening Balance: Credit Metal">{gm(dl.credit_metal)}</Descriptions.Item>
+      <Descriptions.Item label="Opening Balance: Debit Metal">{gm(dl.debit_metal)}</Descriptions.Item>
       <Descriptions.Item label="Min / Max Credit">{inr(dl.min_credit_value)} / {inr(dl.max_credit_value)}</Descriptions.Item>
       <Descriptions.Item label="Min / Max Debit">{inr(dl.min_debit_value)} / {inr(dl.max_debit_value)}</Descriptions.Item>
       <Descriptions.Item label="Dealer Tax">{dl.dealer_tax}%</Descriptions.Item>

@@ -61,8 +61,10 @@ export function creditFields(businessModel: string, crDays: number, creditDate: 
 /** Mirror of backend pricing.PAYMENT_MODES: how a Cash and Carry purchase is paid (split
  *  payments, owner decision 2026-12-08). Each mode at most once; never "Credit". */
 export const PAYMENT_MODES = ["Cash", "Bank Transfer", "UPI", "Cheque"] as const;
-/** A Credit purchase keeps its single, optional Payment Mode (unchanged). */
-export const CREDIT_PAYMENT_MODES = [...PAYMENT_MODES, "Credit"] as const;
+/** A Credit purchase has no Payment Mode: the field is shown disabled and saved blank
+ *  (backend lifecycle.prepare_payment_inputs; owner decision 2026-12-09, ERP-DEV-007/008).
+ *  "Credit" is a Business Model, never a Payment Mode. */
+export const CREDIT_PAYMENT_MODE_NOTE = "Not applicable: a Credit purchase is settled through the dealer ledger";
 /** Mirror of backend pricing.SPLIT_PAYMENT: the Payment Mode of two or more payments. */
 export const SPLIT_PAYMENT = "Split";
 /** Mirror of backend schemas.PaymentIn.reference (max_length). */
@@ -354,7 +356,8 @@ export interface Settlement {
   taxAmount: number;
   tcs: number;
   roundOff: number;
-  /** Available Monetary Settlement: Total Cost + Tax + TCS + Round Off (stored as total_with_tax). */
+  /** Available Monetary Settlement: Total Cost + Tax + TCS - Round Off (stored as total_with_tax).
+   *  Round Off is DEDUCTED (ERP-DEV-005): 15000.43 - 0.43 = 15000.00. */
   monetary: number;
   tds: number;
   /** Monetary settlement - TDS (stored as pay_amount). */
@@ -381,7 +384,7 @@ export function settle(i: SettlementInput): Settlement {
   const taxAmount = R(taxLines.reduce((a, t) => a + t, 0));
   const tcs = R(i.tcs);
   const roundOff = R(i.roundOff);
-  const monetary = R(totalCost + taxAmount + tcs + roundOff);
+  const monetary = R(totalCost + taxAmount + tcs - roundOff);
   const tds = R(i.tds);
   return {
     pure, metalValue, pieceValue, otherCharges, grossValue, lineChargesWt, chargesWt, settlePure, totalCost, taxBase,
@@ -410,14 +413,47 @@ export function settlementProblems(adjustType: string, lines: SettlementLine[], 
   if (adjustType === PURE_WT_CHARGES_AS_WT) {
     const notGm = lines.map((l, n) => (l.transactionType !== "gm" ? n + 1 : 0)).filter(Boolean);
     if (notGm.length) out.push(`${PURE_WT_CHARGES_AS_WT} cannot include Piece lines (line ${notGm.join(", ")}): a Piece line has no Rate/Grm to convert its value to weight.`);
-    lines.forEach((l, n) => {
-      if (l.transactionType === "gm" && l.charges > 0 && l.ratePerGram <= 0) out.push(`Line ${n + 1}: Rate/Grm must be greater than 0 to convert its charges to weight.`);
-    });
+    // A weight line's Rate/Grm (which converts its charges) is required by ratePerGramProblems.
   }
   if (adjustType === BILL_VALUE && taxSelected(tax)) out.push("Bill Value does not carry purchase tax: choose Bill Value With Tax, or clear Tax Details.");
   if (adjustType === BILL_VALUE_WITH_TAX && !taxComplete(tax)) out.push("Bill Value With Tax requires Tax Details: choose the Tax Basis, the Tax Type and its tax(es).");
   else if (taxSelected(tax) && !taxComplete(tax)) out.push("Tax Details are incomplete: choose the Tax Basis, the Tax Type and its tax(es), or clear them.");
   out.push(...tdsProblems(s));
+  return out;
+}
+
+/** Mirror of backend lifecycle.rate_per_gram_problems (ERP-DEV-009/010), settlement rules,
+ *  posting and amendment: every weight line (not Piece) needs a Rate/Grm greater than 0, and
+ *  all of them share ONE Rate/Grm (the purchase's Metal Rate). Piece lines are exempt; a draft
+ *  may be saved without. Lines are numbered from 1 in form order. */
+export function ratePerGramProblems(lines: readonly Pick<SettlementLine, "transactionType" | "ratePerGram">[]): string[] {
+  const weight = lines.map((l, i) => ({ no: i + 1, rate: R(l.ratePerGram), piece: l.transactionType === "piece" }))
+    .filter((l) => !l.piece);
+  const out = weight.filter((l) => l.rate <= 0)
+    .map((l) => `Line ${l.no}: Rate/Grm is required on a weight line (enter a value greater than 0).`);
+  const rated = weight.filter((l) => l.rate > 0);
+  if (new Set(rated.map((l) => l.rate)).size > 1) {
+    out.push(`All weight lines must have the same Rate/Grm (${rated.map((l) => `line ${l.no} ${l.rate.toFixed(2)}`).join(", ")}): enter one Rate/Grm for the purchase, or record lines at another rate in a separate purchase.`);
+  }
+  return out;
+}
+
+/** The one Rate/Grm the weight lines share, or null (none, or they still differ). */
+export function commonRatePerGram(lines: readonly Pick<SettlementLine, "transactionType" | "ratePerGram">[]): number | null {
+  const rates = new Set(lines.filter((l) => l.transactionType !== "piece" && R(l.ratePerGram) > 0).map((l) => R(l.ratePerGram)));
+  return rates.size === 1 ? [...rates][0] : null;
+}
+
+/** Round Off is entered as 0 or more and deducted from the monetary settlement (backend
+ *  lifecycle.prepare_inputs). `held` is the value the purchase already holds: a negative value
+ *  left by the sign conversion of an older purchase is kept while unchanged. */
+export function roundOffProblems(roundOff: number, held: number,
+                                 s: Pick<Settlement, "monetary" | "hasMonetary">): string[] {
+  const out: string[] = [];
+  if (roundOff < 0 && roundOff !== held) {
+    out.push(`Round Off cannot be negative (${roundOff.toFixed(2)}): it is deducted from the monetary settlement, so enter the amount to take off (e.g. 0.43 turns 15000.43 into 15000.00).`);
+  }
+  if (s.hasMonetary && s.monetary < 0) out.push("The monetary settlement cannot be negative: Round Off is more than Total Cost + Tax + TCS.");
   return out;
 }
 

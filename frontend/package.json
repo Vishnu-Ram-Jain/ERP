@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "test": "tsc -p tests/tsconfig.json && node --test .test-build/tests/tagOperations.test.js .test-build/tests/assetDisplay.test.js .test-build/tests/tagQuantity.test.js .test-build/tests/money.test.js .test-build/tests/nonTagValidation.test.js .test-build/tests/failedDialog.test.js .test-build/tests/failedDialogContent.test.js .test-build/tests/tagWeight.test.js .test-build/tests/purchaseRules.test.js"
+    "test": "tsc -p tests/tsconfig.json && node --test .test-build/tests/tagOperations.test.js .test-build/tests/assetDisplay.test.js .test-build/tests/tagQuantity.test.js .test-build/tests/money.test.js .test-build/tests/nonTagValidation.test.js .test-build/tests/failedDialog.test.js .test-build/tests/failedDialogContent.test.js .test-build/tests/tagWeight.test.js .test-build/tests/purchaseRules.test.js .test-build/tests/dealerBalance.test.js .test-build/tests/xlsxExport.test.js .test-build/tests/listState.test.js"
   },
   "dependencies": {
     "@ant-design/icons": "5.5.2",
@@ -15,6 +15,7 @@
     "antd": "5.22.5",
     "axios": "1.7.9",
     "dayjs": "1.11.13",
+    "fflate": "0.8.3",
     "react": "18.3.1",
     "react-dom": "18.3.1",
     "react-router-dom": "6.28.0"

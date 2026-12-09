@@ -604,7 +604,7 @@ export function ReceiptTaggingPage() {
         <Row gutter={[16, 12]} align="middle">
           <Col xs={24} md={10}>
             <label style={{ fontSize: 12, color: "#475569" }}>Receipt Number *</label>
-            <Input.Search allowClear enterButton={<><SearchOutlined /> Load</>} placeholder="Enter / search Purchase Receipt No (e.g. M2526RMO0001)"
+            <Input.Search allowClear enterButton={<><SearchOutlined /> Load</>} placeholder="Enter / search Purchase Receipt No (e.g. Y2627AMA0001, or an earlier number)"
               value={searchText} onChange={(e) => setSearchText(e.target.value)} onSearch={loadReceipt} />
           </Col>
           {status && (
