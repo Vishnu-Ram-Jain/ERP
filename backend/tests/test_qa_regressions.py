@@ -43,7 +43,9 @@ async def _ctx(client, h):
 def _line(c, pcs=10, gross="100", purity="92.5", **kw):
     return {"category_id": c["cat_a"], "subcategory_id": c["sub_a"],
             "section_id": c["sections"][0] if c["sections"] else None, "pcs": pcs, "gross_wt": gross,
-            "net_wt": "0", "purity": purity, "calc_type": "Touch in %", "touch_pct": purity, **kw}
+            "net_wt": "0", "purity": purity, "calc_type": "Touch in %", "touch_pct": purity,
+            # A weight line needs a Rate/Grm to post (ERP-DEV-009).
+            "rate_per_gram": "100", **kw}
 
 
 def _payload(c, lines=None, **hdr):
@@ -186,7 +188,9 @@ async def test_dealer_mandatory_fields(client, admin_token, field):
 async def test_list_paging_never_500(client, admin_token, path):
     h = _h(admin_token)
     assert (await client.get(f"{path}?page=2&page_size=50", headers=h)).status_code == 200
-    assert (await client.get(f"{path}?page=1&page_size=250", headers=h)).status_code == 422
+    # Page sizes go up to 2000 since ERP-DEV-015.
+    assert (await client.get(f"{path}?page=1&page_size=2000", headers=h)).status_code == 200
+    assert (await client.get(f"{path}?page=1&page_size=2001", headers=h)).status_code == 422
 
 
 # --- UAT phase (2026-10-04): voided tags stay traceable, never stock, never reused ---
@@ -267,7 +271,7 @@ async def test_receipt_lines_expose_rate_units_for_piece_defaults(client, admin_
     c = await _ctx(client, h)
     p = await _posted(client, h, c, lines=[
         _line(c, mc_value="1500", mc_units="flat"),
-        _line(c, gross="0", purity="0", touch_pct="0", transaction_type="piece",
+        _line(c, gross="0", purity="0", touch_pct="0", transaction_type="piece", rate_per_gram="0",
               piece_rate="40", piece_rate_units="flat"),
     ])
     lines = (await client.get(f"/api/inventory/receipt/{p['receipt_no']}", headers=h)).json()["lines"]

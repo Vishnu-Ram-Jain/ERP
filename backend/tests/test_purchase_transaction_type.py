@@ -124,6 +124,25 @@ def _money(v):
     return D(v).quantize(D("0.01"))
 
 
+def pay(amount, mode="Cash", reference=""):
+    """One Cash and Carry payment row (split payments, owner decision 2026-12-08)."""
+    return {"mode": mode, "amount": str(amount), "reference": reference}
+
+
+def paid_in_full(detail, mode="Cash"):
+    """``payments`` settling a detail's Net Payable in one mode ([] when it is 0.00)."""
+    return [pay(detail["pay_amount"], mode)] if D(detail["pay_amount"]) else []
+
+
+async def _create_paid(client, h, body, mode="Cash"):
+    """A Cash and Carry draft whose payments settle its Net Payable in one mode: the Net
+    Payable is the server's figure, so the draft is saved first, then paid."""
+    p = await _create(client, h, body)
+    r = await client.put(f"/api/purchases/{p['id']}", headers=h, json=_resubmit(p, payments=paid_in_full(p, mode)))
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
 # ====================================================================== Piece rows
 async def test_piece_row_is_priced_by_piece_rate_times_pcs_only(client, admin_token):
     h = _h(admin_token)
@@ -421,8 +440,10 @@ async def test_bill_value_adjust_types_work_for_every_business_model(
     c = await _ctx(client, h)
     lines = [gm_line(c), piece_line(c)]
     tax = igst(c) if adjust == "Bill Value With Tax" else {}
-    p = await _create(client, h, payload(c, lines, txn_type=txn_type,
-                                         business_model=business_model, txn_adjust_type=adjust, **tax))
+    # A Cash and Carry purchase needs payments equal to its Net Payable to be posted
+    # (tests/test_purchase_payments.py).
+    body = payload(c, lines, txn_type=txn_type, business_model=business_model, txn_adjust_type=adjust, **tax)
+    p = await (_create_paid if business_model == "Cash and Carry" else _create)(client, h, body)
     assert (p["txn_adjust_type"], p["txn_type"], p["business_model"]) == (adjust, txn_type, business_model)
     # Bill Value settles the full value in money (metal 925 + MC 50 + 1000 piece), no metal.
     assert (p["total_cost_value"], p["settle_pure_wt"]) == ("1975.00", "0.000")

@@ -1,5 +1,6 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/core/api";
+import { filterParams } from "@/core/listFilters";
 
 export interface LookupRef {
   id: number;
@@ -45,6 +46,11 @@ export interface Dealer {
   gstin_number: string;
   bill_adjust_type: LookupRef | null;
   is_active: boolean;
+  /** Current Balance (ERP-DEV-011): opening (the Credit/Debit fields above, shown as
+   *  "Opening Balance") + every dealer ledger entry. Signed: + Credit (shop owes dealer),
+   *  - Debit (dealer owes shop). */
+  balance_value: string;
+  balance_metal: string;
 }
 
 export interface DealerPageTotals {
@@ -61,51 +67,60 @@ export interface PagedDealers {
   page: number;
   page_size: number;
   page_totals: DealerPageTotals;
+  /** Totals over every dealer matching the filters (not only the page). */
+  totals: DealerPageTotals & { balance_value: string; balance_metal: string };
 }
 
+/** The Dealer List filter panel (ERP-DEV-012); every field given must match. */
 export interface DealerFilters {
-  name?: string;
-  contact_number?: string;
-  short_code?: string;
-  address?: string;
-  state?: string;
-  district?: string;
-  taluk?: string;
-  type_id?: number;
-  metal_type_id?: number;
-  date_from?: string;
-  date_to?: string;
+  name: string;
+  contact_number: string;
+  short_code: string;
+  /** The dealer master has no City field: City matches District or Taluk. */
+  city: string;
+  address: string;
+  state: string;
+  district: string;
+  taluk: string;
+  type_id: number | null;
+  metal_type_id: number | null;
+  date_from: string;          // enrollment date, ISO, inclusive
+  date_to: string;
+  status: "" | "active" | "inactive";
 }
 
-export interface DealerQuery extends DealerFilters {
+export const EMPTY_DEALER_FILTERS: DealerFilters = {
+  name: "", contact_number: "", short_code: "", city: "", address: "", state: "", district: "",
+  taluk: "", type_id: null, metal_type_id: null, date_from: "", date_to: "", status: "",
+};
+
+export interface DealerQuery {
   search?: string;
   sortBy?: string;
   sortDir?: "asc" | "desc";
   page: number;
   pageSize: number;
+  filters?: DealerFilters;
+}
+
+/** One page of the Dealer List (also used, page by page, by "Download All"). */
+export async function fetchDealersPage(q: DealerQuery): Promise<PagedDealers> {
+  const { status, ...rest } = q.filters ?? EMPTY_DEALER_FILTERS;
+  const params: Record<string, unknown> = { page: q.page, page_size: q.pageSize, ...filterParams(rest) };
+  if (status) params.active = status === "active";
+  if (q.search) params.search = q.search;
+  if (q.sortBy) {
+    params.sort_by = q.sortBy;
+    params.sort_dir = q.sortDir ?? "desc";
+  }
+  return (await api.get<PagedDealers>("/dealers", { params })).data;
 }
 
 export function useDealers(q: DealerQuery) {
   return useQuery({
     queryKey: ["dealers", q],
-    queryFn: async () => {
-      const params: Record<string, unknown> = {
-        page: q.page,
-        page_size: q.pageSize,
-      };
-      if (q.search) params.search = q.search;
-      if (q.sortBy) {
-        params.sort_by = q.sortBy;
-        params.sort_dir = q.sortDir ?? "desc";
-      }
-      for (const k of [
-        "name", "contact_number", "short_code", "address", "state",
-        "district", "taluk", "type_id", "metal_type_id", "date_from", "date_to",
-      ] as const) {
-        if (q[k] !== undefined && q[k] !== "" && q[k] !== null) params[k] = q[k];
-      }
-      return (await api.get<PagedDealers>("/dealers", { params })).data;
-    },
+    queryFn: () => fetchDealersPage(q),
+    placeholderData: keepPreviousData,
   });
 }
 

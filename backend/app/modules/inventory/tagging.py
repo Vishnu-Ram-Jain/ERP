@@ -122,17 +122,21 @@ async def tagged_totals(session: AsyncSession, item_ids: list[int]) -> dict[int,
 async def _get_purchase(
     session: AsyncSession, receipt_no: str, *, lock: bool = False
 ) -> Purchase:
-    where = (
-        func.lower(Purchase.receipt_no) == receipt_no.strip().lower(),
-        Purchase.is_deleted.is_(False),
-    )
-    if lock:
+    key = receipt_no.strip().lower()
+    pid = None
+    # The current Receipt No first, then the number issued before the 2026-12-09 format
+    # (ERP-DEV-006: printed receipts and labels may still carry it).
+    for column in (Purchase.receipt_no, Purchase.original_receipt_no):
+        pid = (await session.execute(select(Purchase.id).where(
+            func.lower(column) == key, Purchase.is_deleted.is_(False)))).scalar_one_or_none()
+        if pid is not None:
+            break
+    where = (Purchase.id == pid, Purchase.is_deleted.is_(False))
+    if lock and pid is not None:
         # Take the purchase's write lock BEFORE reading anything we validate, so
         # concurrent tagging / amendment / cancellation of this purchase serialise
         # (FOR UPDATE alone is a no-op on SQLite).
-        pid = (await session.execute(select(Purchase.id).where(*where))).scalar_one_or_none()
-        if pid is not None:
-            await lock_row(session, Purchase, pid)
+        await lock_row(session, Purchase, pid)
     stmt = (
         select(Purchase)
         .options(selectinload(Purchase.items))

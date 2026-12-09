@@ -1,6 +1,6 @@
 # Project Status
 
-**As of 2026-12-05**, integration branch `feature/purchase-settlement-manual-qa` at `d949667`. Update this file in every pull
+**As of 2026-12-05** (Purchase Improvements Phase 2 added 2026-12-09), integration branch `feature/purchase-settlement-manual-qa` at `d949667`. Update this file in every pull
 request that changes the status of anything below.
 
 Labels: **Implemented** (code + automated tests) · **Manually verified** (the owner tested it by hand and said so) ·
@@ -13,7 +13,8 @@ Labels: **Implemented** (code + automated tests) · **Manually verified** (the o
 | GitHub repository | Private repository on GitHub (access by invitation) |
 | Integration branch | `feature/purchase-settlement-manual-qa` @ `d949667` "feat(purchases): implement settlement calculations and dealer ledger" |
 | `master` | README-only initial commit `8c36469` (not the code baseline) |
-| Alembic head | `c7e2f4a9b1d5` (single head) |
+| Alembic head | `c7e2f4a9b1d5` (single head) on the integration branch; `d4b8e2f6a1c3` on `feature/friend-development` (split payments, not merged); `f6d2b8e4a7c1` on `feature/purchase-improvements-2` (Phase 2, uncommitted) |
+| Owner's `silvix.db` | At `f6d2b8e4a7c1` (migrated 2026-12-09 on the owner's approval, after a reconciliation on a copy passed 34 of 34 checks and a verified backup `backups/silvix-before-phase2-20261209-081940.db`). Its 2 posted purchases were renumbered M2627RMO0001/0002 → Y2627AMA0001/0002 (old numbers kept in `original_receipt_no`); totals, payments and the dealer ledger values are unchanged |
 | Not on GitHub, by owner decision | `.env`, `silvix.db` and backups, `backend/qa/reports/evidence/`, `backend/qa/dataset/`, `backend/tests/test_dataset_script.py`, uploads |
 | Published history | Rewritten before publication to exclude QA evidence; differs from the owner's older local `master` |
 
@@ -30,6 +31,10 @@ Labels: **Implemented** (code + automated tests) · **Manually verified** (the o
 | PUR-029 duplicate invoice, INV-015 Purchase Rate, GM-012 overweight block | Implemented | Approved for commit 2026-12-02 |
 | **Purchase settlement rules** (Txn Adjust Type mapping, purchase-level tax, Charges As Wt, Piece Value, TDS, Round Off, rounding, Cash and Carry, withdrawn types, hallmark/Stone exclusion) | Implemented; automated tests pass | Approved for publication 2026-12-05; **owner's manual test Pending** |
 | **Dealer ledger** (append-only, Credit only, reversals, dealer change, Dealer CR/DR card) | Implemented; automated tests pass | Approved for publication 2026-12-05; **owner's manual test Pending** |
+| Cash and Carry requires a Payment Mode to post or amend (2026-12-06) | Superseded by split payments (2026-12-08) | Owner confirmed 2026-12-08 |
+| Purchase lines require Category, Subcategory and Section to post or amend (historical tagged-line exception) (2026-12-08) | Implemented on `feature/friend-development`; automated tests pass; **not merged** | Owner confirmed 2026-12-08; review Pending |
+| **Cash and Carry split payments** (one row per mode, total = Net Payable to post or amend, derived Payment Mode, amendment history; table `purchase_payments`, migration `d4b8e2f6a1c3`) (2026-12-08) | Implemented on `feature/friend-development`; automated tests pass; checked by hand on a scratch database; **not merged** | Owner approved 2026-12-08; owner's manual test Pending |
+| **Purchase Improvements Phase 2** (2026-12-09): Round Off deducted (ERP-DEV-005, migration `e5c1a7d3f9b2`); Receipt No `Y`+FY+dealer code+shop-wide counter with renumbering (ERP-DEV-006, migration `f6d2b8e4a7c1`); Credit has no Payment Mode (ERP-DEV-007/008); Rate/Grm required and shared, Metal Rate column (ERP-DEV-009/010); dealer Current Balance (ERP-DEV-011); filter panels, kept list state, Save Amendment returns to the list (ERP-DEV-012/013); Subcategory Short Code removed (ERP-DEV-014); page sizes up to 2000 and `.xlsx` downloads (ERP-DEV-015) | Implemented on `feature/purchase-improvements-2`; automated tests pass; migrations reconciled on scratch copies; list screens checked by hand on a scratch database; **uncommitted, not merged; owner's database not migrated** | Owner approved the design 2026-12-09; owner's review and manual test Pending |
 | Inventory: receipt tagging, read-only list, asset details, Find the Asset, void, Non-Tag Entry | Implemented | Committed (no dated sign-off recorded) |
 | Horizontal navigation | Implemented | Approved for commit 2026-11-19 |
 
@@ -38,7 +43,9 @@ owner manual testing. The repository records no item as **Manually verified** by
 (2026-09-30, 2026-10-04, 2026-11-30) are documented in the reports listed in [TESTING_AND_QA.md §7](TESTING_AND_QA.md#7-qa-scripts-and-reports-in-the-repository-historical).
 
 Automated results: backend 544 passed, 1 skipped (PostgreSQL-only); frontend 118 passed; type-check and build pass
-([TESTING_AND_QA.md](TESTING_AND_QA.md)).
+([TESTING_AND_QA.md](TESTING_AND_QA.md)). On `feature/friend-development` with split payments (2026-12-08): backend 601
+passed, 1 skipped; frontend 132 passed; type-check and build pass. On `feature/purchase-improvements-2` (2026-12-09): backend
+669 passed, 1 skipped; frontend 157 passed; type-check and build pass.
 
 ## 3. Next: manual testing (Pending)
 
@@ -69,6 +76,7 @@ From the approved 2026-12-01 milestone ([history doc §12.1–12.3](history/ARCH
 | CALC-016 (inventory) | Weight rounding for tagging/inventory (purchases are decided: 3 dp half-up) |
 | — | Lock or separately audit dealer opening balances after the old-ERP import? |
 | — | Enforce dealer Min/Max Credit Value? |
+| — | Upgrade the pre-existing vulnerable frontend dependencies (`react-router`, `axios`)? |
 
 ## 6. Known limitations
 
@@ -76,6 +84,11 @@ From the approved 2026-12-01 milestone ([history doc §12.1–12.3](history/ARCH
 - Dealer opening-balance fields are editable by anyone with `dealer:update`, and balances follow immediately.
 - A historical draft holding a Stone Cost cannot be saved (no input to clear it); none existed when this was implemented.
 - Inventory weights use Decimal's default half-even rounding.
+- `npm audit --omit=dev` reports 5 advisories in `react-router`, `axios` and `follow-redirects` that predate Phase 2 (the new
+  `fflate` 0.8.3 has none). Upgrading them is a separate task.
+- Excel "Download All" stops at 100,000 rows per file (narrow the filters beyond that). List state is kept per browser tab
+  (`sessionStorage`), not per user.
+- Receipt numbering relies on the branch-row lock plus the unique index; a second branch would need a shop-wide lock.
 - No production deployment, backups, HTTPS or CI exist. The code runs on SQLite; PostgreSQL support is tested only by the
   optional run.
 - Old documents (`docs/history/`, QA/UAT reports, `backend/qa/`) describe earlier states; see the notes at their top.

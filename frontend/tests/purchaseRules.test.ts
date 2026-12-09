@@ -1,14 +1,19 @@
 /**
  * Purchase header rules (src/features/purchases/purchaseRules.ts): the Cash and Carry
- * credit rule, the withdrawn Txn Adjust Types and the settlement rules (mirror of the
+ * credit rule and split payments, the required line fields (Category / Subcategory / Section), the withdrawn Txn Adjust Types and the settlement rules (mirror of the
  * backend service._compute_settlement / lifecycle.settlement_problems). Run with:  npm test
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   ADJUST_BY_TXN, CASH_AND_CARRY, LEGACY_ADJUST_TYPES, SETTLEMENT, TAX_COMPONENTS, adjustTypeOptions, chargeWeight,
-  creditFields, crDr, isAdjustTypeAllowed, matchingSgst, purchaseTaxOptions, roundWeight, roundWeightHalfEven, settle,
+  CREDIT_PAYMENT_MODE_NOTE, PAYMENT_MODES, availableModes, creditFields, crDr, defaultPaymentAmount, initialPayments,
+  isAdjustTypeAllowed, matchingSgst, paymentBalance, paymentEntryProblems, paymentProblems, paymentSummary,
+  paymentsApply, paymentsPayload, type PaymentRow,
+  commonRatePerGram, purchaseTaxOptions, ratePerGramProblems, roundOffProblems, roundWeight, roundWeightHalfEven, settle,
   settlementProblems, taxComplete, taxRowProblems, tdsProblems,
+  SUBCATEGORY_MASTER, keepSubcategory, lineClassificationProblems, mismatchedSubcategory, missingLineFields,
+  subcategoriesFor, type ClassifiedLine,
   type NonMetalTotals, type SettlementInput, type SettlementLine, type TaxRow, type TaxSelection,
 } from "../src/features/purchases/purchaseRules.ts";
 
@@ -32,6 +37,82 @@ test("Credit keeps the entered values editable", () => {
     { disabled: false, crDays: 30, creditDate: "2027-01-01" });
 });
 
+// ------------------------------------------------------------------ Cash and Carry: split payments
+const P = (mode: string | null, amount: number | null, reference = ""): PaymentRow => ({ mode, amount, reference });
+
+test("payments apply to Cash and Carry only; Credit has no Payment Mode (ERP-DEV-007/008)", () => {
+  assert.equal(paymentsApply(CASH_AND_CARRY), true);
+  assert.equal(paymentsApply("Credit"), false);
+  assert.deepEqual([...PAYMENT_MODES], ["Cash", "Bank Transfer", "UPI", "Cheque"]);
+  assert.equal((PAYMENT_MODES as readonly string[]).includes("Credit"), false);   // "Credit" is never a Payment Mode
+  assert.match(CREDIT_PAYMENT_MODE_NOTE, /^Not applicable/);
+  assert.deepEqual(paymentProblems("Credit", 1000, []), []);
+  assert.deepEqual(paymentsPayload("Credit", [P("Cash", 1000)]), []);
+});
+
+test("Total Paid, Remaining and Overpaid are rounded to the paisa", () => {
+  assert.deepEqual(paymentBalance(15000, [P("Cash", 5000), P("UPI", 10000)]),
+    { net: 15000, paid: 15000, remaining: 0, overpaid: 0 });
+  assert.deepEqual(paymentBalance(1000, [P("Cash", 400.005)]), { net: 1000, paid: 400.01, remaining: 599.99, overpaid: 0 });
+  assert.deepEqual(paymentBalance(1000, [P("Cash", 0.1), P("UPI", 0.2), P("Cheque", 1000)]),
+    { net: 1000, paid: 1000.3, remaining: 0, overpaid: 0.3 });
+  assert.deepEqual(paymentBalance(1000, [P(null, null)]), { net: 1000, paid: 0, remaining: 1000, overpaid: 0 });
+});
+
+test("posting needs the payments to equal Net Payable exactly (backend payment_problems)", () => {
+  assert.deepEqual(paymentProblems(CASH_AND_CARRY, 15000, [P("Cash", 5000), P("UPI", 10000)]), []);
+  assert.deepEqual(paymentProblems(CASH_AND_CARRY, 15000, [P("Cash", 5000)]),
+    ["Payments total 5000.00 but Net Payable is 15000.00: 10000.00 still to be paid"]);
+  assert.deepEqual(paymentProblems(CASH_AND_CARRY, 1000, [P("Cash", 400), P("UPI", 600.01)]),
+    ["Payments total 1000.01 but Net Payable is 1000.00: 0.01 overpaid"]);
+  assert.deepEqual(paymentProblems(CASH_AND_CARRY, 1000, []),
+    ["Payments total 0.00 but Net Payable is 1000.00: 1000.00 still to be paid"]);
+  assert.deepEqual(paymentProblems(CASH_AND_CARRY, 1000, [P("Cash", 1000), P("UPI", 0)]),
+    ["Payment 2 (UPI): amount must be greater than 0"]);
+});
+
+test("Net Payable 0 needs no payment rows; a negative one is refused", () => {
+  assert.deepEqual(paymentProblems(CASH_AND_CARRY, 0, []), []);
+  assert.deepEqual(paymentProblems(CASH_AND_CARRY, 0, [P("Cash", 10)]),
+    ["No payments are needed: Net Payable is 0.00. Remove the payment rows"]);
+  assert.deepEqual(paymentProblems(CASH_AND_CARRY, -5, [P("Cash", 10)]), ["Net Payable (-5.00) cannot be negative"]);
+});
+
+test("a mode can be used once: each row offers its own mode and the unused ones", () => {
+  const rows = [P("Cash", 5000), P("UPI", 10000), P(null, null)];
+  assert.deepEqual(availableModes(rows, 0), ["Cash", "Bank Transfer", "Cheque"]);
+  assert.deepEqual(availableModes(rows, 2), ["Bank Transfer", "Cheque"]);
+  assert.deepEqual(paymentEntryProblems([P("UPI", 1), P("UPI", 2)]), ["UPI is listed twice: each payment mode can be used once"]);
+  assert.deepEqual(paymentEntryProblems([P("Credit", 1)]), ["Payment 1: 'Credit' is not a Cash and Carry payment mode"]);
+  assert.deepEqual(paymentEntryProblems([P("Cash", 1), P(null, 5)]), ["Payment 2: choose a payment mode"]);
+  assert.deepEqual(paymentEntryProblems([P("Cash", 1), P(null, null), P(null, 0)]), []);
+});
+
+test("choosing a mode defaults its amount to what the other rows leave unpaid", () => {
+  const rows = [P("Cash", 5000), P("UPI", null)];
+  assert.equal(defaultPaymentAmount(15000, rows, 1), 10000);
+  assert.equal(defaultPaymentAmount(15000, [P("Cash", 15000), P(null, null)], 1), 0);
+  assert.equal(defaultPaymentAmount(15000, [P("Cash", 16000), P(null, null)], 1), 0);   // overpaid: never negative
+  assert.equal(defaultPaymentAmount(1000, [P(null, null)], 0), 1000);
+});
+
+test("Payment Mode summary and the payload sent to the API", () => {
+  assert.equal(paymentSummary([]), "");
+  assert.equal(paymentSummary([P("UPI", 1000)]), "UPI");
+  assert.equal(paymentSummary([P("Cash", 400), P("UPI", 600)]), "Split");
+  assert.deepEqual(paymentsPayload(CASH_AND_CARRY, [P("Cash", 400.005, " CASH-1 "), P(null, null), P("UPI", 599.99)]), [
+    { mode: "Cash", amount: "400.01", reference: "CASH-1" }, { mode: "UPI", amount: "599.99", reference: "" }]);
+});
+
+test("a saved purchase opens with its payments, or its recorded single mode pre-filled", () => {
+  assert.deepEqual(initialPayments([{ mode: "UPI", amount: "600.00", reference: "U-1" }], null, 600),
+    [{ mode: "UPI", amount: 600, reference: "U-1" }]);
+  assert.deepEqual(initialPayments([], "Bank Transfer", 1500), [{ mode: "Bank Transfer", amount: 1500, reference: "" }]);
+  assert.deepEqual(initialPayments([], "Credit", 1500), []);          // must be entered again
+  assert.deepEqual(initialPayments([], "", 1500), []);
+  assert.deepEqual(initialPayments([], "Cash", 0), []);               // nothing to pay
+});
+
 test("switching Credit -> Cash and Carry -> Credit brings the typed values back", () => {
   const typed = { crDays: 15, creditDate: "2026-12-16" };
   const cash = creditFields(CASH_AND_CARRY, typed.crDays, typed.creditDate, "2026-12-01");
@@ -45,6 +126,63 @@ test("only the exact Business Model 'Cash and Carry' disables the credit fields"
   for (const bm of ["Credit", "cash and carry", "Cash", ""]) {
     assert.equal(creditFields(bm, 5, "2026-12-06", "2026-12-01").disabled, false);
   }
+});
+
+// ------------------------------------------------------------------ Received Metal Details: required line fields
+// Master data: Category 1 BAR SILVER has Subcategory 10; Category 2 SILVER COIN has 20; Category 3 LINKS has none.
+const CATS = [{ id: 1, name: "BAR SILVER" }, { id: 2, name: "SILVER COIN" }, { id: 3, name: "LINKS" }];
+const SUBS = [{ id: 10, name: "Bar Silver", category: { id: 1 } }, { id: 20, name: "Coin 10g", category: { id: 2 } }];
+const line = (o: Partial<ClassifiedLine> = {}): ClassifiedLine =>
+  ({ category_id: 1, subcategory_id: 10, section_id: 5, locked: [], ...o });
+
+test("a complete line has no problems; each missing field is reported per row", () => {
+  assert.deepEqual(lineClassificationProblems([line()], SUBS, CATS), []);
+  assert.deepEqual(missingLineFields(line({ category_id: null, subcategory_id: null, section_id: null })),
+    ["category_id", "subcategory_id", "section_id"]);
+  assert.deepEqual(lineClassificationProblems([line(), line({ subcategory_id: null }), line({ section_id: null })], SUBS, CATS),
+    ["Row 2: Subcategory is required", "Row 3: Section is required"]);
+});
+
+test("several incomplete lines: every row and every missing field is listed", () => {
+  assert.deepEqual(lineClassificationProblems(
+    [line({ category_id: null, subcategory_id: null }), line(), line({ subcategory_id: null, section_id: null })], SUBS, CATS),
+    ["Row 1: Category is required", "Row 1: Subcategory is required",
+     "Row 3: Subcategory is required", "Row 3: Section is required"]);
+});
+
+test("a Category with no subcategories says where to add one (nothing is created)", () => {
+  assert.deepEqual(lineClassificationProblems([line({ category_id: 3, subcategory_id: null })], SUBS, CATS),
+    [`Row 1: Subcategory is required (Category 'LINKS' has no subcategories: add one under ${SUBCATEGORY_MASTER})`]);
+  assert.equal(SUBCATEGORY_MASTER, "Products > Master Data > Subcategory");
+});
+
+test("a Subcategory of another Category is refused", () => {
+  assert.deepEqual(lineClassificationProblems([line({ category_id: 2, subcategory_id: 10 })], SUBS, CATS),
+    ["Row 1: Subcategory 'Bar Silver' does not belong to the selected Category"]);
+  assert.equal(mismatchedSubcategory(line({ category_id: 1, subcategory_id: 10 }), SUBS), null);
+});
+
+test("changing the Category keeps only a Subcategory that belongs to it", () => {
+  assert.equal(keepSubcategory(SUBS, 10, 1), 10);
+  assert.equal(keepSubcategory(SUBS, 10, 2), null);
+  assert.equal(keepSubcategory(SUBS, null, 2), null);
+  // A subcategory tied to no Category fits every Category (the backend accepts it).
+  const withFree = [...SUBS, { id: 30, name: "Assorted", category: null }];
+  assert.equal(keepSubcategory(withFree, 30, 2), 30);
+  assert.deepEqual(subcategoriesFor(withFree, 3).map((s) => s.id), [30]);
+  assert.deepEqual(subcategoriesFor(SUBS, null).map((s) => s.id), [10, 20]);
+});
+
+test("historical tagged line: a missing locked Category/Subcategory is exempt, Section is not", () => {
+  const tagged = ["category_id", "purity", "subcategory_id", "transaction_type"];
+  assert.deepEqual(missingLineFields(line({ subcategory_id: null, locked: tagged })), []);
+  assert.deepEqual(missingLineFields(line({ category_id: null, subcategory_id: null, locked: tagged })), []);
+  assert.deepEqual(lineClassificationProblems([line({ subcategory_id: null, section_id: null, locked: tagged })], SUBS, CATS),
+    ["Row 1: Section is required"]);
+  // A locked pair is never reported as mismatched (it cannot be changed).
+  assert.equal(mismatchedSubcategory(line({ category_id: 2, subcategory_id: 10, locked: tagged }), SUBS), null);
+  // The same gaps on an untagged (editable) line are reported.
+  assert.deepEqual(missingLineFields(line({ subcategory_id: null })), ["subcategory_id"]);
 });
 
 // ------------------------------------------------------------------ withdrawn adjust types
@@ -147,7 +285,28 @@ test("Charges as Wt refuses Piece lines and a gm line without Rate/Grm", () => {
   const s = settle(input("Pure Wt With Charges As Wt", [GM, PIECE, zeroRate]));
   const p = settlementProblems("Pure Wt With Charges As Wt", [GM, PIECE, zeroRate], s, NO_TAX, MC(s));
   assert.ok(p.some((x) => x.includes("cannot include Piece lines (line 2)")), p.join("|"));
-  assert.ok(p.some((x) => x.startsWith("Line 3: Rate/Grm must be greater than 0")), p.join("|"));
+  // A missing Rate/Grm is now reported for every weight line by ratePerGramProblems (ERP-DEV-009).
+  assert.ok(ratePerGramProblems([GM, PIECE, zeroRate]).some((x) => x.startsWith("Line 3: Rate/Grm is required")));
+});
+
+test("Rate/Grm is required on every weight line; Piece lines are exempt (ERP-DEV-009)", () => {
+  assert.deepEqual(ratePerGramProblems([GM, PIECE]), []);
+  assert.deepEqual(ratePerGramProblems([PIECE]), []);
+  assert.deepEqual(ratePerGramProblems([{ ...GM, ratePerGram: 0 }, PIECE]),
+    ["Line 1: Rate/Grm is required on a weight line (enter a value greater than 0)."]);
+  // a legacy (null) line is weight-based too
+  assert.match(ratePerGramProblems([{ ...GM, transactionType: null, ratePerGram: 0 }])[0], /^Line 1: Rate\/Grm is required/);
+});
+
+test("all weight lines share one Rate/Grm, the purchase's Metal Rate (ERP-DEV-010)", () => {
+  assert.deepEqual(ratePerGramProblems([GM, PIECE, { ...GM, ratePerGram: 161.0 }]), []);
+  assert.deepEqual(ratePerGramProblems([GM, PIECE, { ...GM, ratePerGram: 161.01 }]),
+    ["All weight lines must have the same Rate/Grm (line 1 161.00, line 3 161.01): enter one Rate/Grm for the purchase, or record lines at another rate in a separate purchase."]);
+  // a missing rate is reported once, not also as a different rate
+  assert.equal(ratePerGramProblems([GM, { ...GM, ratePerGram: 0 }]).length, 1);
+  assert.equal(commonRatePerGram([GM, PIECE, GM]), 161);
+  assert.equal(commonRatePerGram([PIECE]), null);
+  assert.equal(commonRatePerGram([GM, { ...GM, ratePerGram: 170 }]), null);
 });
 
 test("Tax on Whole Purchase vs Tax Only on Other Charges", () => {
@@ -179,12 +338,33 @@ test("Charges as Wt: header tax stays money, it is not converted to weight", () 
   assert.equal(s.monetary, 12);
 });
 
-test("Net Payable = Total Cost + Tax + TCS + Round Off - TDS (no double counting)", () => {
+test("Net Payable = Total Cost + Tax + TCS - Round Off - TDS (no double counting)", () => {
   const s = settle(input("Pure Wt With Mc(Value)", [GM], { taxBasis: "Other Charges Only", taxRates: [3], tcs: 5, roundOff: 0.25, tds: 10 }));
   assert.equal(s.totalCost, 400);
-  assert.equal(s.monetary, 417.25);   // 400 + 12 + 5 + 0.25
-  assert.equal(s.netPayable, 407.25);
+  assert.equal(s.monetary, 416.75);   // 400 + 12 + 5 - 0.25 (Round Off is deducted)
+  assert.equal(s.netPayable, 406.75);
   assert.equal(s.grossValue, 15292.5); // gross is reported, not added in
+});
+
+test("Round Off is deducted: 15000.43 - 0.43 = 15000.00 (ERP-DEV-005)", () => {
+  const piece: SettlementLine = { ...PIECE, pieceValue: 15000.43, subTotal: 15000.43 };
+  const s = settle(input("Bill Value", [piece], { roundOff: 0.43 }));
+  assert.equal(s.monetary, 15000);
+  assert.equal(s.netPayable, 15000);
+});
+
+test("Round Off rule: 0 or more; a held negative value is kept; never a negative settlement", () => {
+  const s = { monetary: 100, hasMonetary: true };
+  assert.deepEqual(roundOffProblems(0, 0, s), []);
+  assert.deepEqual(roundOffProblems(0.43, 0, s), []);
+  assert.match(roundOffProblems(-0.43, 0, s)[0], /^Round Off cannot be negative \(-0.43\): it is deducted/);
+  assert.match(roundOffProblems(-0.01, 0, s)[0], /cannot be negative/);
+  // a negative value left by the sign conversion of an older purchase is kept while unchanged
+  assert.deepEqual(roundOffProblems(-0.5, -0.5, s), []);
+  assert.match(roundOffProblems(-0.4, -0.5, s)[0], /cannot be negative/);
+  assert.deepEqual(roundOffProblems(10.01, 0, { monetary: -0.01, hasMonetary: true }),
+    ["The monetary settlement cannot be negative: Round Off is more than Total Cost + Tax + TCS."]);
+  assert.deepEqual(roundOffProblems(0, 0, { monetary: 0, hasMonetary: false }), []);
 });
 
 test("Round Off is only enabled with a monetary settlement", () => {

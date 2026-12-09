@@ -109,3 +109,31 @@ async def test_meta_lists(client, admin_token):
     # empty lists still return 200
     assert (await client.get("/api/product-subcategories", headers=h)).status_code == 200
     assert (await client.get("/api/product-specifications", headers=h)).status_code == 200
+
+
+async def test_subcategory_is_created_without_a_short_code(client, admin_token):
+    """ERP-DEV-014: the Subcategory form no longer has a Short Code. It stays optional on the
+    server; an existing value is kept when the client sends it back (the form does)."""
+    from app.modules.inventory.service import build_tag_number
+
+    h = await _h(admin_token)
+    types = {t["name"]: t["id"] for t in (await client.get("/api/product-types", headers=h)).json()}
+    cat = (await client.post("/api/product-categories", headers=h,
+                             json={"name": "SC Test Cat", "product_type_id": types["Silver"]})).json()
+    r = await client.post("/api/product-subcategories", headers=h, json={
+        "name": "No Code Sub", "category_id": cat["id"], "product_type_id": types["Silver"]})
+    assert r.status_code == 201, r.text
+    assert (r.json()["short_code"], r.json()["tag_prefix"]) == ("", "")
+    # Without Tag Prefix and Short Code the Tag Number falls back to the Category name.
+    class _N:  # minimal stand-ins for the ORM rows build_tag_number reads
+        def __init__(self, **kw): self.__dict__.update(kw)
+    assert build_tag_number(_N(name="SC Test Cat"), _N(tag_prefix="", short_code=""), None, 7) == "SCTE-NA-000007"
+    # An older subcategory's Short Code (its Tag Number fallback) survives an edit.
+    old = (await client.post("/api/product-subcategories", headers=h, json={
+        "name": "Old Code Sub", "category_id": cat["id"], "product_type_id": types["Silver"],
+        "short_code": "COINS"})).json()
+    body = {"name": "Old Code Sub 2", "category_id": cat["id"], "product_type_id": types["Silver"],
+            "short_code": old["short_code"]}
+    r = await client.put(f"/api/product-subcategories/{old['id']}", headers=h, json=body)
+    assert r.status_code == 200 and r.json()["short_code"] == "COINS", r.text
+    assert build_tag_number(None, _N(tag_prefix="", short_code="COINS"), None, 7) == "COINS-NA-000007"

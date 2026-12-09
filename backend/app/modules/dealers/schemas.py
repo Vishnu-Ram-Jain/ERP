@@ -93,6 +93,11 @@ class DealerListRow(BaseModel):
     smith_tax: Decimal
     bill_adjust_type: LookupRef | None = None
     is_active: bool
+    # Current Balance (ERP-DEV-011): opening position (the Credit/Debit fields above, shown
+    # as "Opening Balance") + every dealer ledger entry. Signed: + Credit (the shop owes the
+    # dealer), - Debit (the dealer owes the shop). Value (INR) and metal (g) are separate.
+    balance_value: Decimal = Decimal("0")
+    balance_metal: Decimal = Decimal("0")
 
 
 class DealerDetail(DealerListRow):
@@ -117,12 +122,25 @@ class DealerPageTotals(BaseModel):
     debit_metal: Decimal
 
 
+class DealerTotals(BaseModel):
+    """Totals over EVERY dealer matching the filters (not only the page)."""
+    count: int
+    credit_value: Decimal
+    debit_value: Decimal
+    credit_metal: Decimal
+    debit_metal: Decimal
+    # Signed Current Balance (+ Credit / - Debit): opening + ledger.
+    balance_value: Decimal
+    balance_metal: Decimal
+
+
 class PagedDealers(BaseModel):
     items: list[DealerListRow]
     total: int
     page: int
     page_size: int
     page_totals: DealerPageTotals
+    totals: DealerTotals | None = None
 
 
 class SetActiveIn(BaseModel):

@@ -91,7 +91,7 @@ the owner's key.**
 .\.venv\Scripts\python.exe -m alembic heads
 ```
 
-`alembic heads` must print exactly one head: `c7e2f4a9b1d5 (head)`. `alembic current` shows where your database is.
+`alembic heads` must print exactly one head: `d4b8e2f6a1c3 (head)` (`c7e2f4a9b1d5 (head)` on a branch without split payments). `alembic current` shows where your database is.
 
 ```powershell
 .\.venv\Scripts\python.exe -m app.seed

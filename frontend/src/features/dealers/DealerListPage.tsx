@@ -1,36 +1,19 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import {
-  App,
-  Button,
-  Col,
-  Collapse,
-  DatePicker,
-  Dropdown,
-  Input,
-  Row,
-  Select,
-  Space,
-  Tag,
-  Typography,
-} from "antd";
-import {
-  DeleteOutlined,
-  EditOutlined,
-  EyeOutlined,
-  MoreOutlined,
-  PlusOutlined,
-  ReloadOutlined,
-  SearchOutlined,
-} from "@ant-design/icons";
-import dayjs, { type Dayjs } from "dayjs";
-import { DataTable, type DataColumn, type QueryState } from "@/components/DataTable";
+import { App, Button, Dropdown, Select, Tag, Typography } from "antd";
+import { DeleteOutlined, EditOutlined, EyeOutlined, MoreOutlined, PlusOutlined } from "@ant-design/icons";
+import dayjs from "dayjs";
+import { DataTable, type DataColumn } from "@/components/DataTable";
+import { DateFilter, FilterField, FilterGrid, TextFilter } from "@/components/FilterFields";
 import { GoldButton } from "@/components/GoldButton";
 import { useAuth } from "@/core/auth";
 import { errorMessage } from "@/core/api";
+import { dateRangeError, trimFilters } from "@/core/listFilters";
+import { activeFilterCount, DEFAULT_PAGE_SIZE, PAGE_SIZES, useListState } from "@/core/listState";
 import { LOOKUP, useLookup } from "@/features/lookups/api";
 import { useProductTypeOptions } from "@/features/products/api";
-import { useDealers, useDeleteDealer, type Dealer, type DealerFilters } from "./api";
+import { EMPTY_DEALER_FILTERS, fetchDealersPage, useDealers, useDeleteDealer, type Dealer, type DealerFilters } from "./api";
+import { balanceColor, balanceText } from "./balance";
 
 const inr = (v: string) => `₹${Number(v).toLocaleString("en-IN")}`;
 const gm = (v: string) => `${Number(v).toLocaleString("en-IN")}`;
@@ -40,29 +23,28 @@ export function DealerListPage() {
   const navigate = useNavigate();
   const { can } = useAuth();
   const { modal, message } = App.useApp();
-  const [query, setQuery] = useState<QueryState>({ page: 1, pageSize: 50 });
-  const [search, setSearch] = useState("");
-  const [filters, setFilters] = useState<DealerFilters>({});
-  const [draft, setDraft] = useState<DealerFilters & { dates?: [Dayjs, Dayjs] | null }>({});
-
+  // Filters, search, sort, page, page size and hidden columns survive opening a dealer
+  // and coming back (ERP-DEV-012/013).
+  const list = useListState<DealerFilters>("dealers", {
+    query: { page: 1, pageSize: DEFAULT_PAGE_SIZE },
+    search: "",
+    filters: EMPTY_DEALER_FILTERS,
+    hidden: [],
+    filtersOpen: false,
+  });
+  const listQuery = { ...list.query, search: list.search, filters: list.filters };
   const { data: types } = useLookup(LOOKUP.dealerType);
   const { data: metals } = useProductTypeOptions();
-  const { data, isLoading } = useDealers({ ...query, search, ...filters });
+  const { data, isFetching } = useDealers(listQuery);
   const del = useDeleteDealer();
+  const [draft, setDraft] = useState<DealerFilters>(list.filters);
+  useEffect(() => { setDraft(list.filters); }, [list.filters]);
+  const set = <K extends keyof DealerFilters>(k: K, v: DealerFilters[K]) => setDraft((f) => ({ ...f, [k]: v }));
+  const rangeError = dateRangeError(draft.date_from, draft.date_to);
 
-  function applyFilters() {
-    const { dates, ...rest } = draft;
-    setFilters({
-      ...rest,
-      date_from: dates?.[0] ? dates[0].format("YYYY-MM-DD") : undefined,
-      date_to: dates?.[1] ? dates[1].format("YYYY-MM-DD") : undefined,
-    });
-    setQuery((q) => ({ ...q, page: 1 }));
-  }
-  function resetFilters() {
-    setDraft({});
-    setFilters({});
-    setQuery((q) => ({ ...q, page: 1 }));
+  function applyDraft() {
+    if (rangeError) { message.error(rangeError); return; }
+    list.applyFilters(trimFilters(draft));
   }
 
   function confirmDelete(row: Dealer) {
@@ -83,7 +65,7 @@ export function DealerListPage() {
   }
 
   const columns: DataColumn<Dealer>[] = [
-    { key: "sno", title: "S.No", alwaysVisible: true, width: 64, render: (_r, i) => i + 1 },
+    { key: "sno", title: "S.No", alwaysVisible: true, width: 64, render: (_r, i) => i + 1, excel: { kind: "int" } },
     {
       key: "action",
       title: "Action",
@@ -108,27 +90,31 @@ export function DealerListPage() {
     { key: "type", title: "Type", render: (r) => (r.type ? <Tag>{r.type.label}</Tag> : "—"), exportValue: (r) => r.type?.label ?? "" },
     { key: "metal_type", title: "Metal Type", render: (r) => (r.metal_type ? <Tag color="green">{r.metal_type.label}</Tag> : "—"), exportValue: (r) => r.metal_type?.label ?? "" },
     { key: "contact_number", title: "Contact", dataIndex: "contact_number" },
-    { key: "enroll_date", title: "Enrollment Date", sorter: true, render: (r) => d(r.enroll_date), exportValue: (r) => d(r.enroll_date) },
+    { key: "enroll_date", title: "Enrollment Date", sorter: true, render: (r) => d(r.enroll_date), exportValue: (r) => d(r.enroll_date), excel: { kind: "date", value: (r) => r.enroll_date } },
     { key: "address1", title: "Address", dataIndex: "address1", width: 200 },
     { key: "id_proof", title: "ID Proof", render: (r) => (r.proof_type ? `${r.proof_type.label}: ${r.id_proof_number}` : r.id_proof_number || "—"), exportValue: (r) => r.id_proof_number },
-    { key: "credit_value", title: "Credit Value", align: "right", render: (r) => inr(r.credit_value), exportValue: (r) => r.credit_value },
-    { key: "debit_value", title: "Debit Value", align: "right", render: (r) => inr(r.debit_value), exportValue: (r) => r.debit_value },
-    { key: "min_debit_value", title: "Min Debit", align: "right", render: (r) => inr(r.min_debit_value), exportValue: (r) => r.min_debit_value },
-    { key: "max_debit_value", title: "Max Debit", align: "right", render: (r) => inr(r.max_debit_value), exportValue: (r) => r.max_debit_value },
-    { key: "min_credit_value", title: "Min Credit", align: "right", render: (r) => inr(r.min_credit_value), exportValue: (r) => r.min_credit_value },
-    { key: "max_credit_value", title: "Max Credit", align: "right", render: (r) => inr(r.max_credit_value), exportValue: (r) => r.max_credit_value },
+    // Current Balance (ERP-DEV-011): opening + dealer ledger, value and metal kept apart.
+    { key: "balance_value", title: "Current Balance (Value)", align: "right", render: (r) => <span style={{ color: balanceColor(r.balance_value), fontWeight: 600 }}>{balanceText(r.balance_value, "value")}</span>, exportValue: (r) => r.balance_value, excel: { kind: "money" } },
+    { key: "balance_metal", title: "Current Balance (Metal)", align: "right", render: (r) => <span style={{ color: balanceColor(r.balance_metal), fontWeight: 600 }}>{balanceText(r.balance_metal, "metal")}</span>, exportValue: (r) => r.balance_metal, excel: { kind: "weight" } },
+    { key: "credit_value", title: "Opening Credit Value", align: "right", render: (r) => inr(r.credit_value), exportValue: (r) => r.credit_value, excel: { kind: "money" } },
+    { key: "debit_value", title: "Opening Debit Value", align: "right", render: (r) => inr(r.debit_value), exportValue: (r) => r.debit_value, excel: { kind: "money" } },
+    { key: "min_debit_value", title: "Min Debit", align: "right", render: (r) => inr(r.min_debit_value), exportValue: (r) => r.min_debit_value, excel: { kind: "money" } },
+    { key: "max_debit_value", title: "Max Debit", align: "right", render: (r) => inr(r.max_debit_value), exportValue: (r) => r.max_debit_value, excel: { kind: "money" } },
+    { key: "min_credit_value", title: "Min Credit", align: "right", render: (r) => inr(r.min_credit_value), exportValue: (r) => r.min_credit_value, excel: { kind: "money" } },
+    { key: "max_credit_value", title: "Max Credit", align: "right", render: (r) => inr(r.max_credit_value), exportValue: (r) => r.max_credit_value, excel: { kind: "money" } },
     { key: "landline", title: "Landline", dataIndex: "landline" },
-    { key: "credit_metal", title: "Credit Metal", align: "right", render: (r) => gm(r.credit_metal), exportValue: (r) => r.credit_metal },
-    { key: "debit_metal", title: "Debit Metal", align: "right", render: (r) => gm(r.debit_metal), exportValue: (r) => r.debit_metal },
+    { key: "credit_metal", title: "Opening Credit Metal", align: "right", render: (r) => gm(r.credit_metal), exportValue: (r) => r.credit_metal, excel: { kind: "weight" } },
+    { key: "debit_metal", title: "Opening Debit Metal", align: "right", render: (r) => gm(r.debit_metal), exportValue: (r) => r.debit_metal, excel: { kind: "weight" } },
     { key: "state", title: "State", dataIndex: "state" },
     { key: "district", title: "District", dataIndex: "district" },
     { key: "taluk", title: "Taluk", dataIndex: "taluk" },
-    { key: "dealer_tax", title: "Dealer Tax", align: "right", dataIndex: "dealer_tax" },
-    { key: "smith_tax", title: "Smith Tax", align: "right", dataIndex: "smith_tax" },
+    { key: "dealer_tax", title: "Dealer Tax", align: "right", dataIndex: "dealer_tax", excel: { kind: "number" } },
+    { key: "smith_tax", title: "Smith Tax", align: "right", dataIndex: "smith_tax", excel: { kind: "number" } },
     { key: "bill_adjust_type", title: "Bill Adjust Type", render: (r) => r.bill_adjust_type?.label ?? "—", exportValue: (r) => r.bill_adjust_type?.label ?? "" },
   ];
 
-  const t = data?.page_totals;
+  // Totals over every dealer matching the filters (backend aggregate), not only this page.
+  const t = data?.totals;
 
   return (
     <div>
@@ -138,56 +124,62 @@ export function DealerListPage() {
         </Typography.Title>
       </div>
 
-      <Collapse
-        style={{ marginBottom: 16 }}
-        items={[
-          {
-            key: "filters",
-            label: "Search / Filter",
-            children: (
-              <Row gutter={[12, 12]}>
-                <Col xs={24} md={6}><Input placeholder="Dealer Name" value={draft.name} onChange={(e) => setDraft((s) => ({ ...s, name: e.target.value }))} /></Col>
-                <Col xs={24} md={6}><Input placeholder="Contact Number" value={draft.contact_number} onChange={(e) => setDraft((s) => ({ ...s, contact_number: e.target.value }))} /></Col>
-                <Col xs={24} md={6}><Select allowClear placeholder="Type" style={{ width: "100%" }} value={draft.type_id} options={(types ?? []).map((x) => ({ value: x.id, label: x.label }))} onChange={(v) => setDraft((s) => ({ ...s, type_id: v }))} /></Col>
-                <Col xs={24} md={6}><Select allowClear placeholder="Metal Type" style={{ width: "100%" }} value={draft.metal_type_id} options={(metals ?? []).map((x) => ({ value: x.id, label: x.label }))} onChange={(v) => setDraft((s) => ({ ...s, metal_type_id: v }))} /></Col>
-                <Col xs={24} md={6}><Input placeholder="Short Code" value={draft.short_code} onChange={(e) => setDraft((s) => ({ ...s, short_code: e.target.value }))} /></Col>
-                <Col xs={24} md={6}><Input placeholder="Address" value={draft.address} onChange={(e) => setDraft((s) => ({ ...s, address: e.target.value }))} /></Col>
-                <Col xs={24} md={6}><Input placeholder="State" value={draft.state} onChange={(e) => setDraft((s) => ({ ...s, state: e.target.value }))} /></Col>
-                <Col xs={24} md={6}><Input placeholder="District" value={draft.district} onChange={(e) => setDraft((s) => ({ ...s, district: e.target.value }))} /></Col>
-                <Col xs={24} md={6}><Input placeholder="Taluk" value={draft.taluk} onChange={(e) => setDraft((s) => ({ ...s, taluk: e.target.value }))} /></Col>
-                <Col xs={24} md={12}>
-                  <DatePicker.RangePicker
-                    style={{ width: "100%" }}
-                    format="DD-MM-YYYY"
-                    placeholder={["Enrollment From", "Enrollment To"]}
-                    value={draft.dates ?? null}
-                    onChange={(v) => setDraft((s) => ({ ...s, dates: v as [Dayjs, Dayjs] | null }))}
-                  />
-                </Col>
-                <Col xs={24} md={6}>
-                  <Space>
-                    <Button type="primary" icon={<SearchOutlined />} onClick={applyFilters}>Search</Button>
-                    <Button icon={<ReloadOutlined />} onClick={resetFilters}>Reset</Button>
-                  </Space>
-                </Col>
-              </Row>
-            ),
-          },
-        ]}
-      />
-
       <DataTable<Dealer>
         rowKey="id"
         columns={columns}
         data={data?.items ?? []}
-        loading={isLoading}
+        loading={isFetching}
         total={data?.total ?? 0}
-        query={query}
-        onQueryChange={setQuery}
-        search={search}
-        onSearchChange={(s) => { setSearch(s); setQuery((q) => ({ ...q, page: 1 })); }}
+        query={list.query}
+        onQueryChange={list.setQuery}
+        search={list.search}
+        onSearchChange={list.setSearch}
         searchPlaceholder="Search name, short code, ID, contact…"
         exportName="dealers"
+        pageSizes={PAGE_SIZES}
+        hiddenColumns={list.hidden}
+        onHiddenColumnsChange={list.setHidden}
+        excel={{
+          module: "Dealers",
+          fetchAll: async (onProgress) => {
+            const { fetchAllRows } = await import("@/core/listExport");
+            return fetchAllRows((page, pageSize) => fetchDealersPage({ ...listQuery, page, pageSize }), (r) => r.id, { onProgress });
+          },
+        }}
+        filterPanel={{
+          open: list.filtersOpen,
+          onOpenChange: list.setFiltersOpen,
+          activeCount: activeFilterCount(list.filters),
+          onSearch: applyDraft,
+          onReset: () => { setDraft(EMPTY_DEALER_FILTERS); list.resetFilters(); },
+          content: (
+            <FilterGrid>
+              <FilterField label="Dealer Name"><TextFilter value={draft.name} onChange={(v) => set("name", v)} /></FilterField>
+              <FilterField label="Short Code"><TextFilter value={draft.short_code} onChange={(v) => set("short_code", v)} /></FilterField>
+              <FilterField label="Contact Number"><TextFilter value={draft.contact_number} onChange={(v) => set("contact_number", v)} /></FilterField>
+              <FilterField label="City (District or Taluk)"><TextFilter value={draft.city} onChange={(v) => set("city", v)} /></FilterField>
+              <FilterField label="Status">
+                <Select style={{ width: "100%" }} value={draft.status} onChange={(v) => set("status", v)}
+                  options={[{ value: "", label: "All" }, { value: "active", label: "Active" }, { value: "inactive", label: "Inactive" }]} />
+              </FilterField>
+              <FilterField label="Type">
+                <Select allowClear placeholder="All" style={{ width: "100%" }} value={draft.type_id ?? undefined}
+                  options={(types ?? []).map((x) => ({ value: x.id, label: x.label }))} onChange={(v) => set("type_id", v ?? null)} />
+              </FilterField>
+              <FilterField label="Metal Type">
+                <Select allowClear placeholder="All" style={{ width: "100%" }} value={draft.metal_type_id ?? undefined}
+                  options={(metals ?? []).map((x) => ({ value: x.id, label: x.label }))} onChange={(v) => set("metal_type_id", v ?? null)} />
+              </FilterField>
+              <FilterField label="Address"><TextFilter value={draft.address} onChange={(v) => set("address", v)} /></FilterField>
+              <FilterField label="State"><TextFilter value={draft.state} onChange={(v) => set("state", v)} /></FilterField>
+              <FilterField label="District"><TextFilter value={draft.district} onChange={(v) => set("district", v)} /></FilterField>
+              <FilterField label="Taluk"><TextFilter value={draft.taluk} onChange={(v) => set("taluk", v)} /></FilterField>
+              <FilterField label="Enrolled From"><DateFilter value={draft.date_from} onChange={(v) => set("date_from", v)} status={rangeError ? "error" : undefined} /></FilterField>
+              <FilterField label="Enrolled To"><DateFilter value={draft.date_to} onChange={(v) => set("date_to", v)} status={rangeError ? "error" : undefined} /></FilterField>
+              {rangeError && <div style={{ width: "100%", color: "#dc2626", fontSize: 12, padding: "0 6px" }}>{rangeError}</div>}
+            </FilterGrid>
+          ),
+        }}
         rightToolbar={
           can("dealer:create") && (
             <GoldButton icon={<PlusOutlined />} onClick={() => navigate("/dealers/new")}>
@@ -199,12 +191,12 @@ export function DealerListPage() {
 
       {t && (
         <div style={{ marginTop: 12, padding: "10px 16px", background: "#f0fdfa", border: "1px solid #99f6e4", borderRadius: 8, display: "flex", gap: 24, flexWrap: "wrap" }}>
-          <Typography.Text strong>Page Total:</Typography.Text>
+          <Typography.Text strong>Total (all matching dealers):</Typography.Text>
           <span>Count: <b>{t.count}</b></span>
-          <span>Value CR: <b>{inr(t.credit_value)}</b></span>
-          <span>Value DR: <b>{inr(t.debit_value)}</b></span>
-          <span>Metal CR: <b>{gm(t.credit_metal)} gm</b></span>
-          <span>Metal DR: <b>{gm(t.debit_metal)} gm</b></span>
+          <span>Current Balance: <b style={{ color: balanceColor(t.balance_value) }}>{balanceText(t.balance_value, "value")}</b></span>
+          <span>Current Metal: <b style={{ color: balanceColor(t.balance_metal) }}>{balanceText(t.balance_metal, "metal")}</b></span>
+          <span>Opening Value CR / DR: <b>{inr(t.credit_value)}</b> / <b>{inr(t.debit_value)}</b></span>
+          <span>Opening Metal CR / DR: <b>{gm(t.credit_metal)} gm</b> / <b>{gm(t.debit_metal)} gm</b></span>
         </div>
       )}
     </div>

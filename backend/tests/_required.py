@@ -13,6 +13,26 @@ async def dealer_required(client, h) -> dict:
     return {"type_id": types[0]["id"], "metal_type_id": silver, "enroll_date": "2026-09-13"}
 
 
+async def line_classification(client, h) -> dict:
+    """Category, Subcategory and Section for a purchase line: every line needs all three,
+    the Subcategory belonging to the Category, to be posted or amended
+    (lifecycle.line_classification_problems). Uses a seeded Category that has a Subcategory."""
+    subs = (await client.get("/api/product-subcategories", headers=h)).json()
+    sub = next(s for s in subs if s.get("category"))
+    sections = (await client.get("/api/product-sections", headers=h)).json()
+    return {"category_id": sub["category"]["id"], "subcategory_id": sub["id"], "section_id": sections[0]["id"]}
+
+
+async def subcategory_by_category(client, h) -> dict[int, int]:
+    """One Subcategory id per Category that has any (seeded master data)."""
+    subs = (await client.get("/api/product-subcategories", headers=h)).json()
+    found: dict[int, int] = {}
+    for s in subs:
+        if s.get("category"):
+            found.setdefault(s["category"]["id"], s["id"])
+    return found
+
+
 async def employee_required(client, h) -> dict:
     lk = lambda c: client.get(f"/api/lookups/{c}", headers=h)  # noqa: E731
     dept, desig, shift = [(await lk(c)).json()[0]["id"] for c in ("department", "designation", "work_shift")]

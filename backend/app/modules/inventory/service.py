@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from app.audit.service import record_audit
-from app.common.list_query import ListParams, apply_list_query, paginate
+from app.common.list_query import ListParams, apply_list_query, ilike, paginate
 from app.common.locking import lock_row
 from app.common.money import money
 from app.common.references import Ref, raise_field_errors, reference_errors
@@ -261,15 +261,29 @@ async def list_inventory(
     *,
     filters: dict[str, str] | None = None,
     status: str | None = None,
+    receipt_no: str | None = None,
+    ids: dict[str, int | None] | None = None,
 ):
+    """Inventory List (ERP-DEV-012 filters: all given must match). ``status`` "all" (or
+    empty) lists every status. ``receipt_no`` also finds pieces by their purchase's earlier
+    Receipt No (ERP-DEV-006). ``ids``: exact Category / Subcategory / Section / Product Type."""
+    from app.modules.purchases.models import Purchase, PurchaseItem   # no import cycle
+
     dealer_alias = aliased(Dealer)
     stmt = (
         select(Product)
         .outerjoin(dealer_alias, Product.dealer_id == dealer_alias.id)
         .where(Product.is_deleted.is_(False))
     )
-    if status:
+    if status and status != "all":
         stmt = stmt.where(Product.status == status)
+    if receipt_no and receipt_no.strip():
+        earlier = (select(PurchaseItem.id).join(Purchase, Purchase.id == PurchaseItem.purchase_id)
+                   .where(ilike(Purchase.original_receipt_no, receipt_no)))
+        stmt = stmt.where(or_(ilike(Product.receipt_number, receipt_no), Product.purchase_item_id.in_(earlier)))
+    for field, value in (ids or {}).items():
+        if value:
+            stmt = stmt.where(getattr(Product, field) == value)
 
     columns = {
         "tag_number": Product.tag_number,
@@ -289,30 +303,24 @@ async def list_inventory(
         search_fields=["tag_number", "receipt_number", "name", "huid", "rfid_tag_number"],
         filters=filters,
         default_sort=Product.inward_date.desc(),
+        tiebreak=Product.id,
     )
     result = await paginate(session, stmt, params.page, params.page_size)
     names = await _added_by_names(session, result.items)
     rows = [to_row(p, names) for p in result.items]
 
-    # summary across the whole (filtered) set, not just the page
-    base = select(Product).where(Product.is_deleted.is_(False))
-    if status:
-        base = base.where(Product.status == status)
-    base = apply_list_query(
-        base, columns, ListParams(search=params.search, page=1, page_size=1),
-        search_fields=["tag_number", "receipt_number", "name", "huid", "rfid_tag_number"], filters=filters,
-    )
-    sub = base.subquery()
+    # Summary across EVERY row matching the search and filters (the same query), not just the page.
+    matching = stmt.with_only_columns(Product.id).order_by(None)
     agg = (
         await session.execute(
             select(
                 func.count(),
-                func.coalesce(func.sum(sub.c.pcs), 0),
-                func.coalesce(func.sum(sub.c.gross_wt), 0),
-                func.coalesce(func.sum(sub.c.net_wt), 0),
-                func.coalesce(func.sum(sub.c.pure_wt), 0),
-                func.coalesce(func.sum(sub.c.total_amount), 0),
-            ).select_from(sub)
+                func.coalesce(func.sum(Product.pcs), 0),
+                func.coalesce(func.sum(Product.gross_wt), 0),
+                func.coalesce(func.sum(Product.net_wt), 0),
+                func.coalesce(func.sum(Product.pure_wt), 0),
+                func.coalesce(func.sum(Product.total_amount), 0),
+            ).where(Product.id.in_(matching))
         )
     ).one()
     summary = InventorySummary(

@@ -1,5 +1,6 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/core/api";
+import { filterParams } from "@/core/listFilters";
 
 export interface LabelRef { id: number; label: string }
 export interface NameRef { id: number; name: string }
@@ -96,6 +97,8 @@ export interface TaxLine { label: string; tax_type: string; rate: string; amount
 export interface Purchase {
   id: number;
   receipt_no: string | null;
+  /** The number issued before the current Receipt No format (renumbered 2026-12-09), if any. */
+  original_receipt_no: string | null;
   status: PurchaseStatus;
   posted_at: string | null;
   invoice_no: string;
@@ -115,12 +118,26 @@ export interface Purchase {
   tax_amount: string;
   total_with_tax: string;
   current_rate: string;
+  /** Purchase List Metal Rate (ERP-DEV-010): the Rate/Grm shared by every weight line, or a
+   *  historical purchase's Current Rate; null when there is none. */
+  metal_rate: string | null;
   /** 2 = settlement rules; null = historical (original calculation, not in the ledger). */
   calc_version: number | null;
   total_cost_value: string;
   settle_pure_wt: string;
   pay_amount: string;
+  /** Credit: the chosen mode. Cash and Carry: derived from the payments (one mode, "Split", or ""). */
+  payment_mode: string;
   updated_at: string;
+}
+
+/** One payment of a Cash and Carry purchase (split payments, 2026-12-08). */
+export interface PurchasePayment {
+  id: number;
+  line_no: number;
+  mode: string;
+  amount: string;
+  reference: string;
 }
 
 export interface PurchaseDetail extends Purchase {
@@ -151,8 +168,16 @@ export interface PurchaseDetail extends Purchase {
   charges_wt: string;
   round_off: string;
   tcs_collected: string;
-  payment_mode: string;
   remark: string;
+  /** Cash and Carry payments (empty for Credit). */
+  payments: PurchasePayment[];
+  payments_total: string;
+  /** Net Payable - payments total (negative when overpaid). */
+  payment_balance: string;
+  payment_status: "not_applicable" | "not_required" | "complete" | "incomplete" | "overpaid";
+  /** A Cash and Carry purchase recorded with a single Payment Mode before split payments
+   *  (no payment rows): that mode; else null. */
+  recorded_payment_mode: string | null;
   image_path: string;
   tds_applicable_amt: string;
   tds_slab_pct: string;
@@ -189,23 +214,46 @@ export interface PagedPurchases {
   summary: PurchaseSummary;
 }
 
+/** The Purchase List filter panel (ERP-DEV-012); every field given must match. */
+export interface PurchaseFilters {
+  date_from: string;          // ISO date, inclusive
+  date_to: string;            // ISO date, inclusive (the whole day)
+  receipt_no: string;         // current or earlier receipt number
+  dealer_name: string;
+  short_code: string;
+  contact_number: string;
+  product_type_id: number | null;
+  invoice_no: string;
+  status: "" | "draft" | "posted" | "cancelled";
+}
+
+export const EMPTY_PURCHASE_FILTERS: PurchaseFilters = {
+  date_from: "", date_to: "", receipt_no: "", dealer_name: "", short_code: "",
+  contact_number: "", product_type_id: null, invoice_no: "", status: "",
+};
+
 export interface PurchaseQuery {
   search?: string;
   sortBy?: string;
   sortDir?: "asc" | "desc";
   page: number;
   pageSize: number;
+  filters?: PurchaseFilters;
+}
+
+/** One page of the Purchase List (also used, page by page, by "Download All"). */
+export async function fetchPurchasesPage(q: PurchaseQuery): Promise<PagedPurchases> {
+  const params: Record<string, unknown> = { page: q.page, page_size: q.pageSize, ...filterParams({ ...(q.filters ?? {}) }) };
+  if (q.search) params.search = q.search;
+  if (q.sortBy) { params.sort_by = q.sortBy; params.sort_dir = q.sortDir ?? "desc"; }
+  return (await api.get<PagedPurchases>("/purchases", { params })).data;
 }
 
 export function usePurchases(q: PurchaseQuery) {
   return useQuery({
     queryKey: ["purchases", q],
-    queryFn: async () => {
-      const params: Record<string, unknown> = { page: q.page, page_size: q.pageSize };
-      if (q.search) params.search = q.search;
-      if (q.sortBy) { params.sort_by = q.sortBy; params.sort_dir = q.sortDir ?? "desc"; }
-      return (await api.get<PagedPurchases>("/purchases", { params })).data;
-    },
+    queryFn: () => fetchPurchasesPage(q),
+    placeholderData: keepPreviousData,
   });
 }
 
@@ -257,6 +305,8 @@ function useInvalidatePurchase() {
     qc.invalidateQueries({ queryKey: ["inventory"] });
     // Posting, amending and cancelling move dealer ledger balances.
     qc.invalidateQueries({ queryKey: ["dealer-balance"] });
+    qc.invalidateQueries({ queryKey: ["dealers"] });   // Current Balance column (ERP-DEV-011)
+    qc.invalidateQueries({ queryKey: ["dealer"] });
   };
 }
 

@@ -8,7 +8,7 @@ import uuid
 
 import pytest
 
-from tests._required import dealer_required
+from tests._required import dealer_required, subcategory_by_category
 from tests._idem import tag_headers
 
 pytestmark = pytest.mark.asyncio
@@ -30,11 +30,20 @@ async def _refs(client, h):
         dealers = (await client.get("/api/dealers?page_size=5", headers=h)).json()["items"]
     cats = (await client.get("/api/product-categories", headers=h)).json()
     sections = (await client.get("/api/product-sections", headers=h)).json()
+    # Every posted line needs a Category, its Subcategory and a Section: categories that
+    # have a Subcategory come first, and _line() fills that Subcategory in.
+    _SUBCATEGORY.update(await subcategory_by_category(client, h))
+    cats.sort(key=lambda c: c["id"] not in _SUBCATEGORY)
     return silver, dealers, cats, sections
 
 
+# Category id -> one of its Subcategory ids (filled by _refs from the seeded master data).
+_SUBCATEGORY: dict[int, int] = {}
+
+
 def _line(cat, section, pcs=10, gross="100", **kw):
-    return {"category_id": cat, "section_id": section, "pcs": pcs, "gross_wt": gross,
+    return {"category_id": cat, "subcategory_id": _SUBCATEGORY.get(cat), "section_id": section,
+            "pcs": pcs, "gross_wt": gross,
             "net_wt": "0", "purity": "92.5", "calc_type": "Touch in %", "touch_pct": "92.5",
             "mc_value": "10", "mc_units": "flat", "rate_per_gram": "90", **kw}
 
@@ -126,6 +135,35 @@ async def test_post_requires_complete_purchase(client, admin_token):
     assert r.status_code == 422 and "Qty" in r.json()["message"]
 
 
+async def test_existing_cash_and_carry_draft_needs_payments_to_post(client, admin_token):
+    """A Cash and Carry draft stored without payments (e.g. saved before the rule) can
+    still be opened and re-saved as a draft, but posts only once they are entered."""
+    from sqlalchemy import text
+
+    from app.core.database import engine
+
+    h = _h(admin_token)
+    d = (await client.post("/api/purchases", headers=h, json=await _payload(client, h))).json()
+    async with engine.begin() as conn:
+        await conn.execute(text("UPDATE purchases SET business_model='Cash and Carry', payment_mode='' "
+                                "WHERE id=:i"), {"i": d["id"]})
+    d = (await client.get(f"/api/purchases/{d['id']}", headers=h)).json()
+    assert (d["business_model"], d["payment_mode"]) == ("Cash and Carry", "")
+    r = await client.post(f"/api/purchases/{d['id']}/post", headers=h)
+    assert r.status_code == 422 and f"Payments total 0.00 but Net Payable is {d['pay_amount']}" in r.json()["message"]
+    body = _amend_body(d, remark="re-saved")
+    body.pop("reason")
+    r = await client.put(f"/api/purchases/{d['id']}", headers=h, json=body)
+    assert r.status_code == 200 and r.json()["status"] == "draft", r.text
+    r = await client.post(f"/api/purchases/{d['id']}/post", headers=h)
+    assert r.status_code == 422, r.text
+    body["payments"] = [{"mode": "Cheque", "amount": d["pay_amount"], "reference": "CHQ 001245"}]
+    assert (await client.put(f"/api/purchases/{d['id']}", headers=h, json=body)).status_code == 200
+    r = await client.post(f"/api/purchases/{d['id']}/post", headers=h)
+    assert r.status_code == 200, r.text
+    assert (r.json()["status"], r.json()["payment_mode"]) == ("posted", "Cheque") and r.json()["receipt_no"]
+
+
 async def test_posted_is_locked_for_regular_employee(client, admin_token):
     h = _h(admin_token)
     posted = await _posted(client, h)
@@ -209,6 +247,7 @@ async def test_identity_fields_locked_once_tagged(client, admin_token):
     body = _amend_body(posted)
     body["items"][1]["purity"] = "80"
     body["items"][1]["category_id"] = other_cat
+    body["items"][1]["subcategory_id"] = _SUBCATEGORY.get(other_cat)  # must belong to the new Category
     r = await client.put(f"/api/purchases/{posted['id']}/amend", headers=h, json=body)
     assert r.status_code == 200, r.text
     detail = r.json()

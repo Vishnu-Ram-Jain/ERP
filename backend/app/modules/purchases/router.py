@@ -1,10 +1,12 @@
 """Dealer Purchase endpoints."""
+import datetime as dt
+
 from fastapi import APIRouter, Depends, File, Form, Query, UploadFile
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.deps import require_permission
-from app.common.list_query import ListParams
+from app.common.list_query import MAX_PAGE_SIZE, ListParams
 from app.core.config import settings
 from app.core.database import get_session
 from app.core.exceptions import NotFoundError, ValidationError
@@ -53,7 +55,18 @@ async def list_purchases(
     sort_by: str | None = None,
     sort_dir: str = Query("desc", pattern="^(asc|desc)$"),
     page: int = Query(1, ge=1),
-    page_size: int = Query(20, ge=1, le=200),
+    page_size: int = Query(20, ge=1, le=MAX_PAGE_SIZE),
+    # Filter panel (ERP-DEV-012): all given filters must match (AND).
+    date_from: dt.date | None = None,
+    date_to: dt.date | None = None,
+    receipt_no: str | None = None,
+    dealer_name: str | None = None,
+    short_code: str | None = None,
+    contact_number: str | None = None,
+    product_type_id: int | None = Query(None, ge=1),
+    invoice_no: str | None = None,
+    status: str | None = Query(None, pattern="^(draft|posted|cancelled)$"),
+    # Earlier names of some of the same filters, still accepted.
     f_receipt_no: str | None = None,
     f_invoice_no: str | None = None,
     f_dealer: str | None = None,
@@ -65,9 +78,12 @@ async def list_purchases(
         search=search, sort_by=sort_by or "transaction_date", sort_dir=sort_dir,
         page=page, page_size=page_size,
     )
-    filters = {"receipt_no": f_receipt_no, "invoice_no": f_invoice_no, "dealer": f_dealer, "status": f_status}
-    filters = {k: v for k, v in filters.items() if v}
-    rows, total, summary = await service.list_purchases(session, params, filters=filters)
+    panel = service.PurchaseFilters(
+        date_from=date_from, date_to=date_to, receipt_no=receipt_no or f_receipt_no,
+        dealer_name=dealer_name or f_dealer, short_code=short_code, contact_number=contact_number,
+        product_type_id=product_type_id, invoice_no=invoice_no or f_invoice_no, status=status or f_status,
+    )
+    rows, total, summary = await service.list_purchases(session, params, panel=panel)
     return PagedPurchases(items=rows, total=total, page=page, page_size=page_size, summary=summary)
 
 

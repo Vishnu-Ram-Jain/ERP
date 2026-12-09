@@ -1,5 +1,6 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/core/api";
+import { filterParams } from "@/core/listFilters";
 
 export interface LookupRef {
   id: number;
@@ -52,31 +53,53 @@ export interface Paged<T> {
   page_size: number;
 }
 
+/** The Customer List filter panel (ERP-DEV-012); every field given must match. */
+export interface CustomerFilters {
+  name: string;
+  code: string;
+  mobile: string;
+  customer_type: string;
+  city: string;
+  status: "" | "active" | "inactive";
+  chit_only: boolean;
+}
+
+export const EMPTY_CUSTOMER_FILTERS: CustomerFilters = {
+  name: "", code: "", mobile: "", customer_type: "", city: "", status: "", chit_only: false,
+};
+
 export interface CustomerQuery {
   search?: string;
   sortBy?: string;
   sortDir?: "asc" | "desc";
   page: number;
   pageSize: number;
-  chitOnly?: boolean;
+  filters?: CustomerFilters;
+}
+
+/** One page of the Customer List (also used, page by page, by "Download All"). */
+export async function fetchCustomersPage(q: CustomerQuery): Promise<Paged<Customer>> {
+  const f = q.filters ?? EMPTY_CUSTOMER_FILTERS;
+  const params: Record<string, unknown> = {
+    page: q.page,
+    page_size: q.pageSize,
+    ...filterParams({ f_name: f.name, f_code: f.code, f_mobile: f.mobile, f_customer_type: f.customer_type, f_city: f.city }),
+  };
+  if (f.status) params.active = f.status === "active";
+  if (f.chit_only) params.chit_only = true;
+  if (q.search) params.search = q.search;
+  if (q.sortBy) {
+    params.sort_by = q.sortBy;
+    params.sort_dir = q.sortDir ?? "desc";
+  }
+  return (await api.get<Paged<Customer>>("/customers", { params })).data;
 }
 
 export function useCustomers(q: CustomerQuery) {
   return useQuery({
     queryKey: ["customers", q],
-    queryFn: async () => {
-      const params: Record<string, unknown> = {
-        page: q.page,
-        page_size: q.pageSize,
-      };
-      if (q.search) params.search = q.search;
-      if (q.chitOnly) params.chit_only = true;
-      if (q.sortBy) {
-        params.sort_by = q.sortBy;
-        params.sort_dir = q.sortDir ?? "desc";
-      }
-      return (await api.get<Paged<Customer>>("/customers", { params })).data;
-    },
+    queryFn: () => fetchCustomersPage(q),
+    placeholderData: keepPreviousData,
   });
 }
 

@@ -42,7 +42,7 @@ database.** No database file, backup or business record is ever committed.
 | product_types | `product_types` | 12 metals/types (Silver, Silver Articles, Gold, …). Unique name |
 | metal_rates | `purities`, `daily_rates` | `purities` → product_types (unique type+value); `daily_rates` unique (purity_id, rate_date) |
 | product meta | `product_categories`, `product_subcategories`, `product_specifications`, `product_labels`, `product_sections`, `metal_standards`, `hsn_codes`, `taxes` | `hsn_codes` → product_types and → taxes; `product_sections.floor_id` → lookup; `taxes` has `tax_type` (IGST/CGST/SGST), `rate`, `purpose` |
-| purchases | `purchases`, `purchase_items`, `purchase_change_logs` | See §4 |
+| purchases | `purchases`, `purchase_items`, `purchase_change_logs`, `purchase_payments` | See §4 |
 | inventory | `products`, `inventory_tag_requests` | `products.tag_number` unique; `products.purchase_item_id` → purchase_items; `inventory_tag_requests.idempotency_key` unique |
 
 ## 4. Purchase, inventory and ledger relationships
@@ -56,6 +56,7 @@ erDiagram
     taxes ||--o{ purchases : "tax_detail_id / tax_detail_sgst_id"
     purchases ||--o{ purchase_items : "purchase_id"
     purchases ||--o{ purchase_change_logs : "purchase_id"
+    purchases ||--o{ purchase_payments : "purchase_id"
     purchase_items ||--o{ products : "purchase_item_id"
     purchase_items ||--o{ inventory_tag_requests : "purchase_item_id"
     purchase_items }o--|| product_categories : "category_id"
@@ -98,7 +99,8 @@ ones.
 
 ## 5. Migration chain
 
-Single linear chain. Head: **`c7e2f4a9b1d5`**.
+Single linear chain. Head: **`f6d2b8e4a7c1`** on `feature/purchase-improvements-2` (Purchase Improvements Phase 2, not
+merged); `d4b8e2f6a1c3` on `feature/friend-development`; `c7e2f4a9b1d5` on the integration branch until those are merged.
 
 | # | Revision | Purpose |
 |---|---|---|
@@ -116,6 +118,9 @@ Single linear chain. Head: **`c7e2f4a9b1d5`**.
 | 12 | `f2c8a4e6b1d3` | `products.transaction_type` |
 | 13 | `a9d4e1c7f3b2` | `inventory_tag_requests` (idempotency) |
 | 14 | `c7e2f4a9b1d5` | **Settlement rules + dealer ledger**: additive only; nothing is backfilled or recalculated; every existing purchase keeps `calc_version = NULL` |
+| 15 | `d4b8e2f6a1c3` | **`purchase_payments`** (split payments of Cash and Carry purchases, 2026-12-08): one new table, additive only. Columns `purchase_id` (FK), `line_no`, `mode`, `amount` NUMERIC(14,2) with check `amount >= 0`, `reference` (≤ 60), plus the timestamp, audit and soft-delete mixins. Partial unique index `ux_purchase_payments_active_mode` on (`purchase_id`, `mode`) where not deleted. No backfill: a purchase recorded with a single `payment_mode` keeps it. Downgrade drops the table (and the payments recorded since) |
+| 16 | `e5c1a7d3f9b2` | **Round Off is deducted** (ERP-DEV-005, owner 2026-12-09). Data only, no schema change: `round_off = -round_off` where `calc_version = 2` and `round_off <> 0` (drafts included). Because the formula changed from `+ Round Off` to `− Round Off`, no stored total changes (Total With Tax, Net Payable, payments, ledger). Historical purchases untouched. Downgrade runs the same statement (its own inverse) |
+| 17 | `f6d2b8e4a7c1` | **Receipt No format** (ERP-DEV-006, owner 2026-12-09). Adds `purchases.original_receipt_no` VARCHAR(40), nullable, indexed `ix_purchases_original_receipt_no`. Renumbers every purchase whose Receipt No is not already `Y<FY><AAA><nnnn>` (posted and cancelled; drafts have none): FY from the Transaction Date (else the old number's digits, else `created_at`); order within a FY by `posted_at` (else `created_at`), then id; counters continue after new-format numbers already in that FY; dealer code from the dealer's Short Code. Copies updated old → new: `dealer_ledger_entries.source_ref` (values untouched), `purchase_change_logs.receipt_no` and the number inside `old_value`/`new_value`, `products.receipt_number` (matched case- and space-insensitively), `inventory_tag_requests.receipt_no`. One `renumber_receipt` audit row per purchase. Not changed: tag numbers, existing `audit_logs`, cached tagging responses. Downgrade restores every old number from `original_receipt_no` (same copies), writes `renumber_receipt_reverted` audit rows, and drops the column; numbers issued in the new format after the upgrade are kept |
 
 Every model module must be imported in `backend/alembic/env.py`, or autogenerate will not see it (the ledger was added there).
 `env.py` uses `render_as_batch=True` (needed for SQLite ALTERs) and `compare_type=True`, and reads the URL from the app settings.
@@ -127,7 +132,9 @@ Every model module must be imported in `backend/alembic/env.py`, or autogenerate
   Charges inputs and line taxes).
 - A **historical draft** (`calc_version NULL`, status draft) is moved to the settlement rules when it is next saved. Posting
   it without saving first is refused.
-- New migrations add nullable or defaulted columns. They do not drop data that history needs. Withdrawn values (e.g. old Txn
+- New migrations add nullable or defaulted columns. They do not drop data that history needs. The two data migrations of
+  2026-12-09 (`e5c1a7d3f9b2`, `f6d2b8e4a7c1`) were approved by the owner; they change no figure, keep the earlier values
+  (`original_receipt_no`) and are reversible. Withdrawn values (e.g. old Txn
   Adjust Types) stay readable.
 - Dealer balances from the old ERP are to be **imported as opening balances** (dealer master fields). Historical purchases
   never post to the ledger, so nothing is counted twice.
@@ -158,7 +165,11 @@ A fresh clone cannot reproduce the owner's historical purchases. Those exist onl
 5. `alembic heads` must show exactly one head.
 6. Run the full backend suite (it builds the schema from the models, so model and migration must agree; `alembic check`
    proves they do).
-7. Before applying to a real database: stop the backend, back up the file with SQLite's backup API (or copy it while the
+7. For a **data** migration, also reconcile on a populated scratch copy: snapshot before, `upgrade`, compare (row counts,
+   totals, ledger sums per dealer, payments, every copied reference), `downgrade`, compare with the snapshot, `upgrade`
+   again and compare (deterministic). The 2026-12-09 migrations were reconciled this way (34 checks, all passed); see
+   [TESTING_AND_QA.md](TESTING_AND_QA.md).
+8. Before applying to a real database: stop the backend, back up the file with SQLite's backup API (or copy it while the
    backend is stopped), verify the copy, then upgrade. Rollback = restore the backup (or `alembic downgrade <rev>` when the
    downgrade is known to be lossless).
 

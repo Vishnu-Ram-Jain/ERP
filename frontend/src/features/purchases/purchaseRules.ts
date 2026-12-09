@@ -3,7 +3,7 @@
  * the backend (purchases/pricing.py, service._compute_settlement and the PurchaseBase
  * schema), which enforces them on every save and is authoritative.
  */
-import { roundMoney as R } from "../../core/money.ts";
+import { moneyInput, roundMoney as R } from "../../core/money.ts";
 
 /** Txn Adjust Types that can be chosen, per Txn Type. */
 export const ADJUST_BY_TXN: Readonly<Record<string, readonly string[]>> = {
@@ -55,6 +55,187 @@ export function creditFields(businessModel: string, crDays: number, creditDate: 
   return businessModel === CASH_AND_CARRY
     ? { disabled: true, crDays: 0, creditDate: transactionDate }
     : { disabled: false, crDays, creditDate };
+}
+
+// ---------------------------------------------------------------- Cash and Carry payments
+/** Mirror of backend pricing.PAYMENT_MODES: how a Cash and Carry purchase is paid (split
+ *  payments, owner decision 2026-12-08). Each mode at most once; never "Credit". */
+export const PAYMENT_MODES = ["Cash", "Bank Transfer", "UPI", "Cheque"] as const;
+/** A Credit purchase has no Payment Mode: the field is shown disabled and saved blank
+ *  (backend lifecycle.prepare_payment_inputs; owner decision 2026-12-09, ERP-DEV-007/008).
+ *  "Credit" is a Business Model, never a Payment Mode. */
+export const CREDIT_PAYMENT_MODE_NOTE = "Not applicable: a Credit purchase is settled through the dealer ledger";
+/** Mirror of backend pricing.SPLIT_PAYMENT: the Payment Mode of two or more payments. */
+export const SPLIT_PAYMENT = "Split";
+/** Mirror of backend schemas.PaymentIn.reference (max_length). */
+export const PAYMENT_REFERENCE_MAX = 60;
+
+/** Payments are recorded for Cash and Carry purchases only. */
+export const paymentsApply = (businessModel: string) => businessModel === CASH_AND_CARRY;
+
+/** One payment row as the form holds it (mode null = not chosen yet). */
+export interface PaymentRow { mode: string | null; amount: number | null; reference?: string }
+
+export interface PaymentBalance {
+  net: number; paid: number;
+  /** Net - paid when positive (still to be paid), else 0. */
+  remaining: number;
+  /** Paid - net when positive, else 0. */
+  overpaid: number;
+}
+
+/** Net Payable, Total Paid and what is left (or overpaid); every amount rounded to the
+ *  paisa first, as the backend stores it. */
+export function paymentBalance(net: number, rows: readonly PaymentRow[]): PaymentBalance {
+  const paid = R(rows.reduce((t, r) => t + moneyInput(r.amount), 0));
+  const diff = R(R(net) - paid);
+  return { net: R(net), paid, remaining: diff > 0 ? diff : 0, overpaid: diff < 0 ? R(-diff) : 0 };
+}
+
+/** Modes row ``index`` may choose: its own, and any not used by another row. */
+export function availableModes(rows: readonly PaymentRow[], index: number): string[] {
+  const taken = new Set(rows.filter((_, i) => i !== index).map((r) => r.mode));
+  return PAYMENT_MODES.filter((m) => !taken.has(m));
+}
+
+/** The amount a row gets when its mode is chosen: what the OTHER rows leave unpaid (never
+ *  below 0). The user may then edit it; it is never changed again automatically. */
+export function defaultPaymentAmount(net: number, rows: readonly PaymentRow[], index: number): number {
+  return paymentBalance(net, rows.filter((_, i) => i !== index)).remaining;
+}
+
+/** Mirror of backend lifecycle.payment_summary: the purchase's Payment Mode. */
+export function paymentSummary(rows: readonly PaymentRow[]): string {
+  const chosen = rows.filter((r) => r.mode);
+  return chosen.length === 0 ? "" : chosen.length === 1 ? chosen[0].mode! : SPLIT_PAYMENT;
+}
+
+/** Problems that block EVERY save (the backend refuses them on a draft too): a row with an
+ *  amount but no mode, a mode used twice, a mode that is not a Cash and Carry mode. Rows
+ *  with neither a mode nor an amount are simply not sent (``paymentsPayload``). */
+export function paymentEntryProblems(rows: readonly PaymentRow[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  rows.forEach((r, i) => {
+    if (!r.mode) {
+      if (moneyInput(r.amount) !== 0) out.push(`Payment ${i + 1}: choose a payment mode`);
+      return;
+    }
+    if (!(PAYMENT_MODES as readonly string[]).includes(r.mode)) {
+      out.push(`Payment ${i + 1}: '${r.mode}' is not a Cash and Carry payment mode`);
+    } else if (seen.has(r.mode)) out.push(`${r.mode} is listed twice: each payment mode can be used once`);
+    seen.add(r.mode);
+  });
+  return out;
+}
+
+/** Mirror of backend lifecycle.payment_problems (posting and amendment): each payment > 0
+ *  and the total exactly equal to Net Payable; Net Payable 0 needs no payment. Rows are
+ *  numbered as sent (rows without a mode are not sent). */
+export function paymentProblems(businessModel: string, net: number, rows: readonly PaymentRow[]): string[] {
+  if (!paymentsApply(businessModel)) return [];
+  const sent = rows.filter((r) => r.mode);
+  const b = paymentBalance(net, sent);
+  if (b.net < 0) return [`Net Payable (${b.net.toFixed(2)}) cannot be negative`];
+  const out = sent.flatMap((r, i) => (moneyInput(r.amount) <= 0 ? [`Payment ${i + 1} (${r.mode}): amount must be greater than 0`] : []));
+  if (b.net === 0) {
+    if (sent.length) out.push("No payments are needed: Net Payable is 0.00. Remove the payment rows");
+    return out;
+  }
+  if (b.remaining > 0) out.push(`Payments total ${b.paid.toFixed(2)} but Net Payable is ${b.net.toFixed(2)}: ${b.remaining.toFixed(2)} still to be paid`);
+  if (b.overpaid > 0) out.push(`Payments total ${b.paid.toFixed(2)} but Net Payable is ${b.net.toFixed(2)}: ${b.overpaid.toFixed(2)} overpaid`);
+  return out;
+}
+
+/** ``payments`` as sent to the API: Cash and Carry rows that have a mode; [] for Credit
+ *  (which removes any stored rows, after the user confirmed the switch). */
+export function paymentsPayload(businessModel: string, rows: readonly PaymentRow[]) {
+  if (!paymentsApply(businessModel)) return [];
+  return rows.filter((r) => r.mode).map((r) => ({
+    mode: r.mode!, amount: moneyInput(r.amount).toFixed(2), reference: (r.reference ?? "").trim(),
+  }));
+}
+
+/** The rows a saved purchase opens with. A Cash and Carry purchase recorded with a single
+ *  Payment Mode before split payments (``recorded_payment_mode``, no rows) gets that mode
+ *  pre-filled for the full Net Payable, editable; "Credit" or an unknown mode is not
+ *  pre-filled (the payments must be entered again). */
+export function initialPayments(
+  saved: readonly { mode: string; amount: string | number; reference: string }[],
+  recordedMode: string | null | undefined, net: number,
+): PaymentRow[] {
+  if (saved.length) return saved.map((p) => ({ mode: p.mode, amount: moneyInput(p.amount), reference: p.reference }));
+  if (recordedMode && (PAYMENT_MODES as readonly string[]).includes(recordedMode) && R(net) > 0) {
+    return [{ mode: recordedMode, amount: R(net), reference: "" }];
+  }
+  return [];
+}
+
+// ---------------------------------------------------------------- Received Metal Details lines
+/** Mirror of backend lifecycle.LINE_REQUIRED: every line needs these to be posted or amended
+ *  (a draft may be incomplete). */
+export const LINE_REQUIRED = [
+  ["category_id", "Category"], ["subcategory_id", "Subcategory"], ["section_id", "Section"],
+] as const;
+export type LineRequiredField = (typeof LINE_REQUIRED)[number][0];
+/** Where subcategories are set up (mirror of backend lifecycle.SUBCATEGORY_MASTER). */
+export const SUBCATEGORY_MASTER = "Products > Master Data > Subcategory";
+
+export interface ClassifiedLine {
+  category_id: number | null; subcategory_id: number | null; section_id: number | null;
+  /** Fields locked because pieces are already tagged from the line (API ``locked_fields``). */
+  locked: readonly string[];
+}
+export interface SubcategoryOption { id: number; name: string; category: { id: number } | null }
+export interface CategoryOption { id: number; name: string }
+
+/** Subcategories that can be chosen for a Category: its own, and those tied to no Category
+ *  (the backend accepts both). With no Category chosen, every subcategory. */
+export function subcategoriesFor<T extends SubcategoryOption>(subs: readonly T[], categoryId: number | null): T[] {
+  return subs.filter((s) => categoryId == null || !s.category || s.category.id === categoryId);
+}
+
+/** The Subcategory to keep when the Category changes: kept only if it fits the new Category. */
+export function keepSubcategory(subs: readonly SubcategoryOption[], subcategoryId: number | null,
+                                categoryId: number | null): number | null {
+  return subcategoryId != null && subcategoriesFor(subs, categoryId).some((s) => s.id === subcategoryId)
+    ? subcategoryId : null;
+}
+
+/** Required fields missing on a line. A missing field that is locked because pieces are
+ *  tagged from the line (a historical tagged line) can never be filled, so it is not reported
+ *  (mirror of backend lifecycle.line_classification_problems). */
+export function missingLineFields(line: ClassifiedLine): LineRequiredField[] {
+  return LINE_REQUIRED.map(([f]) => f).filter((f) => !line[f] && !line.locked.includes(f));
+}
+
+/** The line's Subcategory, if it belongs to another Category (null otherwise). A locked
+ *  (tagged) pair is never reported: it cannot be changed. */
+export function mismatchedSubcategory<T extends SubcategoryOption>(line: ClassifiedLine, subs: readonly T[]): T | null {
+  if (!line.category_id || !line.subcategory_id || line.locked.includes("subcategory_id")) return null;
+  const sub = subs.find((s) => s.id === line.subcategory_id);
+  return sub && sub.category && sub.category.id !== line.category_id ? sub : null;
+}
+
+/** Why the lines cannot be posted or amended yet, one message per problem ("Row N: ...",
+ *  numbered as the form shows the rows). Mirror of backend lifecycle.line_classification_problems. */
+export function lineClassificationProblems(lines: readonly ClassifiedLine[], subs: readonly SubcategoryOption[],
+                                           categories: readonly CategoryOption[]): string[] {
+  const problems: string[] = [];
+  lines.forEach((line, i) => {
+    for (const f of missingLineFields(line)) {
+      const name = LINE_REQUIRED.find(([k]) => k === f)![1];
+      let problem = `Row ${i + 1}: ${name} is required`;
+      if (f === "subcategory_id" && line.category_id && subcategoriesFor(subs, line.category_id).length === 0) {
+        const category = categories.find((c) => c.id === line.category_id)?.name ?? "this Category";
+        problem += ` (Category '${category}' has no subcategories: add one under ${SUBCATEGORY_MASTER})`;
+      }
+      problems.push(problem);
+    }
+    const sub = mismatchedSubcategory(line, subs);
+    if (sub) problems.push(`Row ${i + 1}: Subcategory '${sub.name}' does not belong to the selected Category`);
+  });
+  return problems;
 }
 
 // ---------------------------------------------------------------- settlement rules
@@ -175,7 +356,8 @@ export interface Settlement {
   taxAmount: number;
   tcs: number;
   roundOff: number;
-  /** Available Monetary Settlement: Total Cost + Tax + TCS + Round Off (stored as total_with_tax). */
+  /** Available Monetary Settlement: Total Cost + Tax + TCS - Round Off (stored as total_with_tax).
+   *  Round Off is DEDUCTED (ERP-DEV-005): 15000.43 - 0.43 = 15000.00. */
   monetary: number;
   tds: number;
   /** Monetary settlement - TDS (stored as pay_amount). */
@@ -202,7 +384,7 @@ export function settle(i: SettlementInput): Settlement {
   const taxAmount = R(taxLines.reduce((a, t) => a + t, 0));
   const tcs = R(i.tcs);
   const roundOff = R(i.roundOff);
-  const monetary = R(totalCost + taxAmount + tcs + roundOff);
+  const monetary = R(totalCost + taxAmount + tcs - roundOff);
   const tds = R(i.tds);
   return {
     pure, metalValue, pieceValue, otherCharges, grossValue, lineChargesWt, chargesWt, settlePure, totalCost, taxBase,
@@ -231,14 +413,47 @@ export function settlementProblems(adjustType: string, lines: SettlementLine[], 
   if (adjustType === PURE_WT_CHARGES_AS_WT) {
     const notGm = lines.map((l, n) => (l.transactionType !== "gm" ? n + 1 : 0)).filter(Boolean);
     if (notGm.length) out.push(`${PURE_WT_CHARGES_AS_WT} cannot include Piece lines (line ${notGm.join(", ")}): a Piece line has no Rate/Grm to convert its value to weight.`);
-    lines.forEach((l, n) => {
-      if (l.transactionType === "gm" && l.charges > 0 && l.ratePerGram <= 0) out.push(`Line ${n + 1}: Rate/Grm must be greater than 0 to convert its charges to weight.`);
-    });
+    // A weight line's Rate/Grm (which converts its charges) is required by ratePerGramProblems.
   }
   if (adjustType === BILL_VALUE && taxSelected(tax)) out.push("Bill Value does not carry purchase tax: choose Bill Value With Tax, or clear Tax Details.");
   if (adjustType === BILL_VALUE_WITH_TAX && !taxComplete(tax)) out.push("Bill Value With Tax requires Tax Details: choose the Tax Basis, the Tax Type and its tax(es).");
   else if (taxSelected(tax) && !taxComplete(tax)) out.push("Tax Details are incomplete: choose the Tax Basis, the Tax Type and its tax(es), or clear them.");
   out.push(...tdsProblems(s));
+  return out;
+}
+
+/** Mirror of backend lifecycle.rate_per_gram_problems (ERP-DEV-009/010), settlement rules,
+ *  posting and amendment: every weight line (not Piece) needs a Rate/Grm greater than 0, and
+ *  all of them share ONE Rate/Grm (the purchase's Metal Rate). Piece lines are exempt; a draft
+ *  may be saved without. Lines are numbered from 1 in form order. */
+export function ratePerGramProblems(lines: readonly Pick<SettlementLine, "transactionType" | "ratePerGram">[]): string[] {
+  const weight = lines.map((l, i) => ({ no: i + 1, rate: R(l.ratePerGram), piece: l.transactionType === "piece" }))
+    .filter((l) => !l.piece);
+  const out = weight.filter((l) => l.rate <= 0)
+    .map((l) => `Line ${l.no}: Rate/Grm is required on a weight line (enter a value greater than 0).`);
+  const rated = weight.filter((l) => l.rate > 0);
+  if (new Set(rated.map((l) => l.rate)).size > 1) {
+    out.push(`All weight lines must have the same Rate/Grm (${rated.map((l) => `line ${l.no} ${l.rate.toFixed(2)}`).join(", ")}): enter one Rate/Grm for the purchase, or record lines at another rate in a separate purchase.`);
+  }
+  return out;
+}
+
+/** The one Rate/Grm the weight lines share, or null (none, or they still differ). */
+export function commonRatePerGram(lines: readonly Pick<SettlementLine, "transactionType" | "ratePerGram">[]): number | null {
+  const rates = new Set(lines.filter((l) => l.transactionType !== "piece" && R(l.ratePerGram) > 0).map((l) => R(l.ratePerGram)));
+  return rates.size === 1 ? [...rates][0] : null;
+}
+
+/** Round Off is entered as 0 or more and deducted from the monetary settlement (backend
+ *  lifecycle.prepare_inputs). `held` is the value the purchase already holds: a negative value
+ *  left by the sign conversion of an older purchase is kept while unchanged. */
+export function roundOffProblems(roundOff: number, held: number,
+                                 s: Pick<Settlement, "monetary" | "hasMonetary">): string[] {
+  const out: string[] = [];
+  if (roundOff < 0 && roundOff !== held) {
+    out.push(`Round Off cannot be negative (${roundOff.toFixed(2)}): it is deducted from the monetary settlement, so enter the amount to take off (e.g. 0.43 turns 15000.43 into 15000.00).`);
+  }
+  if (s.hasMonetary && s.monetary < 0) out.push("The monetary settlement cannot be negative: Round Off is more than Total Cost + Tax + TCS.");
   return out;
 }
 

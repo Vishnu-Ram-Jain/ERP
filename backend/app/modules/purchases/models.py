@@ -10,7 +10,7 @@ the purchase across inventory, transactions, returns and reports.
 import datetime as dt
 from decimal import Decimal
 
-from sqlalchemy import Date, ForeignKey, Integer, Numeric, String, Text, func
+from sqlalchemy import CheckConstraint, Date, ForeignKey, Index, Integer, Numeric, String, Text, func, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.common.types import UTCDateTime
@@ -42,6 +42,10 @@ class Purchase(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, Base):
     receipt_no: Mapped[str | None] = mapped_column(
         String(40), unique=True, nullable=True, index=True
     )
+    # The Receipt No issued before the current format (``receipts``), kept by the renumbering
+    # migration f6d2b8e4a7c1: old -> new mapping, still searchable. NULL for receipts issued
+    # in the current format.
+    original_receipt_no: Mapped[str | None] = mapped_column(String(40), nullable=True, index=True)
     # Lifecycle: draft -> posted. A posted purchase is locked for regular users;
     # only holders of ``purchase:amend`` may change it, through a controlled,
     # field-audited amendment (see ``amendment``).
@@ -141,9 +145,22 @@ class Purchase(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, Base):
         order_by="PurchaseItem.line_no",
     )
 
+    # Split payments of a Cash and Carry purchase (one row per mode). Never hard-deleted:
+    # a removed payment is soft-deleted, like a removed line.
+    payments: Mapped[list["PurchasePayment"]] = relationship(
+        back_populates="purchase",
+        cascade="save-update, merge",
+        order_by="PurchasePayment.line_no",
+        lazy="selectin",
+    )
+
     @property
     def active_items(self) -> list["PurchaseItem"]:
         return [i for i in self.items if not i.is_deleted]
+
+    @property
+    def active_payments(self) -> list["PurchasePayment"]:
+        return [p for p in self.payments if not p.is_deleted]
 
     @property
     def is_posted(self) -> bool:
@@ -153,6 +170,18 @@ class Purchase(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, Base):
     def is_settlement(self) -> bool:
         """Saved under the settlement rules (not a historical purchase)."""
         return self.calc_version == 2
+
+    @property
+    def metal_rate(self) -> Decimal | None:
+        """The Metal Rate the Purchase List shows (ERP-DEV-010). Settlement rules: the one
+        Rate/Grm shared by every weight line (posting refuses differing rates); None when the
+        purchase has no weight line with a rate, or a draft's lines still differ. Historical
+        purchases: their stored Current Rate, as before (None when 0)."""
+        if not self.is_settlement:
+            return self.current_rate if self.current_rate else None
+        rates = {Decimal(i.rate_per_gram) for i in self.active_items
+                 if i.transaction_type != "piece" and Decimal(i.rate_per_gram or 0) > 0}
+        return rates.pop() if len(rates) == 1 else None
 
 
 class PurchaseItem(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, Base):
@@ -222,6 +251,37 @@ class PurchaseItem(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, Base):
         foreign_keys=[section_id], lazy="joined"
     )
     tax: Mapped[Tax | None] = relationship(foreign_keys=[tax_id], lazy="joined")
+
+
+class PurchasePayment(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, Base):
+    """One payment of a Cash and Carry purchase (split payments, 2026-12-08).
+
+    A purchase has at most one active row per mode (partial unique index); the rows
+    must add up to its Net Payable to be posted or amended (``lifecycle.payment_problems``).
+    Rows are reconciled by mode, updated in place and soft-deleted, never recreated.
+    """
+
+    __tablename__ = "purchase_payments"
+    __table_args__ = (
+        CheckConstraint("amount >= 0", name="amount_not_negative"),
+        Index(
+            "ux_purchase_payments_active_mode", "purchase_id", "mode", unique=True,
+            sqlite_where=text("is_deleted = 0"), postgresql_where=text("is_deleted = false"),
+        ),
+    )
+
+    purchase_id: Mapped[int] = mapped_column(
+        ForeignKey("purchases.id"), nullable=False, index=True
+    )
+    # Display order (1, 2, ...): assigned on insert, never renumbered.
+    line_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    # Cash / Bank Transfer / UPI / Cheque (checked by the application: pricing.PAYMENT_MODES).
+    mode: Mapped[str] = mapped_column(String(30), nullable=False)
+    amount: Mapped[Decimal] = mapped_column(_MONEY, default=Decimal("0"), nullable=False)
+    # Optional: UPI transaction id, cheque number, bank reference.
+    reference: Mapped[str] = mapped_column(String(60), default="", server_default="", nullable=False)
+
+    purchase: Mapped[Purchase] = relationship(back_populates="payments")
 
 
 class PurchaseChangeLog(PKMixin, Base):

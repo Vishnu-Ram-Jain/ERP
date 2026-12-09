@@ -12,6 +12,7 @@ data. Commands are in [LOCAL_DEVELOPMENT_SETUP.md §6](LOCAL_DEVELOPMENT_SETUP.m
 | Frontend unit tests | **118 passed** | `npm test` |
 | Frontend type-check + build | passed | `npm run build` |
 | `alembic check` on a fresh database | no differences between the models and the migrations | — |
+| **Purchase Improvements Phase 2** (`feature/purchase-improvements-2`, 2026-12-09, uncommitted at the time) | Backend **669 passed, 1 skipped**; frontend **157 passed**; type-check + build pass; `alembic check` clean at head `f6d2b8e4a7c1`; migration reconciliation **34/34 checks passed**; manual UI check of the four list screens on a scratch database | macOS, scratch databases only (§5, §6) |
 | **Owner's manual test of the settlement rules** | **Pending** | Checklist: [PURCHASE_MODULE.md §12](PURCHASE_MODULE.md#12-manual-testing-checklist) |
 
 The skipped backend test is `test_inventory_void_concurrency.py::test_postgres_cancel_refuses_when_a_lock_skipping_void_commits_mid_cancel`,
@@ -38,7 +39,8 @@ which needs PostgreSQL (§4). Any other skip or failure is new and must be inves
 
 Node's built-in runner. `npm test` compiles `tests/` with `tests/tsconfig.json` into `.test-build/` and runs the listed files:
 `purchaseRules`, `money`, `failedDialog`, `failedDialogContent`, `tagOperations`, `tagQuantity`, `tagWeight`,
-`nonTagValidation`, `assetDisplay`. They test the **pure rule modules** (no browser, no React rendering apart from
+`nonTagValidation`, `assetDisplay`, `dealerBalance`, `xlsxExport` (the `.xlsx` writer: unzips the workbook and checks its XML),
+`listState` (remembered list state, filter parameters, date ranges). They test the **pure rule modules** (no browser, no React rendering apart from
 `failedDialogContent`). A new test file must be added to the `test` script in `frontend/package.json`, or it will not run.
 
 When a backend rule is mirrored in the frontend (e.g. `purchaseRules.ts`), test both sides with the same example numbers.
@@ -65,6 +67,20 @@ For a new migration ([DATABASE_AND_MIGRATIONS.md §8](DATABASE_AND_MIGRATIONS.md
 3. On a **copy** of your own development database (never the original): `upgrade head` and confirm the existing rows are
    unchanged, especially historical purchases.
 4. Run the full backend suite.
+5. A **data** migration also needs a reconciliation on a populated scratch copy (before/after snapshots of row counts,
+   totals, ledger sums per dealer, payments and every copied reference; upgrade → downgrade → upgrade again; `PRAGMA
+   integrity_check` and `foreign_key_check`). `backend/tests/test_receipt_migration.py` runs `f6d2b8e4a7c1` up, down and up
+   on its own temporary file inside the suite.
+
+**Reconciliation of 2026-12-09 (`e5c1a7d3f9b2` Round Off sign, `f6d2b8e4a7c1` Receipt No).** Run on a copy of a scratch QA
+database plus synthetic rows covering: settlement-rule and historical purchases, three financial years, posting order
+different from id order, a purchase with no dealer, Short Codes with fewer than three letters or none, a number already in
+the new format, cancelled and draft purchases, Round Off of both signs, inventory rows (one typed with spaces and lower
+case, one unrelated), tagging requests, change history and ledger entries including a reversal. 34 checks passed: totals,
+payments, lines and ledger values unchanged; balances per dealer unchanged; every copy of a number updated; numbers unique
+and deterministic; downgrade restores everything exactly; integrity and foreign keys clean. The synthetic rows only
+exercise the migrations. Before the owner's database is migrated, the same script runs on a **copy** of it (with the
+owner's approval) and its report is reviewed.
 
 ## 6. Manual QA
 

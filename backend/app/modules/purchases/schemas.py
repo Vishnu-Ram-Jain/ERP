@@ -117,6 +117,24 @@ class PurchaseItemRow(BaseModel):
         return LabelRef(id=hsn.id, label=hsn.hsn_name) if hsn else None
 
 
+# ---------- Payments (Cash and Carry) ----------
+class PaymentIn(BaseModel):
+    """One payment of a Cash and Carry purchase, identified by its mode."""
+    mode: Annotated[str, StringConstraints(strip_whitespace=True)]
+    # Rounded to the paisa (ROUND_HALF_UP). > 0 is a posting rule: a draft may hold 0.
+    amount: Money = Field(default=Decimal("0"), ge=0)
+    reference: Annotated[str, StringConstraints(strip_whitespace=True, max_length=60)] = ""
+
+
+class PaymentOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    line_no: int
+    mode: str
+    amount: Decimal
+    reference: str = ""
+
+
 # ---------- Header ----------
 class PurchaseBase(BaseModel):
     # Leading/trailing spaces are never part of a dealer invoice number (PUR-029).
@@ -144,7 +162,10 @@ class PurchaseBase(BaseModel):
     tax_detail_sgst_id: int | None = None
     round_off: Money = Decimal("0")
     tcs_collected: Money = Decimal("0")
+    # Credit: the single Payment Mode. Cash and Carry: ignored, derived from ``payments``.
     payment_mode: str = ""
+    # Cash and Carry split payments. None (not sent) keeps the stored payments; [] removes them.
+    payments: list[PaymentIn] | None = None
     remark: str = ""
     tds_applicable_amt: Money = Field(default=Decimal("0"), ge=0)
     tds_slab_pct: Decimal = Field(default=Decimal("0"), ge=0, le=100)
@@ -233,6 +254,8 @@ class PurchaseListRow(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: int
     receipt_no: str | None = None
+    # The number issued before the current Receipt No format (renumbered 2026-12-09), if any.
+    original_receipt_no: str | None = None
     status: str = "draft"
     posted_at: dt.datetime | None = None
     invoice_no: str
@@ -252,11 +275,17 @@ class PurchaseListRow(BaseModel):
     tax_amount: Decimal
     total_with_tax: Decimal
     current_rate: Decimal
+    # The Metal Rate shown in the Purchase List (ERP-DEV-010): the Rate/Grm shared by every
+    # weight line, or a historical purchase's Current Rate; null when there is none.
+    metal_rate: Decimal | None = None
     # 2 = settlement rules; null = historical (original calculation).
     calc_version: int | None = None
     total_cost_value: Decimal = Decimal("0")
     settle_pure_wt: Decimal = Decimal("0")
     pay_amount: Decimal = Decimal("0")
+    # Credit: the Payment Mode chosen. Cash and Carry: the payments' summary (one mode,
+    # "Split", or "") — or, on a purchase recorded before split payments, its single mode.
+    payment_mode: str = ""
     updated_at: dt.datetime
 
 
@@ -288,7 +317,6 @@ class PurchaseDetail(PurchaseListRow):
     charges_wt: Decimal = Decimal("0")
     round_off: Decimal
     tcs_collected: Decimal
-    payment_mode: str
     remark: str
     image_path: str
     tds_applicable_amt: Decimal
@@ -306,6 +334,16 @@ class PurchaseDetail(PurchaseListRow):
     tagged_qty: int = 0
     items: list[PurchaseItemRow] = Field(default_factory=list)
     cr_dr: DealerCrDr = Field(default_factory=DealerCrDr)
+    # Split payments (Cash and Carry). payment_balance = Net Payable - payments_total
+    # (positive: still to pay; negative: overpaid). payment_status: not_applicable (Credit),
+    # not_required (Net Payable 0, no rows), incomplete, overpaid, complete.
+    payments: list[PaymentOut] = Field(default_factory=list)
+    payments_total: Decimal = Decimal("0")
+    payment_balance: Decimal = Decimal("0")
+    payment_status: str = "not_applicable"
+    # A Cash and Carry purchase recorded before split payments: its single Payment Mode
+    # (display only; no payment row exists for it). None otherwise.
+    recorded_payment_mode: str | None = None
 
 
 class PurchaseSummary(BaseModel):

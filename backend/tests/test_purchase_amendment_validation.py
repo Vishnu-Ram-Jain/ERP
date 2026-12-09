@@ -9,6 +9,7 @@ nothing: purchase, lines, tagged pieces, history, audit log and Receipt Nos are 
 row-for-row before and after.
 """
 import uuid
+from decimal import Decimal
 
 import pytest
 
@@ -131,6 +132,62 @@ async def test_mandatory_fields_cannot_be_cleared(client, admin_token, field, va
     h = _h(admin_token)
     posted, _ = await _two_line_posted(client, h)
     await _assert_rejected(client, h, posted, _amend_body(posted, **{field: value}), needle=needle)
+
+
+# ------------------------------------------------------------------ Cash and Carry: payments
+def _pm_refused(net, paid="0.00"):
+    return f"Cannot amend this purchase: Payments total {paid} but Net Payable is {net}"
+
+
+async def _cash_and_carry_posted(client, h):
+    """A posted Cash and Carry purchase paid in full in Cash."""
+    payload = await _payload(client, h)
+    payload.update(business_model="Cash and Carry")
+    d = (await client.post("/api/purchases", headers=h, json=payload)).json()
+    body = _amend_body(d, payments=[{"mode": "Cash", "amount": d["pay_amount"]}])
+    body.pop("reason")
+    assert (await client.put(f"/api/purchases/{d['id']}", headers=h, json=body)).status_code == 200
+    r = await client.post(f"/api/purchases/{d['id']}/post", headers=h)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+async def _ledger(pid):
+    from tests.test_dealer_ledger import _entries
+    return await _entries(pid)
+
+
+async def test_amendment_to_cash_and_carry_needs_payments(client, admin_token):
+    h = _h(admin_token)
+    posted, _ = await _two_line_posted(client, h)                 # Credit, no Payment Mode
+    assert posted["payment_mode"] == ""
+    entries = await _ledger(posted["id"])
+    r = await _assert_rejected(client, h, posted, _amend_body(posted, business_model="Cash and Carry",
+                                                              payment_mode="Cash"),
+                               needle=_pm_refused(posted["pay_amount"]))
+    assert r.json()["code"] == "validation_error"
+    assert await _ledger(posted["id"]) == entries                 # no reversal written
+
+
+@pytest.mark.parametrize("change", ["removed", "short", "over"])
+async def test_payments_of_a_cash_and_carry_purchase_must_still_match(client, admin_token, change):
+    h = _h(admin_token)
+    posted = await _cash_and_carry_posted(client, h)
+    net = Decimal(posted["pay_amount"])
+    amount = {"removed": None, "short": net - 1, "over": net + 1}[change]
+    payments = [] if amount is None else [{"mode": "Cash", "amount": str(amount)}]
+    await _assert_rejected(client, h, posted, _amend_body(posted, payments=payments),
+                           needle=_pm_refused(posted["pay_amount"], "0.00" if amount is None else f"{amount:.2f}"))
+
+
+async def test_amendment_to_cash_and_carry_with_payments_is_accepted(client, admin_token):
+    h = _h(admin_token)
+    posted, _ = await _two_line_posted(client, h)
+    r = await _amend(client, h, posted["id"], _amend_body(
+        posted, business_model="Cash and Carry", payment_mode="Cash",      # a sent Payment Mode is ignored
+        payments=[{"mode": "UPI", "amount": posted["pay_amount"]}]))
+    assert r.status_code == 200, r.text
+    assert (r.json()["business_model"], r.json()["payment_mode"]) == ("Cash and Carry", "UPI")
 
 
 async def test_category_cannot_be_cleared_on_an_untagged_line(client, admin_token):

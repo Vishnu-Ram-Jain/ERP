@@ -1,20 +1,26 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { App, Button, Dropdown, Input, Segmented, Select, Space, Switch, Tag, Typography } from "antd";
 import {
-  CloudDownloadOutlined,
   DeleteOutlined,
   EyeOutlined,
   MoreOutlined,
   PlusOutlined,
 } from "@ant-design/icons";
 import dayjs from "dayjs";
-import { DataTable, type DataColumn, type QueryState } from "@/components/DataTable";
+import { DataTable, type DataColumn } from "@/components/DataTable";
+import { FilterField, FilterGrid, TextFilter } from "@/components/FilterFields";
 import { SummaryStrip } from "@/components/SummaryStrip";
 import { GoldButton } from "@/components/GoldButton";
 import { useAuth } from "@/core/auth";
 import { errorMessage } from "@/core/api";
-import { useInventory, useDeleteProduct, type Product } from "./api";
+import { trimFilters } from "@/core/listFilters";
+import { activeFilterCount, DEFAULT_PAGE_SIZE, PAGE_SIZES, useListState } from "@/core/listState";
+import { useCategoryOptions, useProductTypeOptions, useSections, useSubcategoryOptions } from "@/features/products/api";
+import {
+  EMPTY_INVENTORY_FILTERS, fetchInventoryPage, useInventory, useDeleteProduct,
+  type InventoryFilters, type Product,
+} from "./api";
 import { purchaseRateDisplay, purchaseRateText } from "./assetDisplay";
 
 /** A Non-Tag entry's Purchase Rate, formatted as this list always has. */
@@ -26,6 +32,14 @@ const wt = (v: string) => Number(v).toFixed(3);
 const pwt = (r: Product, v: string) => (r.transaction_type === "piece" ? "—" : wt(v));
 const txn = (r: Product) => (r.transaction_type === "piece" ? <Tag color="blue">Piece</Tag> : r.transaction_type === "gm" ? "gm" : "—");
 const d = (v: string | null) => (v ? dayjs(v).format("DD-MM-YYYY") : "—");
+
+const STOCK_STATUS: Record<string, string> = { in_stock: "In Stock", reversed: "Reversed", voided: "Voided" };
+const STATUS_OPTS = [
+  { value: "in_stock", label: "In Stock" },
+  { value: "reversed", label: "Reversed (purchase cancelled)" },
+  { value: "voided", label: "Voided" },
+  { value: "all", label: "All" },
+];
 
 const SORT_OPTS = [
   { value: "inward_date", label: "Inward Date" },
@@ -39,13 +53,27 @@ export function InventoryListPage() {
   const navigate = useNavigate();
   const { can } = useAuth();
   const { modal, message } = App.useApp();
-  const [query, setQuery] = useState<QueryState>({
-    page: 1, pageSize: 50, sortBy: "inward_date", sortDir: "desc",
+  // Filters, search, sort, page, page size and hidden columns survive opening an asset
+  // and coming back (ERP-DEV-012/013).
+  const list = useListState<InventoryFilters>("inventory", {
+    query: { page: 1, pageSize: DEFAULT_PAGE_SIZE, sortBy: "inward_date", sortDir: "desc" },
+    search: "",
+    filters: EMPTY_INVENTORY_FILTERS,
+    hidden: ["stock_status"],
+    filtersOpen: false,
   });
-  const [search, setSearch] = useState("");
+  const { query, setQuery } = list;
+  const listQuery = { ...query, search: list.search, filters: list.filters };
   const [summaryOn, setSummaryOn] = useState(false);
+  const [draft, setDraft] = useState<InventoryFilters>(list.filters);
+  useEffect(() => { setDraft(list.filters); }, [list.filters]);
+  const set = <K extends keyof InventoryFilters>(k: K, v: InventoryFilters[K]) => setDraft((f) => ({ ...f, [k]: v }));
+  const categories = useCategoryOptions();
+  const subcategories = useSubcategoryOptions();
+  const sections = useSections();
+  const productTypes = useProductTypeOptions();
 
-  const { data, isLoading } = useInventory({ ...query, search });
+  const { data, isFetching } = useInventory(listQuery);
   const del = useDeleteProduct();
 
   function confirmDelete(row: Product) {
@@ -73,24 +101,8 @@ export function InventoryListPage() {
     });
   }
 
-  function exportLiveStock() {
-    const rows = data?.items ?? [];
-    const cols = ["tag_number", "name", "product_type", "purity", "gross_wt", "net_wt", "pure_wt", "avail_wt", "total_amount", "dealer"];
-    const header = cols.join(",");
-    const lines = rows.map((r) =>
-      [r.tag_number, r.name, r.product_type?.label ?? "", r.purity?.label ?? "",
-       r.gross_wt, r.net_wt, r.pure_wt, r.avail_wt, r.total_amount, r.dealer?.name ?? ""]
-        .map((v) => `"${String(v).replace(/"/g, '""')}"`).join(","),
-    );
-    const blob = new Blob([[header, ...lines].join("\n")], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url; a.download = "live-inventory-stock.csv"; a.click();
-    URL.revokeObjectURL(url);
-  }
-
   const columns: DataColumn<Product>[] = [
-    { key: "sno", title: "S.No", alwaysVisible: true, width: 60, render: (_r, i) => i + 1 },
+    { key: "sno", title: "S.No", alwaysVisible: true, width: 60, render: (_r, i) => i + 1, excel: { kind: "int" } },
     {
       key: "action", title: "Action", alwaysVisible: true, width: 72,
       render: (row) => {
@@ -101,14 +113,23 @@ export function InventoryListPage() {
         return <Dropdown menu={{ items }} trigger={["click"]}><Button size="small" type="primary" ghost icon={<MoreOutlined />} /></Dropdown>;
       },
     },
-    { key: "inward_date", title: "Inward Date", sorter: true, render: (r) => d(r.inward_date), exportValue: (r) => d(r.inward_date) },
-    { key: "tag_number", title: "Tag Number", sorter: true, render: (r) => <Link to={`/products/products/inventory/${r.id}/view`}>{r.tag_number}</Link>, exportValue: (r) => r.tag_number },
+    { key: "inward_date", title: "Inward Date", sorter: true, render: (r) => d(r.inward_date), exportValue: (r) => d(r.inward_date), excel: { kind: "date", value: (r) => r.inward_date } },
+    {
+      key: "tag_number", title: "Tag Number", sorter: true, exportValue: (r) => r.tag_number,
+      render: (r) => (
+        <Space size={4}>
+          <Link to={`/products/products/inventory/${r.id}/view`}>{r.tag_number}</Link>
+          {r.status !== "in_stock" && <Tag color={r.status === "voided" ? "red" : "orange"}>{STOCK_STATUS[r.status] ?? r.status}</Tag>}
+        </Space>
+      ),
+    },
+    { key: "stock_status", title: "Stock Status", defaultHidden: true, render: (r) => STOCK_STATUS[r.status] ?? r.status, exportValue: (r) => STOCK_STATUS[r.status] ?? r.status },
     { key: "receipt_number", title: "Receipt No", render: (r) => r.receipt_number || "—", exportValue: (r) => r.receipt_number },
     { key: "transaction_type", title: "Txn Type", render: (r) => txn(r), exportValue: (r) => r.transaction_type ?? "" },
-    { key: "age_days", title: "Age(D)", dataIndex: "age_days", width: 70 },
+    { key: "age_days", title: "Age(D)", dataIndex: "age_days", width: 70, excel: { kind: "int" } },
     { key: "name", title: "Product Name", sorter: true, dataIndex: "name", width: 180 },
-    { key: "pcs", title: "Pcs", dataIndex: "pcs", align: "right" },
-    { key: "pcs_rate", title: "Pcs Rate", align: "right", render: (r) => Number(r.pcs_rate).toLocaleString("en-IN"), exportValue: (r) => r.pcs_rate },
+    { key: "pcs", title: "Pcs", dataIndex: "pcs", align: "right", excel: { kind: "int" } },
+    { key: "pcs_rate", title: "Pcs Rate", align: "right", render: (r) => Number(r.pcs_rate).toLocaleString("en-IN"), exportValue: (r) => r.pcs_rate, excel: { kind: "money" } },
     { key: "dealer", title: "Dealer", render: (r) => r.dealer?.name ?? "—", exportValue: (r) => r.dealer?.name ?? "" },
     {
       // INV-015: Piece "₹X / piece"; gm and legacy "₹X / g (pure)" (the line's Rate/Grm);
@@ -117,21 +138,22 @@ export function InventoryListPage() {
       render: (r) => purchaseRateText(r, plainRate),
       // Exports keep the plain amount (a number in spreadsheets), as before.
       exportValue: (r) => purchaseRateDisplay(r).amount,
+      excel: { kind: "money", value: (r) => purchaseRateDisplay(r).amount },
     },
-    { key: "gross_wt", title: "G.Wt", align: "right", render: (r) => pwt(r, r.gross_wt), exportValue: (r) => r.gross_wt },
-    { key: "less_wt", title: "L.Wt", align: "right", render: (r) => pwt(r, r.less_wt), exportValue: (r) => r.less_wt },
-    { key: "net_wt", title: "N.Wt", align: "right", sorter: true, render: (r) => pwt(r, r.net_wt), exportValue: (r) => r.net_wt },
-    { key: "pure_wt", title: "Pure.Wt", align: "right", render: (r) => pwt(r, r.pure_wt), exportValue: (r) => r.pure_wt },
-    { key: "avail_wt", title: "Avail.Wt", align: "right", render: (r) => pwt(r, r.avail_wt), exportValue: (r) => r.avail_wt },
+    { key: "gross_wt", title: "G.Wt", align: "right", render: (r) => pwt(r, r.gross_wt), exportValue: (r) => r.gross_wt, excel: { kind: "weight" } },
+    { key: "less_wt", title: "L.Wt", align: "right", render: (r) => pwt(r, r.less_wt), exportValue: (r) => r.less_wt, excel: { kind: "weight" } },
+    { key: "net_wt", title: "N.Wt", align: "right", sorter: true, render: (r) => pwt(r, r.net_wt), exportValue: (r) => r.net_wt, excel: { kind: "weight" } },
+    { key: "pure_wt", title: "Pure.Wt", align: "right", render: (r) => pwt(r, r.pure_wt), exportValue: (r) => r.pure_wt, excel: { kind: "weight" } },
+    { key: "avail_wt", title: "Avail.Wt", align: "right", render: (r) => pwt(r, r.avail_wt), exportValue: (r) => r.avail_wt, excel: { kind: "weight" } },
     { key: "product_type", title: "Type", render: (r) => r.product_type?.label ?? "—", exportValue: (r) => r.product_type?.label ?? "" },
     { key: "category", title: "Category", render: (r) => r.category?.name ?? "—", exportValue: (r) => r.category?.name ?? "" },
     { key: "subcategory", title: "Subcategory", render: (r) => r.subcategory?.name ?? "—", exportValue: (r) => r.subcategory?.name ?? "" },
     { key: "purity", title: "Purity", render: (r) => (r.purity ? <Tag color="green">{r.purity.label}</Tag> : "—"), exportValue: (r) => r.purity?.label ?? "" },
-    { key: "net_mc", title: "Net M.C", align: "right", render: (r) => Number(r.net_mc).toFixed(2), exportValue: (r) => r.net_mc },
+    { key: "net_mc", title: "Net M.C", align: "right", render: (r) => Number(r.net_mc).toFixed(2), exportValue: (r) => r.net_mc, excel: { kind: "money" } },
     { key: "mc", title: "MC / Type", render: (r) => `${Number(r.mc).toFixed(2)} ${r.mc_type}`, exportValue: (r) => `${r.mc} ${r.mc_type}` },
     { key: "wastage", title: "Wst", render: (r) => `${Number(r.wastage).toFixed(3)} ${r.wastage_type}`, exportValue: (r) => `${r.wastage} ${r.wastage_type}` },
-    { key: "hm_with_tax", title: "HM With Tax", align: "right", render: (r) => Number(r.hm_with_tax).toFixed(2), exportValue: (r) => r.hm_with_tax },
-    { key: "total_amount", title: "Total Amount", align: "right", sorter: true, render: (r) => inr(r.total_amount), exportValue: (r) => r.total_amount },
+    { key: "hm_with_tax", title: "HM With Tax", align: "right", render: (r) => Number(r.hm_with_tax).toFixed(2), exportValue: (r) => r.hm_with_tax, excel: { kind: "money" } },
+    { key: "total_amount", title: "Total Amount", align: "right", sorter: true, render: (r) => inr(r.total_amount), exportValue: (r) => r.total_amount, excel: { kind: "money" } },
     { key: "inward_type", title: "Inward Type", render: (r) => r.inward_type?.label ?? "—", exportValue: (r) => r.inward_type?.label ?? "" },
     { key: "floor", title: "Floor", render: (r) => r.floor?.label ?? "—", exportValue: (r) => r.floor?.label ?? "" },
     { key: "section", title: "Section", render: (r) => r.section?.label ?? "—", exportValue: (r) => r.section?.label ?? "" },
@@ -141,8 +163,8 @@ export function InventoryListPage() {
     { key: "added_by_name", title: "Added By", dataIndex: "added_by_name" },
     { key: "purchase_order_number", title: "PO Number", dataIndex: "purchase_order_number" },
     { key: "order_type", title: "Order Type", render: (r) => r.order_type?.label ?? "—", exportValue: (r) => r.order_type?.label ?? "" },
-    { key: "likes", title: "Likes", dataIndex: "likes", align: "right" },
-    { key: "wish", title: "Wish", dataIndex: "wish", align: "right" },
+    { key: "likes", title: "Likes", dataIndex: "likes", align: "right", excel: { kind: "int" } },
+    { key: "wish", title: "Wish", dataIndex: "wish", align: "right", excel: { kind: "int" } },
     { key: "brand", title: "Brand", dataIndex: "brand" },
     { key: "description", title: "Description", dataIndex: "description", width: 180 },
     { key: "placeholder1", title: "Placeholder 1", dataIndex: "placeholder1" },
@@ -162,14 +184,68 @@ export function InventoryListPage() {
         rowKey="id"
         columns={columns}
         data={data?.items ?? []}
-        loading={isLoading}
+        loading={isFetching}
         total={data?.total ?? 0}
         query={query}
         onQueryChange={setQuery}
-        search={search}
-        onSearchChange={(v) => { setSearch(v); setQuery((q) => ({ ...q, page: 1 })); }}
+        search={list.search}
+        onSearchChange={list.setSearch}
         searchPlaceholder="Search tag, receipt no, name, HUID…"
         exportName="inventory"
+        pageSizes={PAGE_SIZES}
+        hiddenColumns={list.hidden}
+        onHiddenColumnsChange={list.setHidden}
+        excel={{
+          module: "Inventory",
+          fetchAll: async (onProgress) => {
+            const { fetchAllRows } = await import("@/core/listExport");
+            return fetchAllRows((page, pageSize) => fetchInventoryPage({ ...listQuery, page, pageSize }), (r) => r.id, { onProgress });
+          },
+        }}
+        filterPanel={{
+          open: list.filtersOpen,
+          onOpenChange: list.setFiltersOpen,
+          // In Stock is the normal view, so it is not counted as a filter.
+          activeCount: activeFilterCount({ ...list.filters, status: list.filters.status === "in_stock" ? "" : list.filters.status }),
+          onSearch: () => list.applyFilters(trimFilters(draft)),
+          onReset: () => { setDraft(EMPTY_INVENTORY_FILTERS); list.resetFilters(); },
+          content: (
+            <FilterGrid>
+              <FilterField label="Tag No"><TextFilter value={draft.tag_number} onChange={(v) => set("tag_number", v)} /></FilterField>
+              <FilterField label="Receipt No"><TextFilter value={draft.receipt_no} onChange={(v) => set("receipt_no", v)} placeholder="Current or earlier number" /></FilterField>
+              <FilterField label="Dealer"><TextFilter value={draft.dealer} onChange={(v) => set("dealer", v)} /></FilterField>
+              <FilterField label="Category">
+                <Select allowClear showSearch optionFilterProp="label" placeholder="All" style={{ width: "100%" }}
+                  value={draft.category_id ?? undefined} loading={categories.isLoading}
+                  options={(categories.data ?? []).map((c) => ({ value: c.id, label: c.name }))}
+                  onChange={(v) => setDraft((f) => ({ ...f, category_id: v ?? null, subcategory_id: null }))} />
+              </FilterField>
+              <FilterField label="Subcategory">
+                <Select allowClear showSearch optionFilterProp="label" placeholder="All" style={{ width: "100%" }}
+                  value={draft.subcategory_id ?? undefined} loading={subcategories.isLoading}
+                  options={(subcategories.data ?? [])
+                    .filter((c) => !draft.category_id || c.category?.id === draft.category_id)
+                    .map((c) => ({ value: c.id, label: c.name }))}
+                  onChange={(v) => set("subcategory_id", v ?? null)} />
+              </FilterField>
+              <FilterField label="Section">
+                <Select allowClear showSearch optionFilterProp="label" placeholder="All" style={{ width: "100%" }}
+                  value={draft.section_id ?? undefined} loading={sections.isLoading}
+                  options={(sections.data ?? []).map((c) => ({ value: c.id, label: c.name }))}
+                  onChange={(v) => set("section_id", v ?? null)} />
+              </FilterField>
+              <FilterField label="Product Type">
+                <Select allowClear showSearch optionFilterProp="label" placeholder="All" style={{ width: "100%" }}
+                  value={draft.product_type_id ?? undefined} loading={productTypes.isLoading}
+                  options={(productTypes.data ?? []).map((t) => ({ value: t.id, label: t.label }))}
+                  onChange={(v) => set("product_type_id", v ?? null)} />
+              </FilterField>
+              <FilterField label="Status">
+                <Select style={{ width: "100%" }} value={draft.status} options={STATUS_OPTS} onChange={(v) => set("status", v)} />
+              </FilterField>
+            </FilterGrid>
+          ),
+        }}
         leftToolbar={
           <Space wrap>
             <span style={{ color: "#64748b" }}>Sorting:</span>
@@ -177,17 +253,14 @@ export function InventoryListPage() {
               size="small" style={{ width: 150 }}
               value={query.sortBy}
               options={SORT_OPTS}
-              onChange={(v) => setQuery((q) => ({ ...q, sortBy: v }))}
+              onChange={(v) => setQuery((q) => ({ ...q, page: 1, sortBy: v }))}
             />
             <Segmented
               size="small"
               value={query.sortDir === "asc" ? "Asc" : "Desc"}
               options={["Desc", "Asc"]}
-              onChange={(v) => setQuery((q) => ({ ...q, sortDir: v === "Asc" ? "asc" : "desc" }))}
+              onChange={(v) => setQuery((q) => ({ ...q, page: 1, sortDir: v === "Asc" ? "asc" : "desc" }))}
             />
-            <Button size="small" icon={<CloudDownloadOutlined />} onClick={exportLiveStock}>
-              Live Stock
-            </Button>
             <span style={{ color: "#64748b", marginLeft: 8 }}>Summary</span>
             <Switch size="small" checked={summaryOn} onChange={setSummaryOn} />
           </Space>
@@ -203,7 +276,7 @@ export function InventoryListPage() {
 
       {summaryOn && s && (
         <SummaryStrip
-          title="Summary"
+          title="Summary — all matching records"
           items={[
             { label: "Count", value: s.count },
             { label: "Pcs", value: s.total_pcs },

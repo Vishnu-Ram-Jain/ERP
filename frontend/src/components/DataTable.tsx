@@ -1,15 +1,20 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Button, Checkbox, Dropdown, Input, Space, Table } from "antd";
+import { App, Badge, Button, Checkbox, Dropdown, Input, Space, Table, Tooltip } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { escapeHtml } from "@/core/html";
+import { errorMessage } from "@/core/api";
+import type { CellKind } from "@/core/xlsx";
 import { currentHeaderHeight } from "@/components/navigation/layoutMetrics";
 import {
   DownloadOutlined,
   DownOutlined,
+  FileExcelOutlined,
   FilterOutlined,
   PrinterOutlined,
+  ReloadOutlined,
   SearchOutlined,
   SettingOutlined,
+  UpOutlined,
 } from "@ant-design/icons";
 
 export interface DataColumn<T> {
@@ -24,6 +29,30 @@ export interface DataColumn<T> {
   exportValue?: (row: T) => string;
   /** Cannot be hidden via the column chooser. */
   alwaysVisible?: boolean;
+  /** Hidden until the user shows it with the column chooser. */
+  defaultHidden?: boolean;
+  /** How the column is written to Excel (ERP-DEV-015): its cell kind and raw value
+   *  (default: text of exportValue / dataIndex). */
+  excel?: { kind: CellKind; value?: (row: T) => string | number | null | undefined };
+}
+
+/** Excel downloads of a paged list (ERP-DEV-015). */
+export interface ExcelExport<T> {
+  /** Module name: file name and sheet name ("Purchases" -> Purchases_All_2026-12-09_1530.xlsx). */
+  module: string;
+  /** Every row matching the current filters and sort ("Download All"). */
+  fetchAll: (onProgress: (loaded: number, total: number) => void) => Promise<T[]>;
+}
+
+/** The collapsible filter panel of a paged list (ERP-DEV-012). */
+export interface FilterPanel {
+  content: ReactNode;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  /** Applied filters (for the badge and the empty-result message). */
+  activeCount: number;
+  onSearch: () => void;
+  onReset: () => void;
 }
 
 export interface QueryState {
@@ -49,6 +78,15 @@ interface Props<T> {
   /** Optional filter controls; when provided a "Filters" button reveals them. */
   filterContent?: ReactNode;
   exportName?: string;
+  /** Paged mode (the four list screens): page sizes offered; the first is the default. */
+  pageSizes?: readonly number[];
+  excel?: ExcelExport<T>;
+  filterPanel?: FilterPanel;
+  /** Controlled column visibility (remembered by the screen). */
+  hiddenColumns?: string[];
+  onHiddenColumnsChange?: (hidden: string[]) => void;
+  /** Shown when there are no rows (default: a message that depends on the filters). */
+  emptyText?: ReactNode;
 }
 
 function cellText<T>(col: DataColumn<T>, row: T, index: number): string {
@@ -88,8 +126,22 @@ export function DataTable<T extends object>({
   rightToolbar,
   filterContent,
   exportName = "export",
+  pageSizes,
+  excel,
+  filterPanel,
+  hiddenColumns,
+  onHiddenColumnsChange,
+  emptyText,
 }: Props<T>) {
-  const [hidden, setHidden] = useState<string[]>([]);
+  const paged = Boolean(pageSizes?.length);
+  const { message } = App.useApp();
+  const [ownHidden, setOwnHidden] = useState<string[]>(() => columns.filter((c) => c.defaultHidden).map((c) => c.key));
+  const hidden = hiddenColumns ?? ownHidden;
+  const setHidden = (h: string[]) => (onHiddenColumnsChange ? onHiddenColumnsChange(h) : setOwnHidden(h));
+  const [exporting, setExporting] = useState<"Page" | "All" | null>(null);
+  // The search box follows the applied search (e.g. cleared by Reset).
+  const [draftSearch, setDraftSearch] = useState(search);
+  useEffect(() => { setDraftSearch(search); }, [search]);
 
   // --- Infinite scroll: fetch fixed-size pages (server-side) and APPEND them ---
   // `data` is the current page from the server; `rows` accumulates pages 1..N so
@@ -100,6 +152,7 @@ export function DataTable<T extends object>({
   const [rows, setRows] = useState<T[]>(data);
   useEffect(() => {
     if (loading) return;
+    if (paged) { setRows(data); return; }
     if (query.page <= 1) setRows(data);
     else setRows((prev) => [...prev.slice(0, (query.page - 1) * BATCH), ...data]);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -120,6 +173,7 @@ export function DataTable<T extends object>({
 
   // Load reasonable batches, never the tiny default page size.
   useEffect(() => {
+    if (paged) return;
     if (query.pageSize !== BATCH) onQueryChange({ ...query, page: 1, pageSize: BATCH });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -128,6 +182,7 @@ export function DataTable<T extends object>({
   const resetSig = `${search}|${query.sortBy ?? ""}|${query.sortDir ?? ""}`;
   const prevSig = useRef(resetSig);
   useEffect(() => {
+    if (paged) return;
     if (prevSig.current !== resetSig) {
       prevSig.current = resetSig;
       if (query.pageSize !== BATCH || query.page !== 1) {
@@ -140,6 +195,7 @@ export function DataTable<T extends object>({
 
   // Attach a scroll listener to the AntD table body once it exists.
   useEffect(() => {
+    if (paged) return;
     const el = wrapRef.current?.querySelector(".ant-table-body") as HTMLElement | null;
     if (!el) return;
     bodyRef.current = el;
@@ -160,6 +216,9 @@ export function DataTable<T extends object>({
     [columns, hidden],
   );
 
+  // Paged mode: S.No and other index-based cells count from the first row of the page.
+  const offset = paged ? (query.page - 1) * query.pageSize : 0;
+
   const antColumns: ColumnsType<T> = visibleColumns.map((c) => ({
     key: c.key,
     title: c.title,
@@ -174,8 +233,62 @@ export function DataTable<T extends object>({
           : ("descend" as const)
         : null,
     // `i` is the row's position in the whole loaded list (for S.No).
-    render: c.render ? (_v: unknown, row: T, i: number) => c.render!(row, i) : undefined,
+    render: c.render ? (_v: unknown, row: T, i: number) => c.render!(row, offset + i) : undefined,
   }));
+
+  /** Excel: the visible columns in display order, without action columns. */
+  async function download(type: "Page" | "All") {
+    if (!excel || exporting) return;          // never two downloads at once
+    const key = "excel-download";
+    setExporting(type);
+    try {
+      const mod = await import("@/core/listExport");     // loaded only when downloading
+      try {
+        let list: T[];
+        if (type === "Page") {
+          list = rows;
+        } else {
+          message.loading({ key, content: "Preparing the download…", duration: 0 });
+          list = await excel.fetchAll((loaded, all) =>
+            message.loading({ key, content: `Reading ${loaded.toLocaleString("en-IN")} of ${all.toLocaleString("en-IN")} records…`, duration: 0 }));
+        }
+        if (list.length === 0) {
+          message.info({ key, content: "There are no records to download for the current filters." });
+          return;
+        }
+        const start = type === "Page" ? offset : 0;
+        const cols = visibleColumns.filter((c) => c.key !== "action").map((c) => ({
+          key: c.key,
+          title: c.title,
+          kind: c.excel?.kind ?? (c.key === "sno" ? "int" as const : "text" as const),
+          value: (row: T, i: number) => (c.excel?.value ? c.excel.value(row) : cellText(c, row, start + i)),
+        }));
+        const bytes = mod.workbookBytes(excel.module, cols, list);
+        mod.saveFile(bytes, mod.exportFileName(excel.module, type));
+        message.success({ key, content: `Downloaded ${list.length.toLocaleString("en-IN")} record${list.length === 1 ? "" : "s"} to Excel.` });
+      } catch (e) {
+        message.error({ key, content: e instanceof mod.ExportError ? e.message : `The download failed: ${errorMessage(e)}`, duration: 6 });
+      }
+    } catch (e) {
+      message.error({ key, content: `The download could not start: ${errorMessage(e)}` });
+    } finally {
+      setExporting(null);
+    }
+  }
+
+  const excelButtons = excel && (
+    <Space wrap size={8}>
+      <Tooltip title="The rows on this page, with the columns shown">
+        <Button icon={<FileExcelOutlined />} loading={exporting === "Page"} disabled={exporting !== null || loading}
+          onClick={() => download("Page")}>Download Page</Button>
+      </Tooltip>
+      <Tooltip title="Every row matching the filters, with the columns shown">
+        <Button icon={<FileExcelOutlined />} loading={exporting === "All"} disabled={exporting !== null || loading}
+          onClick={() => download("All")}>Download All</Button>
+      </Tooltip>
+      <Button icon={<PrinterOutlined />} onClick={printTable}>Print</Button>
+    </Space>
+  );
 
   function exportCsv() {
     const cols = visibleColumns.filter((c) => c.key !== "action");
@@ -255,6 +368,54 @@ export function DataTable<T extends object>({
     </div>
   );
 
+  const paginate = (q: QueryState) => {
+    onQueryChange(q);
+    bodyRef.current?.scrollTo?.({ top: 0 });
+  };
+
+  const filterToggle = filterPanel && (
+    <Badge count={filterPanel.activeCount} size="small" color="#0f766e" offset={[-4, 2]}>
+      <Button icon={<FilterOutlined />} onClick={() => filterPanel.onOpenChange(!filterPanel.open)}>
+        Filters {filterPanel.open ? <UpOutlined style={{ fontSize: 10 }} /> : <DownOutlined style={{ fontSize: 10 }} />}
+      </Button>
+    </Badge>
+  );
+
+  /** Paged mode: the filter area. Its top row (always shown) holds the Excel downloads;
+   *  the fields and the Search / Reset buttons fold away. */
+  const filterArea = paged && (filterPanel || excel) && (
+    <div style={{ border: "1px solid #E7EBE8", borderRadius: 10, background: "#FAFCFB", marginBottom: 14 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8, padding: "8px 12px" }}>
+        <Space wrap size={8}>
+          {filterToggle}
+          {filterPanel && filterPanel.activeCount > 0 && (
+            <span style={{ color: "#5B6B63", fontSize: 12 }}>
+              {filterPanel.activeCount} filter{filterPanel.activeCount === 1 ? "" : "s"} applied
+            </span>
+          )}
+        </Space>
+        {excelButtons}
+      </div>
+      {filterPanel?.open && (
+        <form
+          style={{ borderTop: "1px solid #E7EBE8", padding: "12px 12px 4px" }}
+          onSubmit={(e) => { e.preventDefault(); filterPanel.onSearch(); }}
+        >
+          {filterPanel.content}
+          <Space style={{ margin: "4px 0 10px" }}>
+            <Button type="primary" htmlType="submit" icon={<SearchOutlined />}>Search</Button>
+            <Button icon={<ReloadOutlined />} onClick={filterPanel.onReset}>Reset</Button>
+          </Space>
+        </form>
+      )}
+    </div>
+  );
+
+  const filtered = (filterPanel?.activeCount ?? 0) > 0 || search.trim() !== "";
+  const emptyMessage = emptyText ?? (filtered
+    ? "No records match the current search and filters. Change or reset the filters to see more."
+    : "No records yet.");
+
   return (
     <div>
       <div
@@ -268,20 +429,22 @@ export function DataTable<T extends object>({
         }}
       >
         <Space wrap>
-          <Dropdown
-            trigger={["click"]}
-            placement="bottomLeft"
-            menu={{
-              items: [
-                { key: "print", icon: <PrinterOutlined />, label: "Print", onClick: printTable },
-                { key: "csv", icon: <DownloadOutlined />, label: "Export CSV (Excel)", onClick: exportCsv },
-              ],
-            }}
-          >
-            <Button icon={<DownloadOutlined />}>
-              Export <DownOutlined style={{ fontSize: 10 }} />
-            </Button>
-          </Dropdown>
+          {!excel && (
+            <Dropdown
+              trigger={["click"]}
+              placement="bottomLeft"
+              menu={{
+                items: [
+                  { key: "print", icon: <PrinterOutlined />, label: "Print", onClick: printTable },
+                  { key: "csv", icon: <DownloadOutlined />, label: "Export CSV (Excel)", onClick: exportCsv },
+                ],
+              }}
+            >
+              <Button icon={<DownloadOutlined />}>
+                Export <DownOutlined style={{ fontSize: 10 }} />
+              </Button>
+            </Dropdown>
+          )}
           <Dropdown
             dropdownRender={() => columnChooser}
             trigger={["click"]}
@@ -305,26 +468,45 @@ export function DataTable<T extends object>({
             allowClear
             prefix={<SearchOutlined style={{ color: "#94a3b8" }} />}
             placeholder={searchPlaceholder}
-            defaultValue={search}
-            onChange={(e) => { if (!e.target.value) onSearchChange(""); }}
-            onPressEnter={(e) => onSearchChange((e.target as HTMLInputElement).value)}
+            value={draftSearch}
+            onChange={(e) => {
+              setDraftSearch(e.target.value);
+              if (!e.target.value) onSearchChange("");
+            }}
+            onPressEnter={() => onSearchChange(draftSearch.trim())}
             style={{ width: 280 }}
           />
           {rightToolbar}
         </Space>
       </div>
 
+      {filterArea}
+
       <div ref={wrapRef}>
         <Table<T>
           rowKey={rowKey}
           columns={antColumns}
           dataSource={rows}
-          loading={loading && query.page <= 1}
+          loading={paged ? loading : loading && query.page <= 1}
           size="middle"
           scroll={{ x: "max-content", y: scrollY }}
-          pagination={false}
+          locale={{ emptyText: loading ? " " : emptyMessage }}
+          pagination={
+            paged
+              ? {
+                  current: query.page,
+                  pageSize: query.pageSize,
+                  total,
+                  showSizeChanger: true,
+                  pageSizeOptions: pageSizes!.map(String),
+                  showTotal: (t, [from, to]) =>
+                    `${from.toLocaleString("en-IN")}–${to.toLocaleString("en-IN")} of ${t.toLocaleString("en-IN")} record${t === 1 ? "" : "s"}`,
+                  position: ["bottomRight"],
+                }
+              : false
+          }
           footer={
-            total > 0
+            !paged && total > 0
               ? () => (
                   <div style={{ textAlign: "center", color: "#7C8A83", fontSize: 12 }}>
                     {rows.length >= total
@@ -336,11 +518,21 @@ export function DataTable<T extends object>({
                 )
               : undefined
           }
-          onChange={(_pag, _filters, sorter) => {
+          onChange={(pag, _filters, sorter, extra) => {
+            if (paged) {
+              if (extra.action === "paginate") {
+                const size = pag.pageSize ?? query.pageSize;
+                // A new page size starts again at page 1.
+                paginate({ ...query, pageSize: size, page: size !== query.pageSize ? 1 : pag.current ?? 1 });
+                return;
+              }
+              if (extra.action !== "sort") return;
+            }
             const s = Array.isArray(sorter) ? sorter[0] : sorter;
             const sortBy = s?.order ? String(s.columnKey ?? "") : undefined;
             const sortDir = s?.order ? (s.order === "ascend" ? "asc" : "desc") : undefined;
-            onQueryChange({ page: 1, pageSize: BATCH, sortBy, sortDir });
+            if (paged) paginate({ page: 1, pageSize: query.pageSize, sortBy, sortDir });
+            else onQueryChange({ page: 1, pageSize: BATCH, sortBy, sortDir });
           }}
         />
       </div>

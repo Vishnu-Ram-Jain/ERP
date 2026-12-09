@@ -311,7 +311,6 @@ export function SubcategoryPage() {
     { title: "Min Discount", dataIndex: "min_discount" },
     { title: "Max Discount", dataIndex: "max_discount" },
     { title: "Tag Prefix", dataIndex: "tag_prefix" },
-    { title: "Short Code", dataIndex: "short_code" },
     { title: "Description", dataIndex: "description", render: (v) => v || "-" },
   ];
   return (

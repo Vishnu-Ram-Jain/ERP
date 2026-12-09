@@ -49,6 +49,7 @@ from app.modules.purchases.models import (
     Purchase,
     PurchaseChangeLog,
     PurchaseItem,
+    PurchasePayment,
 )
 from app.modules.taxes.models import Tax
 
@@ -144,7 +145,11 @@ _FK_MODELS = {
 
 
 def label(field: str) -> str:
-    return _LABEL.get(field, field.replace("_", " ").title())
+    """A column name made readable ("tds_slab_pct" -> "Tds Slab Pct"); a field already
+    written as a label (e.g. "Payment (UPI)") is kept as it is."""
+    if field in _LABEL or " " not in field:
+        return _LABEL.get(field, field.replace("_", " ").title())
+    return field
 
 
 def _norm(v) -> str:
@@ -593,6 +598,14 @@ def prepare_inputs(purchase: Purchase, data) -> None:
         # new purchase never takes the column's historical default.
         data.bill_value_by = ""
         purchase.bill_value_by = ""
+        # Round Off is deducted, so it is entered as 0 or more (2026-12-09). A negative value a
+        # purchase already holds (sign converted by migration e5c1a7d3f9b2: it increased the
+        # total) is kept while unchanged, so no posted figure changes silently.
+        held = money(purchase.round_off or 0) if purchase.id is not None else Decimal("0")
+        if money(data.round_off) < 0 and money(data.round_off) != held:
+            problems.append(f"Round Off cannot be negative ({money(data.round_off)}): it is deducted from "
+                            "the monetary settlement, so enter the amount to take off (e.g. 0.43 turns "
+                            "15000.43 into 15000.00)")
         for n, src in enumerate(data.items, start=1):
             if src.tax_id is not None:
                 problems.append(f"Row {n}: line Tax is no longer used — tax is calculated once for "
@@ -699,10 +712,8 @@ def settlement_problems(purchase: Purchase) -> list[str]:
                 f"{pricing.PURE_WT_CHARGES_AS_WT} cannot include Piece lines (line {', '.join(not_gm)}): "
                 "a Piece line has no Rate/Grm to convert its value to weight. Enter them in a separate "
                 "purchase or choose another Txn Adjust Type")
-        for it in lines:
-            if it.transaction_type == pricing.GM and pricing.line_charges(it) > 0 and money(it.rate_per_gram) <= 0:
-                problems.append(f"Line {it.line_no}: Rate/Grm must be greater than 0 to convert its "
-                                f"charges ({pricing.line_charges(it)}) to weight")
+        # A weight line's Rate/Grm, which converts its charges to weight, is required on every
+        # weight line (rate_per_gram_problems).
     if adj == pricing.BILL_VALUE and pricing.tax_selected(purchase):
         problems.append("Bill Value does not carry purchase tax: choose Bill Value With Tax, or clear Tax Details")
     if adj == pricing.BILL_VALUE_WITH_TAX and not pricing.tax_is_complete(purchase):
@@ -715,7 +726,7 @@ def settlement_problems(purchase: Purchase) -> list[str]:
 
 
 def tds_problems(purchase: Purchase) -> list[str]:
-    """TDS is deducted only from the monetary settlement (Total Cost + Tax + TCS + Round
+    """TDS is deducted only from the monetary settlement (Total Cost + Tax + TCS - Round
     Off), never from metal: it must be 0 without a monetary settlement and can never be
     more than it (so Net Payable is never negative)."""
     tds = money(purchase.tds_amount)
@@ -812,10 +823,226 @@ SUPPORTED_BILL_VALUE_BY = frozenset({
 })
 
 
-async def posted_state_problems(session: AsyncSession, purchase: Purchase) -> list[str]:
+# Received Metal Details: every line needs these to be posted or amended (a draft may be
+# incomplete). Category and Subcategory are LINE_IDENTITY fields (locked once tagged).
+LINE_REQUIRED = (("category_id", "Category"), ("subcategory_id", "Subcategory"), ("section_id", "Section"))
+SUBCATEGORY_MASTER = "Products > Master Data > Subcategory"
+
+
+async def _has_subcategories(session: AsyncSession, category_id: int) -> bool:
+    """Whether any subcategory can be chosen for this Category: one of its own, or one not
+    tied to any Category (the form offers those for every Category)."""
+    found = await session.execute(
+        select(ProductSubcategory.id).where(
+            ProductSubcategory.is_deleted.is_(False),
+            or_(ProductSubcategory.category_id == category_id, ProductSubcategory.category_id.is_(None)),
+        ).limit(1)
+    )
+    return found.first() is not None
+
+
+def rate_per_gram_problems(lines) -> list[str]:
+    """ERP-DEV-009/010 (owner decision 2026-12-09), settlement rules only, posting and every
+    amendment: every weight line (any line that is not a Piece line) needs a Rate/Grm greater
+    than 0, and all of them must carry the SAME Rate/Grm (compared as Decimals), which the
+    Purchase List shows as the purchase's Metal Rate. Piece lines have no Rate/Grm and are
+    exempt. A draft may still be saved without them; historical purchases are not checked."""
+    weight = [it for it in lines if it.transaction_type != pricing.PIECE]
+    problems = [f"Line {it.line_no}: Rate/Grm is required on a weight line (enter a value greater than 0)"
+                for it in weight if money(it.rate_per_gram) <= 0]
+    rated = [it for it in weight if money(it.rate_per_gram) > 0]
+    if len({money(it.rate_per_gram) for it in rated}) > 1:
+        rates = ", ".join(f"line {it.line_no} {money(it.rate_per_gram)}" for it in rated)
+        problems.append(f"All weight lines must have the same Rate/Grm ({rates}): enter one Rate/Grm "
+                        "for the purchase, or record lines at another rate in a separate purchase")
+    return problems
+
+
+async def line_classification_problems(
+    session: AsyncSession, purchase: Purchase, tagged: dict[int, tuple[int, Decimal]] | None = None,
+) -> list[str]:
+    """Every line of a posted purchase needs a Category, a Subcategory belonging to that
+    Category, and a Section. Checked when posting and on every amendment
+    (``posted_state_problems``); a draft may still be saved without them.
+
+    The one exception: once pieces are tagged from a line, its Category and Subcategory are
+    locked (``LINE_IDENTITY``; ``reconcile`` refuses any change), so a historical tagged line
+    posted without one can never be corrected. That missing, unchanged, locked field is not
+    reported, and neither is the Category/Subcategory match of such a line. Section is never
+    locked, so it is always required. New and untagged lines get no exception."""
+    tagged = tagged or {}
+    problems: list[str] = []
+    for it in purchase.active_items:
+        locked = it.id is not None and tagged.get(it.id, (0, _ZERO))[0] > 0
+        for f, name in LINE_REQUIRED:
+            if getattr(it, f) or (locked and f in LINE_IDENTITY):
+                continue
+            problem = f"Line {it.line_no}: {name} is required"
+            if f == "subcategory_id" and it.category_id and not await _has_subcategories(session, it.category_id):
+                category = await session.get(ProductCategory, it.category_id)
+                problem += (f" (Category '{category.name if category else it.category_id}' has no subcategories: "
+                            f"add one under {SUBCATEGORY_MASTER})")
+            problems.append(problem)
+        if not locked and it.category_id and it.subcategory_id:
+            sub = await session.get(ProductSubcategory, it.subcategory_id)
+            if sub is not None and sub.category_id is not None and sub.category_id != it.category_id:
+                problems.append(f"Line {it.line_no}: Subcategory '{sub.name}' does not belong to the selected Category")
+    return problems
+
+
+# ---------------------------------------------------------------- split payments
+# A Cash and Carry purchase records how it was paid as one row per mode (Cash / Bank
+# Transfer / UPI / Cheque). To be posted or amended, the rows must add up exactly to its
+# Net Payable (after TDS); Net Payable 0 needs none. Credit purchases keep their single
+# Payment Mode. Owner decision 2026-12-08; no calculation or ledger change.
+PAYMENT_LABEL = "Payment"
+
+
+def _amount(v) -> str:
+    return f"{money(v):.2f}"
+
+
+def _payment_text(mode: str, amount, reference: str = "") -> str:
+    return f"{mode} {_amount(amount)}" + (f" (ref {reference})" if reference else "")
+
+
+def payment_summary(rows) -> str:
+    """``purchases.payment_mode`` of a Cash and Carry purchase: its one mode, "Split" for
+    two or more, "" for none."""
+    if not rows:
+        return ""
+    return rows[0].mode if len(rows) == 1 else pricing.SPLIT_PAYMENT
+
+
+def prepare_payment_inputs(purchase: Purchase, data) -> None:
+    """Before ``reconcile``: the Payment Mode a client sends for a Cash and Carry purchase is
+    ignored (it is derived from the payment rows by ``reconcile_payments``), so a stale value
+    can never be saved. A Credit purchase has no Payment Mode: it is saved blank, whatever a
+    client sends (owner decision 2026-12-09, ERP-DEV-007/008); an amendment that clears a
+    mode recorded earlier writes that change to the history like any other field."""
+    if data.business_model == pricing.CASH_AND_CARRY:
+        data.payment_mode = purchase.payment_mode or ""
+    elif data.business_model == pricing.CREDIT:
+        data.payment_mode = ""
+
+
+def reconcile_payments(purchase: Purchase, data, *, previous_business_model: str | None,
+                       actor: int | None) -> list[Change]:
+    """Apply ``data.payments`` to the purchase's payment rows, AFTER ``reconcile`` (so the
+    Business Model is the new one). Every save: modes from ``pricing.PAYMENT_MODES``, each
+    at most once, amounts >= 0 (schema), payments only on Cash and Carry. Rows are matched by
+    mode: updated in place, added, or soft-deleted; never recreated. Sums are a posting rule
+    (``payment_problems``), so a draft may be incomplete.
+
+    ``data.payments`` None keeps the stored rows. A Credit purchase may not keep rows: the
+    client must send [] to remove them, so switching to Credit never drops payments silently."""
+    cash_and_carry = purchase.business_model == pricing.CASH_AND_CARRY
+    active = {p.mode: p for p in purchase.active_payments}
+    sent = data.payments
+    if not cash_and_carry:
+        if sent:
+            raise ValidationError("Payments can be recorded only for Cash and Carry purchases "
+                                  "(a Credit purchase keeps a single Payment Mode).")
+        if sent is None and active:
+            listed = ", ".join(_payment_text(m, p.amount) for m, p in active.items())
+            raise ValidationError(f"A Credit purchase cannot keep split payments: remove the payments "
+                                  f"({listed}) before switching to Credit.")
+    changes: list[Change] = []
+    if sent is not None:
+        problems: list[str] = []
+        seen: set[str] = set()
+        for n, p in enumerate(sent, start=1):
+            if p.mode not in pricing.PAYMENT_MODES:
+                problems.append(f"Payment {n}: '{p.mode}' is not a Cash and Carry payment mode "
+                                f"(choose {', '.join(pricing.PAYMENT_MODES[:-1])} or {pricing.PAYMENT_MODES[-1]})")
+            elif p.mode in seen:
+                problems.append(f"{p.mode} is listed twice: each payment mode can be used once")
+            seen.add(p.mode)
+        if problems:
+            raise ValidationError("Invalid payments: " + "; ".join(problems) + ".")
+        now = dt.datetime.now(dt.timezone.utc)
+        next_no = max((p.line_no for p in purchase.payments), default=0)
+        for p in sent:
+            row = active.get(p.mode)
+            field = f"{PAYMENT_LABEL} ({p.mode})"
+            if row is None:
+                next_no += 1
+                purchase.payments.append(PurchasePayment(
+                    line_no=next_no, mode=p.mode, amount=p.amount, reference=p.reference,
+                    created_by=actor, updated_by=actor))
+                changes.append(Change(field, "", _payment_text(p.mode, p.amount, p.reference), "add_payment"))
+                continue
+            if money(row.amount) != money(p.amount):
+                changes.append(Change(field, _amount(row.amount), _amount(p.amount)))
+                row.amount, row.updated_by = p.amount, actor
+            if (row.reference or "") != p.reference:
+                changes.append(Change(f"{field} reference", row.reference or "", p.reference))
+                row.reference, row.updated_by = p.reference, actor
+        for mode, row in active.items():
+            if mode not in seen:
+                row.is_deleted, row.deleted_at, row.updated_by = True, now, actor
+                changes.append(Change(f"{PAYMENT_LABEL} ({mode})",
+                                      _payment_text(mode, row.amount, row.reference), "removed", "remove_payment"))
+    switched_in = cash_and_carry and previous_business_model != pricing.CASH_AND_CARRY
+    if cash_and_carry and (changes or switched_in):
+        summary = payment_summary(purchase.active_payments)
+        if _norm(purchase.payment_mode) != summary:
+            changes.append(Change("payment_mode", purchase.payment_mode or "", summary))
+            purchase.payment_mode = summary
+    return changes
+
+
+def payment_problems(purchase: Purchase) -> list[str]:
+    """Posting and every amendment (``posted_state_problems``): a Cash and Carry purchase's
+    payments are each > 0 and add up exactly to its Net Payable; Net Payable 0 needs none
+    (a negative one is refused, though the settlement rules already prevent it)."""
+    if purchase.business_model != pricing.CASH_AND_CARRY:
+        return []
+    net = money(purchase.pay_amount)
+    rows = purchase.active_payments
+    if net < 0:
+        return [f"Net Payable ({_amount(net)}) cannot be negative"]
+    problems = [f"Payment {n} ({p.mode}): amount must be greater than 0"
+                for n, p in enumerate(rows, start=1) if money(p.amount) <= 0]
+    total = money(sum((money(p.amount) for p in rows), _ZERO))
+    if net == 0:
+        if rows:
+            problems.append("No payments are needed: Net Payable is 0.00. Remove the payment rows")
+        return problems
+    if total != net:
+        diff = net - total
+        problems.append(f"Payments total {_amount(total)} but Net Payable is {_amount(net)}: "
+                        + (f"{_amount(diff)} still to be paid" if diff > 0 else f"{_amount(-diff)} overpaid"))
+    return problems
+
+
+def payment_state(purchase: Purchase) -> dict[str, object]:
+    """Payment figures for the purchase detail (see ``schemas.PurchaseDetail``)."""
+    rows = purchase.active_payments
+    total = money(sum((money(p.amount) for p in rows), _ZERO))
+    net = money(purchase.pay_amount)
+    if purchase.business_model != pricing.CASH_AND_CARRY:
+        status = "not_applicable"
+    elif net == 0 and not rows:
+        status = "not_required"
+    else:
+        status = "complete" if total == net else ("incomplete" if total < net else "overpaid")
+    recorded = (purchase.payment_mode or "").strip()
+    return {
+        "payments_total": total, "payment_balance": money(net - total), "payment_status": status,
+        "recorded_payment_mode": recorded if purchase.business_model == pricing.CASH_AND_CARRY
+        and not rows and recorded else None,
+    }
+
+
+async def posted_state_problems(
+    session: AsyncSession, purchase: Purchase, tagged: dict[int, tuple[int, Decimal]] | None = None,
+) -> list[str]:
     """Every rule a POSTED purchase must satisfy, checked on its current (in-memory)
     state with derived figures already recomputed. Shared by posting and amendment, so
-    an amendment can never leave a posted purchase in a state posting would refuse."""
+    an amendment can never leave a posted purchase in a state posting would refuse.
+    ``tagged`` (amendments) is what is tagged from each line, for the locked-field exception
+    of ``line_classification_problems``."""
     problems: list[str] = []
     if not purchase.dealer_id:
         problems.append("Dealer is required")
@@ -827,6 +1054,7 @@ async def posted_state_problems(session: AsyncSession, purchase: Purchase) -> li
         problems.append("Transaction Date is required")
     if purchase.credit_date is None:
         problems.append("Credit Date is required")
+    problems.extend(payment_problems(purchase))
     lines = purchase.active_items
     if not lines:
         problems.append("At least one purchase line is required")
@@ -844,8 +1072,6 @@ async def posted_state_problems(session: AsyncSession, purchase: Purchase) -> li
             if Decimal(it.purity or 0) <= 0:
                 problems.append(f"Line {it.line_no}: Purity % is required")
         problems.extend(pricing.line_pricing_problems(it))
-        if not it.category_id:
-            problems.append(f"Line {it.line_no}: Category is required")
         if Decimal(it.net_wt or 0) > Decimal(it.gross_wt or 0):
             problems.append(f"Line {it.line_no}: Net Wt cannot be more than Gross Wt")
         if Decimal(it.purity or 0) > 100:
@@ -857,9 +1083,11 @@ async def posted_state_problems(session: AsyncSession, purchase: Purchase) -> li
             hsn = await session.get(HsnCode, it.hsn_id)
             if hsn is not None and hsn.product_type_id not in (None, purchase.product_type_id):
                 problems.append(f"Line {it.line_no}: HSN does not belong to the selected Product Type")
+    problems.extend(await line_classification_problems(session, purchase, tagged))
     # The stored value was checked when it was saved; a historical legacy type stays valid.
     problems.extend(pricing.adjust_type_problems(purchase, kept=purchase.txn_adjust_type))
     if purchase.is_settlement:
+        problems.extend(rate_per_gram_problems(lines))
         problems.extend(settlement_problems(purchase))
         problems.extend(await tax_selection_problems(session, purchase, posting=True))
         if Decimal(purchase.total_with_tax or 0) < 0:
@@ -901,12 +1129,14 @@ async def validate_for_posting(session: AsyncSession, purchase: Purchase) -> Non
         raise ValidationError("Cannot post this purchase: " + "; ".join(problems) + ".")
 
 
-async def validate_amended_state(session: AsyncSession, purchase: Purchase) -> None:
+async def validate_amended_state(
+    session: AsyncSession, purchase: Purchase, tagged: dict[int, tuple[int, Decimal]] | None = None,
+) -> None:
     """The purchase as it WOULD BE after the amendment (lines reconciled, figures
     recomputed, nothing logged or propagated yet) must still be a valid posted
     purchase. Raising here leaves nothing behind: the caller's transaction is never
     committed, so the purchase, its lines, its pieces and its history stay as they were."""
-    problems = await posted_state_problems(session, purchase)
+    problems = await posted_state_problems(session, purchase, tagged)
     if problems:
         raise ValidationError("Cannot amend this purchase: " + "; ".join(problems) + ".")
 

@@ -76,6 +76,7 @@ async def list_customers(
         "customer_type": type_alias.label,
         "enroll_date": Customer.enroll_date,
         "referral_count": Customer.referral_count,
+        "city": Customer.city,
     }
     stmt = apply_list_query(
         stmt,
@@ -84,6 +85,7 @@ async def list_customers(
         search_fields=["name", "mobile", "email", "code"],
         filters=filters,
         default_sort=Customer.enroll_date.desc(),
+        tiebreak=Customer.id,
     )
     result = await paginate(session, stmt, params.page, params.page_size)
     names = await _created_by_names(session, result.items)

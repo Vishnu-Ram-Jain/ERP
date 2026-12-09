@@ -156,10 +156,10 @@ export function DealerFormPage() {
 
         <Card title="Opening Balance" style={{ marginBottom: 16 }}>
           <Row gutter={16}>
-            <Col xs={24} md={6}><Form.Item name="cr_dr_value_type" label="CR/DR Value Type"><Select options={crdrOptions} /></Form.Item></Col>
-            <Col xs={24} md={6}><Form.Item name="value_amount" label="Value"><InputNumber style={{ width: "100%" }} min={0} prefix="₹" /></Form.Item></Col>
-            <Col xs={24} md={6}><Form.Item name="cr_dr_metal_type" label="CR/DR Metal Type"><Select options={crdrOptions} /></Form.Item></Col>
-            <Col xs={24} md={6}><Form.Item name="metal_amount" label="Metal (gm)"><InputNumber style={{ width: "100%" }} min={0} /></Form.Item></Col>
+            <Col xs={24} md={6}><Form.Item name="cr_dr_value_type" label="Opening Balance CR/DR (Value)"><Select options={crdrOptions} /></Form.Item></Col>
+            <Col xs={24} md={6}><Form.Item name="value_amount" label="Opening Balance Value"><InputNumber style={{ width: "100%" }} min={0} prefix="₹" /></Form.Item></Col>
+            <Col xs={24} md={6}><Form.Item name="cr_dr_metal_type" label="Opening Balance CR/DR (Metal)"><Select options={crdrOptions} /></Form.Item></Col>
+            <Col xs={24} md={6}><Form.Item name="metal_amount" label="Opening Balance Metal (gm)"><InputNumber style={{ width: "100%" }} min={0} /></Form.Item></Col>
             <Col xs={24} md={6}><Form.Item name="min_credit_value" label="Min Credit Value"><InputNumber style={{ width: "100%" }} min={0} prefix="₹" /></Form.Item></Col>
             <Col xs={24} md={6}><Form.Item name="max_credit_value" label="Max Credit Value"><InputNumber style={{ width: "100%" }} min={0} prefix="₹" /></Form.Item></Col>
             <Col xs={24} md={6}><Form.Item name="min_debit_value" label="Min Debit Value"><InputNumber style={{ width: "100%" }} min={0} prefix="₹" /></Form.Item></Col>
