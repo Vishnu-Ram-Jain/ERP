@@ -1,20 +1,20 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 import {
-  Alert, App, Button, Card, Col, Empty, Input, InputNumber, Modal, Row,
+  Alert, App, Button, Card, Col, Dropdown, Empty, InputNumber, Modal, Row,
   Select, Space, Table, Tag, Typography,
 } from "antd";
 import {
-  DeleteOutlined, EyeOutlined, PlusOutlined, RedoOutlined, SaveOutlined, SearchOutlined, TagsOutlined,
+  DeleteOutlined, DownOutlined, EyeOutlined, PlusOutlined, RedoOutlined, SaveOutlined, SearchOutlined, TagsOutlined,
 } from "@ant-design/icons";
 import dayjs from "dayjs";
 import { errorMessage } from "@/core/api";
 import { useAuth } from "@/core/auth";
 import { BRAND } from "@/theme";
 import { useLookup, LOOKUP } from "@/features/lookups/api";
-import { usePurities, useSections } from "@/features/products/api";
+import { useCategoryOptions, usePurities, useSections, useSubcategoryOptions } from "@/features/products/api";
 import {
-  fetchTagRequestStatus, newIdempotencyKey, useReceiptStatus, useTagItems,
+  fetchTagRequestStatus, newIdempotencyKey, suggestTaggablePurchases, useReceiptStatus, useTagItems,
   type ReceiptLine, type ReceiptStatus, type TagResult,
 } from "./api";
 import {
@@ -22,6 +22,8 @@ import {
   type IncompatibleAck, type PendingTagOperation, type TagPayload,
 } from "./tagOperations";
 import { checkTagQuantity } from "./tagQuantity";
+import { checkMultiTag, classProblem, saleMcProblem, subcategoriesFor, withCategory, type PieceClass } from "./tagRows";
+import { TypeAheadInput } from "@/components/TypeAheadInput";
 import { checkTagWeight } from "./tagWeight";
 import { failedDialogMessage, showFailed } from "@/components/failedDialogState";
 
@@ -31,8 +33,8 @@ import { failedDialogMessage, showFailed } from "@/components/failedDialogState"
  *  unavailable, tagging is refused (no weaker in-memory fallback). */
 const OPS_STORE = usableStorage(() => window.sessionStorage);
 const UNIDENTIFIED_TEXT =
-  "Tagging is blocked in this browser tab: it holds saved tagging data that cannot be attributed to a receipt "
-  + "line, so it cannot be checked or retried safely. Ask an administrator to confirm the receipt counts, then "
+  "Tagging is blocked in this browser tab: it holds saved tagging data that cannot be attributed to a purchase "
+  + "line, so it cannot be checked or retried safely. Ask an administrator to confirm the purchase counts, then "
   + "continue in a new browser tab (this one keeps the data unchanged).";
 const STORAGE_UNAVAILABLE =
   "Tagging is disabled in this browser window: it cannot save the tagging in progress, so a "
@@ -44,7 +46,7 @@ const INCOMPATIBLE_TEXT: Record<string, string> = {
   unsupported_version: "it was saved by a different version of this app",
   fingerprint_mismatch: "its saved request no longer matches its own check value",
   corrupt: "its saved data is damaged",
-  unidentified: "its saved data cannot be attributed to a receipt line",
+  unidentified: "its saved data cannot be attributed to a purchase line",
 };
 
 /** Short description of what an operation tags (for the recovery prompts). */
@@ -108,11 +110,23 @@ function ReadOnlyField({ label, value }: { label: string; value: ReactNode }) {
 
 /* -------- Item entry modal for one Category/Subcategory line -------- */
 /** Weight Details are captured per individual piece. */
-interface ItemRow {
+/** Tag: one row per piece. Multi-tag: one row of details for N pieces of the same weight. */
+type TagMode = "tag" | "multi";
+
+/** Category / Subcategory / Section of a piece default to the purchase line's (Phase 3, item 10). */
+const lineClass = (l: ReceiptLine | null): PieceClass => ({
+  category_id: l?.category_id ?? null,
+  subcategory_id: l?.subcategory_id ?? null,
+  section_id: l?.section_id ?? l?.section?.id ?? null,
+});
+
+interface ItemRow extends PieceClass {
   key: string;
   gross_wt: number;
   mc: number;
   mcType: string;
+  /** Sale MC, same MC Type as the Purchase MC (Phase 3, item 9). */
+  saleMc: number;
   wastage: number;
   wstType: string;
   piece_rate: number;
@@ -120,8 +134,9 @@ interface ItemRow {
   hmTaxPct: number;
 }
 
-function TagModal({ line, status, pendingOp, running, onRun, onAcknowledge, onCheckStatus, incompatibleAck, onAcknowledgeIncompatible, onClose }: {
+function TagModal({ line, mode, status, pendingOp, running, onRun, onAcknowledge, onCheckStatus, incompatibleAck, onAcknowledgeIncompatible, onClose }: {
   line: ReceiptLine | null;
+  mode: TagMode;
   status: ReceiptStatus;
   /** An earlier operation on this line whose outcome is not confirmed yet. */
   pendingOp: PendingTagOperation | null;
@@ -141,6 +156,9 @@ function TagModal({ line, status, pendingOp, running, onRun, onAcknowledge, onCh
   const { data: purities } = usePurities();
   const { data: sections } = useSections();
   const { data: inwardTypes } = useLookup(LOOKUP.inwardType);
+  const { data: categories } = useCategoryOptions();
+  const { data: subcategoryData } = useSubcategoryOptions();
+  const subs = subcategoryData ?? [];
 
   const pending = line?.pending_qty ?? 0;
   const lineId = line?.purchase_item_id ?? null;
@@ -160,7 +178,6 @@ function TagModal({ line, status, pendingOp, running, onRun, onAcknowledge, onCh
     ),
     [purities, line, status.product_type_id],
   );
-  const purityId = purityRow?.id ?? null;
   const sectionId = line?.section_id ?? line?.section?.id ?? null;
   const sectionName =
     line?.section?.name ?? (sections ?? []).find((x) => x.id === sectionId)?.name ?? "—";
@@ -181,8 +198,15 @@ function TagModal({ line, status, pendingOp, running, onRun, onAcknowledge, onCh
       piece_rate: (l?.piece_rate_units ?? "flat") === "flat" ? num(l?.piece_rate) : 0,
       hmCharge: 0,
       hmTaxPct: 0,
+      saleMc: 0,
+      ...lineClass(l),
     };
   };
+  // Piece line: one classification for the pieces tagged now. Multi-tag: the common row.
+  const [pieceClass, setPieceClass] = useState<PieceClass>(() => lineClass(line));
+  const [multiRow, setMultiRow] = useState<ItemRow>(() => newRow(line));
+  const [multiCount, setMultiCount] = useState<number | null>(null);
+  const [multiWeight, setMultiWeight] = useState<number | null>(null);
 
   // Fresh entry when the dialog opens for a line. Later refreshes of the receipt (e.g.
   // after a failed request) update the counts shown but keep what the user entered.
@@ -191,7 +215,11 @@ function TagModal({ line, status, pendingOp, running, onRun, onAcknowledge, onCh
     setRows(Array.from({ length: Math.min(3, Math.max(pending, 1)) }, () => newRow(line)));
     setQty(pending);
     setInwardTypeId(null);
-  }, [lineId, pendingOp?.key]);
+    setPieceClass(lineClass(line));
+    setMultiRow(newRow(line));
+    setMultiCount(pending);
+    setMultiWeight(null);
+  }, [lineId, pendingOp?.key, mode]);
 
   function setCell(key: string, patch: Partial<ItemRow>) {
     setRows((rs) => rs.map((r) => (r.key === key ? { ...r, ...patch } : r)));
@@ -208,6 +236,7 @@ function TagModal({ line, status, pendingOp, running, onRun, onAcknowledge, onCh
   const enteredG = useMemo(() => rows.reduce((s, r) => s + num(r.gross_wt), 0), [rows]);
   const overweight = !byPiece && !!line && !checkTagWeight(rows.map((r) => r.gross_wt), line.pending_g_wt).ok;
   const qtyCheck = checkTagQuantity(qty, pending);
+  const multiCheck = checkMultiTag(multiCount, multiWeight, pending, line?.pending_g_wt);
 
   async function save() {
     if (!line) return;
@@ -219,35 +248,74 @@ function TagModal({ line, status, pendingOp, running, onRun, onAcknowledge, onCh
       // tagging operation and no request.
       const check = checkTagQuantity(qty, pending);
       if (!check.ok) { message.error(check.message); return; }
+      const problem = classProblem(pieceClass, subs);
+      if (problem) { message.error(problem); return; }
       if (await onRun({
         receipt_no: status.receipt_no, purchase_item_id: line.purchase_item_id,
-        inward_type_id: inwardTypeId, quantity: check.quantity,
+        inward_type_id: inwardTypeId, quantity: check.quantity, ...pieceClass,
       })) onClose();
       return;
     }
-    if (rows.length > pending) { message.error(`Only ${pending} piece(s) pending.`); return; }
-    if (rows.some((r) => num(r.gross_wt) <= 0)) { message.error("Each piece needs a Gross Weight > 0."); return; }
+    // Multi-tag (Phase 3, item 11): one row of details for N pieces of the same weight,
+    // sent as ONE request (one item per piece) under one Idempotency-Key, so either every
+    // piece is tagged or none is.
+    const pieces: ItemRow[] = [];
+    if (mode === "multi") {
+      if (!multiCheck.ok) { message.error(multiCheck.message, 8); return; }
+      const problem = saleMcProblem(multiRow.saleMc) ?? classProblem(multiRow, subs);
+      if (problem) { message.error(problem); return; }
+      multiCheck.weights.forEach(() => pieces.push({ ...multiRow, gross_wt: multiWeight as number }));
+    } else {
+      if (rows.length > pending) { message.error(`Only ${pending} piece(s) pending.`); return; }
+      if (rows.some((r) => num(r.gross_wt) <= 0)) { message.error("Each piece needs a Gross Weight > 0."); return; }
+      const where = (i: number) => (rows.length > 1 ? `Piece ${i + 1}: ` : "");
+      const problem = rows
+        .map((r, i) => saleMcProblem(r.saleMc, where(i)) ?? classProblem(r, subs, where(i)))
+        .find((x) => x !== null);
+      if (problem) { message.error(problem); return; }
+      pieces.push(...rows);
+    }
     // GM-012: never more gross weight than the line has left (zero tolerance). Checked
     // before anything is stored or sent; the server enforces the same rule regardless.
-    const weight = checkTagWeight(rows.map((r) => r.gross_wt), line.pending_g_wt);
+    const weight = checkTagWeight(pieces.map((r) => r.gross_wt), line.pending_g_wt);
     if (!weight.ok) { if (!showFailed(weight.message)) message.error(weight.message, 8); return; }
-    {
-      const done = await onRun({
-        receipt_no: status.receipt_no, purchase_item_id: line.purchase_item_id,
-        product_type_id: status.product_type_id, category_id: line.category_id,
-        subcategory_id: line.subcategory_id, purity_id: purityId, section_id: sectionId,
-        inward_type_id: inwardTypeId,
-        items: rows.map((r) => ({
-          gross_wt: String(r.gross_wt),
-          mc: String(r.mc), mc_type: r.mcType,
-          wastage: String(r.wastage), wastage_type: r.wstType,
-          piece_rate: String(r.piece_rate),
-          hm_charge: String(r.hmCharge), hm_tax_pct: String(r.hmTaxPct),
-        })),
-      });
-      if (done) onClose();
-    }
+    const done = await onRun({
+      receipt_no: status.receipt_no, purchase_item_id: line.purchase_item_id,
+      inward_type_id: inwardTypeId,
+      items: pieces.map((r) => ({
+        gross_wt: String(r.gross_wt),
+        mc: String(r.mc), mc_type: r.mcType, sale_mc: String(r.saleMc),
+        wastage: String(r.wastage), wastage_type: r.wstType,
+        piece_rate: String(r.piece_rate),
+        hm_charge: String(r.hmCharge), hm_tax_pct: String(r.hmTaxPct),
+        category_id: r.category_id, subcategory_id: r.subcategory_id, section_id: r.section_id,
+      })),
+    });
+    if (done) onClose();
   }
+
+  // Category / Subcategory / Section pickers of one piece (or of the Multi-tag row).
+  const classPicker = (cls: PieceClass, onChange: (c: PieceClass) => void, part: keyof PieceClass, width: number | string = 140) => {
+    const common = { showSearch: true, optionFilterProp: "label", style: { width } };
+    if (part === "category_id") {
+      return <Select {...common} placeholder="Category" status={cls.category_id === null ? "error" : undefined}
+        value={cls.category_id ?? undefined} onChange={(v: number | undefined) => onChange(withCategory(cls, v ?? null, subs))}
+        options={(categories ?? []).map((c) => ({ value: c.id, label: c.name }))} />;
+    }
+    if (part === "subcategory_id") {
+      return <Select {...common} placeholder="Subcategory" status={cls.subcategory_id === null ? "error" : undefined}
+        value={cls.subcategory_id ?? undefined} onChange={(v: number | undefined) => onChange({ ...cls, subcategory_id: v ?? null })}
+        options={subcategoriesFor(subs, cls.category_id).map((x) => ({ value: x.id, label: x.name }))} />;
+    }
+    return <Select {...common} placeholder="Section" status={cls.section_id === null ? "error" : undefined}
+      value={cls.section_id ?? undefined} onChange={(v: number | undefined) => onChange({ ...cls, section_id: v ?? null })}
+      options={(sections ?? []).map((x) => ({ value: x.id, label: x.name }))} />;
+  };
+  const lbl = (t: string) => <label style={{ fontSize: 12, color: "#475569", display: "block" }}>{t}</label>;
+  const mInput = (key: keyof ItemRow, step = 1, disabled = false) => (
+    <InputNumber min={0} step={step} disabled={disabled} style={{ width: "100%" }} value={multiRow[key] as number}
+      onChange={(v) => setMultiRow((m) => ({ ...m, [key]: num(v) }))} />
+  );
 
   const nInput = (r: ItemRow, key: keyof ItemRow, width = 78, step = 1) => (
     <InputNumber min={0} step={step} style={{ width }} value={r[key] as number} onChange={(v) => setCell(r.key, { [key]: num(v) } as Partial<ItemRow>)} />
@@ -257,22 +325,28 @@ function TagModal({ line, status, pendingOp, running, onRun, onAcknowledge, onCh
   const cols = [
     { title: "#", width: 40, render: (_v: unknown, _r: ItemRow, i: number) => i + 1 },
     { title: "G.Wt *", width: 96, render: (_v: unknown, r: ItemRow) => nInput(r, "gross_wt", 88, 0.001) },
-    { title: "MC", width: 84, render: (_v: unknown, r: ItemRow) => nInput(r, "mc", 76) },
+    { title: "Purchase MC", width: 96, render: (_v: unknown, r: ItemRow) => nInput(r, "mc", 88) },
     { title: "MC Type", width: 88, render: (_v: unknown, r: ItemRow) => <Select style={{ width: 80 }} value={r.mcType} onChange={(v) => setCell(r.key, { mcType: v })} options={["/gm", "/pcs"].map((x) => ({ value: x, label: x }))} /> },
     { title: "Net MC", width: 84, align: "right" as const, render: (_v: unknown, r: ItemRow) => money(netMc(r)) },
+    { title: "Sale MC *", width: 92, render: (_v: unknown, r: ItemRow) => nInput(r, "saleMc", 84) },
     { title: "Wst", width: 76, render: (_v: unknown, r: ItemRow) => nInput(r, "wastage", 68) },
     { title: "Wst Type", width: 84, render: (_v: unknown, r: ItemRow) => <Select style={{ width: 76 }} value={r.wstType} onChange={(v) => setCell(r.key, { wstType: v })} options={["%", "/gm", "/pcs"].map((x) => ({ value: x, label: x }))} /> },
     { title: "Net Wst", width: 80, align: "right" as const, render: (_v: unknown, r: ItemRow) => wt(netWst(r)) },
     { title: "Piece Rate", width: 96, render: (_v: unknown, r: ItemRow) => nInput(r, "piece_rate", 88) },
     { title: "H/M Charge", width: 100, render: (_v: unknown, r: ItemRow) => nInput(r, "hmCharge", 88) },
     { title: "H/M Tax (%)", width: 100, render: (_v: unknown, r: ItemRow) => <InputNumber min={0} max={100} disabled={num(r.hmCharge) <= 0} style={{ width: 88 }} value={r.hmTaxPct} onChange={(v) => setCell(r.key, { hmTaxPct: num(v) })} /> },
+    { title: "Category *", width: 150, render: (_v: unknown, r: ItemRow) => classPicker(r, (c) => setCell(r.key, c), "category_id") },
+    { title: "Subcategory *", width: 150, render: (_v: unknown, r: ItemRow) => classPicker(r, (c) => setCell(r.key, c), "subcategory_id") },
+    { title: "Section *", width: 140, render: (_v: unknown, r: ItemRow) => classPicker(r, (c) => setCell(r.key, c), "section_id", 130) },
     { title: "", width: 44, fixed: "right" as const, render: (_v: unknown, r: ItemRow) => <Button size="small" danger icon={<DeleteOutlined />} onClick={() => removeRow(r.key)} /> },
   ];
 
-  const title = line ? `${line.subcategory?.name || line.category?.name || "Item"} — tag pending pieces` : "";
+  const title = line
+    ? `${line.subcategory?.name || line.category?.name || "Item"} — ${mode === "multi" ? "Multi-tag" : "tag"} pending pieces`
+    : "";
 
   return (
-    <Modal open={Boolean(line)} onCancel={onClose} width={1040} title={title} okText="Save"
+    <Modal open={Boolean(line)} onCancel={onClose} width={mode === "multi" || byPiece ? 1040 : 1280} title={title} okText="Save"
       footer={[
         <Button key="cancel" onClick={onClose}>{pendingOp ? "Close" : "Cancel"}</Button>,
         // Read-only recovery for an unresolved or unreadable request that has a usable key.
@@ -319,6 +393,11 @@ function TagModal({ line, status, pendingOp, running, onRun, onAcknowledge, onCh
             <span style={{ color: "#94a3b8" }}>|</span>
             {byPiece ? (
               <span>Tagging now: <b>{qtyCheck.ok ? qtyCheck.quantity : "—"}</b> piece(s)</span>
+            ) : mode === "multi" ? (
+              <span style={multiCheck.ok || multiWeight === null ? undefined : { color: "#D32F2F" }}>
+                Multi-tag: <b>{multiCheck.ok ? multiCheck.count : "—"}</b> piece(s),{" "}
+                <b>{multiCheck.ok ? wt(multiCheck.count * num(multiWeight)) : "—"}</b> g / Pending {wt(line.pending_g_wt)}
+              </span>
             ) : (
               <>
                 <span>Entering: <b>{rows.length}</b></span>
@@ -334,11 +413,11 @@ function TagModal({ line, status, pendingOp, running, onRun, onAcknowledge, onCh
           <Card size="small" title="Product Details" style={{ marginBottom: 12, borderLeft: `3px solid ${BRAND.primary}` }}>
             <Row gutter={[12, 10]}>
               <Col xs={12} md={4}><ReadOnlyField label="Product Type" value={status.product_type?.label ?? "—"} /></Col>
-              <Col xs={12} md={5}><ReadOnlyField label="Category" value={line.category?.name ?? "—"} /></Col>
-              <Col xs={12} md={5}><ReadOnlyField label="Subcategory" value={line.subcategory?.name ?? "—"} /></Col>
+              <Col xs={12} md={5}><ReadOnlyField label="Purchase Category" value={line.category?.name ?? "—"} /></Col>
+              <Col xs={12} md={5}><ReadOnlyField label="Purchase Subcategory" value={line.subcategory?.name ?? "—"} /></Col>
               <Col xs={12} md={4}><ReadOnlyField label="Transaction Type" value={byPiece ? <Tag color="blue" style={{ margin: 0 }}>Piece</Tag> : line.transaction_type === "gm" ? "gm" : "Legacy"} /></Col>
               <Col xs={12} md={4}><ReadOnlyField label="Purity" value={byPiece ? "Not applicable" : <Tag color="green" style={{ margin: 0 }}>{purityLabel}</Tag>} /></Col>
-              <Col xs={12} md={3}><ReadOnlyField label="Section" value={sectionName} /></Col>
+              <Col xs={12} md={3}><ReadOnlyField label="Purchase Section" value={sectionName} /></Col>
               <Col xs={12} md={3}>
                 <label style={{ fontSize: 12, color: "#475569" }}>Inward Type</label>
                 <Select showSearch optionFilterProp="label" allowClear placeholder="Inward" style={{ width: "100%" }} value={inwardTypeId ?? undefined} onChange={(v) => setInwardTypeId(v ?? null)} options={(inwardTypes ?? []).map((x) => ({ value: x.id, label: x.label }))} />
@@ -351,7 +430,7 @@ function TagModal({ line, status, pendingOp, running, onRun, onAcknowledge, onCh
             <Card size="small" title="Piece Details" style={{ borderLeft: `3px solid ${BRAND.gold}` }}>
               <Row gutter={[16, 12]} align="bottom">
                 <Col xs={12} md={5}>
-                  <label style={{ fontSize: 12, color: "#475569" }}>Pieces to tag *</label>
+                  <label style={{ fontSize: 12, color: "#475569" }}>{mode === "multi" ? "Number of Pieces *" : "Pieces to tag *"}</label>
                   <InputNumber style={{ width: "100%" }} value={qty} status={qtyCheck.ok ? undefined : "error"}
                     onChange={(v) => setQty(typeof v === "number" && Number.isFinite(v) ? v : null)} />
                   {!qtyCheck.ok && <div role="alert" style={{ color: "#dc2626", fontSize: 12, marginTop: 4 }}>{qtyCheck.message}</div>}
@@ -359,6 +438,11 @@ function TagModal({ line, status, pendingOp, running, onRun, onAcknowledge, onCh
                 <Col xs={12} md={5}><ReadOnlyField label="Piece Rate (from purchase)" value={`₹${money(line.piece_rate)}`} /></Col>
                 <Col xs={12} md={6}><ReadOnlyField label="Value of these pieces" value={qtyCheck.ok ? `₹${money(num(line.piece_rate) * qtyCheck.quantity)}` : "—"} /></Col>
                 <Col xs={12} md={8}><ReadOnlyField label="Purchase line value (unchanged)" value={`₹${money(line.sub_total ?? 0)}`} /></Col>
+              </Row>
+              <Row gutter={[16, 12]} style={{ marginTop: 12 }}>
+                <Col xs={24} md={8}>{lbl("Category *")}{classPicker(pieceClass, setPieceClass, "category_id", "100%")}</Col>
+                <Col xs={24} md={8}>{lbl("Subcategory *")}{classPicker(pieceClass, setPieceClass, "subcategory_id", "100%")}</Col>
+                <Col xs={24} md={8}>{lbl("Section *")}{classPicker(pieceClass, setPieceClass, "section_id", "100%")}</Col>
               </Row>
               <Typography.Paragraph type="secondary" style={{ fontSize: 12, margin: "10px 0 0" }}>
                 This line was bought per piece, so no weight or purity is needed. Each piece becomes its own
@@ -368,7 +452,7 @@ function TagModal({ line, status, pendingOp, running, onRun, onAcknowledge, onCh
           )}
 
           {/* Section 2 — Weight Details, per individual piece */}
-          {!byPiece && <Card
+          {!byPiece && mode === "tag" && <Card
             size="small"
             title={<span>Weight Details <Typography.Text type="secondary" style={{ fontWeight: 400, fontSize: 12 }}>— per individual piece ({line.category?.name}{line.subcategory ? ` / ${line.subcategory.name}` : ""})</Typography.Text></span>}
             style={{ borderLeft: `3px solid ${BRAND.gold}` }}
@@ -378,6 +462,42 @@ function TagModal({ line, status, pendingOp, running, onRun, onAcknowledge, onCh
               Add Piece ({rows.length}/{pending})
             </Button>
           </Card>}
+
+          {/* Section 2 (Multi-tag) — one row of details for N pieces of the same weight */}
+          {!byPiece && mode === "multi" && (
+            <Card size="small" title={<span>Multi-tag <Typography.Text type="secondary" style={{ fontWeight: 400, fontSize: 12 }}>— the same details for every piece</Typography.Text></span>}
+              style={{ borderLeft: `3px solid ${BRAND.gold}` }}>
+              <Row gutter={[12, 10]}>
+                <Col xs={12} md={4}>{lbl("Number of Pieces *")}
+                  <InputNumber style={{ width: "100%" }} value={multiCount}
+                    onChange={(v) => setMultiCount(typeof v === "number" && Number.isFinite(v) ? v : null)} /></Col>
+                <Col xs={12} md={4}>{lbl("Weight per Piece (g) *")}
+                  <InputNumber min={0} step={0.001} style={{ width: "100%" }} value={multiWeight}
+                    onChange={(v) => setMultiWeight(typeof v === "number" && Number.isFinite(v) ? v : null)} /></Col>
+                <Col xs={12} md={4}>{lbl("Purchase MC")}{mInput("mc")}</Col>
+                <Col xs={12} md={4}>{lbl("Sale MC *")}{mInput("saleMc")}</Col>
+                <Col xs={12} md={4}>{lbl("MC Type")}
+                  <Select style={{ width: "100%" }} value={multiRow.mcType} onChange={(v) => setMultiRow((m) => ({ ...m, mcType: v }))}
+                    options={["/gm", "/pcs"].map((x) => ({ value: x, label: x }))} /></Col>
+                <Col xs={12} md={4}>{lbl("Wastage")}{mInput("wastage")}</Col>
+                <Col xs={12} md={4}>{lbl("Wst Type")}
+                  <Select style={{ width: "100%" }} value={multiRow.wstType} onChange={(v) => setMultiRow((m) => ({ ...m, wstType: v }))}
+                    options={["%", "/gm", "/pcs"].map((x) => ({ value: x, label: x }))} /></Col>
+                <Col xs={12} md={4}>{lbl("Piece Rate")}{mInput("piece_rate")}</Col>
+                <Col xs={12} md={4}>{lbl("H/M Charge")}{mInput("hmCharge")}</Col>
+                <Col xs={12} md={4}>{lbl("H/M Tax (%)")}{mInput("hmTaxPct", 1, num(multiRow.hmCharge) <= 0)}</Col>
+                <Col xs={12} md={8}>{lbl("Category *")}{classPicker(multiRow, (c) => setMultiRow((m) => ({ ...m, ...c })), "category_id", "100%")}</Col>
+                <Col xs={12} md={8}>{lbl("Subcategory *")}{classPicker(multiRow, (c) => setMultiRow((m) => ({ ...m, ...c })), "subcategory_id", "100%")}</Col>
+                <Col xs={12} md={8}>{lbl("Section *")}{classPicker(multiRow, (c) => setMultiRow((m) => ({ ...m, ...c })), "section_id", "100%")}</Col>
+              </Row>
+              {!multiCheck.ok && multiWeight !== null && (
+                <div role="alert" style={{ color: "#dc2626", fontSize: 12, marginTop: 8 }}>{multiCheck.message}</div>
+              )}
+              <Typography.Paragraph type="secondary" style={{ fontSize: 12, margin: "10px 0 0" }}>
+                Each piece becomes its own inventory item with its own Tag Number. All pieces are saved together, or none is.
+              </Typography.Paragraph>
+            </Card>
+          )}
         </>
       )}
       {line && pendingOp && (
@@ -405,7 +525,11 @@ export function ReceiptTaggingPage() {
   // The open line is looked up in the LATEST receipt data, so refreshed counts show at once.
   const [activeLineId, setActiveLineId] = useState<number | null>(null);
   const activeLine = status?.lines.find((l) => l.purchase_item_id === activeLineId) ?? null;
-  const setActiveLine = (l: ReceiptLine | null) => setActiveLineId(l?.purchase_item_id ?? null);
+  const [activeMode, setActiveMode] = useState<TagMode>("tag");
+  const setActiveLine = (l: ReceiptLine | null, mode: TagMode = "tag") => {
+    setActiveMode(mode);
+    setActiveLineId(l?.purchase_item_id ?? null);
+  };
 
   // Unresolved operations of this user (from storage: they survive a page reload).
   const [pendingOps, setPendingOps] = useState<PendingTagOperation[]>([]);
@@ -429,7 +553,7 @@ export function ReceiptTaggingPage() {
     if (!user || !OPS_STORE) return;
     const fresh = await refetch();
     if (!fresh.isSuccess) {
-      message.error("The receipt could not be reloaded, so the counts cannot be confirmed yet. The rejected "
+      message.error("The purchase could not be reloaded, so the counts cannot be confirmed yet. The rejected "
         + "request stays recorded; try again when the connection is back.", 8);
       return;
     }
@@ -463,7 +587,7 @@ export function ReceiptTaggingPage() {
   async function acknowledgeUnreadable(ack: IncompatibleAck) {
     const fresh = await refetch();
     if (!fresh.isSuccess) {
-      message.error("The receipt could not be reloaded, so the counts cannot be confirmed yet. Try again.", 8);
+      message.error("The purchase could not be reloaded, so the counts cannot be confirmed yet. Try again.", 8);
       return;
     }
     const ok = OPS_STORE ? acknowledgeIncompatible(OPS_STORE, ack) : false;
@@ -506,7 +630,7 @@ export function ReceiptTaggingPage() {
           + "tagged by it. Check the refreshed counts, then acknowledge to start a new tagging.", 8);
       } else {
         message.error("The server could not establish what happened to this tagging, so this line stays "
-          + "blocked in this tab. Retry later, or ask an administrator to check the receipt.", 10);
+          + "blocked in this tab. Retry later, or ask an administrator to check the purchase.", 10);
       }
       return false;
     }
@@ -531,8 +655,8 @@ export function ReceiptTaggingPage() {
       return false;
     }
     message.warning(out.refreshed
-      ? "The server did not confirm this tagging; it may already be saved. The receipt counts were refreshed. Retry the same tagging to confirm it — nothing will be tagged twice."
-      : "The result could not be confirmed and the receipt could not be refreshed. Retry the same tagging when the connection is back — nothing will be tagged twice.",
+      ? "The server did not confirm this tagging; it may already be saved. The purchase counts were refreshed. Retry the same tagging to confirm it — nothing will be tagged twice."
+      : "The result could not be confirmed and the purchase could not be refreshed. Retry the same tagging when the connection is back — nothing will be tagged twice.",
     8);
     return false;
   }
@@ -586,7 +710,18 @@ export function ReceiptTaggingPage() {
       render: (_v: unknown, r: ReceiptLine) => pendingForLine(r.purchase_item_id)
         // An unconfirmed operation can always be resolved, even if nothing is pending now.
         ? <Button size="small" danger icon={<RedoOutlined />} onClick={() => setActiveLine(r)}>Resolve</Button>
-        : <Button size="small" type="primary" ghost icon={<TagsOutlined />} disabled={r.pending_qty <= 0 || !OPS_STORE || Boolean(unidentified)} onClick={() => setActiveLine(r)}>Tag</Button>,
+        // Phase 3, item 11: Tag (one row per piece) or Multi-tag (N pieces of the same details).
+        : <Dropdown trigger={["click"]} disabled={r.pending_qty <= 0 || !OPS_STORE || Boolean(unidentified)}
+            menu={{
+              items: [
+                { key: "tag", label: "Tag" },
+                { key: "multi", label: "Multi-tag" },
+              ],
+              onClick: ({ key, domEvent }) => { domEvent.stopPropagation(); setActiveLine(r, key as TagMode); },
+            }}>
+            <Button size="small" type="primary" ghost icon={<TagsOutlined />} disabled={r.pending_qty <= 0 || !OPS_STORE || Boolean(unidentified)}
+              onClick={(e) => e.stopPropagation()}>Tag <DownOutlined /></Button>
+          </Dropdown>,
     },
   ];
 
@@ -595,7 +730,7 @@ export function ReceiptTaggingPage() {
       <Space style={{ marginBottom: 12, justifyContent: "space-between", width: "100%" }}>
         <div>
           <Typography.Text type="secondary">Products / Products / Add</Typography.Text>
-          <Typography.Title level={4} style={{ margin: "4px 0 0" }}>Add Product — Tag from Receipt</Typography.Title>
+          <Typography.Title level={4} style={{ margin: "4px 0 0" }}>Add Product — Tag from Purchase</Typography.Title>
         </div>
         <Button icon={<EyeOutlined />} onClick={() => navigate("/products/products/inventory")}>View Inventory</Button>
       </Space>
@@ -603,9 +738,14 @@ export function ReceiptTaggingPage() {
       <Card size="small" style={{ marginBottom: 14 }}>
         <Row gutter={[16, 12]} align="middle">
           <Col xs={24} md={10}>
-            <label style={{ fontSize: 12, color: "#475569" }}>Receipt Number *</label>
-            <Input.Search allowClear enterButton={<><SearchOutlined /> Load</>} placeholder="Enter / search Purchase Receipt No (e.g. Y2627AMA0001, or an earlier number)"
-              value={searchText} onChange={(e) => setSearchText(e.target.value)} onSearch={loadReceipt} />
+            <label style={{ fontSize: 12, color: "#475569" }}>Purchase ID *</label>
+            {/* Phase 3, item 8: suggests posted purchases with pieces still to tag; picking one loads it. */}
+            <Space.Compact style={{ width: "100%" }}>
+              <TypeAheadInput value={searchText} onChange={setSearchText} onPick={loadReceipt}
+                placeholder="Enter / search Purchase ID (e.g. Y2627AMA0001, or an earlier Purchase ID)"
+                queryKey={["taggable-purchase"]} fetchSuggestions={suggestTaggablePurchases} />
+              <Button type="primary" icon={<SearchOutlined />} onClick={() => loadReceipt(searchText)}>Load</Button>
+            </Space.Compact>
           </Col>
           {status && (
             <Col xs={24} md={14}>
@@ -634,7 +774,7 @@ export function ReceiptTaggingPage() {
               </div>
               {pendingOps.map((op) => (
                 <div key={op.key} style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap", marginTop: 4 }}>
-                  <span>{op.receiptNo ? <>Receipt <b>{op.receiptNo}</b> · </> : null}{describeOp(op)}{op.createdAt ? ` · sent ${dayjs(op.createdAt).format("DD-MM-YYYY HH:mm")}` : ""}{op.conflict ? " · not saved — check and acknowledge" : op.incompatible ? " · cannot be read — check its status" : ""}</span>
+                  <span>{op.receiptNo ? <>Purchase ID <b>{op.receiptNo}</b> · </> : null}{describeOp(op)}{op.createdAt ? ` · sent ${dayjs(op.createdAt).format("DD-MM-YYYY HH:mm")}` : ""}{op.conflict ? " · not saved — check and acknowledge" : op.incompatible ? " · cannot be read — check its status" : ""}</span>
                   {op.receiptNo && op.purchaseItemId >= 0 && (
                     <Button size="small" icon={<RedoOutlined />} onClick={() => { loadReceipt(op.receiptNo); setActiveLineId(op.purchaseItemId); }}>Open</Button>
                   )}
@@ -645,13 +785,13 @@ export function ReceiptTaggingPage() {
       )}
 
       {isError && (
-        <Card size="small"><Empty description={errorMessage(error, "No purchase found for that Receipt No")} /></Card>
+        <Card size="small"><Empty description={errorMessage(error, "No purchase found for that Purchase ID")} /></Card>
       )}
 
       {status && (
         <>
           <div style={{ marginBottom: 14 }}><StatusSummary s={status} /></div>
-          <Card size="small" title="Receipt Details — click a Category/Subcategory row (or Tag) to enter individual pieces">
+          <Card size="small" title="Purchase Details — click a Category/Subcategory row (or Tag) to enter individual pieces">
             <Table<ReceiptLine>
               rowKey="purchase_item_id"
               loading={isLoading}
@@ -670,11 +810,11 @@ export function ReceiptTaggingPage() {
       )}
 
       {!status && !isError && !isLoading && (
-        <Card size="small"><Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="Enter a Receipt Number to load the purchase and start tagging." /></Card>
+        <Card size="small"><Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="Enter a Purchase ID to load the purchase and start tagging." /></Card>
       )}
 
       {status && (
-        <TagModal line={activeLine} status={status} pendingOp={pendingForLine(activeLineId)}
+        <TagModal line={activeLine} mode={activeMode} status={status} pendingOp={pendingForLine(activeLineId)}
           running={tag.isPending} onRun={runOperation} onAcknowledge={acknowledgeRejected}
           onCheckStatus={checkStatus}
           incompatibleAck={incompatibleAck && pendingForLine(activeLineId)?.incompatible?.storageKey === incompatibleAck.storageKey ? incompatibleAck : null}

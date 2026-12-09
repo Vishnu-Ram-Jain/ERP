@@ -1,6 +1,7 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/core/api";
 import { filterParams } from "@/core/listFilters";
+import { TYPE_AHEAD_LIMIT, suggestionLabel, uniqueSuggestions, type Suggestion } from "@/core/typeAhead";
 
 export interface LabelRef { id: number; label: string }
 export interface NameRef { id: number; name: string }
@@ -36,6 +37,8 @@ export interface Product {
   net_mc: string;
   mc: string;
   mc_type: string;
+  /** Sale MC (Phase 3); "0.00" when never set. */
+  sale_mc: string;
   wastage: string;
   wastage_type: string;
   hm_charge: string;
@@ -297,4 +300,38 @@ export function useTagItems() {
       qc.invalidateQueries({ queryKey: ["inventory"] });
     },
   });
+}
+
+/** Inventory List > Tag Number type-ahead (Phase 3, item 8): "tag, item, G.Wt". ``status``: the list's status filter. */
+export async function suggestTagNumbers(q: string, status: string, signal: AbortSignal): Promise<Suggestion[]> {
+  const { data } = await api.get<Paged>("/inventory", {
+    params: { f_tag_number: q, page_size: TYPE_AHEAD_LIMIT, ...(status ? { status } : {}) }, signal,
+  });
+  return uniqueSuggestions(data.items.map((p) => ({
+    value: p.tag_number, label: suggestionLabel(p.tag_number, p.name, `G.Wt ${Number(p.gross_wt).toFixed(3)} g`),
+  })));
+}
+
+/** A purchase the Add Product type-ahead offers: posted, with pieces still to tag. */
+export interface ReceiptSuggestion {
+  receipt_no: string;
+  original_receipt_no: string | null;
+  dealer_name: string;
+  transaction_date: string | null;
+  pending_qty: number;
+}
+
+/** Add Product > Purchase ID type-ahead (Phase 3, item 8): current or earlier Purchase ID. */
+export async function suggestTaggablePurchases(q: string, signal: AbortSignal): Promise<Suggestion[]> {
+  const { data } = await api.get<ReceiptSuggestion[]>("/inventory/receipt-suggestions", { params: { q }, signal });
+  return uniqueSuggestions(data.map((r) => ({
+    value: r.receipt_no,
+    label: suggestionLabel(
+      r.receipt_no,
+      r.original_receipt_no ? `earlier ${r.original_receipt_no}` : null,
+      r.dealer_name,
+      r.transaction_date ? r.transaction_date.split("-").reverse().join("-") : null,
+      `${r.pending_qty} piece${r.pending_qty === 1 ? "" : "s"} to tag`,
+    ),
+  })));
 }

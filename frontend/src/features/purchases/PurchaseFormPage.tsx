@@ -513,7 +513,7 @@ export function PurchaseFormPage() {
     }
     try {
       const p = await post.mutateAsync(savedId!);
-      message.success(`Posted — Receipt No ${p.receipt_no}. The purchase is now locked.`);
+      message.success(`Posted — Purchase ID ${p.receipt_no}. The purchase is now locked.`);
       navigate("/dealers-purchase");
     } catch (e) {
       reportError(e);
@@ -698,11 +698,11 @@ export function PurchaseFormPage() {
       {mode === "amend" && (
         <Alert type="warning" showIcon icon={<LockOutlined />} style={{ marginBottom: 14 }}
           message={`Controlled amendment · ${postedLine}`}
-          description="Every change is recorded field-by-field with your reason. Receipt No and Product Type cannot change. On lines with tagged pieces, Category, Subcategory, Purity and Transaction Type are locked, Qty and Gross Wt cannot go below what is already tagged, and the line cannot be removed. Dealer, Invoice No and Section changes (and the Piece Rate of a Piece line) are carried to the tagged items." />
+          description="Every change is recorded field-by-field with your reason. Purchase ID and Product Type cannot change. On lines with tagged pieces, Category, Subcategory, Purity and Transaction Type are locked, Qty and Gross Wt cannot go below what is already tagged, and the line cannot be removed. Dealer, Invoice No and Section changes (and the Piece Rate of a Piece line) are carried to the tagged items." />
       )}
       {mode === "draft" && (
         <Alert type="info" showIcon style={{ marginBottom: 14 }}
-          message="Draft — not posted yet. The Receipt No is issued when you post; after posting the purchase is locked." />
+          message="Draft — not posted yet. The Purchase ID is issued when you post; after posting the purchase is locked." />
       )}
       {historicalDraft && (
         <Alert type="warning" showIcon style={{ marginBottom: 14 }}
@@ -719,9 +719,9 @@ export function PurchaseFormPage() {
         {/* Header */}
         <Card size="small" title="Purchase Header" style={{ marginBottom: 14 }}>
           <Row gutter={[14, 12]}>
-            {(isPosted || isCancelled) && <Col xs={12} md={4}><RO label="Receipt No" value={existing?.receipt_no ?? ""} /></Col>}
+            {(isPosted || isCancelled) && <Col xs={12} md={4}><RO label="Purchase ID" value={existing?.receipt_no ?? ""} /></Col>}
             {/* The number issued before the 2026-12-09 format (ERP-DEV-006), still searchable. */}
-            {existing?.original_receipt_no && <Col xs={12} md={4}><RO label="Earlier Receipt No" value={existing.original_receipt_no} /></Col>}
+            {existing?.original_receipt_no && <Col xs={12} md={4}><RO label="Earlier Purchase ID" value={existing.original_receipt_no} /></Col>}
             <Col xs={12} md={5}><L>Dealer *</L><Select showSearch optionFilterProp="label" placeholder="Dealer name / short code" style={{ width: "100%" }} value={dealerId ?? undefined} allowClear onChange={(v) => setDealerId(v ?? null)} options={(dealers ?? []).map((dl) => ({ value: dl.id, label: `${dl.name} (${dl.short_code})` }))} /></Col>
             <Col xs={12} md={3}><L>Dealer Short Code *</L><Input readOnly value={dealerShort} placeholder="—" style={{ background: "#f1f5f9" }} /></Col>
             <Col xs={12} md={4}>
@@ -749,7 +749,7 @@ export function PurchaseFormPage() {
             </Col>
             <Col xs={12} md={4}>
               <L>Transaction Date *</L>
-              <Tooltip title={isPosted ? "Must stay in the Receipt No's financial year" : undefined}>
+              <Tooltip title={isPosted ? "Must stay in the Purchase ID's financial year" : undefined}>
                 <DatePicker style={{ width: "100%" }} format="DD-MM-YYYY" value={txnDate} onChange={(v) => v && setTxnDate(v)} allowClear={false} />
               </Tooltip>
             </Col>
@@ -1013,7 +1013,7 @@ export function PurchaseFormPage() {
           <>
             <Button icon={<SaveOutlined />} loading={create.isPending || update.isPending} onClick={() => saveDraft(false)}>Save Draft</Button>
             {can("purchase:post") && (
-              <Tooltip title="Issues the Receipt No and locks the purchase">
+              <Tooltip title="Issues the Purchase ID and locks the purchase">
                 <Button type="primary" icon={<SendOutlined />} loading={post.isPending} onClick={() => saveDraft(true)}>Save & Post</Button>
               </Tooltip>
             )}

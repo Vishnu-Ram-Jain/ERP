@@ -5,6 +5,7 @@ import { DeleteOutlined, EditOutlined, EyeOutlined, MoreOutlined, PlusOutlined }
 import dayjs from "dayjs";
 import { DataTable, type DataColumn } from "@/components/DataTable";
 import { DateFilter, FilterField, FilterGrid, TextFilter } from "@/components/FilterFields";
+import { TypeAheadInput } from "@/components/TypeAheadInput";
 import { GoldButton } from "@/components/GoldButton";
 import { useAuth } from "@/core/auth";
 import { errorMessage } from "@/core/api";
@@ -12,7 +13,7 @@ import { dateRangeError, trimFilters } from "@/core/listFilters";
 import { activeFilterCount, DEFAULT_PAGE_SIZE, PAGE_SIZES, useListState } from "@/core/listState";
 import { LOOKUP, useLookup } from "@/features/lookups/api";
 import { useProductTypeOptions } from "@/features/products/api";
-import { EMPTY_DEALER_FILTERS, fetchDealersPage, useDealers, useDeleteDealer, type Dealer, type DealerFilters } from "./api";
+import { EMPTY_DEALER_FILTERS, fetchDealersPage, suggestDealerContacts, useDealers, useDeleteDealer, type Dealer, type DealerFilters } from "./api";
 import { balanceColor, balanceText } from "./balance";
 
 const inr = (v: string) => `₹${Number(v).toLocaleString("en-IN")}`;
@@ -156,7 +157,7 @@ export function DealerListPage() {
             <FilterGrid>
               <FilterField label="Dealer Name"><TextFilter value={draft.name} onChange={(v) => set("name", v)} /></FilterField>
               <FilterField label="Short Code"><TextFilter value={draft.short_code} onChange={(v) => set("short_code", v)} /></FilterField>
-              <FilterField label="Contact Number"><TextFilter value={draft.contact_number} onChange={(v) => set("contact_number", v)} /></FilterField>
+              <FilterField label="Contact Number"><TypeAheadInput value={draft.contact_number} onChange={(v) => set("contact_number", v)} queryKey={["dealer-contact"]} fetchSuggestions={suggestDealerContacts} /></FilterField>
               <FilterField label="City (District or Taluk)"><TextFilter value={draft.city} onChange={(v) => set("city", v)} /></FilterField>
               <FilterField label="Status">
                 <Select style={{ width: "100%" }} value={draft.status} onChange={(v) => set("status", v)}

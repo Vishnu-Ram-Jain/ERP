@@ -1,6 +1,8 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import type { MobileCheck } from "./mobile";
 import { api } from "@/core/api";
 import { filterParams } from "@/core/listFilters";
+import { TYPE_AHEAD_LIMIT, suggestionLabel, uniqueSuggestions, type Suggestion } from "@/core/typeAhead";
 
 export interface LookupRef {
   id: number;
@@ -139,4 +141,24 @@ export function useDeleteCustomer() {
       (await api.delete(`/customers/${id}`)).data,
     onSuccess: () => qc.invalidateQueries({ queryKey: ["customers"] }),
   });
+}
+
+
+/** Whether a mobile number is free (Phase 3, item 7). ``excludeId``: the customer being edited. */
+export function useMobileCheck(mobile: string | null, excludeId?: number) {
+  return useQuery({
+    queryKey: ["customer-mobile-check", mobile, excludeId ?? null],
+    queryFn: async ({ signal }) =>
+      (await api.get<MobileCheck>("/customers/mobile-check", {
+        params: { mobile, ...(excludeId ? { exclude_id: excludeId } : {}) }, signal,
+      })).data,
+    enabled: mobile !== null,
+    staleTime: 0,
+  });
+}
+
+/** Customer List > Mobile type-ahead (Phase 3, item 8): "mobile, name". */
+export async function suggestCustomerMobiles(q: string, signal: AbortSignal): Promise<Suggestion[]> {
+  const { data } = await api.get<Paged<Customer>>("/customers", { params: { f_mobile: q, page_size: TYPE_AHEAD_LIMIT }, signal });
+  return uniqueSuggestions(data.items.map((c) => ({ value: c.mobile, label: suggestionLabel(c.mobile, c.name) })));
 }

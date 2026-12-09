@@ -13,13 +13,14 @@ import {
 import dayjs from "dayjs";
 import { DataTable, type DataColumn } from "@/components/DataTable";
 import { FilterField, FilterGrid, TextFilter } from "@/components/FilterFields";
+import { TypeAheadInput } from "@/components/TypeAheadInput";
 import { GoldButton } from "@/components/GoldButton";
 import { useAuth } from "@/core/auth";
 import { errorMessage } from "@/core/api";
 import { trimFilters } from "@/core/listFilters";
 import { activeFilterCount, DEFAULT_PAGE_SIZE, PAGE_SIZES, useListState } from "@/core/listState";
 import {
-  EMPTY_CUSTOMER_FILTERS, fetchCustomersPage, useCustomers, useDeleteCustomer, type Customer, type CustomerFilters,
+  EMPTY_CUSTOMER_FILTERS, fetchCustomersPage, suggestCustomerMobiles, useCustomers, useDeleteCustomer, type Customer, type CustomerFilters,
 } from "./api";
 import { ReferralDetailsModal } from "./ReferralDetailsModal";
 
@@ -185,7 +186,7 @@ export function CustomerListPage() {
             <FilterGrid>
               <FilterField label="Name"><TextFilter value={draft.name} onChange={(v) => set("name", v)} /></FilterField>
               <FilterField label="Customer Code"><TextFilter value={draft.code} onChange={(v) => set("code", v)} /></FilterField>
-              <FilterField label="Contact (Mobile)"><TextFilter value={draft.mobile} onChange={(v) => set("mobile", v)} /></FilterField>
+              <FilterField label="Contact (Mobile)"><TypeAheadInput value={draft.mobile} onChange={(v) => set("mobile", v)} queryKey={["customer-mobile"]} fetchSuggestions={suggestCustomerMobiles} /></FilterField>
               <FilterField label="Customer Type"><TextFilter value={draft.customer_type} onChange={(v) => set("customer_type", v)} /></FilterField>
               <FilterField label="City"><TextFilter value={draft.city} onChange={(v) => set("city", v)} /></FilterField>
               <FilterField label="Status">

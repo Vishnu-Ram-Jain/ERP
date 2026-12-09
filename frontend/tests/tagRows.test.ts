@@ -1,0 +1,60 @@
+/** Phase 3 tagging rules (items 9–11): Sale MC, per-piece classification, Multi-tag. */
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+  checkMultiTag, classProblem, saleMcProblem, saleMcText, subcategoriesFor, withCategory,
+} from "../src/features/inventory/tagRows.ts";
+
+const subs = [
+  { id: 1, category: { id: 10 } },
+  { id: 2, category: { id: 20 } },
+  { id: 3, category: null },
+];
+
+test("Sale MC must be more than 0", () => {
+  assert.equal(saleMcProblem(0), "Sale MC must be more than 0.");
+  assert.equal(saleMcProblem(-1, "Piece 2: "), "Piece 2: Sale MC must be more than 0.");
+  assert.equal(saleMcProblem(null), "Sale MC must be more than 0.");
+  assert.equal(saleMcProblem(Number.NaN), "Sale MC must be more than 0.");
+  assert.equal(saleMcProblem(0.01), null);
+});
+
+test("pieces without a Sale MC show Not Set", () => {
+  assert.equal(saleMcText("0.00", "/gm"), "Not Set");
+  assert.equal(saleMcText(undefined, "/gm"), "Not Set");
+  assert.equal(saleMcText("12.5", "/gm"), "12.50 /gm");
+  assert.equal(saleMcText("40", "/pcs"), "40.00 /pcs");
+  assert.equal(saleMcText("12", "%"), "12.00 %");   // "%": the percentage is shown as entered
+});
+
+test("Subcategories offered are the Category's own and the unassigned ones", () => {
+  assert.deepEqual(subcategoriesFor(subs, 10).map((s) => s.id), [1, 3]);
+  assert.deepEqual(subcategoriesFor(subs, null), []);
+});
+
+test("changing the Category clears a Subcategory that does not belong to it", () => {
+  const cls = { category_id: 10, subcategory_id: 1, section_id: 5 };
+  assert.deepEqual(withCategory(cls, 20, subs), { category_id: 20, subcategory_id: null, section_id: 5 });
+  assert.deepEqual(withCategory({ ...cls, subcategory_id: 3 }, 20, subs), { category_id: 20, subcategory_id: 3, section_id: 5 });
+});
+
+test("Category, Subcategory and Section are all required and must match", () => {
+  assert.equal(classProblem({ category_id: null, subcategory_id: 1, section_id: 5 }, subs), "Category is required.");
+  assert.equal(classProblem({ category_id: 10, subcategory_id: null, section_id: 5 }, subs, "Piece 3: "), "Piece 3: Subcategory is required.");
+  assert.equal(classProblem({ category_id: 10, subcategory_id: 1, section_id: null }, subs), "Section is required.");
+  assert.match(classProblem({ category_id: 10, subcategory_id: 2, section_id: 5 }, subs) ?? "", /does not belong/);
+  assert.equal(classProblem({ category_id: 10, subcategory_id: 1, section_id: 5 }, subs), null);
+});
+
+test("Multi-tag expands into one weight per piece within the pending count and weight", () => {
+  const ok = checkMultiTag(4, 2.5, 4, "10.000");
+  assert.deepEqual(ok, { ok: true, count: 4, weights: ["2.5", "2.5", "2.5", "2.5"] });
+  const many = checkMultiTag(5, 1, 4, "10.000");
+  assert.ok(!many.ok && /Number of Pieces|Only 4 piece/.test(many.message));
+  const heavy = checkMultiTag(4, 2.501, 4, "10.000");
+  assert.ok(!heavy.ok && /Cannot tag 10.004 g/.test(heavy.message));
+  assert.ok(!checkMultiTag(2, 0, 4, "10").ok);
+  assert.ok(!checkMultiTag(2, null, 4, "10").ok);
+  assert.ok(!checkMultiTag(1.5, 1, 4, "10").ok);
+  assert.ok(!checkMultiTag(0, 1, 4, "10").ok);
+});

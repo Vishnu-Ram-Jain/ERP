@@ -1,11 +1,13 @@
 import { Badge, Skeleton, Tooltip } from "antd";
+import { Link } from "react-router-dom";
 import { useAuth } from "@/core/auth";
-import { RATE_READ_PERMS, useLiveRates } from "@/features/metal-rates/api";
+import { RATE_READ_PERMS, SILVER_RATE_PATH, useLiveRates } from "@/features/metal-rates/api";
 
 /**
  * Compact "live silver rate" chip for the header.
  * Shows today's entered 99.9 silver rate (all other purities are calculated from it),
  * or a hint if it is not set yet. Not shown to a user without rate access.
+ * "Rate not set" links to the Silver Rate screen (Phase 3, item 1).
  */
 export function LiveRateWidget({ compact = false }: { compact?: boolean }) {
   const { can } = useAuth();
@@ -27,8 +29,10 @@ export function LiveRateWidget({ compact = false }: { compact?: boolean }) {
 
   if (!silver) {
     return (
-      <Tooltip title="Today's 99.9 silver rate is not set yet">
-        <span
+      <Tooltip title="Today's 99.9 silver rate is not set yet. Click to open Silver Rate.">
+        <Link
+          to={SILVER_RATE_PATH}
+          aria-label="Rate not set. Open Silver Rate"
           style={{
             display: "inline-flex",
             alignItems: "center",
@@ -43,7 +47,7 @@ export function LiveRateWidget({ compact = false }: { compact?: boolean }) {
           }}
         >
           {compact ? "Rate not set" : `Rate not set · ${today}`}
-        </span>
+        </Link>
       </Tooltip>
     );
   }

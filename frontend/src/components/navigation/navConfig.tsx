@@ -58,7 +58,12 @@ const META_READ = ["product_meta:read"];
 
 export const NAV: NavModule[] = [
   { key: "dashboard", label: "Dashboard", icon: <DashboardOutlined />, path: "/" },
-  { key: "silver-rates", label: "Silver Rates", icon: <GoldOutlined />, path: "/metal-rates", perms: RATE_READ },
+  {
+    key: "rates",
+    label: "Rates",
+    icon: <GoldOutlined />,
+    groups: [{ items: [{ path: "/metal-rates", label: "Silver Rate", perms: RATE_READ }] }],
+  },
   {
     key: "products",
     label: "Products",

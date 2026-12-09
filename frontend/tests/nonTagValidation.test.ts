@@ -6,7 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { grossWtError, lessWtError, nonTagErrors, serverFieldErrors } from "../src/features/inventory/nonTagValidation.ts";
 
-const valid = { product_type_id: 12, category_id: 9, subcategory_id: 5, purity_id: 3, section_id: 8, gross_wt: 4.5 };
+const valid = { product_type_id: 12, category_id: 9, subcategory_id: 5, purity_id: 3, section_id: 8, gross_wt: 4.5, sale_mc: 12 };
 
 test("a complete entry is valid; Dealer and Product Label are optional", () => {
   assert.deepEqual(nonTagErrors(valid), {});
@@ -21,7 +21,14 @@ test("every mandatory field is reported when missing", () => {
   }
   const all = nonTagErrors({});
   assert.deepEqual(Object.keys(all).sort(),
-    ["category_id", "gross_wt", "product_type_id", "purity_id", "section_id", "subcategory_id"]);
+    ["category_id", "gross_wt", "product_type_id", "purity_id", "sale_mc", "section_id", "subcategory_id"]);
+});
+
+test("Sale MC is required and greater than zero on a direct entry (Phase 3)", () => {
+  for (const v of [undefined, null, "", 0, -1, "abc"]) {
+    assert.deepEqual(Object.keys(nonTagErrors({ ...valid, sale_mc: v })), ["sale_mc"], `sale_mc=${String(v)}`);
+  }
+  assert.deepEqual(nonTagErrors({ ...valid, sale_mc: 0.01 }), {});
 });
 
 test("Gross Wt must be present and greater than zero", () => {
