@@ -414,7 +414,10 @@ async def test_non_tag_entry_assets_keep_working_with_no_transaction_type(client
     listed = (await client.get(f"/api/inventory?search={a['tag_number']}", headers=h)).json()["items"]
     assert [x["transaction_type"] for x in listed] == [None]
     assert (await _asset(client, h, a["tag_number"]))["transaction_type"] is None
-    assert (await client.put(f"/api/inventory/{a['id']}", headers=h, json={"name": "x"})).status_code == 409
+    # Editable since ERP-DEV-033 (with a reason); the Tag Number never changes.
+    e = await client.put(f"/api/inventory/{a['id']}", headers=h, json={"name": "x", "reason": "Name typo"})
+    assert e.status_code == 200, e.text
+    assert (e.json()["name"], e.json()["tag_number"]) == ("x", a["tag_number"])
     assert (await client.delete(f"/api/inventory/{a['id']}?reason=Entered twice", headers=h)).status_code == 204
     assert (await _asset(client, h, a["tag_number"]))["status"] == "voided"
 

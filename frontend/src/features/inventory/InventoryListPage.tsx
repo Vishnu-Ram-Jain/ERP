@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { App, Button, Dropdown, Input, Segmented, Select, Space, Switch, Tag, Typography } from "antd";
 import {
+  EditOutlined,
   DeleteOutlined,
   EyeOutlined,
   MoreOutlined,
@@ -24,6 +25,7 @@ import {
 } from "./api";
 import { purchaseRateDisplay, purchaseRateText } from "./assetDisplay";
 import { saleMcText } from "./tagRows";
+import { canEditAsset } from "./assetEdit";
 
 /** A Non-Tag entry's Purchase Rate, formatted as this list always has. */
 const plainRate = (v: string) => Number(v).toFixed(2);
@@ -110,6 +112,7 @@ export function InventoryListPage() {
       render: (row) => {
         const items = [
           { key: "view", icon: <EyeOutlined />, label: "View Asset", onClick: () => navigate(`/products/products/inventory/${row.id}/view`) },
+          ...(can("inventory:update") && canEditAsset(row) ? [{ key: "edit", icon: <EditOutlined />, label: "Edit", onClick: () => navigate(`/products/products/inventory/${row.id}/edit`) }] : []),
           ...(can("inventory:delete") ? [{ type: "divider" as const }, { key: "del", icon: <DeleteOutlined />, label: "Void Tag", danger: true, onClick: () => confirmDelete(row) }] : []),
         ];
         return <Dropdown menu={{ items }} trigger={["click"]}><Button size="small" type="primary" ghost icon={<MoreOutlined />} /></Dropdown>;

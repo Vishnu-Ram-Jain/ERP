@@ -68,7 +68,10 @@ async def test_inventory_list_and_summary(client, admin_token):
     assert any("BRACELET" in r["name"] for r in res["items"])
 
 
-async def test_tagged_item_is_read_only(client, admin_token):
+async def test_an_edit_never_changes_the_locked_fields(client, admin_token):
+    """ERP-DEV-033 (supersedes "tagged inventory is read-only"): an asset is edited with a
+    reason, but its Tag Number, Purchase ID and Dealer never change, and a refused edit
+    changes nothing. Photos still cannot be uploaded."""
     h = await _h(admin_token)
     created = (
         await client.post("/api/inventory", headers=h,
@@ -77,11 +80,13 @@ async def test_tagged_item_is_read_only(client, admin_token):
     ).json()
     pid = created["id"]
     body = {"tag_number": "HACKED", "name": "Temp Updated", "gross_wt": "99",
-            "receipt_number": "M2627RMO0001", "dealer_id": 1, "purity_id": 1}
+            "receipt_number": "M2627RMO0001", "dealer_id": 1, "reason": "Trying to move it"}
     for method in ("put", "patch"):
         r = await client.request(method.upper(), f"/api/inventory/{pid}", headers=h, json=body)
-        assert r.status_code == 409, r.text
-        assert "read-only" in r.json()["message"]
+        assert r.status_code == 422, r.text
+        fe = r.json()["details"]["field_errors"]
+        assert {"tag_number", "receipt_number", "dealer_id"} <= set(fe), fe
+        assert "never changes" in fe["tag_number"]
     img = await client.post(f"/api/inventory/{pid}/image?field=portrait", headers=h,
                             files={"file": ("a.png", b"x", "image/png")})
     assert img.status_code == 409
