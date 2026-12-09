@@ -35,6 +35,7 @@ import {
   initialPayments, paymentBalance, paymentEntryProblems, paymentProblems, paymentSummary, paymentsApply, paymentsPayload,
   type LineRequiredField, type NonMetalTotals, type PaymentRow, type SettlementLine, type TaxSelection,
 } from "./purchaseRules";
+import { pieceRateNotices, pieceRateNoticeText } from "./amendNotices";
 
 const n = (v: unknown) => Number(v ?? 0) || 0;
 // Weights are shown exactly as the backend stores them: callers round with the purchase's
@@ -525,6 +526,23 @@ export function PurchaseFormPage() {
   async function saveAmendment() {
     if (reason.trim().length < 5) { message.error("Enter the reason for this amendment (min 5 characters)."); return; }
     if (entryBlocks() || requiredBlocks()) return;
+    // ERP-DEV-033 3d: say before saving that a Piece Rate change reaches tagged pieces.
+    const notices = pieceRateNotices(rows, existing?.items ?? []);
+    if (notices.length) {
+      modal.confirm({
+        title: "This amendment changes the Piece Rate of tagged pieces",
+        width: 560,
+        content: <div>{notices.map((n) => <p key={n.lineNo} style={{ marginBottom: 6 }}>{pieceRateNoticeText(n)}</p>)}
+          <p style={{ marginBottom: 0 }}>Each re-rated piece records the old and new rate in its Change History.</p></div>,
+        okText: "Save Amendment",
+        onOk: doAmend,
+      });
+      return;
+    }
+    await doAmend();
+  }
+
+  async function doAmend() {
     try {
       await amend.mutateAsync({ ...buildPayload(), reason: reason.trim() });
       message.success("Amendment saved and recorded in the change history.");

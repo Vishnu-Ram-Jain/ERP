@@ -377,7 +377,7 @@ stateDiagram-v2
 | Line Pcs / Gross Wt | Not below the tagged quantity / tagged gross weight |
 | Remove a line | Only if nothing is tagged from it (soft delete) |
 | Transaction Date | Must stay in the Receipt No's financial year |
-| Dealer, Invoice No, Section, Piece Rate (Piece lines), Rate/Grm (gm lines) | Propagated to tagged pieces that still hold the old value / are still `in_stock` (`propagate_to_inventory`, `_rerate_pieces`, `_rerate_weight_assets`) |
+| Dealer, Invoice No, Section, Piece Rate (Piece lines), Rate/Grm (gm lines) | Propagated to tagged pieces that still hold the old value / are still `in_stock` (`propagate_to_inventory`, `_rerate_pieces`, `_rerate_weight_assets`). A piece whose Piece Rate was edited to another value keeps it; the form warns before saving an amendment that changes the Piece Rate of a Piece line with tagged pieces (ERP-DEV-033 3d) |
 | Everything else | Amendable with a reason; figures recomputed; changes logged field by field (`purchase_change_logs`, including `recompute` rows for derived totals) |
 
 **Cancellation** (`service.cancel_purchase`): only posted purchases. It is refused if any tagged piece is no longer `in_stock`.

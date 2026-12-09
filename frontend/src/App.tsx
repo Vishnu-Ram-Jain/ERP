@@ -29,7 +29,7 @@ import {
   SpecificationFormPage,
 } from "@/features/products/MetaFormPages";
 import { InventoryListPage } from "@/features/inventory/InventoryListPage";
-import { InventoryFormPage } from "@/features/inventory/InventoryFormPage";
+import { InventoryEditRoute, InventoryFormPage } from "@/features/inventory/InventoryFormPage";
 import { ReceiptTaggingPage } from "@/features/inventory/ReceiptTaggingPage";
 import { AssetDetailPage } from "@/features/inventory/AssetDetailPage";
 import { FindAssetPage } from "@/features/inventory/FindAssetPage";
@@ -87,8 +87,8 @@ export default function App() {
           <Route path="/products/products/inventory" element={<InventoryListPage />} />
           <Route path="/products/products/inventory/add" element={<ReceiptTaggingPage />} />
           <Route path="/products/products/inventory/:id/view" element={<AssetDetailPage />} />
-          {/* Tagged inventory is read-only: the old edit URL opens the asset view. */}
-          <Route path="/products/products/inventory/:id/edit" element={<Navigate to="../view" relative="path" replace />} />
+          {/* Editing an asset in stock (ERP-DEV-033): the Non-Tag Entry form in edit mode. */}
+          <Route path="/products/products/inventory/:id/edit" element={<InventoryEditRoute />} />
           <Route path="/products/find-asset" element={<FindAssetPage />} />
           <Route path="/products/products/add" element={<ReceiptTaggingPage />} />
           <Route path="/products/products/non-tag-entry" element={<InventoryFormPage />} />

@@ -39,7 +39,7 @@ flowchart LR
     P -->|Save & Post: Receipt No issued| PP[Posted purchase]
     PP -->|Credit business model| L[Dealer ledger entry]
     PP --> T[Receipt-based tagging<br/>one asset per piece, Tag Number]
-    T --> I[Inventory in_stock<br/>read-only]
+    T --> I[Inventory in_stock<br/>edited with a reason]
     PP -->|amend with reason| PP
     PP -->|cancel with reason| C[Cancelled: tagged pieces reversed,<br/>ledger reversed]
     I -->|void with reason| V[Voided: weight/qty released]
@@ -59,7 +59,7 @@ flowchart LR
 4. **Tagging**: Products → Add takes a posted Receipt No and turns its lines into individually tagged assets (gm lines: one
    entry per piece with its weight; Piece lines: a quantity). Tagged quantity and gross weight can never exceed what was
    purchased (Implemented).
-5. **Inventory**: read-only list, asset details, Find the Asset, voiding with a reason, and Non-Tag Entry (a manually
+5. **Inventory**: list, asset details with Change History, Find the Asset, editing and voiding with a reason, and Non-Tag Entry (a manually
    entered item without a purchase receipt). Implemented.
 6. **Sales, repairs, orders, transfers, product import**: **Future scope** ("Coming soon" pages).
 
@@ -76,7 +76,7 @@ flowchart LR
 | Dealer → Dealer Transaction | `/api/dealer-transactions` | `dealer_transaction:*` | `DealerTransactionListPage`, `DealerTransactionFormPage` | Implemented on `feature/dealer-transactions` (ERP-DEV-034); Purchase Return not built |
 | Dealer → Purchase Invoice / Dealer Approved List | — | — | `ComingSoonPage` | Future scope |
 | Products → Meta Data | Product Type, Product Rate, Metal Standards, Purity, Category, Subcategory, Section, HSN, Specifications | `modules/product_*`, `hsn_codes`, `metal_standards`, `taxes` | `features/products` | Implemented |
-| Products → Add / Inventory / Find the Asset / Non-Tag Entry | Receipt tagging, read-only inventory, voiding | `modules/inventory` | `features/inventory` | Implemented |
+| Products → Add / Inventory / Find the Asset / Non-Tag Entry | Receipt tagging, inventory editing and voiding | `modules/inventory` | `features/inventory` | Implemented |
 | Products → Product Import, Non Sale, Product Orders, Repair Details, Section Transfer, Non Sale Section Transfer | — | — | `ComingSoonPage` | Future scope |
 
 Shared foundations: JWT auth with refresh, RBAC, audit log, soft delete, a reusable list-query engine with the `DataTable`

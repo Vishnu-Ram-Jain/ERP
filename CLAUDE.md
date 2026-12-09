@@ -86,7 +86,9 @@ Workflow details: [docs/DEVELOPMENT_WORKFLOW.md](docs/DEVELOPMENT_WORKFLOW.md).
 - **Lifecycle**: draft → posted → cancelled (terminal). Posted purchases are never deleted; they are amended (with a reason,
   field-audited) or cancelled. Purchase lines are never deleted and recreated (ids are stable; tagged inventory points at
   them).
-- **Inventory**: tagged inventory is read-only. Tagged qty ≤ purchased qty, and tagged gross weight ≤ purchased gross weight
+- **Inventory**: assets in stock are edited only through the audited edit (ERP-DEV-033: `inventory:update`, reason
+  required; Tag Number, Purchase ID, purchase line and Dealer never change; an edit never touches the purchase or the
+  ledger). Tagged qty ≤ purchased qty, and tagged gross weight ≤ purchased gross weight
   (zero tolerance). Tagging needs an `Idempotency-Key`. Wrong pieces are voided (with a reason), never edited.
   Phase 3 (2026-12-09): each piece has a Purchase MC and a **Sale MC** (required > 0 when tagged or entered directly, same MC Type; stored with
   an internal `net_sale_mc`) and its **own Category / Subcategory / Section** (default: the purchase line's; the line is not
