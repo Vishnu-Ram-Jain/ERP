@@ -131,7 +131,9 @@ def _compute_item(src, tax_rates: dict[int, Decimal], *, settlement: bool = Fals
         tot_wst = wastage
     # Fineness: Touch% drives it when Calc Type uses touch; else declared Purity.
     use_touch = src.calc_type in ("Touch in %", "Both") and _d(src.touch_pct) > 0
-    fineness = _d(src.touch_pct) if use_touch else _d(src.purity)
+    # A purity correction (owner 2026-12-12) keeps the billed purity for the calculation.
+    billed = getattr(src, "billed_purity", None)
+    fineness = _d(src.touch_pct) if use_touch else _d(billed if billed is not None else src.purity)
     base_fine = net * fineness / Decimal("100")
     # Wastage adds fine metal when Calc Type includes wastage.
     add_wst = tot_wst if src.calc_type in ("Wastage", "Both") else _ZERO
@@ -698,6 +700,7 @@ async def amend_purchase(
     model_before = purchase.business_model
     dealer_before = purchase.dealer_id
     changes = lifecycle.reconcile(purchase, data, tagged, locked=True)
+    await lifecycle.validate_purity_corrections(session, purchase, changes, tagged)
     changes += lifecycle.reconcile_payments(purchase, data, previous_business_model=model_before,
                                             actor=actor_user_id)
     if not changes:

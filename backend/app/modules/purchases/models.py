@@ -210,6 +210,11 @@ class PurchaseItem(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, Base):
     gross_wt: Mapped[Decimal] = mapped_column(_WT, default=Decimal("0"))
     net_wt: Mapped[Decimal] = mapped_column(_WT, default=Decimal("0"))
     purity: Mapped[Decimal] = mapped_column(_PCT, default=Decimal("0"))
+    # Owner 2026-12-12: the purity the dealer billed, kept when the purity of a line with
+    # tagged pieces is corrected in an amendment. NULL = the same as ``purity``. When set,
+    # the purchase is calculated from it (Pure Wt, settlement, dealer balance never move
+    # because of a correction); ``purity`` drives the pieces in stock and future tagging.
+    billed_purity: Mapped[Decimal | None] = mapped_column(_PCT, nullable=True)
     misc_cost: Mapped[Decimal] = mapped_column(_MONEY, default=Decimal("0"))
     stone_cost: Mapped[Decimal] = mapped_column(_MONEY, default=Decimal("0"))
 

@@ -198,7 +198,7 @@ async def test_historical_tagged_line_missing_a_locked_field_can_still_be_amende
     # Line 1 was posted before the rule without a Subcategory (and Category), then tagged.
     await _set_line(posted["items"][0]["id"], category_id=None, subcategory_id=None)
     detail = await _detail(client, h, posted["id"])
-    assert detail["items"][0]["locked_fields"] == ["category_id", "purity", "subcategory_id", "transaction_type"]
+    assert detail["items"][0]["locked_fields"] == ["category_id", "subcategory_id", "transaction_type"]
     r = await _amend(client, h, detail, _amend_body(detail, remark="Unrelated correction"))
     assert r.status_code == 200, r.text
     after = r.json()["items"][0]
