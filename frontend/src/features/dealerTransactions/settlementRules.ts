@@ -136,6 +136,14 @@ export function needed(settles: Settle[], rate: string | null | undefined): Need
   return { money, metal, converts: conv };
 }
 
+/** Purity % a new metal row starts with (owner decision 2026-12-11): pure = gross until edited. */
+export const DEFAULT_METAL_PURITY = "100";
+
+/** A new, empty metal row. Edit forms load their saved rows instead. */
+export function newMetalRow(): { gross_wt: string; purity_pct: string } {
+  return { gross_wt: "", purity_pct: DEFAULT_METAL_PURITY };
+}
+
 /** Pure weight (mg) of a metal row: gross x purity / 100, 3 dp half up. */
 export function pureOf(gross: string, purity: string): number {
   const g = mg(gross);
