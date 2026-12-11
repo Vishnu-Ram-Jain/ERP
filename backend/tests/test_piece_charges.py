@@ -93,6 +93,20 @@ async def test_edit_purchase_charges_are_locked_sale_charges_are_not(client, adm
     assert (last_edit["before"]["mc"], last_edit["after"]["mc"]) == ("120.00", "100.00")
 
 
+async def test_sale_pricing_uses_the_sale_wastage_not_the_purchase_one(client, admin_token):
+    from tests.test_sales import bill, customer, saved
+    h = _h(admin_token)
+    c = await _ctx(client, h)
+    line = {**gm_line(c, pcs=1, gross="6", mc="15", mc_units="gm", wastage="5", wst_type="%"), "_c": c}
+    (pid,) = await _tagged(client, h, line, [{"gross_wt": "6", "sale_mc": "15", "sale_mc_type": "/gm"}])
+    sold = await saved(client, h, bill(await customer(client, h), [pid],
+                                       payments=[{"mode": "Cash", "amount": "1"}]))
+    item = sold["items"][0]
+    # Silver 185 x 92.5 % = 171.13; no sale wastage: 6 x 171.13 = 1,026.78 + MC 90 = 1,116.78.
+    assert (D(item["wastage_wt"]), D(item["metal_value"]), D(item["sale_value"])) == (
+        D("0"), D("1026.78"), D("1116.78"))
+
+
 async def test_a_direct_entry_has_its_own_sale_charges(client, admin_token):
     h = _h(admin_token)
     refs = await nontag_refs(client, h)

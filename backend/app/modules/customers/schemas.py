@@ -1,7 +1,9 @@
 import datetime as dt
 from decimal import Decimal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from app.common import gstin as gstin_rules
 
 
 class LookupRef(BaseModel):
@@ -21,6 +23,7 @@ class CustomerBase(BaseModel):
 
     address: str = ""          # optional (Phase 3, item 6); Pincode stays mandatory
     pincode: str = Field(min_length=1, max_length=10)
+    gstin: str = ""            # optional (Sales Stage 3); format-checked when given
     city: str = ""
     state: str = ""
     district: str = ""
@@ -43,6 +46,11 @@ class CustomerBase(BaseModel):
     referral_points: Decimal = Field(default=Decimal("0"), ge=0)
     referral_value: Decimal = Field(default=Decimal("0"), ge=0)
 
+    @field_validator("gstin")
+    @classmethod
+    def _gstin(cls, v: str) -> str:
+        return gstin_rules.check(v)
+
 
 class CustomerCreate(CustomerBase):
     pass
@@ -52,7 +60,8 @@ class CustomerUpdate(CustomerBase):
     pass
 
 
-# Aggregates from future modules (Sales, Advances, Visits) — 0/None for now.
+# Financials: calculated live from the bills and the customer ledger (customers/financials.py,
+# owner 2026-12-12). Last Visit stays empty until a Visits module exists.
 class CustomerAggregates(BaseModel):
     no_of_sales: int = 0
     sales_value: Decimal = Decimal("0")
@@ -75,6 +84,7 @@ class CustomerListRow(CustomerAggregates):
     is_chit_customer: bool
     address: str
     pincode: str
+    gstin: str = ""
     home_country: str
     id_proof: str
     dob: dt.date | None

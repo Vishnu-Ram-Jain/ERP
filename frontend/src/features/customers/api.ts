@@ -19,6 +19,7 @@ export interface Customer {
   is_chit_customer: boolean;
   address: string;
   pincode: string;
+  gstin: string;
   city: string;
   state: string;
   district: string;

@@ -1,0 +1,537 @@
+"""Sales request and response shapes (Stage 3).
+
+Cost fields (Purchase Value, markup) are present in the internal bill and list responses
+but are None unless the user holds ``sale:view_cost`` (``cost_visible`` says which). The
+customer invoice (``InvoiceOut``) has no cost field at all.
+"""
+import datetime as dt
+from decimal import Decimal
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from app.common import gstin as gstin_rules
+from app.common.money import Money
+
+MAX_LINES = 200
+MAX_EXCHANGE = 50
+REASON_MIN = 5
+REASON_MAX = 255
+
+
+class _In(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+
+class SaleLineIn(_In):
+    product_id: int = Field(ge=1)
+    delivered: bool = True
+    # Line discount mode only: "pct" or "amount" and a value >= 0 (0 allowed).
+    discount_type: Literal["pct", "amount"] | None = None
+    discount_value: Decimal | None = Field(default=None, ge=0, max_digits=14, decimal_places=3)
+
+
+class ExchangeIn(_In):
+    category_id: int | None = Field(default=None, ge=1)
+    subcategory_id: int | None = Field(default=None, ge=1)
+    gross_wt: Decimal = Field(max_digits=12, decimal_places=3)
+    less_wt: Decimal = Field(default=Decimal("0"), max_digits=12, decimal_places=3)
+    purity_pct: Decimal = Field(max_digits=6, decimal_places=3)
+    # Default: round2(Silver Rate x purity / 100); editable.
+    rate_per_g: Money | None = None
+
+
+class PaymentIn(_In):
+    mode: str = Field(min_length=1, max_length=30)
+    amount: Money
+    reference: str = Field(default="", max_length=60)
+
+
+class SaleCreate(_In):
+    bill_date: dt.date | None = None
+    party_type: Literal["customer", "dealer"]
+    customer_id: int | None = Field(default=None, ge=1)
+    dealer_id: int | None = Field(default=None, ge=1)
+    b2b: bool = False
+    buyer_gstin: str = ""
+    supply: Literal["intra", "inter"] = "intra"
+    silver_rate: Money | None = None
+    discount_mode: Literal["none", "line", "percent", "final"] = "none"
+    discount_pct: Decimal | None = Field(default=None, max_digits=7, decimal_places=3)
+    final_amount: Money | None = None
+    lines: list[SaleLineIn] = Field(min_length=1, max_length=MAX_LINES)
+    exchange: list[ExchangeIn] = Field(default_factory=list, max_length=MAX_EXCHANGE)
+    payments: list[PaymentIn] = Field(default_factory=list, max_length=10)
+    remark: str = Field(default="", max_length=500)
+    # Owner 2026-12-12. Required when an amount is left due; on or after the bill date.
+    due_date: dt.date | None = None
+    # An exchange worth more than the bill: kept as the party's credit, or paid out now in
+    # cash (Cash, UPI or Bank Transfer: ``excess_payout_mode``).
+    excess_settlement: Literal["credit", "cash"] = "credit"
+    excess_payout_mode: str = Field(default="", max_length=30)
+
+    @field_validator("buyer_gstin")
+    @classmethod
+    def _gstin(cls, v: str) -> str:
+        return gstin_rules.check(v)
+
+
+class SaleCancel(_In):
+    reason: str = Field(min_length=REASON_MIN, max_length=REASON_MAX)
+    # What happens to the money paid (actual modes): refunded (rows by mode, adding up to
+    # it exactly) or kept as credit. Required only when money was paid.
+    settlement: Literal["refund", "credit"] | None = None
+    refunds: list[PaymentIn] = Field(default_factory=list, max_length=10)
+    items_returned: bool = False        # every delivered item is physically back in the shop
+    old_silver_returned: bool = False   # the old silver taken in is returned to the party
+    payout_returned: bool = False       # the exchange excess paid out has been paid back
+
+
+class SaleEditDraft(_In):
+    """What a bill edit changes (owner 2026-12-12); also the body of the edit preview."""
+    # Pieces to take off the bill (they go back to stock). The bill keeps at least one item.
+    remove_product_ids: list[int] = Field(default_factory=list, max_length=MAX_LINES)
+    # The bill discount, re-set: a line-discount bill stays line (each line keeps its discount);
+    # otherwise none / percent / final. A Final Amount is entered again for what remains.
+    discount_mode: Literal["none", "line", "percent", "final"]
+    discount_pct: Decimal | None = Field(default=None, max_digits=7, decimal_places=3)
+    final_amount: Money | None = None
+
+
+class SaleEdit(SaleEditDraft):
+    reason: str = Field(min_length=REASON_MIN, max_length=REASON_MAX)
+    due_date: dt.date | None = None
+    remark: str = Field(default="", max_length=500)
+    items_returned: bool = False        # every delivered item removed is physically back in the shop
+    # Money paid above the new Net Payable: refunded (rows by mode, adding up to it exactly)
+    # or kept as credit. Required only when there is such money.
+    settlement: Literal["refund", "credit"] | None = None
+    refunds: list[PaymentIn] = Field(default_factory=list, max_length=10)
+    # A NEW exchange excess (the bill had none): kept as credit or paid out now.
+    excess_settlement: Literal["credit", "cash"] | None = None
+    excess_payout_mode: str = Field(default="", max_length=30)
+
+
+# ------------------------------------------------------------------ responses
+class SellablePiece(BaseModel):
+    product_id: int
+    tag_number: str
+    item_name: str
+    category_name: str
+    subcategory_name: str
+    hsn_code: str
+    transaction_type: str | None
+    purity: Decimal | None
+    purity_label: str
+    pcs: int
+    gross_wt: Decimal
+    net_wt: Decimal
+    wastage: Decimal
+    wastage_type: str
+    sale_mc: Decimal
+    mc_type: str
+    sale_price: Decimal | None
+    pricing: str
+    purchase_value: Decimal | None = None
+    cost_visible: bool = False
+
+
+class SaleLineOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    line_no: int
+    product_id: int
+    is_active: bool
+    tag_number: str
+    item_name: str
+    transaction_type: str | None
+    category_name: str
+    subcategory_name: str
+    hsn_code: str
+    purity: Decimal | None
+    pcs: int
+    gross_wt: Decimal
+    net_wt: Decimal
+    wastage: Decimal
+    wastage_type: str
+    wastage_wt: Decimal
+    sale_mc: Decimal
+    mc_type: str
+    pricing: str
+    sale_price: Decimal | None
+    line_rate: Decimal | None
+    metal_value: Decimal
+    mc_value: Decimal
+    sale_value: Decimal
+    discount_type: str | None
+    discount_input: Decimal | None
+    discount_amount: Decimal
+    line_value: Decimal
+    purchase_value: Decimal | None = None
+    markup: Decimal | None = None
+    markup_pct: Decimal | None = None
+    delivered: bool
+    delivered_at: dt.datetime | None
+
+
+class ExchangeOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    line_no: int
+    category_id: int | None
+    category_name: str
+    subcategory_id: int | None
+    subcategory_name: str
+    gross_wt: Decimal
+    less_wt: Decimal
+    net_wt: Decimal
+    purity_pct: Decimal
+    rate_per_g: Decimal
+    pure_wt: Decimal
+    value: Decimal
+    status: str
+
+
+class PaymentOut(BaseModel):
+    id: int
+    event_no: int
+    event_kind: str
+    date: dt.date
+    kind: str
+    mode: str
+    amount: Decimal
+    reference: str
+
+
+class EventOut(BaseModel):
+    event_no: int
+    kind: str
+    date: dt.date
+    reason: str
+    details: dict | None
+    actor_name: str
+    created_at: dt.datetime
+
+
+class SaleDetail(BaseModel):
+    id: int
+    bill_no: str
+    bill_date: dt.date
+    party_type: str
+    customer_id: int | None
+    dealer_id: int | None
+    party_code: str
+    party_name: str
+    party_mobile: str
+    party_address: str
+    party_state: str
+    b2b: bool
+    buyer_gstin: str
+    supply: str
+    silver_rate: Decimal | None
+    taxes: list | None
+    cgst_rate: Decimal
+    sgst_rate: Decimal
+    igst_rate: Decimal
+    subtotal: Decimal
+    discount_mode: str
+    discount_pct: Decimal | None
+    final_amount: Decimal | None
+    line_discount: Decimal
+    bill_discount: Decimal
+    taxable_value: Decimal
+    cgst: Decimal
+    sgst: Decimal
+    igst: Decimal
+    bill_total: Decimal
+    exchange_value: Decimal
+    net_payable: Decimal
+    exchange_excess: Decimal
+    amount_paid: Decimal
+    credit_used: Decimal
+    amount_due: Decimal
+    payment_status: str
+    delivery_status: str
+    status: str
+    remark: str
+    cancel_reason: str
+    cancelled_at: dt.datetime | None
+    cancelled_by_name: str
+    cancel_settlement: str
+    due_date: dt.date | None = None
+    excess_settlement: str = ""
+    excess_payout_mode: str = ""
+    created_by_name: str
+    created_at: dt.datetime
+    purchase_value: Decimal | None = None
+    markup: Decimal | None = None
+    cost_visible: bool = False
+    items: list[SaleLineOut]
+    exchange: list[ExchangeOut]
+    payments: list[PaymentOut]
+    events: list[EventOut]
+
+
+class SaleListRow(BaseModel):
+    id: int
+    bill_no: str
+    bill_date: dt.date
+    party_type: str
+    customer_id: int | None
+    dealer_id: int | None
+    party_name: str
+    party_mobile: str
+    b2b: bool
+    supply: str
+    items: int
+    bill_total: Decimal
+    exchange_value: Decimal
+    net_payable: Decimal
+    amount_paid: Decimal
+    credit_used: Decimal
+    amount_due: Decimal
+    due_date: dt.date | None = None
+    payment_status: str
+    delivery_status: str
+    status: str
+    created_by_name: str
+    created_at: dt.datetime
+    purchase_value: Decimal | None = None
+    markup: Decimal | None = None
+
+
+class SaleSummary(BaseModel):
+    """Totals over every matching ACTIVE bill (cancelled bills are left out)."""
+    count: int
+    bill_total: Decimal
+    exchange_value: Decimal
+    net_payable: Decimal
+    amount_paid: Decimal
+    amount_due: Decimal
+    markup: Decimal | None = None
+
+
+class PagedSales(BaseModel):
+    items: list[SaleListRow]
+    total: int
+    page: int
+    page_size: int
+    summary: SaleSummary
+    cost_visible: bool = False
+
+
+class CancelPiece(BaseModel):
+    product_id: int
+    tag_number: str
+    item_name: str
+    delivered: bool
+    delivered_at: dt.datetime | None
+
+
+class ModeAmount(BaseModel):
+    mode: str
+    amount: Decimal
+
+
+class CancelPreview(BaseModel):
+    sale_id: int
+    bill_no: str
+    party_type: str
+    party_name: str
+    can_cancel: bool
+    blocked: list[str]
+    pieces: list[CancelPiece]
+    any_delivered: bool
+    money_paid: Decimal
+    paid_by_mode: list[ModeAmount]
+    credit_used: Decimal
+    exchange_excess: Decimal
+    excess_paid_out: Decimal = Decimal("0")     # cash given for the excess: to be paid back
+    excess_payout_mode: str = ""
+    exchange: list[ExchangeOut]
+    needs_settlement: bool
+    refund_modes: list[str]
+    cost_review: list[str] = Field(default_factory=list)
+
+
+class SupplyTaxes(BaseModel):
+    """The Tax Master rows one supply would use; ``error`` when the master is not set up."""
+    cgst: Decimal = Decimal("0")
+    sgst: Decimal = Decimal("0")
+    igst: Decimal = Decimal("0")
+    labels: list[str] = Field(default_factory=list)
+    error: str = ""
+
+
+class SaleContext(BaseModel):
+    """What the Add Sale form needs before saving: the bill date's 99.9 rate (the Silver
+    Rate default) and the GST rates of each supply. The server reads them again on save."""
+    bill_date: dt.date
+    silver_rate: Decimal | None
+    intra: SupplyTaxes
+    inter: SupplyTaxes
+
+
+class BalanceOut(BaseModel):
+    customer_id: int
+    balance: Decimal
+    available_credit: Decimal
+
+
+class BalanceEntry(BaseModel):
+    id: int
+    date: dt.date
+    source_ref: str
+    sale_id: int | None
+    operation: str
+    operation_label: str
+    amount: Decimal
+    running_balance: Decimal
+    narration: str
+    actor_name: str
+    created_at: dt.datetime
+
+
+class BalanceHistory(BaseModel):
+    customer_id: int
+    balance: Decimal
+    entries: list[BalanceEntry]
+
+
+# ------------------------------------------------------------------ invoice (customer-safe)
+class InvoiceParty(BaseModel):
+    name: str
+    code: str
+    mobile: str
+    address: str
+    state: str
+    gstin: str
+
+
+class InvoiceSeller(BaseModel):
+    name: str
+    address: str
+    gstin: str
+
+
+class InvoiceLine(BaseModel):
+    serial: int
+    tag: str
+    category: str
+    description: str
+    hsn: str
+    purity: Decimal | None
+    pcs: int
+    gross_wt: Decimal
+    net_wt: Decimal
+    rate: Decimal | None
+    wastage: Decimal
+    wastage_type: str
+    wastage_wt: Decimal
+    sale_mc: Decimal
+    mc_type: str
+    mc_value: Decimal
+    pricing: str
+    sale_value: Decimal
+    discount: Decimal
+    amount: Decimal
+    delivered: bool
+
+
+class InvoiceExchange(BaseModel):
+    serial: int
+    description: str
+    gross_wt: Decimal
+    less_wt: Decimal
+    net_wt: Decimal
+    purity_pct: Decimal
+    rate_per_g: Decimal
+    value: Decimal
+
+
+class InvoicePayment(BaseModel):
+    date: dt.date
+    kind: str
+    mode: str
+    amount: Decimal
+    reference: str
+
+
+class InvoiceOut(BaseModel):
+    """Everything the printed bill may show. No internal cost field exists here."""
+    bill_no: str
+    bill_date: dt.date
+    status: str
+    cancelled_at: dt.datetime | None
+    # Owner 2026-12-12: the date of the latest bill edit ("Revised on <date>"); null = never edited.
+    revised_on: dt.date | None = None
+    party_type: str
+    b2b: bool
+    supply: str
+    seller: InvoiceSeller
+    buyer: InvoiceParty
+    silver_rate: Decimal | None
+    cgst_rate: Decimal
+    sgst_rate: Decimal
+    igst_rate: Decimal
+    lines: list[InvoiceLine]
+    exchange: list[InvoiceExchange]
+    payments: list[InvoicePayment]
+    subtotal: Decimal
+    line_discount: Decimal
+    bill_discount: Decimal
+    taxable_value: Decimal
+    cgst: Decimal
+    sgst: Decimal
+    igst: Decimal
+    bill_total: Decimal
+    exchange_value: Decimal
+    net_payable: Decimal
+    exchange_excess: Decimal
+    amount_paid: Decimal
+    credit_used: Decimal
+    amount_due: Decimal
+    due_date: dt.date | None = None
+    excess_settlement: str = ""
+    excess_payout_mode: str = ""
+    payment_status: str
+    delivery_status: str
+
+
+class EditPreview(BaseModel):
+    """The bill as an edit would leave it (owner 2026-12-12). Nothing is saved."""
+    sale_id: int
+    bill_no: str
+    can_edit: bool
+    blocked: list[str]
+    error: str = ""                     # the draft cannot be priced (e.g. the Final Amount)
+    pieces: list[CancelPiece]           # the active items (to choose from)
+    removed: list[str] = Field(default_factory=list)   # tags taken off
+    removed_delivered: bool = False
+    discount_mode: str
+    subtotal: Decimal
+    line_discount: Decimal
+    bill_discount: Decimal
+    taxable_value: Decimal
+    cgst: Decimal
+    sgst: Decimal
+    igst: Decimal
+    bill_total: Decimal
+    exchange_value: Decimal
+    net_payable: Decimal
+    exchange_excess: Decimal
+    max_final_amount: Decimal
+    old_bill_total: Decimal
+    old_net_payable: Decimal
+    old_amount_due: Decimal
+    amount_paid: Decimal                # money still on the bill after the edit
+    credit_used: Decimal                # Customer Balance still used
+    amount_due: Decimal
+    money_excess: Decimal               # money to refund or keep as credit
+    credit_returned: Decimal            # Customer Balance given back (automatic)
+    paid_by_mode: list[ModeAmount]
+    refund_modes: list[str]
+    excess_settlement: str = ""         # fixed when the bill already had an excess
+    excess_payout_mode: str = ""
+    extra_payout: Decimal = Decimal("0")   # more exchange excess to pay out (cash bills)
+    payout_modes: list[str] = Field(default_factory=list)

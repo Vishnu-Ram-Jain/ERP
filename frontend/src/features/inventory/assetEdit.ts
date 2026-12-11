@@ -144,6 +144,8 @@ const ACTION_LABELS: Record<string, string> = {
   purchase_value_recalc: "Purchase Value recalculated",
   purchase_value_amend: "Purchase Value changed by purchase amendment",
   void: "Voided",
+  sold: "Sold",
+  returned_to_stock: "Returned to stock (bill cancelled)",
 };
 
 const FIELD_LABELS: Record<string, string> = {
@@ -164,7 +166,7 @@ const FIELD_LABELS: Record<string, string> = {
 // Bookkeeping keys of an audit entry, not field changes; net_sale_mc is the internal Sale MC
 // amount, never shown (Phase 3: no visible Net Sale MC).
 const NOT_FIELDS = new Set(["tag", "reason", "receipt_no", "line_no", "unit", "receipt_number", "purchase_item_id", "net_sale_mc",
-  "after_void_of", "after_edit_of"]);
+  "after_void_of", "after_edit_of", "bill_no", "sale_id"]);
 
 export interface HistoryRow {
   key: number;
@@ -193,7 +195,8 @@ export function historyRows(entries: HistoryEntry[]): HistoryRow[] {
       // A Purchase Value recalculation says which change on the line caused it.
       reason: String(after.reason ?? (after.after_void_of ? `After Tag ${after.after_void_of} was voided`
         : after.after_edit_of ? `After Tag ${after.after_edit_of} was edited`
-        : e.action === "purchase_value_amend" && after.receipt_no ? `Purchase ${after.receipt_no} amended` : "")),
+        : e.action === "purchase_value_amend" && after.receipt_no ? `Purchase ${after.receipt_no} amended`
+        : after.bill_no ? `Bill ${after.bill_no}` : "")),
     };
   });
 }

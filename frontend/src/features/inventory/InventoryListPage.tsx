@@ -38,9 +38,10 @@ const pwt = (r: Product, v: string) => (r.transaction_type === "piece" ? "—" :
 const txn = (r: Product) => (r.transaction_type === "piece" ? <Tag color="blue">Piece</Tag> : r.transaction_type === "gm" ? "gm" : "—");
 const d = (v: string | null) => (v ? dayjs(v).format("DD-MM-YYYY") : "—");
 
-const STOCK_STATUS: Record<string, string> = { in_stock: "In Stock", reversed: "Reversed", voided: "Voided" };
+const STOCK_STATUS: Record<string, string> = { in_stock: "In Stock", sold: "Sold", reversed: "Reversed", voided: "Voided" };
 const STATUS_OPTS = [
   { value: "in_stock", label: "In Stock" },
+  { value: "sold", label: "Sold" },
   { value: "reversed", label: "Reversed (purchase cancelled)" },
   { value: "voided", label: "Voided" },
   { value: "all", label: "All" },
@@ -125,7 +126,7 @@ export function InventoryListPage() {
       render: (r) => (
         <Space size={4}>
           <Link to={`/products/products/inventory/${r.id}/view`}>{r.tag_number}</Link>
-          {r.status !== "in_stock" && <Tag color={r.status === "voided" ? "red" : "orange"}>{STOCK_STATUS[r.status] ?? r.status}</Tag>}
+          {r.status !== "in_stock" && <Tag color={r.status === "voided" ? "red" : r.status === "sold" ? "blue" : "orange"}>{STOCK_STATUS[r.status] ?? r.status}</Tag>}
         </Space>
       ),
     },
