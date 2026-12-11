@@ -363,6 +363,17 @@ async def propagate_to_inventory(
                 .execution_options(synchronize_session=False)
             )
             touched += res.rowcount or 0
+    # Sales Stage 2: the Purchase Value of every in-stock piece follows its line's amended
+    # Sub Total / Gross Wt / Pcs. Sold or reversed pieces keep theirs; the Sale Rate / Sale
+    # Piece Price is never touched. Only pieces whose value changes are written (and audited).
+    from app.modules.inventory import costing
+
+    for item in purchase.items:
+        if item.id is None or getattr(item, "is_deleted", False):
+            continue
+        touched += await costing.recalc_line(
+            session, item, actor=actor, action="purchase_value_amend",
+            context={"receipt_no": purchase.receipt_no, "line_no": item.line_no})
     return touched
 
 

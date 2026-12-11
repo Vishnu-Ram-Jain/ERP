@@ -212,7 +212,7 @@ async def test_inventory_filters_and_statuses(client, admin_token):
                                                                  txn_adjust_type="Bill Value")))["id"])
     line = p["items"][0]
     r = await client.post("/api/inventory/tag", headers={**h, "Idempotency-Key": uuid.uuid4().hex}, json={
-        "receipt_no": p["receipt_no"], "purchase_item_id": line["id"], "quantity": 2})
+        "receipt_no": p["receipt_no"], "purchase_item_id": line["id"], "quantity": 2, "sale_price": "500"})
     assert r.status_code == 201, r.text
     async with engine.begin() as conn:
         await conn.execute(text("UPDATE purchases SET original_receipt_no=:o WHERE id=:i"),

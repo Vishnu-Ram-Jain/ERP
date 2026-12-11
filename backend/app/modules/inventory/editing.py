@@ -12,13 +12,18 @@ against the wrong purchase is voided and tagged again against the right one.
 What else an asset accepts depends on how it was created:
 
 * **weight piece** (tagged from a gm or legacy purchase line): classification, Purity,
-  Gross Wt, Purchase MC, Sale MC, the shared MC Type (/gm or /pcs, as at tagging),
-  Wastage, Piece Rate, H/M and the descriptive fields. Its Product Type, Invoice No and
-  Purchase Rate come from the purchase; Pcs, Less Wt, Net MC and Total Amount are
-  calculated as at tagging.
-* **Piece-Rate piece** (tagged from a Piece line): classification, Piece Rate and the
-  descriptive fields. It has no weight, purity or making charges (the existing MC
-  exemption).
+  Gross Wt, Sale MC and its Sale MC Type (/gm, /pcs, %), Sale Wastage and its type, Sale
+  Rate (>= 0) and the descriptive fields. Its Product Type, Invoice No, Purchase Rate, Piece
+  Rate, Purchase MC, MC Type, Wastage and Wst Type come from the purchase (owner 2026-12-12,
+  decision D: after a Gross Wt change they are taken from the line again,
+  ``inventory/charges.py``); Pcs, Less Wt, Net MC and Total Amount (= the Sale Rate) are
+  calculated as at tagging. H/M is no longer editable on any asset (decision G).
+* **Piece-Rate piece** (tagged from a Piece line): classification, Sale Piece Price (> 0)
+  and the descriptive fields. Its Purchase Piece Price (Piece Rate) comes from the purchase
+  (read-only since Sales Stage 2) and it has no weight, purity or making charges.
+
+Purchase Value (Sales Stage 2) is never typed: after a Gross Wt change it is recalculated
+for the piece and the later in-stock pieces of its line (``inventory/costing.py``).
 * **direct entry** (Non-Tag Entry, no purchase): every field of the Non-Tag Entry form
   except the locked ones above, checked with the Non-Tag Entry rules.
 
@@ -50,7 +55,7 @@ from app.common.locking import lock_row
 from app.common.money import money
 from app.common.references import Ref, raise_field_errors, reference_errors
 from app.core.exceptions import ConflictError, NotFoundError, ValidationError
-from app.modules.inventory import service
+from app.modules.inventory import charges, service
 from app.modules.inventory.models import Product
 from app.modules.inventory.schemas import AssetHistoryEntry, ProductEdit
 from app.modules.lookups.models import LookupCategory, LookupItem
@@ -78,6 +83,7 @@ LOCKED = {
     "branch_id": "Branch",
     "created_by": "Created By",
     "created_at": "Created On",
+    "purchase_value": "Purchase Value",
 }
 
 # Every field an edit may carry (the schema's fields), stored on the asset as is.
@@ -88,6 +94,11 @@ _FROM_PURCHASE = {
     "product_type_id": "Product Type",
     "purchase_order_number": "Invoice No",
     "purchase_rate": "Purchase Rate",
+    "pcs_rate": "Piece Rate (Purchase Piece Price)",
+    "mc": "Purchase MC",
+    "mc_type": "Purchase MC Type",
+    "wastage": "Purchase Wastage",
+    "wastage_type": "Purchase Wst Type",
     "pcs": "Pcs",
     "less_wt": "Less Wt",
     "net_mc": "Net MC",
@@ -100,19 +111,22 @@ _NO_WEIGHT = {
     "mc": "Purchase MC",
     "mc_type": "MC Type",
     "sale_mc": "Sale MC",
+    "sale_mc_type": "Sale MC Type",
     "wastage": "Wastage",
     "wastage_type": "Wst Type",
-    "hm_charge": "H/M Charge",
-    "hm_tax_pct": "H/M Tax",
+    "sale_wastage": "Sale Wastage",
+    "sale_wastage_type": "Sale Wst Type",
 }
+# No longer entered on any asset (owner 2026-12-12, decision G).
+_REMOVED = {"hm_charge": "H/M Charge", "hm_tax_pct": "H/M Tax"}
 
 # Calculated columns, recorded in the audit entry when they change.
 _CALCULATED = ["net_wt", "pure_wt", "avail_wt", "net_mc", "net_sale_mc", "hm_with_tax",
-               "total_amount", "floor_id"]
+               "total_amount", "floor_id", "mc", "mc_type", "wastage", "wastage_type", "sale_mc_type"]
 
-_WEIGHTS = {"gross_wt", "less_wt", "stone_wt"}
+_WEIGHTS = {"gross_wt", "less_wt", "stone_wt", "sale_wastage"}
 _MONEY = {"pcs_rate", "purchase_rate", "net_mc", "sale_mc", "hm_charge", "total_amount",
-          "stone_cost", "mc"}
+          "stone_cost", "mc", "sale_price"}
 
 
 def kind_of(product: Product) -> str:
@@ -270,7 +284,7 @@ async def edit_product(session: AsyncSession, product_id: int, body: ProductEdit
                                "purchase must be voided and tagged against the right one.")
             else:
                 errors[key] = f"{label} cannot be changed."
-    locked_here = {}
+    locked_here = dict(_REMOVED)
     if kind != "direct":
         locked_here.update(_FROM_PURCHASE)
     if kind == "piece":
@@ -279,7 +293,8 @@ async def edit_product(session: AsyncSession, product_id: int, body: ProductEdit
         if f in locked_here:
             if not _same(_norm(f, given[f]), _norm(f, getattr(product, f))):
                 why = ("a piece bought at a Piece Rate has no weight, purity or making charges"
-                       if f in _NO_WEIGHT else "it comes from the purchase or is calculated")
+                       if kind == "piece" and f in _NO_WEIGHT else "it is no longer used" if f in _REMOVED
+                       else "it comes from the purchase or is calculated")
                 errors[f] = f"{locked_here[f]} cannot be changed on this item: {why}."
             del given[f]
 
@@ -308,10 +323,12 @@ async def edit_product(session: AsyncSession, product_id: int, body: ProductEdit
                 errors.setdefault("purity_id", "Purity is required.")
             if not (values["gross_wt"] and values["gross_wt"] > 0):
                 errors.setdefault("gross_wt", "Gross Wt is required and must be greater than 0.")
-            if values["mc_type"] not in ("/gm", "/pcs"):
-                errors.setdefault("mc_type", "MC Type must be /gm or /pcs on a tagged piece.")
             if not (values["sale_mc"] and values["sale_mc"] > 0):
                 errors.setdefault("sale_mc", "Sale MC is required and must be greater than 0.")
+        if kind == "piece" and "sale_price" in given and not (values["sale_price"] and values["sale_price"] > 0):
+            errors.setdefault("sale_price", "Sale Piece Price must be greater than 0.")
+    if kind != "piece" and "sale_price" in given and values["sale_price"] is None:
+        errors.setdefault("sale_price", "Enter a Sale Rate (0 = priced at sale).")
     raise_field_errors(errors, "Cannot save this edit: ")
 
     # Recalculate, with the rules the asset was created with.
@@ -321,21 +338,26 @@ async def edit_product(session: AsyncSession, product_id: int, body: ProductEdit
         net = values["gross_wt"] - (values["less_wt"] or _ZERO)
         pv = await service._purity_value(session, values["purity_id"])
         mc = money(values["mc"] or 0)
-        sale = money(values["sale_mc"] or 0)
-        hm = money(values["hm_charge"] or 0)
         calc = {
             "net_wt": net.quantize(_WT_Q),
             "pure_wt": (net * pv / Decimal("100")).quantize(_WT_Q) if pv else _ZERO.quantize(_WT_Q),
             "avail_wt": net.quantize(_WT_Q),
             "net_mc": mc if values["mc_type"] == "/pcs" else money(mc * net),
-            "net_sale_mc": sale if values["mc_type"] == "/pcs" else money(sale * net),
-            "hm_with_tax": hm + money(hm * Decimal(values["hm_tax_pct"] or 0) / Decimal("100")),
-            "total_amount": money(values["pcs_rate"] or 0),
+            "net_sale_mc": charges.sale_mc_amount(values["sale_mc"], values["sale_mc_type"], net),
+            "total_amount": money(values["sale_price"] or 0),
         }
+        if not _same(values["gross_wt"], _norm("gross_wt", product.gross_wt)):
+            # The purchase charges follow the new weight, from the line (decision D).
+            from app.modules.purchases.models import PurchaseItem
+
+            line = await session.get(PurchaseItem, product.purchase_item_id)
+            if line is not None:
+                calc.update(charges.purchase_charges(line, values["gross_wt"]))
     elif kind == "piece":
         calc = {"total_amount": money(values["pcs_rate"] or 0)}
     else:
         computed = await service._compute(session, SimpleNamespace(**values))
+        computed.pop("hm_with_tax", None)       # H/M is no longer entered (decision G)
         calc = {**computed, "avail_wt": computed["net_wt"]}
     # A tagged piece's Floor follows its Section, as at tagging (unless one is chosen).
     if (kind != "direct" and "section_id" in given and "floor_id" not in given
@@ -369,6 +391,16 @@ async def edit_product(session: AsyncSession, product_id: int, body: ProductEdit
         before={"tag": product.tag_number, **{f: _json(v) for f, v in before.items()}},
         after={**{f: _json(v) for f, v in after.items()}, "reason": reason},
     )
+    if kind == "weight" and "gross_wt" in after:
+        # Its cost share follows its weight (and the later in-stock pieces of the line).
+        from app.modules.inventory import costing
+        from app.modules.purchases.models import PurchaseItem
+
+        line = await session.get(PurchaseItem, product.purchase_item_id)
+        if line is not None:
+            await costing.recalc_line(session, line, actor=actor_user_id,
+                                      action="purchase_value_recalc",
+                                      context={"after_edit_of": product.tag_number})
     await session.commit()
     # Reload, so the Category / Subcategory / Purity... shown are the new ones.
     return (await session.execute(
@@ -396,6 +428,21 @@ async def _with_names(session: AsyncSession, values: dict | None) -> dict | None
             obj = await session.get(model, v)
             out[f] = f"{getattr(obj, attr)} (#{v})" if obj is not None else f"#{v}"
     return out
+
+
+_COST_KEYS = {"purchase_value", "purchase_values"}
+
+
+# Audit actions that only record a Purchase Value change: left out entirely for users
+# without sale:view_cost (with the figures removed they would say nothing).
+COST_ONLY_ACTIONS = frozenset({"purchase_value_recalc", "purchase_value_amend"})
+
+
+def without_cost(entry: AssetHistoryEntry) -> AssetHistoryEntry:
+    """A history entry with the internal cost figures removed (no sale:view_cost)."""
+    def clean(d):
+        return None if d is None else {k: v for k, v in d.items() if k not in _COST_KEYS}
+    return entry.model_copy(update={"before": clean(entry.before), "after": clean(entry.after)})
 
 
 async def history(session: AsyncSession, product_id: int) -> list[AssetHistoryEntry]:

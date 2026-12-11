@@ -94,6 +94,21 @@ class Product(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, Base):
     hm_tax_pct: Mapped[Decimal] = mapped_column(Numeric(6, 2), default=Decimal("0"))
     hm_with_tax: Mapped[Decimal] = mapped_column(_MONEY, default=Decimal("0"))
     total_amount: Mapped[Decimal] = mapped_column(_MONEY, default=Decimal("0"))
+    # Stage 2 of Sales (owner 2026-12-11, inventory/costing.py):
+    # * purchase_value - the piece's cost: its share of the purchase line's Sub Total (no GST).
+    #   Calculated, never typed. NULL = cost unknown ("Not Available"), never treated as 0.
+    # * sale_price - weight piece: the Sale Rate (0 = priced at sale; > 0 = the whole sale
+    #   value); Piece-line piece: the Sale Piece Price (> 0). NULL = "Not Set".
+    #   pcs_rate keeps the purchase-side Piece Rate (Purchase Piece Price on Piece lines).
+    purchase_value: Mapped[Decimal | None] = mapped_column(_MONEY, nullable=True)
+    sale_price: Mapped[Decimal | None] = mapped_column(_MONEY, nullable=True)
+    # Sale charges (owner 2026-12-12, decision E), separate from the purchase ones (``mc``,
+    # ``mc_type``, ``wastage``, ``wastage_type``, which a tagged piece takes from its
+    # purchase line): used to price the piece at sale when its Sale Rate is 0.
+    # ``sale_mc`` is in ``sale_mc_type`` (/gm, /pcs, or % of the metal value at sale).
+    sale_mc_type: Mapped[str] = mapped_column(String(10), default="/gm", server_default="/gm")
+    sale_wastage: Mapped[Decimal] = mapped_column(_WT, default=Decimal("0"), server_default="0")
+    sale_wastage_type: Mapped[str] = mapped_column(String(10), default="%", server_default="%")
 
     # Stone
     is_stone_product: Mapped[bool] = mapped_column(Boolean, default=False)

@@ -42,7 +42,7 @@ backend/app/core/        config, database, security (JWT), exceptions (error env
 backend/app/common/      money rounding, row locking, list-query engine, reference validation, UTC type
 backend/app/auth|rbac|audit/   login/refresh/me, roles+permissions, audit log
 backend/app/modules/<m>/ models.py · schemas.py · service.py · router.py  (purchases also: pricing.py, lifecycle.py)
-backend/alembic/versions/      migrations (single head: c9e5a1f3d7b2)
+backend/alembic/versions/      migrations (single head: c9e5a1f3d7b2; d2f7b4a9c1e6 on the Sales Stage 2 branch)
 frontend/src/core/       API client (JWT refresh), auth context, money helpers
 frontend/src/features/<m>/     pages + api.ts (TanStack Query hooks) + pure rule modules (unit-tested)
 ```
@@ -90,9 +90,15 @@ Workflow details: [docs/DEVELOPMENT_WORKFLOW.md](docs/DEVELOPMENT_WORKFLOW.md).
   required; Tag Number, Purchase ID, purchase line and Dealer never change; an edit never touches the purchase or the
   ledger). Tagged qty ≤ purchased qty, and tagged gross weight ≤ purchased gross weight
   (zero tolerance). Tagging needs an `Idempotency-Key`. A piece on the wrong purchase is voided (with a reason) and tagged again.
-  Phase 3 (2026-12-09): each piece has a Purchase MC and a **Sale MC** (required > 0 when tagged or entered directly, same MC Type; stored with
-  an internal `net_sale_mc`) and its **own Category / Subcategory / Section** (default: the purchase line's; the line is not
+  Phase 3 (2026-12-09): each piece has a Purchase MC and a **Sale MC** (required > 0 when tagged or entered directly; stored with an internal `net_sale_mc`) and its **own Category / Subcategory / Section** (default: the purchase line's; the line is not
   changed; the Tag Number follows the piece's Subcategory). Multi-tag (gm and Piece lines) is one tagging request.
+  Sales Stage 2 (2026-12-11): each piece stores a **Purchase Value** (its share of the line's Sub Total, by weight, in
+  tagging order, exact to the paisa; recalculated only while `in_stock`; NULL = Not Available) and a selling price
+  (`sale_price`: Sale Rate on weight pieces, 0 = priced at sale; Sale Piece Price > 0 on Piece lines). Purchase Value
+  is sent only to holders of `sale:view_cost` (`inventory/costing.py`).
+  Piece charges (2026-12-12): a tagged weight piece's Purchase MC / MC Type / Wastage come from its purchase line
+  (read-only; a flat line value is shared by weight); the sale side has its own Sale MC Type, Sale Wastage and Sale
+  Wst Type; H/M is no longer entered (`inventory/charges.py`).
 - **Customers**: mobile numbers are unique among non-deleted customers, compared in a normalised 10-digit form
   (`customers/mobile.py`, migration `a7c3e9d1b5f2`). Address is optional; Pincode is required.
 - **Wording**: the purchase number is shown to users as **Purchase ID** (column `receipt_no` and the API are unchanged).

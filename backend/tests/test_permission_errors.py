@@ -21,7 +21,7 @@ async def test_tag_endpoint_403_is_the_application_envelope(client, admin_token)
     p = await _post(client, h, (await _create(client, h, payload(c, [piece_line(c)])))["id"])
     _uid, eh = await _employee(client, h, ["inventory:read"])
     r = await client.post("/api/inventory/tag", headers=tag_headers(eh), json={
-        "receipt_no": p["receipt_no"], "purchase_item_id": p["items"][0]["id"], "quantity": 1})
+        "receipt_no": p["receipt_no"], "purchase_item_id": p["items"][0]["id"], "quantity": 1, "sale_price": "500"})
     assert r.status_code == 403
     assert r.json() == FORBIDDEN                                     # exact shape, no "detail"
 
@@ -51,7 +51,7 @@ async def test_retry_403_after_a_committed_request_never_carries_the_key_check_m
     p = await _post(client, h, (await _create(client, h, payload(c, [piece_line(c)])))["id"])
     uid, eh = await _employee(client, h, ["inventory:create", "inventory:read"])
     key = new_key()
-    body = {"receipt_no": p["receipt_no"], "purchase_item_id": p["items"][0]["id"], "quantity": 1}
+    body = {"receipt_no": p["receipt_no"], "purchase_item_id": p["items"][0]["id"], "quantity": 1, "sale_price": "500"}
     assert (await client.post("/api/inventory/tag", headers=tag_headers(eh, key), json=body)).status_code == 201
     await _set_perms(client, h, uid, ["inventory:read"])
     r = await client.post("/api/inventory/tag", headers=tag_headers(eh, key), json=body)

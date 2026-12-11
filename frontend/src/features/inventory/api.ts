@@ -40,12 +40,20 @@ export interface Product {
   mc_type: string;
   /** Sale MC (Phase 3); "0.00" when never set. */
   sale_mc: string;
+  /** Owner 2026-12-12: the Sale MC's own type (/gm, /pcs, %) and the Sale Wastage. */
+  sale_mc_type?: string;
+  sale_wastage?: string;
+  sale_wastage_type?: string;
   wastage: string;
   wastage_type: string;
   hm_charge: string;
   hm_tax_pct: string;
   hm_with_tax: string;
   total_amount: string;
+  /** Sales Stage 2: the cost (null = Not Available, or hidden without sale:view_cost). */
+  purchase_value?: string | null;
+  /** Sale Rate (weight piece; "0.00" = priced at sale) or Sale Piece Price (null = Not Set). */
+  sale_price?: string | null;
   inward_type: LabelRef | null;
   floor: LabelRef | null;
   section: LabelRef | null;
@@ -249,6 +257,8 @@ export interface ReceiptLine {
   wst_type: string;
   piece_rate: string;
   piece_rate_units?: string;
+  /** The line's Rate/Grm (per gram of pure weight). */
+  rate_per_gram?: string;
 }
 
 export interface ReceiptStatus {
@@ -270,7 +280,7 @@ export interface ReceiptStatus {
 
 export interface TaggedItemOut {
   id: number; tag_number: string; transaction_type: AssetTransactionType | null;
-  gross_wt: string; net_wt: string; pcs_rate: string;
+  gross_wt: string; net_wt: string; pcs_rate: string; sale_price?: string | null;
 }
 export interface TagResult {
   created: TaggedItemOut[]; line: ReceiptLine; warnings: string[];

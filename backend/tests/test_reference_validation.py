@@ -105,7 +105,7 @@ async def test_unknown_inward_type_on_tagging_is_refused_after_the_key_check(cli
     h = _h(admin_token)
     c = await _ctx(client, h)
     p = await _post(client, h, (await _create(client, h, payload(c, [piece_line(c)])))["id"])
-    body = {"receipt_no": p["receipt_no"], "purchase_item_id": p["items"][0]["id"], "quantity": 1,
+    body = {"receipt_no": p["receipt_no"], "purchase_item_id": p["items"][0]["id"], "quantity": 1, "sale_price": "500",
             "inward_type_id": MISSING}
     keys_before = await _count("inventory_tag_requests")
     r = await client.post("/api/inventory/tag", headers=tag_headers(h), json=body)

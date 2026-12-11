@@ -26,7 +26,7 @@ export function AssetDetailPage() {
           {can("inventory:update") && canEditAsset(p) && (
             <Button type="primary" icon={<EditOutlined />} onClick={() => navigate(`/products/products/inventory/${p.id}/edit`)}>Edit</Button>
           )}
-          <Button icon={<FilePdfOutlined />} onClick={() => printAsset(p)}>Export PDF</Button>
+          <Button icon={<FilePdfOutlined />} onClick={() => printAsset(p, can("sale:view_cost"))}>Export PDF</Button>
         </Space>
       </Space>
       <AssetDetails p={p} />

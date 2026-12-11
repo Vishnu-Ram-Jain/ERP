@@ -26,6 +26,7 @@ import {
 import { purchaseRateDisplay, purchaseRateText } from "./assetDisplay";
 import { saleMcText } from "./tagRows";
 import { canEditAsset } from "./assetEdit";
+import { purchaseValueText, salePriceText } from "./purchaseValue";
 
 /** A Non-Tag entry's Purchase Rate, formatted as this list always has. */
 const plainRate = (v: string) => Number(v).toFixed(2);
@@ -135,6 +136,13 @@ export function InventoryListPage() {
     { key: "name", title: "Product Name", sorter: true, dataIndex: "name", width: 180 },
     { key: "pcs", title: "Pcs", dataIndex: "pcs", align: "right", excel: { kind: "int" } },
     { key: "pcs_rate", title: "Pcs Rate", align: "right", render: (r) => Number(r.pcs_rate).toLocaleString("en-IN"), exportValue: (r) => r.pcs_rate, excel: { kind: "money" } },
+    // Sales Stage 2: Sale Rate (weight piece; 0 = priced at sale) / Sale Piece Price (Piece line).
+    { key: "sale_price", title: "Sale Rate / Price", align: "right", render: (r) => (r.sale_price == null ? salePriceText(null) : inr(r.sale_price)),
+      exportValue: (r) => r.sale_price ?? salePriceText(null), excel: { kind: "money" } },
+    // Internal cost: only for sale:view_cost (the server sends null to everyone else).
+    ...(can("sale:view_cost") ? [{ key: "purchase_value", title: "Purchase Value", align: "right" as const,
+      render: (r: Product) => (r.purchase_value == null ? purchaseValueText(null) : inr(r.purchase_value)),
+      exportValue: (r: Product) => r.purchase_value ?? purchaseValueText(null), excel: { kind: "money" as const } }] : []),
     { key: "dealer", title: "Dealer", render: (r) => r.dealer?.name ?? "—", exportValue: (r) => r.dealer?.name ?? "" },
     {
       // INV-015: Piece "₹X / piece"; gm and legacy "₹X / g (pure)" (the line's Rate/Grm);
@@ -154,11 +162,11 @@ export function InventoryListPage() {
     { key: "category", title: "Category", render: (r) => r.category?.name ?? "—", exportValue: (r) => r.category?.name ?? "" },
     { key: "subcategory", title: "Subcategory", render: (r) => r.subcategory?.name ?? "—", exportValue: (r) => r.subcategory?.name ?? "" },
     { key: "purity", title: "Purity", render: (r) => (r.purity ? <Tag color="green">{r.purity.label}</Tag> : "—"), exportValue: (r) => r.purity?.label ?? "" },
-    { key: "net_mc", title: "Net M.C", align: "right", render: (r) => Number(r.net_mc).toFixed(2), exportValue: (r) => r.net_mc, excel: { kind: "money" } },
-    { key: "mc", title: "Purchase MC / Type", render: (r) => `${Number(r.mc).toFixed(2)} ${r.mc_type}`, exportValue: (r) => `${r.mc} ${r.mc_type}` },
-    { key: "sale_mc", title: "Sale MC / Type", render: (r) => saleMcText(r.sale_mc, r.mc_type), exportValue: (r) => saleMcText(r.sale_mc, r.mc_type) },
-    { key: "wastage", title: "Wst", render: (r) => `${Number(r.wastage).toFixed(3)} ${r.wastage_type}`, exportValue: (r) => `${r.wastage} ${r.wastage_type}` },
-    { key: "hm_with_tax", title: "HM With Tax", align: "right", render: (r) => Number(r.hm_with_tax).toFixed(2), exportValue: (r) => r.hm_with_tax, excel: { kind: "money" } },
+    { key: "net_mc", title: "Total P.MC", align: "right", render: (r) => Number(r.net_mc).toFixed(2), exportValue: (r) => r.net_mc, excel: { kind: "money" } },
+    { key: "mc", title: "P.MC / Type", render: (r) => `${Number(r.mc).toFixed(2)} ${r.mc_type}`, exportValue: (r) => `${r.mc} ${r.mc_type}` },
+    { key: "sale_mc", title: "Sale MC / Type", render: (r) => saleMcText(r.sale_mc, r.sale_mc_type ?? r.mc_type), exportValue: (r) => saleMcText(r.sale_mc, r.sale_mc_type ?? r.mc_type) },
+    { key: "wastage", title: "P.Wst", render: (r) => `${Number(r.wastage).toFixed(3)} ${r.wastage_type}`, exportValue: (r) => `${r.wastage} ${r.wastage_type}` },
+    { key: "sale_wastage", title: "Sale Wst", render: (r) => `${Number(r.sale_wastage ?? 0).toFixed(3)} ${r.sale_wastage_type ?? "%"}`, exportValue: (r) => `${r.sale_wastage ?? 0} ${r.sale_wastage_type ?? "%"}` },
     { key: "total_amount", title: "Total Amount", align: "right", sorter: true, render: (r) => inr(r.total_amount), exportValue: (r) => r.total_amount, excel: { kind: "money" } },
     { key: "inward_type", title: "Inward Type", render: (r) => r.inward_type?.label ?? "—", exportValue: (r) => r.inward_type?.label ?? "" },
     { key: "floor", title: "Floor", render: (r) => r.floor?.label ?? "—", exportValue: (r) => r.floor?.label ?? "" },

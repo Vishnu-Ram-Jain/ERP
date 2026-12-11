@@ -73,8 +73,11 @@ async def test_gm_asset_inherits_the_line_rate_per_gram_and_keeps_its_own_values
     p = await _posted(client, h, c, [gm_line(c, pcs=2, gross="10", rate_per_gram="800")])
     created = await _tag_gm(client, h, p, 0, [{"gross_wt": "4", "piece_rate": "40", "sale_mc": "10"}, {"gross_wt": "6", "sale_mc": "10"}])
     a, b = [await _asset(client, h, x["tag_number"]) for x in created]
-    assert (a["transaction_type"], a["purchase_rate"], a["pcs_rate"], a["total_amount"]) == ("gm", "800.00", "40.00", "40.00")
-    assert (b["purchase_rate"], b["pcs_rate"], b["total_amount"]) == ("800.00", "0.00", "0.00")
+    # Sales Stage 2: the per-piece value entered at tagging is the Sale Rate (the earlier
+    # field name piece_rate still works); the purchase-side Piece Rate stays 0.
+    assert (a["transaction_type"], a["purchase_rate"], a["pcs_rate"], a["sale_price"], a["total_amount"]) == (
+        "gm", "800.00", "0.00", "40.00", "40.00")
+    assert (b["purchase_rate"], b["pcs_rate"], b["sale_price"], b["total_amount"]) == ("800.00", "0.00", "0.00", "0.00")
     row = await _list_row(client, h, a["tag_number"])
     assert (row["purchase_rate"], row["transaction_type"], row["purchase_item_id"]) == ("800.00", "gm", p["items"][0]["id"])
     assert a["purchase_item_id"] == row["purchase_item_id"]
@@ -85,7 +88,7 @@ async def test_piece_asset_is_unchanged(client, admin_token):
     c = await _ctx(client, h)
     p = await _posted(client, h, c, [piece_line(c, pcs=1, rate="250")])
     r = await client.post("/api/inventory/tag", headers=tag_headers(h), json={
-        "receipt_no": p["receipt_no"], "purchase_item_id": p["items"][0]["id"], "quantity": 1})
+        "receipt_no": p["receipt_no"], "purchase_item_id": p["items"][0]["id"], "quantity": 1, "sale_price": "500"})
     assert r.status_code == 201, r.text
     a = await _asset(client, h, r.json()["created"][0]["tag_number"])
     assert (a["transaction_type"], a["pcs_rate"], a["purchase_rate"], a["total_amount"]) == ("piece", "250.00", "0.00", "250.00")
@@ -145,7 +148,7 @@ async def test_piece_rate_amendment_does_not_touch_gm_assets_and_vice_versa(clie
                                      piece_line(c, pcs=2, rate="250")])
     (g,) = await _tag_gm(client, h, p, 0, [{"gross_wt": "4", "sale_mc": "10"}])
     r = await client.post("/api/inventory/tag", headers=tag_headers(h), json={
-        "receipt_no": p["receipt_no"], "purchase_item_id": p["items"][1]["id"], "quantity": 1})
+        "receipt_no": p["receipt_no"], "purchase_item_id": p["items"][1]["id"], "quantity": 1, "sale_price": "500"})
     piece = r.json()["created"][0]
     await _amend_rate(client, h, p, 0, "805")
     pa = await _asset(client, h, piece["tag_number"])

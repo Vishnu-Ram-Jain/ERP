@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react
 import { useNavigate } from "react-router-dom";
 import {
   Alert, App, Button, Card, Col, Dropdown, Empty, InputNumber, Modal, Row,
-  Select, Space, Table, Tag, Typography,
+  Select, Space, Table, Tag, Tooltip, Typography,
 } from "antd";
 import {
   DeleteOutlined, DownOutlined, EyeOutlined, PlusOutlined, RedoOutlined, SaveOutlined, SearchOutlined, TagsOutlined,
@@ -25,6 +25,8 @@ import { checkTagQuantity } from "./tagQuantity";
 import { checkMultiTag, classProblem, saleMcProblem, subcategoriesFor, withCategory, type PieceClass } from "./tagRows";
 import { TypeAheadInput } from "@/components/TypeAheadInput";
 import { checkTagWeight } from "./tagWeight";
+import { SALE_RATE_HELP, allocatePurchaseValue, purchaseValueText } from "./purchaseValue";
+import { SALE_MC_TYPES, SALE_WASTAGE_TYPES, purchaseCharges } from "./pieceCharges";
 import { failedDialogMessage, showFailed } from "@/components/failedDialogState";
 
 /** Unresolved tagging operations live in sessionStorage: they survive a page reload
@@ -123,15 +125,15 @@ const lineClass = (l: ReceiptLine | null): PieceClass => ({
 interface ItemRow extends PieceClass {
   key: string;
   gross_wt: number;
-  mc: number;
-  mcType: string;
-  /** Sale MC, same MC Type as the Purchase MC (Phase 3, item 9). */
+  // Purchase MC and wastage are not entered: they come from the purchase line
+  // (owner 2026-12-12, pieceCharges.ts). The sale charges below are the piece's own.
+  /** Sale MC (> 0), in its own Sale MC Type. */
   saleMc: number;
-  wastage: number;
-  wstType: string;
-  piece_rate: number;
-  hmCharge: number;
-  hmTaxPct: number;
+  saleMcType: string;
+  saleWst: number;
+  saleWstType: string;
+  /** Sale Rate (Sales Stage 2): 0 = priced at sale; > 0 = the piece's full sale value. */
+  saleRate: number;
 }
 
 function TagModal({ line, mode, status, pendingOp, running, onRun, onAcknowledge, onCheckStatus, incompatibleAck, onAcknowledgeIncompatible, onClose }: {
@@ -153,6 +155,8 @@ function TagModal({ line, mode, status, pendingOp, running, onRun, onAcknowledge
   onClose: () => void;
 }) {
   const { message } = App.useApp();
+  // Purchase Value is internal cost: previewed only for users with sale:view_cost.
+  const canViewCost = useAuth().can("sale:view_cost");
   const { data: purities } = usePurities();
   const { data: sections } = useSections();
   const { data: inwardTypes } = useLookup(LOOKUP.inwardType);
@@ -167,6 +171,8 @@ function TagModal({ line, mode, status, pendingOp, running, onRun, onAcknowledge
   // Piece lines: how many pending pieces to tag now (one asset + Tag Number each).
   // The employee's entry, kept exactly as typed (null = empty / not a number); never clamped.
   const [qty, setQty] = useState<number | null>(0);
+  // Piece lines: the Sale Piece Price of the pieces tagged now (required, > 0).
+  const [salePiecePrice, setSalePiecePrice] = useState<number | null>(null);
   const [rows, setRows] = useState<ItemRow[]>([]);
   // Product Details (batch — the classification applied to every tagged piece)
   const [inwardTypeId, setInwardTypeId] = useState<number | null>(null);
@@ -183,25 +189,17 @@ function TagModal({ line, mode, status, pendingOp, running, onRun, onAcknowledge
     line?.section?.name ?? (sections ?? []).find((x) => x.id === sectionId)?.name ?? "—";
   const purityLabel = purityRow?.label ?? (line ? `${Number(line.purity)}` : "—");
 
-  // A fresh piece row seeded with the purchase line's rates — only where the line's
-  // unit means the same thing for one piece. A "flat" MC / wastage on the purchase is
-  // a total for the whole lot, so it is not copied (the user enters the piece's value).
-  const newRow = (l: ReceiptLine | null): ItemRow => {
-    const wstPerPiece = l?.wst_type === "%" || l?.wst_type === "/gm" || l?.wst_type === "/pcs";
-    return {
-      key: Math.random().toString(36).slice(2),
-      gross_wt: 0,
-      mc: l?.mc_units === "gm" ? num(l?.mc_value) : 0,
-      mcType: "/gm",
-      wastage: wstPerPiece ? num(l?.wastage) : 0,
-      wstType: wstPerPiece ? l!.wst_type : "%",
-      piece_rate: (l?.piece_rate_units ?? "flat") === "flat" ? num(l?.piece_rate) : 0,
-      hmCharge: 0,
-      hmTaxPct: 0,
-      saleMc: 0,
-      ...lineClass(l),
-    };
-  };
+  // A fresh piece row. Its purchase charges follow from the line and the weight entered.
+  const newRow = (l: ReceiptLine | null): ItemRow => ({
+    key: Math.random().toString(36).slice(2),
+    gross_wt: 0,
+    saleMc: 0,
+    saleMcType: "/gm",
+    saleWst: 0,
+    saleWstType: "%",
+    saleRate: 0,
+    ...lineClass(l),
+  });
   // Piece line: one classification for the pieces tagged now. Multi-tag: the common row.
   const [pieceClass, setPieceClass] = useState<PieceClass>(() => lineClass(line));
   const [multiRow, setMultiRow] = useState<ItemRow>(() => newRow(line));
@@ -214,6 +212,7 @@ function TagModal({ line, mode, status, pendingOp, running, onRun, onAcknowledge
     if (!line) return;
     setRows(Array.from({ length: Math.min(3, Math.max(pending, 1)) }, () => newRow(line)));
     setQty(pending);
+    setSalePiecePrice(null);
     setInwardTypeId(null);
     setPieceClass(lineClass(line));
     setMultiRow(newRow(line));
@@ -227,16 +226,27 @@ function TagModal({ line, mode, status, pendingOp, running, onRun, onAcknowledge
   const addRow = () => setRows((rs) => (rs.length < pending ? [...rs, newRow(line)] : rs));
   const removeRow = (key: string) => setRows((rs) => (rs.length > 1 ? rs.filter((r) => r.key !== key) : rs));
 
-  // per-piece derived helpers (Net MC, Net Wst) — mirror the backend
-  const netMc = (r: ItemRow) => (r.mcType === "/pcs" ? r.mc : r.mc * num(r.gross_wt));
-  const netWst = (r: ItemRow) => {
-    const g = num(r.gross_wt);
-    return r.wstType === "%" ? (g * r.wastage) / 100 : r.wstType === "/gm" ? g * r.wastage : r.wastage;
-  };
+  // The purchase charges of a piece of this weight (mirror of inventory/charges.py).
+  const pc = (gross: unknown) => (line ? purchaseCharges(line, gross) : null);
   const enteredG = useMemo(() => rows.reduce((s, r) => s + num(r.gross_wt), 0), [rows]);
   const overweight = !byPiece && !!line && !checkTagWeight(rows.map((r) => r.gross_wt), line.pending_g_wt).ok;
   const qtyCheck = checkTagQuantity(qty, pending);
   const multiCheck = checkMultiTag(multiCount, multiWeight, pending, line?.pending_g_wt);
+  // Purchase Value preview (backend authoritative): the line's Sub Total shared by weight
+  // (by count on a Piece line), continuing after the pieces already tagged.
+  const rowValues = useMemo(
+    () => allocatePurchaseValue(line?.sub_total, line?.total_g_wt, rows.map((r) => num(r.gross_wt)), line?.tagged_g_wt),
+    [line, rows],
+  );
+  const sumValues = (vs: (string | null)[]) =>
+    vs.length && vs.every((v) => v !== null)
+      ? `₹${money(vs.reduce((s, v) => s + Math.round(Number(v) * 100), 0) / 100)}` : "Not Available";
+  const multiValues = multiCheck.ok
+    ? allocatePurchaseValue(line?.sub_total, line?.total_g_wt, multiCheck.weights.map(() => num(multiWeight)), line?.tagged_g_wt)
+    : [];
+  const pieceValues = qtyCheck.ok
+    ? allocatePurchaseValue(line?.sub_total, line?.total_qty, Array.from({ length: qtyCheck.quantity }, () => 1), line?.tagged_qty)
+    : [];
 
   async function save() {
     if (!line) return;
@@ -250,9 +260,11 @@ function TagModal({ line, mode, status, pendingOp, running, onRun, onAcknowledge
       if (!check.ok) { message.error(check.message); return; }
       const problem = classProblem(pieceClass, subs);
       if (problem) { message.error(problem); return; }
+      if (!(num(salePiecePrice) > 0)) { message.error("Enter the Sale Piece Price (greater than 0)."); return; }
       if (await onRun({
         receipt_no: status.receipt_no, purchase_item_id: line.purchase_item_id,
         inward_type_id: inwardTypeId, quantity: check.quantity, ...pieceClass,
+        sale_price: String(salePiecePrice),
       })) onClose();
       return;
     }
@@ -284,10 +296,9 @@ function TagModal({ line, mode, status, pendingOp, running, onRun, onAcknowledge
       inward_type_id: inwardTypeId,
       items: pieces.map((r) => ({
         gross_wt: String(r.gross_wt),
-        mc: String(r.mc), mc_type: r.mcType, sale_mc: String(r.saleMc),
-        wastage: String(r.wastage), wastage_type: r.wstType,
-        piece_rate: String(r.piece_rate),
-        hm_charge: String(r.hmCharge), hm_tax_pct: String(r.hmTaxPct),
+        sale_mc: String(r.saleMc), sale_mc_type: r.saleMcType,
+        sale_wastage: String(r.saleWst), sale_wastage_type: r.saleWstType,
+        sale_price: String(r.saleRate),
         category_id: r.category_id, subcategory_id: r.subcategory_id, section_id: r.section_id,
       })),
     });
@@ -312,6 +323,9 @@ function TagModal({ line, mode, status, pendingOp, running, onRun, onAcknowledge
       options={(sections ?? []).map((x) => ({ value: x.id, label: x.name }))} />;
   };
   const lbl = (t: string) => <label style={{ fontSize: 12, color: "#475569", display: "block" }}>{t}</label>;
+  // A read-only purchase figure (grey: taken from the purchase, not typed).
+  const ro = (v: ReactNode) => <span style={{ color: "#64748b" }}>{v}</span>;
+  const multiPc = pc(multiWeight ?? 0);
   const mInput = (key: keyof ItemRow, step = 1, disabled = false) => (
     <InputNumber min={0} step={step} disabled={disabled} style={{ width: "100%" }} value={multiRow[key] as number}
       onChange={(v) => setMultiRow((m) => ({ ...m, [key]: num(v) }))} />
@@ -329,16 +343,25 @@ function TagModal({ line, mode, status, pendingOp, running, onRun, onAcknowledge
     { title: "Subcategory *", width: 150, render: (_v: unknown, r: ItemRow) => classPicker(r, (c) => setCell(r.key, c), "subcategory_id") },
     { title: "Section *", width: 140, render: (_v: unknown, r: ItemRow) => classPicker(r, (c) => setCell(r.key, c), "section_id", 130) },
     { title: "G.Wt *", width: 96, render: (_v: unknown, r: ItemRow) => nInput(r, "gross_wt", 88, 0.001) },
-    { title: "Purchase MC", width: 96, render: (_v: unknown, r: ItemRow) => nInput(r, "mc", 88) },
-    { title: "MC Type", width: 88, render: (_v: unknown, r: ItemRow) => <Select style={{ width: 80 }} value={r.mcType} onChange={(v) => setCell(r.key, { mcType: v })} options={["/gm", "/pcs"].map((x) => ({ value: x, label: x }))} /> },
-    { title: "Net MC", width: 84, align: "right" as const, render: (_v: unknown, r: ItemRow) => money(netMc(r)) },
-    { title: "Sale MC *", width: 92, render: (_v: unknown, r: ItemRow) => nInput(r, "saleMc", 84) },
-    { title: "Wst", width: 76, render: (_v: unknown, r: ItemRow) => nInput(r, "wastage", 68) },
-    { title: "Wst Type", width: 84, render: (_v: unknown, r: ItemRow) => <Select style={{ width: 76 }} value={r.wstType} onChange={(v) => setCell(r.key, { wstType: v })} options={["%", "/gm", "/pcs"].map((x) => ({ value: x, label: x }))} /> },
-    { title: "Net Wst", width: 80, align: "right" as const, render: (_v: unknown, r: ItemRow) => wt(netWst(r)) },
-    { title: "Piece Rate", width: 96, render: (_v: unknown, r: ItemRow) => nInput(r, "piece_rate", 88) },
-    { title: "H/M Charge", width: 100, render: (_v: unknown, r: ItemRow) => nInput(r, "hmCharge", 88) },
-    { title: "H/M Tax (%)", width: 100, render: (_v: unknown, r: ItemRow) => <InputNumber min={0} max={100} disabled={num(r.hmCharge) <= 0} style={{ width: 88 }} value={r.hmTaxPct} onChange={(v) => setCell(r.key, { hmTaxPct: num(v) })} /> },
+    // Purchase: taken from the purchase line, calculated from the weight; never typed.
+    { title: <Tooltip title="From the purchase line, calculated from the weight. Not editable.">Purchase</Tooltip>, children: [
+      { title: "P.MC", width: 80, align: "right" as const, render: (_v: unknown, r: ItemRow) => ro(money(pc(r.gross_wt)?.mc ?? 0)) },
+      { title: "P.MC Type", width: 78, render: (_v: unknown, r: ItemRow) => ro(pc(r.gross_wt)?.mcType ?? "—") },
+      { title: "Total P.MC", width: 90, align: "right" as const, render: (_v: unknown, r: ItemRow) => ro(money(pc(r.gross_wt)?.netMc ?? 0)) },
+      { title: "P.Wst", width: 72, align: "right" as const, render: (_v: unknown, r: ItemRow) => ro(String(pc(r.gross_wt)?.wastage ?? 0)) },
+      { title: "P.Wst Type", width: 80, render: (_v: unknown, r: ItemRow) => ro(pc(r.gross_wt)?.wastageType ?? "—") },
+      { title: "P.Wst (g)", width: 80, align: "right" as const, render: (_v: unknown, r: ItemRow) => ro(wt(pc(r.gross_wt)?.wastageGrams ?? 0)) },
+      ...(canViewCost ? [{ title: <Tooltip title="This piece's share of the purchase line's value (cost).">Purchase Value</Tooltip>, width: 110, align: "right" as const,
+        render: (_v: unknown, _r: ItemRow, i: number) => ro(rowValues[i] === null ? purchaseValueText(null) : money(rowValues[i]!)) }] : []),
+    ] },
+    // Sale: entered per piece; they price the piece at sale when its Sale Rate is 0.
+    { title: "Sale", children: [
+      { title: "Sale MC *", width: 92, render: (_v: unknown, r: ItemRow) => nInput(r, "saleMc", 84) },
+      { title: "Sale MC Type", width: 92, render: (_v: unknown, r: ItemRow) => <Select style={{ width: 84 }} value={r.saleMcType} onChange={(v) => setCell(r.key, { saleMcType: v })} options={SALE_MC_TYPES.map((x) => ({ value: x, label: x }))} /> },
+      { title: "Sale Wst", width: 80, render: (_v: unknown, r: ItemRow) => nInput(r, "saleWst", 72, 0.001) },
+      { title: "Sale Wst Type", width: 92, render: (_v: unknown, r: ItemRow) => <Select style={{ width: 84 }} value={r.saleWstType} onChange={(v) => setCell(r.key, { saleWstType: v })} options={SALE_WASTAGE_TYPES.map((x) => ({ value: x, label: x }))} /> },
+      { title: <Tooltip title={SALE_RATE_HELP}>Sale Rate</Tooltip>, width: 96, render: (_v: unknown, r: ItemRow) => nInput(r, "saleRate", 88) },
+    ] },
     { title: "", width: 44, fixed: "right" as const, render: (_v: unknown, r: ItemRow) => <Button size="small" danger icon={<DeleteOutlined />} onClick={() => removeRow(r.key)} /> },
   ];
 
@@ -419,6 +442,7 @@ function TagModal({ line, mode, status, pendingOp, running, onRun, onAcknowledge
               <Col xs={12} md={4}><ReadOnlyField label="Transaction Type" value={byPiece ? <Tag color="blue" style={{ margin: 0 }}>Piece</Tag> : line.transaction_type === "gm" ? "gm" : "Legacy"} /></Col>
               <Col xs={12} md={4}><ReadOnlyField label="Purity" value={byPiece ? "Not applicable" : <Tag color="green" style={{ margin: 0 }}>{purityLabel}</Tag>} /></Col>
               <Col xs={12} md={3}><ReadOnlyField label="Purchase Section" value={sectionName} /></Col>
+              {!byPiece && <Col xs={12} md={4}><ReadOnlyField label="Purchase Rate/g (pure)" value={`₹${money(line.rate_per_gram ?? 0)}`} /></Col>}
               <Col xs={12} md={3}>
                 <label style={{ fontSize: 12, color: "#475569" }}>Inward Type</label>
                 <Select showSearch optionFilterProp="label" allowClear placeholder="Inward" style={{ width: "100%" }} value={inwardTypeId ?? undefined} onChange={(v) => setInwardTypeId(v ?? null)} options={(inwardTypes ?? []).map((x) => ({ value: x.id, label: x.label }))} />
@@ -436,9 +460,15 @@ function TagModal({ line, mode, status, pendingOp, running, onRun, onAcknowledge
                     onChange={(v) => setQty(typeof v === "number" && Number.isFinite(v) ? v : null)} />
                   {!qtyCheck.ok && <div role="alert" style={{ color: "#dc2626", fontSize: 12, marginTop: 4 }}>{qtyCheck.message}</div>}
                 </Col>
-                <Col xs={12} md={5}><ReadOnlyField label="Piece Rate (from purchase)" value={`₹${money(line.piece_rate)}`} /></Col>
-                <Col xs={12} md={6}><ReadOnlyField label="Value of these pieces" value={qtyCheck.ok ? `₹${money(num(line.piece_rate) * qtyCheck.quantity)}` : "—"} /></Col>
-                <Col xs={12} md={8}><ReadOnlyField label="Purchase line value (unchanged)" value={`₹${money(line.sub_total ?? 0)}`} /></Col>
+                <Col xs={12} md={5}><ReadOnlyField label="Purchase Piece Price" value={`₹${money(line.piece_rate)}`} /></Col>
+                <Col xs={12} md={5}>
+                  <label style={{ fontSize: 12, color: "#475569" }}>Sale Piece Price *</label>
+                  <InputNumber min={0} step={1} prefix="₹" style={{ width: "100%" }} value={salePiecePrice}
+                    status={salePiecePrice !== null && !(salePiecePrice > 0) ? "error" : undefined}
+                    onChange={(v) => setSalePiecePrice(typeof v === "number" && Number.isFinite(v) ? v : null)} />
+                </Col>
+                {canViewCost && <Col xs={12} md={4}><ReadOnlyField label="Purchase Value" value={qtyCheck.ok ? sumValues(pieceValues) : "—"} /></Col>}
+                <Col xs={12} md={5}><ReadOnlyField label="Purchase line value (unchanged)" value={`₹${money(line.sub_total ?? 0)}`} /></Col>
               </Row>
               <Row gutter={[16, 12]} style={{ marginTop: 12 }}>
                 <Col xs={24} md={8}>{lbl("Category *")}{classPicker(pieceClass, setPieceClass, "category_id", "100%")}</Col>
@@ -447,7 +477,7 @@ function TagModal({ line, mode, status, pendingOp, running, onRun, onAcknowledge
               </Row>
               <Typography.Paragraph type="secondary" style={{ fontSize: 12, margin: "10px 0 0" }}>
                 This line was bought per piece, so no weight or purity is needed. Each piece becomes its own
-                inventory item with a unique Tag Number and the purchase Piece Rate. Tagging does not change the purchase value.
+                inventory item with a unique Tag Number, the Purchase Piece Price and the Sale Piece Price entered here. Tagging does not change the purchase value.
               </Typography.Paragraph>
             </Card>
           )}
@@ -478,18 +508,29 @@ function TagModal({ line, mode, status, pendingOp, running, onRun, onAcknowledge
                 <Col xs={12} md={4}>{lbl("Weight per Piece (g) *")}
                   <InputNumber min={0} step={0.001} style={{ width: "100%" }} value={multiWeight}
                     onChange={(v) => setMultiWeight(typeof v === "number" && Number.isFinite(v) ? v : null)} /></Col>
-                <Col xs={12} md={4}>{lbl("Purchase MC")}{mInput("mc")}</Col>
+              </Row>
+              <Typography.Text strong style={{ display: "block", margin: "12px 0 6px", fontSize: 12, color: "#64748b" }}>
+                Purchase (per piece, from the purchase line; not editable)</Typography.Text>
+              <Row gutter={[12, 10]}>
+                <Col xs={8} md={4}><ReadOnlyField label="P.MC" value={money(multiPc?.mc ?? 0)} /></Col>
+                <Col xs={8} md={3}><ReadOnlyField label="P.MC Type" value={multiPc?.mcType ?? "—"} /></Col>
+                <Col xs={8} md={4}><ReadOnlyField label="Total P.MC" value={money(multiPc?.netMc ?? 0)} /></Col>
+                <Col xs={8} md={3}><ReadOnlyField label="P.Wst" value={String(multiPc?.wastage ?? 0)} /></Col>
+                <Col xs={8} md={3}><ReadOnlyField label="P.Wst Type" value={multiPc?.wastageType ?? "—"} /></Col>
+                <Col xs={8} md={3}><ReadOnlyField label="P.Wst (g)" value={wt(multiPc?.wastageGrams ?? 0)} /></Col>
+                {canViewCost && <Col xs={12} md={4}><ReadOnlyField label="Purchase Value (all)" value={multiCheck.ok ? sumValues(multiValues) : "—"} /></Col>}
+              </Row>
+              <Typography.Text strong style={{ display: "block", margin: "12px 0 6px", fontSize: 12, color: "#64748b" }}>Sale</Typography.Text>
+              <Row gutter={[12, 10]}>
                 <Col xs={12} md={4}>{lbl("Sale MC *")}{mInput("saleMc")}</Col>
-                <Col xs={12} md={4}>{lbl("MC Type")}
-                  <Select style={{ width: "100%" }} value={multiRow.mcType} onChange={(v) => setMultiRow((m) => ({ ...m, mcType: v }))}
-                    options={["/gm", "/pcs"].map((x) => ({ value: x, label: x }))} /></Col>
-                <Col xs={12} md={4}>{lbl("Wastage")}{mInput("wastage")}</Col>
-                <Col xs={12} md={4}>{lbl("Wst Type")}
-                  <Select style={{ width: "100%" }} value={multiRow.wstType} onChange={(v) => setMultiRow((m) => ({ ...m, wstType: v }))}
-                    options={["%", "/gm", "/pcs"].map((x) => ({ value: x, label: x }))} /></Col>
-                <Col xs={12} md={4}>{lbl("Piece Rate")}{mInput("piece_rate")}</Col>
-                <Col xs={12} md={4}>{lbl("H/M Charge")}{mInput("hmCharge")}</Col>
-                <Col xs={12} md={4}>{lbl("H/M Tax (%)")}{mInput("hmTaxPct", 1, num(multiRow.hmCharge) <= 0)}</Col>
+                <Col xs={12} md={4}>{lbl("Sale MC Type")}
+                  <Select style={{ width: "100%" }} value={multiRow.saleMcType} onChange={(v) => setMultiRow((m) => ({ ...m, saleMcType: v }))}
+                    options={SALE_MC_TYPES.map((x) => ({ value: x, label: x }))} /></Col>
+                <Col xs={12} md={4}>{lbl("Sale Wst")}{mInput("saleWst", 0.001)}</Col>
+                <Col xs={12} md={4}>{lbl("Sale Wst Type")}
+                  <Select style={{ width: "100%" }} value={multiRow.saleWstType} onChange={(v) => setMultiRow((m) => ({ ...m, saleWstType: v }))}
+                    options={SALE_WASTAGE_TYPES.map((x) => ({ value: x, label: x }))} /></Col>
+                <Col xs={12} md={4}><Tooltip title={SALE_RATE_HELP}>{lbl("Sale Rate")}</Tooltip>{mInput("saleRate")}</Col>
               </Row>
               {!multiCheck.ok && multiWeight !== null && (
                 <div role="alert" style={{ color: "#dc2626", fontSize: 12, marginTop: 8 }}>{multiCheck.message}</div>

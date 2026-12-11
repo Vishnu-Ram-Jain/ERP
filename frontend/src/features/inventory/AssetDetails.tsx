@@ -5,7 +5,14 @@ import { BRAND } from "@/theme";
 import { escapeHtml } from "@/core/html";
 import type { Product } from "./api";
 import { purchaseRateDisplay, purchaseRateText } from "./assetDisplay";
-import { saleMcText } from "./tagRows";
+import { purchaseVsSale } from "./assetCompare";
+import { useAuth } from "@/core/auth";
+import { salePriceText } from "./purchaseValue";
+
+/** "Sale Piece Price" on a Piece-line piece, "Sale Rate" elsewhere (Sales Stage 2). */
+const saleLabel = (p: Product) => (p.transaction_type === "piece" ? "Sale Piece Price" : "Sale Rate");
+const saleText = (p: Product, money: (v: string) => string) =>
+  p.sale_price === null || p.sale_price === undefined ? salePriceText(null) : `₹${money(p.sale_price)}`;
 
 const wt = (v?: string) => Number(v ?? 0).toFixed(3);
 const money = (v?: string) => Number(v ?? 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -38,6 +45,8 @@ const pieceWt = (p: Product, v?: string) => (p.transaction_type === "piece" ? "�
 
 /** Read-only asset / tag details. Never editable. */
 export function AssetDetails({ p }: { p: Product }) {
+  // Purchase Value is internal cost (sale:view_cost); the server also leaves it out.
+  const showCost = useAuth().can("sale:view_cost");
   const byPiece = p.transaction_type === "piece";
   const desc = (items: { key: string; label: string; children: ReactNode }[]) => (
     <div style={{ overflowX: "auto" }}>
@@ -128,7 +137,7 @@ export function AssetDetails({ p }: { p: Product }) {
         ])}
       </Group>
 
-      <Group title="Weight & Pricing">
+      <Group title="Weight">
         {desc([
           item("Pieces", p.pcs),
           item("Gross Wt", pieceWt(p, p.gross_wt)),
@@ -136,25 +145,28 @@ export function AssetDetails({ p }: { p: Product }) {
           item("Net Wt", <b>{pieceWt(p, p.net_wt)}</b>),
           item("Pure Wt", <b>{pieceWt(p, p.pure_wt)}</b>),
           item("Available Wt", pieceWt(p, p.avail_wt)),
-          item("Piece Rate", money(p.pcs_rate)),
-          // A Piece asset's purchase cost IS its Piece Rate (shared rule, see assetDisplay);
-          // gm and legacy / Non-Tag assets keep showing their purchase rate.
-          // INV-015: same text as the Inventory List; the note says where the rate comes from.
-          item("Purchase Rate", (() => {
-            const unit = purchaseRateDisplay(p).unit;
-            const note = unit === "piece" ? "purchase Piece Rate"
-              : unit === "g_pure" ? "purchase Rate/Grm, per gram of pure weight" : null;
-            return <span>{purchaseRateText(p, money)}{note && <Typography.Text type="secondary"> ({note})</Typography.Text>}</span>;
-          })()),
-          item("Wastage", `${Number(p.wastage)} ${p.wastage_type}`),
-          item("Purchase MC", `${money(p.mc)} ${p.mc_type}`),
-          item("Net MC", money(p.net_mc)),
-          item("Sale MC", saleMcText(p.sale_mc, p.mc_type)),
-          item("H/M Charge", money(p.hm_charge)),
-          item("H/M Tax %", `${Number(p.hm_tax_pct ?? 0)} %`),
-          item("H/M With Tax", money(p.hm_with_tax)),
-          item("Total Amount", <b style={{ color: "#A9822F" }}>₹{money(p.total_amount)}</b>),
         ])}
+      </Group>
+
+      {/* Owner 2026-12-12: purchase and sale side by side. A tagged piece's purchase charges
+          come from its purchase line; the sale charges price it at sale when its Sale Rate is 0. */}
+      <Group title="Purchase vs Sale">
+        <Table
+          rowKey="field" size="small" pagination={false} bordered
+          dataSource={purchaseVsSale(p, showCost)}
+          columns={[
+            { title: "", dataIndex: "field", width: 140, render: (v: string) => <span style={{ color: "#5B6B63" }}>{v}</span> },
+            { title: "Purchase", dataIndex: "purchase" },
+            { title: "Sale", dataIndex: "sale", render: (v: string) => <b>{v}</b> },
+          ]}
+        />
+        <div style={{ marginTop: 8, fontSize: 12, color: "#5B6B63" }}>
+          {saleLabel(p)}: <b>{saleText(p, money)}</b> · Total Amount: ₹{money(p.total_amount)}
+          {(() => {
+            const unit = purchaseRateDisplay(p).unit;
+            return unit === "g_pure" ? <> · Purchase Rate: {purchaseRateText(p, money)} (per gram of pure weight)</> : null;
+          })()}
+        </div>
       </Group>
 
       <Group title="Stone & Additional Charges">
@@ -221,7 +233,7 @@ export function AssetDetails({ p }: { p: Product }) {
 /* -------- Export the asset as a printable PDF (via the browser print dialog) -------- */
 const esc = escapeHtml;
 
-export function printAsset(p: Product) {
+export function printAsset(p: Product, showCost = false) {
   // Every value is user-entered data written into a same-origin window: escape it.
   const row = (k: string, v: string | number) =>
     `<tr><td class="k">${esc(k)}</td><td>${esc(v ?? "—")}</td></tr>`;
@@ -240,7 +252,8 @@ export function printAsset(p: Product) {
     ${p.status === "voided" ? section("Void Information", row("Voided By", p.voided_by_name || "—") + row("Voided On", dtm(p.voided_at)) + row("Reason", p.void_reason || "—")) : ""}
     ${section("Purchase Information", row("Dealer", p.dealer?.name || "—") + row("Purchase / Order No", p.purchase_order_number || "—") + row("Product Type", p.product_type?.label || "—") + row("Category", p.category?.name || "—") + row("Subcategory", p.subcategory?.name || "—"))}
     ${section("Location & Quality", row("Floor", p.floor?.label || "—") + row("Section", p.section?.label || "—") + row("Transaction Type", txnLabel(p.transaction_type)) + row("Purity", p.purity?.label || "—") + row("HUID", p.huid || "—") + row("RFID", p.rfid_tag_number || "—"))}
-    ${section("Weight & Pricing", row("Pieces", p.pcs) + row("Gross Wt", pieceWt(p, p.gross_wt)) + row("Less Wt", pieceWt(p, p.less_wt)) + row("Net Wt", pieceWt(p, p.net_wt)) + row("Pure Wt", pieceWt(p, p.pure_wt)) + row("Piece Rate", money(p.pcs_rate)) + row("Purchase Rate", purchaseRateText(p, money)) + row("Wastage", Number(p.wastage) + " " + p.wastage_type) + row("Purchase MC", money(p.mc) + " " + p.mc_type) + row("Sale MC", saleMcText(p.sale_mc, p.mc_type)) + row("Total Amount", "₹" + money(p.total_amount)))}
+    ${section("Weight", row("Pieces", p.pcs) + row("Gross Wt", pieceWt(p, p.gross_wt)) + row("Less Wt", pieceWt(p, p.less_wt)) + row("Net Wt", pieceWt(p, p.net_wt)) + row("Pure Wt", pieceWt(p, p.pure_wt)))}
+    <h3>Purchase vs Sale</h3><table><tr><td class="k"></td><td><b>Purchase</b></td><td><b>Sale</b></td></tr>${purchaseVsSale(p, showCost).map((r) => `<tr><td class="k">${esc(r.field)}</td><td>${esc(r.purchase)}</td><td>${esc(r.sale)}</td></tr>`).join("")}</table>
   </body></html>`;
   const w = window.open("", "_blank");
   if (!w) return;

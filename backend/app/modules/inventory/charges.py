@@ -1,0 +1,78 @@
+"""Purchase and sale charges of an inventory piece (owner 2026-12-12, decisions D and E).
+
+Purchase side (decision D): a piece tagged from a purchase line takes its making charge and
+wastage from that line; they are never typed at tagging or in an edit. With G = the piece's
+Gross Wt (its Net Wt: tagging has no Less Wt) and L = the line's Gross Wt:
+
+* line MC per gram (``mc_units = gm``):  P.MC = the line's MC, P.MC Type /gm,
+                                         Total P.MC = round2(P.MC x G)
+* line MC for the whole line (flat):     P.MC = round2(line MC amount x G / L), P.MC Type /pcs,
+                                         Total P.MC = P.MC   (shared by weight)
+* line wastage %, /gm or /pcs:           P.Wst = the line's wastage, same type
+* line wastage for the whole line (flat): P.Wst = round3(line Tot Wst x G / L), type /pcs
+
+P.Wst (g) = G x % / 100 (%) | G x value (/gm) | value (/pcs), 3 dp.
+
+Sale side (decision E): Sale MC with its own Sale MC Type (/gm, /pcs, or % of the metal value
+at sale) and Sale Wastage with its own type (%, /gm, /pcs), entered per piece; they price the
+piece at sale when its Sale Rate is 0 (``sales/pricing.py``).
+
+The browser mirrors these rules in ``frontend/src/features/inventory/pieceCharges.ts``.
+"""
+from decimal import ROUND_HALF_UP, Decimal
+
+from app.common.money import money
+
+SALE_MC_TYPES = ("/gm", "/pcs", "%")
+SALE_WASTAGE_TYPES = ("%", "/gm", "/pcs")
+PURCHASE_MC_TYPES = ("/gm", "/pcs")
+
+_WT_Q = Decimal("0.001")
+_ZERO = Decimal("0")
+_HUNDRED = Decimal("100")
+
+
+def w3(v) -> Decimal:
+    return Decimal(v or 0).quantize(_WT_Q, rounding=ROUND_HALF_UP)
+
+
+def purchase_charges(line, gross) -> dict:
+    """The purchase-side charges of a weight piece of ``line`` weighing ``gross`` grams."""
+    g = w3(gross)
+    basis = w3(line.gross_wt)
+    if (line.mc_units or "flat") == "gm":
+        mc = money(line.mc_value)
+        mc_type = "/gm"
+        net_mc = money(mc * g)
+    else:
+        mc = money(Decimal(line.mc_amt or 0) * g / basis) if basis > 0 else _ZERO
+        mc_type = "/pcs"
+        net_mc = mc
+    wst_type = line.wst_type or "%"
+    if wst_type in ("%", "/gm", "/pcs"):
+        wastage = Decimal(line.wastage or 0)
+    else:  # flat: the line's total wastage, shared by weight
+        wastage = w3(Decimal(line.tot_wst or 0) * g / basis) if basis > 0 else _ZERO
+        wst_type = "/pcs"
+    return {"mc": mc, "mc_type": mc_type, "net_mc": net_mc, "wastage": wastage, "wastage_type": wst_type}
+
+
+def wastage_grams(wastage, wastage_type: str, net) -> Decimal:
+    w = Decimal(wastage or 0)
+    n = w3(net)
+    if wastage_type == "/gm":
+        return w3(n * w)
+    if wastage_type == "/pcs":
+        return w3(w)
+    return w3(n * w / _HUNDRED)
+
+
+def sale_mc_amount(sale_mc, sale_mc_type: str, net) -> Decimal:
+    """The Sale MC amount known before the sale (internal ``net_sale_mc``). A % Sale MC is a
+    share of the metal value at sale, unknown before it: 0."""
+    mc = money(sale_mc or 0)
+    if sale_mc_type == "/pcs":
+        return mc
+    if sale_mc_type == "/gm":
+        return money(mc * w3(net))
+    return _ZERO

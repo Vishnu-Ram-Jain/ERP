@@ -6,6 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   assetKind, canEditAsset, editPayload, editReasonProblem, formValues, historyRows, lockedFields, mcTypesFor,
+  salePriceLabel, salePriceProblem,
 } from "../src/features/inventory/assetEdit.ts";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -15,7 +16,7 @@ const asset = (over: Record<string, any> = {}) => ({
   gross_wt: "4.000", less_wt: "0.000", net_wt: "4.000", pure_wt: "3.700", avail_wt: "4.000",
   product_type: { id: 1, label: "Silver" }, category: { id: 2, name: "Rings" }, subcategory: { id: 3, name: "Plain" },
   purity: { id: 4, label: "92.5" }, net_mc: "40.00", mc: "10.00", mc_type: "/gm", sale_mc: "12.00", wastage: "0",
-  wastage_type: "%", hm_charge: "0.00", hm_tax_pct: "0", hm_with_tax: "0.00", total_amount: "0.00",
+  wastage_type: "%", sale_mc_type: "/gm", sale_wastage: "0.000", sale_wastage_type: "%", hm_charge: "0.00", hm_tax_pct: "0", hm_with_tax: "0.00", total_amount: "0.00",
   inward_type: null, floor: null, section: { id: 5, label: "Front" }, weight_range: null, order_type: null,
   product_label: null, dealer: { id: 9, name: "D" }, purchase_order_number: "INV-1", is_stone_product: false,
   stone_pcs: 0, stone_wt: "0.000", stone_cost: "0.00", specifications: [], additional_charges: [],
@@ -41,11 +42,17 @@ test("locked fields by kind; Dealer and Inward Date always", () => {
   const direct = lockedFields("direct");
   assert.ok(direct.has("dealer_id") && direct.has("inward_date") && !direct.has("net_mc") && !direct.has("gross_wt"));
   const weight = lockedFields("weight");
-  for (const f of ["product_type_id", "purchase_rate", "pcs", "less_wt", "net_mc", "total_amount"]) assert.ok(weight.has(f), f);
-  for (const f of ["gross_wt", "purity_id", "mc", "sale_mc", "pcs_rate", "category_id"]) assert.ok(!weight.has(f), f);
+  // Owner 2026-12-12: the purchase charges come from the purchase line; the sale ones are edited.
+  for (const f of ["product_type_id", "purchase_rate", "pcs_rate", "pcs", "less_wt", "net_mc", "total_amount",
+    "mc", "mc_type", "wastage", "wastage_type"]) assert.ok(weight.has(f), f);
+  for (const f of ["gross_wt", "purity_id", "sale_mc", "sale_mc_type", "sale_wastage", "sale_wastage_type", "sale_price",
+    "category_id"]) assert.ok(!weight.has(f), f);
+  assert.ok(!direct.has("mc") && !direct.has("wastage"));
   const piece = lockedFields("piece");
-  for (const f of ["gross_wt", "purity_id", "mc", "mc_type", "sale_mc", "wastage", "hm_charge"]) assert.ok(piece.has(f), f);
-  assert.ok(!piece.has("pcs_rate") && !piece.has("section_id"));
+  for (const f of ["gross_wt", "purity_id", "mc", "mc_type", "sale_mc", "sale_mc_type", "wastage", "sale_wastage"]) assert.ok(piece.has(f), f);
+  // Sales Stage 2: the Purchase Piece Price comes from the purchase; the Sale Piece Price is edited.
+  assert.ok(piece.has("pcs_rate") && !piece.has("sale_price") && !piece.has("section_id"));
+  assert.ok(!direct.has("pcs_rate") && !direct.has("sale_price"));
   assert.deepEqual(mcTypesFor("weight"), ["/gm", "/pcs"]);
   assert.deepEqual(mcTypesFor("direct"), ["/gm", "%", "/pcs"]);
 });
@@ -57,7 +64,22 @@ test("only changed, editable fields are sent; numbers as strings", () => {
   // Same numbers in another form are not a change; a cleared id is sent as null.
   assert.deepEqual(editPayload("weight", { ...original, sale_mc: "12.00", floor_id: undefined }, original), {});
   assert.deepEqual(editPayload("direct", { ...original, total_amount: null, net_mc: 50 }, original), { total_amount: null, net_mc: "50" });
-  assert.deepEqual(editPayload("piece", { ...original, gross_wt: 9, pcs_rate: 300 }, original), { pcs_rate: "300" });
+  assert.deepEqual(editPayload("piece", { ...original, gross_wt: 9, pcs_rate: 300, sale_price: 650 }, original), { sale_price: "650" });
+  // Purchase charges are never sent for a tagged piece; sale charges are; H/M is never sent.
+  assert.deepEqual(editPayload("weight", { ...original, mc: 99, wastage: 3, sale_mc_type: "%", sale_wastage: 0.5, hm_charge: 9 }, original),
+    { sale_mc_type: "%", sale_wastage: "0.5" });
+});
+
+test("Sale Rate (weight / direct) and Sale Piece Price (Piece line)", () => {
+  assert.equal(formValues(asset({ sale_price: "150.00" })).sale_price, 150);
+  assert.equal(formValues(asset({ transaction_type: "piece", sale_price: null })).sale_price, null);   // Not Set
+  assert.equal(salePriceLabel("weight"), "Sale Rate");
+  assert.equal(salePriceLabel("piece"), "Sale Piece Price");
+  assert.equal(salePriceProblem("weight", 0), null);                   // 0 = priced at sale
+  assert.ok(salePriceProblem("weight", null));
+  assert.ok(salePriceProblem("direct", -1));
+  for (const bad of [null, 0, ""]) assert.ok(salePriceProblem("piece", bad));
+  assert.equal(salePriceProblem("piece", 650), null);
 });
 
 test("the reason needs at least 5 characters", () => {
@@ -81,4 +103,18 @@ test("history rows show who changed what, from and to, and why (never the intern
     { field: "Gross Wt", from: "4.000", to: "5.000" },
     { field: "Category", from: "Rings (#2)", to: "Bangles (#8)" },
   ]);
+});
+
+test("Purchase Value recalculations say what caused them", () => {
+  const [voided, amended] = historyRows([
+    { id: 3, action: "purchase_value_recalc", created_at: "2026-12-11T10:00:00Z", actor_name: "Admin",
+      before: { tag: "Y", purchase_value: "109.17" }, after: { purchase_value: "109.16", after_void_of: "X" } },
+    { id: 4, action: "purchase_value_amend", created_at: "2026-12-11T11:00:00Z", actor_name: "Admin",
+      before: { tag: "Y", purchase_value: "1135.32" }, after: { purchase_value: "1190.40", receipt_no: "Y2627ABC001", line_no: 1 } },
+  ]);
+  assert.equal(voided.action, "Purchase Value recalculated");
+  assert.equal(voided.reason, "After Tag X was voided");
+  assert.deepEqual(voided.changes, [{ field: "Purchase Value", from: "109.17", to: "109.16" }]);
+  assert.equal(amended.action, "Purchase Value changed by purchase amendment");
+  assert.equal(amended.reason, "Purchase Y2627ABC001 amended");
 });

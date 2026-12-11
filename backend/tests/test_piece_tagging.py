@@ -39,7 +39,7 @@ async def _receipt(client, h, receipt_no):
 async def _tag_qty(client, h, p, line_idx, qty, **extra):
     return await client.post("/api/inventory/tag", headers=tag_headers(h), json={
         "receipt_no": p["receipt_no"], "purchase_item_id": p["items"][line_idx]["id"],
-        "quantity": qty, **extra})
+        "quantity": qty, "sale_price": "500", **extra})
 
 
 async def _tag_weights(client, h, p, line_idx, grams):
@@ -245,13 +245,13 @@ async def test_unknown_or_unavailable_receipt_numbers(client, admin_token):
     c = await _ctx(client, h)
     assert (await _receipt(client, h, "NO-SUCH-RECEIPT")).status_code == 404
     r = await client.post("/api/inventory/tag", headers=tag_headers(h), json={
-        "receipt_no": "NO-SUCH-RECEIPT", "purchase_item_id": 1, "quantity": 1})
+        "receipt_no": "NO-SUCH-RECEIPT", "purchase_item_id": 1, "quantity": 1, "sale_price": "500"})
     assert r.status_code == 404
 
     p = await _posted(client, h, c, [bangles(c)])
     other = await _posted(client, h, c, [bangles(c)])
     wrong_line = await client.post("/api/inventory/tag", headers=tag_headers(h), json={
-        "receipt_no": p["receipt_no"], "purchase_item_id": other["items"][0]["id"], "quantity": 1})
+        "receipt_no": p["receipt_no"], "purchase_item_id": other["items"][0]["id"], "quantity": 1, "sale_price": "500"})
     assert wrong_line.status_code == 422 and "does not belong" in wrong_line.json()["message"]
 
     cancel = await client.post(f"/api/purchases/{p['id']}/cancel", headers=h,
