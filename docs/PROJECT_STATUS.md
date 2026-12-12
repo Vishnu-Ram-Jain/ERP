@@ -71,6 +71,7 @@ From the approved 2026-12-01 milestone ([history doc §12.1–12.3](history/ARCH
 | 3 | **One full development-database reset** (owner's database) | Rebuild from migrations + seed, create the dataset via the API, rotate `SECRET_KEY`, verify. Approved 2026-12-01; **not executed**. Never run it without the owner's explicit go-ahead on the day |
 | 4 | DB-014 cleanup | Done by the reset |
 | 5 | Assets tagged before INV-015 show Purchase Rate 0 | Replaced by the reset |
+| 6 | **Sales module** (design approved 2026-12-11, [DECISION_LOG](DECISION_LOG.md)) | Five stages, one branch and PR each: (1) Dealer Transaction purity default 100 (ERP-DEV-035, on `feature/dt-metal-purity-default`, uncommitted); (2) inventory Purchase Value and Sale Rate / Sale Piece Price; (3) Sales core with configurable bill printing; (4) Sold Items and Pending Payments; (5) dealer sale bills in Dealer Transaction → Receive. A technical design is approved before Stages 2 and 3 |
 
 ## 5. Open owner decisions (do not implement)
 
@@ -101,7 +102,7 @@ From the approved 2026-12-01 milestone ([history doc §12.1–12.3](history/ARCH
 
 ## 7. Future scope (needs requirements and approval)
 
-Purchase Return (Dealer Transaction) · Sales (sold status, profit, customer figures) · Purchase Invoice ·
+Purchase Return (Dealer Transaction) · Sales Return · Old Silver Process · Purchase Invoice ·
 Dealer Approved List · Product Import · Non Sale · Product Orders · Repairs · Section transfers · old-ERP data migration
 (including dealer opening balances) · tag printing (TVS LP 46 NEO) · messaging · weighing-scale integration · production
 deployment.
