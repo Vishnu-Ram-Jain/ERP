@@ -173,11 +173,22 @@ def plan(sale: Sale, draft: SaleEditDraft, *, excess_settlement: str | None = No
                 extra_payout=extra)
 
 
-def _new_entries(sale: Sale, p: Plan) -> list[tuple[str, Decimal, str]]:
-    """The ledger figures the edited bill posts (signed; same rules as a new bill)."""
+def _collected(entries: list) -> Decimal:
+    """Money collected later on the bill (Stage 4): its open ``collection`` entries (Cr). They
+    stay open through an edit; the re-posted balance due includes them, so the bill's open
+    effect is still -(amount due)."""
+    return money(sum((_amount(e) for e in entries if e.operation == cledger.OP_COLLECTION), _ZERO))
+
+
+def _new_entries(sale: Sale, p: Plan, collected: Decimal = _ZERO) -> list[tuple[str, Decimal, str]]:
+    """The ledger figures the edited bill posts (signed; same rules as a new bill). The balance
+    due is posted before later collections (whose own entries stay open), as at the sale:
+    amount due + collected."""
     rows: list[tuple[str, Decimal, str]] = []
-    if p.due > 0:
-        rows.append((cledger.OP_SALE_DUE, -p.due, f"Balance due on bill {sale.bill_no} (edited)"))
+    due = money(p.due + collected)
+    if due > 0:
+        rows.append((cledger.OP_SALE_DUE, -due, f"Balance due on bill {sale.bill_no} (edited"
+                     + (", before later collections)" if collected > 0 else ")")))
     if p.credit > 0:
         rows.append((cledger.OP_CREDIT_USED, -p.credit, f"Customer Balance used on bill {sale.bill_no} (edited)"))
     if p.t.exchange_excess > 0 and p.excess_settlement == EXCESS_CREDIT:
@@ -206,7 +217,7 @@ async def _blockers(session: AsyncSession, sale: Sale, p: Plan, entries: list, *
                 out.append(f"{r.tag_number} is no longer sold ({r.status}); it cannot be taken off this bill.")
     if sale.party_type == CUSTOMER and sale.customer_id:
         old = _bill_entries(entries)
-        new = _new_entries(sale, p)
+        new = _new_entries(sale, p, _collected(entries))
         effect = money(sum((money(a) for _, a, _ in new), _ZERO) - sum((_amount(e) for e in old), _ZERO))
         after = money(await cledger.balance(session, sale.customer_id) + effect + credit_kept)
         dues = await service.open_dues(session, sale.customer_id, exclude_sale_id=sale.id) + p.due
@@ -392,7 +403,7 @@ async def edit(session: AsyncSession, sale_id: int, body: SaleEdit, actor: User,
     # Ledger.
     ledger_ids: list[int] = []
     old = _bill_entries(entries)
-    new = _new_entries(sale, p)
+    new = _new_entries(sale, p, _collected(entries))
     cust = sale.party_type == CUSTOMER
 
     async def _add(op: str, amount: Decimal, narration: str, reverses: int | None = None) -> None:

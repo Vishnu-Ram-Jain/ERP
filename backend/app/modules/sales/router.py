@@ -12,13 +12,17 @@ from app.core.database import get_session
 from app.modules.print_settings import catalog
 from app.modules.print_settings import service as print_settings
 from app.modules.sales import cancel as cancel_service
+from app.modules.sales import collection
 from app.modules.sales import edit as edit_service
 from app.modules.sales import invoice, service
 from app.modules.sales.schemas import (
     BalanceHistory,
     BalanceOut,
     CancelPreview,
+    CollectIn,
+    DeliverIn,
     InvoiceOut,
+    PagedSoldItems,
     PagedSales,
     SaleCancel,
     SaleEdit,
@@ -37,6 +41,7 @@ CAN_READ = require_permission("sale:read")
 CAN_CREATE = require_permission("sale:create")
 CAN_CANCEL = require_permission("sale:cancel")
 CAN_EDIT = require_permission("sale:edit")
+CAN_COLLECT = require_permission("sale:collect")      # collect payments, mark items delivered
 CAN_VIEW_BILL = require_permission("sale:read", "sale:create")
 CAN_SEE_BALANCE = require_permission("customer:read", "sale:create")
 CAN_READ_CUSTOMER = require_permission("customer:read")
@@ -94,6 +99,10 @@ async def list_sales(
     payment_status: str | None = Query(None, pattern="^(paid|partly_paid|unpaid)$"),
     delivery_status: str | None = Query(None, pattern="^(delivered|partly_delivered|not_delivered)$"),
     status: str | None = Query(None, pattern="^(active|cancelled)$"),
+    pending: bool = Query(False, description="Pending Payments: active customer bills with an amount due"),
+    due_from: dt.date | None = None,
+    due_to: dt.date | None = None,
+    overdue: bool = False,
     session: AsyncSession = Depends(get_session),
     user: User = Depends(CAN_READ),
 ):
@@ -102,9 +111,60 @@ async def list_sales(
     panel = service.SaleFilters(date_from=date_from, date_to=date_to, bill_no=bill_no, party_type=party_type,
                                 customer_id=customer_id, dealer_id=dealer_id, party_name=party_name,
                                 party_mobile=party_mobile, payment_status=payment_status,
-                                delivery_status=delivery_status, status=status)
+                                delivery_status=delivery_status, status=status, pending=pending,
+                                due_from=due_from, due_to=due_to, overdue=overdue)
     rows, total, summary, cost = await service.list_sales(session, params, panel, user)
     return PagedSales(items=rows, total=total, page=page, page_size=page_size, summary=summary, cost_visible=cost)
+
+
+@router.get("/items", response_model=PagedSoldItems)
+async def list_sold_items(
+    search: str | None = None,
+    sort_by: str | None = None,
+    sort_dir: str = Query("desc", pattern="^(asc|desc)$"),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=1, le=MAX_PAGE_SIZE),
+    date_from: dt.date | None = None,
+    date_to: dt.date | None = None,
+    bill_no: str | None = None,
+    party_type: str | None = Query(None, pattern="^(customer|dealer)$"),
+    customer_id: int | None = Query(None, ge=1),
+    dealer_id: int | None = Query(None, ge=1),
+    party_name: str | None = None,
+    tag_number: str | None = None,
+    category_id: int | None = Query(None, ge=1),
+    subcategory_id: int | None = Query(None, ge=1),
+    payment_status: str | None = Query(None, pattern="^(paid|partly_paid|unpaid)$"),
+    delivery: str | None = Query(None, pattern="^(delivered|not_delivered)$"),
+    session: AsyncSession = Depends(get_session),
+    user: User = Depends(CAN_READ),
+):
+    """Sold Items (ERP-DEV-040): one row per active sold piece, from the bill's saved snapshot."""
+    params = ListParams(search=search, sort_by=sort_by or "bill_date", sort_dir=sort_dir, page=page,
+                        page_size=page_size)
+    panel = collection.SoldItemFilters(
+        date_from=date_from, date_to=date_to, bill_no=bill_no, party_type=party_type, customer_id=customer_id,
+        dealer_id=dealer_id, party_name=party_name, tag_number=tag_number, category_id=category_id,
+        subcategory_id=subcategory_id, payment_status=payment_status, delivery=delivery)
+    rows, total, summary, cost = await collection.sold_items(session, params, panel, user)
+    return PagedSoldItems(items=rows, total=total, page=page, page_size=page_size, summary=summary,
+                          cost_visible=cost)
+
+
+class Delivered(BaseModel):
+    sale_ids: list[int]
+
+
+@router.post("/deliver", response_model=Delivered)
+async def deliver_items(
+    body: DeliverIn,
+    response: Response,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    session: AsyncSession = Depends(get_session),
+    user: User = Depends(CAN_COLLECT),
+):
+    """Mark sold items delivered (one or several bills). Nothing financial changes."""
+    return Delivered(sale_ids=await collection.deliver(session, body, user, idempotency_key=idempotency_key))
 
 
 @router.post("", response_model=SaleDetail, status_code=201)
@@ -175,6 +235,23 @@ async def edit_sale(
 ):
     """Edit the bill: remove items, re-set the discount, Due Date, Remark (reason required)."""
     sid, replayed = await edit_service.edit(session, sale_id, body, user, idempotency_key=idempotency_key)
+    if replayed:
+        response.headers["Idempotent-Replayed"] = "true"
+    return await service.detail(session, sid, user)
+
+
+@router.post("/{sale_id}/collect", response_model=SaleDetail)
+async def collect_payment(
+    sale_id: int,
+    body: CollectIn,
+    response: Response,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    session: AsyncSession = Depends(get_session),
+    user: User = Depends(CAN_COLLECT),
+):
+    """Collect money against a customer bill's outstanding amount (ERP-DEV-041); optionally mark
+    items delivered in the same transaction."""
+    sid, replayed = await collection.collect(session, sale_id, body, user, idempotency_key=idempotency_key)
     if replayed:
         response.headers["Idempotent-Replayed"] = "true"
     return await service.detail(session, sid, user)

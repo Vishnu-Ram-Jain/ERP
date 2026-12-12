@@ -309,6 +309,9 @@ class SaleSummary(BaseModel):
     amount_paid: Decimal
     amount_due: Decimal
     markup: Decimal | None = None
+    credit_used: Decimal = Decimal("0")     # Customer Balance used (not money)
+    overdue_count: int = 0                  # bills with an amount due past their Due Date
+    overdue_amount: Decimal = Decimal("0")
 
 
 class PagedSales(BaseModel):
@@ -535,3 +538,70 @@ class EditPreview(BaseModel):
     excess_payout_mode: str = ""
     extra_payout: Decimal = Decimal("0")   # more exchange excess to pay out (cash bills)
     payout_modes: list[str] = Field(default_factory=list)
+
+
+# ------------------------------------------------------------------ Stage 4: delivery, collection, Sold Items
+class DeliverIn(_In):
+    """Mark sold items delivered (ERP-DEV-040). ``sale_item_ids``: active, undelivered lines of
+    active bills; they may belong to several bills (one delivery event per bill)."""
+    sale_item_ids: list[int] = Field(min_length=1, max_length=MAX_LINES)
+
+
+class CollectIn(_In):
+    """Collect money against the outstanding amount of a customer bill (ERP-DEV-041).
+    Money modes only (no Customer Balance in this release), each mode once, amounts > 0,
+    adding up to at most the outstanding amount. Optionally mark items delivered too."""
+    payments: list[PaymentIn] = Field(min_length=1, max_length=10)
+    deliver_product_ids: list[int] = Field(default_factory=list, max_length=MAX_LINES)
+    remark: str = Field(default="", max_length=255)
+
+
+class SoldItemRow(BaseModel):
+    """One active sold piece: an active line of an active bill (the saved snapshot)."""
+    sale_item_id: int
+    sale_id: int
+    bill_no: str
+    bill_date: dt.date
+    party_type: str
+    customer_id: int | None
+    dealer_id: int | None
+    party_name: str
+    party_mobile: str
+    product_id: int
+    tag_number: str
+    item_name: str
+    category_name: str
+    subcategory_name: str
+    purity: Decimal | None
+    pcs: int
+    net_wt: Decimal
+    sale_value: Decimal              # the line as priced (before any discount)
+    discount_amount: Decimal         # line discount (bill-level discounts stay on the bill)
+    line_value: Decimal
+    purchase_value: Decimal | None = None   # sale:view_cost only
+    markup: Decimal | None = None           # sale:view_cost only (line value - Purchase Value)
+    payment_status: str              # the bill's
+    delivered: bool
+    delivered_at: dt.datetime | None
+    delivered_by_name: str = ""
+
+
+class SoldItemSummary(BaseModel):
+    """Totals over every matching active sold item (not only the page)."""
+    count: int
+    net_wt: Decimal
+    sale_value: Decimal
+    line_value: Decimal
+    delivered: int
+    pending_delivery: int
+    purchase_value: Decimal | None = None   # only when every matching item's cost is known
+    markup: Decimal | None = None
+
+
+class PagedSoldItems(BaseModel):
+    items: list[SoldItemRow]
+    total: int
+    page: int
+    page_size: int
+    summary: SoldItemSummary
+    cost_visible: bool = False

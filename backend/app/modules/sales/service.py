@@ -749,13 +749,30 @@ class SaleFilters:
     payment_status: str | None = None
     delivery_status: str | None = None
     status: str | None = None
+    # Pending Payments (Stage 4, ERP-DEV-041): active customer bills with an amount due.
+    pending: bool = False
+    due_from: dt.date | None = None
+    due_to: dt.date | None = None
+    overdue: bool = False        # Due Date before today (business day)
 
     def clauses(self) -> list:
         if self.date_from and self.date_to and self.date_from > self.date_to:
             raise ValidationError(
                 f"From date ({self.date_from:%d-%m-%Y}) is after To date ({self.date_to:%d-%m-%Y})",
                 details={"date_from": "must be on or before To date"})
+        if self.due_from and self.due_to and self.due_from > self.due_to:
+            raise ValidationError(
+                f"Due From ({self.due_from:%d-%m-%Y}) is after Due To ({self.due_to:%d-%m-%Y})",
+                details={"due_from": "must be on or before Due To"})
         out = []
+        if self.pending:
+            out += [Sale.party_type == CUSTOMER, Sale.status == ACTIVE, Sale.amount_due > 0]
+        if self.due_from:
+            out.append(Sale.due_date >= self.due_from)
+        if self.due_to:
+            out.append(Sale.due_date <= self.due_to)
+        if self.overdue:
+            out += [Sale.amount_due > 0, Sale.due_date < business_today()]
         if self.date_from:
             out.append(Sale.bill_date >= self.date_from)
         if self.date_to:
@@ -806,11 +823,17 @@ async def list_sales(session: AsyncSession, params: ListParams, panel: SaleFilte
     agg = (await session.execute(select(
         func.count(), func.coalesce(func.sum(Sale.bill_total), 0), func.coalesce(func.sum(Sale.exchange_value), 0),
         func.coalesce(func.sum(Sale.net_payable), 0), func.coalesce(func.sum(Sale.amount_paid), 0),
-        func.coalesce(func.sum(Sale.amount_due), 0), func.count(Sale.markup), func.coalesce(func.sum(Sale.markup), 0))
+        func.coalesce(func.sum(Sale.amount_due), 0), func.count(Sale.markup), func.coalesce(func.sum(Sale.markup), 0),
+        func.coalesce(func.sum(Sale.credit_used), 0))
         .where(Sale.id.in_(matching), Sale.status == ACTIVE))).one()
+    overdue_n, overdue_amt = (await session.execute(select(
+        func.count(), func.coalesce(func.sum(Sale.amount_due), 0))
+        .where(Sale.id.in_(matching), Sale.status == ACTIVE, Sale.amount_due > 0,
+               Sale.due_date < business_today()))).one()
     summary = SaleSummary(count=agg[0], bill_total=money(agg[1]), exchange_value=money(agg[2]),
                           net_payable=money(agg[3]), amount_paid=money(agg[4]), amount_due=money(agg[5]),
-                          markup=money(agg[7]) if cost and agg[6] == agg[0] else None)
+                          markup=money(agg[7]) if cost and agg[6] == agg[0] else None,
+                          credit_used=money(agg[8]), overdue_count=int(overdue_n), overdue_amount=money(overdue_amt))
     return rows, result.total, summary, cost
 
 

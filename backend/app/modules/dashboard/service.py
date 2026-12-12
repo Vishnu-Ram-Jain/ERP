@@ -12,8 +12,8 @@ from app.common.dates import business_today
 from app.common.money import money
 from app.core.exceptions import ValidationError
 from app.modules.dashboard.schemas import (
-    DashboardSummary, MarkupSummary, PurchaseDay, PurchaseGroup, PurchaseSummary, RatePoint, RateTrend,
-    StockSummary,
+    DashboardSummary, ExchangeSummary, MarkupSummary, ProductRow, PurchaseDay, PurchaseGroup, PurchaseSummary,
+    RatePoint, RateTrend, SalesSummary, StockSummary,
 )
 from app.modules.inventory.models import Product
 from app.modules.inventory.service import STATUS_IN_STOCK, STATUS_REVERSED, STATUS_VOIDED
@@ -21,6 +21,11 @@ from app.modules.metal_rates import service as rates
 from app.modules.metal_rates.models import DailyRate
 from app.modules.purchases.models import STATUS_POSTED, Purchase
 from app.modules.purchases.pricing import CASH_AND_CARRY
+from app.modules.sales.models import (
+    ACTIVE as SALE_ACTIVE, EXCESS_CASH, EXCESS_CREDIT, K_PAYMENT, K_REFUND, OS_RECEIVED, OldSilverItem, Sale,
+    SaleEvent, SaleItem, SalePayment,
+)
+from app.modules.sales.service import CUSTOMER_BALANCE
 
 MAX_PERIOD_DAYS = 366
 TREND_DAYS = 30
@@ -136,6 +141,69 @@ async def _stock(session: AsyncSession, date_from: dt.date, date_to: dt.date, to
                                 pieces_percent_mc=int(pct))
 
 
+def _products(rows) -> list[ProductRow]:
+    return [ProductRow(category=c or "", pieces=int(n), net_wt=_wt(w), value=money(v)) for c, n, w, v in rows]
+
+
+async def _sales(session: AsyncSession, date_from: dt.date, date_to: dt.date) -> SalesSummary:
+    """Grouped queries only (no per-bill query)."""
+    bills = and_(Sale.is_deleted.is_(False), Sale.status == SALE_ACTIVE,
+                 Sale.bill_date >= date_from, Sale.bill_date <= date_to)
+    n, total, applied, net, credit, due = (await session.execute(select(
+        func.count(Sale.id), func.coalesce(func.sum(Sale.bill_total), 0),
+        func.coalesce(func.sum(Sale.bill_total - Sale.net_payable), 0), func.coalesce(func.sum(Sale.net_payable), 0),
+        func.coalesce(func.sum(Sale.credit_used), 0), func.coalesce(func.sum(Sale.amount_due), 0)).where(bills))).one()
+    active_items = and_(bills, SaleItem.is_active.is_(True))
+    items, pending = (await session.execute(
+        select(func.count(SaleItem.id), func.coalesce(func.sum(case((SaleItem.delivered.is_(False), 1), else_=0)), 0))
+        .join(Sale, SaleItem.sale_id == Sale.id).where(active_items))).one()
+    by_product = (await session.execute(
+        select(SaleItem.category_name, func.count(SaleItem.id), func.coalesce(func.sum(SaleItem.net_wt), 0),
+               func.coalesce(func.sum(SaleItem.line_value), 0))
+        .join(Sale, SaleItem.sale_id == Sale.id).where(active_items)
+        .group_by(SaleItem.category_name).order_by(SaleItem.category_name))).all()
+    # Money by event date, on any bill (a refund on a later-cancelled bill is counted when it
+    # happens; money kept as credit stays received).
+    received, refunded = (await session.execute(select(
+        func.coalesce(func.sum(case((SalePayment.kind == K_PAYMENT, SalePayment.amount), else_=0)), 0),
+        func.coalesce(func.sum(case((SalePayment.kind == K_REFUND, SalePayment.amount), else_=0)), 0))
+        .join(SaleEvent, SalePayment.event_id == SaleEvent.id).join(Sale, SalePayment.sale_id == Sale.id)
+        .where(Sale.is_deleted.is_(False), SalePayment.mode != CUSTOMER_BALANCE,
+               SaleEvent.event_date >= date_from, SaleEvent.event_date <= date_to))).one()
+    return SalesSummary(
+        bills=int(n), items=int(items), bill_total=money(total), exchange_applied=money(applied),
+        net_payable=money(net), credit_used=money(credit), outstanding=money(due), pending_delivery=int(pending),
+        received=money(received), refunded=money(refunded), net_received=money(received - money(refunded)),
+        by_product=_products(by_product))
+
+
+async def _exchange(session: AsyncSession, date_from: dt.date, date_to: dt.date) -> ExchangeSummary:
+    bills = and_(Sale.is_deleted.is_(False), Sale.status == SALE_ACTIVE,
+                 Sale.bill_date >= date_from, Sale.bill_date <= date_to)
+    rows = and_(bills, OldSilverItem.status == OS_RECEIVED)
+    nb, ne, gw, lw, nw, pw, value = (await session.execute(select(
+        func.count(func.distinct(OldSilverItem.sale_id)), func.count(OldSilverItem.id),
+        func.coalesce(func.sum(OldSilverItem.gross_wt), 0), func.coalesce(func.sum(OldSilverItem.less_wt), 0),
+        func.coalesce(func.sum(OldSilverItem.net_wt), 0), func.coalesce(func.sum(OldSilverItem.pure_wt), 0),
+        func.coalesce(func.sum(OldSilverItem.value), 0))
+        .join(Sale, OldSilverItem.sale_id == Sale.id).where(rows))).one()
+    with_exchange = and_(bills, Sale.exchange_value > 0)
+    applied, credited, paid_out = (await session.execute(select(
+        func.coalesce(func.sum(Sale.bill_total - Sale.net_payable), 0),
+        func.coalesce(func.sum(case((Sale.excess_settlement == EXCESS_CREDIT, Sale.exchange_excess), else_=0)), 0),
+        func.coalesce(func.sum(case((Sale.excess_settlement == EXCESS_CASH, Sale.exchange_excess), else_=0)), 0))
+        .where(with_exchange))).one()
+    by_product = (await session.execute(
+        select(OldSilverItem.category_name, func.count(OldSilverItem.id),
+               func.coalesce(func.sum(OldSilverItem.net_wt), 0), func.coalesce(func.sum(OldSilverItem.value), 0))
+        .join(Sale, OldSilverItem.sale_id == Sale.id).where(rows)
+        .group_by(OldSilverItem.category_name).order_by(OldSilverItem.category_name))).all()
+    return ExchangeSummary(
+        bills=int(nb), entries=int(ne), gross_wt=_wt(gw), less_wt=_wt(lw), net_wt=_wt(nw), pure_wt=_wt(pw),
+        value=money(value), applied=money(applied), excess_credited=money(credited),
+        excess_paid_out=money(paid_out), by_product=_products(by_product))
+
+
 async def _rate_trend(session: AsyncSession, today: dt.date) -> RateTrend | None:
     base = next((p for p in await rates._active_purities(session) if rates.is_base_purity(p.value)), None)
     if base is None:
@@ -166,6 +234,7 @@ async def get_summary(session: AsyncSession, codes: set[str], date_from: dt.date
     check_period(date_from, date_to, today)
     can_rates = _has(codes, "metal_rate:read", "metal_rate:manage")
     can_stock = _has(codes, "inventory:read")
+    can_sales = _has(codes, "sale:read")
     stock = markup = None
     if can_stock:
         stock, markup = await _stock(session, date_from, date_to, today)
@@ -175,4 +244,6 @@ async def get_summary(session: AsyncSession, codes: set[str], date_from: dt.date
         purchases=await _purchases(session, date_from, date_to) if _has(codes, "purchase:read") else None,
         stock=stock, markup=markup,
         rate_trend=await _rate_trend(session, today) if can_rates else None,
+        sales=await _sales(session, date_from, date_to) if can_sales else None,
+        exchange=await _exchange(session, date_from, date_to) if can_sales else None,
     )
