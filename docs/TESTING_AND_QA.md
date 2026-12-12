@@ -126,3 +126,19 @@ settlement rules; not yet reviewed or run), `backend/tests/test_dataset_script.p
    with the evidence ([DECISION_LOG.md](DECISION_LOG.md)).
 5. Never skip, delete or weaken a test to make a run pass. Never report a run you did not execute. Report exact counts
    (passed / failed / skipped / errors).
+
+## 9. Risk-based testing (owner instruction 2026-12-12)
+
+The standing rule is [CLAUDE.md §12](../CLAUDE.md). Choose the tests by what changed, and reuse a passing result for
+the same commit instead of running it again.
+
+| Change | Tests to run |
+|---|---|
+| Documentation only | None |
+| Localised code change (one function, one screen) | That test file or feature (`pytest tests/test_x.py`, `pytest -k name`) |
+| Financial or inventory logic (pricing, settlement, ledgers, tagging, costing, sales) | Every test file of the affected modules |
+| New migration, or a changed `down_revision` | `tests/test_*migration*.py`, `alembic heads` (one head), upgrade → downgrade → upgrade on a scratch copy |
+| Integration checkpoint (before opening or merging a PR, after a merge that resolved code conflicts) | Full backend suite, `npm test`, `npm run build` |
+
+`npm run build` already runs the TypeScript check (`tsc --noEmit`), so a separate type-check is not needed.
+Do not restart the API or the frontend between checks unless the code they serve has changed.
