@@ -8,11 +8,8 @@ Owner decisions 2026-12-09:
 * Address is optional; Pincode stays mandatory.
 """
 import asyncio
-import os
 import random
 import sqlite3
-import subprocess
-import sys
 import tempfile
 import uuid
 from pathlib import Path
@@ -20,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from app.modules.customers.mobile import normalise_mobile
+from tests.migration_db import alembic_run, database_at
 
 BACKEND = Path(__file__).resolve().parent.parent
 
@@ -267,10 +265,7 @@ async def test_mobile_check_needs_a_customer_permission_and_hides_names_without_
 
 # --- migration a7c3e9d1b5f2 -------------------------------------------------------------
 
-def _alembic(db: Path, *args: str) -> subprocess.CompletedProcess:
-    env = {**os.environ, "DATABASE_URL": f"sqlite+aiosqlite:///{db}"}
-    return subprocess.run([sys.executable, "-m", "alembic", *args], cwd=BACKEND, env=env,
-                          capture_output=True, text=True, timeout=300)
+_alembic = alembic_run
 
 
 def _insert_customer(con, cid, code, mobile, deleted=0):
@@ -289,10 +284,7 @@ def _insert_customer(con, cid, code, mobile, deleted=0):
 @pytest.fixture
 def scratch_db():
     with tempfile.TemporaryDirectory() as d:
-        db = Path(d) / "mig.db"
-        r = _alembic(db, "upgrade", "f6d2b8e4a7c1")
-        assert r.returncode == 0, r.stderr[-3000:]
-        yield db
+        yield database_at("f6d2b8e4a7c1", Path(d) / "mig.db")
 
 
 def test_migration_backfills_and_round_trips(scratch_db):

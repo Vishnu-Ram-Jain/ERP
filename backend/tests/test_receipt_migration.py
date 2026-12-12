@@ -4,39 +4,20 @@ Runs Alembic in a subprocess against a throw-away SQLite file of its own (never 
 database and never a developer database): upgrade to the revision before, insert
 representative rows in the OLD format, upgrade, check, downgrade, check, upgrade again.
 """
-import os
 import sqlite3
-import subprocess
-import sys
 import tempfile
 from pathlib import Path
 
 import pytest
 
-BACKEND = Path(__file__).resolve().parent.parent
+from tests.migration_db import alembic, database_at, insert
+
 BEFORE = "e5c1a7d3f9b2"
 THIS = "f6d2b8e4a7c1"
 
 
-def _alembic(db: Path, *args: str) -> None:
-    env = {**os.environ, "DATABASE_URL": f"sqlite+aiosqlite:///{db}"}
-    r = subprocess.run([sys.executable, "-m", "alembic", *args], cwd=BACKEND, env=env,
-                       capture_output=True, text=True, timeout=300)
-    assert r.returncode == 0, r.stderr[-3000:]
-
-
-def _insert(con: sqlite3.Connection, table: str, **values) -> int:
-    """Insert a row, giving every other NOT NULL column without a default a blank value."""
-    for _, name, typ, notnull, default, pk in con.execute(f"PRAGMA table_info({table})"):
-        if name in values or pk or not notnull or default is not None:
-            continue
-        t = (typ or "").upper()
-        values[name] = ("2026-05-01 10:00:00" if "DATETIME" in t or "TIMESTAMP" in t else
-                        "2026-05-01" if t == "DATE" else
-                        0 if any(k in t for k in ("INT", "NUM", "DEC", "BOOL", "FLOAT")) else "")
-    cols = ", ".join(values)
-    marks = ", ".join("?" for _ in values)
-    return con.execute(f"INSERT INTO {table} ({cols}) VALUES ({marks})", list(values.values())).lastrowid
+_alembic = alembic
+_insert = insert
 
 
 def _seed(db: Path) -> dict:
@@ -102,7 +83,7 @@ def db():
 
 
 def test_upgrade_downgrade_and_upgrade_again(db):
-    _alembic(db, "upgrade", BEFORE)
+    database_at(BEFORE, db)
     ids = _seed(db)
     before = _state(db)
 
