@@ -605,8 +605,10 @@ async def test_sold_pieces_are_frozen(client, admin_token):
     await _set(pid, sale_price=D("900"))
     cust = await customer(client, h)
     await saved(client, h, bill(cust, [pid]))
-    assert (await _edit(client, h, pid, sale_mc="30")).status_code in (409, 422)
-    assert (await client.delete(f"/api/inventory/{pid}?reason=Tagged twice", headers=h)).status_code in (409, 422)
+    r = await _edit(client, h, pid, sale_mc="30")
+    assert r.status_code == 409 and "is 'sold' and cannot be edited" in r.json()["message"], r.text
+    r = await client.delete(f"/api/inventory/{pid}?reason=Tagged twice", headers=h)
+    assert r.status_code == 409 and "is 'sold' and cannot be voided" in r.json()["message"], r.text
     r = await client.post(f"/api/purchases/{p['id']}/cancel", headers=h, json={"reason": "Wrong entry"})
     assert r.status_code == 409 and "no longer in stock" in r.json()["message"]
     assert (await _stored(pid)).status == "sold"
