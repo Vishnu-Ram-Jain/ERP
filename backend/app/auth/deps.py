@@ -1,0 +1,77 @@
+"""Authentication & authorization dependencies."""
+from fastapi import Depends, HTTPException, status
+from fastapi.security import OAuth2PasswordBearer
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import settings
+from app.core.database import get_session
+from app.core.exceptions import PermissionDeniedError
+from app.core.security import ACCESS, decode_token
+from app.rbac.models import User
+
+oauth2_scheme = OAuth2PasswordBearer(tokenUrl=f"{settings.api_prefix}/auth/login")
+
+_credentials_exc = HTTPException(
+    status_code=status.HTTP_401_UNAUTHORIZED,
+    detail="Could not validate credentials",
+    headers={"WWW-Authenticate": "Bearer"},
+)
+
+
+async def can_sign_in(session: AsyncSession, user: User | None) -> bool:
+    """A login works only while the account is active AND, when it belongs to an
+    employee, that employee is still active (deactivating a leaver blocks their login;
+    re-activating the employee restores it)."""
+    if user is None or not user.is_active or user.is_deleted:
+        return False
+    if user.employee_id is None:
+        return True
+    from app.modules.employees.models import Employee
+
+    row = (
+        await session.execute(
+            select(Employee.is_active, Employee.is_deleted).where(Employee.id == user.employee_id)
+        )
+    ).one_or_none()
+    return row is not None and row.is_active and not row.is_deleted
+
+
+async def get_current_user(
+    token: str = Depends(oauth2_scheme),
+    session: AsyncSession = Depends(get_session),
+) -> User:
+    try:
+        payload = decode_token(token)
+        user_id = int(payload["sub"])
+    except Exception:
+        raise _credentials_exc
+
+    if payload.get("type") != ACCESS:
+        raise _credentials_exc
+
+    user = (
+        await session.execute(
+            select(User).where(User.id == user_id, User.is_deleted.is_(False))
+        )
+    ).scalar_one_or_none()
+
+    if not await can_sign_in(session, user):
+        raise _credentials_exc
+    return user
+
+
+def require_permission(*required: str):
+    """Dependency factory: allow only users holding at least one of ``required`` codes.
+
+    A refusal is the application's own error envelope (403, code ``permission_denied``),
+    like every other application refusal, so clients can tell it apart from a 403 of a
+    proxy or gateway. It is raised before the endpoint runs: nothing was done."""
+
+    async def checker(user: User = Depends(get_current_user)) -> User:
+        codes = user.effective_permission_codes
+        if "*" in codes or any(code in codes for code in required):
+            return user
+        raise PermissionDeniedError("You do not have permission to perform this action.")
+
+    return checker

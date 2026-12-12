@@ -1,0 +1,266 @@
+# Sales module (Stages 3–5: Sales core, Sold Items, Pending Payments, dealer sale settlement)
+
+Owner approval: 2026-12-11 (Sales design, Stage 3 decisions 1–10, "Metal + Sale MC only" for decision 6).
+Branch: `feature/sales-core` (built on Stage 2, `feature/inventory-cost-sale-price`). Migration `e3b9d5a7c2f4`.
+
+The code is the source of truth: backend `backend/app/modules/sales/` (`pricing.py`, `service.py`, `cancel.py`,
+`invoice.py`, `router.py`), `backend/app/modules/customers/ledger.py`, `backend/app/modules/print_settings/`;
+frontend `frontend/src/features/sales/` (`saleRules.ts` mirrors `pricing.py`).
+
+## 1. What a bill is
+
+One row in `sales` per bill, one `sale_items` row per piece sold (one active line per piece: partial unique index
+`uq_sale_items_active_product`), `old_silver_items` for the exchange, `sale_events` (sale, cancel; collection and
+delivery are reserved for Stage 4), `sale_payments` (payments and refunds by mode).
+
+* **Bill No** = `S` + FY (`2627` for Apr 2026–Mar 2027) + `-` + a shop-wide 5-digit counter per FY, never reused.
+* **Party**: a customer or a dealer. Name, code, mobile, address and state are copied onto the bill.
+* **B2B**: the buyer's GSTIN is required and format-checked (`app/common/gstin.py`); it is pre-filled from the
+  customer's GSTIN (new optional field on the customer).
+* **Seller** name, address and GSTIN are copied from the print settings onto the bill when it is saved
+  (decision 3). A bill saved before the print settings are filled in keeps blank seller details.
+* **Tax** (decision 2): intra-state = the Tax Master's active **CGST** and **SGST** rows with purpose "Sale";
+  inter-state = the active **IGST** row with purpose "Sale_Others". Exactly one active row of each is required,
+  otherwise the bill is refused. The rows and rates are copied onto the bill.
+* **HSN** (decision 10): the piece's product type's active "Issue" HSN, otherwise its "Receipt" HSN (lowest id
+  first). A piece with no HSN cannot be sold.
+* A saved bill changes only through a **bill edit** (§5.1: take items off, re-set the discount, Due Date, Remark)
+  or a cancellation (§5). Items are never added and the party never changes (cancel and rebill).
+* Everything is written in one transaction under the locks purchases → branch → party, with an
+  **Idempotency-Key** (same key + same body = the same bill, `Idempotent-Replayed: true`; same key + another body
+  = 409 `idempotency_conflict`).
+
+## 2. Pricing a line (decision 6)
+
+Money 2 dp, weights 3 dp, ROUND_HALF_UP, rounded where each figure is produced.
+
+* **Fixed**: the piece's Sale Rate (weight piece) or Sale Piece Price (Piece line) > 0 is the whole Sale Value.
+* **Calculated** (weight piece with Sale Rate 0), from the bill's **Silver Rate** (99.9, default = the bill
+  date's rate, never an older day's; editable):
+  * line rate = round2(Silver Rate × purity / 100)
+  * wastage g = Net × % / 100 (`%`) | Net × value (`/gm`) | value (`/pcs`), 3 dp
+  * metal = round2((Net + wastage g) × line rate)
+  * Sale MC = round2(Sale MC × Net) (`/gm`) | Sale MC (`/pcs`) | round2(metal × % / 100) (`%`)
+  * **Sale Value = metal + Sale MC**. H/M charge, stone cost and Purchase MC are not part of it.
+* A Piece-line piece without a Sale Piece Price, or a weight piece with no purity or Net Wt 0 and Sale Rate 0,
+  cannot be priced and is refused.
+
+**Worked example** (design): Net 6.000 g, purity 92.5, wastage 5 %, Sale MC 15 /gm, Silver Rate 185:
+line rate 171.13; wastage 0.300 g; metal 6.300 × 171.13 = 1,078.12; MC 90.00; **Sale Value 1,168.12**.
+
+## 3. Discounts, GST, exchange (one discount mode per bill)
+
+* **Per line**: every line has % or ₹ (0 allowed); the amount ≤ the line's Sale Value.
+* **Bill %**: bill discount = round2(Subtotal × % / 100).
+* **Final Amount** F (GST-inclusive): GST is worked back from F, so the bill ends exactly at F, with no round off:
+  CGST = round2(F × c / (100 + c + s)), SGST likewise, IGST = round2(F × i / (100 + i)); Taxable = F − GST;
+  discount = Subtotal − Taxable. F may not exceed the undiscounted bill total (no surcharge).
+* GST otherwise: each component = round2(Taxable × rate / 100). Bill Total = Taxable + GST.
+* **Old silver exchange**: net = gross − less; pure = round3(net × purity / 100); Rate/g default =
+  round2(Silver Rate × purity / 100), editable; value = round2(net × Rate/g).
+* Net Payable = max(Bill Total − Exchange, 0). An exchange worth more than the bill is the **exchange excess**.
+  The user chooses (owner 2026-12-12): **credited** to the party's account (a ledger credit, the default) or
+  **paid out now** by Cash, UPI or Bank Transfer (the amount is the whole excess; recorded as a `sale_payments`
+  row of kind `payout`; no ledger credit). The exchange rows have no Item Type (removed 2026-12-12).
+
+Worked examples (Subtotal 1,668.12 = the line above + a fixed 500.00 piece; exchange 10 g − 0.5 g at 80 % = 9.500 g
+× 148.00 = 1,406.00; CGST + SGST 1.5 % each):
+
+| Discount | Discount | Taxable | CGST = SGST | Bill Total | Net Payable |
+|---|---|---|---|---|---|
+| Bill 2 % | 33.36 | 1,634.76 | 24.52 | 1,683.80 | 277.80 |
+| Final Amount 1,650 | 66.18 | 1,601.94 | 24.03 | 1,650.00 | 244.00 |
+| Line 5 % on the first line | 58.41 | 1,609.71 | 24.15 | 1,658.01 | 252.01 |
+
+## 4. Payments, balances and ledgers
+
+* Modes: Cash, UPI, Debit Card, Credit Card, Bank Transfer, Cheque (each at most once per bill, reference
+  optional) and, on customer bills only, **Customer Balance** (up to the customer's available credit).
+* Paid + credit used ≤ Net Payable; the rest is **due** (`payment_status` paid / partly_paid / unpaid).
+* **Due Date** (owner 2026-12-12): required when an amount is due; default the bill date + 30 days, editable,
+  never before the bill date; empty when nothing is due. Shown on the bill, the Sales list and the invoice;
+  Stage 4 uses it for overdue bills.
+* **Customer financials** (customer list and profile, calculated live, owner 2026-12-12): No of Sales = active
+  bills; Sales Value = Σ their Bill Totals; Last Purchase = the latest active bill date; Txn Value = money
+  received − refunded − paid out + paid back (Customer Balance is not money); Credit Value / Debit Value = the
+  customer-ledger balance when it is in the customer's / the shop's favour; Last Visit stays empty (no Visits
+  module). They follow every sale and cancellation.
+* **Customer ledger** (`customer_ledger_entries`, append-only; + Cr = the shop owes the customer, − Dr = the
+  customer owes): sale due (−), exchange excess (+), customer balance used (−), cancellation reversal, money kept
+  as credit (+). Balance = Σ entries. Shown on the customer profile (Balance History).
+* **Dealer bills** post to the existing dealer ledger (`source_type = 'sale'`, money only, metal 0): the due
+  amount as a Debit (the dealer owes the shop), an exchange excess as a Credit. Dealer Transactions do not
+  settle sale entries yet (Stage 5).
+* Purchase Value (Stage 2) is copied per line; **markup** = line value after discount − Purchase Value
+  (Not Available when the cost is unknown); the bill's markup only when every line's cost is known
+  (decision 7). Cost and markup are sent only to `sale:view_cost` holders and never appear on the invoice.
+
+## 5. Cancellation (even after delivery)
+
+`POST /sales/{id}/cancel` (`sale:cancel`, Idempotency-Key, reason 5–255):
+
+* Delivered items must be confirmed back in the shop; old silver taken in must be confirmed returned; an
+  exchange excess that was paid out must be confirmed paid back (`payout_returned`), recorded as a
+  `sale_payments` row of kind `paid_back` in the same mode.
+* Money paid (real modes) is **all refunded** (rows by mode adding up exactly to it) or **all kept as credit**
+  (customer ledger, or dealer ledger for a dealer) (decision 8).
+* Refused when: already cancelled; the old silver has been processed; a piece is no longer `sold`; the
+  customer credit this bill created has since been spent.
+* Effects: each piece goes `sold → in_stock` unchanged (same Tag Number, Purchase Value, every field; audited
+  "returned_to_stock"); the lines stay on the bill, inactive, so the piece can be sold again; the bill's ledger
+  entries are reversed; the exchange rows are marked cancelled; the bill keeps its number, marked CANCELLED.
+* A sold piece is frozen: it cannot be edited, voided, re-rated or have its purchase cancelled.
+
+## 5.1 Bill edit (owner decision 2026-12-12)
+
+`POST /sales/{id}/edit-preview` (nothing saved) and `POST /sales/{id}/edit` (`sale:edit`, held by Admin;
+Idempotency-Key; reason 5–255). Code `sales/edit.py`.
+
+* **What can change**: take one or more items off (the bill keeps at least one), re-set the bill discount
+  (a line-discount bill stays line: each remaining line keeps its discount; otherwise none / bill % / Final
+  Amount; a Final Amount is entered again for what remains), the Due Date and the Remark. Never: adding items,
+  changing the customer or dealer, the original item prices, the Silver Rate, the GST rates, the exchange details,
+  the Bill Date or the Bill No. This limited edit supersedes the earlier cancel-and-re-enter-only rule (owner
+  2026-12-12); any other correction is still cancel and re-enter.
+* **Recalculation** from the bill's own copies: the remaining lines keep their saved Sale Values; the bill's
+  saved Silver Rate, GST rates and exchange are used; a bill % is applied to the new Subtotal; `pricing.totals`
+  gives the new figures. Bill No unchanged.
+* **Money**: Customer Balance used comes back first (its entry is re-posted smaller; a `refund` row with mode
+  Customer Balance records it), then money: money paid above the new Net Payable is **refunded** (rows by mode,
+  adding up exactly, none above what was paid in that mode) or **kept as credit** (`edit_credit`, Cr). A **new**
+  exchange excess is kept as credit or paid out (Cash / UPI / Bank Transfer); an excess the bill already had
+  keeps its settlement (credit grows; a cash payout pays the extra in the same mode). An excess paid out in cash
+  can never shrink (refused).
+* **Ledger**: when the bill's figures change, every open entry it posted (balance due, credit used, exchange
+  credit) is reversed (`edit_reversal`) and the new figures are posted; money kept as credit stays. A remark-
+  or due-date-only edit posts nothing.
+* **Items taken off** go `sold → in_stock` unchanged (audited "returned_to_stock", "by bill edit"); a delivered
+  item must be confirmed back in the shop (`items_returned`). The line stays on the bill, inactive ("Removed").
+* **Refused** when: the bill is cancelled; every item would be taken off; a piece is no longer sold on this
+  bill; nothing changes; the credit this bill created has been spent (as for cancellation).
+* **Records**: history event `edit` with the reason, the items taken off and the old and new totals; audit
+  `edit`; the reprinted invoice shows only the remaining items and **"Revised on <date>"**.
+* **GST caution (decision 9, open)**: a reduced bill after the invoice was issued may need a GST **credit
+  note** rather than a revised invoice; confirm with the accountant before production.
+
+**Worked example** (the design bill: 6 g piece 1,168.12 + coin 500.00, 2 % discount, exchange 1,406.00,
+UPI 200 paid; before: Bill Total 1,683.80, Net Payable 277.80, due 77.80). Take the coin off:
+
+| | Value |
+|---|---|
+| Subtotal | 1,168.12 |
+| 2 % discount | 23.36 |
+| Taxable | 1,144.76 |
+| CGST / SGST 1.5 % | 17.17 each |
+| Bill Total | 1,179.10 |
+| Less exchange | 1,406.00 |
+| Net Payable | 0.00 |
+| Exchange excess | 226.90 (new: credit or pay out) |
+| UPI 200 paid | refunded, or kept as credit |
+
+Customer balance: −77.80 before; after, +226.90 (refund the 200) or +426.90 (keep it as credit). Tests:
+`test_sales_edit.py`; `saleRules.test.ts` (`editMoneySplit`, `editRefundProblems`).
+
+## 6. Printing (decisions 3, 4, 5, 9)
+
+* `GET /sales/{id}/invoice`: the customer-safe invoice (no cost field exists in it) + the current print settings.
+* Amounts and seller details come from the bill's own copies; layout, columns and sections from the current
+  settings. A cancelled bill prints with a CANCELLED mark; an edited bill prints its remaining items and
+  "Revised on <date>" (§5.1).
+* **Bill Print Configuration** (Settings menu, `print_settings:manage`): seller details, title, A4 or A5 (always **portrait**, owner 2026-12-12; the preview has the page's shape), header,
+  terms, footer, signature label, logo; column order, headings and visibility (Description, HSN, Net Wt and
+  Amount cannot be hidden; cost columns do not exist); sections. Saves are versioned (409 on a stale save).
+* **Decision 9 (open):** before production use the accountant must confirm the mandatory customer invoice fields,
+  the treatment of revised issued tax invoices, GST credit-note requirements, and the treatment of cancelled invoices
+  and their financial adjustments. The "Revised on" invoice is not a confirmation of statutory compliance.
+
+## 7. Endpoints
+
+| Method | Path | Permission |
+|---|---|---|
+| GET | `/sales/context?bill_date=` (Silver Rate default, GST rates) | `sale:create` |
+| GET | `/sales/sellable?tag=` | `sale:create` |
+| GET | `/sales` (filters, summary over active bills) | `sale:read` |
+| POST | `/sales` (Idempotency-Key) | `sale:create` |
+| GET | `/sales/{id}`, `/sales/{id}/invoice` | `sale:read` or `sale:create` |
+| GET / POST | `/sales/{id}/cancel-preview`, `/sales/{id}/cancel` | `sale:cancel` |
+| POST | `/sales/{id}/edit-preview`, `/sales/{id}/edit` (Idempotency-Key) | `sale:edit` |
+| GET | `/sales/items` (Sold Items; filters, summary over all matching items) | `sale:read` |
+| GET | `/sales?pending=true&due_from=&due_to=&overdue=` (Pending Payments) | `sale:read` |
+| POST | `/sales/{id}/collect` (Idempotency-Key) | `sale:collect` |
+| POST | `/sales/deliver` (Idempotency-Key) | `sale:collect` |
+| GET | `/sales/customer-balance/{id}` | `customer:read` or `sale:create` |
+| GET | `/sales/customer-balance/{id}/history` | `customer:read` |
+| GET / PUT | `/print-settings/sale_invoice` | read: `sale:read`, `sale:create` or `print_settings:manage`; PUT: `print_settings:manage` |
+| GET / POST / DELETE | `/print-settings/sale_invoice/logo` | GET: read; POST / DELETE: `print_settings:manage` |
+
+Dealer sale bills are settled through the existing Dealer Transaction endpoints (`dealer_transaction:*`, §10).
+No permission was added in Stages 4–5.
+
+## 8. Not built
+
+Old Silver Process (Coming Soon), sale returns, estimation, customer opening balances, interest and reminders,
+GST credit notes (decision 9 open).
+
+## 9. Stage 4 (owner approval 2026-12-12): Sold Items, Pending Payments, delivery, dashboard
+
+**Sold Items (ERP-DEV-040)** — `sales/collection.py::sold_items`. One row per `sale_items` row that is active on an
+active, non-deleted bill, from the bill's saved snapshot (Tag, Category, Subcategory, Purity, Net Wt, Sale Value,
+line discount). A piece sold, returned (cancel or edit) and sold again shows only its current sale. Purchase Value
+and Markup only for `sale:view_cost`; the summary's cost totals only when every cost is known. Filters: dates,
+Bill No, party type and name, Tag, Category, Subcategory, payment status, delivery. Download Page / All (XLSX).
+
+**Delivery** — `POST /sales/deliver` marks chosen undelivered items of one or more bills delivered (time, employee,
+event `delivery` per bill with the tags, audit per piece). The bill's delivery status is derived from its items.
+Delivery never changes an amount, and payment never needs delivery or the reverse.
+
+**Pending Payments (ERP-DEV-041)** — active **customer** bills with `amount_due > 0` (dealer bills are settled in
+Dealer Transactions). Overdue = Due Date before today with an amount due (highlighted; filter). The summary covers
+every matching bill: Bill Total, exchange, Net Payable, paid (money), Customer Balance used, outstanding, overdue.
+
+**Collect Payment** — `sales/collection.py::collect`. Modes Cash, UPI, Debit Card, Credit Card, Bank Transfer,
+Cheque (no Customer Balance), each once, amount > 0, total ≤ the amount due, optional reference. Refused on cancelled
+bills, dealer bills and bills with nothing due. One event `collection` per save (shown in the bill's history), one
+`sale_payments` row per mode, one customer-ledger Credit `collection` (+). `amount_paid` grows; amount due and
+status are recomputed; the Due Date is cleared when nothing is due. Optional delivery of chosen items in the same
+transaction. Locks bill → customer; Idempotency-Key. A later cancel refunds or keeps as credit everything paid,
+collections included; a bill edit re-posts the balance due before later collections, so the ledger stays equal to
+−(amount due).
+
+**Dashboard (ERP-DEV-057 / 058)** — `dashboard/service.py`, `sale:read`. Bill figures: active bills dated in the
+period (outstanding and pending delivery as they stand now). **Payments received** = money that changed hands in
+the period by its own date: counter payments, collections and Dealer Transaction money on dealer bills (§10), less
+refunds. GST paid is part of the money received (a payment of 1,030 on 1,000 + 30 GST counts 1,030). Never money:
+Customer Balance, old silver, metal settlements. Exchange: received rows of active bills dated in the period;
+applied to bills, excess credited and excess paid out shown separately.
+
+## 10. Stage 5 (owner approval 2026-12-12): dealer sale settlement (ERP-DEV-042)
+
+A dealer bill that leaves an amount due posts a money **Debit** to the dealer ledger (source `sale`). A **Receive**
+Dealer Transaction settles it, partly or fully, with money and/or metal at the conversion rate (existing rules:
+default 99.9 rate, metal purity default 100, 2 dp money / 3 dp metal). Never a Pay, never metal owed, never more
+than is due, no advance, no automatic netting. Collect Payment stays refused on dealer bills.
+
+* Receive lists the dealer's active bills with something due: Bill No, Bill Date, Due Date, Net Payable, paid at the
+  counter, settled by transactions, outstanding (source shown as "Sale Bill").
+* An allocation has `target = 'sale'` and `sale_id` (never a `purchase_id`); it posts its own Credit (`dealer_txn`),
+  linked through `ledger_entry_id`. The bill must be an active bill of the same dealer.
+* `sales.dealer_settled` = sum of (₹ by money + ₹ by metal) of the bill's **active** allocations (current version of
+  active transactions). It is a maintained aggregate, recomputed from the allocations by
+  `dealer_transactions/sale_bills.py::refresh` after every create, edit and cancel of a transaction touching the
+  bill (audit `dealer_settlement` on the bill); never edited by a user.
+* Amount due = Net Payable − money paid at the counter (net of refunds) − Customer Balance (0) − `dealer_settled`.
+  Net Payable already has the exchange taken off. The Due Date is kept (a cancelled settlement brings the amount
+  due back).
+* Edit of a transaction = reversal + new version; cancel = reversal. Both refresh every bill of the old and new
+  versions. Locks: purchases → sale bills → branch → dealer (a bill edit / cancel locks bill → dealer).
+* A **bill edit** that would leave the Net Payable below `dealer_settled` and a **bill cancellation** while any active
+  allocation exists are refused, naming the transactions: edit or cancel them first. Delivery alone never blocks a
+  cancellation (delivered items are confirmed back as before). An allowed edit refunds counter money above what
+  remains; the re-posted balance due includes what transactions settled, so the bill's ledger effect stays −(amount
+  due).
+* The bill page lists its active settlements (transaction, date, ₹ by money, ₹ by metal and rate).
+* Dashboard: only the **₹ by money** of active sale allocations counts as money received, by transaction date. A bill
+  owes no metal, so a sale allocation has no "metal bought with money"; a transaction's money rows equal the sum of
+  its allocations' money parts, so what is attributed to bills never exceeds the money received. A cancelled
+  transaction counts nothing; an edited one counts its current version.

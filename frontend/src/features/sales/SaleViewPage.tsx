@@ -1,0 +1,496 @@
+import { useEffect, useRef, useState } from "react";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import {
+  Alert, App, Button, Card, Checkbox, Col, DatePicker, Descriptions, Empty, Input, InputNumber, Modal, Radio, Row, Select, Space, Table, Tag, Timeline, Typography,
+} from "antd";
+import { ArrowLeftOutlined, CarOutlined, CloseCircleOutlined, EditOutlined, PrinterOutlined, WalletOutlined } from "@ant-design/icons";
+import dayjs from "dayjs";
+import { useAuth } from "@/core/auth";
+import { errorMessage } from "@/core/api";
+import { newIdempotencyKey } from "@/features/inventory/api";
+import { useCancelPreview, useCancelSale, useEditPreview, useEditSale, useSale, type EditDraft, type SaleDetail, type SaleLine } from "./api";
+import { MONEY_MODES, PAYOUT_MODES, defaultDueDate, dueDateProblem, editRefundProblems, formatPaise, paise, type PaymentRow } from "./saleRules";
+import { DeliveryTag, fmtDate, fmtMoney, PaymentTag, StatusTag } from "./SalesListPage";
+import { CollectPaymentModal, DeliverModal } from "./CollectPaymentModal";
+
+const PAY_KIND: Record<string, [string, string]> = {
+  payment: ["Payment", "green"], refund: ["Refund", "orange"],
+  payout: ["Excess paid out", "purple"], paid_back: ["Excess paid back", "blue"],
+};
+const EVENT_LABEL: Record<string, string> = { sale: "Bill saved", collection: "Payment collected", delivery: "Delivered", cancel: "Bill cancelled", edit: "Bill edited" };
+/** Tags a delivery event, or a collection that also delivered, marked delivered. */
+function deliveredTags(e: { kind: string; details: Record<string, unknown> | null }): string[] {
+  const list = e.details?.[e.kind === "delivery" ? "items" : "delivered"];
+  return Array.isArray(list) ? list.map((d) => String((d as { tag?: string }).tag ?? "")) : [];
+}
+const when = (v: string | null) => (v ? dayjs(v).format("DD-MM-YYYY HH:mm") : "—");
+
+/** /sales/:id: the saved bill, its payments and its history. ?cancel=1 opens the cancel dialog. */
+export function SaleViewPage() {
+  const { id } = useParams();
+  const saleId = Number(id);
+  const navigate = useNavigate();
+  const { can } = useAuth();
+  const [params, setParams] = useSearchParams();
+  const { data: s, isLoading } = useSale(saleId);
+  const [cancelOpen, setCancelOpen] = useState(false);
+  const [editOpen, setEditOpen] = useState(false);
+  const [collectOpen, setCollectOpen] = useState(false);
+  const [deliverOpen, setDeliverOpen] = useState(false);
+  useEffect(() => {
+    if (params.get("collect") === "1" && s?.status === "active" && can("sale:collect")) {
+      setCollectOpen(true);
+      setParams({}, { replace: true });
+    }
+  }, [params, s, can, setParams]);
+  useEffect(() => {
+    if (params.get("cancel") === "1" && s?.status === "active" && can("sale:cancel")) {
+      setCancelOpen(true);
+      setParams({}, { replace: true });
+    }
+  }, [params, s, can, setParams]);
+
+  if (isLoading) return <Card loading />;
+  if (!s) return <Empty description="Bill not found" />;
+  const cancelled = s.status === "cancelled";
+  const canCollect = !cancelled && s.party_type === "customer" && Number(s.amount_due) > 0 && can("sale:collect");
+  const canDeliver = !cancelled && s.items.some((i) => i.is_active && !i.delivered) && can("sale:collect");
+
+  return (
+    <div>
+      <Space style={{ marginBottom: 12, width: "100%", justifyContent: "space-between" }} wrap>
+        <div>
+          <Typography.Text type="secondary">Sales / Sales / Bill</Typography.Text>
+          <Typography.Title level={4} style={{ margin: "4px 0 0" }}>
+            Bill {s.bill_no} <StatusTag status={s.status} /> <PaymentTag status={s.payment_status} /> <DeliveryTag status={s.delivery_status} />
+          </Typography.Title>
+        </div>
+        <Space>
+          <Button icon={<ArrowLeftOutlined />} onClick={() => navigate("/sales")}>Back</Button>
+          <Button icon={<PrinterOutlined />} onClick={() => window.open(`/sales/${s.id}/print`, "_blank")}>Print</Button>
+          {canCollect && <Button type="primary" icon={<WalletOutlined />} onClick={() => setCollectOpen(true)}>Collect Payment</Button>}
+          {canDeliver && <Button icon={<CarOutlined />} onClick={() => setDeliverOpen(true)}>Mark Delivered</Button>}
+          {!cancelled && can("sale:edit") && <Button icon={<EditOutlined />} onClick={() => setEditOpen(true)}>Edit Bill</Button>}
+          {!cancelled && can("sale:cancel") && <Button danger icon={<CloseCircleOutlined />} onClick={() => setCancelOpen(true)}>Cancel Bill</Button>}
+        </Space>
+      </Space>
+
+      {cancelled && (
+        <Alert type="error" showIcon style={{ marginBottom: 12 }}
+          message={`Cancelled on ${when(s.cancelled_at)} by ${s.cancelled_by_name || "—"}`}
+          description={<>Reason: {s.cancel_reason}. Money paid: {s.cancel_settlement === "refund" ? "refunded" : s.cancel_settlement === "credit" ? "kept as credit" : "none"}. The pieces are back in stock.</>} />
+      )}
+
+      <Card size="small" style={{ marginBottom: 12 }}>
+        <Descriptions size="small" column={{ xs: 1, md: 3 }}>
+          <Descriptions.Item label="Bill Date">{fmtDate(s.bill_date)}</Descriptions.Item>
+          <Descriptions.Item label={s.party_type === "dealer" ? "Dealer" : "Customer"}>
+            {s.customer_id ? <Link to={`/customers/${s.customer_id}`}>{s.party_name}</Link> : s.dealer_id ? <Link to={`/dealers/${s.dealer_id}`}>{s.party_name}</Link> : s.party_name}
+            {s.party_code ? ` (${s.party_code})` : ""}
+          </Descriptions.Item>
+          <Descriptions.Item label="Mobile">{s.party_mobile || "—"}</Descriptions.Item>
+          <Descriptions.Item label="Supply">{s.supply === "inter" ? "Inter-state (IGST)" : "Intra-state (CGST + SGST)"}</Descriptions.Item>
+          <Descriptions.Item label="B2B">{s.b2b ? `Yes — GSTIN ${s.buyer_gstin}` : "No"}</Descriptions.Item>
+          <Descriptions.Item label="Silver Rate">{s.silver_rate ? `₹${fmtMoney(s.silver_rate)}/g` : "—"}</Descriptions.Item>
+          <Descriptions.Item label="Billed By">{s.created_by_name} · {when(s.created_at)}</Descriptions.Item>
+          {s.remark && <Descriptions.Item label="Remark">{s.remark}</Descriptions.Item>}
+        </Descriptions>
+      </Card>
+
+      <Card size="small" title="Items" style={{ marginBottom: 12 }}>
+        <Table<SaleLine> rowKey="id" size="small" pagination={false} dataSource={s.items} scroll={{ x: true }}
+          columns={[
+            { title: "#", dataIndex: "line_no", width: 40 },
+            { title: "Tag", render: (_v, l) => <Link to={`/products/products/inventory/${l.product_id}/view`}>{l.tag_number}</Link> },
+            { title: "Item", render: (_v, l) => `${l.item_name} · ${l.category_name} / ${l.subcategory_name}` },
+            { title: "HSN", dataIndex: "hsn_code" },
+            { title: "Purity", render: (_v, l) => l.purity ?? "—" },
+            { title: "Net Wt", align: "right", render: (_v, l) => (l.transaction_type === "piece" ? `${l.pcs} pcs` : Number(l.net_wt).toFixed(3)) },
+            { title: "Wastage", render: (_v, l) => (l.pricing === "calculated" ? `${l.wastage} ${l.wastage_type} (${l.wastage_wt} g)` : "—") },
+            { title: "Rate/g (purity)", align: "right", render: (_v, l) => (l.line_rate ? fmtMoney(l.line_rate) : "—") },
+            { title: "Sale MC", align: "right", render: (_v, l) => (l.pricing === "calculated" ? fmtMoney(l.mc_value) : "—") },
+            { title: "Sale Value", align: "right", render: (_v, l) => <div>{fmtMoney(l.sale_value)}<div style={{ fontSize: 11, color: "#94a3b8" }}>{l.pricing === "fixed" ? "Fixed price" : "Calculated"}</div></div> },
+            { title: "Discount", align: "right", render: (_v, l) => (Number(l.discount_amount) ? fmtMoney(l.discount_amount) : "—") },
+            { title: "Amount", align: "right", render: (_v, l) => fmtMoney(l.line_value) },
+            ...(s.cost_visible ? [
+              { title: "Purchase Value", align: "right" as const, render: (_v: unknown, l: SaleLine) => (l.purchase_value == null ? "Not Available" : fmtMoney(l.purchase_value)) },
+              { title: "Markup", align: "right" as const, render: (_v: unknown, l: SaleLine) => (l.markup == null ? "Not Available" : `${fmtMoney(l.markup)} (${l.markup_pct}%)`) },
+            ] : []),
+            { title: "Delivered", render: (_v, l) => (!cancelled && !l.is_active ? <Tag color="default">Removed (back in stock)</Tag> : l.delivered ? <Tag color="green">Yes {l.delivered_at ? fmtDate(l.delivered_at) : ""}</Tag> : <Tag>No</Tag>) },
+          ]} />
+      </Card>
+
+      <Row gutter={12}>
+        <Col xs={24} lg={14}>
+          {s.exchange.length > 0 && (
+            <Card size="small" title="Old Silver Exchange" style={{ marginBottom: 12 }}>
+              <Table rowKey="id" size="small" pagination={false} dataSource={s.exchange}
+                columns={[
+                  { title: "#", dataIndex: "line_no", width: 40 },
+                  { title: "Item", render: (_v, r) => [r.category_name, r.subcategory_name].filter(Boolean).join(" / ") || "Old silver" },
+                  { title: "Gross / Less / Net", render: (_v, r) => `${r.gross_wt} / ${r.less_wt} / ${r.net_wt}` },
+                  { title: "Purity %", dataIndex: "purity_pct" },
+                  { title: "Pure (g)", dataIndex: "pure_wt" },
+                  { title: "Rate/g", align: "right", render: (_v, r) => fmtMoney(r.rate_per_g) },
+                  { title: "Value", align: "right", render: (_v, r) => fmtMoney(r.value) },
+                  { title: "Status", render: (_v, r) => (r.status === "cancelled" ? <Tag color="red">Cancelled</Tag> : <Tag>Received</Tag>) },
+                ]} />
+            </Card>
+          )}
+          <Card size="small" title="Payments and refunds" style={{ marginBottom: 12 }}>
+            {s.payments.length === 0 ? <Typography.Text type="secondary">No payments.</Typography.Text> : (
+              <Table rowKey="id" size="small" pagination={false} dataSource={s.payments}
+                columns={[
+                  { title: "Date", render: (_v, p) => fmtDate(p.date) },
+                  { title: "Type", render: (_v, p) => (p.kind === "payment" && p.event_kind === "collection"
+                    ? <Tag color="cyan">Collected later</Tag>
+                    : <Tag color={PAY_KIND[p.kind]?.[1] ?? "default"}>{PAY_KIND[p.kind]?.[0] ?? p.kind}</Tag>) },
+                  { title: "Mode", dataIndex: "mode" },
+                  { title: "Reference", render: (_v, p) => p.reference || "—" },
+                  { title: "Amount", align: "right", render: (_v, p) => fmtMoney(p.amount) },
+                ]} />
+            )}
+          </Card>
+          {s.party_type === "dealer" && (
+            <Card size="small" title="Dealer Transaction settlements" style={{ marginBottom: 12 }}>
+              {s.dealer_settlements.length === 0
+                ? <Typography.Text type="secondary">None. {s.status === "active" && Number(s.amount_due) > 0 ? "The amount due is settled through Dealer Transactions (Receive)." : ""}</Typography.Text>
+                : (
+                  <Table rowKey={(r) => `${r.transaction_id}-${r.version}`} size="small" pagination={false} dataSource={s.dealer_settlements}
+                    columns={[
+                      { title: "Date", render: (_v, r) => fmtDate(r.txn_date) },
+                      { title: "Transaction", render: (_v, r) => <Link to={`/dealers-transaction/${r.transaction_id}`}>{r.txn_no}</Link> },
+                      { title: "By money", align: "right", render: (_v, r) => fmtMoney(r.value_by_money) },
+                      { title: "By metal", align: "right", render: (_v, r) => (Number(r.value_by_metal) > 0 ? `${fmtMoney(r.value_by_metal)} (at ₹${fmtMoney(r.conversion_rate ?? "")}/g)` : "—") },
+                    ]} />
+                )}
+            </Card>
+          )}
+          <Card size="small" title="History">
+            <Timeline items={s.events.map((e) => ({
+              color: e.kind === "cancel" ? "red" : "green",
+              children: <div><b>{EVENT_LABEL[e.kind] ?? e.kind}</b> · {when(e.created_at)} · {e.actor_name}
+                {e.kind === "collection" && e.details ? <div>₹{fmtMoney(String(e.details.collected ?? ""))} collected; due after: ₹{fmtMoney(String(e.details.amount_due ?? ""))}</div> : null}
+                {deliveredTags(e).length > 0 ? <div>Delivered: {deliveredTags(e).join(", ")}</div> : null}
+                {e.reason ? <div>{e.kind === "collection" ? "Remark" : "Reason"}: {e.reason}</div> : null}</div>,
+            }))} />
+          </Card>
+        </Col>
+        <Col xs={24} lg={10}>
+          <Card size="small" title="Totals">
+            <Descriptions size="small" column={1} bordered>
+              <Descriptions.Item label="Subtotal">₹{fmtMoney(s.subtotal)}</Descriptions.Item>
+              {Number(s.line_discount) > 0 && <Descriptions.Item label="Line discounts">− ₹{fmtMoney(s.line_discount)}</Descriptions.Item>}
+              {Number(s.bill_discount) !== 0 && <Descriptions.Item label={s.discount_mode === "final" ? `Discount (Final Amount ₹${fmtMoney(s.final_amount)})` : `Bill discount${s.discount_pct ? ` ${s.discount_pct}%` : ""}`}>− ₹{fmtMoney(s.bill_discount)}</Descriptions.Item>}
+              <Descriptions.Item label="Taxable value">₹{fmtMoney(s.taxable_value)}</Descriptions.Item>
+              {s.supply === "inter"
+                ? <Descriptions.Item label={`IGST ${Number(s.igst_rate)}%`}>₹{fmtMoney(s.igst)}</Descriptions.Item>
+                : <>
+                  <Descriptions.Item label={`CGST ${Number(s.cgst_rate)}%`}>₹{fmtMoney(s.cgst)}</Descriptions.Item>
+                  <Descriptions.Item label={`SGST ${Number(s.sgst_rate)}%`}>₹{fmtMoney(s.sgst)}</Descriptions.Item>
+                </>}
+              <Descriptions.Item label={<b>Bill Total</b>}><b>₹{fmtMoney(s.bill_total)}</b></Descriptions.Item>
+              {Number(s.exchange_value) > 0 && <Descriptions.Item label="Less: Old silver">− ₹{fmtMoney(s.exchange_value)}</Descriptions.Item>}
+              <Descriptions.Item label={<b>Net Payable</b>}><b>₹{fmtMoney(s.net_payable)}</b></Descriptions.Item>
+              {Number(s.exchange_excess) > 0 && <Descriptions.Item label={s.excess_settlement === "cash" ? `Exchange excess (paid out, ${s.excess_payout_mode})` : "Exchange excess (credited)"}>₹{fmtMoney(s.exchange_excess)}</Descriptions.Item>}
+              <Descriptions.Item label="Paid">₹{fmtMoney(s.amount_paid)}</Descriptions.Item>
+              {Number(s.credit_used) > 0 && <Descriptions.Item label="Customer credit used">₹{fmtMoney(s.credit_used)}</Descriptions.Item>}
+              {Number(s.dealer_settled) > 0 && <Descriptions.Item label="Settled by Dealer Transactions">₹{fmtMoney(s.dealer_settled)}</Descriptions.Item>}
+              <Descriptions.Item label={<b>Due</b>}><b>₹{fmtMoney(s.amount_due)}</b></Descriptions.Item>
+              {s.due_date && <Descriptions.Item label="Due Date">{fmtDate(s.due_date)}</Descriptions.Item>}
+              {s.cost_visible && <Descriptions.Item label="Purchase Value">{s.purchase_value == null ? "Not Available" : `₹${fmtMoney(s.purchase_value)}`}</Descriptions.Item>}
+              {s.cost_visible && <Descriptions.Item label="Markup">{s.markup == null ? "Not Available (a piece's cost is unknown)" : `₹${fmtMoney(s.markup)}`}</Descriptions.Item>}
+            </Descriptions>
+          </Card>
+        </Col>
+      </Row>
+
+      {cancelOpen && <CancelDialog sale={s} onClose={() => setCancelOpen(false)} />}
+      {editOpen && <EditDialog sale={s} onClose={() => setEditOpen(false)} />}
+      <CollectPaymentModal saleId={s.id} open={collectOpen} onClose={() => setCollectOpen(false)} />
+      <DeliverModal saleId={s.id} open={deliverOpen} onClose={() => setDeliverOpen(false)} />
+    </div>
+  );
+}
+
+/** Cancel a bill (even after delivery): the same pieces return to stock, ledger entries are
+ * reversed, the money paid is refunded (by mode, adding up exactly) or kept as credit. Final. */
+function CancelDialog({ sale, onClose }: { sale: SaleDetail; onClose: () => void }) {
+  const { message } = App.useApp();
+  const { data: p, isLoading, error } = useCancelPreview(sale.id, true);
+  const cancel = useCancelSale(sale.id);
+  const keyRef = useRef(newIdempotencyKey());
+  const [reason, setReason] = useState("");
+  const [settlement, setSettlement] = useState<"refund" | "credit" | null>(null);
+  const [refunds, setRefunds] = useState<PaymentRow[]>([]);
+  const [itemsBack, setItemsBack] = useState(false);
+  const [silverBack, setSilverBack] = useState(false);
+  const [payoutBack, setPayoutBack] = useState(false);
+  useEffect(() => {
+    if (p && !refunds.length) setRefunds(p.paid_by_mode.map((m) => ({ mode: m.mode, amount: m.amount, reference: "" })));
+  }, [p]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const paid = paise(p?.money_paid ?? "0");
+  const refundTotal = refunds.reduce((s, r) => s + (paise(r.amount) || 0), 0);
+  const hasExchange = (p?.exchange.length ?? 0) > 0;
+  const paidOut = paise(p?.excess_paid_out ?? "0");
+
+  function problem(): string | null {
+    if (!p) return "Loading…";
+    if (!p.can_cancel) return p.blocked[0] ?? "This bill cannot be cancelled.";
+    if (reason.trim().length < 5) return "Enter the reason (min 5 characters).";
+    if (p.any_delivered && !itemsBack) return "Confirm the delivered items are physically back in the shop.";
+    if (hasExchange && !silverBack) return "Confirm the old silver taken in is returned to the party.";
+    if (paidOut > 0 && !payoutBack) return `Confirm the ₹${fmtMoney(p.excess_paid_out)} paid out for the exchange excess is paid back to the shop.`;
+    if (p.needs_settlement && !settlement) return "Choose what happens to the money paid: refund it or keep it as credit.";
+    if (settlement === "refund" && refundTotal !== paid) return `The refunds must add up to the money paid, ₹${fmtMoney(formatPaise(paid))}; they add up to ₹${fmtMoney(formatPaise(refundTotal))}.`;
+    return null;
+  }
+
+  async function submit() {
+    const pr = problem();
+    if (pr) { message.error(pr); return; }
+    try {
+      const r = await cancel.mutateAsync({
+        key: keyRef.current,
+        payload: {
+          reason: reason.trim(), settlement: p!.needs_settlement ? settlement : null,
+          refunds: settlement === "refund" ? refunds.filter((x) => paise(x.amount) > 0) : [],
+          items_returned: itemsBack, old_silver_returned: silverBack, payout_returned: payoutBack,
+        },
+      });
+      message.success(`Bill ${r.bill_no} cancelled; its pieces are back in stock`);
+      onClose();
+    } catch (e) { message.error(errorMessage(e)); }
+  }
+
+  return (
+    <Modal open width={640} title={`Cancel bill ${sale.bill_no}?`} onCancel={onClose} onOk={submit} okText="Cancel Bill"
+      okButtonProps={{ danger: true, loading: cancel.isPending, disabled: !p?.can_cancel }} cancelText="Keep Bill">
+      {isLoading && <Card loading bordered={false} />}
+      {error && <Alert type="error" showIcon message={errorMessage(error)} />}
+      {p && (
+        <div>
+          {!p.can_cancel && <Alert type="error" showIcon style={{ marginBottom: 8 }} message="This bill cannot be cancelled" description={<ul style={{ margin: 0 }}>{p.blocked.map((b) => <li key={b}>{b}</li>)}</ul>} />}
+          <p>
+            The {p.pieces.length} piece(s) return to stock unchanged (same Tag Number and details), the balance entries of this
+            bill are reversed, and the bill is kept with its number, marked CANCELLED. This cannot be undone.
+          </p>
+          <Table size="small" rowKey="product_id" pagination={false} dataSource={p.pieces} style={{ marginBottom: 8 }}
+            columns={[{ title: "Tag", dataIndex: "tag_number" }, { title: "Item", dataIndex: "item_name" },
+              { title: "Delivered", render: (_v, x) => (x.delivered ? <Tag color="orange">Delivered</Tag> : <Tag>In shop</Tag>) }]} />
+          {p.any_delivered && <Checkbox checked={itemsBack} onChange={(e) => setItemsBack(e.target.checked)}>Every delivered item is physically back in the shop</Checkbox>}
+          {hasExchange && <div><Checkbox checked={silverBack} onChange={(e) => setSilverBack(e.target.checked)}>The old silver taken in ({p.exchange.length} row(s)) is returned to the party</Checkbox></div>}
+          {paidOut > 0 && <div><Checkbox checked={payoutBack} onChange={(e) => setPayoutBack(e.target.checked)}>The ₹{fmtMoney(p.excess_paid_out)} paid out for the exchange excess ({p.excess_payout_mode}) is paid back to the shop</Checkbox></div>}
+          {p.needs_settlement && (
+            <div style={{ marginTop: 12 }}>
+              <b>Money paid: ₹{fmtMoney(p.money_paid)}</b> ({p.paid_by_mode.map((m) => `${m.mode} ₹${fmtMoney(m.amount)}`).join(", ")})
+              <div><Radio.Group value={settlement} onChange={(e) => setSettlement(e.target.value)}>
+                <Radio value="refund">Refund it now</Radio>
+                <Radio value="credit">Keep it as the {p.party_type}'s credit</Radio>
+              </Radio.Group></div>
+              {settlement === "refund" && refunds.map((r, i) => (
+                <Space key={i} style={{ display: "flex", marginTop: 6 }}>
+                  <Select style={{ width: 150 }} value={r.mode} options={(p.refund_modes.length ? p.refund_modes : [...MONEY_MODES]).map((m) => ({ value: m, label: m }))}
+                    onChange={(v) => setRefunds((rs) => rs.map((x, j) => (j === i ? { ...x, mode: v } : x)))} />
+                  <Input style={{ width: 130 }} prefix="₹" value={r.amount} onChange={(e) => setRefunds((rs) => rs.map((x, j) => (j === i ? { ...x, amount: e.target.value } : x)))} />
+                  <Input style={{ width: 170 }} placeholder="Reference" value={r.reference} onChange={(e) => setRefunds((rs) => rs.map((x, j) => (j === i ? { ...x, reference: e.target.value } : x)))} />
+                </Space>
+              ))}
+            </div>
+          )}
+          {Number(p.credit_used) > 0 && <Alert style={{ marginTop: 8 }} type="info" showIcon message={`₹${fmtMoney(p.credit_used)} of customer credit used on this bill goes back to the customer's credit.`} />}
+          {p.cost_review.length > 0 && <Alert style={{ marginTop: 8 }} type="warning" showIcon message="Purchase Value to review" description={p.cost_review.join("; ")} />}
+          <Input.TextArea style={{ marginTop: 12 }} rows={2} placeholder="Reason (required, min 5 characters)" maxLength={255} value={reason} onChange={(e) => setReason(e.target.value)} />
+        </div>
+      )}
+    </Modal>
+  );
+}
+
+/** Edit a bill (owner 2026-12-12): take items off (they go back to stock), re-set the bill
+ * discount, Due Date and Remark. The server prices the edit (edit-preview) from the bill's own
+ * saved prices, GST rates and exchange; money above the new Net Payable is refunded by mode or
+ * kept as credit. Items are never added and the party never changes (cancel and rebill). */
+function EditDialog({ sale, onClose }: { sale: SaleDetail; onClose: () => void }) {
+  const { message } = App.useApp();
+  const save = useEditSale(sale.id);
+  const keyRef = useRef(newIdempotencyKey());
+  const lineBill = sale.discount_mode === "line";
+  const [remove, setRemove] = useState<number[]>([]);
+  const [mode, setMode] = useState(sale.discount_mode);
+  const [pct, setPct] = useState<string | null>(sale.discount_pct);
+  const [finalAmt, setFinalAmt] = useState<string | null>(sale.final_amount);
+  const [dueDate, setDueDate] = useState<string | null>(sale.due_date);
+  const [remark, setRemark] = useState(sale.remark ?? "");
+  const [reason, setReason] = useState("");
+  const [itemsBack, setItemsBack] = useState(false);
+  const [settlement, setSettlement] = useState<"refund" | "credit" | null>(null);
+  const [refunds, setRefunds] = useState<PaymentRow[]>([]);
+  const [excessSetl, setExcessSetl] = useState<"credit" | "cash" | null>(null);
+  const [payoutMode, setPayoutMode] = useState<string>("Cash");
+
+  const draft: EditDraft = {
+    remove_product_ids: remove, discount_mode: mode,
+    discount_pct: mode === "percent" ? pct : null, final_amount: mode === "final" ? finalAmt : null,
+  };
+  const { data: p, isFetching, error } = useEditPreview(sale.id, draft, true);
+  const active = sale.items.filter((i) => i.is_active);
+  const moneyExcess = paise(p?.money_excess ?? "0");
+  const due = paise(p?.amount_due ?? "0");
+  const newExcess = !p?.error && Number(sale.exchange_excess) <= 0 && paise(p?.exchange_excess ?? "0") > 0;
+  useEffect(() => {
+    if (moneyExcess > 0 && !refunds.length && p) {
+      // Prefill refunds from the modes paid, up to the money to give back.
+      let left = moneyExcess;
+      setRefunds(p.paid_by_mode.map((m) => {
+        const amt = Math.min(paise(m.amount), left); left -= amt;
+        return { mode: m.mode, amount: formatPaise(amt), reference: "" };
+      }).filter((r) => paise(r.amount) > 0));
+    }
+    if (due > 0 && !dueDate) setDueDate(defaultDueDate(sale.bill_date));
+  }, [moneyExcess, due]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  function toggle(pid: number, on: boolean) {
+    setRemove((r) => (on ? [...r, pid] : r.filter((x) => x !== pid)));
+    // A Final Amount was agreed for the old items: it is entered again for what remains.
+    if (on && mode === "final") setFinalAmt(null);
+    setRefunds([]); setSettlement(null);
+  }
+
+  function problem(): string | null {
+    if (!p) return "Loading…";
+    if (p.error) return p.error;
+    if (!p.can_edit) return p.blocked[0] ?? "This bill cannot be edited.";
+    if (mode === "final" && !(Number(finalAmt) > 0)) return "Enter the Final Amount for the remaining items, or choose another discount.";
+    if (p.removed_delivered && !itemsBack) return "Confirm the delivered items taken off are physically back in the shop.";
+    const dp = dueDateProblem(dueDate, sale.bill_date, due);
+    if (dp) return dp;
+    if (moneyExcess > 0 && !settlement) return `₹${fmtMoney(p.money_excess)} paid is more than the new Net Payable: refund it or keep it as credit.`;
+    if (settlement === "refund") {
+      const rp = editRefundProblems(refunds, moneyExcess, p.paid_by_mode);
+      if (rp.length) return rp[0];
+    }
+    if (newExcess && !excessSetl) return `The exchange is now worth ₹${fmtMoney(p.exchange_excess)} more than the bill: keep it as credit or pay it out.`;
+    if (reason.trim().length < 5) return "Enter the reason (min 5 characters).";
+    return null;
+  }
+
+  async function submit() {
+    const pr = problem();
+    if (pr) { message.error(pr); return; }
+    try {
+      const r = await save.mutateAsync({
+        key: keyRef.current,
+        payload: {
+          ...draft, reason: reason.trim(), due_date: due > 0 ? dueDate : null, remark,
+          items_returned: itemsBack, settlement: moneyExcess > 0 ? settlement : null,
+          refunds: settlement === "refund" ? refunds.filter((x) => paise(x.amount) > 0) : [],
+          excess_settlement: newExcess ? excessSetl : null,
+          excess_payout_mode: newExcess && excessSetl === "cash" ? payoutMode : "",
+        },
+      });
+      message.success(`Bill ${r.bill_no} updated${remove.length ? `; ${remove.length} item(s) back in stock` : ""}`);
+      onClose();
+    } catch (e) {
+      keyRef.current = newIdempotencyKey();
+      message.error(errorMessage(e));
+    }
+  }
+
+  const row = (label: string, before: string | null, after: string | undefined) => (
+    <Descriptions.Item label={label}>
+      {before != null && before !== after ? <><s style={{ color: "#94a3b8" }}>₹{fmtMoney(before)}</s> → </> : null}<b>₹{fmtMoney(after ?? "0")}</b>
+    </Descriptions.Item>
+  );
+
+  return (
+    <Modal open width={760} title={`Edit bill ${sale.bill_no}`} onCancel={onClose} onOk={submit} okText="Save Changes"
+      okButtonProps={{ loading: save.isPending, disabled: !p || !!p.error || !p.can_edit }}>
+      {error && <Alert type="error" showIcon message={errorMessage(error)} />}
+      {p && !p.can_edit && !p.error && <Alert type="error" showIcon style={{ marginBottom: 8 }} message="This bill cannot be edited" description={<ul style={{ margin: 0 }}>{p.blocked.map((b) => <li key={b}>{b}</li>)}</ul>} />}
+      <Typography.Paragraph type="secondary" style={{ marginBottom: 8 }}>
+        Items taken off go back to stock unchanged. The remaining items keep their saved prices; the bill keeps its number,
+        Silver Rate, GST rates and exchange. To add items or change the party, cancel the bill and make a new one.
+      </Typography.Paragraph>
+      <Table size="small" rowKey="product_id" pagination={false} dataSource={active} style={{ marginBottom: 8 }}
+        columns={[
+          { title: "Take off", width: 80, render: (_v, l) => <Checkbox checked={remove.includes(l.product_id)} onChange={(e) => toggle(l.product_id, e.target.checked)} /> },
+          { title: "Tag", dataIndex: "tag_number" },
+          { title: "Item", render: (_v, l) => l.item_name || l.subcategory_name },
+          { title: "Amount", align: "right", render: (_v, l) => fmtMoney(l.line_value) },
+          { title: "Delivered", render: (_v, l) => (l.delivered ? <Tag color="orange">Delivered</Tag> : <Tag>In shop</Tag>) },
+        ]} />
+      {p?.removed_delivered && <Checkbox checked={itemsBack} onChange={(e) => setItemsBack(e.target.checked)}>Every delivered item taken off is physically back in the shop</Checkbox>}
+
+      <div style={{ marginTop: 12 }}>
+        <b>Discount: </b>
+        {lineBill ? <Typography.Text type="secondary">line discounts — each remaining line keeps its discount.</Typography.Text> : (
+          <Space wrap>
+            <Select style={{ width: 150 }} value={mode} onChange={(v) => { setMode(v); setRefunds([]); setSettlement(null); }}
+              options={[{ value: "none", label: "No discount" }, { value: "percent", label: "Bill %" }, { value: "final", label: "Final Amount" }]} />
+            {mode === "percent" && <InputNumber min={0.001} max={100} step={0.5} addonAfter="%" value={pct == null ? null : Number(pct)} onChange={(v) => setPct(v == null ? null : String(v))} />}
+            {mode === "final" && <InputNumber min={0.01} prefix="₹" style={{ width: 170 }} value={finalAmt == null ? null : Number(finalAmt)} onChange={(v) => setFinalAmt(v == null ? null : Number(v).toFixed(2))} />}
+            {mode === "final" && p && !p.error && <Typography.Text type="secondary">at most ₹{fmtMoney(p.max_final_amount)}</Typography.Text>}
+          </Space>
+        )}
+      </div>
+      {p?.error && <Alert style={{ marginTop: 8 }} type="warning" showIcon message={p.error} />}
+
+      {p && !p.error && (
+        <Descriptions size="small" column={2} bordered style={{ marginTop: 12 }} title={isFetching ? "New totals (updating…)" : "New totals"}>
+          {row("Subtotal", null, p.subtotal)}
+          {row("Discount", null, formatPaise(paise(p.line_discount) + paise(p.bill_discount)))}
+          {row("Taxable value", null, p.taxable_value)}
+          {row(sale.supply === "inter" ? "IGST" : "CGST + SGST", null, formatPaise(paise(p.cgst) + paise(p.sgst) + paise(p.igst)))}
+          {row("Bill Total", p.old_bill_total, p.bill_total)}
+          {row("Net Payable", p.old_net_payable, p.net_payable)}
+          {row("Due", p.old_amount_due, p.amount_due)}
+          {Number(p.exchange_excess) > 0 && row("Exchange excess", sale.exchange_excess, p.exchange_excess)}
+        </Descriptions>
+      )}
+
+      {p && !p.error && Number(p.credit_returned) > 0 && <Alert style={{ marginTop: 8 }} type="info" showIcon message={`₹${fmtMoney(p.credit_returned)} of customer credit used on this bill goes back to the customer's credit.`} />}
+      {p && !p.error && Number(p.extra_payout) > 0 && <Alert style={{ marginTop: 8 }} type="info" showIcon message={`The exchange excess was paid out (${p.excess_payout_mode}): pay out ₹${fmtMoney(p.extra_payout)} more now.`} />}
+      {p && !p.error && Number(p.exchange_excess) > 0 && p.excess_settlement === "credit" && Number(sale.exchange_excess) > 0 && <Alert style={{ marginTop: 8 }} type="info" showIcon message={`The exchange excess stays as the ${sale.party_type}'s credit: ₹${fmtMoney(p.exchange_excess)}.`} />}
+      {newExcess && p && (
+        <div style={{ marginTop: 12 }}>
+          <b>The exchange is now worth ₹{fmtMoney(p.exchange_excess)} more than the bill:</b>
+          <div><Radio.Group value={excessSetl} onChange={(e) => setExcessSetl(e.target.value)}>
+            <Radio value="credit">Keep it as the {sale.party_type}'s credit</Radio>
+            <Radio value="cash">Pay it out now</Radio>
+          </Radio.Group>
+          {excessSetl === "cash" && <Select style={{ width: 160 }} value={payoutMode} onChange={setPayoutMode} options={(p.payout_modes.length ? p.payout_modes : [...PAYOUT_MODES]).map((m) => ({ value: m, label: m }))} />}</div>
+        </div>
+      )}
+      {p && moneyExcess > 0 && (
+        <div style={{ marginTop: 12 }}>
+          <b>Paid above the new Net Payable: ₹{fmtMoney(p.money_excess)}</b> ({p.paid_by_mode.map((m) => `${m.mode} ₹${fmtMoney(m.amount)}`).join(", ")})
+          <div><Radio.Group value={settlement} onChange={(e) => setSettlement(e.target.value)}>
+            <Radio value="refund">Refund it now</Radio>
+            <Radio value="credit">Keep it as the {sale.party_type}'s credit</Radio>
+          </Radio.Group></div>
+          {settlement === "refund" && refunds.map((r, i) => (
+            <Space key={i} style={{ display: "flex", marginTop: 6 }}>
+              <Select style={{ width: 150 }} value={r.mode} options={(p.refund_modes.length ? p.refund_modes : [...MONEY_MODES]).map((m) => ({ value: m, label: m }))}
+                onChange={(v) => setRefunds((rs) => rs.map((x, j) => (j === i ? { ...x, mode: v } : x)))} />
+              <Input style={{ width: 130 }} prefix="₹" value={r.amount} onChange={(e) => setRefunds((rs) => rs.map((x, j) => (j === i ? { ...x, amount: e.target.value } : x)))} />
+              <Input style={{ width: 170 }} placeholder="Reference" value={r.reference} onChange={(e) => setRefunds((rs) => rs.map((x, j) => (j === i ? { ...x, reference: e.target.value } : x)))} />
+            </Space>
+          ))}
+        </div>
+      )}
+
+      <Space style={{ marginTop: 12 }} wrap>
+        {due > 0 && <span>Due Date: <DatePicker format="DD-MM-YYYY" value={dueDate ? dayjs(dueDate) : null} allowClear={false}
+          disabledDate={(d) => d.isBefore(dayjs(sale.bill_date), "day")} onChange={(d) => setDueDate(d ? d.format("YYYY-MM-DD") : null)} /></span>}
+      </Space>
+      <Input.TextArea style={{ marginTop: 8 }} rows={1} placeholder="Remark" maxLength={500} value={remark} onChange={(e) => setRemark(e.target.value)} />
+      <Input.TextArea style={{ marginTop: 8 }} rows={2} placeholder="Reason for the edit (required, min 5 characters)" maxLength={255} value={reason} onChange={(e) => setReason(e.target.value)} />
+      <Typography.Paragraph type="secondary" style={{ marginTop: 8, marginBottom: 0, fontSize: 12 }}>
+        The reprinted invoice is marked “Revised on {dayjs().format("DD-MM-YYYY")}”. Under GST a reduced bill may need a credit note
+        instead of a revised invoice; confirm with your accountant (open decision 9).
+      </Typography.Paragraph>
+    </Modal>
+  );
+}

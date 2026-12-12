@@ -1,0 +1,55 @@
+"""The customer invoice of a saved bill (Sales Stage 3).
+
+Built only from the bill's own copies (snapshots): nothing is recalculated, and later changes
+to masters, pieces, purchases or print settings never alter the amounts. The model has NO
+internal cost field (Purchase Value, purchase rates or MC, markup): those values are never
+read here, so they cannot reach a printed bill for anyone, Admin included.
+"""
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.modules.sales import service
+from app.modules.sales.schemas import (
+    InvoiceExchange,
+    InvoiceLine,
+    InvoiceOut,
+    InvoiceParty,
+    InvoicePayment,
+    InvoiceSeller,
+)
+
+
+async def build(session: AsyncSession, sale_id: int) -> InvoiceOut:
+    s = await service.load(session, sale_id)
+    seller = s.seller or {}
+    lines = [InvoiceLine(
+        serial=n, tag=i.tag_number, category=i.category_name, description=i.subcategory_name or i.item_name,
+        hsn=i.hsn_code, purity=i.purity, pcs=i.pcs, gross_wt=i.gross_wt, net_wt=i.net_wt, rate=i.line_rate,
+        wastage=i.wastage, wastage_type=i.wastage_type, wastage_wt=i.wastage_wt, sale_mc=i.sale_mc,
+        mc_type=i.mc_type, mc_value=i.mc_value, pricing=i.pricing, sale_value=i.sale_value,
+        discount=i.discount_amount, amount=i.line_value, delivered=i.delivered)
+        # An active bill prints the items still on it (a bill edit may have taken some off);
+        # a cancelled bill prints what it was.
+        for n, i in enumerate([i for i in s.items if i.is_active or s.status != "active"], start=1)]
+    exchange = [InvoiceExchange(
+        serial=x.line_no, description=" / ".join(v for v in (x.category_name, x.subcategory_name) if v)
+        or "Old silver", gross_wt=x.gross_wt, less_wt=x.less_wt, net_wt=x.net_wt, purity_pct=x.purity_pct,
+        rate_per_g=x.rate_per_g, value=x.value) for x in s.old_silver]
+    payments = [InvoicePayment(date=e.event_date, kind=p.kind, mode=p.mode, amount=p.amount,
+                               reference=p.reference or "")
+                for p, e in await service.payments_of(session, s.id)]
+    edits = [e for e in await service.events_of(session, s.id) if e.kind == "edit"]
+    return InvoiceOut(
+        bill_no=s.bill_no, bill_date=s.bill_date, status=s.status, cancelled_at=s.cancelled_at,
+        revised_on=edits[-1].event_date if edits else None,
+        party_type=s.party_type, b2b=s.b2b, supply=s.supply,
+        seller=InvoiceSeller(name=seller.get("name", ""), address=seller.get("address", ""),
+                             gstin=seller.get("gstin", "")),
+        buyer=InvoiceParty(name=s.party_name, code=s.party_code, mobile=s.party_mobile, address=s.party_address,
+                           state=s.party_state, gstin=s.buyer_gstin),
+        silver_rate=s.silver_rate, cgst_rate=s.cgst_rate, sgst_rate=s.sgst_rate, igst_rate=s.igst_rate,
+        lines=lines, exchange=exchange, payments=payments, subtotal=s.subtotal, line_discount=s.line_discount,
+        bill_discount=s.bill_discount, taxable_value=s.taxable_value, cgst=s.cgst, sgst=s.sgst, igst=s.igst,
+        bill_total=s.bill_total, exchange_value=s.exchange_value, net_payable=s.net_payable,
+        exchange_excess=s.exchange_excess, amount_paid=s.amount_paid, credit_used=s.credit_used,
+        amount_due=s.amount_due, due_date=s.due_date, excess_settlement=s.excess_settlement,
+        excess_payout_mode=s.excess_payout_mode, payment_status=s.payment_status, delivery_status=s.delivery_status)

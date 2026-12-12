@@ -1,0 +1,31 @@
+{
+  "name": "silvix-frontend",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "tsc -p tests/tsconfig.json && node --test .test-build/tests/tagOperations.test.js .test-build/tests/assetDisplay.test.js .test-build/tests/tagQuantity.test.js .test-build/tests/money.test.js .test-build/tests/nonTagValidation.test.js .test-build/tests/failedDialog.test.js .test-build/tests/failedDialogContent.test.js .test-build/tests/tagWeight.test.js .test-build/tests/purchaseRules.test.js .test-build/tests/dealerBalance.test.js .test-build/tests/xlsxExport.test.js .test-build/tests/listState.test.js .test-build/tests/rateHistory.test.js .test-build/tests/customerMobile.test.js .test-build/tests/typeAhead.test.js .test-build/tests/tagRows.test.js .test-build/tests/dashboard.test.js .test-build/tests/assetEdit.test.js .test-build/tests/amendNotices.test.js .test-build/tests/settlementRules.test.js .test-build/tests/purchaseValue.test.js .test-build/tests/saleRules.test.js .test-build/tests/pieceCharges.test.js .test-build/tests/assetCompare.test.js"
+  },
+  "dependencies": {
+    "@ant-design/icons": "5.5.2",
+    "@tanstack/react-query": "5.62.7",
+    "antd": "5.22.5",
+    "axios": "1.7.9",
+    "dayjs": "1.11.13",
+    "fflate": "0.8.3",
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
+    "react-router-dom": "6.28.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "@types/react": "18.3.17",
+    "@types/react-dom": "18.3.5",
+    "@vitejs/plugin-react": "4.3.4",
+    "typescript": "5.7.2",
+    "vite": "6.4.6"
+  }
+}

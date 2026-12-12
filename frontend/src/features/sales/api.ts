@@ -1,0 +1,664 @@
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { api } from "@/core/api";
+import { filterParams } from "@/core/listFilters";
+import type { ListQuery } from "@/core/listState";
+
+/** Sales (Stage 3). Shapes mirror backend/app/modules/sales/schemas.py. Money and weights are decimal strings. */
+
+export interface SellablePiece {
+  product_id: number;
+  tag_number: string;
+  item_name: string;
+  category_name: string;
+  subcategory_name: string;
+  hsn_code: string;
+  transaction_type: string | null;
+  purity: string | null;
+  purity_label: string;
+  pcs: number;
+  gross_wt: string;
+  net_wt: string;
+  wastage: string;
+  wastage_type: string;
+  sale_mc: string;
+  mc_type: string;
+  sale_price: string | null;
+  pricing: "fixed" | "calculated";
+  purchase_value: string | null;
+  cost_visible: boolean;
+}
+
+export interface SaleLine {
+  id: number;
+  line_no: number;
+  product_id: number;
+  is_active: boolean;
+  tag_number: string;
+  item_name: string;
+  transaction_type: string | null;
+  category_name: string;
+  subcategory_name: string;
+  hsn_code: string;
+  purity: string | null;
+  pcs: number;
+  gross_wt: string;
+  net_wt: string;
+  wastage: string;
+  wastage_type: string;
+  wastage_wt: string;
+  sale_mc: string;
+  mc_type: string;
+  pricing: string;
+  sale_price: string | null;
+  line_rate: string | null;
+  metal_value: string;
+  mc_value: string;
+  sale_value: string;
+  discount_type: string | null;
+  discount_input: string | null;
+  discount_amount: string;
+  line_value: string;
+  purchase_value: string | null;
+  markup: string | null;
+  markup_pct: string | null;
+  delivered: boolean;
+  delivered_at: string | null;
+}
+
+export interface ExchangeLine {
+  id: number;
+  line_no: number;
+  category_id: number | null;
+  category_name: string;
+  subcategory_id: number | null;
+  subcategory_name: string;
+  gross_wt: string;
+  less_wt: string;
+  net_wt: string;
+  purity_pct: string;
+  rate_per_g: string;
+  pure_wt: string;
+  value: string;
+  status: string;
+}
+
+export interface SalePayment {
+  id: number;
+  event_no: number;
+  event_kind: string;
+  date: string;
+  /** payment / refund; payout = exchange excess paid to the customer in cash; paid_back = that
+   * cash returned at cancellation (owner 2026-12-12). */
+  kind: "payment" | "refund" | "payout" | "paid_back";
+  mode: string;
+  amount: string;
+  reference: string;
+}
+
+export interface SaleEvent {
+  event_no: number;
+  kind: string;
+  date: string;
+  reason: string;
+  details: Record<string, unknown> | null;
+  actor_name: string;
+  created_at: string;
+}
+
+export interface SaleDetail {
+  id: number;
+  bill_no: string;
+  bill_date: string;
+  party_type: "customer" | "dealer";
+  customer_id: number | null;
+  dealer_id: number | null;
+  party_code: string;
+  party_name: string;
+  party_mobile: string;
+  party_address: string;
+  party_state: string;
+  b2b: boolean;
+  buyer_gstin: string;
+  supply: "intra" | "inter";
+  silver_rate: string | null;
+  taxes: { id: number; type: string; label: string; rate: string }[] | null;
+  cgst_rate: string;
+  sgst_rate: string;
+  igst_rate: string;
+  subtotal: string;
+  discount_mode: string;
+  discount_pct: string | null;
+  final_amount: string | null;
+  line_discount: string;
+  bill_discount: string;
+  taxable_value: string;
+  cgst: string;
+  sgst: string;
+  igst: string;
+  bill_total: string;
+  exchange_value: string;
+  net_payable: string;
+  exchange_excess: string;
+  /** "credit" (to the customer's account) or "cash" (paid out); "" when there is no excess. */
+  excess_settlement: string;
+  excess_payout_mode: string;
+  amount_paid: string;
+  credit_used: string;
+  amount_due: string;
+  /** Stage 5: what Dealer Transactions (Receive) settle on a dealer bill. */
+  dealer_settled: string;
+  due_date: string | null;
+  payment_status: string;
+  delivery_status: string;
+  status: "active" | "cancelled";
+  remark: string;
+  cancel_reason: string;
+  cancelled_at: string | null;
+  cancelled_by_name: string;
+  cancel_settlement: string;
+  created_by_name: string;
+  created_at: string;
+  purchase_value: string | null;
+  markup: string | null;
+  cost_visible: boolean;
+  items: SaleLine[];
+  exchange: ExchangeLine[];
+  payments: SalePayment[];
+  events: SaleEvent[];
+  dealer_settlements: DealerSettlement[];
+}
+
+/** An active Dealer Transaction allocation settling a dealer bill (Stage 5). */
+export interface DealerSettlement {
+  transaction_id: number;
+  txn_no: string;
+  txn_date: string;
+  version: number;
+  value_by_money: string;
+  value_by_metal: string;
+  conversion_rate: string | null;
+}
+
+export interface SaleRow {
+  id: number;
+  bill_no: string;
+  bill_date: string;
+  party_type: "customer" | "dealer";
+  customer_id: number | null;
+  dealer_id: number | null;
+  party_name: string;
+  party_mobile: string;
+  b2b: boolean;
+  supply: string;
+  items: number;
+  bill_total: string;
+  exchange_value: string;
+  net_payable: string;
+  amount_paid: string;
+  credit_used: string;
+  amount_due: string;
+  due_date: string | null;
+  payment_status: string;
+  delivery_status: string;
+  status: "active" | "cancelled";
+  created_by_name: string;
+  created_at: string;
+  purchase_value: string | null;
+  markup: string | null;
+}
+
+export interface PagedSales {
+  items: SaleRow[];
+  total: number;
+  page: number;
+  page_size: number;
+  cost_visible: boolean;
+  summary: {
+    count: number; bill_total: string; exchange_value: string; net_payable: string; amount_paid: string;
+    amount_due: string; markup: string | null; credit_used: string; overdue_count: number; overdue_amount: string;
+  };
+}
+
+export interface SaleFilters {
+  date_from: string;
+  date_to: string;
+  bill_no: string;
+  party_type: string;
+  party_name: string;
+  party_mobile: string;
+  payment_status: string;
+  delivery_status: string;
+  status: string;
+}
+
+export const EMPTY_SALE_FILTERS: SaleFilters = {
+  date_from: "", date_to: "", bill_no: "", party_type: "", party_name: "", party_mobile: "", payment_status: "",
+  delivery_status: "", status: "",
+};
+
+export type SaleQuery = ListQuery & { search: string; filters: SaleFilters };
+
+export async function fetchSalesPage(q: SaleQuery): Promise<PagedSales> {
+  return (await api.get<PagedSales>("/sales", {
+    params: {
+      page: q.page, page_size: q.pageSize, sort_by: q.sortBy, sort_dir: q.sortDir,
+      search: q.search || undefined, ...filterParams({ ...q.filters }),
+    },
+  })).data;
+}
+
+export function useSales(q: SaleQuery) {
+  return useQuery({ queryKey: ["sales", q], queryFn: () => fetchSalesPage(q), placeholderData: keepPreviousData });
+}
+
+// ------------------------------------------------------------------ Pending Payments (Stage 4)
+export interface PendingFilters {
+  date_from: string;
+  date_to: string;
+  bill_no: string;
+  party_name: string;
+  party_mobile: string;
+  due_from: string;
+  due_to: string;
+  overdue: string;            // "" | "true"
+  payment_status: string;
+  delivery_status: string;
+}
+
+export const EMPTY_PENDING_FILTERS: PendingFilters = {
+  date_from: "", date_to: "", bill_no: "", party_name: "", party_mobile: "", due_from: "", due_to: "", overdue: "",
+  payment_status: "", delivery_status: "",
+};
+
+export type PendingQuery = ListQuery & { search: string; filters: PendingFilters };
+
+export async function fetchPendingPage(q: PendingQuery): Promise<PagedSales> {
+  return (await api.get<PagedSales>("/sales", {
+    params: {
+      page: q.page, page_size: q.pageSize, sort_by: q.sortBy, sort_dir: q.sortDir, pending: true,
+      search: q.search || undefined, ...filterParams({ ...q.filters }),
+    },
+  })).data;
+}
+
+export function usePendingPayments(q: PendingQuery) {
+  return useQuery({ queryKey: ["sales", "pending", q], queryFn: () => fetchPendingPage(q), placeholderData: keepPreviousData });
+}
+
+// ------------------------------------------------------------------ Sold Items (Stage 4)
+export interface SoldItemRow {
+  sale_item_id: number;
+  sale_id: number;
+  bill_no: string;
+  bill_date: string;
+  party_type: "customer" | "dealer";
+  customer_id: number | null;
+  dealer_id: number | null;
+  party_name: string;
+  party_mobile: string;
+  product_id: number;
+  tag_number: string;
+  item_name: string;
+  category_name: string;
+  subcategory_name: string;
+  purity: string | null;
+  pcs: number;
+  net_wt: string;
+  sale_value: string;
+  discount_amount: string;
+  line_value: string;
+  purchase_value: string | null;
+  markup: string | null;
+  payment_status: string;
+  delivered: boolean;
+  delivered_at: string | null;
+  delivered_by_name: string;
+}
+
+export interface PagedSoldItems {
+  items: SoldItemRow[];
+  total: number;
+  page: number;
+  page_size: number;
+  cost_visible: boolean;
+  summary: {
+    count: number; net_wt: string; sale_value: string; line_value: string; delivered: number; pending_delivery: number;
+    purchase_value: string | null; markup: string | null;
+  };
+}
+
+export interface SoldItemFilters {
+  date_from: string;
+  date_to: string;
+  bill_no: string;
+  party_type: string;
+  party_name: string;
+  tag_number: string;
+  category_id: string;
+  subcategory_id: string;
+  payment_status: string;
+  delivery: string;
+}
+
+export const EMPTY_SOLD_ITEM_FILTERS: SoldItemFilters = {
+  date_from: "", date_to: "", bill_no: "", party_type: "", party_name: "", tag_number: "", category_id: "",
+  subcategory_id: "", payment_status: "", delivery: "",
+};
+
+export type SoldItemQuery = ListQuery & { search: string; filters: SoldItemFilters };
+
+export async function fetchSoldItemsPage(q: SoldItemQuery): Promise<PagedSoldItems> {
+  return (await api.get<PagedSoldItems>("/sales/items", {
+    params: {
+      page: q.page, page_size: q.pageSize, sort_by: q.sortBy, sort_dir: q.sortDir,
+      search: q.search || undefined, ...filterParams({ ...q.filters }),
+    },
+  })).data;
+}
+
+export function useSoldItems(q: SoldItemQuery) {
+  return useQuery({ queryKey: ["sales", "items", q], queryFn: () => fetchSoldItemsPage(q), placeholderData: keepPreviousData });
+}
+
+export function useSale(id: number | undefined) {
+  return useQuery({
+    queryKey: ["sale", id],
+    queryFn: async () => (await api.get<SaleDetail>(`/sales/${id}`)).data,
+    enabled: Boolean(id),
+  });
+}
+
+export async function fetchSellable(tag: string): Promise<SellablePiece> {
+  return (await api.get<SellablePiece>("/sales/sellable", { params: { tag } })).data;
+}
+
+export interface CustomerBalance { customer_id: number; balance: string; available_credit: string }
+
+export function useCustomerBalance(customerId: number | null) {
+  return useQuery({
+    queryKey: ["customer-balance", customerId],
+    queryFn: async () => (await api.get<CustomerBalance>(`/sales/customer-balance/${customerId}`)).data,
+    enabled: Boolean(customerId),
+  });
+}
+
+export interface BalanceEntry {
+  id: number;
+  date: string;
+  source_ref: string;
+  sale_id: number | null;
+  operation: string;
+  operation_label: string;
+  amount: string;
+  running_balance: string;
+  narration: string;
+  actor_name: string;
+  created_at: string;
+}
+
+export function useBalanceHistory(customerId: number | null, enabled = true) {
+  return useQuery({
+    queryKey: ["customer-balance-history", customerId],
+    queryFn: async () => (await api.get<{ customer_id: number; balance: string; entries: BalanceEntry[] }>(
+      `/sales/customer-balance/${customerId}/history`)).data,
+    enabled: Boolean(customerId) && enabled,
+  });
+}
+
+export interface CancelPreview {
+  sale_id: number;
+  bill_no: string;
+  party_type: string;
+  party_name: string;
+  can_cancel: boolean;
+  blocked: string[];
+  pieces: { product_id: number; tag_number: string; item_name: string; delivered: boolean; delivered_at: string | null }[];
+  any_delivered: boolean;
+  money_paid: string;
+  paid_by_mode: { mode: string; amount: string }[];
+  credit_used: string;
+  exchange_excess: string;
+  /** Exchange excess paid to the customer in cash: to be confirmed paid back on cancel. */
+  excess_paid_out: string;
+  excess_payout_mode: string;
+  exchange: ExchangeLine[];
+  needs_settlement: boolean;
+  refund_modes: string[];
+  cost_review: string[];
+}
+
+export function useCancelPreview(id: number | undefined, enabled: boolean) {
+  return useQuery({
+    queryKey: ["sale-cancel-preview", id],
+    queryFn: async () => (await api.get<CancelPreview>(`/sales/${id}/cancel-preview`)).data,
+    enabled: Boolean(id) && enabled,
+  });
+}
+
+/** The bill as an edit would leave it (owner 2026-12-12; POST /sales/{id}/edit-preview). */
+export interface EditPreview {
+  sale_id: number; bill_no: string; can_edit: boolean; blocked: string[]; error: string;
+  pieces: { product_id: number; tag_number: string; item_name: string; delivered: boolean; delivered_at: string | null }[];
+  removed: string[]; removed_delivered: boolean; discount_mode: string;
+  subtotal: string; line_discount: string; bill_discount: string; taxable_value: string;
+  cgst: string; sgst: string; igst: string; bill_total: string; exchange_value: string; net_payable: string;
+  exchange_excess: string; max_final_amount: string;
+  old_bill_total: string; old_net_payable: string; old_amount_due: string;
+  amount_paid: string; credit_used: string; amount_due: string;
+  /** Money paid above the new Net Payable: refund it or keep it as credit. */
+  money_excess: string;
+  /** Customer Balance given back automatically. */
+  credit_returned: string;
+  paid_by_mode: { mode: string; amount: string }[]; refund_modes: string[];
+  excess_settlement: string; excess_payout_mode: string; extra_payout: string; payout_modes: string[];
+}
+
+export interface EditDraft {
+  remove_product_ids: number[];
+  discount_mode: string;
+  discount_pct: string | null;
+  final_amount: string | null;
+}
+
+export function useEditPreview(id: number, draft: EditDraft, enabled: boolean) {
+  return useQuery({
+    queryKey: ["sale-edit-preview", id, draft],
+    queryFn: async () => (await api.post<EditPreview>(`/sales/${id}/edit-preview`, draft)).data,
+    enabled: Boolean(id) && enabled,
+    placeholderData: (prev) => prev,
+  });
+}
+
+function useInvalidate() {
+  const qc = useQueryClient();
+  return () => {
+    // "customers" / "customer": their financials (No of Sales, Sales Value, ...) follow every bill.
+    for (const key of ["sales", "sale", "sale-cancel-preview", "sale-edit-preview", "customer-balance", "customer-balance-history", "customers", "customer",
+      "inventory", "asset", "dealer-outstanding", "dealer-balance", "dashboard-summary"]) {
+      qc.invalidateQueries({ queryKey: [key] });
+    }
+  };
+}
+
+export function useCreateSale() {
+  const invalidate = useInvalidate();
+  return useMutation({
+    mutationFn: async ({ payload, key }: { payload: Record<string, unknown>; key: string }) => {
+      const res = await api.post<SaleDetail>("/sales", payload, { headers: { "Idempotency-Key": key } });
+      return { ...res.data, replayed: res.headers["idempotent-replayed"] === "true" };
+    },
+    onSuccess: invalidate,
+  });
+}
+
+export function useCancelSale(id: number) {
+  const invalidate = useInvalidate();
+  return useMutation({
+    mutationFn: async ({ payload, key }: { payload: Record<string, unknown>; key: string }) =>
+      (await api.post<SaleDetail>(`/sales/${id}/cancel`, payload, { headers: { "Idempotency-Key": key } })).data,
+    onSuccess: invalidate,
+  });
+}
+
+export function useEditSale(id: number) {
+  const invalidate = useInvalidate();
+  return useMutation({
+    mutationFn: async ({ payload, key }: { payload: Record<string, unknown>; key: string }) =>
+      (await api.post<SaleDetail>(`/sales/${id}/edit`, payload, { headers: { "Idempotency-Key": key } })).data,
+    onSuccess: invalidate,
+  });
+}
+
+/** Mark sold items delivered (one or several bills). Nothing financial changes. */
+export function useDeliver() {
+  const invalidate = useInvalidate();
+  return useMutation({
+    mutationFn: async ({ ids, key }: { ids: number[]; key: string }) =>
+      (await api.post<{ sale_ids: number[] }>("/sales/deliver", { sale_item_ids: ids }, { headers: { "Idempotency-Key": key } })).data,
+    onSuccess: invalidate,
+  });
+}
+
+/** Collect money against a customer bill's outstanding amount (optionally delivering items). */
+export function useCollectPayment(id: number) {
+  const invalidate = useInvalidate();
+  return useMutation({
+    mutationFn: async ({ payload, key }: { payload: Record<string, unknown>; key: string }) =>
+      (await api.post<SaleDetail>(`/sales/${id}/collect`, payload, { headers: { "Idempotency-Key": key } })).data,
+    onSuccess: invalidate,
+  });
+}
+
+// ------------------------------------------------------------------ invoice and print settings
+export interface PrintColumn { key: string; heading: string; visible: boolean }
+
+export interface PrintSettings {
+  general: {
+    company_name: string; address: string; gstin: string; invoice_title: string; paper_size: "A4" | "A5";
+    header_text: string; footer_message: string; terms: string; signature_label: string; show_logo: boolean;
+  };
+  columns: PrintColumn[];
+  sections: Record<string, boolean>;
+}
+
+export interface PrintSettingsOut {
+  document_type: string;
+  version: number;
+  has_logo: boolean;
+  settings: PrintSettings;
+  defaults: PrintSettings;
+  catalogue: { key: string; label: string; mandatory: boolean }[];
+}
+
+export interface Invoice {
+  bill_no: string;
+  bill_date: string;
+  status: string;
+  cancelled_at: string | null;
+  /** Date of the latest bill edit (owner 2026-12-12): printed as "Revised on <date>". */
+  revised_on?: string | null;
+  party_type: string;
+  b2b: boolean;
+  supply: string;
+  seller: { name: string; address: string; gstin: string };
+  buyer: { name: string; code: string; mobile: string; address: string; state: string; gstin: string };
+  silver_rate: string | null;
+  cgst_rate: string;
+  sgst_rate: string;
+  igst_rate: string;
+  lines: {
+    serial: number; tag: string; category: string; description: string; hsn: string; purity: string | null; pcs: number;
+    gross_wt: string; net_wt: string; rate: string | null; wastage: string; wastage_type: string; wastage_wt: string;
+    sale_mc: string; mc_type: string; mc_value: string; pricing: string; sale_value: string; discount: string;
+    amount: string; delivered: boolean;
+  }[];
+  exchange: { serial: number; description: string; gross_wt: string; less_wt: string; net_wt: string; purity_pct: string; rate_per_g: string; value: string }[];
+  payments: { date: string; kind: string; mode: string; amount: string; reference: string }[];
+  subtotal: string;
+  line_discount: string;
+  bill_discount: string;
+  taxable_value: string;
+  cgst: string;
+  sgst: string;
+  igst: string;
+  bill_total: string;
+  exchange_value: string;
+  net_payable: string;
+  exchange_excess: string;
+  excess_settlement: string;
+  excess_payout_mode: string;
+  amount_paid: string;
+  credit_used: string;
+  amount_due: string;
+  due_date: string | null;
+  payment_status: string;
+  delivery_status: string;
+}
+
+export interface PrintableInvoice { invoice: Invoice; settings: PrintSettings; settings_version: number; has_logo: boolean }
+
+export function useInvoice(id: number | undefined) {
+  return useQuery({
+    queryKey: ["sale-invoice", id],
+    queryFn: async () => (await api.get<PrintableInvoice>(`/sales/${id}/invoice`)).data,
+    enabled: Boolean(id),
+  });
+}
+
+export const SALE_INVOICE = "sale_invoice";
+
+export function usePrintSettings(enabled = true) {
+  return useQuery({
+    queryKey: ["print-settings", SALE_INVOICE],
+    queryFn: async () => (await api.get<PrintSettingsOut>(`/print-settings/${SALE_INVOICE}`)).data,
+    enabled,
+  });
+}
+
+export function useSavePrintSettings() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (body: { base_version: number; settings: PrintSettings }) =>
+      (await api.put<PrintSettingsOut>(`/print-settings/${SALE_INVOICE}`, body)).data,
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["print-settings"] }); qc.invalidateQueries({ queryKey: ["sale-invoice"] }); },
+  });
+}
+
+export function useLogo() {
+  const qc = useQueryClient();
+  const done = () => { qc.invalidateQueries({ queryKey: ["print-settings"] }); qc.invalidateQueries({ queryKey: ["print-logo"] }); };
+  const upload = useMutation({
+    mutationFn: async (file: File) => {
+      const form = new FormData();
+      form.append("file", file);
+      return (await api.post<PrintSettingsOut>(`/print-settings/${SALE_INVOICE}/logo`, form)).data;
+    },
+    onSuccess: done,
+  });
+  const remove = useMutation({
+    mutationFn: async () => (await api.delete<PrintSettingsOut>(`/print-settings/${SALE_INVOICE}/logo`)).data,
+    onSuccess: done,
+  });
+  return { upload, remove };
+}
+
+/** The logo as an object URL (the endpoint needs the bearer token, so an <img src> cannot fetch it). */
+export function useLogoUrl(hasLogo: boolean, version: number) {
+  return useQuery({
+    queryKey: ["print-logo", version],
+    queryFn: async () => URL.createObjectURL((await api.get<Blob>(`/print-settings/${SALE_INVOICE}/logo`, { responseType: "blob" })).data),
+    enabled: hasLogo,
+    staleTime: Infinity,
+  });
+}
+
+export interface SupplyTaxes { cgst: string; sgst: string; igst: string; labels: string[]; error: string }
+export interface SaleContext { bill_date: string; silver_rate: string | null; intra: SupplyTaxes; inter: SupplyTaxes }
+
+/** The bill date's 99.9 rate (Silver Rate default) and the GST rates of each supply. */
+export function useSaleContext(billDate: string) {
+  return useQuery({
+    queryKey: ["sale-context", billDate],
+    queryFn: async () => (await api.get<SaleContext>("/sales/context", { params: { bill_date: billDate } })).data,
+  });
+}

@@ -1,0 +1,55 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+
+# Env & secrets
+.env
+*.env
+!*.env.example
+
+# SQLite databases
+*.db
+*.sqlite3
+
+# Uploaded files
+uploads/
+
+# Node / frontend
+node_modules/
+dist/
+.vite/
+frontend/.test-build/
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+
+# DB backups / checkpoints
+backups/
+*.db.bak*
+
+# QA working files (regenerated on each run)
+backend/qa/qa.db
+backend/qa/*.log
+backend/qa/results.json
+backend/qa/matrix.md
+backend/qa/uat_results.json
+backend/qa/uat_db_audit.txt
+
+# Private uploaded files (served only via authenticated API endpoints)
+backend/storage/
+
+# QA evidence: raw HTTP logs may hold test credentials; only the sanitized copies are tracked
+backend/qa/reports/evidence/live_api_http_log_*.jsonl
+!backend/qa/reports/evidence/live_api_http_log_*.sanitized.jsonl
+
+# QA evidence is kept local-only and is never published (owner decision 2026-12-05).
+backend/qa/reports/evidence/

@@ -1,0 +1,105 @@
+"""Throw-away SQLite databases for the migration tests (owner instruction 2026-12-12).
+
+Every migration test starts from a database at "the revision before" its migration. Each
+test gets its OWN copy (isolated state; nothing is shared between tests). The copies come
+from template databases built once per test session by a real ``alembic upgrade`` of an
+EMPTY file, step by step through ``TEMPLATE_REVISIONS``, in one Alembic process instead of
+one full upgrade per test: fresh-database migration coverage is kept, and an Alembic process
+(~1.2 s to start) is no longer paid again for every test.
+
+Alembic always runs in a subprocess with ``DATABASE_URL`` pointing at a file of its own in
+a new temporary folder: never the test database and never a developer database.
+"""
+import atexit
+import os
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+BACKEND = Path(__file__).resolve().parent.parent
+
+# The starting revisions the migration tests use, oldest first: each is an ancestor of the
+# next, so one file can be upgraded through them in turn (the build checks the revision
+# reached at every step). Add a revision here when a new migration test needs it.
+TEMPLATE_REVISIONS = ("e5c1a7d3f9b2", "f6d2b8e4a7c1", "c9e5a1f3d7b2", "d2f7b4a9c1e6", "b5d7f9a1c3e6")
+
+_BUILD = r"""
+import sqlite3, sys
+from alembic import command
+from alembic.config import Config
+
+work, out_dir, *revisions = sys.argv[1:]
+cfg = Config("alembic.ini")
+for rev in revisions:
+    command.upgrade(cfg, rev)
+    src = sqlite3.connect(work)
+    reached = src.execute("SELECT version_num FROM alembic_version").fetchone()[0]
+    assert reached == rev, f"template build reached {reached}, expected {rev}"
+    dst = sqlite3.connect(f"{out_dir}/{rev}.db")
+    src.backup(dst)
+    dst.close()
+    src.close()
+"""
+
+_template_dir: Path | None = None
+
+
+def _env(db: Path) -> dict:
+    return {**os.environ, "DATABASE_URL": f"sqlite+aiosqlite:///{db}"}
+
+
+def alembic_run(db: Path, *args: str) -> subprocess.CompletedProcess:
+    """Run one Alembic command against ``db``; the caller checks the result."""
+    return subprocess.run([sys.executable, "-m", "alembic", *args], cwd=BACKEND, env=_env(db),
+                          capture_output=True, text=True, timeout=300)
+
+
+def alembic(db: Path, *args: str) -> subprocess.CompletedProcess:
+    """Run one Alembic command against ``db`` and require it to succeed."""
+    r = alembic_run(db, *args)
+    assert r.returncode == 0, r.stderr[-3000:]
+    return r
+
+
+def _templates() -> Path:
+    global _template_dir
+    if _template_dir is None:
+        folder = Path(tempfile.mkdtemp(prefix="silvix_migration_templates_"))
+        atexit.register(shutil.rmtree, folder, True)
+        work = folder / "work.db"
+        r = subprocess.run([sys.executable, "-c", _BUILD, str(work), str(folder), *TEMPLATE_REVISIONS],
+                           cwd=BACKEND, env=_env(work), capture_output=True, text=True, timeout=300)
+        assert r.returncode == 0, r.stderr[-3000:]
+        _template_dir = folder
+    return _template_dir
+
+
+def database_at(revision: str, path: Path) -> Path:
+    """Write a new database at ``revision`` to ``path`` (a file only the calling test uses)."""
+    if revision not in TEMPLATE_REVISIONS:
+        raise ValueError(f"No template at {revision}; add it to TEMPLATE_REVISIONS (oldest first).")
+    src = sqlite3.connect(_templates() / f"{revision}.db")
+    dst = sqlite3.connect(path)
+    try:
+        src.backup(dst)
+    finally:
+        dst.close()
+        src.close()
+    return path
+
+
+def insert(con: sqlite3.Connection, table: str, **values) -> int:
+    """Insert a row, giving every other NOT NULL column without a default a blank value."""
+    for _, name, typ, notnull, default, pk in con.execute(f"PRAGMA table_info({table})"):
+        if name in values or pk or not notnull or default is not None:
+            continue
+        t = (typ or "").upper()
+        values[name] = ("2026-05-01 10:00:00" if "DATETIME" in t or "TIMESTAMP" in t else
+                        "2026-05-01" if t == "DATE" else
+                        0 if any(k in t for k in ("INT", "NUM", "DEC", "BOOL", "FLOAT")) else "")
+    cols = ", ".join(values)
+    marks = ", ".join("?" for _ in values)
+    return con.execute(f"INSERT INTO {table} ({cols}) VALUES ({marks})", list(values.values())).lastrowid

@@ -1,0 +1,204 @@
+# Database and Migrations — Silvix ERP
+
+Verified 2026-12-05 against the code and a fresh `alembic upgrade head` (33 tables including `alembic_version`).
+
+## 1. Technology and configuration
+
+| Item | Value |
+|---|---|
+| ORM | SQLAlchemy 2.0, async (`backend/app/core/database.py`) |
+| Local database | SQLite through `aiosqlite`. `DATABASE_URL=sqlite+aiosqlite:///./silvix.db`, so the file is `backend/silvix.db`, relative to the `backend/` folder you start from |
+| PostgreSQL | Supported by the code (`asyncpg`, e.g. `postgresql+asyncpg://user:pass@host:5432/silvix`). Not deployed. Used only by the opt-in tests |
+| Configuration | `DATABASE_URL` in `backend/.env` (git-ignored; template `backend/.env.example`). An environment variable overrides `.env` |
+| Foreign keys on SQLite | Enforced: `PRAGMA foreign_keys=ON` on every connection |
+| Naming convention | `Base.metadata` names every index and constraint (`ix_…`, `uq_…`, `fk_…`, `pk_…`) so SQLite batch migrations can alter them |
+| Precision | Money `NUMERIC(14,2)`; weights `NUMERIC(12,3)`; percentages `NUMERIC(8,3)` (purchases) / `NUMERIC(6,3)` (purity, tax rate). SQLite does not round `NUMERIC`, so the application rounds every value before storing it |
+| Timestamps | `UTCDateTime` (`app/common/types.py`): stored UTC, read back timezone-aware |
+
+`backend/silvix.db`, `*.db`, `backups/`, `backend/storage/` and `.env` are git-ignored. **Each developer has their own
+database.** No database file, backup or business record is ever committed.
+
+## 2. Common columns (mixins, `app/common/models.py`)
+
+| Mixin | Columns |
+|---|---|
+| `PKMixin` | `id` integer PK |
+| `TimestampMixin` | `created_at`, `updated_at` |
+| `AuditMixin` | `created_by`, `updated_by` (user ids, no FK) |
+| `SoftDeleteMixin` | `is_deleted`, `deleted_at`. Business rows are never hard-deleted |
+
+## 3. Entities by module
+
+| Module (owner) | Tables | Notes |
+|---|---|---|
+| rbac | `users`, `roles`, `permissions`, `role_permissions`, `user_permissions` | `users.employee_id` links a login to an employee (plain integer, no FK). Admin role `is_superuser` |
+| audit | `audit_logs` | actor, action, `entity_type` + `entity_id` (no FK), before/after JSON |
+| branches | `branches` | One row: Manikonda, code `M` |
+| lookups | `lookup_items` | Generic dropdown values by `category` (department, designation, dealer type, floor, inward type, …). Unique (category, label) |
+| geo | `pincode_cache` | Cached pincode lookups |
+| employees | `employees`, `employee_bank`, `employee_salary`, `employee_documents` | `reports_to` → employees; bank and salary are 1:1 and separately permissioned |
+| customers | `customers` | Code `MCUST000001`; lookup FKs |
+| dealers | `dealers`, **`dealer_ledger_entries`** | `dealers.credit_value/debit_value/credit_metal/debit_metal` = the **imported opening balance**. The ledger is defined in `app/modules/dealers/ledger.py` |
+| product_types | `product_types` | 12 metals/types (Silver, Silver Articles, Gold, …). Unique name |
+| metal_rates | `purities`, `daily_rates` | `purities` → product_types (unique type+value); `daily_rates` unique (purity_id, rate_date) |
+| product meta | `product_categories`, `product_subcategories`, `product_specifications`, `product_labels`, `product_sections`, `metal_standards`, `hsn_codes`, `taxes` | `hsn_codes` → product_types and → taxes; `product_sections.floor_id` → lookup; `taxes` has `tax_type` (IGST/CGST/SGST), `rate`, `purpose` |
+| purchases | `purchases`, `purchase_items`, `purchase_change_logs`, `purchase_payments` | See §4 |
+| inventory | `products`, `inventory_tag_requests` | `products.tag_number` unique; `products.purchase_item_id` → purchase_items; `inventory_tag_requests.idempotency_key` unique |
+
+## 4. Purchase, inventory and ledger relationships
+
+```mermaid
+erDiagram
+    dealers ||--o{ purchases : "dealer_id"
+    dealers ||--o{ dealer_ledger_entries : "dealer_id"
+    branches ||--o{ purchases : "branch_id"
+    product_types ||--o{ purchases : "product_type_id"
+    taxes ||--o{ purchases : "tax_detail_id / tax_detail_sgst_id"
+    purchases ||--o{ purchase_items : "purchase_id"
+    purchases ||--o{ purchase_change_logs : "purchase_id"
+    purchases ||--o{ purchase_payments : "purchase_id"
+    purchase_items ||--o{ products : "purchase_item_id"
+    purchase_items ||--o{ inventory_tag_requests : "purchase_item_id"
+    purchase_items }o--|| product_categories : "category_id"
+    purchase_items }o--o| product_subcategories : "subcategory_id"
+    purchase_items }o--o| product_sections : "section_id"
+    purchase_items }o--o| hsn_codes : "hsn_id"
+    purchase_items }o--o| taxes : "tax_id (historical line tax)"
+    dealer_ledger_entries |o--o| dealer_ledger_entries : "reverses_id"
+    purchases ||..o{ dealer_ledger_entries : "source_type='purchase', source_id (no FK)"
+```
+
+- `purchase_items.purchase_id` has `ON DELETE CASCADE`, but purchases are never hard-deleted. The ORM relationship
+  deliberately has **no `delete-orphan`**: lines are soft-deleted only, because `products.purchase_item_id` points at them.
+- `products.receipt_number` holds the purchase Receipt No as text (indexed). Denormalised copies on `products` (dealer,
+  invoice no, section, …) are kept in sync by purchase amendments.
+- `dealer_ledger_entries.source_id` has no foreign key on purpose. The ledger is meant to take entries from other sources
+  from other sources: Dealer Transactions use `source_type = 'dealer_txn'` (ERP-DEV-034). `(source_type, source_id, source_ref)`
+  identifies the origin.
+- `purchases.receipt_no` is unique and NULL until posting.
+- **Not yet in the schema:** the PUR-029 unique index on (dealer, normalised invoice no). It is approved but deferred (see
+  [DECISION_LOG.md](DECISION_LOG.md)); duplicate invoices are blocked by the application under the dealer-row lock.
+
+### 4.1 Key columns added by the settlement rules (migration `c7e2f4a9b1d5`)
+
+| Table.column | Meaning |
+|---|---|
+| `purchases.calc_version` | `2` = saved under the settlement rules; `NULL` = historical (original calculation, never in the ledger) |
+| `purchases.tax_basis` | `"Whole Purchase"` / `"Other Charges Only"` / `""` |
+| `purchases.tax_type` | `"IGST"` / `"CGST + SGST"` / `""` |
+| `purchases.tax_detail_sgst_id` | SGST tax row (FK `taxes`) when the type is CGST + SGST; `tax_detail_id` holds the IGST or CGST row |
+| `purchases.metal_value`, `other_charges`, `gross_value`, `tax_base`, `total_cost_value` | Summary money figures |
+| `purchases.charges_wt`, `settle_pure_wt` | Converted charge weight, Settlement Pure Wt |
+| `purchase_items.charges_wt` | That line's converted charge weight (Charges As Wt only) |
+| `dealer_ledger_entries.*` | `dealer_id`, `entry_date`, `source_type/id/ref`, `operation` (`post`, `amend`, `amend_reversal`, `cancel_reversal`), `amendment_no`, signed `value` / `metal`, `reverses_id`, `narration`, `created_by`, `created_at` |
+
+Reused purchase columns (meaning under the settlement rules): `total_with_tax` = Monetary Settlement; `pay_amount` = Net
+Payable; `curr_txn_value` = Net Payable; `curr_txn_metal` = Settlement Pure Wt. The columns of the original calculation
+(`bill_value_by`, `hallmark_charge`, `hm_tax_pct`, `hm_tax_value`, `hm_tax_with_charge`, `current_rate`, `bill_value`,
+`purchase_items.tax_id/tax_val/total_with_tax`, `stone_cost`) are kept for historical purchases and are zero or empty on new
+ones.
+
+## 5. Migration chain
+
+Linear up to `c9e5a1f3d7b2`, then joined by two merge revisions, then `c3e7a9d5f1b4`. Head: **`c3e7a9d5f1b4`** on
+`feature/sales-completion` (not merged; the integration branch's head is `b5d7f9a1c3e6`).
+The owner's database was migrated from `c9e5a1f3d7b2` to the head `b5d7f9a1c3e6` on 2026-12-12, on the owner's approval, after a verified backup (`backups/silvix-before-sales-20261212-084800.db`), a rehearsal on a copy and a reconciliation ([PROJECT_STATUS.md §1](PROJECT_STATUS.md)).
+
+```
+c9e5a1f3d7b2 ──┬── a4c8e2f6b9d1 (purity, #9) ──────────────┬── f1a3c5e7b9d2 (merge) ──┬── b5d7f9a1c3e6 (merge, head)
+               └── d2f7b4a9c1e6 (inventory cost, #10) ──┬──┘                          │
+                                                      └── e3b9d5a7c2f4 (sales, #11) ──┘
+b5d7f9a1c3e6 ── c3e7a9d5f1b4 (dealer sale settlement, head)
+```
+
+Merge revisions were used instead of re-pointing `d2f7b4a9c1e6` because it could not be confirmed that no other
+developer database had applied it; no existing revision was changed. The migrations are independent (raw SQL,
+separate tables and columns), so Alembic may run `a4c8e2f6b9d1` and `d2f7b4a9c1e6` in either order.
+
+| # | Revision | Purpose |
+|---|---|---|
+| 1 | `550d0116e8a6` | Initial schema (squashed during early development) |
+| 2 | `b7214954af23` | Inventory products |
+| 3 | `20b87f1e44e9` | Dealer lots (later removed) |
+| 4 | `6be772941019` | Sections, HSN, taxes; drop category HSN text |
+| 5 | `5435d7283acd` | Dealer purchases |
+| 6 | `20f0b99c4611` | Remove lots; Receipt No becomes the reference |
+| 7 | `d513b88065b0` | `products.purchase_item_id` |
+| 8 | `a3c1f9e2b7d4` | Purchase lifecycle (status, change log); existing purchases classified as posted |
+| 9 | `b8e2d4f6a1c3` | Purchase cancellation |
+| 10 | `c5f3a7d9e2b1` | Product void info (voided_at/by/reason) |
+| 11 | `e4a7c2d9b6f1` | `purchase_items.transaction_type` (NULL = legacy line) |
+| 12 | `f2c8a4e6b1d3` | `products.transaction_type` |
+| 13 | `a9d4e1c7f3b2` | `inventory_tag_requests` (idempotency) |
+| 14 | `c7e2f4a9b1d5` | **Settlement rules + dealer ledger**: additive only; nothing is backfilled or recalculated; every existing purchase keeps `calc_version = NULL` |
+| 15 | `d4b8e2f6a1c3` | **`purchase_payments`** (split payments of Cash and Carry purchases, 2026-12-08): one new table, additive only. Columns `purchase_id` (FK), `line_no`, `mode`, `amount` NUMERIC(14,2) with check `amount >= 0`, `reference` (≤ 60), plus the timestamp, audit and soft-delete mixins. Partial unique index `ux_purchase_payments_active_mode` on (`purchase_id`, `mode`) where not deleted. No backfill: a purchase recorded with a single `payment_mode` keeps it. Downgrade drops the table (and the payments recorded since) |
+| 16 | `e5c1a7d3f9b2` | **Round Off is deducted** (ERP-DEV-005, owner 2026-12-09). Data only, no schema change: `round_off = -round_off` where `calc_version = 2` and `round_off <> 0` (drafts included). Because the formula changed from `+ Round Off` to `− Round Off`, no stored total changes (Total With Tax, Net Payable, payments, ledger). Historical purchases untouched. Downgrade runs the same statement (its own inverse) |
+| 17 | `f6d2b8e4a7c1` | **Receipt No format** (ERP-DEV-006, owner 2026-12-09). Adds `purchases.original_receipt_no` VARCHAR(40), nullable, indexed `ix_purchases_original_receipt_no`. Renumbers every purchase whose Receipt No is not already `Y<FY><AAA><nnnn>` (posted and cancelled; drafts have none): FY from the Transaction Date (else the old number's digits, else `created_at`); order within a FY by `posted_at` (else `created_at`), then id; counters continue after new-format numbers already in that FY; dealer code from the dealer's Short Code. Copies updated old → new: `dealer_ledger_entries.source_ref` (values untouched), `purchase_change_logs.receipt_no` and the number inside `old_value`/`new_value`, `products.receipt_number` (matched case- and space-insensitively), `inventory_tag_requests.receipt_no`. One `renumber_receipt` audit row per purchase. Not changed: tag numbers, existing `audit_logs`, cached tagging responses. Downgrade restores every old number from `original_receipt_no` (same copies), writes `renumber_receipt_reverted` audit rows, and drops the column; numbers issued in the new format after the upgrade are kept |
+| 18 | `a7c3e9d1b5f2` | **Unique customer mobile** (Phase 3 item 7, owner 2026-12-09). First looks for non-deleted customers whose mobiles normalise to the same number (digits only; a leading `0091`, `91` or `0` dropped to leave 10 digits) and **stops before changing anything** if it finds any, listing their codes and ids (no automatic merge). Then adds `customers.mobile_normalized` VARCHAR(20), nullable, fills it for every customer (deleted ones included) and creates the partial unique index `ux_customers_mobile_normalized_active` on it where `is_deleted` is false (active and inactive customers reserve their number; soft-deleted ones do not). Downgrade drops the index and the column |
+| 19 | `b8d4f0e2c6a3` | **Inventory Sale MC** (Phase 3 item 9, owner 2026-12-09). Adds `products.sale_mc` and `products.net_sale_mc`, NUMERIC(14,2) NOT NULL, server default 0. Existing pieces get 0 (shown as "Not Set"); nothing else changes. Downgrade drops both columns (Sale MC entered after the upgrade is lost) |
+| 20 | `c9e5a1f3d7b2` | **Dealer Transactions** (ERP-DEV-034, owner 2026-12-09). Additive: three new tables, nothing existing changed. `dealer_transactions` (`txn_no` unique, `dealer_id` FK, `txn_date`, `direction` pay/receive, `status` active/cancelled, `version` ≥ 1, `conversion_rate` NULL or > 0, `remark`, `idempotency_key` unique, `request_hash`, cancel reason/at/by, timestamp, audit and soft-delete mixins); `dealer_transaction_allocations` (`transaction_id` FK, `version`, `target` opening/purchase, `purchase_id` FK (NULL for opening, CHECK), `value_by_money`, `value_by_metal` NUMERIC(14,2) ≥ 0, `metal_by_metal`, `metal_by_money` NUMERIC(12,3) ≥ 0, `conversion_rate`, `ledger_entry_id` FK to `dealer_ledger_entries`); `dealer_transaction_exchanges` (`transaction_id` FK, `version`, `kind` money/metal, `line_no`, `mode`, `amount`, `reference` ≤ 60, `gross_wt`, `purity_pct` 0–100, `pure_wt`). Ledger movements reuse `dealer_ledger_entries` (`source_type = 'dealer_txn'`). The four `dealer_transaction:*` permissions are added by `python -m app.seed`. **Downgrade loses data**: it deletes every `dealer_txn` ledger entry, the four permissions and their grants, and drops the three tables; every dealer transaction recorded after the upgrade is lost |
+| 21 | `a4c8e2f6b9d1` | **Purchase billed purity** (owner 2026-12-12, PR #9, merged). Additive: one nullable column `purchase_items.billed_purity` NUMERIC(8,3), NULL on every existing line (= same as `purity`). Set by a purity correction of a tagged line; the purchase is calculated from it. **Downgrade** drops the column: a corrected line keeps its new purity and stored figures, but its next amendment would recalculate from the new purity. |
+| 22 | `d2f7b4a9c1e6` | **Inventory Purchase Value and selling price** (Sales Stage 2, owner 2026-12-11; follows `c9e5a1f3d7b2`, like 21). Additive: `products.purchase_value` and `products.sale_price`, both NUMERIC(14,2) NULL. Backfill: `sale_price` = the old Piece Rate on weight pieces and direct entries (owner decision 2), NULL ("Not Set") on Piece-line pieces; `purchase_value` allocated per purchase line over its live pieces in id order with Decimal half-up (`allocate` above), NULL where the line's Sub Total or basis is not positive and on direct entries. Nothing else is changed (purchases, lines, `pcs_rate`, Tag Numbers, ledger). Prints how many pieces were allocated and left Not Available. **Downgrade** drops both columns (the entered Sale Piece Prices and later Sale Rates are lost; the old Piece Rates are untouched). The `sale:view_cost` permission is added by `python -m app.seed`. **Owner 2026-12-12 (decision E)**: also adds `products.sale_mc_type` (VARCHAR(10), default `/gm`), `sale_wastage` (NUMERIC(12,3), default 0) and `sale_wastage_type` (VARCHAR(10), default `%`), backfilled from each piece's current MC Type, Wastage and Wst Type (unknown types → `/gm` / `%`); the downgrade drops all five columns |
+| 23 | `f1a3c5e7b9d2` | **Merge revision** (integration of PRs #9 and #10, owner 2026-12-12). No schema or data change: `down_revision = (a4c8e2f6b9d1, d2f7b4a9c1e6)` joins the two branches that both follow `c9e5a1f3d7b2` into one head. A merge revision was used instead of re-pointing `d2f7b4a9c1e6`, because it could not be confirmed that no other developer database had applied it; every existing revision is unchanged. The two migrations are independent (raw SQL, separate columns), so their order does not matter. Downgrade does nothing |
+| 24 | `e3b9d5a7c2f4` | **Sales core** (Sales Stage 3, owner 2026-12-11). Additive: tables `sales`, `sale_items` (partial unique index `uq_sale_items_active_product`: one active line per piece), `sale_events`, `sale_payments`, `old_silver_items`, `customer_ledger_entries` (append-only, signed amount, + Cr / − Dr), `print_settings` (one JSON row per document type, versioned), and column `customers.gstin` (VARCHAR(15), default ''). Owner 2026-12-12: `sales.due_date` (DATE NULL), `sales.excess_settlement` ('', `credit` or `cash`, checked) and `sales.excess_payout_mode` (VARCHAR(30)). Owner 2026-12-12 (bill edit): the `sale_events.kind` check also allows `edit`; `sale_payments.kind` also allows `payout` and `paid_back`; `old_silver_items` has no `item_type`. No existing row changes; `products.status` gains the value `sold` without a schema change; dealer ledger rows of sales use `source_type 'sale'`. The five new permissions are added by `python -m app.seed`. **Downgrade loses data**: deletes dealer ledger entries with source 'sale', returns `sold` pieces to `in_stock`, removes the five permission codes and their grants, drops the seven tables and the column |
+| 26 | `c3e7a9d5f1b4` | **Dealer sale settlement** (Sales Stage 5, ERP-DEV-042, owner 2026-12-12). Additive (batch mode): `sales.dealer_settled` (Numeric 14,2, NOT NULL, server default 0, check `dealer_settled >= 0`) and `dealer_transaction_allocations.sale_id` (nullable FK → `sales.id`, index `ix_dealer_transaction_allocations_sale_id`); the allocation checks are replaced: target `IN ('opening','purchase','sale')` and `target_matches_source` (opening: no source id; purchase: `purchase_id` only; sale: `sale_id` only). Existing rows unchanged (every existing allocation is opening or purchase with `sale_id` NULL; every bill starts at 0 settled). **Downgrade is refused** (`RuntimeError`) while any allocation has `target = 'sale'` or a `sale_id`: dropping them would lose settlements and leave dealer ledger entries without their link. Cancelling those transactions is not enough (their rows stay); a downgrade is only possible on a database that never settled a sale bill. Otherwise it restores the old checks and drops both columns |
+| 25 | `b5d7f9a1c3e6` | **Merge revision** (integration of PR #11, owner 2026-12-12). No schema or data change: `down_revision = (f1a3c5e7b9d2, e3b9d5a7c2f4)` joins the Sales core migration, which follows `d2f7b4a9c1e6`, with the merge `f1a3c5e7b9d2` into one head, for the same reason as 23 (existing revisions unchanged). Downgrade does nothing |
+
+Every model module must be imported in `backend/alembic/env.py`, or autogenerate will not see it (the ledger was added there).
+`env.py` uses `render_as_batch=True` (needed for SQLite ALTERs) and `compare_type=True`, and reads the URL from the app settings.
+
+## 6. Historical compatibility strategy
+
+- **Never rewrite history in place.** New rules apply to records saved under them. Historical purchases keep their stored
+  figures and their original calculation, including on amendment (`lifecycle.prepare_inputs` freezes their Bill Value /
+  Charges inputs and line taxes).
+- A **historical draft** (`calc_version NULL`, status draft) is moved to the settlement rules when it is next saved. Posting
+  it without saving first is refused.
+- New migrations add nullable or defaulted columns. They do not drop data that history needs. The two data migrations of
+  2026-12-09 (`e5c1a7d3f9b2`, `f6d2b8e4a7c1`) were approved by the owner; they change no figure, keep the earlier values
+  (`original_receipt_no`) and are reversible. Withdrawn values (e.g. old Txn
+  Adjust Types) stay readable.
+- Dealer balances from the old ERP are to be **imported as opening balances** (dealer master fields). Historical purchases
+  never post to the ledger, so nothing is counted twice.
+
+## 7. Local database handling
+
+| Situation | What to do |
+|---|---|
+| New developer | Create **your own** database: `alembic upgrade head`, then `python -m app.seed` ([LOCAL_DEVELOPMENT_SETUP.md](LOCAL_DEVELOPMENT_SETUP.md)). The seed creates master data only: no dealers, purchases, inventory or daily rates |
+| Owner's database | `backend/silvix.db` on the owner's machine holds dummy development data (including historical purchases). It is never shared, reset or modified without the owner's explicit approval |
+| Testing a change by hand | Copy your database to a scratch file and point `DATABASE_URL` at the copy (see [TESTING_AND_QA.md](TESTING_AND_QA.md)) |
+| Automated tests | Always a throw-away SQLite file in the temp folder (`backend/tests/conftest.py` refuses to run against `backend/silvix.db`) |
+
+A fresh clone cannot reproduce the owner's historical purchases. Those exist only in the owner's local database.
+
+## 8. Safe migration practice
+
+1. Get approval for the schema change first (it is an application change).
+2. Change the model and import it in `alembic/env.py` if it is a new module. Then generate:
+   `.\.venv\Scripts\python.exe -m alembic revision --autogenerate -m "short description"`.
+3. **Read and edit the generated file.** It must be additive and reversible, with an explicit `downgrade()`, batch mode for
+   SQLite, and no data deletion. If data must be transformed, use the same Python rules as the application, and abort with a
+   clear message instead of guessing.
+4. Test on scratch files only:
+   - empty file: `alembic upgrade head`, then `alembic check` ("No new upgrade operations detected");
+   - round trip: `alembic downgrade -1`, then `alembic upgrade head`;
+   - a **copy** of a populated database: `upgrade head`, then `PRAGMA integrity_check` and `PRAGMA foreign_key_check`.
+5. `alembic heads` must show exactly one head.
+6. Run the full backend suite (it builds the schema from the models, so model and migration must agree; `alembic check`
+   proves they do).
+7. For a **data** migration, also reconcile on a populated scratch copy: snapshot before, `upgrade`, compare (row counts,
+   totals, ledger sums per dealer, payments, every copied reference), `downgrade`, compare with the snapshot, `upgrade`
+   again and compare (deterministic). The 2026-12-09 migrations were reconciled this way (34 checks, all passed); see
+   [TESTING_AND_QA.md](TESTING_AND_QA.md).
+8. Before applying to a real database: stop the backend, back up the file with SQLite's backup API (or copy it while the
+   backend is stopped), verify the copy, then upgrade. Rollback = restore the backup (or `alembic downgrade <rev>` when the
+   downgrade is known to be lossless).
+
+To point any Alembic command at a scratch file without touching `.env`:
+
+```powershell
+$env:DATABASE_URL = "sqlite+aiosqlite:///C:/path/to/scratch.db"
+.\.venv\Scripts\python.exe -m alembic upgrade head
+Remove-Item Env:DATABASE_URL
+```
