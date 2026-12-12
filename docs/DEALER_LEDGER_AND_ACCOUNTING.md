@@ -178,6 +178,10 @@ not built (shown as not available).
 - **Per row**, value (₹) and metal (pure g) are settled separately, each with money or with metal: `value_by_money`,
   `value_by_metal`, `metal_by_metal`, `metal_by_money`. Partial and full settlement. **Oldest First** fills an amount into
   the oldest rows for review; nothing is saved until the user saves.
+- **A Silver Rate per row** (ERP-DEV-076, 2026-12-12, supersedes one rate per transaction): each opening, purchase and
+  sale-bill row may carry its own rate (`allocations[].conversion_rate`; default R below; a typed rate is kept); it is
+  stored on the allocation (existing column), the money / metal needed is summed row by row, an edit loads the saved
+  rates. Example: 2 g by money at 100 + 1.5 g by money at 120 = 380.00 paid.
 - **Conversion rate R** (₹ per ledger gram, D-B): defaults to the day's 99.9 rate applied as it is (the same way a purchase
   applies Rate/Grm to pure weight), editable, > 0, stored with the transaction and never recalculated; required when there
   is no 99.9 rate for the date. Metal settled with money costs `round2(g × R)`; value settled with metal costs

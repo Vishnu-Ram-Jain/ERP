@@ -13,6 +13,25 @@
       "autoPort": false
     },
     {
+      "name": "silvix-api-qa",
+      "runtimeExecutable": ".venv/bin/python",
+      "runtimeArgs": [
+        "-m",
+        "uvicorn",
+        "app.main:app",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "8001"
+      ],
+      "cwd": "backend",
+      "port": 8001,
+      "autoPort": false,
+      "env": {
+        "DATABASE_URL": "sqlite+aiosqlite:///./qa-scratch.db"
+      }
+    },
+    {
       "name": "silvix-frontend-qa",
       "runtimeExecutable": "npx",
       "runtimeArgs": [
