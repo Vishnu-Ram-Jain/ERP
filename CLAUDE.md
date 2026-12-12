@@ -225,4 +225,5 @@ Test by risk, and never run the same suite twice on the same code.
   helpers, exact assertions. Removing unique or critical coverage, test-architecture changes, new dependencies and
   parallel test runs need the owner's approval. The protected coverage list is in
   [TESTING_AND_QA.md §9](docs/TESTING_AND_QA.md); that coverage is always kept. Never delete a failing test, weaken
-  isolation, or replace an integration test with mocks for speed.
+  isolation, or replace an integration test with mocks for speed. Add no dependency without approval.
+- **Reports are concise**: what changed, exact test counts with the commit, CI result, what was not verified.

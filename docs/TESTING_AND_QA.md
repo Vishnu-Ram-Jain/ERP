@@ -208,8 +208,8 @@ over 1 s). By file: `test_sales.py` 14.8 s, `test_purchase_amendment_validation.
 
 **Obsolete or superseded.** `test_inventory.py::test_create_inventory_computes_weights` still sends an H/M charge
 on a direct entry and expects `hm_with_tax` 53.10. Decision G (2026-12-12) removed H/M from Non-Tag Entry, but only
-on the screen: the API still accepts it. The owner must decide whether the backend should also ignore H/M on direct
-entries (a business change) or keep this test as a check of the API's older behaviour. The other H/M tests already
+on the screen: the API still accepts it. *Resolved 2026-12-12 (owner approval): a direct entry now ignores H/M and
+stores 0, and that test (and `test_money_rounding.py::test_non_tag_money_inputs_are_normalised`) checks it.* The other H/M tests already
 check the new rule.
 
 **Weak assertions.**
@@ -231,8 +231,8 @@ check the new rule.
    by the manual reconciliation on a scratch copy.
 
 **Recommendations, for approval, in order of gain over risk.** None of them removes coverage. Status after the
-optimisation of 2026-12-12 (§11): 1, 2 and 3 done; 4 waits for the owner's decision; 5 partly done (migration
-helpers); 6 assessed in §12.
+optimisation of 2026-12-12 (§11): 1, 2, 3 and 4 done; 5 partly done (migration helpers); 6 assessed in §12 and
+kept in the backlog.
 1. Make the admin token session-scoped: tokens last 60 minutes, and no test changes the admin's login. Expected
    saving about 40 s (about 13 %).
 2. Migrate one template database per session for the migration tests, and copy it for each test. About 20 s.
@@ -273,7 +273,9 @@ What changed:
    matches). No API inconsistency was found.
 
 No test was removed, merged or parametrised: the audit found no exact duplicate, and the two near-similar pairs test
-opposite outcomes. The H/M direct-entry test is unchanged, waiting for the owner's decision.
+opposite outcomes. Afterwards, on the owner's approval, a direct entry ignores H/M (decision G): the H/M assertions
+of `test_create_inventory_computes_weights` and `test_non_tag_money_inputs_are_normalised` now expect 0, and the
+inventory, tagging, edit and H/M test files pass (181 passed, 1 skipped).
 
 Remaining opportunities: the seven migration tests still start 2–3 Alembic subprocesses each (≈ 1.2 s per process
 start); `test_list_filters_and_paging::…beyond_2000` creates 2,000+ rows (3 s); 38 files still import helpers from
@@ -300,6 +302,7 @@ other test files (move them into `tests/_*.py` modules when those files are next
 - **Expected benefit.** The Mac has 8 logical cores (4 performance cores). With 4 workers the suite could take about
   1.5–2 minutes instead of about 5, plus a few seconds of schema and seed per worker. Measure before adopting.
 
-Proposal for later (needs the owner's approval: a new dependency and a test-architecture change): add `pytest-xdist`
+Owner decision 2026-12-12: not now; revisit when test time becomes a real bottleneck in development or CI. Proposal
+for that time (needs the owner's approval: a new dependency and a test-architecture change): add `pytest-xdist`
 to the development requirements, give each worker its own SQLite file, keep the concurrency files in one group, run
 the suite three times with `-n 4` to check for flakiness, and keep CI serial until the results are stable.
