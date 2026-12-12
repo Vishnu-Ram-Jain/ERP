@@ -16,6 +16,7 @@ import pytest
 from sqlalchemy import select, update
 
 from app.modules.sales import pricing
+from tests import _employee
 from tests.test_inventory_edit import _edit, _user
 from tests.test_purchase_transaction_type import _ctx, _h, gm_line, piece_line
 from tests.test_tagging_phase3 import _body, _posted, _stored, _tag
@@ -67,13 +68,14 @@ async def silver_hsn() -> str:
 
 async def weight_pieces(client, h, c, n=1, **fields):
     """n tagged weight pieces, set to the design's example unless overridden: net 6.000 g,
-    purity 92.5, wastage 5 %, Sale MC 15 /gm, Sale Rate 0 (priced at sale)."""
+    purity 92.5, Sale Wastage 0.3 g (/pcs: the 5 % of the design, as extra weight; a % Sale Wastage
+    is purity points since ERP-DEV-068), Sale MC 15 /gm, Sale Rate 0 (priced at sale)."""
     p = await _posted(client, h, c, [gm_line(c, pcs=n, gross=str(6 * n))])
     r = await _tag(client, h, _body(p, [{"gross_wt": "6", "sale_mc": "15"} for _ in range(n)]))
     assert r.status_code == 201, r.text
     ids = [x["id"] for x in r.json()["created"]]
     values = dict(gross_wt=D("6"), less_wt=D("0"), net_wt=D("6"), purity_id=await _purity_id("92.5"),
-                  sale_wastage=D("5"), sale_wastage_type="%", sale_mc=D("15"), sale_mc_type="/gm", sale_price=D("0"),
+                  sale_wastage=D("0.3"), sale_wastage_type="/pcs", sale_mc=D("15"), sale_mc_type="/gm", sale_price=D("0"),
                   purchase_value=D("1135.32"))
     values.update(fields)
     for pid in ids:
@@ -108,7 +110,7 @@ DUE = (dt.date.today() + dt.timedelta(days=30)).isoformat()
 
 def bill(party_id, product_ids, party="customer", **kw):
     """A bill body; ``due_date`` is today + 30 days unless given (used only when something is due)."""
-    body = {"party_type": party, f"{party}_id": party_id, "silver_rate": SILVER_RATE,
+    body = {"party_type": party, f"{party}_id": party_id, "silver_rate": SILVER_RATE, "employee_id": _employee.ID,
             "lines": [{"product_id": pid} for pid in product_ids], "due_date": DUE}
     body.update(kw)
     return body
@@ -146,8 +148,9 @@ async def example(client, h, **kw):
 
 # ------------------------------------------------------------------ pricing rules (no database)
 async def test_the_design_worked_example_to_the_paisa():
-    line = pricing.price_line(pricing.PieceInput("T", None, D("0"), D("92.5"), D("6"), D("5"), "%", D("15"), "/gm"),
-                              D("185"))
+    # The 5 % wastage of the design as weight (/pcs 0.3 g): the figures of the design.
+    line = pricing.price_line(pricing.PieceInput("T", None, D("0"), D("92.5"), D("6"), D("0.3"), "/pcs", D("15"),
+                                                 "/gm"), D("185"))
     assert (line.line_rate, line.wastage_wt, line.metal_value, line.mc_value, line.sale_value) == (
         D("171.13"), D("0.300"), D("1078.12"), D("90.00"), D("1168.12"))
     rates = pricing.TaxRates(D("1.5"), D("1.5"), D("0"))
@@ -727,3 +730,57 @@ async def test_sale_context_gives_the_rate_and_the_gst_rates(client, admin_token
     assert body["intra"]["labels"] == ["CGST - 1.5 (Sale)", "SGST - 1.5 (Sale)"] and not body["intra"]["error"]
     reader = await _user(client, h, ["sale:read"])
     assert (await client.get("/api/sales/context", headers=reader)).status_code == 403
+
+
+# ------------------------------------------------------------------ ERP-DEV-068 purity points (no database)
+def _pi(purity, wst, wst_type, mc="15", mc_type="/gm", pw="0", pw_type="%", net="10", price="0", ttype=None):
+    return pricing.PieceInput("T", ttype, D(price), D(purity) if purity is not None else None, D(net), D(wst), wst_type,
+                              D(mc), mc_type, D(pw), pw_type)
+
+
+@pytest.mark.parametrize("piece, rate, expected", [
+    # The owner's example: Silver Articles 70 + purchase 10 % + Sale 20 % = 100 points.
+    (_pi("70", "20", "%", mc="0", pw="10"), "156.50", ("156.50", "0.000", "1565.00", "0.00", "1565.00", "100.000")),
+    # No wastage at all: unchanged from before.
+    (_pi("92.5", "0", "%", mc="0"), "156.50", ("144.76", "0.000", "1447.60", "0.00", "1447.60", "92.500")),
+    # % Sale Wastage only: purity points, never weight too.
+    (_pi("92.5", "5", "%"), "185", ("180.38", "0.000", "1803.80", "150.00", "1953.80", "97.500")),
+    # /gm Sale Wastage: extra weight at the item's Rate/g (purchase % still adds points).
+    (_pi("80", "0.05", "/gm", pw="10"), "150", ("135.00", "0.500", "1417.50", "150.00", "1567.50", "90.000")),
+    # /pcs Sale Wastage: weight; a /gm purchase wastage adds nothing.
+    (_pi("80", "0.3", "/pcs", pw="0.1", pw_type="/gm"), "150", ("120.00", "0.300", "1236.00", "150.00", "1386.00",
+                                                              "80.000")),
+    # Sale MC % is a share of the metal value (purity-point metal).
+    (_pi("70", "20", "%", mc="10", mc_type="%", pw="10"), "156.50", ("156.50", "0.000", "1565.00", "156.50",
+                                                                      "1721.50", "100.000")),
+    # Not capped at 100 (no approved rule caps it).
+    (_pi("92.5", "10", "%", mc="0", pw="5"), "100", ("107.50", "0.000", "1075.00", "0.00", "1075.00", "107.500")),
+])
+async def test_purity_point_pricing(piece, rate, expected):
+    lp = pricing.price_line(piece, D(rate))
+    got = (lp.line_rate, lp.wastage_wt, lp.metal_value, lp.mc_value, lp.sale_value, lp.pricing_purity)
+    assert got == tuple(D(x) for x in expected)
+    assert lp.pricing == pricing.CALCULATED and lp.silver_rate == D(rate)
+
+
+async def test_fixed_and_piece_prices_ignore_purity_points():
+    fixed = pricing.price_line(_pi("70", "20", "%", pw="10", price="999"), D("156.50"))
+    assert (fixed.pricing, fixed.sale_value, fixed.silver_rate, fixed.pricing_purity) == ("fixed", D("999.00"), None, None)
+    piece = pricing.price_line(_pi(None, "0", "%", ttype="piece", price="500", net="0"), D("156.50"))
+    assert (piece.pricing, piece.sale_value) == ("fixed", D("500.00"))
+
+
+# ------------------------------------------------------------------ ERP-DEV-074 discount shares (no database)
+@pytest.mark.parametrize("total, values, expected", [
+    ("133.33", ["1000", "333.33"], ["100.00", "33.33"]),
+    ("100.00", ["1000", "500"], ["66.67", "33.33"]),          # Final Amount example
+    ("0.02", ["1", "1", "1"], ["0.00", "0.01", "0.01"]),       # remainder on the largest, first of equal ones
+    ("0.04", ["1", "1", "1"], ["0.02", "0.01", "0.01"]),
+    ("10.00", ["0", "5", "5"], ["0", "5.00", "5.00"]),          # a 0 line gets nothing; never above a line's value
+    ("0", ["5", "5"], ["0", "0"]),
+])
+async def test_bill_discount_shares(total, values, expected):
+    shares = pricing.allocate(D(total), [D(v) for v in values])
+    assert shares == [D(x) for x in expected]
+    assert sum(shares) == D(total)
+    assert all(D(0) <= s <= D(v) for s, v in zip(shares, values))

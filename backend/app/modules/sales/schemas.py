@@ -32,9 +32,14 @@ class SaleLineIn(_In):
 
 
 class ExchangeIn(_In):
+    # ERP-DEV-075: one of the shop's own pieces, found by its Tag Number. Its Original Net Sale
+    # Value and Net Wt come from its latest sale; only the purity is entered; no weights,
+    # category or rate are sent.
+    own_product: bool = False
+    tag_number: str | None = Field(default=None, max_length=60)
     category_id: int | None = Field(default=None, ge=1)
     subcategory_id: int | None = Field(default=None, ge=1)
-    gross_wt: Decimal = Field(max_digits=12, decimal_places=3)
+    gross_wt: Decimal | None = Field(default=None, max_digits=12, decimal_places=3)
     less_wt: Decimal = Field(default=Decimal("0"), max_digits=12, decimal_places=3)
     purity_pct: Decimal = Field(max_digits=6, decimal_places=3)
     # Default: round2(Silver Rate x purity / 100); editable.
@@ -56,6 +61,8 @@ class SaleCreate(_In):
     buyer_gstin: str = ""
     supply: Literal["intra", "inter"] = "intra"
     silver_rate: Money | None = None
+    # ERP-DEV-067: the employee who made the sale (required on a new bill).
+    employee_id: int | None = Field(default=None, ge=1)
     discount_mode: Literal["none", "line", "percent", "final"] = "none"
     discount_pct: Decimal | None = Field(default=None, max_digits=7, decimal_places=3)
     final_amount: Money | None = None
@@ -87,10 +94,25 @@ class SaleCancel(_In):
     payout_returned: bool = False       # the exchange excess paid out has been paid back
 
 
+class EditAddLine(_In):
+    """ERP-DEV-070: an in-stock piece added to a saved bill."""
+    product_id: int = Field(ge=1)
+    delivered: bool = True
+    # Line-discount bills only (each line has its discount; 0 allowed).
+    discount_type: Literal["pct", "amount"] | None = None
+    discount_value: Decimal | None = Field(default=None, ge=0, max_digits=14, decimal_places=3)
+
+
 class SaleEditDraft(_In):
     """What a bill edit changes (owner 2026-12-12); also the body of the edit preview."""
     # Pieces to take off the bill (they go back to stock). The bill keeps at least one item.
     remove_product_ids: list[int] = Field(default_factory=list, max_length=MAX_LINES)
+    # ERP-DEV-070: pieces added (in stock), priced at today's Silver Rate (``silver_rate``, or
+    # today's 99.9 rate when not sent); the lines already on the bill keep their prices.
+    add_lines: list[EditAddLine] = Field(default_factory=list, max_length=MAX_LINES)
+    silver_rate: Money | None = None
+    # ERP-DEV-067: a new employee for the bill (None keeps the saved one).
+    employee_id: int | None = Field(default=None, ge=1)
     # The bill discount, re-set: a line-discount bill stays line (each line keeps its discount);
     # otherwise none / percent / final. A Final Amount is entered again for what remains.
     discount_mode: Literal["none", "line", "percent", "final"]
@@ -128,6 +150,9 @@ class SellablePiece(BaseModel):
     net_wt: Decimal
     wastage: Decimal
     wastage_type: str
+    # ERP-DEV-068: the purchase wastage, whose % adds purity points at sale.
+    purchase_wastage: Decimal = Decimal("0")
+    purchase_wastage_type: str = "%"
     sale_mc: Decimal
     mc_type: str
     sale_price: Decimal | None
@@ -160,6 +185,8 @@ class SaleLineOut(BaseModel):
     pricing: str
     sale_price: Decimal | None
     line_rate: Decimal | None
+    silver_rate: Decimal | None = None
+    pricing_purity: Decimal | None = None
     metal_value: Decimal
     mc_value: Decimal
     sale_value: Decimal
@@ -190,6 +217,11 @@ class ExchangeOut(BaseModel):
     pure_wt: Decimal
     value: Decimal
     status: str
+    own_product: bool = False
+    product_id: int | None = None
+    tag_number: str = ""
+    source_sale_item_id: int | None = None
+    source_value: Decimal | None = None
 
 
 class PaymentOut(BaseModel):
@@ -275,6 +307,8 @@ class SaleDetail(BaseModel):
     excess_payout_mode: str = ""
     created_by_name: str
     created_at: dt.datetime
+    employee_id: int | None = None
+    employee_name: str = ""
     purchase_value: Decimal | None = None
     markup: Decimal | None = None
     cost_visible: bool = False
@@ -310,6 +344,7 @@ class SaleListRow(BaseModel):
     status: str
     created_by_name: str
     created_at: dt.datetime
+    employee_name: str = ""
     purchase_value: Decimal | None = None
     markup: Decimal | None = None
 
@@ -387,6 +422,35 @@ class SaleContext(BaseModel):
     silver_rate: Decimal | None
     intra: SupplyTaxes
     inter: SupplyTaxes
+    # ERP-DEV-067: active employees to choose who made the sale.
+    employees: list["EmployeeOption"] = Field(default_factory=list)
+
+
+class EmployeeOption(BaseModel):
+    id: int
+    code: str
+    name: str
+
+
+class OwnProductOut(BaseModel):
+    """ERP-DEV-075: a shop piece that can be taken back in exchange, valued from its sale."""
+    product_id: int
+    tag_number: str
+    item_name: str
+    category_id: int | None
+    category_name: str
+    subcategory_id: int | None
+    subcategory_name: str
+    gross_wt: Decimal
+    net_wt: Decimal
+    source_value: Decimal          # Original Net Sale Value (after discount, without GST)
+    rate_per_g: Decimal            # source_value / Net Wt (information)
+    source_bill_no: str
+    source_bill_date: dt.date
+    source_sale_item_id: int
+
+
+SaleContext.model_rebuild()
 
 
 class BalanceOut(BaseModel):
@@ -442,6 +506,7 @@ class InvoiceLine(BaseModel):
     gross_wt: Decimal
     net_wt: Decimal
     rate: Decimal | None
+    silver_rate: Decimal | None = None     # the Silver Rate the line was priced at (ERP-DEV-070)
     wastage: Decimal
     wastage_type: str
     wastage_wt: Decimal
@@ -458,6 +523,7 @@ class InvoiceLine(BaseModel):
 class InvoiceExchange(BaseModel):
     serial: int
     description: str
+    own_product: bool = False
     gross_wt: Decimal
     less_wt: Decimal
     net_wt: Decimal
@@ -487,6 +553,7 @@ class InvoiceOut(BaseModel):
     supply: str
     seller: InvoiceSeller
     buyer: InvoiceParty
+    employee_name: str = ""
     silver_rate: Decimal | None
     cgst_rate: Decimal
     sgst_rate: Decimal
@@ -552,6 +619,32 @@ class EditPreview(BaseModel):
     excess_payout_mode: str = ""
     extra_payout: Decimal = Decimal("0")   # more exchange excess to pay out (cash bills)
     payout_modes: list[str] = Field(default_factory=list)
+    # ERP-DEV-070: the pieces added and the Silver Rate they are priced at.
+    added: list["AddedLineOut"] = Field(default_factory=list)
+    silver_rate: Decimal | None = None
+    # ERP-DEV-074: each remaining or added line after the edit (discount share, line value).
+    lines: list["EditLineOut"] = Field(default_factory=list)
+
+
+class AddedLineOut(BaseModel):
+    product_id: int
+    tag_number: str
+    item_name: str
+    pricing: str
+    line_rate: Decimal | None
+    sale_value: Decimal
+
+
+class EditLineOut(BaseModel):
+    product_id: int
+    tag_number: str
+    sale_value: Decimal
+    discount_amount: Decimal
+    line_value: Decimal
+    added: bool = False
+
+
+EditPreview.model_rebuild()
 
 
 # ------------------------------------------------------------------ Stage 4: delivery, collection, Sold Items
@@ -590,8 +683,12 @@ class SoldItemRow(BaseModel):
     pcs: int
     net_wt: Decimal
     sale_value: Decimal              # the line as priced (before any discount)
-    discount_amount: Decimal         # line discount (bill-level discounts stay on the bill)
+    discount_amount: Decimal         # line discount, or the line's share of a bill discount (ERP-DEV-074)
+    discount_type: str | None = None  # pct / amount (line discount) or bill (share of the bill discount)
     line_value: Decimal
+    employee_name: str = ""
+    # ERP-DEV-075: the piece was later taken back in an own-product exchange (this sale stands).
+    exchanged: bool = False
     purchase_value: Decimal | None = None   # sale:view_cost only
     markup: Decimal | None = None           # sale:view_cost only (line value - Purchase Value)
     payment_status: str              # the bill's

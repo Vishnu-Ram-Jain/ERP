@@ -26,7 +26,7 @@ import { checkMultiTag, classProblem, saleMcProblem, subcategoriesFor, withCateg
 import { TypeAheadInput } from "@/components/TypeAheadInput";
 import { checkTagWeight } from "./tagWeight";
 import { SALE_RATE_HELP, allocatePurchaseValue, purchaseValueText } from "./purchaseValue";
-import { SALE_MC_TYPES, SALE_WASTAGE_TYPES, purchaseCharges } from "./pieceCharges";
+import { SALE_MC_TYPES, SALE_WASTAGE_TYPES, defaultSaleWastage, purchaseCharges } from "./pieceCharges";
 import { failedDialogMessage, showFailed } from "@/components/failedDialogState";
 
 /** Unresolved tagging operations live in sessionStorage: they survive a page reload
@@ -190,16 +190,20 @@ function TagModal({ line, mode, status, pendingOp, running, onRun, onAcknowledge
   const purityLabel = purityRow?.label ?? (line ? `${Number(line.purity)}` : "—");
 
   // A fresh piece row. Its purchase charges follow from the line and the weight entered.
-  const newRow = (l: ReceiptLine | null): ItemRow => ({
+  // ERP-DEV-066: Silver Articles start with the automatic Sale Wastage (editable).
+  const newRow = (l: ReceiptLine | null): ItemRow => {
+    const sw = l ? defaultSaleWastage(status.product_type?.label, l.purity, l) : { wastage: 0, type: "%" };
+    return {
     key: Math.random().toString(36).slice(2),
     gross_wt: 0,
     saleMc: 0,
     saleMcType: "/gm",
-    saleWst: 0,
-    saleWstType: "%",
+    saleWst: sw.wastage,
+    saleWstType: sw.type,
     saleRate: 0,
     ...lineClass(l),
-  });
+    };
+  };
   // Piece line: one classification for the pieces tagged now. Multi-tag: the common row.
   const [pieceClass, setPieceClass] = useState<PieceClass>(() => lineClass(line));
   const [multiRow, setMultiRow] = useState<ItemRow>(() => newRow(line));

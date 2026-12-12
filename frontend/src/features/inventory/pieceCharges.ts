@@ -77,6 +77,22 @@ export function purchaseCharges(line: LineCharges, gross: unknown): PieceCharges
   return { mc, mcType, netMc, wastage, wastageType, wastageGrams: wastageGrams(wastage, wastageType, gross) };
 }
 
+export const SILVER_ARTICLES = "Silver Articles";
+
+/** ERP-DEV-066, mirror of backend charges.default_sale_wastage: the Sale Wastage a piece starts
+ *  with at tagging. Silver Articles: Sale Wst Type = the purchase Wst Type (a flat line
+ *  wastage is /pcs per piece), and with a % purchase wastage above 0, Sale Wastage =
+ *  max(0, 100 − purity − purchase wastage). Otherwise 0 % . Always editable. */
+export function defaultSaleWastage(productType: string | null | undefined, purity: unknown,
+                                   line: Pick<LineCharges, "wst_type" | "wastage">): { wastage: number; type: string } {
+  if ((productType ?? "").trim().toLowerCase() !== SILVER_ARTICLES.toLowerCase()) return { wastage: 0, type: "%" };
+  const raw = line.wst_type || "%";
+  const type = raw === "%" || raw === "/gm" || raw === "/pcs" ? raw : "/pcs";
+  const w = toInt(line.wastage, 1000);
+  if (type === "%" && w > 0) return { wastage: Math.max(0, 100_000 - toInt(purity, 1000) - w) / 1000, type };
+  return { wastage: 0, type };
+}
+
 /** Sale MC amount known before the sale; a % Sale MC depends on the metal value at sale: null. */
 export function saleMcAmount(saleMc: unknown, type: string, net: unknown): number | null {
   if (type === "%") return null;

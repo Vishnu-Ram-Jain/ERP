@@ -80,6 +80,8 @@ async def _prepare_db():
         if _PG_TARGET is not None:
             await _pg_target.mark_target(conn)
     await seed()
+    from tests import _employee
+    await _employee.ensure()
     yield
     await engine.dispose()
 

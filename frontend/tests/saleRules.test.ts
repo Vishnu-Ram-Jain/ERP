@@ -3,12 +3,13 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   amountInWords, defaultDueDate, defaultExchangeRate, dueDateProblem, exchangeRow, formatMg, formatPaise, isValidGstin, lineDiscount, markup, maxFinalAmount,
-  paymentProblems, priceLine, totals, editMoneySplit, editRefundProblems, collectionProblems, isOverdue,
+  paymentProblems, priceLine, totals, allocate, ownExchangeRow, invoiceRates, editMoneySplit, editRefundProblems, collectionProblems, isOverdue,
 } from "../src/features/sales/saleRules.ts";
 
 const piece = {
   tag_number: "T1", transaction_type: "gm", sale_price: "0", purity: "92.5", net_wt: "6.000",
-  wastage: "5", wastage_type: "%", sale_mc: "15", mc_type: "/gm",
+  // The design's 5 % wastage as weight (0.3 g /pcs): a % Sale Wastage is purity points (ERP-DEV-068).
+  wastage: "0.3", wastage_type: "/pcs", sale_mc: "15", mc_type: "/gm",
 };
 const intra = { cgst: "1.5", sgst: "1.5", igst: "0" };
 const inter = { cgst: "0", sgst: "0", igst: "3" };
@@ -140,4 +141,54 @@ test("overdue: something due and the Due Date before today", () => {
   assert.equal(isOverdue("2026-12-12", "10.00", "2026-12-12"), false);
   assert.equal(isOverdue("2026-12-11", "0.00", "2026-12-12"), false);
   assert.equal(isOverdue(null, "10.00", "2026-12-12"), false);
+});
+
+test("ERP-DEV-068: purity points (mirror of backend test_purity_point_pricing)", () => {
+  const p = (over: Record<string, string>, rate: string) => {
+    const r = priceLine({ ...piece, net_wt: "10.000", sale_mc: "0", ...over }, rate);
+    assert.ok(r.ok);
+    return r.ok ? [formatPaise(r.price.lineRate!), formatMg(r.price.wastageMg), formatPaise(r.price.metal),
+      formatPaise(r.price.mc), formatPaise(r.price.saleValue)] : [];
+  };
+  // 70 + purchase 10 % + Sale 20 % = 100 points.
+  assert.deepEqual(p({ purity: "70", wastage: "20", wastage_type: "%", purchase_wastage: "10", purchase_wastage_type: "%" }, "156.50"),
+    ["156.50", "0.000", "1565.00", "0.00", "1565.00"]);
+  assert.deepEqual(p({ wastage: "0", wastage_type: "%" }, "156.50"), ["144.76", "0.000", "1447.60", "0.00", "1447.60"]);
+  assert.deepEqual(p({ wastage: "5", wastage_type: "%", sale_mc: "15" }, "185"), ["180.38", "0.000", "1803.80", "150.00", "1953.80"]);
+  assert.deepEqual(p({ purity: "80", wastage: "0.05", wastage_type: "/gm", sale_mc: "15", purchase_wastage: "10" }, "150"),
+    ["135.00", "0.500", "1417.50", "150.00", "1567.50"]);
+  assert.deepEqual(p({ purity: "80", wastage: "0.3", wastage_type: "/pcs", sale_mc: "15", purchase_wastage: "0.1", purchase_wastage_type: "/gm" }, "150"),
+    ["120.00", "0.300", "1236.00", "150.00", "1386.00"]);
+  assert.deepEqual(p({ purity: "70", wastage: "20", wastage_type: "%", sale_mc: "10", mc_type: "%", purchase_wastage: "10" }, "156.50"),
+    ["156.50", "0.000", "1565.00", "156.50", "1721.50"]);
+  assert.deepEqual(p({ wastage: "10", wastage_type: "%", purchase_wastage: "5" }, "100"), ["107.50", "0.000", "1075.00", "0.00", "1075.00"]);
+});
+
+test("ERP-DEV-074: bill discount shares (mirror of backend test_bill_discount_shares)", () => {
+  assert.deepEqual(allocate(13333, [100000, 33333]), [10000, 3333]);
+  assert.deepEqual(allocate(10000, [100000, 50000]), [6667, 3333]);
+  assert.deepEqual(allocate(2, [100, 100, 100]), [0, 1, 1]);
+  assert.deepEqual(allocate(4, [100, 100, 100]), [2, 1, 1]);
+  assert.deepEqual(allocate(1000, [0, 500, 500]), [0, 500, 500]);
+  assert.deepEqual(allocate(0, [500, 500]), [0, 0]);
+});
+
+test("ERP-DEV-075: own-product exchange value (mirror of backend test_own_product_exchange_lifecycle)", () => {
+  const r = ownExchangeRow("1051.31", "6.000", "90");
+  assert.ok(r.ok);
+  if (!r.ok) return;
+  assert.equal(formatPaise(r.value), "946.18");
+  assert.equal(formatPaise(r.ratePerG!), "175.22");
+  assert.equal(formatMg(r.pureMg), "5.400");
+  assert.equal(ownExchangeRow("1051.31", "6.000", "101").ok, false);
+  assert.equal(ownExchangeRow("", "6.000", "90").ok, false);
+});
+
+test("ERP-DEV-070: a revised invoice lists each Silver Rate with its items", () => {
+  const l = (serial: number, pricing: string, silver_rate: string | null) => ({ serial, pricing, silver_rate });
+  // One rate (older lines without a saved rate count as the header's): the header label alone.
+  assert.deepEqual(invoiceRates("185.00", [l(1, "calculated", null), l(2, "calculated", "185.00"), l(3, "fixed", null)]), []);
+  // Items added later at 200: both rates, each with its items; the fixed-price line is not listed.
+  assert.deepEqual(invoiceRates("185.00", [l(1, "calculated", "185.00"), l(2, "fixed", null), l(3, "calculated", "200")]),
+    [["185.00", [1]], ["200.00", [3]]]);
 });

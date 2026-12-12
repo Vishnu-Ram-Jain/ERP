@@ -26,6 +26,9 @@ export interface SellablePiece {
   pricing: "fixed" | "calculated";
   purchase_value: string | null;
   cost_visible: boolean;
+  /** ERP-DEV-068: the purchase wastage (a % one adds purity points at sale). */
+  purchase_wastage?: string;
+  purchase_wastage_type?: string;
 }
 
 export interface SaleLine {
@@ -51,9 +54,13 @@ export interface SaleLine {
   pricing: string;
   sale_price: string | null;
   line_rate: string | null;
+  /** ERP-DEV-068/070: the Silver Rate and purity points the line was priced at (null: fixed / older). */
+  silver_rate?: string | null;
+  pricing_purity?: string | null;
   metal_value: string;
   mc_value: string;
   sale_value: string;
+  /** pct / amount: a line discount; bill: the line's share of the bill discount (ERP-DEV-074). */
   discount_type: string | null;
   discount_input: string | null;
   discount_amount: string;
@@ -80,6 +87,19 @@ export interface ExchangeLine {
   pure_wt: string;
   value: string;
   status: string;
+  /** ERP-DEV-075: the shop's own piece, back in stock ("restocked"). */
+  own_product?: boolean;
+  product_id?: number | null;
+  tag_number?: string;
+  source_sale_item_id?: number | null;
+  source_value?: string | null;
+}
+
+/** ERP-DEV-075: GET /sales/own-product?tag= */
+export interface OwnProduct {
+  product_id: number; tag_number: string; item_name: string; category_id: number | null; category_name: string;
+  subcategory_id: number | null; subcategory_name: string; gross_wt: string; net_wt: string;
+  source_value: string; rate_per_g: string; source_bill_no: string; source_bill_date: string; source_sale_item_id: number;
 }
 
 export interface SalePayment {
@@ -121,6 +141,8 @@ export interface SaleDetail {
   buyer_gstin: string;
   supply: "intra" | "inter";
   silver_rate: string | null;
+  employee_id?: number | null;
+  employee_name?: string;
   taxes: { id: number; type: string; label: string; rate: string }[] | null;
   cgst_rate: string;
   sgst_rate: string;
@@ -191,6 +213,7 @@ export interface SaleRow {
   b2b: boolean;
   supply: string;
   items: number;
+  employee_name?: string;
   bill_total: string;
   exchange_value: string;
   net_payable: string;
@@ -306,7 +329,12 @@ export interface SoldItemRow {
   net_wt: string;
   sale_value: string;
   discount_amount: string;
+  /** pct / amount (line discount) or bill (share of the bill discount, ERP-DEV-074). */
+  discount_type?: string | null;
   line_value: string;
+  employee_name?: string;
+  /** ERP-DEV-075: taken back later in an own-product exchange; this sale stands. */
+  exchanged?: boolean;
   purchase_value: string | null;
   markup: string | null;
   payment_status: string;
@@ -370,6 +398,11 @@ export function useSale(id: number | undefined) {
 
 export async function fetchSellable(tag: string): Promise<SellablePiece> {
   return (await api.get<SellablePiece>("/sales/sellable", { params: { tag } })).data;
+}
+
+/** ERP-DEV-075: one of the shop's sold pieces that can be taken back in exchange. */
+export async function fetchOwnProduct(tag: string): Promise<OwnProduct> {
+  return (await api.get<OwnProduct>("/sales/own-product", { params: { tag } })).data;
 }
 
 export interface CustomerBalance { customer_id: number; balance: string; available_credit: string }
@@ -451,13 +484,23 @@ export interface EditPreview {
   credit_returned: string;
   paid_by_mode: { mode: string; amount: string }[]; refund_modes: string[];
   excess_settlement: string; excess_payout_mode: string; extra_payout: string; payout_modes: string[];
+  /** ERP-DEV-070: pieces added and the Silver Rate they are priced at. */
+  added?: { product_id: number; tag_number: string; item_name: string; pricing: string; line_rate: string | null; sale_value: string }[];
+  silver_rate?: string | null;
+  /** ERP-DEV-074: every line after the edit (its discount share and value). */
+  lines?: { product_id: number; tag_number: string; sale_value: string; discount_amount: string; line_value: string; added: boolean }[];
 }
+
+export interface EditAddLine { product_id: number; delivered: boolean; discount_type?: "pct" | "amount" | null; discount_value?: string | null }
 
 export interface EditDraft {
   remove_product_ids: number[];
   discount_mode: string;
   discount_pct: string | null;
   final_amount: string | null;
+  add_lines?: EditAddLine[];
+  silver_rate?: string | null;
+  employee_id?: number | null;
 }
 
 export function useEditPreview(id: number, draft: EditDraft, enabled: boolean) {
@@ -562,17 +605,18 @@ export interface Invoice {
   supply: string;
   seller: { name: string; address: string; gstin: string };
   buyer: { name: string; code: string; mobile: string; address: string; state: string; gstin: string };
+  employee_name?: string;
   silver_rate: string | null;
   cgst_rate: string;
   sgst_rate: string;
   igst_rate: string;
   lines: {
     serial: number; tag: string; category: string; description: string; hsn: string; purity: string | null; pcs: number;
-    gross_wt: string; net_wt: string; rate: string | null; wastage: string; wastage_type: string; wastage_wt: string;
+    gross_wt: string; net_wt: string; rate: string | null; silver_rate?: string | null; wastage: string; wastage_type: string; wastage_wt: string;
     sale_mc: string; mc_type: string; mc_value: string; pricing: string; sale_value: string; discount: string;
     amount: string; delivered: boolean;
   }[];
-  exchange: { serial: number; description: string; gross_wt: string; less_wt: string; net_wt: string; purity_pct: string; rate_per_g: string; value: string }[];
+  exchange: { serial: number; description: string; own_product?: boolean; gross_wt: string; less_wt: string; net_wt: string; purity_pct: string; rate_per_g: string; value: string }[];
   payments: { date: string; kind: string; mode: string; amount: string; reference: string }[];
   subtotal: string;
   line_discount: string;
@@ -653,7 +697,11 @@ export function useLogoUrl(hasLogo: boolean, version: number) {
 }
 
 export interface SupplyTaxes { cgst: string; sgst: string; igst: string; labels: string[]; error: string }
-export interface SaleContext { bill_date: string; silver_rate: string | null; intra: SupplyTaxes; inter: SupplyTaxes }
+export interface SaleContext {
+  bill_date: string; silver_rate: string | null; intra: SupplyTaxes; inter: SupplyTaxes;
+  /** ERP-DEV-067: active employees. */
+  employees?: { id: number; code: string; name: string }[];
+}
 
 /** The bill date's 99.9 rate (Silver Rate default) and the GST rates of each supply. */
 export function useSaleContext(billDate: string) {

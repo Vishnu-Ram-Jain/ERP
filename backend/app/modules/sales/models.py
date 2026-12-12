@@ -34,6 +34,7 @@ from sqlalchemy import (
     func,
     text,
 )
+from sqlalchemy import false as sa_false
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.types import JSON
 
@@ -81,6 +82,11 @@ EXCESS_CASH = "cash"
 # old silver
 OS_RECEIVED = "received"
 OS_CANCELLED = "cancelled"
+# ERP-DEV-075: one of the shop's own pieces taken back in exchange and put back in stock
+# (the same asset and Tag Number); never unprocessed old silver.
+OS_RESTOCKED = "restocked"
+# ERP-DEV-074: a sale line's share of a bill % / Final Amount discount (discount_type).
+DISC_BILL = "bill"
 
 
 class Sale(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, Base):
@@ -122,6 +128,10 @@ class Sale(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, Base):
     seller: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     # Header Silver Rate (99.9, Rs/g) used; NULL when no line or exchange row needed it.
     silver_rate: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
+    # ERP-DEV-067: the employee who made the sale (chosen; "Billed By" is created_by) and
+    # the name as saved, kept if the employee is renamed or leaves. NULL on older bills.
+    employee_id: Mapped[int | None] = mapped_column(ForeignKey("employees.id"), nullable=True, index=True)
+    employee_name: Mapped[str] = mapped_column(String(120), default="", server_default="")
     # Tax snapshot: the Tax Master rows used ([{id, label, type, rate}]) and their rates.
     taxes: Mapped[list | None] = mapped_column(JSON, nullable=True)
     cgst_rate: Mapped[Decimal] = mapped_column(Numeric(6, 3), nullable=False, default=_ZERO)
@@ -183,9 +193,12 @@ class SaleItem(PKMixin, Base):
         CheckConstraint("pricing IN ('fixed', 'calculated')", name="pricing_valid"),
         CheckConstraint("sale_value >= 0 AND discount_amount >= 0 AND line_value >= 0", name="amounts_not_negative"),
         UniqueConstraint("sale_id", "line_no", name="uq_sale_items_sale_line"),
-        # One ACTIVE sale line per piece: a piece is never on two active bills.
+        # One ACTIVE sale line per piece: a piece is never on two active bills. A line whose
+        # piece was taken back in an own-product exchange (ERP-DEV-075) stays active on its bill
+        # but no longer holds the piece, so the piece can be sold again.
         Index("uq_sale_items_active_product", "product_id", unique=True,
-              sqlite_where=text("is_active = 1"), postgresql_where=text("is_active")),
+              sqlite_where=text("is_active = 1 AND exchanged = 0"),
+              postgresql_where=text("is_active AND NOT exchanged")),
     )
 
     sale_id: Mapped[int] = mapped_column(ForeignKey("sales.id"), nullable=False, index=True)
@@ -215,6 +228,10 @@ class SaleItem(PKMixin, Base):
     pricing: Mapped[str] = mapped_column(String(12), nullable=False)       # fixed / calculated
     sale_price: Mapped[Decimal | None] = mapped_column(_MONEY, nullable=True)   # the piece's Sale Rate / Piece Price
     line_rate: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
+    # ERP-DEV-068/070: the Silver Rate this line was priced at and its pricing purity (purity +
+    # % wastages, purity points). NULL on fixed-price lines and lines saved before them.
+    silver_rate: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
+    pricing_purity: Mapped[Decimal | None] = mapped_column(Numeric(7, 3), nullable=True)
     metal_value: Mapped[Decimal] = mapped_column(_MONEY, nullable=False, default=_ZERO)
     mc_value: Mapped[Decimal] = mapped_column(_MONEY, nullable=False, default=_ZERO)
     sale_value: Mapped[Decimal] = mapped_column(_MONEY, nullable=False)
@@ -227,6 +244,8 @@ class SaleItem(PKMixin, Base):
     markup: Mapped[Decimal | None] = mapped_column(_MONEY, nullable=True)
     markup_pct: Mapped[Decimal | None] = mapped_column(Numeric(9, 2), nullable=True)
     # Delivery
+    # ERP-DEV-075: the piece was taken back in an own-product exchange (old_silver_items row).
+    exchanged: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=sa_false())
     delivered: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     delivered_at: Mapped[dt.datetime | None] = mapped_column(UTCDateTime(), nullable=True)
     delivered_by: Mapped[int | None] = mapped_column(Integer, nullable=True)
@@ -276,11 +295,17 @@ class SalePayment(PKMixin, Base):
 class OldSilverItem(PKMixin, Base):
     __tablename__ = "old_silver_items"
     __table_args__ = (
-        CheckConstraint("status IN ('received', 'cancelled')", name="status_valid"),
+        CheckConstraint("status IN ('received', 'cancelled', 'restocked')", name="status_valid"),
         CheckConstraint("gross_wt > 0 AND less_wt >= 0 AND net_wt > 0 AND rate_per_g > 0 AND value >= 0",
                         name="amounts_valid"),
         CheckConstraint("purity_pct > 0 AND purity_pct <= 100", name="purity_range"),
+        CheckConstraint("(own_product AND product_id IS NOT NULL AND source_sale_item_id IS NOT NULL "
+                        "AND source_value IS NOT NULL) OR (NOT own_product AND product_id IS NULL "
+                        "AND source_sale_item_id IS NULL AND status <> 'restocked')", name="own_product_source"),
         UniqueConstraint("sale_id", "line_no", name="uq_old_silver_items_sale_line"),
+        # A sale line is taken back at most once while that exchange stands (ERP-DEV-075).
+        Index("uq_old_silver_items_restocked_source", "source_sale_item_id", unique=True,
+              sqlite_where=text("status = 'restocked'"), postgresql_where=text("status = 'restocked'")),
     )
 
     sale_id: Mapped[int] = mapped_column(ForeignKey("sales.id"), nullable=False, index=True)
@@ -297,8 +322,20 @@ class OldSilverItem(PKMixin, Base):
     pure_wt: Mapped[Decimal] = mapped_column(_WT, nullable=False)
     value: Mapped[Decimal] = mapped_column(_MONEY, nullable=False)
     status: Mapped[str] = mapped_column(String(12), nullable=False, default=OS_RECEIVED, index=True)
+    # ERP-DEV-075 own-product exchange: the shop's piece (back in stock on the exchange bill),
+    # the sale line it was sold on, and that line's Original Net Sale Value (after discount,
+    # without GST). Value = source_value x purity / 100; rate_per_g = source_value / net_wt.
+    own_product: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=sa_false())
+    product_id: Mapped[int | None] = mapped_column(ForeignKey("products.id"), nullable=True, index=True)
+    source_sale_item_id: Mapped[int | None] = mapped_column(ForeignKey("sale_items.id"), nullable=True, index=True)
+    source_value: Mapped[Decimal | None] = mapped_column(_MONEY, nullable=True)
     created_at: Mapped[dt.datetime] = mapped_column(UTCDateTime(), server_default=func.now(), nullable=False)
     updated_at: Mapped[dt.datetime] = mapped_column(
         UTCDateTime(), server_default=func.now(), onupdate=func.now(), nullable=False)
 
     sale: Mapped[Sale] = relationship(back_populates="old_silver")
+    product: Mapped["Product | None"] = relationship("Product", lazy="selectin")  # noqa: F821
+
+    @property
+    def tag_number(self) -> str:
+        return self.product.tag_number if self.own_product and self.product is not None else ""

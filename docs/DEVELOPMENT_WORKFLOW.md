@@ -53,7 +53,7 @@ Branches follow functional scope, not tracking IDs. This supersedes the earlier 
 
 ### Worktrees
 
-Use a separate Git worktree only when two pieces of work really run in parallel. After a merge, list the merged
+Use a separate Git worktree when two pieces of work really run in parallel, or for runtime isolation (§9). After a merge, list the merged
 branches and unused worktrees and propose their cleanup. Deleting any branch, local or remote, needs the owner's
 approval.
 
@@ -156,3 +156,29 @@ branches (the integration branch included) and on every push to `feature/purchas
   of running the same full suites again locally. Local runs stay targeted ([TESTING_AND_QA.md §9](TESTING_AND_QA.md)).
   A failing run is investigated and fixed at its cause; tests are never weakened and checks never disabled to make it
   pass.
+
+## 9. Runtime isolation (ERP-DEV-079, owner 2026-12-12)
+
+On 2026-12-12 the owner's running backend (`uvicorn --reload` in the main checkout) reloaded uncommitted model changes
+while the shop database was still on the previous schema. A branch alone does not isolate a running application.
+
+- Never let development changes reload into an application connected to the shop database (`backend/silvix.db`).
+- While the owner's application must keep running, develop schema or financial-rule changes in an **isolated working
+  directory**: one feature worktree per coherent feature (e.g. `.worktrees/<feature>`), reused for all of that feature's
+  requirements, never one per requirement. Small changes that cannot affect the running application may stay in the main
+  checkout.
+- If isolation is not needed and the running application has to be stopped instead, ask the owner before stopping it.
+- Development and QA servers use **scratch databases** only (`DATABASE_URL=sqlite+aiosqlite:///<scratch path>`), on
+  their own ports (`.claude/launch.json`: `silvix-api-qa` on 8001 with `backend/qa-scratch.db`, `silvix-frontend-qa` on 5174). Before starting one, check the
+  database path and that the ports are free; never start one without `DATABASE_URL` pointing at a scratch file.
+- Application code and the database revision move together at release: stop the application, back up, migrate, update
+  the checkout, restart, smoke test.
+
+**The owner's application** (main checkout, integration branch, shop database), restarted after a release with:
+
+```bash
+cd backend && .venv/bin/python -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
+cd frontend && PATH=$HOME/.local/bin:$PATH npx vite --force
+```
+
+(API on http://127.0.0.1:8000, app on http://127.0.0.1:5173, which proxies `/api` to 8000; settings from `backend/.env`.)

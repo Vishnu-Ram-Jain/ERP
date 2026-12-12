@@ -30,6 +30,8 @@ class AllocationIn(BaseModel):
     value_by_metal: Money = Field(default=Decimal("0"), ge=0)   # Rs of the row settled with metal
     metal_by_metal: Weight = Field(default=Decimal("0"), ge=0)  # g of the row settled with metal
     metal_by_money: Weight = Field(default=Decimal("0"), ge=0)  # g of the row settled with money
+    # ERP-DEV-076: this row's own Silver Rate (default: the transaction's conversion rate).
+    conversion_rate: Money | None = Field(default=None, gt=0)
 
 
 class MoneyIn(BaseModel):

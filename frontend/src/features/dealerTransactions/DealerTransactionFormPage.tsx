@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import {
   Alert, App, Button, Card, Col, DatePicker, Descriptions, Empty, Input, InputNumber, Row, Segmented, Select, Space,
-  Table, Tag, Typography,
+  Table, Tag, Tooltip, Typography,
 } from "antd";
 import { CloseCircleOutlined, DeleteOutlined, EditOutlined, PlusOutlined, ThunderboltOutlined } from "@ant-design/icons";
 import dayjs from "dayjs";
@@ -76,7 +76,7 @@ function TxnForm({ txn }: { txn?: DealerTxnDetail }) {
   const [rate, setRate] = useState<string>(txn?.current.conversion_rate ?? txn?.conversion_rate ?? "");
   const [rateTouched, setRateTouched] = useState(isEdit);
   const [settles, setSettles] = useState<Record<string, Settle>>(() => Object.fromEntries((txn?.current.allocations ?? [])
-    .map((a) => [keyOf(a), { value_by_money: a.value_by_money, value_by_metal: a.value_by_metal, metal_by_metal: a.metal_by_metal, metal_by_money: a.metal_by_money }])));
+    .map((a) => [keyOf(a), { value_by_money: a.value_by_money, value_by_metal: a.value_by_metal, metal_by_metal: a.metal_by_metal, metal_by_money: a.metal_by_money, rate: a.conversion_rate ?? "" }])));
   const [pays, setPays] = useState<PayRow[]>(txn?.current.payments.map((p) => ({ mode: p.mode, amount: p.amount, reference: p.reference })) ?? []);
   const [metals, setMetals] = useState<MetalRow[]>(txn?.current.metals.map((m) => ({ gross_wt: m.gross_wt, purity_pct: m.purity_pct })) ?? []);
   const [remark, setRemark] = useState(txn?.remark ?? "");
@@ -106,7 +106,9 @@ function TxnForm({ txn }: { txn?: DealerTxnDetail }) {
   const need = needed(active.map((r) => settles[r.key]), rate);
   const payTotal = pays.reduce((s, p) => s + (paise(p.amount) || 0), 0);
   const metalTotal = metals.reduce((s, m) => s + pureOf(m.gross_wt, m.purity_pct), 0);
-  const rateMissing = need.converts && !(paise(rate) > 0);
+  const converting = (s: Settle | undefined) => !!s && ((paise(s.value_by_metal) || 0) > 0 || (mg(s.metal_by_money) || 0) > 0);
+  // ERP-DEV-076: a row converting without its own Silver Rate needs the transaction's rate.
+  const rateMissing = active.some((r) => converting(settles[r.key]) && !(paise(settles[r.key].rate) > 0)) && !(paise(rate) > 0);
   const verb = direction === "pay" ? { money: "paid", metal: "given" } : { money: "received", metal: "received" };
 
   const setSettle = (key: string, field: keyof Settle, v: string | null) =>
@@ -134,7 +136,9 @@ function TxnForm({ txn }: { txn?: DealerTxnDetail }) {
       allocations: active.map((r) => ({
         target: r.target, purchase_id: r.target === "purchase" ? r.purchase_id : null,
         sale_id: r.target === "sale" ? r.sale_id : null,
-        ...Object.fromEntries(Object.entries(settles[r.key]).map(([k, v]) => [k, v || "0"])),
+        value_by_money: settles[r.key].value_by_money || "0", value_by_metal: settles[r.key].value_by_metal || "0",
+        metal_by_metal: settles[r.key].metal_by_metal || "0", metal_by_money: settles[r.key].metal_by_money || "0",
+        conversion_rate: converting(settles[r.key]) && paise(settles[r.key].rate) > 0 ? settles[r.key].rate : null,
       })),
       payments: pays.filter((p) => p.mode || p.amount).map((p) => ({ mode: p.mode, amount: p.amount || "0", reference: p.reference })),
       metals: metals.filter((m) => m.gross_wt || m.purity_pct).map((m) => ({ gross_wt: m.gross_wt || "0", purity_pct: m.purity_pct || "0" })),
@@ -172,7 +176,7 @@ function TxnForm({ txn }: { txn?: DealerTxnDetail }) {
               return <li key={r.key}>{r.ref}: ₹{money(paise(s.value_by_money) + paise(s.value_by_metal) ? formatPaise((paise(s.value_by_money) || 0) + (paise(s.value_by_metal) || 0)) : "0")} and {formatMg((mg(s.metal_by_metal) || 0) + (mg(s.metal_by_money) || 0))} g</li>;
             })}
           </ul>
-          <p>Money {verb.money}: ₹{money(formatPaise(need.money))} · Pure metal {verb.metal}: {formatMg(need.metal)} g{need.converts ? ` · Rate ₹${money(rate)}/g` : ""}</p>
+          <p>Money {verb.money}: ₹{money(formatPaise(need.money))} · Pure metal {verb.metal}: {formatMg(need.metal)} g{need.converts ? ` · Rate ₹${money(rate)}/g${active.some((r) => converting(settles[r.key]) && paise(settles[r.key].rate) > 0) ? " (rows with their own rate use it)" : ""}` : ""}</p>
           <p>Dealer ledger: {balanceText(formatPaise(sign * valueMove), "value").replace(/ (Cr|Dr)$/, "")} {sign < 0 ? "less owed to the dealer" : "less owed by the dealer"}, {formatMg(metalMove)} g of metal.</p>
           {isEdit && <p>The current entries are reversed and the new ones posted (version {(txn?.version ?? 0) + 1}).</p>}
         </div>
@@ -213,6 +217,14 @@ function TxnForm({ txn }: { txn?: DealerTxnDetail }) {
     { title: "₹ by Metal", key: "vbme", render: (_: unknown, r: OutstandingRow & { key: string }) => amountInput(r, "value_by_metal", false, settleable(direction, r.remaining_value)) },
     { title: "g by Metal", key: "mbm", render: (_: unknown, r: OutstandingRow & { key: string }) => amountInput(r, "metal_by_metal", true, settleable(direction, r.remaining_metal)) },
     { title: "g by Money", key: "mbmo", render: (_: unknown, r: OutstandingRow & { key: string }) => amountInput(r, "metal_by_money", true, settleable(direction, r.remaining_metal)) },
+    {
+      title: <Tooltip title="The Silver Rate this row converts at (default: the Conversion Rate above). A rate typed here is kept.">Silver Rate (₹/g)</Tooltip>, key: "rate",
+      render: (_: unknown, r: OutstandingRow & { key: string }) => (
+        <InputNumber stringMode min="0.01" step="0.01" precision={2} style={{ width: 110 }} disabled={!converting(settles[r.key])}
+          value={settles[r.key]?.rate || null} placeholder={rate ? money(rate) : "Rate"}
+          onChange={(v) => setSettle(r.key, "rate", v == null ? "" : String(v))} />
+      ),
+    },
     {
       title: "", key: "act", width: 130, render: (_: unknown, r: OutstandingRow & { key: string }) => (
         <Space size={4}>
@@ -340,6 +352,7 @@ function VersionTables({ v }: { v: TxnVersion }) {
           { title: "₹ by Metal", align: "right", render: (_, a) => money(a.value_by_metal) },
           { title: "g by Metal", align: "right", render: (_, a) => wt(a.metal_by_metal) },
           { title: "g by Money", align: "right", render: (_, a) => wt(a.metal_by_money) },
+          { title: "Silver Rate", align: "right", render: (_, a) => (a.conversion_rate ? `₹${money(a.conversion_rate)}/g` : "—") },
           { title: "Ledger Entry", align: "right", render: (_, a) => (a.ledger_entry_id ? `#${a.ledger_entry_id}` : "—") },
         ]} />
       <Row gutter={12}>

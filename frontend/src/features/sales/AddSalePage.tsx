@@ -13,9 +13,9 @@ import { fetchCustomersPage, useCreateCustomer, type Customer } from "@/features
 import { useDealerPicker } from "@/features/dealerTransactions/api";
 import { newIdempotencyKey } from "@/features/inventory/api";
 import { useCategoryOptions, useSubcategoryOptions } from "@/features/products/api";
-import { fetchSellable, useCreateSale, useCustomerBalance, useSaleContext, type SellablePiece } from "./api";
+import { fetchOwnProduct, fetchSellable, useCreateSale, useCustomerBalance, useSaleContext, type OwnProduct, type SellablePiece } from "./api";
 import {
-  CUSTOMER_BALANCE, MONEY_MODES, defaultExchangeRate, exchangeRow, formatMg, formatPaise, isValidGstin, lineDiscount,
+  allocate, ownExchangeRow, CUSTOMER_BALANCE, MONEY_MODES, defaultExchangeRate, exchangeRow, formatMg, formatPaise, isValidGstin, lineDiscount,
   markup, normaliseGstin, paise, paymentProblems, PAYOUT_MODES, defaultDueDate, dueDateProblem, paymentStatus, priceLine, totals, type DiscountMode, type PaymentRow,
   type Supply,
 } from "./saleRules";
@@ -29,6 +29,8 @@ interface Line { piece: SellablePiece; delivered: boolean; discount_type: "pct" 
 interface ExRow {
   category_id: number | null; subcategory_id: number | null; gross_wt: string; less_wt: string;
   purity_pct: string; rate_per_g: string; rateTouched: boolean;
+  /** ERP-DEV-075: "Our Product" row: the shop's own piece, found by Tag Number. */
+  own?: OwnProduct;
 }
 const EMPTY_EX: ExRow = { category_id: null, subcategory_id: null, gross_wt: "", less_wt: "", purity_pct: "", rate_per_g: "", rateTouched: false };
 type Party = { id: number; name: string; mobile: string; gstin: string };
@@ -56,6 +58,10 @@ export function AddSalePage() {
   const [finalAmount, setFinalAmount] = useState("");
   const [payments, setPayments] = useState<PaymentRow[]>([]);
   const [remark, setRemark] = useState("");
+  // ERP-DEV-067: the employee who made the sale (required; Billed By is the signed-in user).
+  const [employeeId, setEmployeeId] = useState<number | null>(null);
+  const [ownTag, setOwnTag] = useState("");
+  const [ownLoading, setOwnLoading] = useState(false);
   // Owner 2026-12-12: a Due Date for an amount left due (default bill date + 30), and the
   // choice of how an exchange excess is settled (credited to the account, or paid out).
   const [dueDate, setDueDate] = useState<string | null>(null);
@@ -86,10 +92,13 @@ export function AddSalePage() {
   const priced = lines.map((l) => priceLine(l.piece, silverRate));
   const values = priced.map((p) => (p.ok ? p.price.saleValue : 0));
   const discounts = lines.map((l, i) => (mode === "line" ? lineDiscount(values[i], l.discount_type, l.discount_value) : { ok: true as const, amount: 0 }));
-  const exRows = exchange.map((r) => exchangeRow(r));
+  const exRows = exchange.map((r) => (r.own ? ownExchangeRow(r.own.source_value, r.own.net_wt, r.purity_pct) : exchangeRow(r)));
   const exchangeTotal = exRows.reduce((s, r) => s + (r.ok ? r.value : 0), 0);
   const t = totals(values, discounts.map((d) => (d.ok ? d.amount : 0)), { mode, rates, discountPct, finalAmount, exchange: exchangeTotal });
   const tot = t.ok ? t.totals : null;
+  // ERP-DEV-074: a Bill % / Final Amount discount is shared over the lines by Sale Value.
+  const shares = tot && (mode === "percent" || mode === "final") ? allocate(tot.billDiscount, values) : values.map(() => 0);
+  const lineOff = (i: number) => (mode === "line" ? (discounts[i].ok ? discounts[i].amount : 0) : shares[i]);
   const payTotal = payments.reduce((s, p) => s + (paise(p.amount) || 0), 0);
   const dueNow = tot ? Math.max(tot.netPayable - payTotal, 0) : 0;
   const effectiveDueDate = dueDate ?? defaultDueDate(billDate);   // follows the bill date until chosen
@@ -100,6 +109,25 @@ export function AddSalePage() {
   function rateFor(rate: string, purity: string) {
     const r = defaultExchangeRate(rate, purity);
     return r == null ? "" : formatPaise(r);
+  }
+
+  async function addOwnProduct(raw: string) {
+    const tag = raw.trim();
+    if (!tag) return;
+    if (exchange.some((r) => r.own?.tag_number.toUpperCase() === tag.toUpperCase())) {
+      message.warning(`${tag} is already taken in on this bill.`);
+      return;
+    }
+    setOwnLoading(true);
+    try {
+      const own = await fetchOwnProduct(tag);
+      setExchange((rows) => [...rows, { ...EMPTY_EX, own, category_id: own.category_id, subcategory_id: own.subcategory_id }]);
+      setOwnTag("");
+    } catch (e) {
+      message.error(errorMessage(e));
+    } finally {
+      setOwnLoading(false);
+    }
   }
 
   async function addTag(raw: string) {
@@ -125,6 +153,7 @@ export function AddSalePage() {
   function check(): string | null {
     if (!partyId) return partyType === "customer" ? "Select the customer." : "Select the dealer.";
     if (!lines.length) return "Scan at least one piece.";
+    if (!employeeId) return "Select the employee who made the sale.";
     if (taxes?.error) return taxes.error;
     const bad = priced.find((p) => !p.ok);
     if (bad && !bad.ok) return bad.error;
@@ -147,6 +176,7 @@ export function AddSalePage() {
       ...(partyType === "customer" ? { customer_id: customer?.id } : { dealer_id: dealerId }),
       b2b, buyer_gstin: b2b ? normaliseGstin(buyerGstin) : "", supply,
       silver_rate: paise(silverRate) > 0 ? silverRate : null,
+      employee_id: employeeId,
       discount_mode: mode,
       discount_pct: mode === "percent" ? discountPct : null,
       final_amount: mode === "final" ? finalAmount : null,
@@ -154,7 +184,7 @@ export function AddSalePage() {
         product_id: l.piece.product_id, delivered: l.delivered,
         ...(mode === "line" ? { discount_type: l.discount_type, discount_value: l.discount_value || "0" } : {}),
       })),
-      exchange: exchange.map((r) => ({
+      exchange: exchange.map((r) => (r.own ? { own_product: true, tag_number: r.own.tag_number, purity_pct: r.purity_pct } : {
         category_id: r.category_id, subcategory_id: r.subcategory_id, gross_wt: r.gross_wt,
         less_wt: r.less_wt || "0", purity_pct: r.purity_pct, rate_per_g: r.rate_per_g || null,
       })),
@@ -180,7 +210,7 @@ export function AddSalePage() {
       : null;
     modal.confirm({
       title: "Save this bill?",
-      content: <div><p>Bill Total {rs(tot!.billTotal)}, Net Payable {rs(tot!.netPayable)}, paid {rs(payTotal)}.</p><p>{confirmText}</p>{excessText && <p>{excessText}</p>}<p>The pieces are marked sold. A saved bill is not edited; it can only be cancelled.</p></div>,
+      content: <div><p>Bill Total {rs(tot!.billTotal)}, Net Payable {rs(tot!.netPayable)}, paid {rs(payTotal)}.</p><p>{confirmText}</p>{excessText && <p>{excessText}</p>}<p>The pieces are marked sold. A saved bill can be edited or cancelled from the Sales list.</p></div>,
       okText: print ? "Save & Print" : "Save Bill",
       onOk: async () => {
         try {
@@ -203,7 +233,7 @@ export function AddSalePage() {
     { title: "Purity", render: (_v: unknown, l: Line) => l.piece.purity_label || l.piece.purity || "—" },
     { title: "Net Wt", align: "right" as const, render: (_v: unknown, l: Line) => l.piece.transaction_type === "piece" ? `${l.piece.pcs} pcs` : Number(l.piece.net_wt).toFixed(3) },
     { title: "Wastage", render: (_v: unknown, l: Line, i: number) => (priced[i].ok && priced[i].price.pricing === "calculated" ? `${l.piece.wastage} ${l.piece.wastage_type} (${formatMg(priced[i].price.wastageMg)} g)` : "—") },
-    { title: <Tooltip title="Today's Silver Rate at this piece's purity (Silver Rate x purity / 100), per gram">Rate/g (purity)</Tooltip>, align: "right" as const, render: (_v: unknown, _l: Line, i: number) => (priced[i].ok && priced[i].price.lineRate != null ? fmtMoney(formatPaise(priced[i].price.lineRate!)) : "—") },
+    { title: <Tooltip title="Silver Rate x purity points / 100, per gram. Purity points = purity + purchase wastage % + Sale Wastage % (a /gm or /pcs Sale Wastage is extra weight instead)">Rate/g (purity pts)</Tooltip>, align: "right" as const, render: (_v: unknown, _l: Line, i: number) => (priced[i].ok && priced[i].price.lineRate != null ? fmtMoney(formatPaise(priced[i].price.lineRate!)) : "—") },
     { title: "Sale MC", align: "right" as const, render: (_v: unknown, l: Line, i: number) => (priced[i].ok && priced[i].price.pricing === "calculated" ? `${fmtMoney(formatPaise(priced[i].price.mc))} (${l.piece.sale_mc} ${l.piece.mc_type})` : "—") },
     {
       title: "Sale Value", align: "right" as const,
@@ -224,10 +254,14 @@ export function AddSalePage() {
         </Space.Compact>
       ),
     }] : []),
+    ...(mode === "percent" || mode === "final" ? [{
+      title: <Tooltip title="This line's share of the bill discount (by Sale Value)">Discount share</Tooltip>, align: "right" as const,
+      render: (_v: unknown, _l: Line, i: number) => fmtMoney(formatPaise(shares[i])),
+    }] : []),
     ...(costVisible ? [{
       title: "Markup", align: "right" as const,
       render: (_v: unknown, l: Line, i: number) => {
-        const m = markup(values[i] - (discounts[i].ok ? discounts[i].amount : 0), l.piece.purchase_value);
+        const m = markup(values[i] - lineOff(i), l.piece.purchase_value);
         return m ? <span style={{ color: m.amount < 0 ? "#dc2626" : undefined }}>{fmtMoney(formatPaise(m.amount))} ({(m.pct / 100).toFixed(2)}%)</span> : <span style={{ color: "#94a3b8" }}>Not Available</span>;
       },
     }] : []),
@@ -292,6 +326,12 @@ export function AddSalePage() {
             <Input value={silverRate} placeholder={ctx.data && !ctx.data.silver_rate ? "No rate for this date" : ""}
               onChange={(e) => { setRateTouched(true); setSilverRate(e.target.value); }} />
           </Col>
+          <Col xs={12} lg={6}>
+            <L>Employee *</L>
+            <Select showSearch style={{ width: "100%" }} placeholder="Who made the sale" value={employeeId ?? undefined}
+              optionFilterProp="label" status={!employeeId && lines.length ? "warning" : undefined} onChange={(v) => setEmployeeId(v)}
+              options={(ctx.data?.employees ?? []).map((e) => ({ value: e.id, label: `${e.name} (${e.code})` }))} />
+          </Col>
           <Col xs={24} lg={8}>
             <Space>
               <Checkbox checked={b2b} onChange={(e) => setB2b(e.target.checked)}>B2B (buyer's GSTIN on the bill)</Checkbox>
@@ -312,16 +352,22 @@ export function AddSalePage() {
       </Card>
 
       <Card size="small" title="Old Silver Exchange" style={{ marginBottom: 12 }}
-        extra={<Button size="small" icon={<PlusOutlined />} onClick={() => setExchange((r) => [...r, { ...EMPTY_EX }])}>Add Row</Button>}>
+        extra={
+          <Space wrap>
+            <Input.Search size="small" style={{ width: 260 }} placeholder="Our Product: Tag Number" enterButton="Our Product" loading={ownLoading}
+              value={ownTag} onChange={(e) => setOwnTag(e.target.value)} onSearch={addOwnProduct} />
+            <Button size="small" icon={<PlusOutlined />} onClick={() => setExchange((r) => [...r, { ...EMPTY_EX }])}>Add Row</Button>
+          </Space>
+        }>
         {exchange.length === 0 ? <Typography.Text type="secondary">No old silver taken in.</Typography.Text> : (
           <Table<ExRow> rowKey={(_r) => exchange.indexOf(_r)} size="small" pagination={false} dataSource={exchange} scroll={{ x: true }}
             columns={[
-              { title: "Category", render: (_v, r, i) => <Select size="small" style={{ width: 140 }} allowClear value={r.category_id ?? undefined} options={(categories.data ?? []).map((c) => ({ value: c.id, label: c.name }))} onChange={(v) => setEx(i, { category_id: v ?? null, subcategory_id: null })} /> },
-              { title: "Subcategory", render: (_v, r, i) => <Select size="small" style={{ width: 140 }} allowClear value={r.subcategory_id ?? undefined} options={(subcategories.data ?? []).filter((s) => !r.category_id || s.category?.id === r.category_id).map((s) => ({ value: s.id, label: s.name }))} onChange={(v) => setEx(i, { subcategory_id: v ?? null })} /> },
-              { title: "Gross Wt", render: (_v, r, i) => <Input size="small" style={{ width: 80 }} value={r.gross_wt} onChange={(e) => setEx(i, { gross_wt: e.target.value })} /> },
-              { title: "Less Wt", render: (_v, r, i) => <Input size="small" style={{ width: 80 }} value={r.less_wt} placeholder="0" onChange={(e) => setEx(i, { less_wt: e.target.value })} /> },
+              { title: "Category", render: (_v, r, i) => r.own ? <div><Tag color="blue">Our Product</Tag><b>{r.own.tag_number}</b><div style={{ fontSize: 11, color: "#64748b" }}>{r.own.item_name} · sold on {r.own.source_bill_no} for {rs(paise(r.own.source_value))}</div></div> : <Select size="small" style={{ width: 140 }} allowClear value={r.category_id ?? undefined} options={(categories.data ?? []).map((c) => ({ value: c.id, label: c.name }))} onChange={(v) => setEx(i, { category_id: v ?? null, subcategory_id: null })} /> },
+              { title: "Subcategory", render: (_v, r, i) => r.own ? `${r.own.category_name} / ${r.own.subcategory_name}` : <Select size="small" style={{ width: 140 }} allowClear value={r.subcategory_id ?? undefined} options={(subcategories.data ?? []).filter((s) => !r.category_id || s.category?.id === r.category_id).map((s) => ({ value: s.id, label: s.name }))} onChange={(v) => setEx(i, { subcategory_id: v ?? null })} /> },
+              { title: "Gross Wt", render: (_v, r, i) => r.own ? Number(r.own.gross_wt).toFixed(3) : <Input size="small" style={{ width: 80 }} value={r.gross_wt} onChange={(e) => setEx(i, { gross_wt: e.target.value })} /> },
+              { title: "Less Wt", render: (_v, r, i) => r.own ? "—" : <Input size="small" style={{ width: 80 }} value={r.less_wt} placeholder="0" onChange={(e) => setEx(i, { less_wt: e.target.value })} /> },
               { title: "Purity %", render: (_v, r, i) => <Input size="small" style={{ width: 70 }} value={r.purity_pct} onChange={(e) => setEx(i, { purity_pct: e.target.value })} /> },
-              { title: "Rate/g", render: (_v, r, i) => <Input size="small" style={{ width: 90 }} value={r.rate_per_g} onChange={(e) => setEx(i, { rate_per_g: e.target.value, rateTouched: true })} /> },
+              { title: "Rate/g", render: (_v, r, i) => r.own ? <Tooltip title="Original Net Sale Value / Net Wt (information only)">{fmtMoney(r.own.rate_per_g)}</Tooltip> : <Input size="small" style={{ width: 90 }} value={r.rate_per_g} onChange={(e) => setEx(i, { rate_per_g: e.target.value, rateTouched: true })} /> },
               { title: "Net / Pure (g)", align: "right", render: (_v, _r, i) => { const x = exRows[i]; return x.ok ? `${formatMg(x.netMg)} / ${formatMg(x.pureMg)}` : "—"; } },
               { title: "Value", align: "right", render: (_v, _r, i) => { const x = exRows[i]; return x.ok ? fmtMoney(formatPaise(x.value)) : <Tooltip title={x.error}><Tag color="red">Check</Tag></Tooltip>; } },
               { title: "", width: 40, render: (_v, _r, i) => <Button size="small" danger type="text" icon={<DeleteOutlined />} onClick={() => setExchange((rows) => rows.filter((_x, j) => j !== i))} /> },

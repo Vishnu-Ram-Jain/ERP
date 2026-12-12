@@ -8,7 +8,7 @@ import dayjs from "dayjs";
 import { useAuth } from "@/core/auth";
 import { errorMessage } from "@/core/api";
 import { newIdempotencyKey } from "@/features/inventory/api";
-import { useCancelPreview, useCancelSale, useEditPreview, useEditSale, useSale, type EditDraft, type SaleDetail, type SaleLine } from "./api";
+import { fetchSellable, useCancelPreview, useCancelSale, useEditPreview, useEditSale, useSale, useSaleContext, type EditDraft, type SaleDetail, type SaleLine, type SellablePiece } from "./api";
 import { MONEY_MODES, PAYOUT_MODES, defaultDueDate, dueDateProblem, editRefundProblems, formatPaise, paise, type PaymentRow } from "./saleRules";
 import { DeliveryTag, fmtDate, fmtMoney, PaymentTag, StatusTag } from "./SalesListPage";
 import { CollectPaymentModal, DeliverModal } from "./CollectPaymentModal";
@@ -46,6 +46,13 @@ export function SaleViewPage() {
   useEffect(() => {
     if (params.get("cancel") === "1" && s?.status === "active" && can("sale:cancel")) {
       setCancelOpen(true);
+      setParams({}, { replace: true });
+    }
+  }, [params, s, can, setParams]);
+  // ERP-DEV-069: ?edit=1 (the Sales list's Edit Bill) opens the bill edit.
+  useEffect(() => {
+    if (params.get("edit") === "1" && s?.status === "active" && can("sale:edit")) {
+      setEditOpen(true);
       setParams({}, { replace: true });
     }
   }, [params, s, can, setParams]);
@@ -92,6 +99,7 @@ export function SaleViewPage() {
           <Descriptions.Item label="Supply">{s.supply === "inter" ? "Inter-state (IGST)" : "Intra-state (CGST + SGST)"}</Descriptions.Item>
           <Descriptions.Item label="B2B">{s.b2b ? `Yes — GSTIN ${s.buyer_gstin}` : "No"}</Descriptions.Item>
           <Descriptions.Item label="Silver Rate">{s.silver_rate ? `₹${fmtMoney(s.silver_rate)}/g` : "—"}</Descriptions.Item>
+          <Descriptions.Item label="Employee">{s.employee_name || "—"}</Descriptions.Item>
           <Descriptions.Item label="Billed By">{s.created_by_name} · {when(s.created_at)}</Descriptions.Item>
           {s.remark && <Descriptions.Item label="Remark">{s.remark}</Descriptions.Item>}
         </Descriptions>
@@ -107,10 +115,10 @@ export function SaleViewPage() {
             { title: "Purity", render: (_v, l) => l.purity ?? "—" },
             { title: "Net Wt", align: "right", render: (_v, l) => (l.transaction_type === "piece" ? `${l.pcs} pcs` : Number(l.net_wt).toFixed(3)) },
             { title: "Wastage", render: (_v, l) => (l.pricing === "calculated" ? `${l.wastage} ${l.wastage_type} (${l.wastage_wt} g)` : "—") },
-            { title: "Rate/g (purity)", align: "right", render: (_v, l) => (l.line_rate ? fmtMoney(l.line_rate) : "—") },
+            { title: "Rate/g (purity pts)", align: "right", render: (_v, l) => (l.line_rate ? <div>{fmtMoney(l.line_rate)}{l.silver_rate && <div style={{ fontSize: 11, color: "#94a3b8" }}>at ₹{fmtMoney(l.silver_rate)}{l.pricing_purity ? ` · ${Number(l.pricing_purity)} pts` : ""}</div>}</div> : "—") },
             { title: "Sale MC", align: "right", render: (_v, l) => (l.pricing === "calculated" ? fmtMoney(l.mc_value) : "—") },
             { title: "Sale Value", align: "right", render: (_v, l) => <div>{fmtMoney(l.sale_value)}<div style={{ fontSize: 11, color: "#94a3b8" }}>{l.pricing === "fixed" ? "Fixed price" : "Calculated"}</div></div> },
-            { title: "Discount", align: "right", render: (_v, l) => (Number(l.discount_amount) ? fmtMoney(l.discount_amount) : "—") },
+            { title: "Discount", align: "right", render: (_v, l) => (Number(l.discount_amount) ? <div>{fmtMoney(l.discount_amount)}<div style={{ fontSize: 11, color: "#94a3b8" }}>{l.discount_type === "bill" ? "Share of bill discount" : "Line discount"}</div></div> : "—") },
             { title: "Amount", align: "right", render: (_v, l) => fmtMoney(l.line_value) },
             ...(s.cost_visible ? [
               { title: "Purchase Value", align: "right" as const, render: (_v: unknown, l: SaleLine) => (l.purchase_value == null ? "Not Available" : fmtMoney(l.purchase_value)) },
@@ -127,13 +135,13 @@ export function SaleViewPage() {
               <Table rowKey="id" size="small" pagination={false} dataSource={s.exchange}
                 columns={[
                   { title: "#", dataIndex: "line_no", width: 40 },
-                  { title: "Item", render: (_v, r) => [r.category_name, r.subcategory_name].filter(Boolean).join(" / ") || "Old silver" },
+                  { title: "Item", render: (_v, r) => r.own_product ? <span><Tag color="blue">Our Product</Tag>{r.product_id ? <Link to={`/products/products/inventory/${r.product_id}/view`}>{r.tag_number}</Link> : r.tag_number}{r.source_value && <span style={{ fontSize: 11, color: "#64748b" }}> · sold for ₹{fmtMoney(r.source_value)}</span>}</span> : [r.category_name, r.subcategory_name].filter(Boolean).join(" / ") || "Old silver" },
                   { title: "Gross / Less / Net", render: (_v, r) => `${r.gross_wt} / ${r.less_wt} / ${r.net_wt}` },
                   { title: "Purity %", dataIndex: "purity_pct" },
                   { title: "Pure (g)", dataIndex: "pure_wt" },
                   { title: "Rate/g", align: "right", render: (_v, r) => fmtMoney(r.rate_per_g) },
                   { title: "Value", align: "right", render: (_v, r) => fmtMoney(r.value) },
-                  { title: "Status", render: (_v, r) => (r.status === "cancelled" ? <Tag color="red">Cancelled</Tag> : <Tag>Received</Tag>) },
+                  { title: "Status", render: (_v, r) => (r.status === "cancelled" ? <Tag color="red">Cancelled</Tag> : r.status === "restocked" ? <Tag color="green">Back in stock</Tag> : <Tag>Received</Tag>) },
                 ]} />
             </Card>
           )}
@@ -309,9 +317,13 @@ function CancelDialog({ sale, onClose }: { sale: SaleDetail; onClose: () => void
 }
 
 /** Edit a bill (owner 2026-12-12): take items off (they go back to stock), re-set the bill
- * discount, Due Date and Remark. The server prices the edit (edit-preview) from the bill's own
- * saved prices, GST rates and exchange; money above the new Net Payable is refunded by mode or
- * kept as credit. Items are never added and the party never changes (cancel and rebill). */
+ * discount, Due Date and Remark. ERP-DEV-070: add in-stock pieces by Tag Number, priced at
+ * today's 99.9 rate (editable); the other items keep their prices. ERP-DEV-067: change the
+ * employee. The server prices the edit (edit-preview) from the bill's own saved prices, GST
+ * rates and exchange; money above the new Net Payable is refunded by mode or kept as credit;
+ * an extra amount becomes due. The party never changes (cancel and rebill). */
+interface AddedLine { piece: SellablePiece; delivered: boolean; discount_type: "pct" | "amount"; discount_value: string }
+
 function EditDialog({ sale, onClose }: { sale: SaleDetail; onClose: () => void }) {
   const { message } = App.useApp();
   const save = useEditSale(sale.id);
@@ -329,12 +341,49 @@ function EditDialog({ sale, onClose }: { sale: SaleDetail; onClose: () => void }
   const [refunds, setRefunds] = useState<PaymentRow[]>([]);
   const [excessSetl, setExcessSetl] = useState<"credit" | "cash" | null>(null);
   const [payoutMode, setPayoutMode] = useState<string>("Cash");
+  const [added, setAdded] = useState<AddedLine[]>([]);
+  const [scan, setScan] = useState("");
+  const [scanning, setScanning] = useState(false);
+  const today = dayjs().format("YYYY-MM-DD");
+  const ctx = useSaleContext(today);
+  const [rate, setRate] = useState<string | null>(null);       // null: today's 99.9 rate
+  const silverRate = rate ?? ctx.data?.silver_rate ?? "";
+  const [employeeId, setEmployeeId] = useState<number | null>(sale.employee_id ?? null);
 
   const draft: EditDraft = {
     remove_product_ids: remove, discount_mode: mode,
     discount_pct: mode === "percent" ? pct : null, final_amount: mode === "final" ? finalAmt : null,
+    add_lines: added.map((a) => ({
+      product_id: a.piece.product_id, delivered: a.delivered,
+      ...(lineBill ? { discount_type: a.discount_type, discount_value: a.discount_value || "0" } : {}),
+    })),
+    silver_rate: added.length && silverRate ? silverRate : null,
+    employee_id: employeeId !== (sale.employee_id ?? null) ? employeeId : null,
   };
+
+  async function addTag(raw: string) {
+    const tag = raw.trim();
+    if (!tag) return;
+    if (added.some((a) => a.piece.tag_number.toUpperCase() === tag.toUpperCase())
+      || sale.items.some((i) => i.is_active && i.tag_number.toUpperCase() === tag.toUpperCase())) {
+      message.warning(`${tag} is already on this bill.`); setScan(""); return;
+    }
+    setScanning(true);
+    try {
+      const piece = await fetchSellable(tag);
+      setAdded((a) => [...a, { piece, delivered: true, discount_type: "pct", discount_value: "" }]);
+      setScan("");
+      // A Final Amount was agreed for the old items: it is entered again (ERP-DEV-070).
+      if (mode === "final") setFinalAmt(null);
+      setRefunds([]); setSettlement(null);
+    } catch (e) {
+      message.error(errorMessage(e));
+    } finally {
+      setScanning(false);
+    }
+  }
   const { data: p, isFetching, error } = useEditPreview(sale.id, draft, true);
+  const after = new Map((p?.lines ?? []).map((l) => [l.product_id, l]));
   const active = sale.items.filter((i) => i.is_active);
   const moneyExcess = paise(p?.money_excess ?? "0");
   const due = paise(p?.amount_due ?? "0");
@@ -362,6 +411,7 @@ function EditDialog({ sale, onClose }: { sale: SaleDetail; onClose: () => void }
     if (!p) return "Loading…";
     if (p.error) return p.error;
     if (!p.can_edit) return p.blocked[0] ?? "This bill cannot be edited.";
+    if (added.length && !(paise(silverRate) > 0)) return "Enter the Silver Rate for the items added (today's 99.9 rate is not set).";
     if (mode === "final" && !(Number(finalAmt) > 0)) return "Enter the Final Amount for the remaining items, or choose another discount.";
     if (p.removed_delivered && !itemsBack) return "Confirm the delivered items taken off are physically back in the shop.";
     const dp = dueDateProblem(dueDate, sale.bill_date, due);
@@ -390,7 +440,7 @@ function EditDialog({ sale, onClose }: { sale: SaleDetail; onClose: () => void }
           excess_payout_mode: newExcess && excessSetl === "cash" ? payoutMode : "",
         },
       });
-      message.success(`Bill ${r.bill_no} updated${remove.length ? `; ${remove.length} item(s) back in stock` : ""}`);
+      message.success(`Bill ${r.bill_no} updated${remove.length ? `; ${remove.length} item(s) back in stock` : ""}${added.length ? `; ${added.length} item(s) added` : ""}`);
       onClose();
     } catch (e) {
       keyRef.current = newIdempotencyKey();
@@ -405,22 +455,57 @@ function EditDialog({ sale, onClose }: { sale: SaleDetail; onClose: () => void }
   );
 
   return (
-    <Modal open width={760} title={`Edit bill ${sale.bill_no}`} onCancel={onClose} onOk={submit} okText="Save Changes"
+    <Modal open width={860} title={`Edit bill ${sale.bill_no}`} onCancel={onClose} onOk={submit} okText="Save Changes"
       okButtonProps={{ loading: save.isPending, disabled: !p || !!p.error || !p.can_edit }}>
       {error && <Alert type="error" showIcon message={errorMessage(error)} />}
       {p && !p.can_edit && !p.error && <Alert type="error" showIcon style={{ marginBottom: 8 }} message="This bill cannot be edited" description={<ul style={{ margin: 0 }}>{p.blocked.map((b) => <li key={b}>{b}</li>)}</ul>} />}
       <Typography.Paragraph type="secondary" style={{ marginBottom: 8 }}>
-        Items taken off go back to stock unchanged. The remaining items keep their saved prices; the bill keeps its number,
-        Silver Rate, GST rates and exchange. To add items or change the party, cancel the bill and make a new one.
+        Items taken off go back to stock unchanged. The remaining items keep their saved prices; items added are priced at
+        the Silver Rate below (default: today's 99.9 rate). The bill keeps its number, header Silver Rate, GST rates and
+        exchange; a bill discount is shared again over the lines. To change the party, cancel the bill and make a new one.
       </Typography.Paragraph>
+      <Space wrap style={{ marginBottom: 8 }}>
+        <span>Employee: <Select showSearch style={{ width: 220 }} placeholder="Employee" value={employeeId ?? undefined} optionFilterProp="label"
+          onChange={(v) => setEmployeeId(v)} options={[
+            ...(sale.employee_id && !(ctx.data?.employees ?? []).some((e) => e.id === sale.employee_id) ? [{ value: sale.employee_id, label: sale.employee_name ?? "" }] : []),
+            ...(ctx.data?.employees ?? []).map((e) => ({ value: e.id, label: `${e.name} (${e.code})` }))]} /></span>
+        <Input.Search style={{ width: 280 }} placeholder="Add item: Tag Number" enterButton="Add" loading={scanning}
+          value={scan} onChange={(e) => setScan(e.target.value)} onSearch={addTag} />
+        {added.length > 0 && <span>Silver Rate (99.9, ₹/g) for added items: <Input style={{ width: 110 }} value={silverRate}
+          placeholder={ctx.data && !ctx.data.silver_rate ? "No rate today" : ""} onChange={(e) => setRate(e.target.value)} /></span>}
+      </Space>
       <Table size="small" rowKey="product_id" pagination={false} dataSource={active} style={{ marginBottom: 8 }}
         columns={[
           { title: "Take off", width: 80, render: (_v, l) => <Checkbox checked={remove.includes(l.product_id)} onChange={(e) => toggle(l.product_id, e.target.checked)} /> },
           { title: "Tag", dataIndex: "tag_number" },
           { title: "Item", render: (_v, l) => l.item_name || l.subcategory_name },
           { title: "Amount", align: "right", render: (_v, l) => fmtMoney(l.line_value) },
+          { title: "After edit", align: "right", render: (_v, l) => { const a = after.get(l.product_id); return a ? fmtMoney(a.line_value) : "—"; } },
           { title: "Delivered", render: (_v, l) => (l.delivered ? <Tag color="orange">Delivered</Tag> : <Tag>In shop</Tag>) },
         ]} />
+      {added.length > 0 && (
+        <Table size="small" rowKey={(a) => a.piece.product_id} pagination={false} dataSource={added} style={{ marginBottom: 8 }}
+          title={() => <b>Items added</b>}
+          columns={[
+            { title: "Tag", render: (_v, a) => a.piece.tag_number },
+            { title: "Item", render: (_v, a) => a.piece.item_name },
+            { title: "Rate/g (purity pts)", align: "right", render: (_v, a) => { const x = p?.added?.find((y) => y.product_id === a.piece.product_id); return x?.line_rate ? fmtMoney(x.line_rate) : "—"; } },
+            { title: "Sale Value", align: "right", render: (_v, a) => { const x = p?.added?.find((y) => y.product_id === a.piece.product_id); return x ? fmtMoney(x.sale_value) : "—"; } },
+            ...(lineBill ? [{
+              title: "Discount", render: (_v: unknown, a: AddedLine, i: number) => (
+                <Space.Compact>
+                  <Select size="small" style={{ width: 58 }} value={a.discount_type} options={[{ value: "pct", label: "%" }, { value: "amount", label: "₹" }]}
+                    onChange={(v) => setAdded((xs) => xs.map((x, j) => (j === i ? { ...x, discount_type: v } : x)))} />
+                  <Input size="small" style={{ width: 80 }} placeholder="0" value={a.discount_value}
+                    onChange={(e) => setAdded((xs) => xs.map((x, j) => (j === i ? { ...x, discount_value: e.target.value } : x)))} />
+                </Space.Compact>
+              ),
+            }] : []),
+            { title: "After edit", align: "right", render: (_v, a) => { const x = after.get(a.piece.product_id); return x ? fmtMoney(x.line_value) : "—"; } },
+            { title: "Delivered", render: (_v, a, i) => <Checkbox checked={a.delivered} onChange={(e) => setAdded((xs) => xs.map((x, j) => (j === i ? { ...x, delivered: e.target.checked } : x)))} /> },
+            { title: "", render: (_v, _a, i) => <Button size="small" type="link" danger onClick={() => setAdded((xs) => xs.filter((_x, j) => j !== i))}>Remove</Button> },
+          ]} />
+      )}
       {p?.removed_delivered && <Checkbox checked={itemsBack} onChange={(e) => setItemsBack(e.target.checked)}>Every delivered item taken off is physically back in the shop</Checkbox>}
 
       <div style={{ marginTop: 12 }}>

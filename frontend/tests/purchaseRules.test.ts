@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import {
   calculationPurity, isPurityCorrection,
   ADJUST_BY_TXN, CASH_AND_CARRY, LEGACY_ADJUST_TYPES, SETTLEMENT, TAX_COMPONENTS, adjustTypeOptions, chargeWeight,
-  CREDIT_PAYMENT_MODE_NOTE, PAYMENT_MODES, availableModes, creditFields, crDr, defaultPaymentAmount, initialPayments,
+  CREDIT_PAYMENT_MODE_NOTE, PAYMENT_MODES, availableModes, creditDateFor, creditDaysFor, creditFields, crDr, defaultPaymentAmount, initialPayments,
   isAdjustTypeAllowed, matchingSgst, paymentBalance, paymentEntryProblems, paymentProblems, paymentSummary,
   paymentsApply, paymentsPayload, type PaymentRow,
   commonRatePerGram, purchaseTaxOptions, ratePerGramProblems, roundOffProblems, roundWeight, roundWeightHalfEven, settle,
@@ -31,6 +31,16 @@ test("stale credit values never reach a Cash and Carry purchase", () => {
     { disabled: true, crDays: 0, creditDate: "2026-12-03" });
   assert.deepEqual(creditFields(CASH_AND_CARRY, 45, "2027-01-15", null),
     { disabled: true, crDays: 0, creditDate: null });
+});
+
+test("ERP-DEV-065: Credit Date = Transaction Date + Credit Days, and back, in calendar days", () => {
+  assert.equal(creditDateFor("2026-12-12", 30), "2027-01-11");
+  assert.equal(creditDateFor("2026-12-12", 0), "2026-12-12");
+  assert.equal(creditDateFor("2027-02-27", 2), "2027-03-01");
+  assert.equal(creditDateFor("2026-12-12", 2.7), "2026-12-14");   // whole days only
+  assert.equal(creditDaysFor("2026-12-12", "2027-01-11"), 30);
+  assert.equal(creditDaysFor("2026-03-28", "2026-03-30"), 2);     // no daylight-saving hour drift
+  assert.equal(creditDaysFor("2026-12-12", "2026-12-10"), 0);     // never negative
 });
 
 test("Credit keeps the entered values editable", () => {

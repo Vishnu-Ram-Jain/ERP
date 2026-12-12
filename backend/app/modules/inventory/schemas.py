@@ -364,9 +364,10 @@ class TagItemInput(BaseModel):
     # Sale MC (Phase 3, item 9): required, > 0, in the Sale MC Type (decision E).
     sale_mc: Decimal = Field(gt=0, description="Sale MC of this piece (> 0), in sale_mc_type")
     sale_mc_type: Literal["/gm", "/pcs", "%"] | None = None
-    # Sale Wastage and its type (decision E): used to price the piece at sale.
-    sale_wastage: Decimal = Field(default=Decimal("0"), ge=0)
-    sale_wastage_type: Literal["%", "/gm", "/pcs"] = "%"
+    # Sale Wastage and its type (decision E): used to price the piece at sale. Not sent:
+    # the default of ERP-DEV-066 (``charges.default_sale_wastage``).
+    sale_wastage: Decimal | None = Field(default=None, ge=0)
+    sale_wastage_type: Literal["%", "/gm", "/pcs"] | None = None
     # Classification of this piece (Phase 3, item 10): defaults to the purchase line's.
     category_id: int | None = None
     subcategory_id: int | None = None

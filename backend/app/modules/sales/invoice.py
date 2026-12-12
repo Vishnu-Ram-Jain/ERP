@@ -24,6 +24,7 @@ async def build(session: AsyncSession, sale_id: int) -> InvoiceOut:
     lines = [InvoiceLine(
         serial=n, tag=i.tag_number, category=i.category_name, description=i.subcategory_name or i.item_name,
         hsn=i.hsn_code, purity=i.purity, pcs=i.pcs, gross_wt=i.gross_wt, net_wt=i.net_wt, rate=i.line_rate,
+        silver_rate=i.silver_rate,
         wastage=i.wastage, wastage_type=i.wastage_type, wastage_wt=i.wastage_wt, sale_mc=i.sale_mc,
         mc_type=i.mc_type, mc_value=i.mc_value, pricing=i.pricing, sale_value=i.sale_value,
         discount=i.discount_amount, amount=i.line_value, delivered=i.delivered)
@@ -31,8 +32,9 @@ async def build(session: AsyncSession, sale_id: int) -> InvoiceOut:
         # a cancelled bill prints what it was.
         for n, i in enumerate([i for i in s.items if i.is_active or s.status != "active"], start=1)]
     exchange = [InvoiceExchange(
-        serial=x.line_no, description=" / ".join(v for v in (x.category_name, x.subcategory_name) if v)
-        or "Old silver", gross_wt=x.gross_wt, less_wt=x.less_wt, net_wt=x.net_wt, purity_pct=x.purity_pct,
+        serial=x.line_no, own_product=x.own_product,
+        description=(f"Our product {x.tag_number}" if x.own_product else
+                     " / ".join(v for v in (x.category_name, x.subcategory_name) if v) or "Old silver"), gross_wt=x.gross_wt, less_wt=x.less_wt, net_wt=x.net_wt, purity_pct=x.purity_pct,
         rate_per_g=x.rate_per_g, value=x.value) for x in s.old_silver]
     payments = [InvoicePayment(date=e.event_date, kind=p.kind, mode=p.mode, amount=p.amount,
                                reference=p.reference or "")
@@ -46,7 +48,7 @@ async def build(session: AsyncSession, sale_id: int) -> InvoiceOut:
                              gstin=seller.get("gstin", "")),
         buyer=InvoiceParty(name=s.party_name, code=s.party_code, mobile=s.party_mobile, address=s.party_address,
                            state=s.party_state, gstin=s.buyer_gstin),
-        silver_rate=s.silver_rate, cgst_rate=s.cgst_rate, sgst_rate=s.sgst_rate, igst_rate=s.igst_rate,
+        employee_name=s.employee_name or "", silver_rate=s.silver_rate, cgst_rate=s.cgst_rate, sgst_rate=s.sgst_rate, igst_rate=s.igst_rate,
         lines=lines, exchange=exchange, payments=payments, subtotal=s.subtotal, line_discount=s.line_discount,
         bill_discount=s.bill_discount, taxable_value=s.taxable_value, cgst=s.cgst, sgst=s.sgst, igst=s.igst,
         bill_total=s.bill_total, exchange_value=s.exchange_value, net_payable=s.net_payable,

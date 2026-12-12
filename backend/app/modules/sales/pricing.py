@@ -8,10 +8,13 @@ Sale Value of a line
 --------------------
 * Fixed: the piece's Sale Rate (weight piece) or Sale Piece Price (Piece line) > 0 is the
   whole Sale Value; wastage and Sale MC are not added again.
-* Calculated (weight piece, Sale Rate 0):
-    line rate     = round2(Silver Rate x purity / 100)
-    wastage grams = Net Wt x % / 100 (%) | Net Wt x value (/gm) | value (/pcs)   (3 dp)
-    metal value   = round2((Net Wt + wastage grams) x line rate)
+* Calculated (weight piece, Sale Rate 0), purity points (ERP-DEV-068, owner 2026-12-12,
+  replacing "% wastage adds weight"):
+    pricing purity = purity + purchase wastage (if %) + Sale Wastage (if %)   (not capped)
+    line rate      = round2(Silver Rate x pricing purity / 100)
+    wastage grams  = Net Wt x value (/gm Sale Wastage) | value (/pcs) | 0 (% Sale Wastage)  (3 dp)
+    metal value    = round2((Net Wt + wastage grams) x line rate)
+  A /gm or /pcs purchase wastage adds nothing. The piece's purity is never changed.
     Sale MC       = round2(Sale MC x Net Wt) (/gm) | Sale MC (/pcs) | round2(metal value x % / 100) (%)
     Sale Value    = metal value + Sale MC
   H/M charge, stone cost and Purchase MC are never part of the Sale Value (decision 6).
@@ -61,10 +64,12 @@ class PieceInput:
     sale_price: Decimal | None
     purity: Decimal | None
     net_wt: Decimal
-    wastage: Decimal
+    wastage: Decimal              # Sale Wastage
     wastage_type: str
     sale_mc: Decimal
     mc_type: str
+    purchase_wastage: Decimal = _ZERO
+    purchase_wastage_type: str = "%"
 
 
 @dataclass
@@ -75,6 +80,18 @@ class LinePrice:
     metal_value: Decimal
     mc_value: Decimal
     sale_value: Decimal
+    silver_rate: Decimal | None = None
+    pricing_purity: Decimal | None = None
+
+
+def pricing_purity(purity, wastage, wastage_type: str, purchase_wastage=_ZERO, purchase_wastage_type: str = "%") -> Decimal:
+    """Purity points (ERP-DEV-068): purity + each % wastage (purchase, then Sale)."""
+    pts = Decimal(purity)
+    if purchase_wastage_type == "%":
+        pts += Decimal(purchase_wastage or 0)
+    if wastage_type not in ("/gm", "/pcs"):
+        pts += Decimal(wastage or 0)
+    return pts
 
 
 def price_line(p: PieceInput, silver_rate: Decimal | None) -> LinePrice:
@@ -91,14 +108,15 @@ def price_line(p: PieceInput, silver_rate: Decimal | None) -> LinePrice:
         raise PricingError(f"{p.tag}: its Net Wt is 0, so its price cannot be calculated. Set a Sale Rate.")
     if silver_rate is None or Decimal(silver_rate) <= 0:
         raise PricingError(f"{p.tag}: enter the Silver Rate; this piece is priced from it (its Sale Rate is 0).")
-    rate = money(Decimal(silver_rate) * Decimal(p.purity) / _HUNDRED)
+    pts = pricing_purity(p.purity, p.wastage, p.wastage_type, p.purchase_wastage, p.purchase_wastage_type)
+    rate = money(Decimal(silver_rate) * pts / _HUNDRED)
     wastage = Decimal(p.wastage or 0)
     if p.wastage_type == "/gm":
         wastage_wt = w3(net * wastage)
     elif p.wastage_type == "/pcs":
         wastage_wt = w3(wastage)
     else:
-        wastage_wt = w3(net * wastage / _HUNDRED)
+        wastage_wt = _ZERO            # a % Sale Wastage is purity points, never weight too
     metal = money((net + wastage_wt) * rate)
     mc = Decimal(p.sale_mc or 0)
     if p.mc_type == "/pcs":
@@ -107,7 +125,29 @@ def price_line(p: PieceInput, silver_rate: Decimal | None) -> LinePrice:
         mc_value = money(metal * mc / _HUNDRED)
     else:
         mc_value = money(mc * net)
-    return LinePrice(CALCULATED, rate, wastage_wt, metal, mc_value, metal + mc_value)
+    return LinePrice(CALCULATED, rate, wastage_wt, metal, mc_value, metal + mc_value,
+                     silver_rate=money(silver_rate), pricing_purity=pts.quantize(_WT_Q, rounding=ROUND_HALF_UP))
+
+
+def allocate(total: Decimal, values: list[Decimal]) -> list[Decimal]:
+    """ERP-DEV-074: share a bill discount over the lines by Sale Value. Each share =
+    round2(total x value / sum); the paisa left over goes to the largest line (the first of
+    equal ones). Lines of value 0 get nothing; the shares add up exactly to ``total`` and no
+    share is above its line's value."""
+    total = money(total)
+    base = sum((Decimal(v) for v in values), _ZERO)
+    if total <= 0 or base <= 0:
+        return [_ZERO for _ in values]
+    shares = [money(total * Decimal(v) / base) if Decimal(v) > 0 else _ZERO for v in values]
+    rest = total - sum(shares, _ZERO)
+    for i in sorted(range(len(values)), key=lambda i: (-Decimal(values[i]), i)):
+        if not rest:
+            break
+        # The whole remainder on the largest line that can take it (any line, near 100 %).
+        take = min(max(rest, -shares[i]), Decimal(values[i]) - shares[i])
+        shares[i] += take
+        rest -= take
+    return shares
 
 
 def line_discount(sale_value: Decimal, kind: str, value: Decimal) -> Decimal:

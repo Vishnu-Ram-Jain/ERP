@@ -45,7 +45,7 @@ from app.modules.inventory import costing
 from app.modules.inventory import service as inventory
 from app.modules.inventory.models import Product
 from app.modules.purchases.models import PurchaseItem
-from app.modules.sales import service
+from app.modules.sales import own_product, service
 from app.modules.sales.models import (
     CANCELLED,
     CUSTOMER,
@@ -129,9 +129,16 @@ async def _blockers(session: AsyncSession, sale: Sale, entries: list, *, credit_
     out: list[str] = []
     if sale.status == CANCELLED:
         return [f"Bill {sale.bill_no} is already cancelled."]
-    if any(x.status != OS_RECEIVED for x in sale.old_silver):
+    if any(x.status != OS_RECEIVED for x in sale.old_silver if not x.own_product):
         out.append("Some old silver from this bill has already been processed; it can no longer be returned.")
+    # ERP-DEV-075: a shop piece taken back on this bill must still be in stock to reverse it;
+    # a piece sold on this bill and since taken back in an exchange keeps this sale standing.
+    out.extend(await own_product.exchange_blockers(session, sale))
     items = _active_items(sale)
+    for item_id, bill_no in (await own_product.taken_back(session, [i.id for i in items])).items():
+        tag = next(i.tag_number for i in items if i.id == item_id)
+        out.append(f"{tag} was taken back in exchange on bill {bill_no}; this bill can no longer be cancelled.")
+    items = [i for i in items if not i.exchanged]
     if items:
         rows = (await session.execute(select(Product.id, Product.tag_number, Product.status)
                                       .where(Product.id.in_([i.product_id for i in items])))).all()
@@ -316,7 +323,8 @@ async def cancel(session: AsyncSession, sale_id: int, body: SaleCancel, actor: U
         session.add(SalePayment(sale_id=sale.id, event_id=event.id, kind=K_PAID_BACK, mode=sale.excess_payout_mode,
                                 amount=paid_out, reference=""))
 
-    # 4. Old silver.
+    # 4. Old silver. The shop's own pieces go back to sold on their source lines (ERP-DEV-075).
+    reversed_own = await own_product.reverse(session, sale, actor.id)
     for x in sale.old_silver:
         x.status = OS_CANCELLED
 
@@ -334,7 +342,8 @@ async def cancel(session: AsyncSession, sale_id: int, body: SaleCancel, actor: U
         "previous": before, "restored": restored, "settlement": settlement or "",
         "money_paid": str(money_paid), "refunds": [{"mode": r.mode, "amount": str(r.amount)} for r in body.refunds],
         "credit_kept": str(credit_kept), "items_returned": body.items_returned,
-        "old_silver_returned": body.old_silver_returned, "payout_returned": str(paid_out) if paid_out else "",
+        "old_silver_returned": body.old_silver_returned, "exchange_reversed": reversed_own,
+        "payout_returned": str(paid_out) if paid_out else "",
         "ledger_entries": ledger_ids,
         "cost_review": cost_review}
     await record_audit(session, actor_user_id=actor.id, action="cancel", entity_type=service.ENTITY,

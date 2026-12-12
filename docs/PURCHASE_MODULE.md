@@ -109,6 +109,17 @@ Additional TX". They are never offered for a new choice. A purchase that already
 Date are disabled. On every save (create, draft edit, amendment) the server stores Cr.Days = 0 and Credit Date = Transaction
 Date, whatever was sent. If the user switches back to Credit, the form restores the values typed earlier.
 
+**Credit Days ↔ Credit Date** (ERP-DEV-065, 2026-12-12; `lifecycle.validate_credit_terms`, `purchaseRules.creditDateFor` /
+`creditDaysFor`): on a Credit purchase Credit Date = Transaction Date + Cr.Days (calendar days). Cr.Days is a whole number
+≥ 0; Credit Date is never before the Transaction Date; typing either fills the other; changing the Transaction Date keeps
+the days and moves the Credit Date. The server refuses terms that disagree (field error on `cr_days` or `credit_date`) on
+create, draft edit and amendment; a saved purchase whose terms already disagree is accepted unchanged until one of the
+three fields is edited. Saved purchases are never recalculated.
+
+**Auto Sale Wastage at tagging** (ERP-DEV-066, `inventory/charges.default_sale_wastage`): for Product Type Silver Articles
+with a % purchase wastage > 0, a new piece's Sale Wastage defaults to max(0, 100 − purity − purchase wastage) % (e.g. purity
+70, wastage 10 % → 20 %), editable; otherwise 0. Existing pieces are unchanged.
+
 **Split payments for Cash and Carry** (2026-12-08; table `purchase_payments`; `lifecycle.reconcile_payments`,
 `lifecycle.payment_problems`, `purchaseRules.paymentProblems`). For Cash and Carry the single Payment Mode dropdown is
 replaced by a **Payments** section: rows of Payment Mode (Cash, Bank Transfer, UPI, Cheque; a mode already used is not

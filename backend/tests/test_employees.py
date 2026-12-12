@@ -51,10 +51,17 @@ async def test_create_employee_generates_code(client, admin_token):
 
 async def test_second_employee_sequence_increments(client, admin_token):
     headers = await _auth(admin_token)
-    p = await _make_employee_payload(client, headers, "Satish Reddy")
-    body = (await client.post("/api/employees", headers=headers, json=p)).json()
-    # sequence is global; second created employee ends in 002
-    assert body["code"].endswith("002"), body["code"]
+    # ERP-DEV-078: the sequence is global, so other tests may have created employees first. Two
+    # employees created one after the other get consecutive numbers, whatever ran before.
+    codes = []
+    for name in ("Satish Reddy", "Ravi Kumar"):
+        p = await _make_employee_payload(client, headers, name)
+        r = await client.post("/api/employees", headers=headers, json=p)
+        assert r.status_code == 201, r.text
+        codes.append(r.json()["code"])
+    first, second = (re.fullmatch(r"M0926emp(\d{3,})", c) for c in codes)
+    assert first and second, codes
+    assert int(second.group(1)) == int(first.group(1)) + 1, codes
 
 
 async def test_employee_list_and_active_toggle(client, admin_token):
