@@ -104,3 +104,22 @@ secrets; publishing anything under `backend/qa/reports/evidence/` or `backend/qa
 - **Migrations:** only one open pull request with a new migration at a time. If two branches each add one, the second
   must re-point its `down_revision` to the new head after the first is merged, so there is always exactly one head.
 - Record every owner decision you receive in `DECISION_LOG.md`, so the other developer and future sessions see it.
+
+## 8. Continuous integration (GitHub Actions)
+
+`.github/workflows/ci.yml` runs on every pull request into `feature/**` or `fix/**` branches (the integration branch
+included) and on every push to `feature/purchase-settlement-manual-qa`.
+
+| Job | What it runs |
+|---|---|
+| Detect code changes | Decides whether the PR changes anything outside `docs/`, `requirements/` and `*.md` files |
+| Backend tests and migrations | Python 3.12; `alembic heads` must show exactly one head; `alembic upgrade head` and `alembic check` on an empty temporary SQLite file; the full `pytest` suite (its own throw-away database, see `tests/conftest.py`) |
+| Frontend tests and build | Node 22; `npm ci`, `npm test`, `npm run build` (the build includes the TypeScript check) |
+
+- **Documentation-only PRs:** the two test jobs are skipped. A skipped job counts as passed, so required checks can
+  still complete.
+- **Superseded runs:** a newer push to the same PR cancels the older run. Pushes to the integration branch always run
+  to the end.
+- **Safety:** pip and npm downloads are cached. The workflow has read-only repository access and uses test values
+  only (no secrets). It never deploys, migrates a real database or merges anything.
+- **Branch protection is not configured.** Making these checks required is a separate owner decision.
