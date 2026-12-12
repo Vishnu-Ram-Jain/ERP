@@ -32,7 +32,7 @@ async def test_create_inventory_computes_weights(client, admin_token):
         "pcs_rate": "5000.00",
         "gross_wt": "12.500",
         "less_wt": "2.500",
-        "hm_charge": "45",
+        "hm_charge": "45",       # sent by an earlier client: ignored (decision G)
         "hm_tax_pct": "18",
         "specifications": [{"name": "SIZE", "value": "5"}],
         "additional_charges": [{"charge_type": "Polish", "units": "pcs", "pieces": 1, "value": "50"}],
@@ -43,7 +43,8 @@ async def test_create_inventory_computes_weights(client, admin_token):
     assert body["net_wt"] == "10.000"          # 12.5 - 2.5
     assert body["pure_wt"] == "9.250"          # 10 * 92.5%
     assert body["avail_wt"] == "10.000"
-    assert body["hm_with_tax"] == "53.10"      # 45 * 1.18
+    # H/M is no longer entered (decision G): a new direct entry stores 0, like tagging
+    assert [float(body[k]) for k in ("hm_charge", "hm_tax_pct", "hm_with_tax")] == [0, 0, 0]
     assert body["total_amount"] == "5000.00"   # pcs_rate * pcs (default)
     assert body["specifications"][0]["value"] == "5"
 

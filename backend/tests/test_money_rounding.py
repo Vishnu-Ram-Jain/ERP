@@ -159,7 +159,9 @@ async def test_non_tag_money_inputs_are_normalised(client, admin_token):
         "purchase_rate": "99.995", "hm_charge": "0.25", "hm_tax_pct": "18"})
     assert r.status_code == 201, r.text
     a = r.json()
-    assert (a["pcs_rate"], a["purchase_rate"], a["total_amount"], a["hm_with_tax"]) == ("10.13", "100.00", "20.26", "0.30")
+    assert (a["pcs_rate"], a["purchase_rate"], a["total_amount"]) == ("10.13", "100.00", "20.26")
+    # H/M sent by an earlier client is ignored on a new direct entry (decision G)
+    assert float(a["hm_with_tax"]) == 0
 
 
 async def test_weights_keep_their_own_precision(client, admin_token):

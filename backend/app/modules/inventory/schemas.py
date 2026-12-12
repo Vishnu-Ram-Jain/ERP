@@ -74,8 +74,8 @@ class ProductBase(BaseModel):
     # Sale Wastage and its type (decision E): used to price the piece at sale.
     sale_wastage: Decimal = Field(default=Decimal("0"), ge=0)
     sale_wastage_type: Literal["%", "/gm", "/pcs"] = "%"
-    # H/M Charge and H/M Tax are no longer entered (owner 2026-12-12, decision G); kept for
-    # earlier clients, default 0.
+    # H/M Charge and H/M Tax are no longer entered (owner 2026-12-12, decision G): still
+    # accepted from earlier clients, but a new direct entry ignores them and stores 0.
     hm_charge: Money = Decimal("0")
     hm_tax_pct: Decimal = Decimal("0")
     total_amount: Money | None = None  # editable; computed if omitted

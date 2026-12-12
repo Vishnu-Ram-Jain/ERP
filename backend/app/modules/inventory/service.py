@@ -408,6 +408,10 @@ async def create_product(
             "purchase must be tagged from that purchase (Products → Add)."
         )
     await validate_non_tag_entry(session, data)
+    # H/M is no longer entered on any new asset (owner 2026-12-12, decision G; direct entry
+    # made consistent with tagging on 2026-12-12): values an earlier client sends are
+    # ignored and the piece stores 0. Existing assets keep their stored H/M.
+    data = data.model_copy(update={"hm_charge": Decimal("0"), "hm_tax_pct": Decimal("0")})
     tag = (data.tag_number or "").strip()
     if tag:
         await _check_tag_unique(session, tag)
