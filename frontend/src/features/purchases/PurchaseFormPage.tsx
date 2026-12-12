@@ -28,7 +28,7 @@ import { failedDialogMessage, showFailed } from "@/components/failedDialogState"
 // service._compute_settlement), which is authoritative.
 import {
   ADJUST_BY_TXN, PURE_WT_CHARGES_AS_WT, TAX_BASES, TAX_COMPONENTS, TAX_TYPES, adjustTypeOptions, crDr,
-  SUBCATEGORY_MASTER, creditFields, isAdjustTypeAllowed, keepSubcategory, lineClassificationProblems, matchingSgst,
+  SUBCATEGORY_MASTER, creditDateFor, creditDaysFor, creditFields, isAdjustTypeAllowed, keepSubcategory, lineClassificationProblems, matchingSgst,
   mismatchedSubcategory, missingLineFields, purchaseTaxOptions,
   roundWeight, roundWeightHalfEven, commonRatePerGram, ratePerGramProblems, roundOffProblems, settle, settlementProblems, subcategoriesFor, taxComplete, taxRowProblems,
   CASH_AND_CARRY, CREDIT_PAYMENT_MODE_NOTE, PAYMENT_MODES, PAYMENT_REFERENCE_MAX, availableModes, defaultPaymentAmount,
@@ -408,6 +408,15 @@ export function PurchaseFormPage() {
 
   // Cr.Days / Credit Date as shown and saved (Cash and Carry: 0 days, Credit Date = Transaction Date).
   const credit = creditFields(businessModel, crDays, creditDate.format("YYYY-MM-DD"), txnDate.format("YYYY-MM-DD"));
+  // ERP-DEV-065: Credit Days and Credit Date follow each other from the Transaction Date;
+  // a new Transaction Date keeps the Credit Days and moves the Credit Date.
+  const ymd = (d: dayjs.Dayjs) => d.format("YYYY-MM-DD");
+  const changeCrDays = (days: number) => {
+    const d = Math.max(0, Math.trunc(days));
+    setCrDays(d); setCreditDate(dayjs(creditDateFor(ymd(txnDate), d)));
+  };
+  const changeCreditDate = (v: dayjs.Dayjs) => { setCreditDate(v); setCrDays(creditDaysFor(ymd(txnDate), ymd(v))); };
+  const changeTxnDate = (v: dayjs.Dayjs) => { setTxnDate(v); setCreditDate(dayjs(creditDateFor(ymd(v), crDays))); };
   // Cash and Carry payments: what must be paid (Net Payable after TDS) and what is entered.
   const cashAndCarry = paymentsApply(businessModel);
   const netPayable = legacy ? calc.payAmt : calc.s.netPayable;
@@ -772,19 +781,19 @@ export function PurchaseFormPage() {
             <Col xs={12} md={3}>
               <L>Cr.Days *</L>
               <Tooltip title={credit.disabled ? "Cash and Carry has no credit period" : undefined}>
-                <InputNumber min={0} style={{ width: "100%" }} disabled={credit.disabled} value={credit.crDays} onChange={(v) => setCrDays(n(v))} />
+                <InputNumber min={0} precision={0} style={{ width: "100%" }} disabled={credit.disabled} value={credit.crDays} onChange={(v) => changeCrDays(n(v))} />
               </Tooltip>
             </Col>
             <Col xs={12} md={4}>
               <L>Credit Date *</L>
               <Tooltip title={credit.disabled ? "Cash and Carry: the Credit Date is the Transaction Date" : undefined}>
-                <DatePicker style={{ width: "100%" }} format="DD-MM-YYYY" disabled={credit.disabled} value={credit.creditDate ? dayjs(credit.creditDate) : null} onChange={(v) => v && setCreditDate(v)} allowClear={false} />
+                <DatePicker style={{ width: "100%" }} format="DD-MM-YYYY" disabled={credit.disabled} value={credit.creditDate ? dayjs(credit.creditDate) : null} onChange={(v) => v && changeCreditDate(v)} disabledDate={(d) => d.isBefore(txnDate, "day")} allowClear={false} />
               </Tooltip>
             </Col>
             <Col xs={12} md={4}>
               <L>Transaction Date *</L>
               <Tooltip title={isPosted ? "Must stay in the Purchase ID's financial year" : undefined}>
-                <DatePicker style={{ width: "100%" }} format="DD-MM-YYYY" value={txnDate} onChange={(v) => v && setTxnDate(v)} allowClear={false} />
+                <DatePicker style={{ width: "100%" }} format="DD-MM-YYYY" value={txnDate} onChange={(v) => v && changeTxnDate(v)} allowClear={false} />
               </Tooltip>
             </Col>
           </Row>

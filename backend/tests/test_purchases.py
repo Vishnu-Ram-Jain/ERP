@@ -40,7 +40,7 @@ async def _payload(client, h):
         "invoice_no": f"INV-900-{uuid.uuid4().hex[:8]}", "dealer_id": dealer, "product_type_id": silver,
         "received_type": "Direct Purchase", "txn_type": "Metal",
         "txn_adjust_type": "Pure Wt With Mc(Value)", "business_model": "Credit",
-        "cr_days": 30, "transaction_date": "2026-02-02", "credit_date": "2026-02-02",
+        "cr_days": 30, "transaction_date": "2026-02-02", "credit_date": "2026-03-04",
         "tax_basis": "Whole Purchase", "tax_type": "IGST", "tax_detail_id": igst3,
         "tds_applicable_amt": "0",
         "items": [{

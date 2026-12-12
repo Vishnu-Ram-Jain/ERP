@@ -67,6 +67,7 @@ from app.modules.metal_rates.models import Purity
 from app.modules.product_categories.models import ProductCategory
 from app.modules.product_sections.models import ProductSection
 from app.modules.product_subcategories.models import ProductSubcategory
+from app.modules.product_types.models import ProductType
 from app.modules.dealers.models import Dealer
 from app.modules.purchases.models import STATUS_POSTED, Purchase, PurchaseItem
 from app.modules.purchases.pricing import PIECE
@@ -573,6 +574,7 @@ async def _tag_items(
 
     purity_row = await _purity_for_line(session, purchase, line)
     pv = Decimal(purity_row.value)
+    ptype = await session.get(ProductType, purchase.product_type_id) if purchase.product_type_id else None
 
     created: list[Product] = []
     new_g = _ZERO
@@ -590,6 +592,9 @@ async def _tag_items(
         sale_mc = money(item.sale_mc)
         sale_mc_type = item.sale_mc_type or item.mc_type
         net_sale_mc = charges.sale_mc_amount(sale_mc, sale_mc_type, net)
+        # ERP-DEV-066: what was entered, else the Silver Articles default.
+        sale_wst, sale_wst_type = charges.default_sale_wastage(
+            ptype.name if ptype else None, pv, pc["wastage"], pc["wastage_type"])
         p = Product(
             branch_id=branch_id, created_by=actor_user_id, updated_by=actor_user_id,
             tag_number=f"__pending__{req.purchase_item_id}_{len(created)}_{dt.datetime.now().timestamp()}",
@@ -612,7 +617,8 @@ async def _tag_items(
             mc=pc["mc"], mc_type=pc["mc_type"], net_mc=pc["net_mc"],
             sale_mc=sale_mc, sale_mc_type=sale_mc_type, net_sale_mc=net_sale_mc,
             wastage=pc["wastage"], wastage_type=pc["wastage_type"],
-            sale_wastage=charges.w3(item.sale_wastage), sale_wastage_type=item.sale_wastage_type,
+            sale_wastage=charges.w3(sale_wst if item.sale_wastage is None else item.sale_wastage),
+            sale_wastage_type=item.sale_wastage_type or sale_wst_type,
             hm_charge=_ZERO, hm_tax_pct=_ZERO, hm_with_tax=_ZERO,
             huid="", rfid_tag_number="",
             is_stone_product=req.is_stone_product,

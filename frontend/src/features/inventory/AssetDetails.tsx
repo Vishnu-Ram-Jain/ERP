@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { Card, Descriptions, Empty, Table, Tag, Typography } from "antd";
+import { Link } from "react-router-dom";
 import dayjs from "dayjs";
 import { BRAND } from "@/theme";
 import { escapeHtml } from "@/core/html";
@@ -46,7 +47,11 @@ const pieceWt = (p: Product, v?: string) => (p.transaction_type === "piece" ? "â
 /** Read-only asset / tag details. Never editable. */
 export function AssetDetails({ p }: { p: Product }) {
   // Purchase Value is internal cost (sale:view_cost); the server also leaves it out.
-  const showCost = useAuth().can("sale:view_cost");
+  const { can } = useAuth();
+  const showCost = can("sale:view_cost");
+  // ERP-DEV-073: Purchase ID opens the purchase for users who may view purchases.
+  const purchaseRef = p.purchase_id && p.receipt_number && can("purchase:read")
+    ? <Link to={`/dealers-purchase/${p.purchase_id}/edit`}>{p.receipt_number}</Link> : txt(p.receipt_number);
   const byPiece = p.transaction_type === "piece";
   const desc = (items: { key: string; label: string; children: ReactNode }[]) => (
     <div style={{ overflowX: "auto" }}>
@@ -97,7 +102,7 @@ export function AssetDetails({ p }: { p: Product }) {
       <Group title="Identification">
         {desc([
           item("Tag Number", <b>{p.tag_number}</b>),
-          item("Purchase ID", txt(p.receipt_number)),
+          item("Purchase ID", purchaseRef),
           item("Inventory ID", p.id),
           item("Inward Date", d(p.inward_date)),
           item("Created By", txt(p.added_by_name)),

@@ -57,6 +57,23 @@ def purchase_charges(line, gross) -> dict:
     return {"mc": mc, "mc_type": mc_type, "net_mc": net_mc, "wastage": wastage, "wastage_type": wst_type}
 
 
+SILVER_ARTICLES = "Silver Articles"
+
+
+def default_sale_wastage(product_type_name: str | None, purity, wastage, wastage_type: str) -> tuple[Decimal, str]:
+    """ERP-DEV-066 (owner 2026-12-12): the Sale Wastage a piece gets at tagging when none is
+    entered. Silver Articles: Sale Wst Type = the purchase Wst Type, and with a % purchase
+    wastage above 0, Sale Wastage = max(0, 100 - purity - purchase wastage) (the purity
+    points that make the piece up to fine silver). Otherwise 0 (and type % for other
+    Product Types). Always editable; a piece already tagged is never changed."""
+    if (product_type_name or "").strip().lower() != SILVER_ARTICLES.lower():
+        return _ZERO, "%"
+    w = Decimal(wastage or 0)
+    if wastage_type == "%" and w > 0:
+        return w3(max(_ZERO, _HUNDRED - Decimal(purity or 0) - w)), "%"
+    return _ZERO, wastage_type if wastage_type in SALE_WASTAGE_TYPES else "%"
+
+
 def wastage_grams(wastage, wastage_type: str, net) -> Decimal:
     w = Decimal(wastage or 0)
     n = w3(net)

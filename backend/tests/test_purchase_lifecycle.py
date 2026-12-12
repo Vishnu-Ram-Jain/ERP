@@ -8,6 +8,8 @@ import uuid
 
 import pytest
 
+from tests.test_purchase_transaction_type import credit_consistent
+
 from tests._required import dealer_required, subcategory_by_category
 from tests._idem import tag_headers
 
@@ -87,7 +89,7 @@ def _amend_body(detail, **header):
     } for it in detail["items"]]
     body.update(reason="Correction as per dealer bill")
     body.update(header)
-    return body
+    return credit_consistent(body, header)
 
 
 async def _tag(client, h, detail, line_idx, n, gross="5"):
