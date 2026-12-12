@@ -211,7 +211,7 @@ async def test_refusals_and_atomic_rollback(client, admin_token):
         "dealer_id": other, "direction": "receive", "allocations": [sale(theirs["id"], value_by_money=10)],
         "payments": [cash(10)]})).json()["message"]
     assert "is cancelled" in msg
-    assert await reconciled(theirs["id"])
+    assert await reconciled(theirs["id"]) and await _postings(theirs["id"]) == (0, 0, 0)
     r = await collect(client, h, s["id"], [{"mode": "Cash", "amount": "10"}])
     assert r.status_code == 409 and "Dealer Transactions" in r.json()["message"]
 
@@ -300,6 +300,24 @@ async def test_bill_edit_and_cancel_are_refused_while_settled(client, admin_toke
 
 
 # ------------------------------------------------------------------ concurrency, idempotency, permissions
+async def _postings(sale_id) -> tuple[int, int, int]:
+    """(allocations of active transactions, all allocations ever written, open dt_post entries)
+    for a bill: proves no duplicate allocation or ledger posting survives a race."""
+    async with engine.connect() as conn:
+        active = (await conn.execute(text(
+            "SELECT COUNT(*) FROM dealer_transaction_allocations a JOIN dealer_transactions t "
+            "ON t.id = a.transaction_id AND a.version = t.version AND t.status = 'active' WHERE a.sale_id=:i"),
+            {"i": sale_id})).scalar_one()
+        written = (await conn.execute(text(
+            "SELECT COUNT(*) FROM dealer_transaction_allocations WHERE sale_id=:i"), {"i": sale_id})).scalar_one()
+        posted = (await conn.execute(text(
+            "SELECT COUNT(*) FROM dealer_ledger_entries e JOIN dealer_transaction_allocations a "
+            "ON a.ledger_entry_id = e.id WHERE a.sale_id=:i AND e.operation='dt_post' "
+            "AND NOT EXISTS (SELECT 1 FROM dealer_ledger_entries r WHERE r.reverses_id = e.id)"),
+            {"i": sale_id})).scalar_one()
+    return int(active), int(written), int(posted)
+
+
 async def test_concurrent_settlements_and_bill_cancel(client, admin_token):
     h = _h(admin_token)
     dealer = await _dealer(client, h)
@@ -308,6 +326,7 @@ async def test_concurrent_settlements_and_bill_cancel(client, admin_token):
                                      for _ in range(2)))
     assert sorted(r.status_code for r in results) == [201, 422]
     assert money_of(await detail(client, h, s["id"])) == ("300.00", "700.00", "partly_paid")
+    assert await _postings(s["id"]) == (1, 1, 1)      # the losing request wrote nothing
 
     s2 = await dealer_bill(client, h, dealer)
     t_res, c_res = await asyncio.gather(
@@ -317,8 +336,10 @@ async def test_concurrent_settlements_and_bill_cancel(client, admin_token):
     b = await detail(client, h, s2["id"])
     if b["status"] == "cancelled":
         assert t_res.status_code == 422 and b["dealer_settlements"] == []
+        assert await _postings(s2["id"]) == (0, 0, 0)
     else:
         assert c_res.status_code == 409 and b["dealer_settled"] == "100.00"
+        assert await _postings(s2["id"]) == (1, 1, 1)
     assert await reconciled(s["id"]) and await reconciled(s2["id"])
 
 
