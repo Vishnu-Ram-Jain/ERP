@@ -5,7 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.auth.deps import require_permission
 from app.common.list_query import MAX_PAGE_SIZE, ListParams
 from app.core.database import get_session
-from app.modules.customers import service
+from app.modules.customers import financials, service
 from app.modules.customers.schemas import (
     CustomerCreate,
     CustomerDetail,
@@ -83,6 +83,7 @@ async def list_customers(
     items, total = await service.list_customers(
         session, params, active_only=active, chit_only=chit_only, filters=filters
     )
+    await financials.apply(session, items)
     return PagedCustomers(items=items, total=total, page=page, page_size=page_size)
 
 
@@ -93,7 +94,7 @@ async def get_customer(
     _: User = Depends(CAN_READ),
 ):
     cust = await service.get_customer(session, customer_id)
-    return CustomerDetail.model_validate(cust)
+    return (await financials.apply(session, [CustomerDetail.model_validate(cust)]))[0]
 
 
 @router.get("/{customer_id}/referrals", response_model=ReferralDetail)
@@ -113,7 +114,7 @@ async def create_customer(
     user: User = Depends(CAN_CREATE),
 ):
     cust = await service.create_customer(session, body, user.id, reveal=_can_read_customers(user))
-    return CustomerDetail.model_validate(cust)
+    return (await financials.apply(session, [CustomerDetail.model_validate(cust)]))[0]
 
 
 @router.put("/{customer_id}", response_model=CustomerDetail)
@@ -124,7 +125,7 @@ async def update_customer(
     user: User = Depends(CAN_UPDATE),
 ):
     cust = await service.update_customer(session, customer_id, body, user.id, reveal=_can_read_customers(user))
-    return CustomerDetail.model_validate(cust)
+    return (await financials.apply(session, [CustomerDetail.model_validate(cust)]))[0]
 
 
 @router.patch("/{customer_id}/active", response_model=CustomerListRow)
@@ -135,7 +136,7 @@ async def set_active(
     user: User = Depends(CAN_UPDATE),
 ):
     cust = await service.set_active(session, customer_id, body.is_active, user.id)
-    return CustomerListRow.model_validate(cust)
+    return (await financials.apply(session, [CustomerListRow.model_validate(cust)]))[0]
 
 
 @router.delete("/{customer_id}", status_code=204)

@@ -37,12 +37,19 @@ import { PurchaseListPage } from "@/features/purchases/PurchaseListPage";
 import { PurchaseFormPage } from "@/features/purchases/PurchaseFormPage";
 import { DealerTransactionListPage } from "@/features/dealerTransactions/DealerTransactionListPage";
 import { DealerTransactionFormPage } from "@/features/dealerTransactions/DealerTransactionFormPage";
+import { SalesListPage } from "@/features/sales/SalesListPage";
+import { AddSalePage } from "@/features/sales/AddSalePage";
+import { SaleViewPage } from "@/features/sales/SaleViewPage";
+import { SalePrintPage } from "@/features/sales/SalePrintPage";
+import { BillPrintSettingsPage } from "@/features/sales/BillPrintSettingsPage";
 
 export default function App() {
   return (
     <Routes>
       <Route path="/login" element={<LoginPage />} />
       <Route element={<ProtectedRoute />}>
+        {/* The printable invoice: no menu, sized for A4 / A5. */}
+        <Route path="/sales/:id/print" element={<SalePrintPage />} />
         <Route element={<AppLayout />}>
           <Route path="/" element={<DashboardPage />} />
           <Route path="/metal-rates" element={<RateEntryPage />} />
@@ -67,6 +74,15 @@ export default function App() {
           <Route path="/dealers-transaction/add" element={<DealerTransactionFormPage />} />
           <Route path="/dealers-transaction/:id" element={<DealerTransactionFormPage />} />
           <Route path="/dealers-transaction/:id/edit" element={<DealerTransactionFormPage />} />
+
+          {/* Sales (Stage 3) */}
+          <Route path="/sales" element={<SalesListPage />} />
+          <Route path="/sales/add" element={<AddSalePage />} />
+          <Route path="/sales/sold-items" element={<ComingSoonPage title="Sold Items" />} />
+          <Route path="/sales/pending-payments" element={<ComingSoonPage title="Pending Payments" />} />
+          <Route path="/sales/old-silver-process" element={<ComingSoonPage title="Old Silver Process" />} />
+          <Route path="/sales/:id" element={<SaleViewPage />} />
+          <Route path="/settings/bill-print" element={<BillPrintSettingsPage />} />
 
           {/* Products / Meta Data */}
           <Route path="/products/meta/product-type" element={<ProductTypePage />} />

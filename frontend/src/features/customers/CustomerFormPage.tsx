@@ -25,6 +25,7 @@ import { LOOKUP } from "@/features/lookups/api";
 import { useCreateCustomer, useCustomer, useMobileCheck, useUpdateCustomer } from "./api";
 import { isCheckableMobile, mobileTakenMessage } from "./mobile";
 import { useDebouncedValue } from "@/core/useDebouncedValue";
+import { isValidGstin, normaliseGstin } from "@/features/sales/saleRules";
 
 const { Title } = Typography;
 
@@ -195,6 +196,19 @@ export function CustomerFormPage() {
             <Col xs={24} md={6}>
               <Form.Item name="home_country" label="Home Country">
                 <Input />
+              </Form.Item>
+            </Col>
+            <Col xs={24} md={6}>
+              <Form.Item
+                name="gstin"
+                label="GSTIN"
+                normalize={(v: string) => normaliseGstin(v ?? "")}
+                rules={[{
+                  validator: (_r, v: string) => (!v || isValidGstin(v) ? Promise.resolve()
+                    : Promise.reject(new Error("Enter a valid 15-character GSTIN, e.g. 36ABCDE1234F1Z5"))),
+                }]}
+              >
+                <Input placeholder="Optional (B2B bills)" maxLength={15} />
               </Form.Item>
             </Col>
             <Col xs={24} md={8}>

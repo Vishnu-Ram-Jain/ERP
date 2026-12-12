@@ -22,7 +22,7 @@ from app.rbac.models import User
 
 _SCALAR_FIELDS = [
     "name", "mobile", "email", "customer_type_id", "is_chit_customer",
-    "address", "pincode", "city", "state", "district", "home_country",
+    "address", "pincode", "gstin", "city", "state", "district", "home_country",
     "id_proof", "dob", "anniversary_date", "religion_id", "crm_status_id",
     "is_active", "enquiry_source_id", "enroll_date", "referred_by_id",
     "referrer_name", "referrer_mobile", "referral_count", "referral_points",

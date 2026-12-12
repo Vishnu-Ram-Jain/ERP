@@ -1,0 +1,479 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import {
+  Alert, App, Button, Card, Checkbox, Col, DatePicker, Form, Input, InputNumber, Modal, Row, Segmented, Select, Space,
+  Table, Tag, Tooltip, Typography,
+} from "antd";
+import { DeleteOutlined, PlusOutlined, PrinterOutlined, SaveOutlined, ScanOutlined, UserAddOutlined } from "@ant-design/icons";
+import dayjs from "dayjs";
+import { useQuery } from "@tanstack/react-query";
+import { useAuth } from "@/core/auth";
+import { errorMessage } from "@/core/api";
+import { fetchCustomersPage, useCreateCustomer, type Customer } from "@/features/customers/api";
+import { useDealerPicker } from "@/features/dealerTransactions/api";
+import { newIdempotencyKey } from "@/features/inventory/api";
+import { useCategoryOptions, useSubcategoryOptions } from "@/features/products/api";
+import { fetchSellable, useCreateSale, useCustomerBalance, useSaleContext, type SellablePiece } from "./api";
+import {
+  CUSTOMER_BALANCE, MONEY_MODES, defaultExchangeRate, exchangeRow, formatMg, formatPaise, isValidGstin, lineDiscount,
+  markup, normaliseGstin, paise, paymentProblems, PAYOUT_MODES, defaultDueDate, dueDateProblem, paymentStatus, priceLine, totals, type DiscountMode, type PaymentRow,
+  type Supply,
+} from "./saleRules";
+import { customerBalanceText } from "./CustomerSalesTabs";
+import { fmtMoney } from "./SalesListPage";
+
+const L = ({ children }: { children: React.ReactNode }) => <div style={{ fontSize: 12, color: "#64748b", marginBottom: 4 }}>{children}</div>;
+const rs = (p: number) => `₹${fmtMoney(formatPaise(p))}`;
+
+interface Line { piece: SellablePiece; delivered: boolean; discount_type: "pct" | "amount"; discount_value: string }
+interface ExRow {
+  category_id: number | null; subcategory_id: number | null; gross_wt: string; less_wt: string;
+  purity_pct: string; rate_per_g: string; rateTouched: boolean;
+}
+const EMPTY_EX: ExRow = { category_id: null, subcategory_id: null, gross_wt: "", less_wt: "", purity_pct: "", rate_per_g: "", rateTouched: false };
+type Party = { id: number; name: string; mobile: string; gstin: string };
+
+/** /sales/add: a new bill. The server prices it again; its figures are the ones saved. */
+export function AddSalePage() {
+  const navigate = useNavigate();
+  const { can } = useAuth();
+  const { message, modal } = App.useApp();
+  const [billDate, setBillDate] = useState(dayjs().format("YYYY-MM-DD"));
+  const [partyType, setPartyType] = useState<"customer" | "dealer">("customer");
+  const [customer, setCustomer] = useState<Party | null>(null);
+  const [dealerId, setDealerId] = useState<number | null>(null);
+  const [b2b, setB2b] = useState(false);
+  const [buyerGstin, setBuyerGstin] = useState("");
+  const [supply, setSupply] = useState<Supply>("intra");
+  const [silverRate, setSilverRate] = useState("");
+  const [rateTouched, setRateTouched] = useState(false);
+  const [lines, setLines] = useState<Line[]>([]);
+  const [scan, setScan] = useState("");
+  const [scanning, setScanning] = useState(false);
+  const [exchange, setExchange] = useState<ExRow[]>([]);
+  const [mode, setMode] = useState<DiscountMode>("none");
+  const [discountPct, setDiscountPct] = useState("");
+  const [finalAmount, setFinalAmount] = useState("");
+  const [payments, setPayments] = useState<PaymentRow[]>([]);
+  const [remark, setRemark] = useState("");
+  // Owner 2026-12-12: a Due Date for an amount left due (default bill date + 30), and the
+  // choice of how an exchange excess is settled (credited to the account, or paid out).
+  const [dueDate, setDueDate] = useState<string | null>(null);
+  const [excessSettlement, setExcessSettlement] = useState<"credit" | "cash">("credit");
+  const [payoutMode, setPayoutMode] = useState<string>("Cash");
+  const [newCustomerOpen, setNewCustomerOpen] = useState(false);
+  const keyRef = useRef(newIdempotencyKey());
+  const create = useCreateSale();
+  const ctx = useSaleContext(billDate);
+  const dealers = useDealerPicker();
+  const categories = useCategoryOptions();
+  const subcategories = useSubcategoryOptions();
+  const partyId = partyType === "customer" ? customer?.id ?? null : dealerId;
+  const balance = useCustomerBalance(partyType === "customer" ? customer?.id ?? null : null);
+  const availableCredit = paise(balance.data?.available_credit ?? "0");
+
+  // Silver Rate default: the bill date's 99.9 rate (editable; never an older day's).
+  useEffect(() => {
+    if (!rateTouched) setSilverRate(ctx.data?.silver_rate ?? "");
+  }, [ctx.data?.silver_rate, rateTouched]);
+  // Exchange Rate/g follows the Silver Rate until it is typed over.
+  useEffect(() => {
+    setExchange((rows) => rows.map((r) => (r.rateTouched ? r : { ...r, rate_per_g: rateFor(silverRate, r.purity_pct) })));
+  }, [silverRate]);
+
+  const taxes = supply === "inter" ? ctx.data?.inter : ctx.data?.intra;
+  const rates = { cgst: taxes?.cgst ?? "0", sgst: taxes?.sgst ?? "0", igst: taxes?.igst ?? "0" };
+  const priced = lines.map((l) => priceLine(l.piece, silverRate));
+  const values = priced.map((p) => (p.ok ? p.price.saleValue : 0));
+  const discounts = lines.map((l, i) => (mode === "line" ? lineDiscount(values[i], l.discount_type, l.discount_value) : { ok: true as const, amount: 0 }));
+  const exRows = exchange.map((r) => exchangeRow(r));
+  const exchangeTotal = exRows.reduce((s, r) => s + (r.ok ? r.value : 0), 0);
+  const t = totals(values, discounts.map((d) => (d.ok ? d.amount : 0)), { mode, rates, discountPct, finalAmount, exchange: exchangeTotal });
+  const tot = t.ok ? t.totals : null;
+  const payTotal = payments.reduce((s, p) => s + (paise(p.amount) || 0), 0);
+  const dueNow = tot ? Math.max(tot.netPayable - payTotal, 0) : 0;
+  const effectiveDueDate = dueDate ?? defaultDueDate(billDate);   // follows the bill date until chosen
+  const payProblems = tot ? paymentProblems(payments, tot.netPayable, { partyType, availableCredit }) : [];
+  const costVisible = lines.some((l) => l.piece.cost_visible);
+  const modes = [...MONEY_MODES, ...(partyType === "customer" && availableCredit > 0 ? [CUSTOMER_BALANCE] : [])];
+
+  function rateFor(rate: string, purity: string) {
+    const r = defaultExchangeRate(rate, purity);
+    return r == null ? "" : formatPaise(r);
+  }
+
+  async function addTag(raw: string) {
+    const tag = raw.trim();
+    if (!tag) return;
+    if (lines.some((l) => l.piece.tag_number.toUpperCase() === tag.toUpperCase())) {
+      message.warning(`${tag} is already on this bill.`);
+      setScan("");
+      return;
+    }
+    setScanning(true);
+    try {
+      const piece = await fetchSellable(tag);
+      setLines((ls) => [...ls, { piece, delivered: true, discount_type: "pct", discount_value: "" }]);
+      setScan("");
+    } catch (e) {
+      message.error(errorMessage(e));
+    } finally {
+      setScanning(false);
+    }
+  }
+
+  function check(): string | null {
+    if (!partyId) return partyType === "customer" ? "Select the customer." : "Select the dealer.";
+    if (!lines.length) return "Scan at least one piece.";
+    if (taxes?.error) return taxes.error;
+    const bad = priced.find((p) => !p.ok);
+    if (bad && !bad.ok) return bad.error;
+    const badDisc = discounts.find((d) => !d.ok);
+    if (badDisc && !badDisc.ok) return badDisc.error;
+    const badEx = exRows.findIndex((r) => !r.ok);
+    if (badEx >= 0) { const r = exRows[badEx]; return `Exchange row ${badEx + 1}: ${!r.ok ? r.error : ""}`; }
+    if (!t.ok) return t.error;
+    if (b2b && !isValidGstin(buyerGstin)) return "A B2B bill needs the buyer's valid 15-character GSTIN.";
+    if (payProblems.length) return payProblems[0];
+    const dueProblem = dueDateProblem(effectiveDueDate, billDate, dueNow);
+    if (dueProblem) return dueProblem;
+    if (tot && tot.exchangeExcess > 0 && excessSettlement === "cash" && !payoutMode) return "Choose how the exchange excess is paid out.";
+    return null;
+  }
+
+  function payload() {
+    return {
+      bill_date: billDate, party_type: partyType,
+      ...(partyType === "customer" ? { customer_id: customer?.id } : { dealer_id: dealerId }),
+      b2b, buyer_gstin: b2b ? normaliseGstin(buyerGstin) : "", supply,
+      silver_rate: paise(silverRate) > 0 ? silverRate : null,
+      discount_mode: mode,
+      discount_pct: mode === "percent" ? discountPct : null,
+      final_amount: mode === "final" ? finalAmount : null,
+      lines: lines.map((l) => ({
+        product_id: l.piece.product_id, delivered: l.delivered,
+        ...(mode === "line" ? { discount_type: l.discount_type, discount_value: l.discount_value || "0" } : {}),
+      })),
+      exchange: exchange.map((r) => ({
+        category_id: r.category_id, subcategory_id: r.subcategory_id, gross_wt: r.gross_wt,
+        less_wt: r.less_wt || "0", purity_pct: r.purity_pct, rate_per_g: r.rate_per_g || null,
+      })),
+      payments: payments.map((p) => ({ mode: p.mode, amount: p.amount, reference: p.reference })),
+      due_date: dueNow > 0 ? effectiveDueDate : null,
+      excess_settlement: excessSettlement,
+      excess_payout_mode: tot && tot.exchangeExcess > 0 && excessSettlement === "cash" ? payoutMode : "",
+      remark,
+    };
+  }
+
+  async function save(print: boolean) {
+    const problem = check();
+    if (problem) { message.error(problem); return; }
+    const due = dueNow;
+    const confirmText = due > 0
+      ? `${rs(due)} stays due (Due Date ${dayjs(effectiveDueDate).format("DD-MM-YYYY")}) and is posted to the ${partyType}'s balance.`
+      : "The bill is fully settled.";
+    const excessText = tot && tot.exchangeExcess > 0
+      ? (excessSettlement === "cash"
+        ? `The exchange excess ${rs(tot.exchangeExcess)} is paid to the ${partyType} by ${payoutMode}.`
+        : `The exchange excess ${rs(tot.exchangeExcess)} is credited to the ${partyType}'s account.`)
+      : null;
+    modal.confirm({
+      title: "Save this bill?",
+      content: <div><p>Bill Total {rs(tot!.billTotal)}, Net Payable {rs(tot!.netPayable)}, paid {rs(payTotal)}.</p><p>{confirmText}</p>{excessText && <p>{excessText}</p>}<p>The pieces are marked sold. A saved bill is not edited; it can only be cancelled.</p></div>,
+      okText: print ? "Save & Print" : "Save Bill",
+      onOk: async () => {
+        try {
+          const r = await create.mutateAsync({ payload: payload(), key: keyRef.current });
+          message.success(`Bill ${r.bill_no} saved${r.replayed ? " (already saved earlier)" : ""}`);
+          if (print) window.open(`/sales/${r.id}/print`, "_blank");
+          navigate(`/sales/${r.id}`);
+        } catch (e) {
+          message.error(errorMessage(e));
+        }
+      },
+    });
+  }
+
+  const lineColumns = [
+    { title: "#", width: 40, render: (_v: unknown, _l: Line, i: number) => i + 1 },
+    { title: "Tag", render: (_v: unknown, l: Line) => <div><b>{l.piece.tag_number}</b><div style={{ fontSize: 12, color: "#64748b" }}>{l.piece.item_name}</div></div> },
+    { title: "Category", render: (_v: unknown, l: Line) => `${l.piece.category_name} / ${l.piece.subcategory_name}` },
+    { title: "HSN", render: (_v: unknown, l: Line) => l.piece.hsn_code || <Tag color="red">None</Tag> },
+    { title: "Purity", render: (_v: unknown, l: Line) => l.piece.purity_label || l.piece.purity || "—" },
+    { title: "Net Wt", align: "right" as const, render: (_v: unknown, l: Line) => l.piece.transaction_type === "piece" ? `${l.piece.pcs} pcs` : Number(l.piece.net_wt).toFixed(3) },
+    { title: "Wastage", render: (_v: unknown, l: Line, i: number) => (priced[i].ok && priced[i].price.pricing === "calculated" ? `${l.piece.wastage} ${l.piece.wastage_type} (${formatMg(priced[i].price.wastageMg)} g)` : "—") },
+    { title: <Tooltip title="Today's Silver Rate at this piece's purity (Silver Rate x purity / 100), per gram">Rate/g (purity)</Tooltip>, align: "right" as const, render: (_v: unknown, _l: Line, i: number) => (priced[i].ok && priced[i].price.lineRate != null ? fmtMoney(formatPaise(priced[i].price.lineRate!)) : "—") },
+    { title: "Sale MC", align: "right" as const, render: (_v: unknown, l: Line, i: number) => (priced[i].ok && priced[i].price.pricing === "calculated" ? `${fmtMoney(formatPaise(priced[i].price.mc))} (${l.piece.sale_mc} ${l.piece.mc_type})` : "—") },
+    {
+      title: "Sale Value", align: "right" as const,
+      render: (_v: unknown, _l: Line, i: number) => {
+        const p = priced[i];
+        if (!p.ok) return <Tooltip title={p.error}><Tag color="red">Cannot price</Tag></Tooltip>;
+        return <div>{fmtMoney(formatPaise(p.price.saleValue))}<div style={{ fontSize: 11, color: "#94a3b8" }}>{p.price.pricing === "fixed" ? "Fixed price" : "Calculated"}</div></div>;
+      },
+    },
+    ...(mode === "line" ? [{
+      title: "Discount",
+      render: (_v: unknown, l: Line, i: number) => (
+        <Space.Compact>
+          <Select size="small" style={{ width: 58 }} value={l.discount_type} options={[{ value: "pct", label: "%" }, { value: "amount", label: "₹" }]}
+            onChange={(v) => setLines((ls) => ls.map((x, j) => (j === i ? { ...x, discount_type: v } : x)))} />
+          <Input size="small" style={{ width: 90 }} value={l.discount_value} status={discounts[i].ok ? undefined : "error"} placeholder="0"
+            onChange={(e) => setLines((ls) => ls.map((x, j) => (j === i ? { ...x, discount_value: e.target.value } : x)))} />
+        </Space.Compact>
+      ),
+    }] : []),
+    ...(costVisible ? [{
+      title: "Markup", align: "right" as const,
+      render: (_v: unknown, l: Line, i: number) => {
+        const m = markup(values[i] - (discounts[i].ok ? discounts[i].amount : 0), l.piece.purchase_value);
+        return m ? <span style={{ color: m.amount < 0 ? "#dc2626" : undefined }}>{fmtMoney(formatPaise(m.amount))} ({(m.pct / 100).toFixed(2)}%)</span> : <span style={{ color: "#94a3b8" }}>Not Available</span>;
+      },
+    }] : []),
+    {
+      title: "Delivered", width: 80,
+      render: (_v: unknown, l: Line, i: number) => <Checkbox checked={l.delivered} onChange={(e) => setLines((ls) => ls.map((x, j) => (j === i ? { ...x, delivered: e.target.checked } : x)))} />,
+    },
+    { title: "", width: 40, render: (_v: unknown, _l: Line, i: number) => <Button size="small" danger type="text" icon={<DeleteOutlined />} onClick={() => setLines((ls) => ls.filter((_x, j) => j !== i))} /> },
+  ];
+
+  const setEx = (i: number, patch: Partial<ExRow>) => setExchange((rows) => rows.map((r, j) => {
+    if (j !== i) return r;
+    const next = { ...r, ...patch };
+    if ("purity_pct" in patch && !next.rateTouched) next.rate_per_g = rateFor(silverRate, next.purity_pct);
+    return next;
+  }));
+
+  return (
+    <div>
+      <div style={{ marginBottom: 12 }}>
+        <Typography.Text type="secondary">Sales / Sales / Add Sale</Typography.Text>
+        <Typography.Title level={4} style={{ margin: "4px 0 0" }}>Add Sale</Typography.Title>
+      </div>
+
+      <Card size="small" style={{ marginBottom: 12 }}>
+        <Row gutter={[16, 12]}>
+          <Col xs={12} lg={4}>
+            <L>Bill Date</L>
+            <DatePicker style={{ width: "100%" }} format="DD-MM-YYYY" allowClear={false} value={dayjs(billDate)}
+              disabledDate={(d) => d.isAfter(dayjs(), "day")} onChange={(d) => d && setBillDate(d.format("YYYY-MM-DD"))} />
+          </Col>
+          <Col xs={12} lg={5}>
+            <L>Party Type</L>
+            <Segmented block value={partyType} options={[{ value: "customer", label: "Customer" }, { value: "dealer", label: "Dealer" }]}
+              onChange={(v) => { setPartyType(v as "customer" | "dealer"); setPayments([]); }} />
+          </Col>
+          <Col xs={24} lg={6}>
+            <L>{partyType === "customer" ? "Customer (name, mobile or code)" : "Dealer"}</L>
+            {partyType === "customer" ? (
+              <Space.Compact style={{ width: "100%" }}>
+                <CustomerPicker value={customer} onChange={(c) => { setCustomer(c); setBuyerGstin(c?.gstin ?? ""); setPayments([]); }} />
+                {can("customer:create") && <Tooltip title="New Customer"><Button icon={<UserAddOutlined />} onClick={() => setNewCustomerOpen(true)} /></Tooltip>}
+              </Space.Compact>
+            ) : (
+              <Select showSearch style={{ width: "100%" }} placeholder="Select dealer" value={dealerId ?? undefined} loading={dealers.isLoading}
+                optionFilterProp="label" onChange={(v) => setDealerId(v)}
+                options={(dealers.data ?? []).map((x) => ({ value: x.id, label: `${x.name} (${x.short_code}) ${x.contact_number}` }))} />
+            )}
+            {partyType === "customer" && customer && balance.data && (
+              <div style={{ fontSize: 12, marginTop: 4, color: Number(balance.data.balance) < 0 ? "#dc2626" : "#15803d" }}>
+                Balance: {customerBalanceText(balance.data.balance)}
+              </div>
+            )}
+          </Col>
+          <Col xs={12} lg={5}>
+            <L>Supply</L>
+            <Segmented block value={supply} options={[{ value: "intra", label: "Intra" }, { value: "inter", label: "Inter" }]} onChange={(v) => setSupply(v as Supply)} />
+            <div style={{ fontSize: 11, color: "#94a3b8", marginTop: 2 }}>{taxes?.labels.join(" + ")}</div>
+          </Col>
+          <Col xs={12} lg={4}>
+            <L>Silver Rate (99.9, ₹/g)</L>
+            <Input value={silverRate} placeholder={ctx.data && !ctx.data.silver_rate ? "No rate for this date" : ""}
+              onChange={(e) => { setRateTouched(true); setSilverRate(e.target.value); }} />
+          </Col>
+          <Col xs={24} lg={8}>
+            <Space>
+              <Checkbox checked={b2b} onChange={(e) => setB2b(e.target.checked)}>B2B (buyer's GSTIN on the bill)</Checkbox>
+              {b2b && <Input style={{ width: 200 }} placeholder="Buyer GSTIN" value={buyerGstin} maxLength={15}
+                status={buyerGstin && !isValidGstin(buyerGstin) ? "error" : undefined} onChange={(e) => setBuyerGstin(normaliseGstin(e.target.value))} />}
+            </Space>
+          </Col>
+        </Row>
+        {taxes?.error && <Alert style={{ marginTop: 12 }} type="error" showIcon message={taxes.error} />}
+      </Card>
+
+      <Card size="small" title="Items" style={{ marginBottom: 12 }}
+        extra={
+          <Input.Search style={{ width: 320 }} prefix={<ScanOutlined />} placeholder="Scan or type the Tag Number" enterButton="Add" loading={scanning}
+            value={scan} onChange={(e) => setScan(e.target.value)} onSearch={addTag} />
+        }>
+        <Table<Line> rowKey={(l) => l.piece.product_id} size="small" pagination={false} dataSource={lines} columns={lineColumns} scroll={{ x: true }} />
+      </Card>
+
+      <Card size="small" title="Old Silver Exchange" style={{ marginBottom: 12 }}
+        extra={<Button size="small" icon={<PlusOutlined />} onClick={() => setExchange((r) => [...r, { ...EMPTY_EX }])}>Add Row</Button>}>
+        {exchange.length === 0 ? <Typography.Text type="secondary">No old silver taken in.</Typography.Text> : (
+          <Table<ExRow> rowKey={(_r) => exchange.indexOf(_r)} size="small" pagination={false} dataSource={exchange} scroll={{ x: true }}
+            columns={[
+              { title: "Category", render: (_v, r, i) => <Select size="small" style={{ width: 140 }} allowClear value={r.category_id ?? undefined} options={(categories.data ?? []).map((c) => ({ value: c.id, label: c.name }))} onChange={(v) => setEx(i, { category_id: v ?? null, subcategory_id: null })} /> },
+              { title: "Subcategory", render: (_v, r, i) => <Select size="small" style={{ width: 140 }} allowClear value={r.subcategory_id ?? undefined} options={(subcategories.data ?? []).filter((s) => !r.category_id || s.category?.id === r.category_id).map((s) => ({ value: s.id, label: s.name }))} onChange={(v) => setEx(i, { subcategory_id: v ?? null })} /> },
+              { title: "Gross Wt", render: (_v, r, i) => <Input size="small" style={{ width: 80 }} value={r.gross_wt} onChange={(e) => setEx(i, { gross_wt: e.target.value })} /> },
+              { title: "Less Wt", render: (_v, r, i) => <Input size="small" style={{ width: 80 }} value={r.less_wt} placeholder="0" onChange={(e) => setEx(i, { less_wt: e.target.value })} /> },
+              { title: "Purity %", render: (_v, r, i) => <Input size="small" style={{ width: 70 }} value={r.purity_pct} onChange={(e) => setEx(i, { purity_pct: e.target.value })} /> },
+              { title: "Rate/g", render: (_v, r, i) => <Input size="small" style={{ width: 90 }} value={r.rate_per_g} onChange={(e) => setEx(i, { rate_per_g: e.target.value, rateTouched: true })} /> },
+              { title: "Net / Pure (g)", align: "right", render: (_v, _r, i) => { const x = exRows[i]; return x.ok ? `${formatMg(x.netMg)} / ${formatMg(x.pureMg)}` : "—"; } },
+              { title: "Value", align: "right", render: (_v, _r, i) => { const x = exRows[i]; return x.ok ? fmtMoney(formatPaise(x.value)) : <Tooltip title={x.error}><Tag color="red">Check</Tag></Tooltip>; } },
+              { title: "", width: 40, render: (_v, _r, i) => <Button size="small" danger type="text" icon={<DeleteOutlined />} onClick={() => setExchange((rows) => rows.filter((_x, j) => j !== i))} /> },
+            ]} />
+        )}
+      </Card>
+
+      <Row gutter={12}>
+        <Col xs={24} lg={14}>
+          <Card size="small" title="Discount" style={{ marginBottom: 12 }}>
+            <Space wrap>
+              <Segmented value={mode} onChange={(v) => setMode(v as DiscountMode)}
+                options={[{ value: "none", label: "None" }, { value: "line", label: "Per line" }, { value: "percent", label: "Bill %" }, { value: "final", label: "Final Amount" }]} />
+              {mode === "percent" && <InputNumber style={{ width: 120 }} min={0} max={100} addonAfter="%" value={discountPct === "" ? null : Number(discountPct)} onChange={(v) => setDiscountPct(v == null ? "" : String(v))} />}
+              {mode === "final" && <Input style={{ width: 170 }} prefix="₹" placeholder="GST-inclusive total" value={finalAmount} onChange={(e) => setFinalAmount(e.target.value)} />}
+            </Space>
+            {mode === "final" && <div style={{ fontSize: 12, color: "#64748b", marginTop: 6 }}>The bill ends exactly at this amount; GST is worked back from it. It can only give a discount.</div>}
+          </Card>
+
+          <Card size="small" title="Payments" style={{ marginBottom: 12 }}
+            extra={<Button size="small" icon={<PlusOutlined />} disabled={!tot || tot.netPayable <= 0}
+              onClick={() => setPayments((p) => [...p, { mode: modes.find((m) => !p.some((x) => x.mode === m)) ?? "", amount: tot ? formatPaise(Math.max(tot.netPayable - payTotal, 0)) : "", reference: "" }])}>Add Payment</Button>}>
+            {payments.length === 0 && <Typography.Text type="secondary">Nothing received yet: the Net Payable stays due on the {partyType}'s balance.</Typography.Text>}
+            {payments.map((p, i) => (
+              <Space key={i} style={{ display: "flex", marginBottom: 6 }} wrap>
+                <Select style={{ width: 170 }} value={p.mode || undefined} placeholder="Mode" options={modes.map((m) => ({ value: m, label: m === CUSTOMER_BALANCE ? `${m} (${rs(availableCredit)})` : m }))}
+                  onChange={(v) => setPayments((ps) => ps.map((x, j) => (j === i ? { ...x, mode: v } : x)))} />
+                <Input style={{ width: 140 }} prefix="₹" value={p.amount} onChange={(e) => setPayments((ps) => ps.map((x, j) => (j === i ? { ...x, amount: e.target.value } : x)))} />
+                <Input style={{ width: 180 }} placeholder="Reference (optional)" maxLength={60} value={p.reference} onChange={(e) => setPayments((ps) => ps.map((x, j) => (j === i ? { ...x, reference: e.target.value } : x)))} />
+                <Button danger type="text" icon={<DeleteOutlined />} onClick={() => setPayments((ps) => ps.filter((_x, j) => j !== i))} />
+              </Space>
+            ))}
+            {payProblems.map((m) => <Alert key={m} type="warning" showIcon message={m} style={{ marginTop: 6 }} />)}
+          </Card>
+
+          <Card size="small" title="Remark"><Input.TextArea rows={2} maxLength={500} value={remark} onChange={(e) => setRemark(e.target.value)} /></Card>
+        </Col>
+        <Col xs={24} lg={10}>
+          <Card size="small" title="Totals">
+            {!t.ok && lines.length > 0 && <Alert type="error" showIcon message={t.error} style={{ marginBottom: 8 }} />}
+            {tot && (
+              <table style={{ width: "100%", fontSize: 14 }}>
+                <tbody>
+                  <TotalRow label="Subtotal" value={tot.subtotal} />
+                  {tot.lineDiscount > 0 && <TotalRow label="Line discounts" value={-tot.lineDiscount} />}
+                  {tot.billDiscount !== 0 && <TotalRow label={mode === "final" ? "Discount (to Final Amount)" : "Bill discount"} value={-tot.billDiscount} />}
+                  <TotalRow label="Taxable value" value={tot.taxable} />
+                  {supply === "intra" ? (<>
+                    <TotalRow label={`CGST ${Number(rates.cgst)}%`} value={tot.cgst} />
+                    <TotalRow label={`SGST ${Number(rates.sgst)}%`} value={tot.sgst} />
+                  </>) : <TotalRow label={`IGST ${Number(rates.igst)}%`} value={tot.igst} />}
+                  <TotalRow label="Bill Total" value={tot.billTotal} strong />
+                  {tot.exchange > 0 && <TotalRow label="Less: Old silver" value={-tot.exchange} />}
+                  <TotalRow label="Net Payable" value={tot.netPayable} strong />
+                  {tot.exchangeExcess > 0 && <TotalRow label={excessSettlement === "cash" ? `Exchange excess → paid out (${payoutMode})` : "Exchange excess → credit"} value={tot.exchangeExcess} />}
+                  <TotalRow label="Paid now" value={payTotal} />
+                  <TotalRow label="Due" value={Math.max(tot.netPayable - payTotal, 0)} strong />
+                </tbody>
+              </table>
+            )}
+            {tot && tot.exchangeExcess > 0 && (
+              <div style={{ marginTop: 10 }}>
+                <L>The old silver is worth more than the bill: the excess {rs(tot.exchangeExcess)} is</L>
+                <Space wrap>
+                  <Segmented value={excessSettlement} onChange={(v) => setExcessSettlement(v as "credit" | "cash")}
+                    options={[{ value: "credit", label: `Credited to the ${partyType}'s account` }, { value: "cash", label: "Paid out now" }]} />
+                  {excessSettlement === "cash" && <Select style={{ width: 150 }} value={payoutMode} onChange={setPayoutMode}
+                    options={PAYOUT_MODES.map((m) => ({ value: m, label: m }))} />}
+                </Space>
+              </div>
+            )}
+            {tot && dueNow > 0 && (
+              <div style={{ marginTop: 10 }}>
+                <L>Due Date * (for the {rs(dueNow)} left due)</L>
+                <DatePicker format="DD-MM-YYYY" allowClear={false} value={effectiveDueDate ? dayjs(effectiveDueDate) : null}
+                  disabledDate={(d) => d.format("YYYY-MM-DD") < billDate}
+                  onChange={(d) => setDueDate(d ? d.format("YYYY-MM-DD") : null)} />
+              </div>
+            )}
+            {tot && <div style={{ marginTop: 8 }}>Payment: <Tag>{({ paid: "Paid", partly_paid: "Partly Paid", unpaid: "Unpaid" })[paymentStatus(tot.netPayable, payTotal)]}</Tag></div>}
+            <Space style={{ marginTop: 16 }} wrap>
+              <Button onClick={() => navigate("/sales")}>Cancel</Button>
+              <Button type="primary" icon={<SaveOutlined />} loading={create.isPending} onClick={() => save(false)}>Save Bill</Button>
+              <Button icon={<PrinterOutlined />} loading={create.isPending} onClick={() => save(true)}>Save & Print</Button>
+            </Space>
+          </Card>
+        </Col>
+      </Row>
+
+      <NewCustomerModal open={newCustomerOpen} onClose={() => setNewCustomerOpen(false)}
+        onCreated={(c) => { setCustomer(c); setBuyerGstin(c.gstin); setNewCustomerOpen(false); }} />
+    </div>
+  );
+}
+
+function TotalRow({ label, value, strong }: { label: string; value: number; strong?: boolean }) {
+  return (
+    <tr style={{ fontWeight: strong ? 700 : 400 }}>
+      <td style={{ padding: "3px 0" }}>{label}</td>
+      <td style={{ textAlign: "right" }}>{value < 0 ? "− " : ""}{rs(Math.abs(value))}</td>
+    </tr>
+  );
+}
+
+const toParty = (c: Customer): Party => ({ id: c.id, name: c.name, mobile: c.mobile, gstin: c.gstin ?? "" });
+
+function CustomerPicker({ value, onChange }: { value: Party | null; onChange: (c: Party | null) => void }) {
+  const [term, setTerm] = useState("");
+  const { data, isFetching } = useQuery({
+    queryKey: ["customer-picker", term],
+    queryFn: () => fetchCustomersPage({ search: term || undefined, page: 1, pageSize: 20 }),
+    enabled: term.trim().length >= 2,
+    staleTime: 30_000,
+  });
+  const options = useMemo(() => {
+    const items = (data?.items ?? []).map(toParty);
+    if (value && !items.some((x) => x.id === value.id)) items.unshift(value);
+    return items;
+  }, [data, value]);
+  return (
+    <Select showSearch allowClear style={{ width: "100%" }} placeholder="Type 2+ letters of name, mobile or code" filterOption={false}
+      loading={isFetching} value={value?.id} onSearch={setTerm} onClear={() => onChange(null)}
+      notFoundContent={term.trim().length < 2 ? "Type to search" : "No customer found"}
+      onChange={(id) => onChange(options.find((x) => x.id === id) ?? null)}
+      options={options.map((c) => ({ value: c.id, label: `${c.name} · ${c.mobile}` }))} />
+  );
+}
+
+function NewCustomerModal({ open, onClose, onCreated }: { open: boolean; onClose: () => void; onCreated: (c: Party) => void }) {
+  const [form] = Form.useForm();
+  const create = useCreateCustomer();
+  const { message } = App.useApp();
+  async function submit() {
+    const v = await form.validateFields();
+    try {
+      const c = await create.mutateAsync({ ...v, gstin: normaliseGstin(v.gstin ?? "") });
+      message.success(`Customer ${c.name} added`);
+      form.resetFields();
+      onCreated(toParty(c));
+    } catch (e) { message.error(errorMessage(e)); }
+  }
+  return (
+    <Modal open={open} title="New Customer" onCancel={onClose} onOk={submit} okText="Add Customer" confirmLoading={create.isPending} destroyOnClose>
+      <Form form={form} layout="vertical">
+        <Form.Item name="name" label="Name" rules={[{ required: true, whitespace: true }]}><Input /></Form.Item>
+        <Form.Item name="mobile" label="Mobile" rules={[{ required: true, pattern: /^\+?[0-9 ]{10,15}$/, message: "Enter a 10-digit mobile number" }]}><Input /></Form.Item>
+        <Form.Item name="pincode" label="Pincode" rules={[{ required: true, pattern: /^\d{6}$/, message: "Enter a 6-digit pincode" }]}><Input /></Form.Item>
+        <Form.Item name="address" label="Address"><Input.TextArea rows={2} /></Form.Item>
+        <Form.Item name="gstin" label="GSTIN" rules={[{ validator: (_r, v: string) => (!v || isValidGstin(v) ? Promise.resolve() : Promise.reject(new Error("Enter a valid 15-character GSTIN"))) }]}>
+          <Input maxLength={15} placeholder="Optional" />
+        </Form.Item>
+      </Form>
+    </Modal>
+  );
+}

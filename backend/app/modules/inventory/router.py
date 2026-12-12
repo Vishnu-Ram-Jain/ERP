@@ -54,8 +54,8 @@ async def list_inventory(
     sort_dir: str = Query("desc", pattern="^(asc|desc)$"),
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=MAX_PAGE_SIZE),
-    # "in_stock" (default), "reversed", "voided", or "all".
-    status: str | None = Query("in_stock", pattern="^(in_stock|reversed|voided|all)?$"),
+    # "in_stock" (default), "sold" (Sales Stage 3), "reversed", "voided", or "all".
+    status: str | None = Query("in_stock", pattern="^(in_stock|sold|reversed|voided|all)?$"),
     f_name: str | None = None,
     f_tag_number: str | None = None,
     f_dealer: str | None = None,

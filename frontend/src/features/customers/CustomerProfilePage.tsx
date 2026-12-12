@@ -16,6 +16,7 @@ import dayjs from "dayjs";
 import { useAuth } from "@/core/auth";
 import { BRAND } from "@/theme";
 import { useCustomer } from "./api";
+import { CustomerBalanceTab, CustomerSalesTab } from "@/features/sales/CustomerSalesTabs";
 
 const d = (v: string | null) => (v ? dayjs(v).format("DD MMM YYYY") : "—");
 const inr = (v: string | null) => (v == null ? "—" : `₹${Number(v).toLocaleString("en-IN")}`);
@@ -52,6 +53,7 @@ export function CustomerProfilePage() {
       <Descriptions.Item label="Email">{c.email || "—"}</Descriptions.Item>
       <Descriptions.Item label="Address" span={2}>{c.address || "—"}</Descriptions.Item>
       <Descriptions.Item label="Pincode">{c.pincode || "—"}</Descriptions.Item>
+      <Descriptions.Item label="GSTIN">{c.gstin || "—"}</Descriptions.Item>
       <Descriptions.Item label="City / State / District">
         {[c.city, c.state, c.district].filter(Boolean).join(", ") || "—"}
       </Descriptions.Item>
@@ -129,7 +131,8 @@ export function CustomerProfilePage() {
             { key: "overview", label: "Overview", children: overview },
             { key: "financials", label: "Financials", children: financials },
             { key: "referrals", label: "Referrals", children: referrals },
-            { key: "sales", label: "Sales", children: <ComingSoon module="Sales" /> },
+            ...(can("sale:read") ? [{ key: "sales", label: "Sales", children: <CustomerSalesTab customerId={c.id} /> }] : []),
+            { key: "balance", label: "Balance History", children: <CustomerBalanceTab customerId={c.id} /> },
             { key: "orders", label: "Orders", children: <ComingSoon module="Orders" /> },
             { key: "repairs", label: "Repairs", children: <ComingSoon module="Repairs" /> },
             { key: "savings", label: "Savings Scheme", children: <ComingSoon module="Savings Scheme" /> },
