@@ -1,0 +1,113 @@
+# Continuous integration for Silvix ERP: backend tests, migration checks, frontend tests and build.
+# Runs on throw-away GitHub runners with temporary SQLite files only. It never deploys, never
+# touches a developer or shop database and never merges anything.
+name: CI
+
+on:
+  pull_request:
+    branches:
+      - feature/purchase-settlement-manual-qa   # integration branch
+      - "feature/**"                            # stacked feature PRs
+      - "fix/**"
+  push:
+    branches:
+      - feature/purchase-settlement-manual-qa
+
+# A newer push to the same PR cancels the run it replaces; pushes to the integration branch
+# always run to completion.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  changes:
+    name: Detect code changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: diff
+        name: Documentation-only change?
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            echo "code=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          changed=$(git diff --name-only "$BASE_SHA" HEAD)
+          echo "$changed"
+          # Anything outside docs/, requirements/ and Markdown files counts as code.
+          if echo "$changed" | grep -v -E '^(docs/|requirements/)|\.md$' | grep -q .; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "code=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  backend:
+    name: Backend tests and migrations
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      # Test-only values: no real secret, user or database is involved.
+      SECRET_KEY: ci-only-secret-key-not-used-anywhere-else-0123456789
+      SEED_ADMIN_USERNAME: admin
+      SEED_ADMIN_PASSWORD: admin123
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            backend/requirements.txt
+            backend/requirements-dev.txt
+      - name: Install dependencies
+        run: pip install -r requirements.txt -r requirements-dev.txt
+      - name: Exactly one Alembic head
+        run: |
+          python -m alembic heads
+          test "$(python -m alembic heads | grep -c '(head)')" -eq 1
+      - name: Upgrade an empty database and compare it with the models
+        env:
+          DATABASE_URL: sqlite+aiosqlite:///${{ runner.temp }}/ci_migrations.db
+        run: |
+          python -m alembic upgrade head
+          python -m alembic check
+      - name: Backend regression suite
+        # conftest.py points the tests at a throw-away SQLite file in the runner's temp folder.
+        run: python -m pytest -q -p no:cacheprovider
+
+  frontend:
+    name: Frontend tests and build
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - name: Unit tests
+        run: npm test
+      - name: Type-check and production build
+        # `npm run build` runs `tsc --noEmit` before `vite build`, so there is no separate type-check step.
+        run: npm run build
