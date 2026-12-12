@@ -478,3 +478,35 @@ async def test_concurrent_settlements_never_over_settle(client, admin_token):
     results = await asyncio.gather(one(), one())
     assert sorted(r.status_code for r in results) == [201, 422]
     assert await _balance(client, h, dealer) == ("300.00", "0.000")
+
+
+# ------------------------------------------------------------------ ERP-DEV-076 a Silver Rate per row
+async def test_each_row_converts_at_its_own_silver_rate(client, admin_token):
+    """The opening row converts at 100/g, the purchase row at 120/g; a row without its own rate
+    uses the header rate. Money needed = sum per row; the saved rates come back for an edit."""
+    h = _h(admin_token)
+    c = await _ctx(client, h)
+    dealer = await _dealer(client, h, credit_metal="10")
+    p = await _credit_purchase(client, h, c, dealer)                    # 50.00 Cr / 9.250 g Cr
+    # 2 g x 100 = 200.00; 1.5 g x 120 = 180.00 -> 380.00 paid.
+    t = await _save(client, h, dealer, [opening(metal_by_money=2, conversion_rate="100"),
+                                        purchase(p["id"], metal_by_money="1.5", conversion_rate="120")],
+                    rate="95", payments=[cash("380")])
+    rates = {a["target"]: a["conversion_rate"] for a in t["current"]["allocations"]}
+    assert rates == {"opening": "100.00", "purchase": "120.00"} and t["conversion_rate"] == "95.00"
+    # The header rate is the default of a row without its own: 1 g x 95 = 95.00.
+    r = await _save(client, h, dealer, [opening(metal_by_money=1)], rate="95", payments=[cash("380")], status=422)
+    assert "95.00" in r["details"]["field_errors"]["payments"]
+    # An edit sends the saved rates back; changing only one row's rate is a change.
+    body = {"version": t["version"], "reason": "Rate corrected", "conversion_rate": "95", "remark": "",
+            "allocations": [opening(metal_by_money=2, conversion_rate="100"),
+                            purchase(p["id"], metal_by_money="1.5", conversion_rate="120")],
+            "payments": [cash("380")], "metals": []}
+    r = await client.put(f"{URL}/{t['id']}", headers=h, json=body)
+    assert r.status_code == 422 and "Nothing to save" in r.text
+    body["allocations"][1]["conversion_rate"] = "110"
+    body["payments"] = [cash("365")]                                      # 200 + 1.5 x 110 = 365.00
+    r = await client.put(f"{URL}/{t['id']}", headers=h, json=body)
+    assert r.status_code == 200, r.text
+    rates = {a["target"]: a["conversion_rate"] for a in r.json()["current"]["allocations"]}
+    assert rates == {"opening": "100.00", "purchase": "110.00"}

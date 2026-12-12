@@ -256,13 +256,18 @@ async def plan(session: AsyncSession, dealer: Dealer, direction: str, body, *,
     errors: dict[str, str] = {}
     sign = -1 if direction == PAY else 1
     side = "Cr" if direction == PAY else "Dr"
-    converts = any(a.value_by_metal > 0 or a.metal_by_money > 0 for a in body.allocations)
+    # ERP-DEV-076: each converting row converts at its own Silver Rate; a row without one uses
+    # the transaction's rate (default: the day's 99.9 rate on a pure gram).
+    converting = [a for a in body.allocations if a.value_by_metal > 0 or a.metal_by_money > 0]
+    converts = bool(converting)
     rate = body.conversion_rate
     if converts and rate is None:
         rate = await today_rate(session, body.txn_date or business_today())
         if rate is None:
-            errors["conversion_rate"] = ("Enter a conversion rate: there is no 99.9 rate for this date, and part of "
-                                         "this settlement converts between money and metal.")
+            rate = next((a.conversion_rate for a in converting if a.conversion_rate is not None), None)
+            if any(a.conversion_rate is None for a in converting):
+                errors["conversion_rate"] = ("Enter a conversion rate: there is no 99.9 rate for this date, and part "
+                                             "of this settlement converts between money and metal.")
     out = Plan(rate=money(rate) if rate is not None else None)
     seen = set()
     money_due, metal_due = _ZERO, _ZERO
@@ -308,10 +313,12 @@ async def plan(session: AsyncSession, dealer: Dealer, direction: str, body, *,
             elif amount > abs(rem):
                 errors[name] = (f"{row.ref}: settling {_cr(amount * (1 if rem > 0 else -1), is_metal)} is more than the "
                                 f"{_cr(rem, is_metal)} outstanding. Advances are not allowed.")
-        if name in errors or (converts and out.rate is None):
+        row_converts = a.value_by_metal > 0 or a.metal_by_money > 0
+        line_rate = money(a.conversion_rate) if a.conversion_rate is not None else out.rate
+        if name in errors or (row_converts and line_rate is None):
             continue
-        cash_for_metal = money(a.metal_by_money * out.rate) if a.metal_by_money > 0 else _ZERO
-        metal_for_value = _w(a.value_by_metal / out.rate) if a.value_by_metal > 0 else _ZERO
+        cash_for_metal = money(a.metal_by_money * line_rate) if a.metal_by_money > 0 else _ZERO
+        metal_for_value = _w(a.value_by_metal / line_rate) if a.value_by_metal > 0 else _ZERO
         money_due += money(a.value_by_money) + cash_for_metal
         metal_due += _w(a.metal_by_metal) + metal_for_value
         out.allocations.append({
@@ -319,7 +326,7 @@ async def plan(session: AsyncSession, dealer: Dealer, direction: str, body, *,
             "sale_id": key[1] if a.target == SALE else None, "ref": row.ref,
             "value_by_money": money(a.value_by_money), "value_by_metal": money(a.value_by_metal),
             "metal_by_metal": _w(a.metal_by_metal), "metal_by_money": _w(a.metal_by_money),
-            "conversion_rate": out.rate if (a.value_by_metal > 0 or a.metal_by_money > 0) else None,
+            "conversion_rate": line_rate if row_converts else None,
             "move": (money(sign * value), _w(sign * metal)),
         })
     # Money that changes hands.
@@ -562,9 +569,10 @@ def _sale_ids(body) -> list[int]:
 
 def _same(p: Plan, allocations: list[A], exchanges: list[X], txn: T, body: DealerTxnAmend) -> bool:
     cur_a = sorted((a.target, a.purchase_id or 0, a.sale_id or 0, money(a.value_by_money), money(a.value_by_metal),
-                    _w(a.metal_by_metal), _w(a.metal_by_money)) for a in allocations)
+                    _w(a.metal_by_metal), _w(a.metal_by_money),
+                    money(a.conversion_rate) if a.conversion_rate is not None else _ZERO) for a in allocations)
     new_a = sorted((a["target"], a["purchase_id"] or 0, a["sale_id"] or 0, a["value_by_money"], a["value_by_metal"],
-                    a["metal_by_metal"], a["metal_by_money"]) for a in p.allocations)
+                    a["metal_by_metal"], a["metal_by_money"], a["conversion_rate"] or _ZERO) for a in p.allocations)
     cur_x = sorted((x.kind, x.mode, money(x.amount), x.reference, _w(x.gross_wt), Decimal(x.purity_pct).normalize())
                    for x in exchanges)
     new_x = sorted([(MONEY, m["mode"], m["amount"], m["reference"], _w(0), Decimal(0).normalize()) for m in p.payments]
@@ -678,8 +686,9 @@ def _version_out(txn: T, version: int, allocations, exchanges, refs) -> VersionO
     metals = [ExchangeOut.model_validate(x) for x in ex if x.kind == METAL]
     rate = next((a.conversion_rate for a in al if a.conversion_rate is not None), None)
     return VersionOut(
-        version=version, conversion_rate=rate if rate is not None else (txn.conversion_rate if version == txn.version
-                                                                        else None),
+        # ERP-DEV-076: rows may carry their own rates; the current version shows the header rate.
+        version=version, conversion_rate=txn.conversion_rate if version == txn.version and txn.conversion_rate
+        is not None else rate,
         allocations=outs, payments=pays, metals=metals,
         money_total=money(sum((money(x.amount) for x in pays), _ZERO)),
         metal_total=_w(sum((_w(x.pure_wt) for x in metals), _ZERO)),

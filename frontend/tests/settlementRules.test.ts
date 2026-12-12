@@ -87,3 +87,11 @@ test("a dealer sale bill (Stage 5) is a money Debit: only a Receive settles it, 
   assert.equal(r.leftMetal, "2.000"); // a bill owes no metal
   assert.match(rowProblem("receive", rows[1], { ...EMPTY_SETTLE, value_by_money: "1000.01" }) ?? "", /more than/);
 });
+
+test("ERP-DEV-076: each row converts at its own Silver Rate (mirror of backend test_each_row_converts_at_its_own_silver_rate)", () => {
+  const row = (m: string, rate = "") => ({ ...EMPTY_SETTLE, metal_by_money: m, rate });
+  // 2 g x 100 + 1.5 g x 120 = 380.00; a row without its own rate uses the header (95).
+  assert.equal(needed([row("2", "100"), row("1.5", "120")], "95").money, 38000);
+  assert.equal(needed([row("2", "100"), row("1")], "95").money, 29500);
+  assert.equal(needed([row("1")], "").money, 0);
+});
