@@ -1,7 +1,7 @@
 import type { CSSProperties } from "react";
 import dayjs from "dayjs";
 import type { Invoice, PrintSettings } from "./api";
-import { amountInWords, paise } from "./saleRules";
+import { amountInWords, invoiceRates, paise } from "./saleRules";
 
 /**
  * The printed sale invoice, laid out by the print settings (decision 4: amounts come from
@@ -42,6 +42,7 @@ export function InvoiceDocument({ invoice: inv, settings, logoUrl, preview = fal
   const td: CSSProperties = { border: "1px solid #999", padding: a5 ? "2px 3px" : "3px 5px", verticalAlign: "top" };
   const cancelled = inv.status === "cancelled";
   const intra = inv.supply !== "inter";
+  const mixedRates = invoiceRates(inv.silver_rate, inv.lines);
   // A saved bill prints the seller details copied onto it (decision 3); the preview shows the settings being edited.
   const seller = preview ? { name: g.company_name, address: g.address, gstin: g.gstin } : inv.seller;
   const tot = (label: string, value: string, strong = false) => (
@@ -94,7 +95,13 @@ export function InvoiceDocument({ invoice: inv, settings, logoUrl, preview = fal
         </div>
         <div style={{ textAlign: "right" }}>
           <div>Supply: {intra ? "Intra-state" : "Inter-state"}</div>
-          {inv.silver_rate && <div>Silver rate (99.9): ₹{m(inv.silver_rate)}/g</div>}
+          {/* ERP-DEV-070: a revised bill may price items at different rates. With one rate the label is
+              unchanged; with several, every rate names its own items (lines priced at the bill's rate,
+              including older lines without a saved rate, under the header rate). */}
+          {mixedRates.length === 0
+            ? inv.silver_rate && <div>Silver rate: ₹{m(inv.silver_rate)}/g</div>
+            : mixedRates.map(([r, serials]) => <div key={r}>Silver rate ({serials.length === 1 ? "item" : "items"} {serials.join(", ")}): ₹{m(r)}/g</div>)}
+          {inv.employee_name && <div>Sales person: {inv.employee_name}</div>}
           {sec.delivery_info && <div>Delivery: {({ delivered: "Delivered", partly_delivered: "Partly delivered", not_delivered: "Not delivered" } as Record<string, string>)[inv.delivery_status] ?? inv.delivery_status}</div>}
         </div>
       </div>

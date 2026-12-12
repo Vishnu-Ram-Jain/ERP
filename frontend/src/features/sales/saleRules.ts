@@ -36,15 +36,20 @@ export interface PieceLike {
   sale_price: string | null;
   purity: string | null;
   net_wt: string;
-  wastage: string;
+  wastage: string;          // Sale Wastage
   wastage_type: string;
   sale_mc: string;
   mc_type: string;
+  /** ERP-DEV-068: the purchase wastage; a % one adds purity points. */
+  purchase_wastage?: string;
+  purchase_wastage_type?: string;
 }
 
 export interface LinePrice {
   pricing: "fixed" | "calculated";
   lineRate: number | null; // paise
+  /** Purity points (thousandths): purity + % purchase wastage + % Sale Wastage. */
+  pricingPurity?: number | null;
   wastageMg: number;
   metal: number;           // paise
   mc: number;              // paise
@@ -63,17 +68,37 @@ export function priceLine(p: PieceLike, silverRate: string | null | undefined): 
   if (!(net > 0)) return { ok: false, error: `${p.tag_number}: its Net Wt is 0; set a Sale Rate.` };
   const rate = paise(silverRate);
   if (!(rate > 0)) return { ok: false, error: `${p.tag_number}: enter the Silver Rate; this piece is priced from it.` };
-  const lineRate = divRound(rate * purity, 100_000);
+  // ERP-DEV-068 (mirror of backend pricing.price_line): purity points. Only % wastages add
+  // points; a /gm or /pcs Sale Wastage stays extra weight; a % one is never weight too.
   const w = milli(p.wastage) || 0;
-  const wastageMg = p.wastage_type === "/gm" ? divRound(net * w, 1000)
-    : p.wastage_type === "/pcs" ? w
-      : divRound(net * w, 100_000);
+  const saleWeight = p.wastage_type === "/gm" || p.wastage_type === "/pcs";
+  const points = purity + ((p.purchase_wastage_type ?? "%") === "%" ? milli(p.purchase_wastage) || 0 : 0)
+    + (saleWeight ? 0 : w);
+  const lineRate = divRound(rate * points, 100_000);
+  const wastageMg = p.wastage_type === "/gm" ? divRound(net * w, 1000) : p.wastage_type === "/pcs" ? w : 0;
   const metal = divRound((net + wastageMg) * lineRate, 1000);
   const mcMilli = milli(p.sale_mc) || 0;
   const mc = p.mc_type === "/pcs" ? divRound(mcMilli, 10)
     : p.mc_type === "%" ? divRound(metal * mcMilli, 100_000)
       : divRound(mcMilli * net, 10_000); // milli-Rs x mg = 10^-6 Rs.g; / 10^4 -> paise
-  return { ok: true, price: { pricing: "calculated", lineRate, wastageMg, metal, mc, saleValue: metal + mc } };
+  return { ok: true, price: { pricing: "calculated", lineRate, pricingPurity: points, wastageMg, metal, mc, saleValue: metal + mc } };
+}
+
+/** ERP-DEV-074 (mirror of backend pricing.allocate): a bill discount (paise) shared over the
+ *  lines by Sale Value; the paisa left over goes to the largest line (first of equal ones). */
+export function allocate(total: number, values: readonly number[]): number[] {
+  const base = values.reduce((a, v) => a + Math.max(v, 0), 0);
+  if (!(total > 0) || !(base > 0)) return values.map(() => 0);
+  const shares = values.map((v) => (v > 0 ? divRound(total * v, base) : 0));
+  let rest = total - shares.reduce((a, s) => a + s, 0);
+  const order = values.map((_, i) => i).sort((a, b) => values[b] - values[a] || a - b);
+  for (const i of order) {
+    if (rest === 0) break;
+    const take = Math.min(Math.max(rest, -shares[i]), values[i] - shares[i]);
+    shares[i] += take;
+    rest -= take;
+  }
+  return shares;
 }
 
 export type Checked = { ok: true; amount: number } | { ok: false; error: string };
@@ -201,6 +226,17 @@ export function exchangeRow(row: ExchangeRow): ExchangeResult {
   if (!(r > 0)) return { ok: false, error: "Rate/g must be greater than 0." };
   const net = g - l;
   return { ok: true, netMg: net, pureMg: divRound(net * p, 100_000), value: divRound(net * r, 1000) };
+}
+
+/** ERP-DEV-075 (mirror of backend own_product.row): the shop's own piece taken back. Value =
+ *  Original Net Sale Value x purity / 100; Rate/g = value / Net Wt (information); no day's rate. */
+export function ownExchangeRow(sourceValue: string, netWt: string, purityPct: string): ExchangeResult & { ratePerG?: number } {
+  const v = paise(sourceValue);
+  const net = mg(netWt);
+  const p = milli(purityPct);
+  if (!(v > 0) || !(net > 0)) return { ok: false, error: "Look up the Tag Number first." };
+  if (!(p > 0) || p > 100_000) return { ok: false, error: "Purity must be greater than 0 and at most 100." };
+  return { ok: true, netMg: net, pureMg: divRound(net * p, 100_000), value: divRound(v * p, 100_000), ratePerG: divRound(v * 1000, net) };
 }
 
 export const MONEY_MODES = ["Cash", "UPI", "Debit Card", "Credit Card", "Bank Transfer", "Cheque"] as const;
@@ -354,4 +390,20 @@ export function collectionProblems(rows: readonly PaymentRow[], outstanding: num
 /** A bill is overdue when something is still due and its Due Date is before today (YYYY-MM-DD). */
 export function isOverdue(dueDate: string | null | undefined, amountDue: string | number, today: string): boolean {
   return Boolean(dueDate) && paise(amountDue) > 0 && (dueDate as string) < today;
+}
+
+/** ERP-DEV-070 invoice: the Silver Rates of a bill's calculated lines, each with its item serials.
+ *  Empty when every calculated line used one rate (the invoice then prints the header rate as before).
+ *  A calculated line without a saved rate (saved before 2026-12-12) was priced at the header rate;
+ *  fixed-price lines use no rate and are not listed. */
+export function invoiceRates(header: string | null, lines: readonly { serial: number; pricing: string; silver_rate?: string | null }[]): [string, number[]][] {
+  const groups = new Map<string, number[]>();
+  for (const l of lines) {
+    if (l.pricing !== "calculated") continue;
+    const r = l.silver_rate ?? header;
+    if (!r) continue;
+    const key = formatPaise(paise(r));
+    groups.set(key, [...(groups.get(key) ?? []), l.serial]);
+  }
+  return groups.size > 1 ? [...groups.entries()] : [];
 }

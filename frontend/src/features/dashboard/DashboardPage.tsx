@@ -239,10 +239,14 @@ export function DashboardPage() {
                     <Col xs={12} md={8}><Statistic title="Applied to bills" value={inr(ex.applied)} /></Col>
                     <Col xs={12} md={8}><Statistic title="Excess credited" value={inr(ex.excess_credited)} /></Col>
                     <Col xs={12} md={8}><Statistic title="Excess paid out" value={inr(ex.excess_paid_out)} /></Col>
+                    {ex.own_product_entries > 0 && (
+                      <Col xs={24}><Statistic title={`Our products taken back (${ex.own_product_entries}, back in stock)`}
+                        value={inr(ex.own_product_value)} /></Col>)}
                   </Row>
                   <Typography.Paragraph type="secondary" style={{ fontSize: 12, margin: "10px 0 0" }}>
-                    Saved exchange rows of active bills dated in the period, at the rates they were taken in. Total value = applied to
-                    bills + excess (credited or paid out). Old silver stays Received; it is not sellable stock.
+                    Saved exchange rows of active bills dated in the period, at the rates they were taken in. Total value (plus our
+                    products taken back) = applied to bills + excess (credited or paid out). Old silver stays Received; it is not
+                    sellable stock; our products taken back are back in stock and are not old silver.
                   </Typography.Paragraph>
                 </Card>
               </Col>

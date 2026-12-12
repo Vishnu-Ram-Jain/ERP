@@ -32,6 +32,7 @@ from app.modules.sales.schemas import (
     SaleCreate,
     SaleDetail,
     SellablePiece,
+    OwnProductOut,
 )
 from app.rbac.models import User
 
@@ -41,6 +42,8 @@ CAN_READ = require_permission("sale:read")
 CAN_CREATE = require_permission("sale:create")
 CAN_CANCEL = require_permission("sale:cancel")
 CAN_EDIT = require_permission("sale:edit")
+# The Silver Rate, employees and piece lookup serve Add Sale and (ERP-DEV-070) Edit Bill.
+CAN_CREATE_OR_EDIT = require_permission("sale:create", "sale:edit")
 CAN_COLLECT = require_permission("sale:collect")      # collect payments, mark items delivered
 CAN_VIEW_BILL = require_permission("sale:read", "sale:create")
 CAN_SEE_BALANCE = require_permission("customer:read", "sale:create")
@@ -56,17 +59,25 @@ class PrintableInvoice(BaseModel):
 
 @router.get("/context", response_model=SaleContext)
 async def sale_context(bill_date: dt.date | None = None, session: AsyncSession = Depends(get_session),
-                       _: User = Depends(CAN_CREATE)):
+                       _: User = Depends(CAN_CREATE_OR_EDIT)):
     """The Silver Rate default and the GST rates for the Add Sale form."""
     return await service.context(session, bill_date or service.business_today())
 
 
 @router.get("/sellable", response_model=SellablePiece)
 async def sellable(tag: str = Query(min_length=1, max_length=60), session: AsyncSession = Depends(get_session),
-                   user: User = Depends(CAN_CREATE)):
+                   user: User = Depends(CAN_CREATE_OR_EDIT)):
     """The piece with this Tag Number and its pricing inputs, if it can be sold (404: no such
     tag; 409: voided, reversed or already sold)."""
     return await service.sellable(session, tag, user)
+
+
+@router.get("/own-product", response_model=OwnProductOut)
+async def own_product(tag: str = Query(min_length=1, max_length=60), session: AsyncSession = Depends(get_session),
+                      _: User = Depends(CAN_CREATE)):
+    """ERP-DEV-075: a shop piece that can be taken back in an exchange, with its Original Net
+    Sale Value and Net Wt (404: no such tag; 409: not eligible, with the reason)."""
+    return await service.own_product_lookup(session, tag)
 
 
 @router.get("/customer-balance/{customer_id}", response_model=BalanceOut)

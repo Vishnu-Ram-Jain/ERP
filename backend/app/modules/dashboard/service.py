@@ -26,7 +26,7 @@ from app.modules.metal_rates.models import DailyRate
 from app.modules.purchases.models import STATUS_POSTED, Purchase
 from app.modules.purchases.pricing import CASH_AND_CARRY
 from app.modules.sales.models import (
-    ACTIVE as SALE_ACTIVE, EXCESS_CASH, EXCESS_CREDIT, K_PAYMENT, K_REFUND, OS_RECEIVED, OldSilverItem, Sale,
+    ACTIVE as SALE_ACTIVE, EXCESS_CASH, EXCESS_CREDIT, K_PAYMENT, K_REFUND, OS_RECEIVED, OS_RESTOCKED, OldSilverItem, Sale,
     SaleEvent, SaleItem, SalePayment,
 )
 from app.modules.sales.service import CUSTOMER_BALANCE
@@ -210,6 +210,10 @@ async def _exchange(session: AsyncSession, date_from: dt.date, date_to: dt.date)
         func.coalesce(func.sum(OldSilverItem.net_wt), 0), func.coalesce(func.sum(OldSilverItem.pure_wt), 0),
         func.coalesce(func.sum(OldSilverItem.value), 0))
         .join(Sale, OldSilverItem.sale_id == Sale.id).where(rows))).one()
+    own_n, own_value = (await session.execute(select(
+        func.count(OldSilverItem.id), func.coalesce(func.sum(OldSilverItem.value), 0))
+        .join(Sale, OldSilverItem.sale_id == Sale.id)
+        .where(and_(bills, OldSilverItem.status == OS_RESTOCKED)))).one()
     with_exchange = and_(bills, Sale.exchange_value > 0)
     applied, credited, paid_out = (await session.execute(select(
         func.coalesce(func.sum(Sale.bill_total - Sale.net_payable), 0),
@@ -224,7 +228,8 @@ async def _exchange(session: AsyncSession, date_from: dt.date, date_to: dt.date)
     return ExchangeSummary(
         bills=int(nb), entries=int(ne), gross_wt=_wt(gw), less_wt=_wt(lw), net_wt=_wt(nw), pure_wt=_wt(pw),
         value=money(value), applied=money(applied), excess_credited=money(credited),
-        excess_paid_out=money(paid_out), by_product=_products(by_product))
+        excess_paid_out=money(paid_out), by_product=_products(by_product),
+        own_product_entries=int(own_n), own_product_value=money(own_value))
 
 
 async def _rate_trend(session: AsyncSession, today: dt.date) -> RateTrend | None:

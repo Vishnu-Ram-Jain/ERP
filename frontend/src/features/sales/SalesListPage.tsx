@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { App, Button, Dropdown, Segmented, Select, Space, Tag, Typography } from "antd";
-import { CloseCircleOutlined, EyeOutlined, MoreOutlined, PlusOutlined, PrinterOutlined } from "@ant-design/icons";
+import { CloseCircleOutlined, EditOutlined, EyeOutlined, MoreOutlined, PlusOutlined, PrinterOutlined } from "@ant-design/icons";
 import dayjs from "dayjs";
 import { DataTable, type DataColumn } from "@/components/DataTable";
 import { DateFilter, FilterField, FilterGrid, TextFilter } from "@/components/FilterFields";
@@ -72,6 +72,8 @@ export function SalesListPage() {
         const items = [
           { key: "view", icon: <EyeOutlined />, label: "View", onClick: () => navigate(`/sales/${row.id}`) },
           { key: "print", icon: <PrinterOutlined />, label: "Print", onClick: () => window.open(`/sales/${row.id}/print`, "_blank") },
+          ...(row.status === "active" && can("sale:edit")
+            ? [{ key: "edit", icon: <EditOutlined />, label: "Edit Bill", onClick: () => navigate(`/sales/${row.id}?edit=1`) }] : []),
           ...(row.status === "active" && can("sale:cancel")
             ? [{ type: "divider" as const }, { key: "cancel", icon: <CloseCircleOutlined />, label: "Cancel Bill", danger: true, onClick: () => navigate(`/sales/${row.id}?cancel=1`) }] : []),
         ];
@@ -97,6 +99,7 @@ export function SalesListPage() {
       { key: "purchase_value", title: "Purchase Value", align: "right" as const, render: (r: SaleRow) => (r.purchase_value == null ? "Not Available" : fmtMoney(r.purchase_value)), exportValue: (r: SaleRow) => r.purchase_value ?? "", excel: { kind: "money" as const, value: (r: SaleRow) => r.purchase_value } },
       { key: "markup", title: "Markup", align: "right" as const, render: (r: SaleRow) => (r.markup == null ? "Not Available" : fmtMoney(r.markup)), exportValue: (r: SaleRow) => r.markup ?? "", excel: { kind: "money" as const, value: (r: SaleRow) => r.markup } },
     ] : []),
+    { key: "employee_name", title: "Employee", render: (r) => r.employee_name || "—", exportValue: (r) => r.employee_name ?? "" },
     { key: "created_by_name", title: "Billed By", render: (r) => r.created_by_name || "—", exportValue: (r) => r.created_by_name },
   ];
 

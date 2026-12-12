@@ -325,7 +325,8 @@ async def sold_items(session: AsyncSession, params: ListParams, panel: SoldItemF
         customer_id=s.customer_id, dealer_id=s.dealer_id, party_name=s.party_name, party_mobile=s.party_mobile,
         product_id=i.product_id, tag_number=i.tag_number, item_name=i.item_name, category_name=i.category_name,
         subcategory_name=i.subcategory_name, purity=i.purity, pcs=i.pcs, net_wt=i.net_wt, sale_value=i.sale_value,
-        discount_amount=i.discount_amount, line_value=i.line_value,
+        discount_amount=i.discount_amount, discount_type=i.discount_type, line_value=i.line_value,
+        employee_name=s.employee_name or "", exchanged=bool(i.exchanged),
         purchase_value=i.purchase_value if cost else None, markup=i.markup if cost else None,
         payment_status=s.payment_status, delivered=i.delivered, delivered_at=i.delivered_at,
         delivered_by_name=names.get(i.delivered_by, "")) for i, s in pairs]

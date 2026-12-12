@@ -99,14 +99,17 @@ export function SoldItemsPage() {
     { key: "bill_no", title: "Bill No", sorter: true, render: (r) => <Link to={`/sales/${r.sale_id}`}>{r.bill_no}</Link>, exportValue: (r) => r.bill_no },
     { key: "party_type", title: "Party Type", sorter: true, render: (r) => (r.party_type === "dealer" ? "Dealer" : "Customer"), exportValue: (r) => (r.party_type === "dealer" ? "Dealer" : "Customer") },
     { key: "party_name", title: "Customer / Dealer", sorter: true, render: (r) => <div><div>{r.party_name}</div><div style={{ color: "#94a3b8", fontSize: 12 }}>{r.party_mobile}</div></div>, exportValue: (r) => r.party_name },
-    { key: "tag_number", title: "Tag Number", sorter: true, render: (r) => <Link to={`/products/products/inventory/${r.product_id}/view`}>{r.tag_number}</Link>, exportValue: (r) => r.tag_number },
+    { key: "tag_number", title: "Tag Number", sorter: true, render: (r) => <span><Link to={`/products/products/inventory/${r.product_id}/view`}>{r.tag_number}</Link>{r.exchanged && <Tag color="blue" style={{ marginLeft: 6 }}>Taken back</Tag>}</span>, exportValue: (r) => (r.exchanged ? `${r.tag_number} (taken back)` : r.tag_number) },
     { key: "item_name", title: "Item", defaultHidden: true, render: (r) => r.item_name || "—", exportValue: (r) => r.item_name },
     { key: "category_name", title: "Category", sorter: true, render: (r) => r.category_name || "—", exportValue: (r) => r.category_name },
     { key: "subcategory_name", title: "Subcategory", sorter: true, render: (r) => r.subcategory_name || "—", exportValue: (r) => r.subcategory_name },
     { key: "purity", title: "Purity", render: (r) => r.purity ?? "—", exportValue: (r) => r.purity ?? "", excel: { kind: "number", value: (r) => r.purity } },
     { key: "net_wt", title: "Net Wt", align: "right", sorter: true, render: (r) => wt(r.net_wt), exportValue: (r) => wt(r.net_wt), excel: { kind: "weight", value: (r) => r.net_wt } },
     { key: "sale_value", title: "Sale Value", align: "right", sorter: true, render: (r) => fmtMoney(r.sale_value), exportValue: (r) => r.sale_value, excel: { kind: "money" } },
-    { key: "discount_amount", title: "Line Discount", align: "right", defaultHidden: true, render: (r) => fmtMoney(r.discount_amount), exportValue: (r) => r.discount_amount, excel: { kind: "money" } },
+    { key: "discount_amount", title: "Discount", align: "right", defaultHidden: true, render: (r) => fmtMoney(r.discount_amount), exportValue: (r) => r.discount_amount, excel: { kind: "money" } },
+    // ERP-DEV-074: a line discount, or the line's share of a Bill % / Final Amount discount.
+    { key: "discount_type", title: "Discount Type", defaultHidden: true, render: (r) => discountTypeLabel(r.discount_type), exportValue: (r) => discountTypeLabel(r.discount_type) },
+    { key: "employee_name", title: "Employee", render: (r) => r.employee_name || "—", exportValue: (r) => r.employee_name ?? "" },
     ...(cost ? [
       { key: "purchase_value", title: "Purchase Value", align: "right" as const, render: (r: SoldItemRow) => (r.purchase_value == null ? "Not Available" : fmtMoney(r.purchase_value)), exportValue: (r: SoldItemRow) => r.purchase_value ?? "", excel: { kind: "money" as const, value: (r: SoldItemRow) => r.purchase_value } },
       { key: "markup", title: "Markup", align: "right" as const, render: (r: SoldItemRow) => (r.markup == null ? "Not Available" : fmtMoney(r.markup)), exportValue: (r: SoldItemRow) => r.markup ?? "", excel: { kind: "money" as const, value: (r: SoldItemRow) => r.markup } },
@@ -214,4 +217,8 @@ export function SoldItemsPage() {
       )}
     </div>
   );
+}
+
+function discountTypeLabel(t: string | null | undefined): string {
+  return t === "bill" ? "Bill discount share" : t === "pct" || t === "amount" ? "Line discount" : "—";
 }

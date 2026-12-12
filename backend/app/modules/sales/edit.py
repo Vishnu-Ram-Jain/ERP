@@ -1,8 +1,15 @@
 """Edit a saved bill (owner decision 2026-12-12).
 
-What can change: remove one or more items, re-set the bill discount, the Due Date and the
-Remark. Items are never added and the party never changes (that is cancel and rebill). The
-Bill No is kept. One transaction does all of it; any failure rolls everything back.
+What can change: remove one or more items, add in-stock items (ERP-DEV-070, owner 2026-12-12,
+superseding "items are never added"), re-set the bill discount, the employee, the Due Date and
+the Remark. The party never changes (that is cancel and rebill). The Bill No is kept. One
+transaction does all of it; any failure rolls everything back.
+
+Added items are priced like a new line at today's Silver Rate (the one sent, else today's 99.9
+rate; never an older day's), each keeping its own rate (``sale_items.silver_rate``); a
+line-discount bill needs each added line's discount. The bill % / Final Amount discount is
+shared again over every line by Sale Value (ERP-DEV-074). A line whose piece was taken back in
+an own-product exchange (ERP-DEV-075) cannot be removed and its value cannot change.
 
 Recalculation, from the bill's own copies (nothing is re-priced):
 
@@ -49,7 +56,9 @@ from app.modules.dealers import ledger as dledger
 from app.modules.dealers.models import Dealer
 from app.modules.inventory import service as inventory
 from app.modules.inventory.models import Product
-from app.modules.sales import pricing, service
+from app.modules.dealer_transactions.service import today_rate
+from app.modules.purchases.models import Purchase
+from app.modules.sales import own_product, pricing, service
 from app.modules.sales.cancel import _active_items, _amount, _open_entries, _paid_by_mode
 from app.modules.sales.models import (
     CANCELLED,
@@ -58,6 +67,7 @@ from app.modules.sales.models import (
     D_LINE,
     D_NONE,
     D_PERCENT,
+    DISC_BILL,
     EV_EDIT,
     EXCESS_CASH,
     EXCESS_CREDIT,
@@ -68,7 +78,16 @@ from app.modules.sales.models import (
     SaleItem,
     SalePayment,
 )
-from app.modules.sales.schemas import CancelPiece, EditPreview, ModeAmount, SaleEdit, SaleEditDraft
+from app.modules.sales.schemas import (
+    AddedLineOut,
+    CancelPiece,
+    EditAddLine,
+    EditLineOut,
+    EditPreview,
+    ModeAmount,
+    SaleEdit,
+    SaleEditDraft,
+)
 from app.rbac.models import User
 
 _ZERO = Decimal("0")
@@ -80,10 +99,23 @@ _BILL_OPS = (cledger.OP_SALE_DUE, cledger.OP_CREDIT_USED, cledger.OP_EXCHANGE_CR
 
 
 @dataclass
+class Addition:
+    """An in-stock piece added by the edit, priced (ERP-DEV-070)."""
+    product: Product
+    lp: pricing.LinePrice
+    hsn: str
+    line: EditAddLine
+    discount: Decimal             # its line discount (line-discount bills), else 0
+
+
+@dataclass
 class Plan:
     """The bill as the edit leaves it (computed; nothing written)."""
     keep: list[SaleItem]
     removed: list[SaleItem]
+    added: list[Addition]
+    # Each kept line, then each added one: (discount, line value) after the edit.
+    shares: list[tuple[Decimal, Decimal]]
     mode: str
     discount_pct: Decimal | None
     final_amount: Decimal | None
@@ -104,10 +136,73 @@ def _rates(sale: Sale) -> pricing.TaxRates:
     return pricing.TaxRates(cgst=Decimal(sale.cgst_rate), sgst=Decimal(sale.sgst_rate), igst=Decimal(sale.igst_rate))
 
 
-def plan(sale: Sale, draft: SaleEditDraft, *, excess_settlement: str | None = None,
-         excess_payout_mode: str = "") -> Plan:
+async def additions(session: AsyncSession, sale: Sale, draft: SaleEditDraft) -> tuple[list[Addition], Decimal | None]:
+    """Price the pieces the edit adds (ERP-DEV-070) and the Silver Rate they use. Raises
+    ``ValidationError`` (field errors) when one cannot be added."""
+    if not draft.add_lines:
+        return [], None
+    errors: dict[str, str] = {}
+    ids = [a.product_id for a in draft.add_lines]
+    if len(set(ids)) != len(ids):
+        raise ValidationError("Cannot edit this bill: the same piece is added more than once.",
+                              details={"field_errors": {"add_lines": "Each piece is added once."}})
+    on_bill = {i.product_id for i in _active_items(sale) if not i.exchanged}
+    pieces = {p.id: p for p in (await session.execute(
+        select(Product).where(Product.id.in_(ids)).execution_options(populate_existing=True))).unique().scalars()}
+    for n, a in enumerate(draft.add_lines):
+        p = pieces.get(a.product_id)
+        if a.product_id in on_bill:
+            errors[f"add_lines.{n}"] = f"{p.tag_number if p else a.product_id} is already on this bill."
+            continue
+        reason = await service.not_sellable_reason(session, p, f"#{a.product_id}")
+        if reason:
+            errors[f"add_lines.{n}"] = reason
+    raise_field_errors(errors, "Cannot edit this bill: ")
+    needs_rate = any(not (pieces[i].sale_price and Decimal(pieces[i].sale_price) > 0) for i in ids)
+    rate = draft.silver_rate
+    if rate is not None and rate <= 0:
+        errors["silver_rate"] = "The Silver Rate must be greater than 0."
+    elif rate is None and needs_rate:
+        today = business_today()
+        rate = await today_rate(session, today)
+        if rate is None:
+            errors["silver_rate"] = (f"Enter the Silver Rate: no 99.9 rate is set for {today:%d-%m-%Y}, and an added "
+                                     "piece is priced from it.")
+    raise_field_errors(errors, "Cannot edit this bill: ")
+    hsn = await service.hsn_codes(session, {p.product_type_id for p in pieces.values() if p.product_type_id})
+    out: list[Addition] = []
+    for n, a in enumerate(draft.add_lines):
+        p = pieces[a.product_id]
+        code = hsn.get(p.product_type_id, "")
+        if not code:
+            errors[f"add_lines.{n}"] = f"{p.tag_number}: its product type has no HSN code in the HSN master."
+            continue
+        try:
+            lp = pricing.price_line(service.piece_input(p), rate)
+        except pricing.PricingError as e:
+            errors[f"add_lines.{n}"] = str(e)
+            continue
+        disc = _ZERO
+        if sale.discount_mode == D_LINE:
+            if a.discount_type is None or a.discount_value is None:
+                errors[f"add_lines.{n}.discount"] = f"{p.tag_number}: enter its line discount (0 allowed)."
+            else:
+                try:
+                    disc = pricing.line_discount(lp.sale_value, a.discount_type, a.discount_value)
+                except pricing.PricingError as e:
+                    errors[f"add_lines.{n}.discount"] = f"{p.tag_number}: {e}"
+        elif a.discount_type is not None or a.discount_value is not None:
+            errors[f"add_lines.{n}.discount"] = "This bill has no line discounts; the bill discount applies."
+        out.append(Addition(product=p, lp=lp, hsn=code, line=a, discount=disc))
+    raise_field_errors(errors, "Cannot edit this bill: ")
+    return out, (money(rate) if needs_rate and rate is not None else None)
+
+
+def plan(sale: Sale, draft: SaleEditDraft, *, added: list[Addition] | None = None,
+         excess_settlement: str | None = None, excess_payout_mode: str = "") -> Plan:
     """Price the edit. Raises ``ValidationError`` (field errors) when it cannot be priced."""
     errors: dict[str, str] = {}
+    added = added or []
     items = _active_items(sale)
     by_product = {i.product_id: i for i in items}
     remove = list(dict.fromkeys(draft.remove_product_ids))
@@ -115,8 +210,12 @@ def plan(sale: Sale, draft: SaleEditDraft, *, excess_settlement: str | None = No
         if pid not in by_product:
             errors[f"remove_product_ids.{n}"] = f"Item #{pid} is not on this bill (or was already removed)."
     removed = [by_product[p] for p in remove if p in by_product]
+    for n, i in enumerate(removed):
+        if i.exchanged:
+            errors[f"remove_product_ids.{n}"] = (f"{i.tag_number} was taken back in an exchange; it stays on this "
+                                                 "bill.")
     keep = [i for i in items if i.product_id not in set(remove)]
-    if items and not keep:
+    if items and not keep and not added:
         errors["remove_product_ids"] = ("A bill must keep at least one item. To take every item back, cancel "
                                         "the bill instead.")
     # Discount.
@@ -136,13 +235,22 @@ def plan(sale: Sale, draft: SaleEditDraft, *, excess_settlement: str | None = No
         errors["discount_mode"] = "Line discounts and a bill discount cannot be used together."
     raise_field_errors(errors, "Cannot edit this bill: ")
 
+    values = [Decimal(i.sale_value) for i in keep] + [a.lp.sale_value for a in added]
+    line_disc = ([Decimal(i.discount_amount) for i in keep] + [a.discount for a in added]
+                 if mode == D_LINE else [_ZERO for _ in values])
     try:
-        t = pricing.totals([Decimal(i.sale_value) for i in keep],
-                           [Decimal(i.discount_amount) if mode == D_LINE else _ZERO for i in keep],
-                           mode=mode, rates=_rates(sale), discount_pct=draft.discount_pct,
+        t = pricing.totals(values, line_disc, mode=mode, rates=_rates(sale), discount_pct=draft.discount_pct,
                            final_amount=draft.final_amount, exchange_value=Decimal(sale.exchange_value))
     except pricing.PricingError as e:
         raise ValidationError(f"Cannot edit this bill: {e}", details={"field_errors": {"discount_mode": str(e)}})
+    # ERP-DEV-074: a bill % / Final Amount discount is shared again over every line.
+    discs = pricing.allocate(t.bill_discount, values) if mode in (D_PERCENT, D_FINAL) else line_disc
+    shares = [(money(d), money(v - d)) for v, d in zip(values, discs)]
+    for i, (_, lv) in zip(keep, shares):
+        if i.exchanged and lv != money(i.line_value):
+            errors["discount_mode"] = (f"{i.tag_number} was taken back in an exchange valued from its line value "
+                                       f"{money(i.line_value):,.2f}; this edit would change it to {lv:,.2f}. Keep "
+                                       "the discount so that line keeps its value.")
 
     # Money: Customer Balance comes back first, then money. What Dealer Transactions settle on
     # a dealer bill (Stage 5) stays applied: an edit below it is refused (``_blockers``).
@@ -168,7 +276,7 @@ def plan(sale: Sale, draft: SaleEditDraft, *, excess_settlement: str | None = No
                                    f"this edit would lower the excess to {new_e:,.2f}. An excess paid out cannot be "
                                    "reduced.")
     raise_field_errors(errors, "Cannot edit this bill: ")
-    return Plan(keep=keep, removed=removed, mode=mode,
+    return Plan(keep=keep, removed=removed, added=added, shares=shares, mode=mode,
                 discount_pct=draft.discount_pct if mode == D_PERCENT else None,
                 final_amount=draft.final_amount if mode == D_FINAL else None, t=t, paid=paid, credit=credit,
                 due=status.amount_due, status=status, money_excess=money(old_paid - paid),
@@ -248,7 +356,8 @@ async def preview(session: AsyncSession, sale_id: int, draft: SaleEditDraft, use
     if sale.status == CANCELLED:
         return _unpriced(sale, base, [f"Bill {sale.bill_no} is cancelled; it cannot be edited."], "")
     try:
-        p = plan(sale, draft, excess_settlement=EXCESS_CREDIT)
+        added, add_rate = await additions(session, sale, draft)
+        p = plan(sale, draft, added=added, excess_settlement=EXCESS_CREDIT)
     except ValidationError as e:
         errs = (e.details or {}).get("field_errors") or {}
         return _unpriced(sale, base, [], " ".join(errs.values()) or e.message)
@@ -266,7 +375,17 @@ async def preview(session: AsyncSession, sale_id: int, draft: SaleEditDraft, use
         credit_returned=p.credit_returned,
         excess_settlement=sale.excess_settlement if keep_setl else "",
         excess_payout_mode=sale.excess_payout_mode if keep_setl else "",
-        extra_payout=p.extra_payout if keep_setl else _ZERO)
+        extra_payout=p.extra_payout if keep_setl else _ZERO,
+        added=[AddedLineOut(product_id=a.product.id, tag_number=a.product.tag_number, item_name=a.product.name or "",
+                            pricing=a.lp.pricing, line_rate=a.lp.line_rate, sale_value=a.lp.sale_value)
+               for a in p.added], silver_rate=add_rate, lines=_lines_out(p))
+
+
+def _lines_out(p: Plan) -> list[EditLineOut]:
+    rows = [(i.product_id, i.tag_number, Decimal(i.sale_value), False) for i in p.keep]
+    rows += [(a.product.id, a.product.tag_number, a.lp.sale_value, True) for a in p.added]
+    return [EditLineOut(product_id=pid, tag_number=tag, sale_value=v, discount_amount=d, line_value=lv, added=new)
+            for (pid, tag, v, new), (d, lv) in zip(rows, p.shares)]
 
 
 def _unpriced(sale: Sale, base: dict, blocked: list[str], error: str) -> EditPreview:
@@ -294,7 +413,7 @@ def _snapshot(sale: Sale) -> dict:
     return {k: (str(getattr(sale, k)) if getattr(sale, k) is not None else None) for k in (
         "subtotal", "discount_mode", "discount_pct", "final_amount", "line_discount", "bill_discount",
         "taxable_value", "cgst", "sgst", "igst", "bill_total", "net_payable", "exchange_excess", "amount_paid",
-        "credit_used", "amount_due", "payment_status", "delivery_status", "due_date", "remark")}
+        "credit_used", "amount_due", "payment_status", "delivery_status", "due_date", "remark", "employee_name")}
 
 
 async def edit(session: AsyncSession, sale_id: int, body: SaleEdit, actor: User, *,
@@ -305,6 +424,8 @@ async def edit(session: AsyncSession, sale_id: int, body: SaleEdit, actor: User,
     if done is not None:
         return done, True
     sale = await service.load(session, sale_id)
+    for pid in await service._purchase_ids(session, [a.product_id for a in body.add_lines]):
+        await lock_row(session, Purchase, pid, "updated_at")
     await lock_row(session, Sale, sale.id)
     await lock_row(session, Customer if sale.party_type == CUSTOMER else Dealer,
                    sale.customer_id if sale.party_type == CUSTOMER else sale.dealer_id, "updated_at")
@@ -316,11 +437,17 @@ async def edit(session: AsyncSession, sale_id: int, body: SaleEdit, actor: User,
     if sale.status == CANCELLED:
         raise ConflictError(f"Bill {sale.bill_no} is cancelled; it cannot be edited.")
 
-    p = plan(sale, body, excess_settlement=body.excess_settlement, excess_payout_mode=body.excess_payout_mode)
+    added, add_rate = await additions(session, sale, body)
+    p = plan(sale, body, added=added, excess_settlement=body.excess_settlement,
+             excess_payout_mode=body.excess_payout_mode)
     settled_blocker = await guards.sale_edit_blocker(session, sale, p.t.net_payable)
     if settled_blocker:                       # Stage 5: before any confirmation is asked for
         raise ConflictError("Cannot edit this bill: " + settled_blocker, details={"blocked": [settled_blocker]})
     errors: dict[str, str] = {}
+    # ERP-DEV-067: the employee may be changed (audited).
+    employee = None
+    if body.employee_id is not None and body.employee_id != sale.employee_id:
+        employee = await service.employee_for(session, body.employee_id, errors)
     # Due date: required when an amount is left due, on or after the bill date.
     due_date = None
     if p.due > 0:
@@ -374,7 +501,7 @@ async def edit(session: AsyncSession, sale_id: int, body: SaleEdit, actor: User,
 
     remark = body.remark
     removed_ids = {i.product_id for i in p.removed}
-    unchanged = (not p.removed and p.mode == sale.discount_mode
+    unchanged = (not p.removed and not p.added and employee is None and p.mode == sale.discount_mode
                  and p.t.bill_total == money(sale.bill_total) and due_date == sale.due_date
                  and remark == (sale.remark or "")
                  and p.discount_pct == sale.discount_pct and money(p.final_amount or 0) == money(sale.final_amount or 0))
@@ -410,6 +537,52 @@ async def edit(session: AsyncSession, sale_id: int, body: SaleEdit, actor: User,
                            entity_id=i.product_id, before={"status": service.STATUS_SOLD},
                            after={"status": inventory.STATUS_IN_STOCK, "bill_no": sale.bill_no, "sale_id": sale.id,
                                   "reason": body.reason, "by": "bill edit"})
+
+    # Pieces added (ERP-DEV-070): in_stock -> sold, each a new line priced at today's rate.
+    added_out = []
+    next_line = max((i.line_no for i in sale.items), default=0)
+    now = dt.datetime.now(dt.timezone.utc)
+    for n, (a, (disc, line_value)) in enumerate(zip(p.added, p.shares[len(p.keep):]), start=1):
+        pc = a.product
+        res = await session.execute(
+            update(Product).where(Product.id == pc.id, Product.status == inventory.STATUS_IN_STOCK,
+                                  Product.is_deleted.is_(False))
+            .values(status=service.STATUS_SOLD, updated_by=actor.id).execution_options(synchronize_session=False))
+        if res.rowcount != 1:
+            raise ConflictError(f"{pc.tag_number} is no longer in stock. Nothing was changed.")
+        m, pct = pricing.markup(line_value, pc.purchase_value)
+        session.add(SaleItem(
+            sale_id=sale.id, line_no=next_line + n, product_id=pc.id, is_active=True, tag_number=pc.tag_number,
+            item_name=pc.name or "", transaction_type=pc.transaction_type, category_id=pc.category_id,
+            category_name=pc.category.name if pc.category else "", subcategory_id=pc.subcategory_id,
+            subcategory_name=pc.subcategory.name if pc.subcategory else "", hsn_code=a.hsn,
+            purity_id=pc.purity_id, purity=Decimal(pc.purity.value) if pc.purity else None, pcs=int(pc.pcs or 1),
+            gross_wt=Decimal(pc.gross_wt or 0), net_wt=Decimal(pc.net_wt or 0), wastage=Decimal(pc.sale_wastage or 0),
+            wastage_type=pc.sale_wastage_type or "%", wastage_wt=a.lp.wastage_wt, sale_mc=Decimal(pc.sale_mc or 0),
+            mc_type=pc.sale_mc_type or "/gm", pricing=a.lp.pricing, sale_price=pc.sale_price,
+            line_rate=a.lp.line_rate, silver_rate=a.lp.silver_rate, pricing_purity=a.lp.pricing_purity,
+            metal_value=a.lp.metal_value, mc_value=a.lp.mc_value, sale_value=a.lp.sale_value,
+            discount_type=(a.line.discount_type if p.mode == D_LINE
+                           else DISC_BILL if p.mode in (D_PERCENT, D_FINAL) else None),
+            discount_input=((money(a.line.discount_value) if a.line.discount_type == pricing.AMOUNT
+                             else a.line.discount_value) if p.mode == D_LINE else None),
+            discount_amount=disc, line_value=line_value, purchase_value=pc.purchase_value, markup=m, markup_pct=pct,
+            delivered=a.line.delivered, delivered_at=now if a.line.delivered else None,
+            delivered_by=actor.id if a.line.delivered else None))
+        added_out.append({"product_id": pc.id, "tag": pc.tag_number, "sale_value": str(a.lp.sale_value),
+                          "silver_rate": str(a.lp.silver_rate) if a.lp.silver_rate is not None else None})
+        await record_audit(session, actor_user_id=actor.id, action="sold", entity_type="product", entity_id=pc.id,
+                           before={"status": inventory.STATUS_IN_STOCK},
+                           after={"status": service.STATUS_SOLD, "bill_no": sale.bill_no, "sale_id": sale.id,
+                                  "by": "bill edit"})
+    # Kept lines: their share of the bill discount (ERP-DEV-074); prices never change.
+    for i, (disc, line_value) in zip(p.keep, p.shares):
+        if p.mode != D_LINE:
+            i.discount_type = DISC_BILL if p.mode in (D_PERCENT, D_FINAL) else None
+            i.discount_input = None
+            i.discount_amount, i.line_value = disc, line_value
+            i.markup, i.markup_pct = pricing.markup(line_value, i.purchase_value)
+    await session.flush()
 
     # Ledger.
     ledger_ids: list[int] = []
@@ -456,28 +629,35 @@ async def edit(session: AsyncSession, sale_id: int, body: SaleEdit, actor: User,
         session.add(SalePayment(sale_id=sale.id, event_id=event.id, kind=K_PAYOUT, mode=p.payout_mode,
                                 amount=p.extra_payout, reference=""))
 
-    # The bill.
-    markups = [i.markup for i in p.keep]
+    # The bill. Line values carry the bill discount share: the markup is their sum.
+    if p.added:
+        await session.refresh(sale, ["items"])
+    lines_after = [i for i in sale.items if i.is_active] if p.added else p.keep
+    markups = [i.markup for i in lines_after]
     known = all(m is not None for m in markups)
     t = p.t
     sale.subtotal, sale.line_discount, sale.bill_discount = t.subtotal, t.line_discount, t.bill_discount
     sale.taxable_value, sale.cgst, sale.sgst, sale.igst = t.taxable, t.cgst, t.sgst, t.igst
     sale.bill_total, sale.net_payable, sale.exchange_excess = t.bill_total, t.net_payable, t.exchange_excess
     sale.discount_mode, sale.discount_pct, sale.final_amount = p.mode, p.discount_pct, p.final_amount
-    sale.purchase_value = (money(sum((Decimal(i.purchase_value) for i in p.keep), _ZERO)) if known else None)
-    sale.markup = money(sum(markups, _ZERO) - t.bill_discount) if known else None
+    sale.purchase_value = (money(sum((Decimal(i.purchase_value) for i in lines_after), _ZERO)) if known else None)
+    sale.markup = money(sum(markups, _ZERO)) if known else None
     sale.amount_paid, sale.credit_used, sale.amount_due = p.paid, p.credit, p.due
     sale.payment_status = p.status.payment_status
     sale.due_date = due_date
     sale.excess_settlement = p.excess_settlement
     sale.excess_payout_mode = p.payout_mode
-    sale.delivery_status = pricing.delivery_status([i.delivered for i in p.keep])
+    sale.delivery_status = pricing.delivery_status([i.delivered for i in lines_after])
+    if employee is not None:
+        sale.employee_id, sale.employee_name = employee.id, employee.name
     sale.remark = remark
     sale.updated_by = actor.id
 
     after = _snapshot(sale)
     event.details = {
-        "removed": restored, "previous": before, "new": after, "settlement": settlement or "",
+        "removed": restored, "added": added_out, "silver_rate": str(add_rate) if add_rate is not None else None,
+        "employee": employee.name if employee is not None else None,
+        "previous": before, "new": after, "settlement": settlement or "",
         "money_excess": str(p.money_excess), "refunds": [{"mode": r.mode, "amount": str(r.amount)} for r in body.refunds],
         "credit_kept": str(credit_kept), "credit_returned": str(p.credit_returned),
         "extra_payout": str(p.extra_payout), "items_returned": body.items_returned, "ledger_entries": ledger_ids}
