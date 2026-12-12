@@ -7,6 +7,7 @@ httpx client bound to the ASGI app.
 import os
 import sys
 import tempfile
+import time
 
 import pytest
 import pytest_asyncio
@@ -90,10 +91,25 @@ async def client():
         yield c
 
 
+# The admin's access token is obtained by a real login once and reused by the tests that
+# only need to act as the admin (owner instruction 2026-12-12): each login costs an Argon2
+# verification, and ~1,150 tests asked for one. The token is an immutable string, and the
+# server still checks it on every request (signature, expiry, the user still active and
+# not deleted), so a test that broke the admin account would fail loudly, not silently.
+# It is renewed well before it expires. Only the admin is cached: every other user
+# (staff, restricted roles) still logs in inside its own test, and the login, refresh,
+# expiry, inactive-employee and RBAC tests keep calling /api/auth/login themselves.
+_ADMIN_TOKEN_REUSE_SECONDS = settings.access_token_expire_minutes * 60 / 2
+_admin_login: dict[str, object] = {}
+
+
 @pytest_asyncio.fixture
 async def admin_token(client):
-    resp = await client.post(
-        "/api/auth/login", data={"username": "admin", "password": "admin123"}
-    )
-    assert resp.status_code == 200, resp.text
-    return resp.json()["access_token"]
+    issued_at = _admin_login.get("at")
+    if issued_at is None or time.monotonic() - issued_at > _ADMIN_TOKEN_REUSE_SECONDS:
+        resp = await client.post(
+            "/api/auth/login", data={"username": "admin", "password": "admin123"}
+        )
+        assert resp.status_code == 200, resp.text
+        _admin_login.update(token=resp.json()["access_token"], at=time.monotonic())
+    return _admin_login["token"]
