@@ -98,6 +98,7 @@ class Sale(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, Base):
         CheckConstraint("payment_status IN ('paid', 'partly_paid', 'unpaid')", name="payment_status_valid"),
         CheckConstraint("delivery_status IN ('delivered', 'partly_delivered', 'not_delivered')",
                         name="delivery_status_valid"),
+        CheckConstraint("dealer_settled >= 0", name="dealer_settled_not_negative"),
         CheckConstraint("amount_paid >= 0 AND credit_used >= 0 AND amount_due >= 0 AND net_payable >= 0 "
                         "AND exchange_excess >= 0", name="amounts_not_negative"),
     )
@@ -148,6 +149,10 @@ class Sale(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, Base):
     amount_paid: Mapped[Decimal] = mapped_column(_MONEY, nullable=False, default=_ZERO)   # actual money
     credit_used: Mapped[Decimal] = mapped_column(_MONEY, nullable=False, default=_ZERO)   # Customer Balance
     amount_due: Mapped[Decimal] = mapped_column(_MONEY, nullable=False, default=_ZERO)
+    # Stage 5 (ERP-DEV-042): what active Dealer Transaction allocations settle on a dealer bill.
+    # A maintained aggregate of those allocations, written only by the Dealer Transaction
+    # service (``dealer_transactions.sale_bills.refresh``); never edited by a user.
+    dealer_settled: Mapped[Decimal] = mapped_column(_MONEY, nullable=False, default=_ZERO, server_default="0")
     payment_status: Mapped[str] = mapped_column(String(12), nullable=False, index=True)
     delivery_status: Mapped[str] = mapped_column(String(20), nullable=False, index=True)
     status: Mapped[str] = mapped_column(String(12), nullable=False, default=ACTIVE, index=True)

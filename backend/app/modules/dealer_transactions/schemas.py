@@ -21,9 +21,11 @@ Direction = Literal["pay", "receive"]
 
 
 class AllocationIn(BaseModel):
-    """What this transaction settles on one row: the opening balance or one purchase."""
-    target: Literal["opening", "purchase"]
+    """What this transaction settles on one row: the opening balance, one purchase or (Stage
+    5, Receive only) one dealer sale bill."""
+    target: Literal["opening", "purchase", "sale"]
     purchase_id: int | None = None
+    sale_id: int | None = None
     value_by_money: Money = Field(default=Decimal("0"), ge=0)   # Rs of the row settled with money
     value_by_metal: Money = Field(default=Decimal("0"), ge=0)   # Rs of the row settled with metal
     metal_by_metal: Weight = Field(default=Decimal("0"), ge=0)  # g of the row settled with metal
@@ -69,11 +71,18 @@ class DealerTxnCancel(BaseModel):
 # ------------------------------------------------------------------ outstanding
 class OutstandingRow(BaseModel):
     """One liability of the dealer. Signed: + Credit (shop owes dealer), - Debit."""
-    target: Literal["opening", "purchase"]
+    target: Literal["opening", "purchase", "sale"]
     purchase_id: int | None = None
-    ref: str                      # "Opening Balance" or the Purchase ID
+    sale_id: int | None = None
+    ref: str                      # "Opening Balance", the Purchase ID or the sale Bill No
     date: dt.date | None = None
     txn_adjust_type: str = ""
+    # Sale bills only (Stage 5): the bill's Due Date, Net Payable and money paid at the counter
+    # (net of refunds); original_value = -(Net Payable - paid), settled_value = Dealer
+    # Transaction settlements already applied.
+    due_date: dt.date | None = None
+    net_payable: Decimal | None = None
+    paid: Decimal | None = None
     original_value: Decimal
     original_metal: Decimal
     settled_value: Decimal        # signed movement already applied by settlements
@@ -103,6 +112,7 @@ class AllocationOut(BaseModel):
     version: int
     target: str
     purchase_id: int | None
+    sale_id: int | None = None
     ref: str = ""
     value_by_money: Decimal
     value_by_metal: Decimal

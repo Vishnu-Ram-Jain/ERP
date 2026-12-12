@@ -152,8 +152,8 @@ export const NAV: NavModule[] = [
       {
         items: [
           { path: "/sales", label: "Sales", perms: ["sale:read", "sale:create"] },
-          { path: "/sales/sold-items", label: "Sold Items", soon: true },
-          { path: "/sales/pending-payments", label: "Pending Payments", soon: true },
+          { path: "/sales/sold-items", label: "Sold Items", perms: ["sale:read"] },
+          { path: "/sales/pending-payments", label: "Pending Payments", perms: ["sale:read"] },
           { path: "/sales/old-silver-process", label: "Old Silver Process", soon: true },
         ],
       },

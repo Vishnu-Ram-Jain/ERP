@@ -24,7 +24,19 @@ const MODES = ["Cash", "Bank Transfer", "UPI", "Cheque"];
 const money = (v: string | number) => Number(v).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const wt = (v: string | number) => Number(v).toFixed(3);
 const d = (v: string | null) => (v ? dayjs(v).format("DD-MM-YYYY") : "—");
-const keyOf = (r: { target: string; purchase_id: number | null }) => (r.target === "opening" ? "opening" : `p${r.purchase_id}`);
+const keyOf = (r: { target: string; purchase_id: number | null; sale_id?: number | null }) =>
+  (r.target === "opening" ? "opening" : r.target === "sale" ? `s${r.sale_id}` : `p${r.purchase_id}`);
+const SOURCE: Record<string, [string, string]> = { opening: ["Opening Balance", "default"], purchase: ["Purchase", "blue"], sale: ["Sale Bill", "purple"] };
+const sourceTag = (target: string) => <Tag color={SOURCE[target]?.[1]} style={{ marginInlineEnd: 0 }}>{SOURCE[target]?.[0] ?? target}</Tag>;
+const rupees = (v: string | null | undefined) => `₹${Number(v ?? 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+/** What identifies a liability row: its source, reference and (sale bills) the bill's figures. */
+function liability(r: OutstandingRow) {
+  const sub = r.target === "purchase" ? `${d(r.date)} · ${r.txn_adjust_type}`
+    : r.target === "sale" ? `Bill ${d(r.date)} · Due ${d(r.due_date ?? null)} · Net Payable ${rupees(r.net_payable)} · Paid ${rupees(r.paid)}`
+      : "Dealer master";
+  return <div><Space size={6}>{sourceTag(r.target)}<span>{r.ref}</span></Space><div style={{ color: "#94a3b8", fontSize: 12 }}>{sub}</div></div>;
+}
 const L = ({ children }: { children: React.ReactNode }) => <div style={{ fontSize: 12, color: "#64748b", marginBottom: 4 }}>{children}</div>;
 
 interface PayRow { mode: string; amount: string; reference: string }
@@ -120,7 +132,8 @@ function TxnForm({ txn }: { txn?: DealerTxnDetail }) {
     return {
       txn_date: date, conversion_rate: rate && paise(rate) > 0 ? rate : null, remark,
       allocations: active.map((r) => ({
-        target: r.target, purchase_id: r.purchase_id,
+        target: r.target, purchase_id: r.target === "purchase" ? r.purchase_id : null,
+        sale_id: r.target === "sale" ? r.sale_id : null,
         ...Object.fromEntries(Object.entries(settles[r.key]).map(([k, v]) => [k, v || "0"])),
       })),
       payments: pays.filter((p) => p.mode || p.amount).map((p) => ({ mode: p.mode, amount: p.amount || "0", reference: p.reference })),
@@ -192,9 +205,9 @@ function TxnForm({ txn }: { txn?: DealerTxnDetail }) {
       onChange={(v) => setSettle(r.key, field, v == null ? "" : String(v))} />
   );
   const columns = [
-    { title: "Liability", key: "ref", render: (_: unknown, r: OutstandingRow) => <div><div>{r.ref}</div><div style={{ color: "#94a3b8", fontSize: 12 }}>{r.target === "purchase" ? `${d(r.date)} · ${r.txn_adjust_type}` : "Dealer master"}</div></div> },
+    { title: "Liability", key: "ref", render: (_: unknown, r: OutstandingRow) => liability(r) },
     { title: "Original", key: "orig", render: (_: unknown, r: OutstandingRow) => <div>{balanceText(r.original_value, "value")}<br />{balanceText(r.original_metal, "metal")}</div> },
-    { title: "Settled", key: "set", render: (_: unknown, r: OutstandingRow) => <div>{balanceText(String(-Number(r.settled_value)), "value").replace(/ (Cr|Dr)$/, "")}<br />{balanceText(String(-Number(r.settled_metal)), "metal").replace(/ (Cr|Dr)$/, "")}</div> },
+    { title: "Settled (by transactions)", key: "set", render: (_: unknown, r: OutstandingRow) => <div>{balanceText(String(-Number(r.settled_value)), "value").replace(/ (Cr|Dr)$/, "")}<br />{balanceText(String(-Number(r.settled_metal)), "metal").replace(/ (Cr|Dr)$/, "")}</div> },
     { title: "Remaining", key: "rem", render: (_: unknown, r: OutstandingRow) => <div style={{ fontWeight: 600 }}><span style={{ color: balanceColor(r.remaining_value) }}>{balanceText(r.remaining_value, "value")}</span><br /><span style={{ color: balanceColor(r.remaining_metal) }}>{balanceText(r.remaining_metal, "metal")}</span></div> },
     { title: "₹ by Money", key: "vbm", render: (_: unknown, r: OutstandingRow & { key: string }) => amountInput(r, "value_by_money", false, settleable(direction, r.remaining_value)) },
     { title: "₹ by Metal", key: "vbme", render: (_: unknown, r: OutstandingRow & { key: string }) => amountInput(r, "value_by_metal", false, settleable(direction, r.remaining_value)) },
@@ -322,7 +335,7 @@ function VersionTables({ v }: { v: TxnVersion }) {
     <>
       <Table size="small" rowKey="id" pagination={false} dataSource={v.allocations} style={{ marginBottom: 8 }}
         columns={[
-          { title: "Liability", dataIndex: "ref" },
+          { title: "Liability", render: (_, a) => <Space size={6}>{sourceTag(a.target)}<span>{a.ref}</span></Space> },
           { title: "₹ by Money", align: "right", render: (_, a) => money(a.value_by_money) },
           { title: "₹ by Metal", align: "right", render: (_, a) => money(a.value_by_metal) },
           { title: "g by Metal", align: "right", render: (_, a) => wt(a.metal_by_metal) },

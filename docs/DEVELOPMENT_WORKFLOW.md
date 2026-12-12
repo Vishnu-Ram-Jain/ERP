@@ -136,8 +136,8 @@ secrets; publishing anything under `backend/qa/reports/evidence/` or `backend/qa
 
 ## 8. Continuous integration (GitHub Actions)
 
-`.github/workflows/ci.yml` runs on every pull request into `feature/**` or `fix/**` branches (the integration branch
-included) and on every push to `feature/purchase-settlement-manual-qa`.
+`.github/workflows/ci.yml` runs on every pull request into `master` (release PRs), `feature/**` or `fix/**`
+branches (the integration branch included) and on every push to `feature/purchase-settlement-manual-qa`.
 
 | Job | What it runs |
 |---|---|

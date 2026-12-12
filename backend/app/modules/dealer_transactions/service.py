@@ -1,5 +1,7 @@
 """Dealer Transactions (ERP-DEV-034): settle a dealer's opening balance and posted Credit
 purchases with money and/or metal, in either direction, and post it to the dealer ledger.
+Stage 5 (ERP-DEV-042, owner 2026-12-12): a Receive also settles the amount due on the
+dealer's active sale bills (``sale_bills.py``).
 
 Owner rules (2026-12-09; design: docs/proposals/DEALER_TRANSACTIONS_DESIGN.md)
 ------------------------------------------------------------------------------
@@ -21,8 +23,9 @@ Owner rules (2026-12-09; design: docs/proposals/DEALER_TRANSACTIONS_DESIGN.md)
   appends reversals of the open entries plus new entries (a new version); a cancellation
   appends reversals. History is never rewritten.
 
-Concurrency: every write locks the purchases it touches (ascending id), then the branch
-(numbering, create only), then the dealer — the order used by purchases — and re-reads
+Concurrency: every write locks the purchases it touches (ascending id), then the sale bills
+(ascending id), then the branch (numbering, create only), then the dealer — the order used
+by purchases and by bill edits / cancellations (bill, then party) — and re-reads
 and re-validates the outstanding amounts under those locks. A create needs an
 Idempotency-Key; an edit or cancel names the version it changes.
 """
@@ -47,7 +50,7 @@ from app.common.money import money
 from app.common.references import raise_field_errors
 from app.core.exceptions import ConflictError, NotFoundError, ValidationError
 from app.modules.branches.models import Branch
-from app.modules.dealer_transactions import guards
+from app.modules.dealer_transactions import guards, sale_bills
 from app.modules.dealer_transactions.models import (
     ACTIVE,
     CANCELLED,
@@ -56,6 +59,7 @@ from app.modules.dealer_transactions.models import (
     OPENING,
     PAY,
     PURCHASE,
+    SALE,
     DealerTransaction,
     DealerTransactionAllocation,
     DealerTransactionExchange,
@@ -81,6 +85,9 @@ from app.modules.metal_rates.service import BASE_PURITY
 from app.modules.purchases import receipts
 from app.modules.purchases.models import Purchase
 from app.modules.purchases.pricing import PAYMENT_MODES
+from app.modules.sales.models import DEALER as SALE_DEALER
+from app.modules.sales.models import CANCELLED as SALE_CANCELLED
+from app.modules.sales.models import Sale
 from app.rbac.models import User
 
 SOURCE = "dealer_txn"
@@ -140,6 +147,10 @@ class Row:
     adjust: str
     original: tuple[Decimal, Decimal]
     settled: tuple[Decimal, Decimal]
+    sale_id: int | None = None
+    due_date: dt.date | None = None
+    net_payable: Decimal | None = None     # sale bills: Net Payable (exchange already taken off)
+    paid: Decimal | None = None            # sale bills: money paid at the counter, net of refunds
 
     @property
     def remaining(self) -> tuple[Decimal, Decimal]:
@@ -155,9 +166,10 @@ async def _dealer(session: AsyncSession, dealer_id: int) -> Dealer:
 
 
 async def rows_of(session: AsyncSession, dealer: Dealer, *, exclude_txn_id: int | None = None) -> dict:
-    """Every liability of the dealer, keyed ("opening", None) / ("purchase", id): its
-    original amount (the opening balance; a purchase's open ledger entries), what active
-    settlements moved, and what remains. Computed from the authoritative records."""
+    """Every liability of the dealer, keyed ("opening", None) / ("purchase", id) / ("sale",
+    id): its original amount (the opening balance; a purchase's open ledger entries; a sale
+    bill's amount due before settlements, as a Debit), what active settlements moved, and
+    what remains. Computed from the authoritative records."""
     where = [T.dealer_id == dealer.id]
     if exclude_txn_id is not None:
         where.append(T.id != exclude_txn_id)
@@ -181,12 +193,29 @@ async def rows_of(session: AsyncSession, dealer: Dealer, *, exclude_txn_id: int 
         out[(PURCHASE, pid)] = Row(PURCHASE, pid, (p.receipt_no if p else None) or f"#{pid}",
                                    p.transaction_date if p else None, p.txn_adjust_type if p else "",
                                    by_id.get(pid, zero), moves.get((PURCHASE, pid), zero))
+    # Stage 5: the dealer's active sale bills with an amount due before settlements.
+    settled_ids = [sid for (t, sid) in moves if t == SALE]
+    sales = (await session.execute(
+        select(Sale).where(Sale.party_type == SALE_DEALER, Sale.dealer_id == dealer.id, Sale.is_deleted.is_(False),
+                           Sale.status != SALE_CANCELLED,
+                           or_(Sale.amount_due > 0, Sale.dealer_settled > 0, Sale.id.in_(settled_ids or [0])))
+        .execution_options(populate_existing=True))).unique().scalars().all()
+    for sale in sorted(sales, key=lambda x: x.id):
+        if sale_bills.due_before_settlements(sale) <= 0 and (SALE, sale.id) not in moves:
+            continue
+        out[(SALE, sale.id)] = Row(SALE, None, sale.bill_no, sale.bill_date, "",
+                                   (-sale_bills.due_before_settlements(sale), _ZERO),
+                                   moves.get((SALE, sale.id), zero), sale_id=sale.id, due_date=sale.due_date,
+                                   net_payable=money(sale.net_payable), paid=money(sale.amount_paid))
     return out
 
 
 def _ordered(rows: dict) -> list[Row]:
-    """Oldest first: the opening balance, then purchases by date, then id (deterministic)."""
-    return sorted(rows.values(), key=lambda r: (r.target != OPENING, r.date or dt.date.min, r.purchase_id or 0))
+    """Oldest first: the opening balance, then purchases, then sale bills, each by date, then
+    id (deterministic)."""
+    order = {OPENING: 0, PURCHASE: 1, SALE: 2}
+    return sorted(rows.values(), key=lambda r: (order.get(r.target, 3), r.date or dt.date.min,
+                                                r.purchase_id or r.sale_id or 0))
 
 
 async def outstanding(session: AsyncSession, dealer_id: int, *, exclude_txn_id: int | None = None) -> DealerOutstanding:
@@ -195,7 +224,8 @@ async def outstanding(session: AsyncSession, dealer_id: int, *, exclude_txn_id: 
     bal = await ledger.balance(session, dealer)
     today = business_today()
     shown = [OutstandingRow(
-        target=r.target, purchase_id=r.purchase_id, ref=r.ref, date=r.date, txn_adjust_type=r.adjust,
+        target=r.target, purchase_id=r.purchase_id, sale_id=r.sale_id, ref=r.ref, date=r.date,
+        txn_adjust_type=r.adjust, due_date=r.due_date, net_payable=r.net_payable, paid=r.paid,
         original_value=r.original[0], original_metal=r.original[1], settled_value=r.settled[0],
         settled_metal=r.settled[1], remaining_value=r.remaining[0], remaining_metal=r.remaining[1],
     ) for r in _ordered(rows) if r.remaining != (_ZERO, _ZERO)]
@@ -237,10 +267,16 @@ async def plan(session: AsyncSession, dealer: Dealer, direction: str, body, *,
     seen = set()
     money_due, metal_due = _ZERO, _ZERO
     for i, a in enumerate(body.allocations):
-        key = (a.target, a.purchase_id if a.target == PURCHASE else None)
+        key = (a.target, a.purchase_id if a.target == PURCHASE else a.sale_id if a.target == SALE else None)
         name = f"allocations.{i}"
         if a.target == PURCHASE and not a.purchase_id:
             errors[name] = "Choose the purchase this amount settles."
+            continue
+        if a.target == SALE and not a.sale_id:
+            errors[name] = "Choose the sale bill this amount settles."
+            continue
+        if a.target == SALE and direction == PAY:
+            errors[name] = "A sale bill is money the dealer owes the shop: settle it with a Receive transaction."
             continue
         if key in seen:
             errors[name] = "Each row can be settled only once per transaction."
@@ -248,9 +284,12 @@ async def plan(session: AsyncSession, dealer: Dealer, direction: str, body, *,
         seen.add(key)
         row = rows.get(key)
         if row is None or (row.remaining == (_ZERO, _ZERO)):
-            errors[name] = ("This purchase has nothing outstanding with this dealer. Only posted Credit purchases "
-                            "with an outstanding balance can be settled.") if a.target == PURCHASE \
-                else "The opening balance of this dealer has nothing outstanding."
+            if a.target == SALE:
+                errors[name] = await _sale_problem(session, dealer, a.sale_id)
+            else:
+                errors[name] = ("This purchase has nothing outstanding with this dealer. Only posted Credit "
+                                "purchases with an outstanding balance can be settled.") if a.target == PURCHASE \
+                    else "The opening balance of this dealer has nothing outstanding."
             continue
         value = money(a.value_by_money + a.value_by_metal)
         metal = _w(a.metal_by_metal + a.metal_by_money)
@@ -276,7 +315,8 @@ async def plan(session: AsyncSession, dealer: Dealer, direction: str, body, *,
         money_due += money(a.value_by_money) + cash_for_metal
         metal_due += _w(a.metal_by_metal) + metal_for_value
         out.allocations.append({
-            "target": a.target, "purchase_id": key[1], "ref": row.ref,
+            "target": a.target, "purchase_id": key[1] if a.target == PURCHASE else None,
+            "sale_id": key[1] if a.target == SALE else None, "ref": row.ref,
             "value_by_money": money(a.value_by_money), "value_by_metal": money(a.value_by_metal),
             "metal_by_metal": _w(a.metal_by_metal), "metal_by_money": _w(a.metal_by_money),
             "conversion_rate": out.rate if (a.value_by_metal > 0 or a.metal_by_money > 0) else None,
@@ -310,11 +350,28 @@ async def plan(session: AsyncSession, dealer: Dealer, direction: str, body, *,
     return out
 
 
+async def _sale_problem(session: AsyncSession, dealer: Dealer, sale_id: int) -> str:
+    """Why a sale bill cannot be settled by this dealer's transaction."""
+    sale = (await session.execute(select(Sale).where(Sale.id == sale_id, Sale.is_deleted.is_(False)))
+            ).unique().scalar_one_or_none()
+    if sale is None:
+        return f"Sale bill #{sale_id} was not found."
+    if sale.party_type != SALE_DEALER or sale.dealer_id != dealer.id:
+        return f"Bill {sale.bill_no} is not a sale to {dealer.name}; only this dealer's bills can be settled here."
+    if sale.status == SALE_CANCELLED:
+        return f"Bill {sale.bill_no} is cancelled; there is nothing to settle."
+    return f"Bill {sale.bill_no} has nothing outstanding."
+
+
 # ------------------------------------------------------------------ writing
-async def _lock(session: AsyncSession, purchase_ids, dealer_id: int, *, branch_id: int | None = None) -> None:
-    """Lock order: purchases (ascending id) -> branch -> dealer, as everywhere else."""
+async def _lock(session: AsyncSession, purchase_ids, dealer_id: int, *, branch_id: int | None = None,
+                sale_ids=()) -> None:
+    """Lock order: purchases (ascending id) -> sale bills (ascending id) -> branch -> dealer,
+    as everywhere else (a bill edit / cancellation locks the bill, then the party)."""
     for pid in sorted({p for p in purchase_ids if p}):
         await lock_row(session, Purchase, pid, "updated_at")
+    for sid in sorted({s for s in sale_ids if s}):
+        await lock_row(session, Sale, sid)
     if branch_id is not None:
         await lock_row(session, Branch, branch_id, "code")
     await lock_row(session, Dealer, dealer_id, "updated_at")
@@ -354,6 +411,7 @@ async def _write_version(session: AsyncSession, txn: T, p: Plan, operation: str,
         await session.flush()
         entry_ids.append(entry.id)
         session.add(A(transaction_id=txn.id, version=txn.version, target=a["target"], purchase_id=a["purchase_id"],
+                      sale_id=a["sale_id"],
                       value_by_money=a["value_by_money"], value_by_metal=a["value_by_metal"],
                       metal_by_metal=a["metal_by_metal"], metal_by_money=a["metal_by_money"],
                       conversion_rate=a["conversion_rate"], ledger_entry_id=entry.id))
@@ -445,7 +503,7 @@ class _Replayed(Exception):
 async def _create(session, body: DealerTxnCreate, actor: int, branch_id: int, key: str, req_hash: str) -> int:
     await _dealer(session, body.dealer_id)
     await _lock(session, [a.purchase_id for a in body.allocations if a.target == PURCHASE], body.dealer_id,
-                branch_id=branch_id)
+                branch_id=branch_id, sale_ids=_sale_ids(body))
     done = await _replay(session, key, req_hash, actor)          # re-checked under the locks
     if done is not None:
         raise _Replayed(done)
@@ -458,9 +516,12 @@ async def _create(session, body: DealerTxnCreate, actor: int, branch_id: int, ke
     session.add(txn)
     await session.flush()
     entries = await _write_version(session, txn, p, OP_POST, actor)
+    bills = await sale_bills.refresh(session, [a["sale_id"] for a in p.allocations], actor=actor,
+                                     txn_no=txn.txn_no, action="create")
     await record_audit(session, actor_user_id=actor, action="create", entity_type=ENTITY, entity_id=txn.id,
                        after={"txn_no": txn.txn_no, "version": 1, "direction": txn.direction,
-                              "txn_date": day.isoformat(), **_summary(p), "ledger_entries": entries})
+                              "txn_date": day.isoformat(), **_summary(p), "ledger_entries": entries,
+                              "sale_bills": bills})
     await session.commit()
     return txn.id
 
@@ -489,11 +550,21 @@ async def _current_purchase_ids(session: AsyncSession, txn: T) -> list[int]:
                                     A.purchase_id.is_not(None)))).scalars())
 
 
+async def _current_sale_ids(session: AsyncSession, txn: T) -> list[int]:
+    return list((await session.execute(
+        select(A.sale_id).where(A.transaction_id == txn.id, A.version == txn.version,
+                                A.sale_id.is_not(None)))).scalars())
+
+
+def _sale_ids(body) -> list[int]:
+    return [a.sale_id for a in body.allocations if a.target == SALE and a.sale_id]
+
+
 def _same(p: Plan, allocations: list[A], exchanges: list[X], txn: T, body: DealerTxnAmend) -> bool:
-    cur_a = sorted((a.target, a.purchase_id, money(a.value_by_money), money(a.value_by_metal), _w(a.metal_by_metal),
-                    _w(a.metal_by_money)) for a in allocations)
-    new_a = sorted((a["target"], a["purchase_id"], a["value_by_money"], a["value_by_metal"], a["metal_by_metal"],
-                    a["metal_by_money"]) for a in p.allocations)
+    cur_a = sorted((a.target, a.purchase_id or 0, a.sale_id or 0, money(a.value_by_money), money(a.value_by_metal),
+                    _w(a.metal_by_metal), _w(a.metal_by_money)) for a in allocations)
+    new_a = sorted((a["target"], a["purchase_id"] or 0, a["sale_id"] or 0, a["value_by_money"], a["value_by_metal"],
+                    a["metal_by_metal"], a["metal_by_money"]) for a in p.allocations)
     cur_x = sorted((x.kind, x.mode, money(x.amount), x.reference, _w(x.gross_wt), Decimal(x.purity_pct).normalize())
                    for x in exchanges)
     new_x = sorted([(MONEY, m["mode"], m["amount"], m["reference"], _w(0), Decimal(0).normalize()) for m in p.payments]
@@ -508,7 +579,9 @@ async def amend(session: AsyncSession, txn_id: int, body: DealerTxnAmend, actor:
     txn = await _load(session, txn_id)
     _ensure_current(txn, body.version, "edit")
     old_ids = await _current_purchase_ids(session, txn)
-    await _lock(session, old_ids + [a.purchase_id for a in body.allocations if a.target == PURCHASE], txn.dealer_id)
+    old_sales = await _current_sale_ids(session, txn)
+    await _lock(session, old_ids + [a.purchase_id for a in body.allocations if a.target == PURCHASE], txn.dealer_id,
+                sale_ids=old_sales + _sale_ids(body))
     txn = await _load(session, txn_id)                           # re-read under the locks
     _ensure_current(txn, body.version, "edit")
     dealer = await _dealer(session, txn.dealer_id)
@@ -525,11 +598,13 @@ async def amend(session: AsyncSession, txn_id: int, body: DealerTxnAmend, actor:
     txn.remark = body.remark
     txn.updated_by = actor
     entries = await _write_version(session, txn, p, OP_AMEND, actor)
+    bills = await sale_bills.refresh(session, old_sales + [a["sale_id"] for a in p.allocations], actor=actor,
+                                     txn_no=txn.txn_no, action="amend")
     await record_audit(session, actor_user_id=actor, action="amend", entity_type=ENTITY, entity_id=txn.id,
                        before=before,
                        after={"txn_no": txn.txn_no, "version": new_version, "txn_date": txn.txn_date.isoformat(),
                               "remark": txn.remark, **_summary(p), "reason": body.reason,
-                              "reversed_entries": reversed_ids, "ledger_entries": entries})
+                              "reversed_entries": reversed_ids, "ledger_entries": entries, "sale_bills": bills})
     await session.commit()
     return txn.id
 
@@ -537,18 +612,22 @@ async def amend(session: AsyncSession, txn_id: int, body: DealerTxnAmend, actor:
 async def cancel(session: AsyncSession, txn_id: int, body: DealerTxnCancel, actor: int) -> int:
     txn = await _load(session, txn_id)
     _ensure_current(txn, body.version, "cancel")
-    await _lock(session, await _current_purchase_ids(session, txn), txn.dealer_id)
+    await _lock(session, await _current_purchase_ids(session, txn), txn.dealer_id,
+                sale_ids=await _current_sale_ids(session, txn))
     txn = await _load(session, txn_id)
     _ensure_current(txn, body.version, "cancel")
+    sales = await _current_sale_ids(session, txn)
     reversed_ids = await _reverse(session, txn, OP_CANCEL_REVERSAL, actor, txn.version)
     txn.status = CANCELLED
     txn.cancel_reason = body.reason
     txn.cancelled_at = dt.datetime.now(dt.timezone.utc)
     txn.cancelled_by = actor
     txn.updated_by = actor
+    bills = await sale_bills.refresh(session, sales, actor=actor, txn_no=txn.txn_no, action="cancel")
     await record_audit(session, actor_user_id=actor, action="cancel", entity_type=ENTITY, entity_id=txn.id,
                        before={"status": ACTIVE}, after={"txn_no": txn.txn_no, "status": CANCELLED,
-                                                         "reason": body.reason, "reversed_entries": reversed_ids})
+                                                         "reason": body.reason, "reversed_entries": reversed_ids,
+                                                         "sale_bills": bills})
     await session.commit()
     return txn.id
 
@@ -570,12 +649,18 @@ async def _names(session: AsyncSession, ids) -> dict[int, str]:
     return {r.id: (r.full_name or r.username) for r in rows}
 
 
-async def _refs(session: AsyncSession, allocations) -> dict[int, str]:
-    ids = {a.purchase_id for a in allocations if a.purchase_id}
-    if not ids:
-        return {}
-    return {pid: no or f"#{pid}" for pid, no in (await session.execute(
-        select(Purchase.id, Purchase.receipt_no).where(Purchase.id.in_(ids)))).all()}
+async def _refs(session: AsyncSession, allocations) -> dict[tuple[str, int], str]:
+    """{(target, id): the Purchase ID or Bill No} of the purchases and sale bills settled."""
+    out: dict[tuple[str, int], str] = {}
+    pids = {a.purchase_id for a in allocations if a.purchase_id}
+    if pids:
+        out.update({(PURCHASE, pid): no or f"#{pid}" for pid, no in (await session.execute(
+            select(Purchase.id, Purchase.receipt_no).where(Purchase.id.in_(pids)))).all()})
+    sids = {a.sale_id for a in allocations if a.sale_id}
+    if sids:
+        out.update({(SALE, sid): no for sid, no in (await session.execute(
+            select(Sale.id, Sale.bill_no).where(Sale.id.in_(sids)))).all()})
+    return out
 
 
 def _version_out(txn: T, version: int, allocations, exchanges, refs) -> VersionOut:
@@ -585,7 +670,9 @@ def _version_out(txn: T, version: int, allocations, exchanges, refs) -> VersionO
     outs = []
     for a in al:
         o = AllocationOut.model_validate(a)
-        o.ref = OPENING_REF if a.target == OPENING else refs.get(a.purchase_id, f"#{a.purchase_id}")
+        o.ref = (OPENING_REF if a.target == OPENING else
+                 refs.get((SALE, a.sale_id), f"Bill #{a.sale_id}") if a.target == SALE else
+                 refs.get((PURCHASE, a.purchase_id), f"#{a.purchase_id}"))
         outs.append(o)
     pays = [ExchangeOut.model_validate(x) for x in ex if x.kind == MONEY]
     metals = [ExchangeOut.model_validate(x) for x in ex if x.kind == METAL]

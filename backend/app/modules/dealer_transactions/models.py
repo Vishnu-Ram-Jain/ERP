@@ -38,6 +38,7 @@ ACTIVE = "active"
 CANCELLED = "cancelled"
 OPENING = "opening"
 PURCHASE = "purchase"
+SALE = "sale"          # a dealer sale bill (Stage 5, ERP-DEV-042): Receive only
 MONEY = "money"
 METAL = "metal"
 
@@ -73,10 +74,12 @@ class DealerTransaction(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, Ba
 class DealerTransactionAllocation(PKMixin, Base):
     __tablename__ = "dealer_transaction_allocations"
     __table_args__ = (
-        CheckConstraint("target IN ('opening', 'purchase')", name="target_valid"),
+        CheckConstraint("target IN ('opening', 'purchase', 'sale')", name="target_valid"),
         CheckConstraint(
-            "(target = 'opening' AND purchase_id IS NULL) OR (target = 'purchase' AND purchase_id IS NOT NULL)",
-            name="target_matches_purchase"),
+            "(target = 'opening' AND purchase_id IS NULL AND sale_id IS NULL) OR "
+            "(target = 'purchase' AND purchase_id IS NOT NULL AND sale_id IS NULL) OR "
+            "(target = 'sale' AND sale_id IS NOT NULL AND purchase_id IS NULL)",
+            name="target_matches_source"),
         CheckConstraint("value_by_money >= 0 AND value_by_metal >= 0 AND metal_by_metal >= 0 "
                         "AND metal_by_money >= 0", name="amounts_not_negative"),
         Index("ix_dealer_transaction_allocations_txn_version", "transaction_id", "version"),
@@ -86,6 +89,7 @@ class DealerTransactionAllocation(PKMixin, Base):
     version: Mapped[int] = mapped_column(Integer, nullable=False)
     target: Mapped[str] = mapped_column(String(10), nullable=False)
     purchase_id: Mapped[int | None] = mapped_column(ForeignKey("purchases.id"), nullable=True, index=True)
+    sale_id: Mapped[int | None] = mapped_column(ForeignKey("sales.id"), nullable=True, index=True)   # Stage 5
     value_by_money: Mapped[Decimal] = mapped_column(_MONEY, nullable=False, default=_ZERO)   # Rs settled with money
     value_by_metal: Mapped[Decimal] = mapped_column(_MONEY, nullable=False, default=_ZERO)   # Rs settled with metal
     metal_by_metal: Mapped[Decimal] = mapped_column(_METAL, nullable=False, default=_ZERO)   # g settled with metal

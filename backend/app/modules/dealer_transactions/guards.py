@@ -1,11 +1,12 @@
 """What active Dealer Transactions have settled, and the safeguards that protect it.
 
-A settlement points at a liability: a dealer's opening balance or one posted Credit
-purchase. While a settlement is active, the liability may not shrink below what is
-settled, flip between Credit and Debit, move to another dealer or stop being a Credit
-purchase: the purchase amendment / cancellation and the dealer edit that would do so
-are refused with a message naming the transactions (owner rule L, ERP-DEV-034). Nothing
-is ever reallocated silently.
+A settlement points at a liability: a dealer's opening balance, one posted Credit
+purchase or (Stage 5, ERP-DEV-042) one active dealer sale bill. While a settlement is
+active, the liability may not shrink below what is settled, flip between Credit and Debit,
+move to another dealer or stop being a Credit purchase: the purchase amendment /
+cancellation, the bill edit / cancellation and the dealer edit that would do so are refused
+with a message naming the transactions (owner rule L, ERP-DEV-034). Nothing is ever
+reallocated silently.
 
 "Active" = the rows of a transaction's CURRENT version while the transaction is active.
 """
@@ -21,6 +22,7 @@ from app.modules.dealer_transactions.models import (
     OPENING,
     PAY,
     PURCHASE,
+    SALE,
     DealerTransaction,
     DealerTransactionAllocation,
 )
@@ -41,20 +43,21 @@ def active_join():
 
 async def moves(session: AsyncSession, *where) -> dict[tuple[str, int | None], tuple[Decimal, Decimal]]:
     """Signed ledger movement of every active settlement matching ``where``, by row:
-    {("opening", None) | ("purchase", purchase_id): (value, metal)}. A Pay settles a
-    Credit balance (movement -), a Receive settles a Debit balance (movement +)."""
+    {("opening", None) | ("purchase", purchase_id) | ("sale", sale_id): (value, metal)}. A
+    Pay settles a Credit balance (movement -), a Receive settles a Debit balance (movement +)."""
     rows = await session.execute(
-        select(A.target, A.purchase_id, T.direction,
+        select(A.target, A.purchase_id, A.sale_id, T.direction,
                func.coalesce(func.sum(A.value_by_money + A.value_by_metal), 0),
                func.coalesce(func.sum(A.metal_by_metal + A.metal_by_money), 0))
         .join(T, active_join())
         .where(*where)
-        .group_by(A.target, A.purchase_id, T.direction))
+        .group_by(A.target, A.purchase_id, A.sale_id, T.direction))
     out: dict[tuple[str, int | None], tuple[Decimal, Decimal]] = {}
-    for target, pid, direction, value, metal in rows:
+    for target, pid, sid, direction, value, metal in rows:
         sign = -1 if direction == PAY else 1
-        v, m = out.get((target, pid), (_ZERO, _ZERO))
-        out[(target, pid)] = (money(v + sign * money(value)), _w(m + sign * _w(metal)))
+        key = (target, pid if target == PURCHASE else sid if target == SALE else None)
+        v, m = out.get(key, (_ZERO, _ZERO))
+        out[key] = (money(v + sign * money(value)), _w(m + sign * _w(metal)))
     return out
 
 
@@ -132,3 +135,29 @@ async def guard_opening_change(session: AsyncSession, dealer, new_value: Decimal
         raise ConflictError(f"The opening balance of this dealer is settled by Dealer Transaction {nos}: "
                             + "; ".join(errors) + ". Edit or cancel those settlements first.",
                             details={"transactions": nos})
+
+
+# ------------------------------------------------------------------ dealer sale bills (Stage 5)
+async def sale_txn_nos(session: AsyncSession, sale_id: int) -> list[str]:
+    """Active Dealer Transactions that settle this bill (current versions)."""
+    return await _txn_nos(session, A.target == SALE, A.sale_id == sale_id)
+
+
+async def sale_cancel_blocker(session: AsyncSession, sale) -> str | None:
+    """A dealer bill settled by an active Dealer Transaction cannot be cancelled: the
+    settlement must be edited or cancelled first (owner 2026-12-12)."""
+    nos = await sale_txn_nos(session, sale.id)
+    if not nos:
+        return None
+    return (f"Bill {sale.bill_no} is settled by Dealer Transaction {', '.join(nos)}. Edit or cancel those "
+            "settlements before cancelling the bill.")
+
+
+async def sale_edit_blocker(session: AsyncSession, sale, new_net_payable: Decimal) -> str | None:
+    """A bill edit may not leave the Net Payable below what Dealer Transactions settle."""
+    settled = money(sale.dealer_settled or 0)
+    if settled <= 0 or money(new_net_payable) >= settled:
+        return None
+    nos = ", ".join(await sale_txn_nos(session, sale.id))
+    return (f"{settled:,.2f} of bill {sale.bill_no} is settled by Dealer Transaction {nos}; the edit would leave a "
+            f"Net Payable of {money(new_net_payable):,.2f}. Edit or cancel those settlements first.")

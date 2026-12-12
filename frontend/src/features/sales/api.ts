@@ -145,6 +145,8 @@ export interface SaleDetail {
   amount_paid: string;
   credit_used: string;
   amount_due: string;
+  /** Stage 5: what Dealer Transactions (Receive) settle on a dealer bill. */
+  dealer_settled: string;
   due_date: string | null;
   payment_status: string;
   delivery_status: string;
@@ -163,6 +165,18 @@ export interface SaleDetail {
   exchange: ExchangeLine[];
   payments: SalePayment[];
   events: SaleEvent[];
+  dealer_settlements: DealerSettlement[];
+}
+
+/** An active Dealer Transaction allocation settling a dealer bill (Stage 5). */
+export interface DealerSettlement {
+  transaction_id: number;
+  txn_no: string;
+  txn_date: string;
+  version: number;
+  value_by_money: string;
+  value_by_metal: string;
+  conversion_rate: string | null;
 }
 
 export interface SaleRow {
@@ -201,7 +215,7 @@ export interface PagedSales {
   cost_visible: boolean;
   summary: {
     count: number; bill_total: string; exchange_value: string; net_payable: string; amount_paid: string;
-    amount_due: string; markup: string | null;
+    amount_due: string; markup: string | null; credit_used: string; overdue_count: number; overdue_amount: string;
   };
 }
 
@@ -235,6 +249,115 @@ export async function fetchSalesPage(q: SaleQuery): Promise<PagedSales> {
 
 export function useSales(q: SaleQuery) {
   return useQuery({ queryKey: ["sales", q], queryFn: () => fetchSalesPage(q), placeholderData: keepPreviousData });
+}
+
+// ------------------------------------------------------------------ Pending Payments (Stage 4)
+export interface PendingFilters {
+  date_from: string;
+  date_to: string;
+  bill_no: string;
+  party_name: string;
+  party_mobile: string;
+  due_from: string;
+  due_to: string;
+  overdue: string;            // "" | "true"
+  payment_status: string;
+  delivery_status: string;
+}
+
+export const EMPTY_PENDING_FILTERS: PendingFilters = {
+  date_from: "", date_to: "", bill_no: "", party_name: "", party_mobile: "", due_from: "", due_to: "", overdue: "",
+  payment_status: "", delivery_status: "",
+};
+
+export type PendingQuery = ListQuery & { search: string; filters: PendingFilters };
+
+export async function fetchPendingPage(q: PendingQuery): Promise<PagedSales> {
+  return (await api.get<PagedSales>("/sales", {
+    params: {
+      page: q.page, page_size: q.pageSize, sort_by: q.sortBy, sort_dir: q.sortDir, pending: true,
+      search: q.search || undefined, ...filterParams({ ...q.filters }),
+    },
+  })).data;
+}
+
+export function usePendingPayments(q: PendingQuery) {
+  return useQuery({ queryKey: ["sales", "pending", q], queryFn: () => fetchPendingPage(q), placeholderData: keepPreviousData });
+}
+
+// ------------------------------------------------------------------ Sold Items (Stage 4)
+export interface SoldItemRow {
+  sale_item_id: number;
+  sale_id: number;
+  bill_no: string;
+  bill_date: string;
+  party_type: "customer" | "dealer";
+  customer_id: number | null;
+  dealer_id: number | null;
+  party_name: string;
+  party_mobile: string;
+  product_id: number;
+  tag_number: string;
+  item_name: string;
+  category_name: string;
+  subcategory_name: string;
+  purity: string | null;
+  pcs: number;
+  net_wt: string;
+  sale_value: string;
+  discount_amount: string;
+  line_value: string;
+  purchase_value: string | null;
+  markup: string | null;
+  payment_status: string;
+  delivered: boolean;
+  delivered_at: string | null;
+  delivered_by_name: string;
+}
+
+export interface PagedSoldItems {
+  items: SoldItemRow[];
+  total: number;
+  page: number;
+  page_size: number;
+  cost_visible: boolean;
+  summary: {
+    count: number; net_wt: string; sale_value: string; line_value: string; delivered: number; pending_delivery: number;
+    purchase_value: string | null; markup: string | null;
+  };
+}
+
+export interface SoldItemFilters {
+  date_from: string;
+  date_to: string;
+  bill_no: string;
+  party_type: string;
+  party_name: string;
+  tag_number: string;
+  category_id: string;
+  subcategory_id: string;
+  payment_status: string;
+  delivery: string;
+}
+
+export const EMPTY_SOLD_ITEM_FILTERS: SoldItemFilters = {
+  date_from: "", date_to: "", bill_no: "", party_type: "", party_name: "", tag_number: "", category_id: "",
+  subcategory_id: "", payment_status: "", delivery: "",
+};
+
+export type SoldItemQuery = ListQuery & { search: string; filters: SoldItemFilters };
+
+export async function fetchSoldItemsPage(q: SoldItemQuery): Promise<PagedSoldItems> {
+  return (await api.get<PagedSoldItems>("/sales/items", {
+    params: {
+      page: q.page, page_size: q.pageSize, sort_by: q.sortBy, sort_dir: q.sortDir,
+      search: q.search || undefined, ...filterParams({ ...q.filters }),
+    },
+  })).data;
+}
+
+export function useSoldItems(q: SoldItemQuery) {
+  return useQuery({ queryKey: ["sales", "items", q], queryFn: () => fetchSoldItemsPage(q), placeholderData: keepPreviousData });
 }
 
 export function useSale(id: number | undefined) {
@@ -382,6 +505,26 @@ export function useEditSale(id: number) {
   return useMutation({
     mutationFn: async ({ payload, key }: { payload: Record<string, unknown>; key: string }) =>
       (await api.post<SaleDetail>(`/sales/${id}/edit`, payload, { headers: { "Idempotency-Key": key } })).data,
+    onSuccess: invalidate,
+  });
+}
+
+/** Mark sold items delivered (one or several bills). Nothing financial changes. */
+export function useDeliver() {
+  const invalidate = useInvalidate();
+  return useMutation({
+    mutationFn: async ({ ids, key }: { ids: number[]; key: string }) =>
+      (await api.post<{ sale_ids: number[] }>("/sales/deliver", { sale_item_ids: ids }, { headers: { "Idempotency-Key": key } })).data,
+    onSuccess: invalidate,
+  });
+}
+
+/** Collect money against a customer bill's outstanding amount (optionally delivering items). */
+export function useCollectPayment(id: number) {
+  const invalidate = useInvalidate();
+  return useMutation({
+    mutationFn: async ({ payload, key }: { payload: Record<string, unknown>; key: string }) =>
+      (await api.post<SaleDetail>(`/sales/${id}/collect`, payload, { headers: { "Idempotency-Key": key } })).data,
     onSuccess: invalidate,
   });
 }

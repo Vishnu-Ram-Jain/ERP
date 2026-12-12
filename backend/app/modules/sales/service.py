@@ -78,6 +78,7 @@ from app.modules.sales.schemas import (
     BalanceHistory,
     BalanceOut,
     EventOut,
+    DealerSettlementOut,
     ExchangeOut,
     PaymentOut,
     SaleContext,
@@ -717,17 +718,32 @@ async def detail(session: AsyncSession, sale_id: int, user: User) -> SaleDetail:
             "cgst_rate", "sgst_rate", "igst_rate", "subtotal", "discount_mode", "discount_pct", "final_amount",
             "line_discount", "bill_discount", "taxable_value", "cgst", "sgst", "igst", "bill_total",
             "exchange_value", "net_payable", "exchange_excess", "amount_paid", "credit_used", "amount_due",
-            "payment_status", "delivery_status", "status", "remark", "cancel_reason", "cancelled_at",
+            "dealer_settled", "payment_status", "delivery_status", "status", "remark", "cancel_reason", "cancelled_at",
             "cancel_settlement", "created_at", "due_date", "excess_settlement", "excess_payout_mode")},
         cancelled_by_name=names.get(s.cancelled_by, ""), created_by_name=names.get(s.created_by, ""),
         purchase_value=s.purchase_value if cost else None, markup=s.markup if cost else None, cost_visible=cost,
         items=[_line_out(i, cost) for i in s.items],
         exchange=[ExchangeOut.model_validate(x) for x in s.old_silver],
+        dealer_settlements=await dealer_settlements_of(session, s.id) if s.party_type == DEALER else [],
         payments=[PaymentOut(id=p.id, event_no=e.event_no, event_kind=e.kind, date=e.event_date, kind=p.kind,
                              mode=p.mode, amount=p.amount, reference=p.reference or "") for p, e in pays],
         events=[EventOut(event_no=e.event_no, kind=e.kind, date=e.event_date, reason=e.reason or "",
                          details=_event_details(e.details, cost), actor_name=names.get(e.created_by, ""),
                          created_at=e.created_at) for e in events])
+
+
+async def dealer_settlements_of(session: AsyncSession, sale_id: int) -> list[DealerSettlementOut]:
+    """Active Dealer Transaction allocations against the bill (current versions), oldest first."""
+    from app.modules.dealer_transactions.guards import active_join
+    from app.modules.dealer_transactions.models import SALE as DT_SALE
+    from app.modules.dealer_transactions.models import DealerTransaction, DealerTransactionAllocation as DTA
+    rows = (await session.execute(
+        select(DTA, DealerTransaction).join(DealerTransaction, active_join())
+        .where(DTA.target == DT_SALE, DTA.sale_id == sale_id)
+        .order_by(DealerTransaction.txn_date, DealerTransaction.id))).all()
+    return [DealerSettlementOut(transaction_id=t.id, txn_no=t.txn_no, txn_date=t.txn_date, version=t.version,
+                                value_by_money=a.value_by_money, value_by_metal=a.value_by_metal,
+                                conversion_rate=a.conversion_rate) for a, t in rows]
 
 
 def _event_details(details: dict | None, cost: bool) -> dict | None:
@@ -749,13 +765,30 @@ class SaleFilters:
     payment_status: str | None = None
     delivery_status: str | None = None
     status: str | None = None
+    # Pending Payments (Stage 4, ERP-DEV-041): active customer bills with an amount due.
+    pending: bool = False
+    due_from: dt.date | None = None
+    due_to: dt.date | None = None
+    overdue: bool = False        # Due Date before today (business day)
 
     def clauses(self) -> list:
         if self.date_from and self.date_to and self.date_from > self.date_to:
             raise ValidationError(
                 f"From date ({self.date_from:%d-%m-%Y}) is after To date ({self.date_to:%d-%m-%Y})",
                 details={"date_from": "must be on or before To date"})
+        if self.due_from and self.due_to and self.due_from > self.due_to:
+            raise ValidationError(
+                f"Due From ({self.due_from:%d-%m-%Y}) is after Due To ({self.due_to:%d-%m-%Y})",
+                details={"due_from": "must be on or before Due To"})
         out = []
+        if self.pending:
+            out += [Sale.party_type == CUSTOMER, Sale.status == ACTIVE, Sale.amount_due > 0]
+        if self.due_from:
+            out.append(Sale.due_date >= self.due_from)
+        if self.due_to:
+            out.append(Sale.due_date <= self.due_to)
+        if self.overdue:
+            out += [Sale.amount_due > 0, Sale.due_date < business_today()]
         if self.date_from:
             out.append(Sale.bill_date >= self.date_from)
         if self.date_to:
@@ -799,18 +832,24 @@ async def list_sales(session: AsyncSession, params: ListParams, panel: SaleFilte
         dealer_id=s.dealer_id, party_name=s.party_name, party_mobile=s.party_mobile, b2b=s.b2b, supply=s.supply,
         items=(active_counts if s.status == ACTIVE else counts).get(s.id, 0), bill_total=s.bill_total, exchange_value=s.exchange_value,
         net_payable=s.net_payable, amount_paid=s.amount_paid, credit_used=s.credit_used, amount_due=s.amount_due,
-        due_date=s.due_date, payment_status=s.payment_status, delivery_status=s.delivery_status, status=s.status,
+        dealer_settled=s.dealer_settled, due_date=s.due_date, payment_status=s.payment_status, delivery_status=s.delivery_status, status=s.status,
         created_by_name=names.get(s.created_by, ""), created_at=s.created_at,
         purchase_value=s.purchase_value if cost else None, markup=s.markup if cost else None) for s in sales]
     matching = stmt.with_only_columns(Sale.id).order_by(None)
     agg = (await session.execute(select(
         func.count(), func.coalesce(func.sum(Sale.bill_total), 0), func.coalesce(func.sum(Sale.exchange_value), 0),
         func.coalesce(func.sum(Sale.net_payable), 0), func.coalesce(func.sum(Sale.amount_paid), 0),
-        func.coalesce(func.sum(Sale.amount_due), 0), func.count(Sale.markup), func.coalesce(func.sum(Sale.markup), 0))
+        func.coalesce(func.sum(Sale.amount_due), 0), func.count(Sale.markup), func.coalesce(func.sum(Sale.markup), 0),
+        func.coalesce(func.sum(Sale.credit_used), 0))
         .where(Sale.id.in_(matching), Sale.status == ACTIVE))).one()
+    overdue_n, overdue_amt = (await session.execute(select(
+        func.count(), func.coalesce(func.sum(Sale.amount_due), 0))
+        .where(Sale.id.in_(matching), Sale.status == ACTIVE, Sale.amount_due > 0,
+               Sale.due_date < business_today()))).one()
     summary = SaleSummary(count=agg[0], bill_total=money(agg[1]), exchange_value=money(agg[2]),
                           net_payable=money(agg[3]), amount_paid=money(agg[4]), amount_due=money(agg[5]),
-                          markup=money(agg[7]) if cost and agg[6] == agg[0] else None)
+                          markup=money(agg[7]) if cost and agg[6] == agg[0] else None,
+                          credit_used=money(agg[8]), overdue_count=int(overdue_n), overdue_amount=money(overdue_amt))
     return rows, result.total, summary, cost
 
 

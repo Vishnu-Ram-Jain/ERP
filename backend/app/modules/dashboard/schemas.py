@@ -1,7 +1,7 @@
 """Dashboard summary (Phase 3, item 12). Read-only; every figure comes from stored data.
 
 A section is ``null`` when the user may not read its data (purchases: purchase:read; stock and
-markup: inventory:read; rates: metal_rate:read or metal_rate:manage)."""
+markup: inventory:read; rates: metal_rate:read or metal_rate:manage; sales and exchange: sale:read)."""
 import datetime as dt
 from decimal import Decimal
 
@@ -80,6 +80,57 @@ class RateTrend(BaseModel):
     today_set: bool
 
 
+class ProductRow(BaseModel):
+    """One category of the period (the saved category name of the sold piece / exchange row)."""
+    category: str
+    pieces: int
+    net_wt: Decimal
+    value: Decimal
+
+
+class SalesSummary(BaseModel):
+    """Sales of the period (ERP-DEV-057). Cancelled bills and items removed by a bill edit are
+    left out; every figure comes from the saved bills (their current revision).
+
+    Date scopes:
+    * bill figures (bills, items, totals, outstanding, pending delivery): ACTIVE bills whose
+      Bill Date is in the period; ``outstanding`` and ``pending_delivery`` are what those bills
+      still have outstanding / undelivered NOW (not an as-of-date balance);
+    * ``received`` / ``refunded``: money that changed hands on any bill, by the date of the
+      event (sale, later collection, edit or cancellation refund; dealer settlement money
+      allocated to sale bills by its transaction date). Customer Balance, old silver exchange
+      and dealer metal settlement are not money and are never counted."""
+    bills: int
+    items: int
+    bill_total: Decimal            # Total Sales Value: after discounts, with GST, before exchange
+    exchange_applied: Decimal      # exchange set against the bills (at most each bill's total)
+    net_payable: Decimal
+    credit_used: Decimal           # Customer Balance used on those bills (not money)
+    outstanding: Decimal           # current amount due on those bills
+    pending_delivery: int          # items on those bills not yet delivered
+    received: Decimal              # money received in the period
+    refunded: Decimal              # money refunded in the period
+    net_received: Decimal          # received - refunded
+    dealer_txn_received: Decimal = Decimal("0")   # part of received: Dealer Transaction money on sale bills
+    by_product: list[ProductRow]
+
+
+class ExchangeSummary(BaseModel):
+    """Old silver taken in on ACTIVE bills dated in the period (ERP-DEV-058), from the saved
+    exchange rows (never revalued). Rows of cancelled bills are left out."""
+    bills: int                     # bills with an exchange
+    entries: int
+    gross_wt: Decimal
+    less_wt: Decimal
+    net_wt: Decimal
+    pure_wt: Decimal
+    value: Decimal                 # total value of the old silver received
+    applied: Decimal               # set against the bills (value = applied + excess)
+    excess_credited: Decimal       # excess kept as the party's credit
+    excess_paid_out: Decimal       # excess paid out (Cash / UPI / Bank Transfer)
+    by_product: list[ProductRow]
+
+
 class DashboardSummary(BaseModel):
     date_from: dt.date
     date_to: dt.date
@@ -89,3 +140,5 @@ class DashboardSummary(BaseModel):
     stock: StockSummary | None
     markup: MarkupSummary | None
     rate_trend: RateTrend | None
+    sales: SalesSummary | None = None          # sale:read
+    exchange: ExchangeSummary | None = None    # sale:read

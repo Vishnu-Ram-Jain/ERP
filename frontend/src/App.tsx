@@ -40,6 +40,8 @@ import { DealerTransactionFormPage } from "@/features/dealerTransactions/DealerT
 import { SalesListPage } from "@/features/sales/SalesListPage";
 import { AddSalePage } from "@/features/sales/AddSalePage";
 import { SaleViewPage } from "@/features/sales/SaleViewPage";
+import { SoldItemsPage } from "@/features/sales/SoldItemsPage";
+import { PendingPaymentsPage } from "@/features/sales/PendingPaymentsPage";
 import { SalePrintPage } from "@/features/sales/SalePrintPage";
 import { BillPrintSettingsPage } from "@/features/sales/BillPrintSettingsPage";
 
@@ -75,11 +77,11 @@ export default function App() {
           <Route path="/dealers-transaction/:id" element={<DealerTransactionFormPage />} />
           <Route path="/dealers-transaction/:id/edit" element={<DealerTransactionFormPage />} />
 
-          {/* Sales (Stage 3) */}
+          {/* Sales (Stages 3 and 4) */}
           <Route path="/sales" element={<SalesListPage />} />
           <Route path="/sales/add" element={<AddSalePage />} />
-          <Route path="/sales/sold-items" element={<ComingSoonPage title="Sold Items" />} />
-          <Route path="/sales/pending-payments" element={<ComingSoonPage title="Pending Payments" />} />
+          <Route path="/sales/sold-items" element={<SoldItemsPage />} />
+          <Route path="/sales/pending-payments" element={<PendingPaymentsPage />} />
           <Route path="/sales/old-silver-process" element={<ComingSoonPage title="Old Silver Process" />} />
           <Route path="/sales/:id" element={<SaleViewPage />} />
           <Route path="/settings/bill-print" element={<BillPrintSettingsPage />} />

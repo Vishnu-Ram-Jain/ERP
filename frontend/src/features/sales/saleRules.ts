@@ -328,3 +328,30 @@ export function editRefundProblems(rows: readonly PaymentRow[], moneyExcess: num
   if (total !== moneyExcess) out.push(`The refunds must add up to ${formatPaise(moneyExcess)}; they add up to ${formatPaise(total)}.`);
   return out;
 }
+
+// ------------------------------------------------------------------ Stage 4: collection (mirrors sales/collection.py)
+/** Problems with a later collection against a customer bill's outstanding amount (paise):
+ * money modes only (no Customer Balance in this release), each mode once, amounts > 0, total
+ * at most the outstanding amount. The server re-checks under the bill's lock. */
+export function collectionProblems(rows: readonly PaymentRow[], outstanding: number): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  let total = 0;
+  if (rows.length === 0) out.push("Enter at least one payment.");
+  for (const r of rows) {
+    if (!r.mode) { out.push("Choose a payment mode for every payment row."); continue; }
+    if (!(MONEY_MODES as readonly string[]).includes(r.mode)) { out.push(`${r.mode} cannot be used to collect a payment.`); continue; }
+    if (seen.has(r.mode)) out.push(`${r.mode} is entered twice; enter each mode once.`);
+    seen.add(r.mode);
+    const amt = paise(r.amount);
+    if (!(amt > 0)) { out.push(`Enter an amount greater than 0 for ${r.mode}.`); continue; }
+    total += amt;
+  }
+  if (total > outstanding) out.push(`The payments (${formatPaise(total)}) are more than the amount outstanding (${formatPaise(outstanding)}).`);
+  return out;
+}
+
+/** A bill is overdue when something is still due and its Due Date is before today (YYYY-MM-DD). */
+export function isOverdue(dueDate: string | null | undefined, amountDue: string | number, today: string): boolean {
+  return Boolean(dueDate) && paise(amountDue) > 0 && (dueDate as string) < today;
+}

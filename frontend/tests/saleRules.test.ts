@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   amountInWords, defaultDueDate, defaultExchangeRate, dueDateProblem, exchangeRow, formatMg, formatPaise, isValidGstin, lineDiscount, markup, maxFinalAmount,
-  paymentProblems, priceLine, totals, editMoneySplit, editRefundProblems,
+  paymentProblems, priceLine, totals, editMoneySplit, editRefundProblems, collectionProblems, isOverdue,
 } from "../src/features/sales/saleRules.ts";
 
 const piece = {
@@ -122,4 +122,22 @@ test("bill edit refunds: per mode, no more than paid, adding up exactly", () => 
   assert.deepEqual(editRefundProblems([{ mode: "UPI", amount: "200", reference: "" }], 20000, paid), []);
   assert.match(editRefundProblems([{ mode: "Cash", amount: "200", reference: "" }], 20000, paid)[0], /more than was paid/);
   assert.match(editRefundProblems([{ mode: "UPI", amount: "150", reference: "" }], 20000, paid)[0], /add up to 200.00/);
+});
+
+test("collection: money modes once each, > 0, at most the outstanding amount (Stage 4)", () => {
+  const row = (mode: string, amount: string) => ({ mode, amount, reference: "" });
+  assert.deepEqual(collectionProblems([row("UPI", "300"), row("Cheque", "100")], 100000), []);
+  assert.deepEqual(collectionProblems([row("Cash", "1000")], 100000), []);
+  assert.match(collectionProblems([row("Cash", "1000.01")], 100000)[0], /more than the amount outstanding \(1000.00\)/);
+  assert.match(collectionProblems([row("Cash", "10"), row("Cash", "5")], 100000)[0], /entered twice/);
+  assert.match(collectionProblems([row("Customer Balance", "10")], 100000)[0], /cannot be used/);
+  assert.match(collectionProblems([row("UPI", "0")], 100000)[0], /greater than 0/);
+  assert.match(collectionProblems([], 100000)[0], /at least one/);
+});
+
+test("overdue: something due and the Due Date before today", () => {
+  assert.equal(isOverdue("2026-12-11", "10.00", "2026-12-12"), true);
+  assert.equal(isOverdue("2026-12-12", "10.00", "2026-12-12"), false);
+  assert.equal(isOverdue("2026-12-11", "0.00", "2026-12-12"), false);
+  assert.equal(isOverdue(null, "10.00", "2026-12-12"), false);
 });

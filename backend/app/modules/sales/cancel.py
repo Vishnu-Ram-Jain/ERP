@@ -38,6 +38,7 @@ from app.common.references import raise_field_errors
 from app.core.exceptions import ConflictError
 from app.modules.customers import ledger as cledger
 from app.modules.customers.models import Customer
+from app.modules.dealer_transactions import guards
 from app.modules.dealers import ledger as dledger
 from app.modules.dealers.models import Dealer
 from app.modules.inventory import costing
@@ -137,6 +138,9 @@ async def _blockers(session: AsyncSession, sale: Sale, entries: list, *, credit_
         for r in rows:
             if r.status != service.STATUS_SOLD:
                 out.append(f"{r.tag_number} is no longer sold ({r.status}); it cannot be returned by this bill.")
+    blocker = await guards.sale_cancel_blocker(session, sale)
+    if blocker:
+        out.append(blocker)
     if sale.party_type == CUSTOMER and sale.customer_id:
         # The bill's own effect on the balance is undone; the rest must still cover the
         # customer's other unpaid bills. Otherwise credit this bill created has been spent.

@@ -1,7 +1,7 @@
 /**
  * Dashboard (Phase 3, item 12). Read-only: everything comes from GET /dashboard/summary.
- * Figures with no data say so ("Not Available", "Rate Not Set", "Available once Sales is
- * built"); nothing is invented. The only estimate is the rate trend line, labelled "Estimate".
+ * Figures with no data say so ("Not Available", "Rate Not Set"); a period without sales shows
+ * zeros. Nothing is invented. The only estimate is the rate trend line, labelled "Estimate".
  */
 import { useState } from "react";
 import { Link } from "react-router-dom";
@@ -14,7 +14,7 @@ import { errorMessage } from "@/core/api";
 import { useAuth } from "@/core/auth";
 import { SILVER_RATE_PATH } from "@/features/metal-rates/api";
 import { BRAND } from "@/theme";
-import { useDashboardSummary, type DashboardSummary } from "./api";
+import { useDashboardSummary, type DashboardSummary, type ProductRow } from "./api";
 import {
   PERIOD_OPTIONS, periodRange, rateChange, rateStripText, trendEstimate, type Period, type RatePoint,
   markupNote,
@@ -23,7 +23,6 @@ import {
 const INK_MUTED = "#64748b";
 const GRID = "#E2E8F0";
 const NOT_SET = "#c2410c";
-const SALES_PENDING = "Available once Sales is built";
 
 const inr = (v: string | number) =>
   `₹${Number(v).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -144,6 +143,18 @@ function RateLine({ points, estimate }: { points: RatePoint[]; estimate: RatePoi
 }
 
 /* ---------- page ---------- */
+function ProductTable({ rows, unit }: { rows: ProductRow[]; unit: string }) {
+  return (
+    <Table size="small" pagination={false} rowKey="category" dataSource={rows} locale={{ emptyText: "None in this period" }}
+      columns={[
+        { title: "Product", dataIndex: "category", render: (v: string) => v || "Not categorised" },
+        { title: unit, dataIndex: "pieces", align: "right" },
+        { title: "Net Wt", align: "right", render: (_v, r) => grams(r.net_wt) },
+        { title: "Value", align: "right", render: (_v, r) => inr(r.value) },
+      ]} />
+  );
+}
+
 export function DashboardPage() {
   const { user } = useAuth();
   const today = dayjs().format("YYYY-MM-DD");
@@ -173,7 +184,7 @@ export function DashboardPage() {
     </Space>
   );
 
-  const nothing = data && !data.rates_today && !data.purchases && !data.stock && !data.rate_trend;
+  const nothing = data && !data.rates_today && !data.purchases && !data.stock && !data.rate_trend && !data.sales;
 
   return (
     <div>
@@ -184,27 +195,67 @@ export function DashboardPage() {
       {error && <Alert type="error" showIcon message={errorMessage(error)} style={{ marginBottom: 16 }} />}
       {nothing && <Card><Typography.Text type="secondary">Open your pages from the menu.</Typography.Text></Card>}
 
-      {/* Sales summary: the layout of the shop's old dashboard, without figures until Sales exists.
-          Estimation is not shown on the dashboard (ERP-DEV-031). */}
-      {!nothing && <Typography.Title level={5} style={{ marginTop: 4 }}>Sales</Typography.Title>}
-      {!nothing && <Row gutter={[16, 16]}>
-        {["Sales", "Exchange"].map((t) => (
-          <Col xs={24} md={12} key={t}>
-            <Card size="small">
-              <Statistic title={t} value="—" valueStyle={{ color: INK_MUTED }} />
-              <Tag style={{ marginTop: 6 }}>{SALES_PENDING}</Tag>
-            </Card>
-          </Col>
-        ))}
-        {["Sales by product", "Exchange by product"].map((t) => (
-          <Col xs={24} md={12} key={t}>
-            <Card size="small" title={t}>
-              <Table size="small" pagination={false} dataSource={[]} locale={{ emptyText: SALES_PENDING }}
-                columns={["Product", "Pieces", "Weight", "Value"].map((c) => ({ title: c, key: c }))} />
-            </Card>
-          </Col>
-        ))}
-      </Row>}
+      {/* Sales and Exchange (ERP-DEV-057 / 058). Estimation is not shown on the dashboard (ERP-DEV-031). */}
+      {data?.sales && data.exchange && (() => {
+        const sl = data.sales;
+        const ex = data.exchange;
+        return (
+          <>
+            <Typography.Title level={5} style={{ marginTop: 4 }}>Sales</Typography.Title>
+            <Row gutter={[16, 16]}>
+              <Col xs={24} lg={12}>
+                <Card size="small" title="Sales" loading={isLoading} style={{ height: "100%" }}
+                  extra={<Space size={12}><Link to="/sales">Bills</Link><Link to="/sales/sold-items">Sold Items</Link><Link to="/sales/pending-payments">Pending Payments</Link></Space>}>
+                  <Row gutter={[12, 12]}>
+                    <Col xs={12} md={8}><Statistic title="Bills" value={sl.bills} /></Col>
+                    <Col xs={12} md={8}><Statistic title="Items sold" value={sl.items} /></Col>
+                    <Col xs={12} md={8}><Statistic title="Pending delivery" value={sl.pending_delivery} /></Col>
+                    <Col xs={12} md={8}><Statistic title="Total Sales Value" value={inr(sl.bill_total)} /></Col>
+                    <Col xs={12} md={8}><Statistic title="Exchange adjustment" value={inr(sl.exchange_applied)} /></Col>
+                    <Col xs={12} md={8}><Statistic title="Net Payable" value={inr(sl.net_payable)} /></Col>
+                    <Col xs={12} md={8}><Statistic title="Payments received" value={inr(sl.net_received)} valueStyle={{ color: "#047857" }} /></Col>
+                    <Col xs={12} md={8}><Statistic title="Outstanding" value={inr(sl.outstanding)} /></Col>
+                    {Number(sl.credit_used) > 0 && <Col xs={12} md={8}><Statistic title="Customer Balance used" value={inr(sl.credit_used)} /></Col>}
+                  </Row>
+                  <Typography.Paragraph type="secondary" style={{ fontSize: 12, margin: "10px 0 0" }}>
+                    Bills, items, values, outstanding and pending delivery: active bills dated in the period (outstanding and pending
+                    delivery as they stand now). Total Sales Value is after discounts, with GST, before exchange.
+                    Payments received: money received in the period on any bill ({inr(sl.received)}, of which {inr(sl.dealer_txn_received)} through
+                    Dealer Transactions on dealer bills) less refunds ({inr(sl.refunded)}), by payment date; GST paid is part of it. Customer
+                    Balance, old silver and metal settlements are not money.
+                  </Typography.Paragraph>
+                </Card>
+              </Col>
+              <Col xs={24} lg={12}>
+                <Card size="small" title="Exchange (old silver received)" loading={isLoading} style={{ height: "100%" }}>
+                  <Row gutter={[12, 12]}>
+                    <Col xs={12} md={8}><Statistic title="Bills with exchange" value={ex.bills} /></Col>
+                    <Col xs={12} md={8}><Statistic title="Entries" value={ex.entries} /></Col>
+                    <Col xs={12} md={8}><Statistic title="Total value" value={inr(ex.value)} /></Col>
+                    <Col xs={12} md={6}><Statistic title="Gross Wt" value={grams(ex.gross_wt)} /></Col>
+                    <Col xs={12} md={6}><Statistic title="Less Wt" value={grams(ex.less_wt)} /></Col>
+                    <Col xs={12} md={6}><Statistic title="Net Wt" value={grams(ex.net_wt)} /></Col>
+                    <Col xs={12} md={6}><Statistic title="Pure Wt" value={grams(ex.pure_wt)} /></Col>
+                    <Col xs={12} md={8}><Statistic title="Applied to bills" value={inr(ex.applied)} /></Col>
+                    <Col xs={12} md={8}><Statistic title="Excess credited" value={inr(ex.excess_credited)} /></Col>
+                    <Col xs={12} md={8}><Statistic title="Excess paid out" value={inr(ex.excess_paid_out)} /></Col>
+                  </Row>
+                  <Typography.Paragraph type="secondary" style={{ fontSize: 12, margin: "10px 0 0" }}>
+                    Saved exchange rows of active bills dated in the period, at the rates they were taken in. Total value = applied to
+                    bills + excess (credited or paid out). Old silver stays Received; it is not sellable stock.
+                  </Typography.Paragraph>
+                </Card>
+              </Col>
+              <Col xs={24} md={12}>
+                <Card size="small" title="Sales by product"><ProductTable rows={sl.by_product} unit="Pieces" /></Card>
+              </Col>
+              <Col xs={24} md={12}>
+                <Card size="small" title="Exchange by product"><ProductTable rows={ex.by_product} unit="Entries" /></Card>
+              </Col>
+            </Row>
+          </>
+        );
+      })()}
 
       {data?.purchases && (() => {
         const p = data.purchases;
