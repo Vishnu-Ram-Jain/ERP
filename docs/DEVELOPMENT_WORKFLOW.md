@@ -21,7 +21,7 @@ How work is done on Silvix, by people and by Claude Code sessions. The short ver
 
 | Branch | Role |
 |---|---|
-| `master` | GitHub's initial README-only commit (`8c36469`). **Not** the code baseline. Do not push to it or base work on it. It may later become the stable branch; that is the owner's decision |
+| `master` | The released code (owner decision 2026-12-12). Updated only by a **release PR from the integration branch** with green CI (first: PR #16, `6f2665f`). Never push to it directly or base work on it |
 | `feature/purchase-settlement-manual-qa` | **The integration branch.** The whole project plus the purchase settlement work (`d949667`). Base all work on it and target all pull requests at it |
 
 There is **no** `main` or `develop` branch. Do not create one without the owner's agreement.
