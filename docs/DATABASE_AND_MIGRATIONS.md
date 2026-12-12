@@ -101,7 +101,7 @@ ones.
 ## 5. Migration chain
 
 Linear up to `c9e5a1f3d7b2`, then joined by two merge revisions. Head: **`b5d7f9a1c3e6`** (PRs #8–#11 merged 2026-12-12).
-The owner's database is at `c9e5a1f3d7b2` since 2026-12-09 and is **not yet migrated** to the new head.
+The owner's database was migrated from `c9e5a1f3d7b2` to the head `b5d7f9a1c3e6` on 2026-12-12, on the owner's approval, after a verified backup (`backups/silvix-before-sales-20261212-084800.db`), a rehearsal on a copy and a reconciliation ([PROJECT_STATUS.md §1](PROJECT_STATUS.md)).
 
 ```
 c9e5a1f3d7b2 ──┬── a4c8e2f6b9d1 (purity, #9) ──────────────┬── f1a3c5e7b9d2 (merge) ──┬── b5d7f9a1c3e6 (merge, head)
