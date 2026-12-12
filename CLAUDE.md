@@ -25,8 +25,8 @@ ERP ("Zinger"). It is used by the shop Admin and employees only; there is no cus
 are grams. Built so far: auth and RBAC, employees, customers, dealers (suppliers), product master data, daily silver rates,
 **dealer purchases** (draft → posted → amended/cancelled, with settlement rules and a dealer ledger), **receipt-based
 inventory tagging** (Tag and Multi-tag), a read-only **dashboard summary**, audited **inventory
-editing** (ERP-DEV-033) and **Dealer Transactions** (settling dealer balances, ERP-DEV-034). On the Sales branches (not merged): inventory Purchase Value
-and selling price (Stage 2) and **Sales core** (Stage 3: bills, invoice printing, cancellation, customer ledger). Sold Items,
+editing** (ERP-DEV-033) and **Dealer Transactions** (settling dealer balances, ERP-DEV-034). Merged 2026-12-12: inventory Purchase Value
+and selling price (Sales Stage 2) and **Sales core** (Stage 3: bills, invoice printing, cancellation, customer ledger). Sold Items,
 Pending Payments, Purchase Return and many other screens are not built yet.
 Details: [docs/PROJECT_OVERVIEW.md](docs/PROJECT_OVERVIEW.md).
 
@@ -198,3 +198,22 @@ The backend tests sign in as `admin` / `admin123`. If your `.env` sets another `
 - Important writes call `record_audit` (`app/audit/service.py`). Purchase amendments also write `purchase_change_logs`.
 - Line endings are mixed in this repo. Preserve each file's existing endings; check with `git ls-files --eol <file>`.
 - Tests: add a backend test for every rule, plus a frontend test when the form mirrors it.
+
+## 12. Testing efficiency (owner instruction 2026-12-12)
+
+Test by risk, and never run the same suite twice on the same code.
+
+- **Reuse results.** A suite that passed on a commit is not rerun on that same commit. Quote the earlier result with
+  its commit id.
+- **Localised change** (one function, one screen): run the tests of that file or feature (`pytest tests/test_x.py`,
+  or `pytest -k name`).
+- **Financial or inventory change** (pricing, settlement, ledgers, tagging, costing, sales): run every test file of the
+  affected modules.
+- **Migration added, or its `down_revision` changed**: run the migration tests (`tests/test_*migration*.py`) and
+  `alembic heads` (exactly one head). Also run upgrade → downgrade → upgrade on a scratch copy of the database.
+- **Full regression** (whole backend suite, `npm test`, `npm run build`) runs at the combined integration checkpoint,
+  before a pull request is opened or merged, and after a merge that resolved conflicts in code.
+- **Documentation-only changes** need no application tests.
+- **Servers.** Do not restart or rebuild the API or frontend between checks unless the code they serve changed.
+- **Never remove a test** without owner approval. Critical financial, inventory, security, migration and
+  concurrency coverage is always kept.

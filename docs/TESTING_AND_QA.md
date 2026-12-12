@@ -17,9 +17,10 @@ data. Commands are in [LOCAL_DEVELOPMENT_SETUP.md §6](LOCAL_DEVELOPMENT_SETUP.m
 | **Inventory Improvements** (`feature/inventory-improvements`, 2026-12-09, uncommitted at the time) | Baseline verified first (733 passed, 1 skipped; 183; build pass). After ERP-DEV-031–033: backend **765 passed, 1 skipped** (new `test_inventory_edit.py`, 32 tests; two tests rewritten for the superseded read-only rule); frontend **191 passed** (`assetEdit.test.ts`, `amendNotices.test.ts`); type-check + build pass; no migration (head `b8d4f0e2c6a3`). Manual UI check on a scratch copy of the owner's database: dashboard without Estimation; Weight Details and Multi-tag order; Edit from the list, recalculation, Change History; over-limit Gross Wt refused; only the edited asset and the audit log changed | — |
 | **Dealer Transactions** (`feature/dealer-transactions`, 2026-12-09, uncommitted at the time) | Baseline (Phase 3) 733 passed, 1 skipped; 183. After ERP-DEV-034: backend **753 passed, 1 skipped** (new `test_dealer_transactions.py`, 20 tests); frontend **187 passed** (`settlementRules.test.ts`); type-check + build pass; `alembic check` clean; single head `c9e5a1f3d7b2`. Migration on a scratch copy of the owner's database: upgrade, downgrade, re-upgrade; all 33 existing tables byte-identical after each step; dealer balances unchanged; `integrity_check` ok; no FK violations. Manual UI check on that copy: add (Oldest First, conversion, split payment, metal by purity), view, edit (version 2), cancel; ledger post / reversal / replacement / reversal; balance restored | — |
 | **Integration branch after PRs #3–#6** (`5b7671b`, 2026-12-09) | Backend **785 passed, 1 skipped** (both feature suites kept); frontend **195 passed**; type-check + build pass; single head `c9e5a1f3d7b2`; `alembic check` clean on a fresh database. Owner's database migrated to this head: reconciliation passed (33 existing tables identical, dealer balances unchanged); the seed added only the 4 new permissions and a second run on a copy changed nothing | — |
-| **Sales Stage 2** (`feature/inventory-cost-sale-price`, 2026-12-11, uncommitted) | Baseline 785 passed, 1 skipped; 195. After Stage 2: backend **799 passed, 1 skipped** (new `test_inventory_costing.py` 13 tests, `test_inventory_cost_migration.py` 1; 6 existing tests updated to the approved Sale Rate / read-only Purchase Piece Price behaviour, 19 Piece tagging payloads given a Sale Piece Price); frontend **201 passed** (`purchaseValue.test.ts`, `assetEdit.test.ts` extended); type-check + build pass; single head `d2f7b4a9c1e6`; `alembic check` clean. Migration on a scratch copy of the owner's database: 14 pieces allocated, 5,280.00 in total, 0 Not Available, 12 Piece Rates carried over as Sale Rates; purchases, lines, ledger, dealer balances, Tag Numbers and Piece Rates unchanged. Manual UI check on a fresh scratch database: tagging preview 1,135.32 / 756.88 (owner example), Sale Rate saved as Total Amount, Piece line refused without a Sale Piece Price then tagged at 500 (Purchase Value 350), Gross Wt edit 4 → 3 g recalculated 756.88 → 567.66 with a history entry, an employee with only `inventory:read` sees no Purchase Value (list, details, history) | — |
-| **Sales Stage 3** (`feature/sales-core`, 2026-12-11, uncommitted) | Baseline (Stage 2) 799 passed, 1 skipped; 201. After Stage 3: backend **830 passed, 1 skipped** (new `test_sales.py` 30 tests, `test_sales_migration.py` 1; `test_list_filters_and_paging.py` updated: `status=sold` is now valid); frontend **209 passed** (new `saleRules.test.ts` 8); type-check + build pass; single head `e3b9d5a7c2f4`; `alembic check` clean; Final Amount checked for every paisa up to the cap on three subtotals, both supplies. Migration on a scratch copy of the owner's database: 7 new tables empty, every existing row identical (old columns compared), 14 pieces still `in_stock`; the copy's Tax Master has exactly one CGST / SGST "Sale" and one IGST "Sale_Others" row, and Silver has the Receipt HSN 711311. Manual check on that copy (API and browser): calculated coin 156.84/g × 10 g = 1,568.40, bill 2 % discount 37.37, GST 27.47 + 27.47, total 1,885.97, exchange 602.88, due 783.09 (browser preview identical to the server); Final Amount 400 inter-state, IGST 11.65; dealer bill moved the dealer balance by the 312.00 due; cancel after delivery with refund (balance back to 0, pieces sellable again, asset history Sold / Returned to stock), cancel keeping 100.00 as dealer credit; A4 and A5 print with CANCELLED mark; print settings saved (version 1) | — |
-| **Sales Stage 3, owner feedback** (2026-12-12, decisions A–G and small fixes, uncommitted) | Before: 830 passed, 1 skipped; 209. After: backend **841 passed, 1 skipped** (new `test_piece_charges.py` 7 tests, `test_sales.py` 3 (excess paid out, due date, customer financials), `test_inventory_cost_migration.py` 1; `test_sales_migration.py` extended; inventory and dashboard tests updated as on Stage 2; the weight-piece edit refusal no longer says "bought at a Piece Rate"); frontend **217 passed** (`pieceCharges.test.ts`, `assetCompare.test.ts`, due-date rules in `saleRules.test.ts`, `assetEdit.test.ts` updated); type-check + build pass; single head `e3b9d5a7c2f4`; `alembic check` clean. Scratch copy of the owner's database rebuilt and migrated to head: 14 pieces got Sale MC Type / Sale Wastage copied; purchases, lines, dealers and the dealer ledger identical to the copy; existing pieces' purchase MC / wastage unchanged. API check: excess 6,351.00 paid out by UPI (no credit), refused without a mode; due date refused when missing and before the bill date, saved 11-01-2027; cancel refused until the payout is confirmed paid back, then recorded; customer financials 2 bills / 721.00 / Txn −6,251.00 → after cancel 1 / 412.00 / 100.00, Debit 312.00. Browser check: tagging (10 g → Total P.MC 20.00, Purchase Value 1,620.00, Rate/g 160.00), asset Purchase vs Sale, Add Sale (no Item Type, excess choice, Due Date default), bill view Due Date, A4 portrait invoice with Due Date | — |
+| **Sales Stage 2** (`feature/inventory-cost-sale-price`, 2026-12-11, merged as PR #10) | Baseline 785 passed, 1 skipped; 195. After Stage 2: backend **799 passed, 1 skipped** (new `test_inventory_costing.py` 13 tests, `test_inventory_cost_migration.py` 1; 6 existing tests updated to the approved Sale Rate / read-only Purchase Piece Price behaviour, 19 Piece tagging payloads given a Sale Piece Price); frontend **201 passed** (`purchaseValue.test.ts`, `assetEdit.test.ts` extended); type-check + build pass; single head `d2f7b4a9c1e6`; `alembic check` clean. Migration on a scratch copy of the owner's database: 14 pieces allocated, 5,280.00 in total, 0 Not Available, 12 Piece Rates carried over as Sale Rates; purchases, lines, ledger, dealer balances, Tag Numbers and Piece Rates unchanged. Manual UI check on a fresh scratch database: tagging preview 1,135.32 / 756.88 (owner example), Sale Rate saved as Total Amount, Piece line refused without a Sale Piece Price then tagged at 500 (Purchase Value 350), Gross Wt edit 4 → 3 g recalculated 756.88 → 567.66 with a history entry, an employee with only `inventory:read` sees no Purchase Value (list, details, history) | — |
+| **Sales Stage 3** (`feature/sales-core`, 2026-12-11, merged as PR #11) | Baseline (Stage 2) 799 passed, 1 skipped; 201. After Stage 3: backend **830 passed, 1 skipped** (new `test_sales.py` 30 tests, `test_sales_migration.py` 1; `test_list_filters_and_paging.py` updated: `status=sold` is now valid); frontend **209 passed** (new `saleRules.test.ts` 8); type-check + build pass; single head `e3b9d5a7c2f4`; `alembic check` clean; Final Amount checked for every paisa up to the cap on three subtotals, both supplies. Migration on a scratch copy of the owner's database: 7 new tables empty, every existing row identical (old columns compared), 14 pieces still `in_stock`; the copy's Tax Master has exactly one CGST / SGST "Sale" and one IGST "Sale_Others" row, and Silver has the Receipt HSN 711311. Manual check on that copy (API and browser): calculated coin 156.84/g × 10 g = 1,568.40, bill 2 % discount 37.37, GST 27.47 + 27.47, total 1,885.97, exchange 602.88, due 783.09 (browser preview identical to the server); Final Amount 400 inter-state, IGST 11.65; dealer bill moved the dealer balance by the 312.00 due; cancel after delivery with refund (balance back to 0, pieces sellable again, asset history Sold / Returned to stock), cancel keeping 100.00 as dealer credit; A4 and A5 print with CANCELLED mark; print settings saved (version 1) | — |
+| **Sales Stage 3, owner feedback** (2026-12-12, decisions A–G and small fixes, merged as PR #11) | Before: 830 passed, 1 skipped; 209. After: backend **841 passed, 1 skipped** (new `test_piece_charges.py` 7 tests, `test_sales.py` 3 (excess paid out, due date, customer financials), `test_inventory_cost_migration.py` 1; `test_sales_migration.py` extended; inventory and dashboard tests updated as on Stage 2; the weight-piece edit refusal no longer says "bought at a Piece Rate"); frontend **217 passed** (`pieceCharges.test.ts`, `assetCompare.test.ts`, due-date rules in `saleRules.test.ts`, `assetEdit.test.ts` updated); type-check + build pass; single head `e3b9d5a7c2f4`; `alembic check` clean. Scratch copy of the owner's database rebuilt and migrated to head: 14 pieces got Sale MC Type / Sale Wastage copied; purchases, lines, dealers and the dealer ledger identical to the copy; existing pieces' purchase MC / wastage unchanged. API check: excess 6,351.00 paid out by UPI (no credit), refused without a mode; due date refused when missing and before the bill date, saved 11-01-2027; cancel refused until the payout is confirmed paid back, then recorded; customer financials 2 bills / 721.00 / Txn −6,251.00 → after cancel 1 / 412.00 / 100.00, Debit 312.00. Browser check: tagging (10 g → Total P.MC 20.00, Purchase Value 1,620.00, Rate/g 160.00), asset Purchase vs Sale, Add Sale (no Item Type, excess choice, Due Date default), bill view Due Date, A4 portrait invoice with Due Date | — |
+| **Integration branch after PRs #8–#11** (`e60353d` = merged `d712362`, 2026-12-12) | Backend **858 passed, 1 skipped** (5 min 13 s; new `test_purchase_purity_costing.py`, `test_sales_purity_correction.py`); frontend **221 passed** (10 s); type-check + build pass (19 s); single head `b5d7f9a1c3e6`; `alembic check` clean; upgrade / downgrade / upgrade reconciled on a scratch copy of the owner's database |
 | **Owner's manual test of the settlement rules** | **Pending** | Checklist: [PURCHASE_MODULE.md §12](PURCHASE_MODULE.md#12-manual-testing-checklist) |
 
 The skipped backend test is `test_inventory_void_concurrency.py::test_postgres_cancel_refuses_when_a_lock_skipping_void_commits_mid_cancel`,
@@ -129,3 +130,87 @@ settlement rules; not yet reviewed or run), `backend/tests/test_dataset_script.p
    with the evidence ([DECISION_LOG.md](DECISION_LOG.md)).
 5. Never skip, delete or weaken a test to make a run pass. Never report a run you did not execute. Report exact counts
    (passed / failed / skipped / errors).
+
+## 9. Risk-based testing (owner instruction 2026-12-12)
+
+The standing rule is [CLAUDE.md §12](../CLAUDE.md). Choose the tests by what changed, and reuse a passing result for
+the same commit instead of running it again.
+
+| Change | Tests to run |
+|---|---|
+| Documentation only | None |
+| Localised code change (one function, one screen) | That test file or feature (`pytest tests/test_x.py`, `pytest -k name`) |
+| Financial or inventory logic (pricing, settlement, ledgers, tagging, costing, sales) | Every test file of the affected modules |
+| New migration, or a changed `down_revision` | `tests/test_*migration*.py`, `alembic heads` (one head), upgrade → downgrade → upgrade on a scratch copy |
+| Integration checkpoint (before opening or merging a PR, after a merge that resolved code conflicts) | Full backend suite, `npm test`, `npm run build` |
+
+`npm run build` already runs the TypeScript check (`tsc --noEmit`), so a separate type-check is not needed.
+Do not restart the API or the frontend between checks unless the code they serve has changed.
+
+## 10. Test suite audit — baseline 2026-12-12
+
+Measured on the combined integration run (`e60353d`, identical to the merged `d712362`), one process on the owner's
+Mac. No test was changed or removed; the recommendations below wait for the owner's approval.
+
+**Baseline.** Backend: 858 passed, 1 skipped (PostgreSQL-only) from 615 test functions in 56 files; 5 min 19 s wall,
+of which test bodies 255 s and fixture setup 53 s. Frontend: 221 tests in 10 s (4.9 s running, the rest is the
+TypeScript compile); `npm run build` 19 s. The frontend needs no optimisation.
+
+**Slowest backend tests** (call time): migration round trips 4.4–6.1 s each (`test_purchase_purity_migration`,
+`test_sales_migration`, `test_receipt_migration`, `test_inventory_cost_migration` ×2, `test_customer_mobile` migration
+3.8 s); `test_daily_base_rate::…separate_processes…` 4.4 s; `test_list_filters_and_paging::…beyond_2000` 2.8 s; the
+`test_purchase_concurrency` races 2.3–2.4 s; `test_type_ahead` 2.3 s; the rest ≤ 1.3 s (median 0.25 s, 17 tests
+over 1 s). By file: `test_sales.py` 14.8 s, `test_purchase_amendment_validation.py` 13.3 s,
+`test_tagging_hardening.py` 12.7 s, `test_customer_mobile.py` 12.6 s, `test_purchase_settlement.py` 12.5 s.
+
+**Expensive setup.**
+- One SQLite file per session: schema `create_all` and seed run once (`conftest._prepare_db`). Tests share the
+  database and keep apart by creating their own data; nothing is rolled back between tests.
+- `admin_token` is function-scoped (1,148 uses in 51 files): every test logs in again, and each login runs one Argon2
+  verify (measured 44.5 ms; time cost 3, 64 MiB). This is most of the 53 s of setup.
+- The 7 migration tests each migrate a new scratch database from empty, through an Alembic subprocess: about 37 s
+  in all. `test_customer_mobile`'s `scratch_db` setup takes 2.5 s.
+
+**Duplication.**
+- No two tests have identical bodies. Two pairs are at least 90 % similar, both in the same file, and each pair tests
+  the opposite sides of one rule: the TDS pair in `test_purchase_tax_master_and_tds.py`, and the piece-rate / gm-rate
+  pair in `test_purchase_transaction_type.py`. They could be parametrised, for little gain.
+- The same names in different files test different things: `test_permissions` (Sales and Dealer Transactions) and
+  `test_upgrade_downgrade_upgrade` (two different migrations).
+- The frontend rule tests (`purchaseRules`, `saleRules`, `settlementRules`) repeat backend calculations **on
+  purpose**. The frontend mirrors the backend and a rule is tested in both places (CLAUDE.md §5).
+
+**Obsolete or superseded.** `test_inventory.py::test_create_inventory_computes_weights` still sends an H/M charge
+on a direct entry and expects `hm_with_tax` 53.10. Decision G (2026-12-12) removed H/M from Non-Tag Entry, but only
+on the screen: the API still accepts it. The owner must decide whether the backend should also ignore H/M on direct
+entries (a business change) or keep this test as a check of the API's older behaviour. The other H/M tests already
+check the new rule.
+
+**Weak assertions.**
+- 76 tests check only status codes. Most are refusal tests, where the status code is the contract.
+- 4 tests accept several codes: `test_sales::test_sold_pieces_are_frozen`, `test_tagging_phase3::…over_the_pending…`
+  and `…retry_with_the_same_key…`, and `test_uploads::test_path_traversal_is_impossible`. These could check one
+  exact code and the field.
+- The 15 tests that seem to have no `assert` all check through helper functions (`_assert_rejected` and others).
+
+**Fixtures and dependencies.** No unused fixtures. The development dependencies are only `pytest` and
+`pytest-asyncio`. 38 of the 56 files import helpers from other test files (for example
+`test_purchase_transaction_type`), which ties the files to each other.
+
+**Missing critical coverage.**
+1. Downgrade cleanup: the reconciliation found that downgrading `e3b9d5a7c2f4` / `d2f7b4a9c1e6` leaves the
+   `sale:edit` and `sale:view_cost` permission rows behind. Schema and data are unaffected, and no test covers it.
+2. The PostgreSQL row-lock test is skipped everywhere until a dedicated PostgreSQL test database is configured.
+3. Migration tests check one revision at a time. Upgrading the owner's current revision to the head is checked only
+   by the manual reconciliation on a scratch copy.
+
+**Recommendations, for approval, in order of gain over risk.** None of them removes coverage.
+1. Make the admin token session-scoped: tokens last 60 minutes, and no test changes the admin's login. Expected
+   saving about 40 s (about 13 %).
+2. Migrate one template database per session for the migration tests, and copy it for each test. About 20 s.
+3. Make the 4 several-codes assertions check one exact code and the field.
+4. Owner decision on the H/M direct-entry test (above).
+5. Move shared helpers into `tests/_*.py` modules, in a separate PR with no change in behaviour.
+6. Before any parallel run: give each worker its own database file and seed. `pytest-xdist` is not added now.
+
+Expected result of 1–2: about 5 min 20 s → about 4 min 20 s.
