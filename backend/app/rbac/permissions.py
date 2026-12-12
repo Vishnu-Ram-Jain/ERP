@@ -50,6 +50,8 @@ PERMISSION_CATALOG: list[tuple[str, str, str]] = [
     ("dealer_transaction:create", "dealers", "Add dealer transactions (settle balances)"),
     ("dealer_transaction:update", "dealers", "Edit dealer transactions (reason required)"),
     ("dealer_transaction:cancel", "dealers", "Cancel dealer transactions (reason required)"),
+    # Sales (owner 2026-12-11): internal cost information (Purchase Value, later Markup)
+    ("sale:view_cost", "sales", "View purchase cost (Purchase Value) and markup"),
     # Master data
     ("lookup:manage", "masterdata", "Add / edit dropdown master data"),
     # User & access management

@@ -106,7 +106,7 @@ async def test_piece_rate_with_three_decimals_is_normalised_and_never_drifts(cli
             ("10.13", "20.26", "20.26")
     posted = await _post(client, h, p["id"])
     t = await client.post("/api/inventory/tag", headers=tag_headers(h), json={
-        "receipt_no": posted["receipt_no"], "purchase_item_id": it["id"], "quantity": 2})
+        "receipt_no": posted["receipt_no"], "purchase_item_id": it["id"], "quantity": 2, "sale_price": "500"})
     assert t.status_code == 201, t.text
     assets = t.json()["created"]
     assert [a["pcs_rate"] for a in assets] == ["10.13", "10.13"]
@@ -142,7 +142,7 @@ async def test_rate_amendment_propagates_the_normalised_rate_to_pieces(client, a
     c = await _ctx(client, h)
     p = await _post(client, h, (await _create(client, h, payload(c, [piece_line(c, pcs=2, rate="250")])))["id"])
     await client.post("/api/inventory/tag", headers=tag_headers(h), json={
-        "receipt_no": p["receipt_no"], "purchase_item_id": p["items"][0]["id"], "quantity": 2})
+        "receipt_no": p["receipt_no"], "purchase_item_id": p["items"][0]["id"], "quantity": 2, "sale_price": "500"})
     body = _resubmit(p, reason="Rate per dealer bill")
     body["items"][0]["piece_rate"] = "260.555"             # -> 260.56
     r = await client.put(f"/api/purchases/{p['id']}/amend", headers=h, json=body)
@@ -172,31 +172,29 @@ async def test_weights_keep_their_own_precision(client, admin_token):
 
 
 async def test_gm_tagging_money_inputs_are_normalised_and_asset_values_consistent(client, admin_token):
-    """gm receipt tagging: per-piece MC (rate per gram or per piece), H/M charge, piece rate
-    and stone cost are taken to the nearest paisa (half-up) before they are used, so the
-    asset's stored values agree with each other; weights keep the 3-dp rule."""
+    """gm receipt tagging: the Purchase MC share (from the line, owner 2026-12-12), Sale Rate
+    (Sales Stage 2: what was the gm piece rate) and stone cost are taken to the nearest paisa
+    (half-up), so the asset's stored values agree with each other; weights keep the 3-dp rule.
+    H/M is no longer entered (decision G): values sent are ignored."""
     h = _h(admin_token)
     c = await _ctx(client, h)
-    p = await _post(client, h, (await _create(client, h, payload(c, [gm_line(c, pcs=2, gross="20")])))["id"])
+    p = await _post(client, h, (await _create(client, h, payload(c, [gm_line(c, pcs=2, gross="20", mc="12.345")])))["id"])
     r = await client.post("/api/inventory/tag", headers=tag_headers(h), json={
         "receipt_no": p["receipt_no"], "purchase_item_id": p["items"][0]["id"], "stone_cost": "1.005",
         "items": [
-            {"gross_wt": "10.000", "mc": "12.345", "mc_type": "/gm", "piece_rate": "99.995",
+            {"gross_wt": "10.000", "mc": "99", "mc_type": "/gm", "sale_price": "99.995",
              "hm_charge": "10.005", "hm_tax_pct": "18", "sale_mc": "10"},
-            {"gross_wt": "9.999", "mc": "5.555", "mc_type": "/pcs", "piece_rate": "0.005",
+            {"gross_wt": "9.999", "mc": "5.555", "mc_type": "/pcs", "sale_price": "0.005",
              "hm_charge": "0.25", "hm_tax_pct": "18", "sale_mc": "10"},
         ]})
     assert r.status_code == 201, r.text
     a, b = [(await client.get(f"/api/inventory/{x['id']}", headers=h)).json() for x in r.json()["created"]]
-    # piece 1: MC 12.345/gm -> 12.35; Net MC = 12.35 x 10.000 = 123.50; H/M 10.005 -> 10.01,
-    # tax 18% = 1.8018 -> 1.80, with tax 11.81; rate 99.995 -> 100.00 = total
-    assert (a["mc"], a["net_mc"], a["hm_charge"], a["hm_with_tax"], a["pcs_rate"], a["total_amount"], a["stone_cost"]) == \
-        ("12.35", "123.50", "10.01", "11.81", "100.00", "100.00", "1.01")
-    # piece 2: MC 5.555/pcs -> 5.56 = Net MC; H/M 0.25 x 18% = 0.045 -> 0.05, with tax 0.30; rate 0.005 -> 0.01
-    assert (b["mc"], b["net_mc"], b["hm_charge"], b["hm_with_tax"], b["pcs_rate"], b["total_amount"]) == \
-        ("5.56", "5.56", "0.25", "0.30", "0.01", "0.01")
+    # The line's MC 12.345 flat is stored as 12.35. Piece 1: 12.35 x 10 / 20 = 6.175 -> 6.18 (half-up);
+    # Sale Rate 99.995 -> 100.00 = total; no Piece Rate; no H/M.
+    assert (a["mc"], a["mc_type"], a["net_mc"], a["hm_charge"], a["hm_with_tax"], a["sale_price"], a["total_amount"],
+            a["stone_cost"], a["pcs_rate"]) == ("6.18", "/pcs", "6.18", "0.00", "0.00", "100.00", "100.00", "1.01", "0.00")
+    # Piece 2: 12.35 x 9.999 / 20 = 6.17438 -> 6.17; rate 0.005 -> 0.01
+    assert (b["mc"], b["net_mc"], b["hm_charge"], b["sale_price"], b["total_amount"]) == ("6.17", "6.17", "0.00", "0.01", "0.01")
     assert (b["gross_wt"], b["net_wt"], b["pure_wt"]) == ("9.999", "9.999", "9.249")   # 9.999 x 92.5% = 9.249075
     for x in (a, b):                                       # internal consistency
-        assert D(x["hm_with_tax"]) == D(x["hm_charge"]) + money(D(x["hm_charge"]) * D("18") / 100)
-        assert D(x["total_amount"]) == D(x["pcs_rate"])
-    assert D(a["net_mc"]) == money(D(a["mc"]) * D(a["net_wt"]))
+        assert D(x["total_amount"]) == D(x["sale_price"])

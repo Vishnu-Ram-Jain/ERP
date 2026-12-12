@@ -15,6 +15,7 @@ from app.common.references import Ref, raise_field_errors, reference_errors
 from app.core.exceptions import ConflictError, NotFoundError, ValidationError
 from app.modules.dealers.models import Dealer
 from app.modules.lookups.models import LookupCategory, LookupItem
+from app.modules.inventory import charges
 from app.modules.inventory.models import Product
 from app.modules.inventory.schemas import (
     InventorySummary,
@@ -62,10 +63,24 @@ _SCALAR = [
     "section_id", "weight_range_id", "inward_type_id", "order_type_id",
     "product_label_id", "dealer_id", "purchase_order_number", "pcs", "pcs_rate",
     "purchase_rate", "gross_wt", "less_wt", "net_mc", "mc", "mc_type", "sale_mc", "wastage",
-    "wastage_type", "hm_charge", "hm_tax_pct", "is_stone_product", "stone_pcs",
+    "wastage_type", "sale_wastage", "sale_wastage_type", "hm_charge", "hm_tax_pct", "is_stone_product", "stone_pcs",
     "stone_wt", "stone_cost", "product_video", "brand", "description",
-    "placeholder1", "placeholder2", "allow_ecatalogue",
+    "placeholder1", "placeholder2", "allow_ecatalogue", "sale_price",
 ]
+
+COST_PERMISSION = "sale:view_cost"
+
+
+def can_view_cost(codes: set[str]) -> bool:
+    """Purchase Value (and later Markup) is internal: only for ``sale:view_cost``."""
+    return "*" in codes or COST_PERMISSION in codes
+
+
+def strip_cost(row, codes: set[str]):
+    """Remove the Purchase Value from a row/detail sent to a user without the permission."""
+    if not can_view_cost(codes):
+        row.purchase_value = None
+    return row
 
 
 async def _purity_value(session: AsyncSession, purity_id: int | None) -> Decimal:
@@ -82,6 +97,14 @@ def _q(value: Decimal, q: Decimal) -> Decimal:
     return Decimal(value).quantize(q)
 
 
+def sale_mc_type_of(data) -> str:
+    """The Sale MC Type sent, or (earlier clients) the MC Type when it is a valid one."""
+    chosen = getattr(data, "sale_mc_type", None)
+    if chosen:
+        return chosen
+    return data.mc_type if data.mc_type in charges.SALE_MC_TYPES else "/gm"
+
+
 async def _compute(session: AsyncSession, data) -> dict:
     net_wt = (data.gross_wt or Decimal("0")) - (data.less_wt or Decimal("0"))
     pv = await _purity_value(session, data.purity_id)
@@ -91,19 +114,13 @@ async def _compute(session: AsyncSession, data) -> dict:
     total = data.total_amount
     if total is None:
         total = money(data.pcs_rate) * Decimal(data.pcs or 0)
-    # Sale MC amount (owner 2026-12-09: Purchase MC and Sale MC share the one MC Type), the
-    # same rule as tagging: /pcs flat, /gm rate x net weight. "%" (direct entries only): the
-    # percentage is kept, but no existing calculation defines what it is a percentage of (the
-    # Purchase MC amount, Net M.C, is entered by hand), so the amount is unavailable before
-    # Sales: net_sale_mc stays 0 and the dashboard leaves the piece out and says so.
-    sale_mc = money(getattr(data, "sale_mc", None) or 0)
-    if data.mc_type == "/pcs":
-        net_sale_mc = sale_mc
-    elif data.mc_type == "/gm":
-        net_sale_mc = money(sale_mc * _q(net_wt, _WT_Q))
-    else:
-        net_sale_mc = Decimal("0")
+    # Sale MC amount, in the Sale MC Type (owner 2026-12-12, decision E; until then it shared
+    # the MC Type), the same rule as tagging: /pcs flat, /gm rate x net weight, % of the metal
+    # value at sale (unknown before the sale: 0; the dashboard leaves the piece out).
+    sale_mc_type = sale_mc_type_of(data)
+    net_sale_mc = charges.sale_mc_amount(getattr(data, "sale_mc", None) or 0, sale_mc_type, net_wt)
     return {
+        "sale_mc_type": sale_mc_type,
         "net_sale_mc": net_sale_mc,
         "net_wt": _q(net_wt, _WT_Q),
         "pure_wt": _q(pure_wt, _WT_Q),
@@ -163,6 +180,10 @@ async def non_tag_errors(session: AsyncSession, data) -> dict[str, str]:
         errors["less_wt"] = "Less Wt cannot be more than Gross Wt (Net Wt cannot be negative)."
     if not (data.sale_mc and data.sale_mc > 0):
         errors["sale_mc"] = "Sale MC is required and must be greater than 0."
+    if getattr(data, "sale_mc_type", None) and data.sale_mc_type not in charges.SALE_MC_TYPES:
+        errors["sale_mc_type"] = "Sale MC Type must be /gm, /pcs or %."
+    if getattr(data, "sale_wastage_type", "%") not in charges.SALE_WASTAGE_TYPES:
+        errors["sale_wastage_type"] = "Sale Wst Type must be %, /gm or /pcs."
     refs = [Ref(f, label, model, getattr(data, f)) for f, label, model in _NON_TAG_REQUIRED]
     refs += [Ref(f, label, model, getattr(data, f), cat) for f, label, model, cat in _NON_TAG_OPTIONAL]
     for f, msg in (await reference_errors(session, refs)).items():
@@ -494,6 +515,16 @@ async def delete_product(
     product.is_deleted = True
     product.deleted_at = now
     product.updated_by = actor_user_id
+    if product.purchase_item_id is not None:
+        # In-stock pieces tagged after this one may move by a paisa (inventory/costing.py).
+        from app.modules.inventory import costing
+        from app.modules.purchases.models import PurchaseItem
+
+        line = await session.get(PurchaseItem, product.purchase_item_id)
+        if line is not None:
+            await costing.recalc_line(session, line, actor=actor_user_id,
+                                      action="purchase_value_recalc",
+                                      context={"after_void_of": product.tag_number})
     await record_audit(
         session, actor_user_id=actor_user_id, action="void",
         entity_type="product", entity_id=product.id,

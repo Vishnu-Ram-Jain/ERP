@@ -3,8 +3,11 @@
  * the backend (inventory/editing.py), which is authoritative:
  *
  *  * Never editable: Tag Number, Purchase ID, purchase line, Dealer, status, Inward Date.
- *  * A piece tagged from a purchase takes its Product Type, Invoice No and Purchase Rate
- *    from the purchase; Pcs, Less Wt, Net MC and Total Amount are calculated.
+ *  * A piece tagged from a purchase takes its Product Type, Invoice No, Purchase Rate and
+ *    Piece Rate (Purchase Piece Price) from the purchase; Pcs, Less Wt, Net MC and Total
+ *    Amount are calculated. Purchase Value is never typed (Sales Stage 2).
+ *  * Sale Rate (weight piece / direct entry; 0 = priced at sale) or Sale Piece Price
+ *    (Piece-line piece; required, > 0) is editable.
  *  * A Piece-Rate piece has no weight, purity or making charges.
  *  * Only the fields that changed are sent, with the reason.
  */
@@ -34,8 +37,12 @@ export function assetKind(p: Pick<EditableAsset, "purchase_item_id" | "transacti
 export const canEditAsset = (p: Pick<EditableAsset, "status">) => p.status === "in_stock";
 
 const ALWAYS_LOCKED = ["inward_date", "dealer_id"];
-const FROM_PURCHASE = ["product_type_id", "purchase_order_number", "purchase_rate", "pcs", "less_wt", "net_mc", "total_amount"];
-const NO_WEIGHT = ["purity_id", "gross_wt", "mc", "mc_type", "sale_mc", "wastage", "wastage_type", "hm_charge", "hm_tax_pct"];
+// Owner 2026-12-12 (decision D): a tagged piece's Purchase MC, MC Type, Wastage and Wst Type
+// come from its purchase line, like the rest of its purchase details.
+const FROM_PURCHASE = ["product_type_id", "purchase_order_number", "purchase_rate", "pcs_rate", "pcs", "less_wt", "net_mc",
+  "total_amount", "mc", "mc_type", "wastage", "wastage_type"];
+const NO_WEIGHT = ["purity_id", "gross_wt", "mc", "mc_type", "sale_mc", "sale_mc_type", "wastage", "wastage_type",
+  "sale_wastage", "sale_wastage_type"];
 
 /** Form fields shown disabled for this kind of asset. */
 export function lockedFields(kind: AssetKind): Set<string> {
@@ -50,9 +57,11 @@ export const mcTypesFor = (kind: AssetKind) => (kind === "direct" ? ["/gm", "%",
 
 const IDS = ["product_type_id", "category_id", "subcategory_id", "purity_id", "floor_id", "section_id",
   "weight_range_id", "inward_type_id", "order_type_id", "product_label_id"] as const;
-const NUMBERS = ["pcs", "pcs_rate", "purchase_rate", "gross_wt", "less_wt", "net_mc", "mc", "sale_mc", "wastage",
-  "hm_charge", "hm_tax_pct", "total_amount", "stone_pcs", "stone_wt", "stone_cost"] as const;
-const TEXTS = ["name", "purchase_order_number", "rfid_tag_number", "huid", "product_video", "mc_type", "wastage_type"] as const;
+// H/M Charge and H/M Tax are no longer entered or edited (owner 2026-12-12, decision G).
+const NUMBERS = ["pcs", "pcs_rate", "purchase_rate", "sale_price", "gross_wt", "less_wt", "net_mc", "mc", "sale_mc", "wastage",
+  "sale_wastage", "total_amount", "stone_pcs", "stone_wt", "stone_cost"] as const;
+const TEXTS = ["name", "purchase_order_number", "rfid_tag_number", "huid", "product_video", "mc_type", "wastage_type",
+  "sale_mc_type", "sale_wastage_type"] as const;
 const FLAGS = ["allow_ecatalogue", "is_stone_product"] as const;
 const LISTS = ["specifications", "additional_charges"] as const;
 
@@ -68,6 +77,8 @@ export function formValues(p: EditableAsset): Record<string, unknown> {
     weight_range_id: ref(p.weight_range), inward_type_id: ref(p.inward_type), order_type_id: ref(p.order_type),
     product_label_id: ref(p.product_label), dealer_id: ref(p.dealer),
     ...Object.fromEntries(NUMBERS.map((f) => [f, Number((p as unknown as Record<string, unknown>)[f] ?? 0)])),
+    // A Piece-line piece tagged before Stage 2 has no Sale Piece Price yet: shown empty.
+    sale_price: (p as { sale_price?: string | null }).sale_price == null ? null : Number((p as { sale_price?: string | null }).sale_price),
     ...Object.fromEntries(TEXTS.map((f) => [f, String((p as unknown as Record<string, unknown>)[f] ?? "")])),
     ...Object.fromEntries(FLAGS.map((f) => [f, Boolean((p as unknown as Record<string, unknown>)[f])])),
     specifications: (p.specifications ?? []).map((s) => ({ name: s.name, value: s.value })),
@@ -100,6 +111,17 @@ export function editPayload(kind: AssetKind, values: Record<string, unknown>, or
   return out;
 }
 
+/** The selling price's label for this kind of asset. */
+export const salePriceLabel = (kind: AssetKind) => (kind === "piece" ? "Sale Piece Price" : "Sale Rate");
+
+/** A Piece-line piece needs a Sale Piece Price > 0; elsewhere a Sale Rate >= 0 (0 = priced at sale). */
+export function salePriceProblem(kind: AssetKind, v: unknown): string | null {
+  const n = blank(v) ? null : Number(v);
+  if (kind === "piece") return n !== null && n > 0 ? null : "Sale Piece Price must be greater than 0.";
+  if (n === null) return "Enter a Sale Rate (0 = priced at sale).";
+  return n >= 0 ? null : "Sale Rate cannot be negative.";
+}
+
 export const EDIT_REASON_MIN = 5;
 export const editReasonProblem = (reason: unknown) =>
   String(reason ?? "").trim().length >= EDIT_REASON_MIN ? null : "Enter the reason for this edit (min 5 characters).";
@@ -119,6 +141,8 @@ const ACTION_LABELS: Record<string, string> = {
   create: "Added (Non-Tag Entry)",
   edit: "Edited",
   purchase_rate_amend: "Rate changed by purchase amendment",
+  purchase_value_recalc: "Purchase Value recalculated",
+  purchase_value_amend: "Purchase Value changed by purchase amendment",
   purchase_purity_amend: "Purity corrected by purchase amendment",
   void: "Voided",
 };
@@ -128,10 +152,11 @@ const FIELD_LABELS: Record<string, string> = {
   category_id: "Category", subcategory_id: "Subcategory", section_id: "Section", purity_id: "Purity",
   floor_id: "Floor", weight_range_id: "Weight Range", inward_type_id: "Inward Type", order_type_id: "Order Type",
   product_label_id: "Product Label", purchase_order_number: "Purchase / Order Number", pcs: "Pcs",
-  pcs_rate: "Piece Rate", purchase_rate: "Purchase Rate", gross_wt: "Gross Wt", less_wt: "Less Wt",
-  net_wt: "Net Wt", pure_wt: "Pure Wt", avail_wt: "Available Wt", mc: "Purchase MC", mc_type: "MC Type",
-  net_mc: "Net MC", sale_mc: "Sale MC", wastage: "Wastage",
-  wastage_type: "Wst Type", hm_charge: "H/M Charge", hm_tax_pct: "H/M Tax (%)", hm_with_tax: "HM With Tax",
+  pcs_rate: "Piece Rate", purchase_rate: "Purchase Rate", sale_price: "Sale Rate / Sale Piece Price",
+  purchase_value: "Purchase Value", gross_wt: "Gross Wt", less_wt: "Less Wt",
+  net_wt: "Net Wt", pure_wt: "Pure Wt", avail_wt: "Available Wt", mc: "P.MC", mc_type: "P.MC Type",
+  net_mc: "Total P.MC", sale_mc: "Sale MC", sale_mc_type: "Sale MC Type", wastage: "P.Wst",
+  wastage_type: "P.Wst Type", sale_wastage: "Sale Wst", sale_wastage_type: "Sale Wst Type", hm_charge: "H/M Charge", hm_tax_pct: "H/M Tax (%)", hm_with_tax: "HM With Tax",
   total_amount: "Total Amount", is_stone_product: "Is Stone Product", stone_pcs: "Stone Pcs",
   stone_wt: "Stone Wt", stone_cost: "Stone Cost", specifications: "Specifications",
   additional_charges: "Additional Charges", product_video: "Product Video", allow_ecatalogue: "Allow E-Catalogue",
@@ -139,7 +164,8 @@ const FIELD_LABELS: Record<string, string> = {
 };
 // Bookkeeping keys of an audit entry, not field changes; net_sale_mc is the internal Sale MC
 // amount, never shown (Phase 3: no visible Net Sale MC).
-const NOT_FIELDS = new Set(["tag", "reason", "receipt_no", "line_no", "unit", "receipt_number", "purchase_item_id", "net_sale_mc"]);
+const NOT_FIELDS = new Set(["tag", "reason", "receipt_no", "line_no", "unit", "receipt_number", "purchase_item_id", "net_sale_mc",
+  "after_void_of", "after_edit_of"]);
 
 export interface HistoryRow {
   key: number;
@@ -165,7 +191,10 @@ export function historyRows(entries: HistoryEntry[]): HistoryRow[] {
       who: e.actor_name || "—",
       action: ACTION_LABELS[e.action] ?? e.action,
       changes: e.action === "create" ? [] : keys.map((k) => ({ field: FIELD_LABELS[k] ?? k, from: show(before[k]), to: show(after[k]) })),
-      reason: String(after.reason ?? ""),
+      // A Purchase Value recalculation says which change on the line caused it.
+      reason: String(after.reason ?? (after.after_void_of ? `After Tag ${after.after_void_of} was voided`
+        : after.after_edit_of ? `After Tag ${after.after_edit_of} was edited`
+        : e.action === "purchase_value_amend" && after.receipt_no ? `Purchase ${after.receipt_no} amended` : "")),
     };
   });
 }

@@ -36,7 +36,7 @@ async def _posted(client, h, c, lines):
 
 
 def _piece_body(p, qty, line_idx=0):
-    return {"receipt_no": p["receipt_no"], "purchase_item_id": p["items"][line_idx]["id"], "quantity": qty}
+    return {"receipt_no": p["receipt_no"], "purchase_item_id": p["items"][line_idx]["id"], "quantity": qty, "sale_price": "500"}
 
 
 def _gm_body(p, grams, line_idx=0):
@@ -459,7 +459,7 @@ async def test_tagging_refusals_use_the_application_error_envelope(client, admin
     bad = await _tag(client, h, _gm_body(p, ["5"]))                    # weights on a Piece line
     assert (bad.status_code, bad.json()["code"]) == (422, "validation_error")
     missing = await client.post("/api/inventory/tag", headers=tag_headers(h),
-                                json={"receipt_no": "NO-SUCH-RECEIPT", "purchase_item_id": 1, "quantity": 1})
+                                json={"receipt_no": "NO-SUCH-RECEIPT", "purchase_item_id": 1, "quantity": 1, "sale_price": "500"})
     assert (missing.status_code, missing.json()["code"]) == (404, "not_found")
     for r in (over, bad, missing):
         assert isinstance(r.json()["message"], str) and r.json()["message"]
@@ -640,7 +640,7 @@ async def test_only_refusals_after_the_key_check_carry_the_marker(client, admin_
     for r, code in ((over, "conflict"), (weights, "validation_error")):
         assert r.json()["code"] == code and r.json()["details"].get("idempotency_checked") is True
     missing = await client.post("/api/inventory/tag", headers=tag_headers(h), json={   # before it
-        "receipt_no": "NO-SUCH-RECEIPT", "purchase_item_id": 1, "quantity": 1})
+        "receipt_no": "NO-SUCH-RECEIPT", "purchase_item_id": 1, "quantity": 1, "sale_price": "500"})
     assert missing.status_code == 404 and "idempotency_checked" not in missing.json()["details"]
     no_key = await client.post("/api/inventory/tag", headers=h, json=_piece_body(p, 1))
     assert no_key.status_code == 422 and "idempotency_checked" not in no_key.json()["details"]

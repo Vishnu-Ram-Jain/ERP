@@ -84,11 +84,13 @@ async def test_sale_mc_follows_the_mc_type_and_rounds_half_up(client, admin_toke
     ]))
     assert r.status_code == 201, r.text
     gm, pcs = [await _stored(x["id"]) for x in r.json()["created"]]
-    # /gm: rate (20.01) x weight; /pcs: one flat amount. Purchase MC unchanged.
+    # /gm: rate (20.01) x weight; /pcs: one flat amount (the Sale MC Type defaults to the MC
+    # Type an earlier client sends). The Purchase MC sent is ignored: it comes from the line
+    # (owner 2026-12-12), 50 flat on 20 g shared by weight: 25.00 and 24.9975 -> 25.00.
     assert (gm.sale_mc, gm.net_sale_mc) == (Decimal("20.01"), Decimal("200.10"))
-    assert (gm.mc, gm.net_mc) == (Decimal("12.35"), Decimal("123.50"))
+    assert (gm.mc, gm.mc_type, gm.net_mc) == (Decimal("25.00"), "/pcs", Decimal("25.00"))
     assert (pcs.sale_mc, pcs.net_sale_mc) == (Decimal("15.56"), Decimal("15.56"))
-    assert (pcs.mc, pcs.net_mc) == (Decimal("5.56"), Decimal("5.56"))
+    assert (pcs.mc, pcs.net_mc) == (Decimal("25.00"), Decimal("25.00"))
     # Shown as Sale MC on the asset; the internal amount is not an API field.
     shown = await _asset(client, h, gm.id)
     assert shown["sale_mc"] == "20.01" and "net_sale_mc" not in shown
@@ -208,7 +210,7 @@ async def test_a_piece_line_takes_one_classification_for_its_pieces(client, admi
     cat2, sub2, sec2 = await _second_class(client, h, c, "PHX")
     p = await _posted(client, h, c, [piece_line(c, pcs=3, rate="100")])
     r = await client.post("/api/inventory/tag", headers=tag_headers(h), json={
-        "receipt_no": p["receipt_no"], "purchase_item_id": p["items"][0]["id"], "quantity": 2,
+        "receipt_no": p["receipt_no"], "purchase_item_id": p["items"][0]["id"], "quantity": 2, "sale_price": "500",
         "category_id": cat2, "subcategory_id": sub2, "section_id": sec2})
     assert r.status_code == 201, r.text
     for x in r.json()["created"]:
@@ -286,7 +288,7 @@ async def test_multi_tag_of_a_piece_line_is_one_request_with_the_piece_rate(clie
     c = await _ctx(client, h)
     cat2, sub2, sec2 = await _second_class(client, h, c, "PHU")
     p = await _posted(client, h, c, [piece_line(c, pcs=5, rate="120")])
-    body = {"receipt_no": p["receipt_no"], "purchase_item_id": p["items"][0]["id"], "quantity": 3,
+    body = {"receipt_no": p["receipt_no"], "purchase_item_id": p["items"][0]["id"], "quantity": 3, "sale_price": "500",
             "category_id": cat2, "subcategory_id": sub2, "section_id": sec2}
     too_many = await client.post("/api/inventory/tag", headers=tag_headers(h), json={**body, "quantity": 6})
     assert too_many.status_code == 409, too_many.text
