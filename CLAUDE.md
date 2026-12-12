@@ -27,7 +27,7 @@ are grams. Built so far: auth and RBAC, employees, customers, dealers (suppliers
 inventory tagging** (Tag and Multi-tag), a read-only **dashboard summary**, audited **inventory
 editing** (ERP-DEV-033) and **Dealer Transactions** (settling dealer balances, ERP-DEV-034). Merged 2026-12-12: inventory Purchase Value
 and selling price (Sales Stage 2) and **Sales core** (Stage 3: bills, invoice printing, cancellation, customer ledger). Sold Items,
-Pending Payments, Collect Payment and dealer sale settlement (Stages 4–5) are on `feature/sales-completion` (not merged).
+Pending Payments, Collect Payment and dealer sale settlement (Stages 4–5) merged 2026-12-12 (PR #15) and released to `master` (PR #16).
 Purchase Return, Old Silver Process and many other screens are not built yet.
 Details: [docs/PROJECT_OVERVIEW.md](docs/PROJECT_OVERVIEW.md).
 
@@ -45,7 +45,7 @@ backend/app/core/        config, database, security (JWT), exceptions (error env
 backend/app/common/      money rounding, row locking, list-query engine, reference validation, UTC type
 backend/app/auth|rbac|audit/   login/refresh/me, roles+permissions, audit log
 backend/app/modules/<m>/ models.py · schemas.py · service.py · router.py  (purchases also: pricing.py, lifecycle.py)
-backend/alembic/versions/      migrations (single head: b5d7f9a1c3e6 on the integration branch; c3e7a9d5f1b4 on feature/sales-completion)
+backend/alembic/versions/      migrations (single head: c3e7a9d5f1b4, dealer sale settlement)
 frontend/src/core/       API client (JWT refresh), auth context, money helpers
 frontend/src/features/<m>/     pages + api.ts (TanStack Query hooks) + pure rule modules (unit-tested)
 ```
@@ -54,7 +54,8 @@ Architecture details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Database: [d
 
 ## 4. Branches
 
-- `master`: GitHub's original README-only commit `8c36469`. It is **not** the code baseline yet. Do not push to it.
+- `master`: the released code. Since 2026-12-12 (owner) it receives **release PRs from the integration branch only**
+  (first: PR #16, `6f2665f`, same code as the integration branch). Never push to it directly or base work on it.
 - `feature/purchase-settlement-manual-qa`: the **shared development (integration) branch**. It holds the full project and the
   Purchase settlement implementation (`d949667`). Branch from it and target pull requests at it.
 - Feature branches: `feature/<topic>`, `fix/<topic>`, `docs/<topic>`, `chore/<topic>`. **Branch by functional scope**
