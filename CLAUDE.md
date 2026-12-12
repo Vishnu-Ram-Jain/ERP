@@ -44,7 +44,7 @@ backend/app/core/        config, database, security (JWT), exceptions (error env
 backend/app/common/      money rounding, row locking, list-query engine, reference validation, UTC type
 backend/app/auth|rbac|audit/   login/refresh/me, roles+permissions, audit log
 backend/app/modules/<m>/ models.py · schemas.py · service.py · router.py  (purchases also: pricing.py, lifecycle.py)
-backend/alembic/versions/      migrations (single head: c9e5a1f3d7b2; d2f7b4a9c1e6 on the Sales Stage 2 branch, e3b9d5a7c2f4 on Stage 3)
+backend/alembic/versions/      migrations (single head: b5d7f9a1c3e6, the merge revision joining f1a3c5e7b9d2 and e3b9d5a7c2f4)
 frontend/src/core/       API client (JWT refresh), auth context, money helpers
 frontend/src/features/<m>/     pages + api.ts (TanStack Query hooks) + pure rule modules (unit-tested)
 ```
@@ -85,6 +85,9 @@ Workflow details: [docs/DEVELOPMENT_WORKFLOW.md](docs/DEVELOPMENT_WORKFLOW.md).
   the dealer's Short Code + one shop-wide counter per FY (`purchases/receipts.py`). The approved data migrations
   `e5c1a7d3f9b2` (Round Off sign) and `f6d2b8e4a7c1` (renumbering, old number kept in `original_receipt_no`, historical
   receipts included) are the only exceptions to "never migrate historical purchases".
+- **Purity correction (2026-12-12)**: a tagged line's Purity can be changed in an amendment; the purchase keeps
+  calculating from `billed_purity` (figures and dealer balance never move); only in-stock pieces take the new purity;
+  Tag Numbers unchanged ([docs/PURCHASE_MODULE.md](docs/PURCHASE_MODULE.md) §9.1).
 - **Lifecycle**: draft → posted → cancelled (terminal). Posted purchases are never deleted; they are amended (with a reason,
   field-audited) or cancelled. Purchase lines are never deleted and recreated (ids are stable; tagged inventory points at
   them).

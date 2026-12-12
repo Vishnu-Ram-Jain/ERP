@@ -119,8 +119,12 @@ LINE_FIELDS = [
     "rate_per_gram", "tax_id", "remark",
 ]
 # Once a piece is tagged from a line these define what the tagged pieces ARE
-# (tag-number prefix, purity/fine weight, piece vs weight asset) and cannot change.
-LINE_IDENTITY = {"category_id", "subcategory_id", "purity", "transaction_type"}
+# (tag-number prefix, piece vs weight asset) and cannot change. Purity is not here since
+# owner decision 2026-12-12: on a tagged line it is a *purity correction* (see
+# ``_correct_purity``): the purchase keeps calculating from the billed purity
+# (``billed_purity``), the pieces still in stock take the new purity, sold pieces, the
+# purchase totals and the dealer balance are untouched, and Tag Numbers never change.
+LINE_IDENTITY = {"category_id", "subcategory_id", "transaction_type"}
 
 # Derived purchase totals reported in the change log when an amendment moves them.
 _DERIVED_TOTALS = [
@@ -134,6 +138,7 @@ _LABEL = {
     "tax_id": "Tax", "tax_detail_id": "Tax Details", "tax_detail_sgst_id": "Tax Details (SGST)",
     "tax_basis": "Tax Basis", "tax_type": "Tax Type", "pcs": "Qty (Pcs)",
     "gross_wt": "Gross Wt", "net_wt": "Net Wt", "purity": "Purity",
+    "billed_purity": "Billed Purity (used for the purchase figures)",
     "transaction_type": "Transaction Type",
 }
 _FK_MODELS = {
@@ -292,6 +297,9 @@ def reconcile(
                     f"Line {item.line_no}: Gross Wt {new} would be less than the "
                     f"{t_g}g already tagged from this line."
                 )
+            if f == "purity":
+                changes.extend(_purity_change(item, old, new, tagged=t_qty > 0))
+                continue
             changes.append(Change(f, old, new, item=item))
             setattr(item, f, new)
 
@@ -311,6 +319,43 @@ def reconcile(
     if locked and not purchase.active_items:
         raise ValidationError("A posted purchase must keep at least one line.")
     return changes
+
+
+def _purity_change(item: PurchaseItem, old, new, *, tagged: bool) -> list[Change]:
+    """Owner 2026-12-12. Untagged line: an ordinary change (the purchase is recalculated
+    from the new purity; any earlier billed purity is dropped). Tagged line: a purity
+    correction: the first one keeps the old purity as ``billed_purity``, so the purchase
+    figures (Pure Wt, settlement, dealer balance) never move; correcting back to the
+    billed purity clears it."""
+    out = [Change("purity", old, new, item=item)]
+    billed_before = item.billed_purity
+    if tagged:
+        billed = old if billed_before is None else billed_before
+        billed_after = None if _norm(billed) == _norm(new) else billed
+    else:
+        billed_after = None
+    if _norm(billed_before) != _norm(billed_after):
+        out.append(Change("billed_purity", billed_before, billed_after, item=item))
+    item.purity = new
+    item.billed_purity = billed_after
+    return out
+
+
+async def validate_purity_corrections(session: AsyncSession, purchase: Purchase, changes: list[Change],
+                                      tagged: dict[int, tuple[int, Decimal]]) -> None:
+    """A corrected purity on a tagged line must be in the Purity master of the purchase's
+    Product Type: the pieces in stock take that Purity row (as in tagging)."""
+    from app.modules.inventory.tagging import _purity_for_line
+    for c in changes:
+        if c.field == "purity" and c.item is not None and c.item.id is not None \
+                and tagged.get(c.item.id, (0, _ZERO))[0] > 0:
+            try:
+                await _purity_for_line(session, purchase, c.item)
+            except ValidationError:
+                raise ValidationError(
+                    f"Line {c.item.line_no}: purity {_norm(Decimal(c.new))}% is not in the Purity master for this "
+                    "product type, so the pieces in stock cannot take it. Add it under Products → Meta Data → "
+                    "Purity, then amend again.") from None
 
 
 async def propagate_to_inventory(
@@ -350,6 +395,9 @@ async def propagate_to_inventory(
         elif (c.item is not None and c.field == "rate_per_gram"
               and c.item.transaction_type != pricing.PIECE):
             touched += await _rerate_weight_assets(session, purchase, c, actor)
+        elif (c.item is not None and c.field == "purity"
+              and c.item.transaction_type != pricing.PIECE):
+            touched += await _correct_purity(session, purchase, c, actor)
         elif c.item is not None and c.field == "section_id":
             new_section = await session.get(ProductSection, c.new) if c.new else None
             res = await session.execute(
@@ -374,6 +422,44 @@ async def propagate_to_inventory(
         touched += await costing.recalc_line(
             session, item, actor=actor, action="purchase_value_amend",
             context={"receipt_no": purchase.receipt_no, "line_no": item.line_no})
+    return touched
+
+
+async def _correct_purity(session: AsyncSession, purchase: Purchase, c: Change, actor: int | None) -> int:
+    """Owner 2026-12-12: the pieces of the line still in stock (``RERATE_STATUSES``) take
+    the line's new purity: its Purity row and Pure Wt = Net Wt x purity / 100 (3 dp, as in
+    tagging). Sold, voided or reversed pieces keep theirs; the Tag Number never changes.
+    One audit entry per piece (its Change History)."""
+    from app.modules.inventory.tagging import _WT_Q, _purity_for_line, _q
+    if c.item.id is None:
+        return 0
+    rows = [r for r in (await session.execute(
+        select(Product.id, Product.tag_number, Product.status, Product.purity_id, Product.net_wt, Product.pure_wt)
+        .where(Product.purchase_item_id == c.item.id, Product.is_deleted.is_(False))
+        .order_by(Product.id))).all() if r.status in RERATE_STATUSES]
+    if not rows:
+        return 0     # nothing in stock (an untagged line is an ordinary purity change)
+    row = await _purity_for_line(session, purchase, c.item)
+    value = Decimal(row.value)
+    touched = 0
+    for r in rows:
+        pure = _q(Decimal(r.net_wt or 0) * value / Decimal("100"), _WT_Q)
+        if r.purity_id == row.id and Decimal(r.pure_wt or 0) == pure:
+            continue
+        res = await session.execute(
+            update(Product).where(Product.id == r.id, Product.status.in_(RERATE_STATUSES))
+            .values(purity_id=row.id, pure_wt=pure, updated_by=actor)
+            .execution_options(synchronize_session=False))
+        if not res.rowcount:
+            continue
+        touched += 1
+        await record_audit(
+            session, actor_user_id=actor, action="purchase_purity_amend",
+            entity_type="product", entity_id=r.id,
+            before={"tag": r.tag_number, "purity_id": r.purity_id, "pure_wt": str(r.pure_wt)},
+            after={"purity_id": row.id, "pure_wt": str(pure),
+                   "receipt_no": purchase.receipt_no, "line_no": c.item.line_no},
+        )
     return touched
 
 

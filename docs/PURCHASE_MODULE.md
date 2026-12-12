@@ -154,7 +154,7 @@ Each line has a **Transaction Type**:
 
 Always available: HSN (filtered by the header Product Type), Category\*, Subcategory\* (must belong to the Category),
 Section\*, Pcs\*, Remark. Wastage/Wst Type are disabled when Calc Type = "Touch in %". Touch% is disabled when Calc Type = "Wastage".
-After a piece is tagged from a line, its Category, Subcategory, Purity and Transaction Type are locked, Pcs cannot go below
+After a piece is tagged from a line, its Category, Subcategory and Transaction Type are locked (Purity can be corrected, §9.1), Pcs cannot go below
 the tagged quantity, and Gross Wt cannot go below the tagged gross weight. **There is no Stone Cost input**: the column holds
 historical values only.
 
@@ -373,7 +373,8 @@ stateDiagram-v2
 |---|---|
 | Receipt No, Branch, Status, line ids | Never editable |
 | Product Type | Never editable after posting |
-| Line Category, Subcategory, Purity, Transaction Type | Locked once any piece is tagged from the line |
+| Line Category, Subcategory, Transaction Type | Locked once any piece is tagged from the line |
+| Line Purity of a tagged line | A **purity correction** (owner 2026-12-12, §9.1): the purchase figures stay at the billed purity; the pieces still in stock take the new purity |
 | Line Pcs / Gross Wt | Not below the tagged quantity / tagged gross weight |
 | Remove a line | Only if nothing is tagged from it (soft delete) |
 | Transaction Date | Must stay in the Receipt No's financial year |
@@ -388,6 +389,34 @@ and its open ledger entries are reversed.
 cannot change dealer or Business Model, and cannot be amended to leave less outstanding (Net Payable or Settlement Pure Wt)
 than is already settled; increases are allowed. Edit or cancel the settlement first
 ([DEALER_LEDGER_AND_ACCOUNTING.md §7](DEALER_LEDGER_AND_ACCOUNTING.md#7-dealer-transactions-settling-balances-erp-dev-034)).
+
+### 9.1 Purity correction on a tagged line (owner decision 2026-12-12)
+
+The purity of a posted line can be changed in an amendment even after pieces are tagged from it, including when some
+are sold. It is an **inventory-only correction**:
+
+- the purchase keeps calculating from the purity the dealer billed, stored on the line as `billed_purity` (first
+  correction: the old purity; NULL = the same as Purity; correcting back to the billed purity clears it). Pure Wt, Sub
+  Total, settlement, Purchase Value and the dealer balance do not move, also on later amendments
+  (`service._compute_item`: fineness = Touch% when used, else `billed_purity` if set, else Purity%);
+- every piece of the line still `in_stock` takes the new Purity row and Pure Wt = Net Wt × new purity / 100 (3 dp, as in
+  tagging), with one audit entry `purchase_purity_amend` per piece (its Change History); sold, voided and reversed
+  pieces keep theirs; **Tag Numbers never change** (a piece tagged `-925-` keeps it after a correction to 80);
+- pieces tagged later use the corrected purity;
+- the new purity must exist in the Purity master of the purchase's Product Type (else 422, nothing saved);
+- the change log shows `Purity` old → new and `Billed Purity (used for the purchase figures)`, with the reason.
+
+On an untagged line a Purity change is an ordinary change: the line is recalculated from it.
+
+**Example.** Line 10 g, Purity 92.5, Calc Type Wastage (no touch), Rate/Grm 100: Pure Wt 9.250, metal 925.00. Pieces of
+4 g and 3 g tagged. Amend Purity → 80: the purchase still shows Pure Wt 9.250 and the same totals and dealer balance;
+the line shows Purity 80, Billed Purity 92.5; the 4 g piece goes 3.700 → 3.200 g pure, the 3 g piece 2.775 → 2.400 g
+(a sold 3 g piece would keep 2.775). A later amendment of Gross/Net to 12 g still calculates at 92.5 → Pure Wt 11.100.
+
+Code: `lifecycle._purity_change`, `validate_purity_corrections`, `_correct_purity`; frontend
+`purchaseRules.calculationPurity` / `isPurityCorrection` (form shows "Billed 92.5" under the Purity cell). Migration
+`a4c8e2f6b9d1`. Tests: `test_purchase_purity_correction.py`, `test_purchase_purity_migration.py`,
+`purchaseRules.test.ts`.
 
 ## 10. Dealer ledger effect (summary)
 

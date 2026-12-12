@@ -23,6 +23,8 @@ export interface PurchaseItem {
   gross_wt: string;
   net_wt: string;
   purity: string;
+  /** Owner 2026-12-12: the billed purity kept by a purity correction; null = none. */
+  billed_purity?: string | null;
   misc_cost: string;
   stone_cost: string;
   calc_type: string;

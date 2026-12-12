@@ -240,9 +240,11 @@ async def test_identity_fields_locked_once_tagged(client, admin_token):
     await _tag(client, h, posted, 0, 1)
     other_cat = cats[1]["id"] if len(cats) > 1 else cats[0]["id"]
     body = _amend_body(posted)
-    body["items"][0]["purity"] = "80"
+    body["items"][0]["transaction_type"] = "piece"
     r = await client.put(f"/api/purchases/{posted['id']}/amend", headers=h, json=body)
-    assert r.status_code == 409 and "Purity" in r.json()["message"]
+    assert r.status_code == 409 and "Transaction Type" in r.json()["message"]
+    # Purity is no longer locked (owner 2026-12-12: a purity correction, see
+    # test_purchase_purity_correction.py).
     # the untagged line can still be reclassified
     body = _amend_body(posted)
     body["items"][1]["purity"] = "80"
@@ -251,7 +253,7 @@ async def test_identity_fields_locked_once_tagged(client, admin_token):
     r = await client.put(f"/api/purchases/{posted['id']}/amend", headers=h, json=body)
     assert r.status_code == 200, r.text
     detail = r.json()
-    assert detail["items"][0]["locked_fields"] == ["category_id", "purity", "subcategory_id",
+    assert detail["items"][0]["locked_fields"] == ["category_id", "subcategory_id",
                                                   "transaction_type"]
     assert detail["items"][1]["locked_fields"] == []
 

@@ -143,6 +143,7 @@ const ACTION_LABELS: Record<string, string> = {
   purchase_rate_amend: "Rate changed by purchase amendment",
   purchase_value_recalc: "Purchase Value recalculated",
   purchase_value_amend: "Purchase Value changed by purchase amendment",
+  purchase_purity_amend: "Purity corrected by purchase amendment",
   void: "Voided",
   sold: "Sold",
   returned_to_stock: "Returned to stock (bill cancelled)",

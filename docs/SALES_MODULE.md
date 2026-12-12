@@ -118,8 +118,10 @@ Idempotency-Key; reason 5–255). Code `sales/edit.py`.
 
 * **What can change**: take one or more items off (the bill keeps at least one), re-set the bill discount
   (a line-discount bill stays line: each remaining line keeps its discount; otherwise none / bill % / Final
-  Amount; a Final Amount is entered again for what remains), the Due Date and the Remark. No adding items, no
-  party change.
+  Amount; a Final Amount is entered again for what remains), the Due Date and the Remark. Never: adding items,
+  changing the customer or dealer, the original item prices, the Silver Rate, the GST rates, the exchange details,
+  the Bill Date or the Bill No. This limited edit supersedes the earlier cancel-and-re-enter-only rule (owner
+  2026-12-12); any other correction is still cancel and re-enter.
 * **Recalculation** from the bill's own copies: the remaining lines keep their saved Sale Values; the bill's
   saved Silver Rate, GST rates and exchange are used; a bill % is applied to the new Subtotal; `pricing.totals`
   gives the new figures. Bill No unchanged.
@@ -168,7 +170,9 @@ Customer balance: −77.80 before; after, +226.90 (refund the 200) or +426.90 (k
 * **Bill Print Configuration** (Settings menu, `print_settings:manage`): seller details, title, A4 or A5 (always **portrait**, owner 2026-12-12; the preview has the page's shape), header,
   terms, footer, signature label, logo; column order, headings and visibility (Description, HSN, Net Wt and
   Amount cannot be hidden; cost columns do not exist); sections. Saves are versioned (409 on a stale save).
-* **Decision 9 (open):** the mandatory invoice fields must be confirmed with the accountant before production.
+* **Decision 9 (open):** before production use the accountant must confirm the mandatory customer invoice fields,
+  the treatment of revised issued tax invoices, GST credit-note requirements, and the treatment of cancelled invoices
+  and their financial adjustments. The "Revised on" invoice is not a confirmation of statutory compliance.
 
 ## 7. Endpoints
 
