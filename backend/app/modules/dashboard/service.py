@@ -117,13 +117,14 @@ async def _stock(session: AsyncSession, date_from: dt.date, date_to: dt.date, to
         no_purity_pieces=no_purity,
     )
 
-    # Comparable amounts only: net Sale MC and net Purchase MC of the same piece, both in the
-    # piece's one MC Type. /gm and /pcs have an amount now; "%" (direct entries) has none
-    # before Sales, so those pieces are left out and counted separately. Pieces bought at a
+    # Comparable amounts only: net Sale MC and net Purchase MC of the same piece. A Sale MC of
+    # /gm or /pcs has an amount now; a "%" Sale MC (Sale MC Type, owner 2026-12-12) is a share
+    # of the metal value at sale and has none before it, so those pieces are left out and
+    # counted separately. Pieces bought at a
     # Piece Rate (transaction_type "piece") have no making charges and are not in scope.
     weight_piece = or_(Product.transaction_type.is_(None), Product.transaction_type != "piece")
-    has_sale = and_(Product.sale_mc > 0, Product.mc_type.in_(["/gm", "/pcs"]))
-    percent = and_(Product.sale_mc > 0, Product.mc_type == "%")
+    has_sale = and_(Product.sale_mc > 0, Product.sale_mc_type.in_(["/gm", "/pcs"]))
+    percent = and_(Product.sale_mc > 0, Product.sale_mc_type == "%")
     markup, with_sale, pct, total = (await session.execute(
         select(func.coalesce(func.sum(case((has_sale, Product.net_sale_mc - Product.net_mc), else_=0)), 0),
                func.coalesce(func.sum(case((has_sale, 1), else_=0)), 0),

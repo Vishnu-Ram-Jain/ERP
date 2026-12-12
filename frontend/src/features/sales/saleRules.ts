@@ -1,0 +1,330 @@
+/**
+ * Sale pricing (Sales Stage 3, owner approval 2026-12-11). Pure; mirrors
+ * backend/app/modules/sales/pricing.py for display and early warnings: the server prices
+ * every bill again and its figures are the ones saved. Amounts are whole paise and
+ * milligrams (percent and rates in thousandths), never floats; ROUND_HALF_UP.
+ *
+ * * Fixed: a piece's Sale Rate / Sale Piece Price > 0 is its whole Sale Value.
+ * * Calculated (Sale Rate 0): line rate = round2(Silver Rate x purity / 100);
+ *   wastage g = Net x % / 100 | Net x value (/gm) | value (/pcs);
+ *   metal = round2((Net + wastage) x line rate); Sale MC = /gm x Net | /pcs | % of metal.
+ *   Sale Value = metal + Sale MC (no H/M, stone or Purchase MC: decision 6).
+ * * One discount mode per bill: line (% or Rs per line), percent of the Subtotal, or a
+ *   GST-inclusive Final Amount (GST worked back from it, so the bill ends exactly there).
+ * * GST per component = round2(Taxable x rate / 100). Net Payable = max(Bill Total - Exchange, 0).
+ */
+import { formatPaise, mg, paise, scaled } from "../dealerTransactions/settlementRules.ts";
+
+export { formatMg, formatPaise, mg, paise } from "../dealerTransactions/settlementRules.ts";
+
+/** Thousandths (percentages, purity, quantities with 3 dp). */
+export const milli = (s: string | number | null | undefined) => scaled(s, 3);
+
+/** a / b rounded half up, any sign of a (b > 0). */
+export function divRound(a: number, b: number): number {
+  const sign = a < 0 ? -1 : 1;
+  const r = Math.floor((2 * Math.abs(a) + b) / (2 * b));
+  return r === 0 ? 0 : sign * r;
+}
+
+export type DiscountMode = "none" | "line" | "percent" | "final";
+export type Supply = "intra" | "inter";
+
+export interface PieceLike {
+  tag_number: string;
+  transaction_type: string | null;
+  sale_price: string | null;
+  purity: string | null;
+  net_wt: string;
+  wastage: string;
+  wastage_type: string;
+  sale_mc: string;
+  mc_type: string;
+}
+
+export interface LinePrice {
+  pricing: "fixed" | "calculated";
+  lineRate: number | null; // paise
+  wastageMg: number;
+  metal: number;           // paise
+  mc: number;              // paise
+  saleValue: number;       // paise
+}
+
+export type Priced = { ok: true; price: LinePrice } | { ok: false; error: string };
+
+export function priceLine(p: PieceLike, silverRate: string | null | undefined): Priced {
+  const fixed = paise(p.sale_price);
+  if (fixed > 0) return { ok: true, price: { pricing: "fixed", lineRate: null, wastageMg: 0, metal: 0, mc: 0, saleValue: fixed } };
+  if (p.transaction_type === "piece") return { ok: false, error: `${p.tag_number}: its Sale Piece Price is not set.` };
+  const purity = milli(p.purity);
+  if (!(purity > 0)) return { ok: false, error: `${p.tag_number}: it has no purity; set a Sale Rate or the purity.` };
+  const net = mg(p.net_wt);
+  if (!(net > 0)) return { ok: false, error: `${p.tag_number}: its Net Wt is 0; set a Sale Rate.` };
+  const rate = paise(silverRate);
+  if (!(rate > 0)) return { ok: false, error: `${p.tag_number}: enter the Silver Rate; this piece is priced from it.` };
+  const lineRate = divRound(rate * purity, 100_000);
+  const w = milli(p.wastage) || 0;
+  const wastageMg = p.wastage_type === "/gm" ? divRound(net * w, 1000)
+    : p.wastage_type === "/pcs" ? w
+      : divRound(net * w, 100_000);
+  const metal = divRound((net + wastageMg) * lineRate, 1000);
+  const mcMilli = milli(p.sale_mc) || 0;
+  const mc = p.mc_type === "/pcs" ? divRound(mcMilli, 10)
+    : p.mc_type === "%" ? divRound(metal * mcMilli, 100_000)
+      : divRound(mcMilli * net, 10_000); // milli-Rs x mg = 10^-6 Rs.g; / 10^4 -> paise
+  return { ok: true, price: { pricing: "calculated", lineRate, wastageMg, metal, mc, saleValue: metal + mc } };
+}
+
+export type Checked = { ok: true; amount: number } | { ok: false; error: string };
+
+/** The discount of one line (line mode), in paise. */
+export function lineDiscount(saleValue: number, kind: "pct" | "amount", value: string): Checked {
+  if (String(value ?? "").trim() === "") return { ok: true, amount: 0 };
+  const v = milli(value);
+  if (Number.isNaN(v) || v < 0) return { ok: false, error: "A discount cannot be negative." };
+  let amount: number;
+  if (kind === "pct") {
+    if (v > 100_000) return { ok: false, error: "A discount cannot be more than 100 %." };
+    amount = divRound(saleValue * v, 100_000);
+  } else {
+    amount = paise(value);
+  }
+  if (amount > saleValue) {
+    return { ok: false, error: `The discount ${formatPaise(amount)} is more than the Sale Value ${formatPaise(saleValue)}.` };
+  }
+  return { ok: true, amount };
+}
+
+/** Markup (paise) and % (hundredths) after the line discount; null when the cost is unknown or 0. */
+export function markup(lineValue: number, purchaseValue: string | null | undefined): { amount: number; pct: number } | null {
+  const pv = purchaseValue == null ? NaN : paise(purchaseValue);
+  if (!(pv > 0)) return null;
+  const amount = lineValue - pv;
+  return { amount, pct: divRound(amount * 10_000, pv) };
+}
+
+export interface Rates { cgst: string; sgst: string; igst: string }
+
+export interface Totals {
+  subtotal: number;
+  lineDiscount: number;
+  billDiscount: number;
+  taxable: number;
+  cgst: number;
+  sgst: number;
+  igst: number;
+  billTotal: number;
+  exchange: number;
+  netPayable: number;
+  exchangeExcess: number;
+}
+
+function gst(taxable: number, r: Rates): [number, number, number] {
+  return [divRound(taxable * milli(r.cgst), 100_000), divRound(taxable * milli(r.sgst), 100_000),
+    divRound(taxable * milli(r.igst), 100_000)];
+}
+
+/** The highest Final Amount allowed (paise): the bill total with no discount. */
+export function maxFinalAmount(subtotal: number, r: Rates): number {
+  const [c, s, i] = gst(subtotal, r);
+  return subtotal + c + s + i;
+}
+
+export type TotalsResult = { ok: true; totals: Totals } | { ok: false; error: string };
+
+export function totals(saleValues: number[], lineDiscounts: number[], opts: {
+  mode: DiscountMode; rates: Rates; discountPct?: string; finalAmount?: string; exchange?: number;
+}): TotalsResult {
+  const subtotal = saleValues.reduce((a, b) => a + b, 0);
+  const lineDisc = opts.mode === "line" ? lineDiscounts.reduce((a, b) => a + b, 0) : 0;
+  const exchange = opts.exchange ?? 0;
+  let billDisc = 0;
+  let taxable: number;
+  let c: number; let s: number; let i: number;
+  if (opts.mode === "percent") {
+    const pct = milli(opts.discountPct);
+    if (!(pct > 0) || pct > 100_000) return { ok: false, error: "Enter a bill discount % greater than 0 and at most 100." };
+    billDisc = divRound(subtotal * pct, 100_000);
+  }
+  if (opts.mode === "final") {
+    const f = paise(opts.finalAmount);
+    const cap = maxFinalAmount(subtotal, opts.rates);
+    if (!(f > 0)) return { ok: false, error: "Enter a Final Amount greater than 0." };
+    if (f > cap) {
+      return { ok: false, error: `The Final Amount ${formatPaise(f)} is more than the bill total without discount (${formatPaise(cap)}). A Final Amount can only give a discount.` };
+    }
+    const den = 100_000 + milli(opts.rates.cgst) + milli(opts.rates.sgst) + milli(opts.rates.igst);
+    c = divRound(f * milli(opts.rates.cgst), den);
+    s = divRound(f * milli(opts.rates.sgst), den);
+    i = divRound(f * milli(opts.rates.igst), den);
+    taxable = f - c - s - i;
+    billDisc = subtotal - taxable;
+  } else {
+    taxable = subtotal - lineDisc - billDisc;
+    if (taxable < 0) return { ok: false, error: "The discounts are more than the Subtotal." };
+    [c, s, i] = gst(taxable, opts.rates);
+  }
+  const billTotal = taxable + c + s + i;
+  const net = billTotal - exchange;
+  return {
+    ok: true,
+    totals: {
+      subtotal, lineDiscount: lineDisc, billDiscount: billDisc, taxable, cgst: c, sgst: s, igst: i, billTotal,
+      exchange, netPayable: Math.max(net, 0), exchangeExcess: Math.max(-net, 0),
+    },
+  };
+}
+
+/** Default exchange Rate/g (paise): round2(Silver Rate x purity / 100). */
+export function defaultExchangeRate(silverRate: string | null | undefined, purityPct: string): number | null {
+  const r = paise(silverRate);
+  const p = milli(purityPct);
+  if (!(r > 0) || !(p > 0)) return null;
+  return divRound(r * p, 100_000);
+}
+
+export interface ExchangeRow { gross_wt: string; less_wt: string; purity_pct: string; rate_per_g: string }
+
+export type ExchangeResult =
+  | { ok: true; netMg: number; pureMg: number; value: number }
+  | { ok: false; error: string };
+
+export function exchangeRow(row: ExchangeRow): ExchangeResult {
+  const g = mg(row.gross_wt);
+  const l = mg(row.less_wt);
+  const p = milli(row.purity_pct);
+  const r = paise(row.rate_per_g);
+  if (!(g > 0)) return { ok: false, error: "Gross Wt must be greater than 0." };
+  if (Number.isNaN(l) || l < 0 || l >= g) return { ok: false, error: "Less Wt cannot be negative and must be less than the Gross Wt." };
+  if (!(p > 0) || p > 100_000) return { ok: false, error: "Purity must be greater than 0 and at most 100." };
+  if (!(r > 0)) return { ok: false, error: "Rate/g must be greater than 0." };
+  const net = g - l;
+  return { ok: true, netMg: net, pureMg: divRound(net * p, 100_000), value: divRound(net * r, 1000) };
+}
+
+export const MONEY_MODES = ["Cash", "UPI", "Debit Card", "Credit Card", "Bank Transfer", "Cheque"] as const;
+export const CUSTOMER_BALANCE = "Customer Balance";
+
+/** How an exchange excess paid to the customer in cash goes out (owner 2026-12-12). */
+export const PAYOUT_MODES = ["Cash", "UPI", "Bank Transfer"] as const;
+/** Days from the bill date to the default Due Date of an amount left due (owner 2026-12-12). */
+export const DUE_DAYS = 30;
+
+/** The default Due Date (YYYY-MM-DD): the bill date + 30 days. */
+export function defaultDueDate(billDate: string): string {
+  const [y, m, d] = billDate.split("-").map(Number);
+  const t = new Date(Date.UTC(y, m - 1, d + DUE_DAYS));
+  return t.toISOString().slice(0, 10);
+}
+
+/** The Due Date is required when an amount stays due, and never before the bill date.
+ *  Mirrors backend sales/service.py. */
+export function dueDateProblem(dueDate: string | null, billDate: string, duePaise: number): string | null {
+  if (duePaise <= 0) return null;
+  if (!dueDate) return `Choose the due date for the ${formatPaise(duePaise)} left due.`;
+  if (dueDate < billDate) return "The due date cannot be before the bill date.";
+  return null;
+}
+
+export interface PaymentRow { mode: string; amount: string; reference: string }
+
+/** Problems with the payment rows (the server checks again). */
+export function paymentProblems(rows: readonly PaymentRow[], netPayable: number, opts: {
+  partyType: "customer" | "dealer"; availableCredit: number;
+}): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  let total = 0;
+  for (const r of rows) {
+    const amt = paise(r.amount);
+    if (!r.mode) { out.push("Choose a payment mode for every payment row."); continue; }
+    if (seen.has(r.mode)) out.push(`${r.mode} is entered twice; enter each mode once.`);
+    seen.add(r.mode);
+    if (!(amt > 0)) { out.push(`Enter an amount greater than 0 for ${r.mode}.`); continue; }
+    if (r.mode === CUSTOMER_BALANCE) {
+      if (opts.partyType !== "customer") out.push("Customer Balance can be used only on customer bills.");
+      else if (amt > opts.availableCredit) out.push(`The customer has only ${formatPaise(opts.availableCredit)} of credit.`);
+    }
+    total += amt;
+  }
+  if (netPayable <= 0 && total > 0) out.push("Nothing is payable on this bill.");
+  else if (total > netPayable) out.push(`The payments (${formatPaise(total)}) are more than the Net Payable (${formatPaise(netPayable)}).`);
+  return out;
+}
+
+export function paymentStatus(netPayable: number, paid: number): "paid" | "partly_paid" | "unpaid" {
+  if (netPayable - paid <= 0) return "paid";
+  return paid > 0 ? "partly_paid" : "unpaid";
+}
+
+export const PAYMENT_STATUS_LABEL: Record<string, string> = { paid: "Paid", partly_paid: "Partly Paid", unpaid: "Unpaid" };
+export const DELIVERY_STATUS_LABEL: Record<string, string> = {
+  delivered: "Delivered", partly_delivered: "Partly Delivered", not_delivered: "Not Delivered",
+};
+
+/** GSTIN format (same as backend app/common/gstin.py). */
+export const GSTIN_RE = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/;
+export const normaliseGstin = (v: string) => v.replace(/\s+/g, "").toUpperCase();
+export const isValidGstin = (v: string) => GSTIN_RE.test(normaliseGstin(v));
+
+const ONES = ["", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten", "Eleven", "Twelve",
+  "Thirteen", "Fourteen", "Fifteen", "Sixteen", "Seventeen", "Eighteen", "Nineteen"];
+const TENS = ["", "", "Twenty", "Thirty", "Forty", "Fifty", "Sixty", "Seventy", "Eighty", "Ninety"];
+
+function upTo99(n: number): string {
+  return n < 20 ? ONES[n] : `${TENS[Math.floor(n / 10)]}${n % 10 ? ` ${ONES[n % 10]}` : ""}`;
+}
+function upTo999(n: number): string {
+  const h = Math.floor(n / 100);
+  const r = n % 100;
+  return [h ? `${ONES[h]} Hundred` : "", r ? upTo99(r) : ""].filter(Boolean).join(" ");
+}
+
+/** An amount in paise, in words, Indian system (Crore, Lakh, Thousand): "Rupees ... and ... Paise Only". */
+export function amountInWords(p: number): string {
+  const rupees = Math.floor(Math.abs(p) / 100);
+  const ps = Math.abs(p) % 100;
+  const parts: string[] = [];
+  let n = rupees;
+  const crore = Math.floor(n / 10_000_000); n %= 10_000_000;
+  const lakh = Math.floor(n / 100_000); n %= 100_000;
+  const thousand = Math.floor(n / 1000); n %= 1000;
+  if (crore) parts.push(`${crore > 999 ? amountInWords(crore * 100).replace(/^Rupees | Only$/g, "") : upTo999(crore)} Crore`);
+  if (lakh) parts.push(`${upTo99(lakh)} Lakh`);
+  if (thousand) parts.push(`${upTo99(thousand)} Thousand`);
+  if (n) parts.push(upTo999(n));
+  const words = parts.join(" ") || "Zero";
+  return `Rupees ${words}${ps ? ` and ${upTo99(ps)} Paise` : ""} Only`;
+}
+
+/** Bill edit (owner 2026-12-12; mirror of backend sales/edit.plan): after the edit, the
+ *  Customer Balance used comes back first, then money. Everything in paise. */
+export function editMoneySplit(netPayable: number, paid: number, credit: number): {
+  paid: number; credit: number; due: number; moneyExcess: number; creditReturned: number;
+} {
+  const keepCredit = Math.min(credit, netPayable);
+  const keepPaid = Math.min(paid, netPayable - keepCredit);
+  return { paid: keepPaid, credit: keepCredit, due: Math.max(netPayable - keepCredit - keepPaid, 0),
+    moneyExcess: paid - keepPaid, creditReturned: credit - keepCredit };
+}
+
+/** Refund rows of a bill edit: one row per money mode, none above what was paid in that
+ *  mode, adding up to the money above the new Net Payable (mirror of sales/edit.edit). */
+export function editRefundProblems(rows: readonly PaymentRow[], moneyExcess: number,
+  paidByMode: readonly { mode: string; amount: string }[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const paid = new Map(paidByMode.map((m) => [m.mode, paise(m.amount)]));
+  let total = 0;
+  for (const r of rows) {
+    const amt = paise(r.amount);
+    if (!(amt > 0)) continue;
+    if (seen.has(r.mode)) out.push(`${r.mode} is entered twice; enter each mode once.`);
+    seen.add(r.mode);
+    if (amt > (paid.get(r.mode) ?? 0)) out.push(`${r.mode}: ${formatPaise(amt)} is more than was paid in it (${formatPaise(paid.get(r.mode) ?? 0)}).`);
+    total += amt;
+  }
+  if (total !== moneyExcess) out.push(`The refunds must add up to ${formatPaise(moneyExcess)}; they add up to ${formatPaise(total)}.`);
+  return out;
+}

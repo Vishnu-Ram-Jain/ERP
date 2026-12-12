@@ -103,8 +103,9 @@ async def test_stock_value_and_expected_markup(client, admin_token):
     before = await _summary(client, h)
     t = await client.post("/api/inventory/tag", headers=tag_headers(h), json={
         "receipt_no": p["receipt_no"], "purchase_item_id": p["items"][0]["id"], "items": [
-            {"gross_wt": "5.000", "mc": "10", "mc_type": "/gm", "sale_mc": "15"},     # net 50.00 -> 75.00: +25
-            {"gross_wt": "5.000", "mc": "40", "mc_type": "/pcs", "sale_mc": "30"},    # 40.00 -> 30.00: -10
+            # Purchase MC from the line (owner 2026-12-12): 50 flat on 10 g -> 25.00 per 5 g piece.
+            {"gross_wt": "5.000", "mc": "10", "mc_type": "/gm", "sale_mc": "15"},     # 25.00 -> 75.00: +50
+            {"gross_wt": "5.000", "mc": "40", "mc_type": "/pcs", "sale_mc": "30"},    # 25.00 -> 30.00: +5
         ]})
     assert t.status_code == 201, t.text
     from tests._nontag import nontag_refs
@@ -124,7 +125,7 @@ async def test_stock_value_and_expected_markup(client, admin_token):
     extra = D(d["net_wt"]) * by_purity[d["purity"]["id"]] if d.get("purity") else D(0)
     assert D(sa["metal_value"]) - D(sb["metal_value"] or 0) == D("10.000") * rate925 + extra
     assert sa["valued_pieces"] - sb["valued_pieces"] >= 2
-    # Direct entries in every MC Type (Purchase MC and Sale MC share it; Net M.C is entered).
+    # Direct entries in every MC Type (the Sale MC Type defaults to the MC Type; Net M.C is entered).
     refs = await nontag_refs(client, h)
     for body in ({"gross_wt": "2.5", "less_wt": "0.5", "mc": "5", "mc_type": "/gm", "net_mc": "10", "sale_mc": "8"},  # 8 x 2.000 = 16.00: +6
                  {"gross_wt": "1", "mc": "20", "mc_type": "/pcs", "net_mc": "20", "sale_mc": "25"},                    # 25.00 flat: +5
@@ -133,7 +134,7 @@ async def test_stock_value_and_expected_markup(client, admin_token):
         assert r2.status_code == 201, r2.text
     ma = (await _summary(client, h))["markup"]
     mb = before["markup"]
-    assert D(ma["expected_markup"]) - D(mb["expected_markup"]) == D("15.00") + D("6.00") + D("5.00")
+    assert D(ma["expected_markup"]) - D(mb["expected_markup"]) == D("50.00") + D("5.00") + D("6.00") + D("5.00")
     assert ma["pieces_with_sale_mc"] - mb["pieces_with_sale_mc"] == 4
     assert ma["pieces_without_sale_mc"] - mb["pieces_without_sale_mc"] == 1     # the historical piece
     assert ma["pieces_percent_mc"] - mb["pieces_percent_mc"] == 1               # the "%" piece, disclosed
@@ -148,7 +149,7 @@ async def test_piece_rate_pieces_are_not_in_the_markup(client, admin_token):
     p = await _posted_today(client, h, c, [piece_line(c, pcs=2, rate="120")])
     before = (await _summary(client, h))["markup"]
     t = await client.post("/api/inventory/tag", headers=tag_headers(h), json={
-        "receipt_no": p["receipt_no"], "purchase_item_id": p["items"][0]["id"], "quantity": 2})
+        "receipt_no": p["receipt_no"], "purchase_item_id": p["items"][0]["id"], "quantity": 2, "sale_price": "500"})
     assert t.status_code == 201, t.text
     after = (await _summary(client, h))["markup"]
     assert after == before

@@ -32,10 +32,13 @@ import {
   useSubcategoryOptions,
 } from "@/features/products/api";
 import { useCreateProduct, useProduct, useUpdateProduct } from "./api";
-import { assetKind, canEditAsset, editPayload, editReasonProblem, formValues, lockedFields, mcTypesFor } from "./assetEdit";
+import {
+  assetKind, canEditAsset, editPayload, editReasonProblem, formValues, lockedFields, mcTypesFor, salePriceLabel, salePriceProblem,
+} from "./assetEdit";
+import { SALE_RATE_HELP } from "./purchaseValue";
 import { grossWtError, lessWtError, serverFieldErrors } from "./nonTagValidation";
 import { saleMcProblem } from "./tagRows";
-import { roundMoney } from "@/core/money";
+import { SALE_MC_TYPES, SALE_WASTAGE_TYPES } from "./pieceCharges";
 
 const { Title } = Typography;
 const num = (v: unknown) => Number(v ?? 0) || 0;
@@ -100,23 +103,19 @@ export function InventoryFormPage({ editId }: { editId?: number } = {}) {
   const gross = Form.useWatch("gross_wt", form);
   const less = Form.useWatch("less_wt", form);
   const purityId = Form.useWatch("purity_id", form);
-  const hmCharge = Form.useWatch("hm_charge", form);
-  const hmTax = Form.useWatch("hm_tax_pct", form);
   const netWt = num(gross) - num(less);
   const purityVal = purities?.find((p) => p.id === purityId)?.value;
   const pureWt = purityVal ? (netWt * Number(purityVal)) / 100 : 0;
-  const hmBase = roundMoney(num(hmCharge));
-  const hmWithTax = roundMoney(hmBase + roundMoney((hmBase * num(hmTax)) / 100));
   // Subcategories of the chosen Category only (the server enforces the same rule).
   const categoryId = Form.useWatch("category_id", form);
-  const mcType = Form.useWatch("mc_type", form) as string | undefined;
   const subOptions = (subs ?? [])
     .filter((s) => !categoryId || !s.category || s.category.id === categoryId)
     .map((s) => ({ value: s.id, label: s.name }));
   const req = (label: string) => [{ required: true, message: `${label} is required.` }];
 
   const initialValues = {
-    pcs: 1, mc_type: "/gm", wastage_type: "%", inward_date: dayjs(),
+    pcs: 1, mc_type: "/gm", wastage_type: "%", inward_date: dayjs(), sale_price: 0,
+    sale_mc_type: "/gm", sale_wastage: 0, sale_wastage_type: "%",
     specifications: [], additional_charges: [],
   };
 
@@ -189,7 +188,7 @@ export function InventoryFormPage({ editId }: { editId?: number } = {}) {
           message={`Tag Number ${asset.tag_number}${asset.receipt_number ? ` · Purchase ID ${asset.receipt_number}` : " · Non-Tag Entry"}`}
           description={kind === "direct"
             ? "The Tag Number, Dealer and Inward Date never change. Every change is recorded with your reason."
-            : `The Tag Number, Purchase ID, Dealer and Inward Date never change; Product Type, Invoice No and Purchase Rate come from the purchase, and Net MC and Total Amount are recalculated on save.${kind === "piece" ? " A piece bought at a Piece Rate has no weight, purity or making charges." : " Gross Wt cannot exceed what is left on the purchase line."} Changes apply to this item only, never to the purchase or the dealer balance.`} />
+            : `The Tag Number, Purchase ID, Dealer and Inward Date never change; Product Type, Invoice No, Purchase Rate and Piece Rate come from the purchase, and Net MC and Total Amount are recalculated on save.${kind === "piece" ? " A piece bought at a Piece Rate has no weight, purity or making charges." : " Gross Wt cannot exceed what is left on the purchase line."} Changes apply to this item only, never to the purchase or the dealer balance.`} />
       )}
       <Form form={form} layout="vertical" initialValues={editing ? undefined : initialValues} onFinish={onFinish} scrollToFirstError>
         <Card title="Product Information" style={{ marginBottom: 16 }}>
@@ -219,7 +218,13 @@ export function InventoryFormPage({ editId }: { editId?: number } = {}) {
         <Card title="Product Price & Weight" style={{ marginBottom: 16 }}>
           <Row gutter={16}>
             <Col xs={12} md={4}><Form.Item name="pcs" label="Pcs"><InputNumber disabled={dis("pcs")} min={0} style={{ width: "100%" }} /></Form.Item></Col>
-            <Col xs={12} md={4}><Form.Item name="pcs_rate" label="Pcs Rate"><InputNumber disabled={dis("pcs_rate")} min={0} prefix="₹" style={{ width: "100%" }} /></Form.Item></Col>
+            <Col xs={12} md={4}><Form.Item name="pcs_rate" label={kind === "piece" ? "Purchase Piece Price" : "Pcs Rate"}
+              tooltip={dis("pcs_rate") ? "From the purchase; changed only by amending the purchase" : undefined}>
+              <InputNumber disabled={dis("pcs_rate")} min={0} prefix="₹" style={{ width: "100%" }} /></Form.Item></Col>
+            <Col xs={12} md={4}><Form.Item name="sale_price" label={salePriceLabel(kind)} required
+              tooltip={kind === "piece" ? "The selling price of this piece" : SALE_RATE_HELP}
+              rules={[{ validator: (_r: unknown, v: unknown) => { const e = salePriceProblem(kind, v); return e ? Promise.reject(new Error(e)) : Promise.resolve(); } }]}>
+              <InputNumber min={0} prefix="₹" style={{ width: "100%" }} /></Form.Item></Col>
             <Col xs={12} md={4}><Form.Item name="purchase_rate" label="Purchase Rate"><InputNumber disabled={dis("purchase_rate")} min={0} prefix="₹" style={{ width: "100%" }} /></Form.Item></Col>
             <Col xs={12} md={4}><Form.Item name="gross_wt" label="Gross Wt (g)" required={!dis("gross_wt")}
               rules={rulesOf("gross_wt", [{ validator: (_r, v) => { const e = grossWtError(v); return e ? Promise.reject(new Error(e)) : Promise.resolve(); } }])}>
@@ -229,34 +234,57 @@ export function InventoryFormPage({ editId }: { editId?: number } = {}) {
               <InputNumber step={0.001} style={{ width: "100%" }} disabled={dis("less_wt")} /></Form.Item></Col>
             <Col xs={12} md={4}><Form.Item label="Net Wt (g)"><InputNumber value={netWt} disabled style={{ width: "100%" }} /></Form.Item></Col>
             <Col xs={12} md={4}><Form.Item label="Pure Wt (g)"><InputNumber value={Number(pureWt.toFixed(3))} disabled style={{ width: "100%" }} /></Form.Item></Col>
-            <Col xs={12} md={4}><Form.Item name="net_mc" label="Net M.C"><InputNumber disabled={dis("net_mc")} min={0} prefix="₹" style={{ width: "100%" }} /></Form.Item></Col>
-            <Col xs={12} md={4}>
-              <Form.Item label="Purchase MC / Type">
-                <Space.Compact style={{ width: "100%" }}>
-                  <Form.Item name="mc" noStyle><InputNumber disabled={dis("mc")} min={0} style={{ width: "60%" }} /></Form.Item>
-                  <Form.Item name="mc_type" noStyle><Select disabled={dis("mc_type")} style={{ width: "40%" }} options={mcTypeOpts} /></Form.Item>
-                </Space.Compact>
-              </Form.Item>
-            </Col>
-            <Col xs={12} md={4}>
-              {/* Phase 3: required > 0; Purchase MC and Sale MC share the one MC Type (shown, not chosen). */}
-              <Form.Item name="sale_mc" label="Sale MC" required={!dis("sale_mc")} tooltip="Uses the same MC Type as the Purchase MC"
-                rules={rulesOf("sale_mc", [{ validator: (_r: unknown, v: unknown) => { const e = saleMcProblem(typeof v === "number" ? v : null); return e ? Promise.reject(new Error(e)) : Promise.resolve(); } }])}>
-                <InputNumber min={0} addonAfter={mcType ?? "/gm"} style={{ width: "100%" }} disabled={dis("sale_mc")} /></Form.Item>
-            </Col>
-            <Col xs={12} md={4}>
-              <Form.Item label="Wastage">
-                <Space.Compact style={{ width: "100%" }}>
-                  <Form.Item name="wastage" noStyle><InputNumber disabled={dis("wastage")} min={0} style={{ width: "60%" }} /></Form.Item>
-                  <Form.Item name="wastage_type" noStyle><Select disabled={dis("wastage_type")} style={{ width: "40%" }} options={wstTypeOpts} /></Form.Item>
-                </Space.Compact>
-              </Form.Item>
-            </Col>
-            <Col xs={12} md={4}><Form.Item name="hm_charge" label="H/M Charge"><InputNumber disabled={dis("hm_charge")} min={0} prefix="₹" style={{ width: "100%" }} /></Form.Item></Col>
-            <Col xs={12} md={4}><Form.Item name="hm_tax_pct" label="H/M Tax (%)"><InputNumber disabled={dis("hm_tax_pct")} min={0} style={{ width: "100%" }} /></Form.Item></Col>
-            <Col xs={12} md={4}><Form.Item label="HM With Tax"><InputNumber value={Number(hmWithTax.toFixed(2))} disabled style={{ width: "100%" }} /></Form.Item></Col>
-            <Col xs={12} md={4}><Form.Item name="total_amount" label="Total Amount" tooltip="Leave blank to auto = Pcs Rate x Pcs"><InputNumber disabled={dis("total_amount")} min={0} prefix="₹" style={{ width: "100%" }} /></Form.Item></Col>
+            <Col xs={12} md={4}><Form.Item name="total_amount" label="Total Amount" tooltip={kind === "weight" ? "= the Sale Rate" : kind === "piece" ? "= the Purchase Piece Price" : "Leave blank to auto = Pcs Rate x Pcs"}><InputNumber disabled={dis("total_amount")} min={0} prefix="₹" style={{ width: "100%" }} /></Form.Item></Col>
           </Row>
+          {kind !== "piece" && <>
+            {/* Owner 2026-12-12: purchase and sale charges side by side. A tagged piece's purchase
+                charges come from its purchase line (not editable); a direct entry's are entered. */}
+            <Typography.Text strong style={{ display: "block", margin: "4px 0 8px", color: "#64748b" }}>
+              Purchase charges{kind === "weight" ? " (from the purchase line)" : ""}</Typography.Text>
+            <Row gutter={16}>
+              <Col xs={12} md={6}>
+                <Form.Item label="P.MC / P.MC Type" tooltip={dis("mc") ? "From the purchase line; follows the Gross Wt" : undefined}>
+                  <Space.Compact style={{ width: "100%" }}>
+                    <Form.Item name="mc" noStyle><InputNumber disabled={dis("mc")} min={0} style={{ width: "60%" }} /></Form.Item>
+                    <Form.Item name="mc_type" noStyle><Select disabled={dis("mc_type")} style={{ width: "40%" }} options={mcTypeOpts} /></Form.Item>
+                  </Space.Compact>
+                </Form.Item>
+              </Col>
+              <Col xs={12} md={6}><Form.Item name="net_mc" label="Total P.MC"><InputNumber disabled={dis("net_mc")} min={0} prefix="₹" style={{ width: "100%" }} /></Form.Item></Col>
+              <Col xs={12} md={6}>
+                <Form.Item label="P.Wst / P.Wst Type">
+                  <Space.Compact style={{ width: "100%" }}>
+                    <Form.Item name="wastage" noStyle><InputNumber disabled={dis("wastage")} min={0} style={{ width: "60%" }} /></Form.Item>
+                    <Form.Item name="wastage_type" noStyle><Select disabled={dis("wastage_type")} style={{ width: "40%" }} options={wstTypeOpts} /></Form.Item>
+                  </Space.Compact>
+                </Form.Item>
+              </Col>
+            </Row>
+            <Typography.Text strong style={{ display: "block", margin: "4px 0 8px", color: "#64748b" }}>
+              Sale charges (price the piece at sale when its Sale Rate is 0)</Typography.Text>
+            <Row gutter={16}>
+              <Col xs={12} md={6}>
+                <Form.Item label="Sale MC / Sale MC Type" required={!dis("sale_mc")}>
+                  <Space.Compact style={{ width: "100%" }}>
+                    <Form.Item name="sale_mc" noStyle
+                      rules={rulesOf("sale_mc", [{ validator: (_r: unknown, v: unknown) => { const e = saleMcProblem(typeof v === "number" ? v : null); return e ? Promise.reject(new Error(e)) : Promise.resolve(); } }])}>
+                      <InputNumber min={0} style={{ width: "60%" }} disabled={dis("sale_mc")} /></Form.Item>
+                    <Form.Item name="sale_mc_type" noStyle><Select disabled={dis("sale_mc_type")} style={{ width: "40%" }}
+                      options={SALE_MC_TYPES.map((v) => ({ value: v, label: v }))} /></Form.Item>
+                  </Space.Compact>
+                </Form.Item>
+              </Col>
+              <Col xs={12} md={6}>
+                <Form.Item label="Sale Wst / Sale Wst Type">
+                  <Space.Compact style={{ width: "100%" }}>
+                    <Form.Item name="sale_wastage" noStyle><InputNumber disabled={dis("sale_wastage")} min={0} step={0.001} style={{ width: "60%" }} /></Form.Item>
+                    <Form.Item name="sale_wastage_type" noStyle><Select disabled={dis("sale_wastage_type")} style={{ width: "40%" }}
+                      options={SALE_WASTAGE_TYPES.map((v) => ({ value: v, label: v }))} /></Form.Item>
+                  </Space.Compact>
+                </Form.Item>
+              </Col>
+            </Row>
+          </>}
         </Card>
 
         <Card title="Stone Details" style={{ marginBottom: 16 }}>

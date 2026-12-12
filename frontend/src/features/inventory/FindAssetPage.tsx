@@ -2,11 +2,13 @@ import { useState } from "react";
 import { Button, Card, Empty, Input, Space, Spin, Typography } from "antd";
 import { FilePdfOutlined, ReloadOutlined, SearchOutlined } from "@ant-design/icons";
 import { errorMessage } from "@/core/api";
+import { useAuth } from "@/core/auth";
 import { useAssetByTag } from "./api";
 import { AssetDetails, printAsset } from "./AssetDetails";
 
 /** Products → Find the Asset: locate a tagged inventory item by its Tag Number. */
 export function FindAssetPage() {
+  const { can } = useAuth();
   const [input, setInput] = useState("");
   const [tag, setTag] = useState<string | null>(null);
   const { data: p, isLoading, isError, error } = useAssetByTag(tag);
@@ -25,7 +27,7 @@ export function FindAssetPage() {
             value={input} onChange={(e) => setInput(e.target.value)} onPressEnter={view} />
           <Button type="primary" icon={<SearchOutlined />} onClick={view}>View Asset</Button>
           <Button icon={<ReloadOutlined />} onClick={reset}>Reset</Button>
-          {p && <Button icon={<FilePdfOutlined />} onClick={() => printAsset(p)}>Export PDF</Button>}
+          {p && <Button icon={<FilePdfOutlined />} onClick={() => printAsset(p, can("sale:view_cost"))}>Export PDF</Button>}
         </Space>
       </Card>
 

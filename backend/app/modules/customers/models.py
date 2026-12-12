@@ -44,6 +44,8 @@ class Customer(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, Base):
     # Address
     address: Mapped[str] = mapped_column(Text, default="")
     pincode: Mapped[str] = mapped_column(String(10), default="")
+    # Sales Stage 3 (owner 2026-12-11): optional; format-checked (app/common/gstin.py).
+    gstin: Mapped[str] = mapped_column(String(15), default="", server_default="")
     city: Mapped[str] = mapped_column(String(120), default="")
     state: Mapped[str] = mapped_column(String(120), default="")
     district: Mapped[str] = mapped_column(String(120), default="")

@@ -4,7 +4,9 @@ import {
   DashboardOutlined,
   GoldOutlined,
   IdcardOutlined,
+  SettingOutlined,
   ShopOutlined,
+  ShoppingCartOutlined,
   TeamOutlined,
 } from "@ant-design/icons";
 
@@ -143,10 +145,31 @@ export const NAV: NavModule[] = [
     ],
   },
   {
+    key: "sales",
+    label: "Sales",
+    icon: <ShoppingCartOutlined />,
+    groups: [
+      {
+        items: [
+          { path: "/sales", label: "Sales", perms: ["sale:read", "sale:create"] },
+          { path: "/sales/sold-items", label: "Sold Items", soon: true },
+          { path: "/sales/pending-payments", label: "Pending Payments", soon: true },
+          { path: "/sales/old-silver-process", label: "Old Silver Process", soon: true },
+        ],
+      },
+    ],
+  },
+  {
     key: "hr",
     label: "HR",
     icon: <TeamOutlined />,
     groups: [{ items: [{ path: "/employees", label: "Employee Details", perms: ["employee:read"] }] }],
+  },
+  {
+    key: "settings",
+    label: "Settings",
+    icon: <SettingOutlined />,
+    groups: [{ items: [{ path: "/settings/bill-print", label: "Bill Print Configuration", perms: ["print_settings:manage"] }] }],
   },
 ];
 

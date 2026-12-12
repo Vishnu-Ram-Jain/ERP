@@ -183,7 +183,8 @@ not built (shown as not available).
   `round3(₹ ÷ R)` pure grams; ROUND_HALF_UP per row. This conversion happens only inside a settlement; balances stay
   separate.
 - **What changes hands** must match exactly: money rows (Cash / Bank Transfer / UPI / Cheque, one per mode, reference ≤ 60)
-  add up to the money; metal rows (gross × purity ÷ 100 = pure, 3 dp) add up to the pure metal.
+  add up to the money; metal rows (gross × purity ÷ 100 = pure, 3 dp) add up to the pure metal. A new metal row starts at purity 100
+  (editable; ERP-DEV-035).
 - **No TDS at settlement** (D9): TDS is deducted on the purchase only.
 - **Ledger**: every allocation appends one entry, `source_type = "dealer_txn"`, `source_id` = transaction id,
   `source_ref` = Transaction ID, operation `dt_post`; the allocation stores the entry id. An **edit** (reason required,

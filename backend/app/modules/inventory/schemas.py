@@ -67,11 +67,20 @@ class ProductBase(BaseModel):
     # Sale MC (Phase 3), in mc_type: required > 0 on a new direct entry
     # (service.validate_non_tag_entry); its amount net_sale_mc is calculated like tagging.
     sale_mc: Money = Decimal("0")
+    # Sale MC Type (owner 2026-12-12, decision E): /gm, /pcs or %; blank = the MC Type.
+    sale_mc_type: str | None = None
     wastage: Decimal = Decimal("0")
     wastage_type: str = "%"
+    # Sale Wastage and its type (decision E): used to price the piece at sale.
+    sale_wastage: Decimal = Field(default=Decimal("0"), ge=0)
+    sale_wastage_type: Literal["%", "/gm", "/pcs"] = "%"
+    # H/M Charge and H/M Tax are no longer entered (owner 2026-12-12, decision G); kept for
+    # earlier clients, default 0.
     hm_charge: Money = Decimal("0")
     hm_tax_pct: Decimal = Decimal("0")
     total_amount: Money | None = None  # editable; computed if omitted
+    # Sale Rate of a direct entry (Sales Stage 2): 0 = priced at sale.
+    sale_price: Money = Field(default=Decimal("0"), ge=0)
 
     is_stone_product: bool = False
     stone_pcs: int = 0
@@ -123,12 +132,20 @@ class ProductListRow(BaseModel):
     net_mc: Decimal
     mc: Decimal
     mc_type: str
-    # Sale MC (Phase 3, item 9), in mc_type; 0 = not set.
+    # Sale MC (Phase 3, item 9), in sale_mc_type (decision E, 2026-12-12); 0 = not set.
     sale_mc: Decimal = Decimal("0")
+    sale_mc_type: str = "/gm"
     wastage: Decimal
     wastage_type: str
+    sale_wastage: Decimal = Decimal("0")
+    sale_wastage_type: str = "%"
     hm_with_tax: Decimal
     total_amount: Decimal
+    # Sales Stage 2. purchase_value: the cost (null = Not Available); only sent to users
+    # with sale:view_cost (``strip_cost``). sale_price: Sale Rate / Sale Piece Price
+    # (null = Not Set).
+    purchase_value: Decimal | None = None
+    sale_price: Decimal | None = None
     inward_type: LabelRef | None = None
     floor: LabelRef | None = None
     section: LabelRef | None = None
@@ -204,6 +221,8 @@ class ProductEdit(BaseModel):
 
     pcs: int | None = Field(default=None, ge=1)
     pcs_rate: Money | None = Field(default=None, ge=0)
+    # Sale Rate (weight piece / direct entry, >= 0) or Sale Piece Price (Piece-line piece, > 0).
+    sale_price: Money | None = Field(default=None, ge=0)
     purchase_rate: Money | None = Field(default=None, ge=0)
     gross_wt: Decimal | None = Field(default=None, ge=0)
     less_wt: Decimal | None = Field(default=None, ge=0)
@@ -211,8 +230,12 @@ class ProductEdit(BaseModel):
     mc_type: Literal["/gm", "%", "/pcs"] | None = None
     net_mc: Money | None = Field(default=None, ge=0)
     sale_mc: Money | None = Field(default=None, ge=0)
+    sale_mc_type: Literal["/gm", "/pcs", "%"] | None = None
     wastage: Decimal | None = Field(default=None, ge=0)
     wastage_type: Literal["%", "/gm", "/pcs"] | None = None
+    sale_wastage: Decimal | None = Field(default=None, ge=0)
+    sale_wastage_type: Literal["%", "/gm", "/pcs"] | None = None
+    # No longer editable (decision G): the same value is ignored, another one refused.
     hm_charge: Money | None = Field(default=None, ge=0)
     hm_tax_pct: Decimal | None = Field(default=None, ge=0, le=100)
     total_amount: Money | None = Field(default=None, ge=0)
@@ -297,6 +320,8 @@ class ReceiptLine(BaseModel):
     wst_type: str = "%"
     piece_rate: Decimal = Decimal("0")
     piece_rate_units: str = "flat"
+    # The line's Rate/Grm (per gram of pure weight): shown as the weight pieces' Purchase Rate.
+    rate_per_gram: Decimal = Decimal("0")
     # Purchase value of the whole line (Piece: Qty x Piece Rate). Tagging never changes it.
     sub_total: Decimal = Decimal("0")
 
@@ -331,18 +356,29 @@ class ReceiptSuggestion(BaseModel):
 class TagItemInput(BaseModel):
     # Weight Details are captured per individual piece.
     gross_wt: Decimal = Field(gt=0, description="G.Wt of this one piece (> 0)")
-    # Purchase MC (shown so since Phase 3; the field keeps its name).
+    # Purchase MC, MC Type, Wastage and Wst Type are taken from the purchase line (owner
+    # 2026-12-12, decision D, ``inventory/charges.py``); values sent here are ignored, except
+    # that ``mc_type`` is the Sale MC Type when ``sale_mc_type`` is not sent (earlier clients).
     mc: Decimal = Field(default=Decimal("0"), ge=0)
     mc_type: Literal["/gm", "/pcs"] = "/gm"
-    # Sale MC (Phase 3, item 9): required, > 0, in the same MC Type as Purchase MC.
-    sale_mc: Decimal = Field(gt=0, description="Sale MC of this piece (> 0), in mc_type")
+    # Sale MC (Phase 3, item 9): required, > 0, in the Sale MC Type (decision E).
+    sale_mc: Decimal = Field(gt=0, description="Sale MC of this piece (> 0), in sale_mc_type")
+    sale_mc_type: Literal["/gm", "/pcs", "%"] | None = None
+    # Sale Wastage and its type (decision E): used to price the piece at sale.
+    sale_wastage: Decimal = Field(default=Decimal("0"), ge=0)
+    sale_wastage_type: Literal["%", "/gm", "/pcs"] = "%"
     # Classification of this piece (Phase 3, item 10): defaults to the purchase line's.
     category_id: int | None = None
     subcategory_id: int | None = None
     section_id: int | None = None
     wastage: Decimal = Field(default=Decimal("0"), ge=0)
     wastage_type: Literal["%", "/gm", "/pcs"] = "%"
+    # Sale Rate (Sales Stage 2): 0 = priced at sale from the silver rate, wastage and Sale
+    # MC; > 0 = the piece's whole sale value. ``piece_rate`` is the earlier name of this
+    # value and is used when ``sale_price`` is not sent.
+    sale_price: Decimal | None = Field(default=None, ge=0)
     piece_rate: Decimal = Field(default=Decimal("0"), ge=0)
+    # No longer entered (decision G): ignored, the piece gets 0.
     hm_charge: Decimal = Field(default=Decimal("0"), ge=0)
     hm_tax_pct: Decimal = Field(default=Decimal("0"), ge=0, le=100)
 
@@ -373,6 +409,9 @@ class TagRequest(BaseModel):
     category_id: int | None = None
     subcategory_id: int | None = None
     section_id: int | None = None
+    # Piece lines only: the Sale Piece Price of these pieces (required, > 0). Ignored on
+    # gm lines, whose items carry their own Sale Rate.
+    sale_price: Decimal | None = Field(default=None, ge=0)
 
 
 class TaggedItemOut(BaseModel):
@@ -383,6 +422,7 @@ class TaggedItemOut(BaseModel):
     gross_wt: Decimal
     net_wt: Decimal
     pcs_rate: Decimal = Decimal("0")
+    sale_price: Decimal | None = None
 
 
 class TagResult(BaseModel):

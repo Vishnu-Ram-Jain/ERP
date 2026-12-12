@@ -25,7 +25,9 @@ ERP ("Zinger"). It is used by the shop Admin and employees only; there is no cus
 are grams. Built so far: auth and RBAC, employees, customers, dealers (suppliers), product master data, daily silver rates,
 **dealer purchases** (draft → posted → amended/cancelled, with settlement rules and a dealer ledger), **receipt-based
 inventory tagging** (Tag and Multi-tag), a read-only **dashboard summary**, audited **inventory
-editing** (ERP-DEV-033) and **Dealer Transactions** (settling dealer balances, ERP-DEV-034). Sales, Purchase Return and many other screens are not built yet.
+editing** (ERP-DEV-033) and **Dealer Transactions** (settling dealer balances, ERP-DEV-034). On the Sales branches (not merged): inventory Purchase Value
+and selling price (Stage 2) and **Sales core** (Stage 3: bills, invoice printing, cancellation, customer ledger). Sold Items,
+Pending Payments, Purchase Return and many other screens are not built yet.
 Details: [docs/PROJECT_OVERVIEW.md](docs/PROJECT_OVERVIEW.md).
 
 ## 3. Stack and layout
@@ -42,7 +44,7 @@ backend/app/core/        config, database, security (JWT), exceptions (error env
 backend/app/common/      money rounding, row locking, list-query engine, reference validation, UTC type
 backend/app/auth|rbac|audit/   login/refresh/me, roles+permissions, audit log
 backend/app/modules/<m>/ models.py · schemas.py · service.py · router.py  (purchases also: pricing.py, lifecycle.py)
-backend/alembic/versions/      migrations (single head: c9e5a1f3d7b2)
+backend/alembic/versions/      migrations (single head: b5d7f9a1c3e6, the merge revision joining f1a3c5e7b9d2 and e3b9d5a7c2f4)
 frontend/src/core/       API client (JWT refresh), auth context, money helpers
 frontend/src/features/<m>/     pages + api.ts (TanStack Query hooks) + pure rule modules (unit-tested)
 ```
@@ -83,6 +85,9 @@ Workflow details: [docs/DEVELOPMENT_WORKFLOW.md](docs/DEVELOPMENT_WORKFLOW.md).
   the dealer's Short Code + one shop-wide counter per FY (`purchases/receipts.py`). The approved data migrations
   `e5c1a7d3f9b2` (Round Off sign) and `f6d2b8e4a7c1` (renumbering, old number kept in `original_receipt_no`, historical
   receipts included) are the only exceptions to "never migrate historical purchases".
+- **Purity correction (2026-12-12)**: a tagged line's Purity can be changed in an amendment; the purchase keeps
+  calculating from `billed_purity` (figures and dealer balance never move); only in-stock pieces take the new purity;
+  Tag Numbers unchanged ([docs/PURCHASE_MODULE.md](docs/PURCHASE_MODULE.md) §9.1).
 - **Lifecycle**: draft → posted → cancelled (terminal). Posted purchases are never deleted; they are amended (with a reason,
   field-audited) or cancelled. Purchase lines are never deleted and recreated (ids are stable; tagged inventory points at
   them).
@@ -90,9 +95,24 @@ Workflow details: [docs/DEVELOPMENT_WORKFLOW.md](docs/DEVELOPMENT_WORKFLOW.md).
   required; Tag Number, Purchase ID, purchase line and Dealer never change; an edit never touches the purchase or the
   ledger). Tagged qty ≤ purchased qty, and tagged gross weight ≤ purchased gross weight
   (zero tolerance). Tagging needs an `Idempotency-Key`. A piece on the wrong purchase is voided (with a reason) and tagged again.
-  Phase 3 (2026-12-09): each piece has a Purchase MC and a **Sale MC** (required > 0 when tagged or entered directly, same MC Type; stored with
-  an internal `net_sale_mc`) and its **own Category / Subcategory / Section** (default: the purchase line's; the line is not
+  Phase 3 (2026-12-09): each piece has a Purchase MC and a **Sale MC** (required > 0 when tagged or entered directly; stored with an internal `net_sale_mc`) and its **own Category / Subcategory / Section** (default: the purchase line's; the line is not
   changed; the Tag Number follows the piece's Subcategory). Multi-tag (gm and Piece lines) is one tagging request.
+  Sales Stage 2 (2026-12-11): each piece stores a **Purchase Value** (its share of the line's Sub Total, by weight, in
+  tagging order, exact to the paisa; recalculated only while `in_stock`; NULL = Not Available) and a selling price
+  (`sale_price`: Sale Rate on weight pieces, 0 = priced at sale; Sale Piece Price > 0 on Piece lines). Purchase Value
+  is sent only to holders of `sale:view_cost` (`inventory/costing.py`).
+  Piece charges (2026-12-12): a tagged weight piece's Purchase MC / MC Type / Wastage come from its purchase line
+  (read-only; a flat line value is shared by weight); the sale side has its own Sale MC Type, Sale Wastage and Sale
+  Wst Type; H/M is no longer entered (`inventory/charges.py`).
+- **Sales (Stage 3, 2026-12-11)**: details in [docs/SALES_MODULE.md](docs/SALES_MODULE.md). Only `in_stock` pieces with an HSN
+  are sold (`in_stock → sold`); a saved bill is changed only by a bill edit (2026-12-12, `sale:edit`: take items off, re-set
+  the discount, Due Date, Remark; `sales/edit.py`) or cancelled (even after delivery: same pieces back unchanged,
+  ledger reversed, money all refunded or all kept as credit). Sale Value = fixed price, or metal (with wastage) + Sale MC only.
+  One discount mode; a Final Amount ends the bill exactly (GST worked back). GST from the Tax Master ("Sale" / "Sale_Others").
+  Customer ledger `customer_ledger_entries` (+ Cr / − Dr); dealer bills post `source_type 'sale'` to the dealer ledger.
+  Cost and markup only for `sale:view_cost`, never on the invoice. 2026-12-12: an exchange excess is credited or paid
+  out (Cash / UPI / Bank Transfer; confirmed paid back on cancel); an amount due needs a Due Date (default bill + 30);
+  customer financials are calculated live; the invoice is portrait.
 - **Customers**: mobile numbers are unique among non-deleted customers, compared in a normalised 10-digit form
   (`customers/mobile.py`, migration `a7c3e9d1b5f2`). Address is optional; Pincode is required.
 - **Wording**: the purchase number is shown to users as **Purchase ID** (column `receipt_no` and the API are unchanged).
@@ -142,6 +162,7 @@ Workflow details: [docs/DEVELOPMENT_WORKFLOW.md](docs/DEVELOPMENT_WORKFLOW.md).
 | [docs/BUSINESS_RULES.md](docs/BUSINESS_RULES.md) | Every owner-confirmed rule, its code location and its tests |
 | [docs/PURCHASE_MODULE.md](docs/PURCHASE_MODULE.md) | Purchase form, formulas, Txn Adjust Types with worked examples |
 | [docs/DEALER_LEDGER_AND_ACCOUNTING.md](docs/DEALER_LEDGER_AND_ACCOUNTING.md) | Ledger design, signs, posting/reversal examples |
+| [docs/SALES_MODULE.md](docs/SALES_MODULE.md) | Sales bills, pricing, discounts, GST, exchange, ledgers, cancellation, printing |
 | [docs/DECISION_LOG.md](docs/DECISION_LOG.md) | Chronological owner decisions and their status |
 | [docs/DEVELOPMENT_WORKFLOW.md](docs/DEVELOPMENT_WORKFLOW.md) | Branches, approvals, PRs, commit hygiene |
 | [docs/LOCAL_DEVELOPMENT_SETUP.md](docs/LOCAL_DEVELOPMENT_SETUP.md) | Fresh-clone setup, run, test, build |

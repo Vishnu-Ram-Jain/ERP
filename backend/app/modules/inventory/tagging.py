@@ -10,10 +10,17 @@ checked under the purchase lock before anything is written (quantity first).
 How a line is tagged follows the line's own, persisted Transaction Type:
 
 * ``gm`` (and legacy lines): one entry per piece with its weight details; purity
-  comes from the line and the Purity master.
+  comes from the line and the Purity master. The piece's Purchase MC and wastage are taken
+  from the line (``inventory/charges.py``, owner 2026-12-12); its Sale MC, Sale MC Type,
+  Sale Wastage and type are entered. H/M is no longer entered (0).
 * ``piece``: only a quantity. Each piece becomes one asset with no weight or purity,
-  carrying the line's Piece Rate and Transaction Type. No gram-based valuation or
-  weight check applies.
+  carrying the line's Piece Rate (its Purchase Piece Price) and Transaction Type, and the
+  Sale Piece Price entered (required, > 0). No gram-based valuation or weight check applies.
+
+Selling price and cost (Sales Stage 2, owner 2026-12-11): a weight piece stores the Sale
+Rate entered per piece (``sale_price``; 0 = priced at sale) and its Total Amount is that
+Sale Rate; its ``pcs_rate`` stays 0. Every new piece gets its Purchase Value
+(``inventory/costing.py``).
 
 Tagging never changes the purchase or its value.
 
@@ -41,6 +48,7 @@ from app.common.locking import lock_row
 from app.common.money import money
 from app.common.references import Ref, validate_references
 from app.core.exceptions import AppError, ConflictError, NotFoundError, ValidationError
+from app.modules.inventory import charges, costing
 from app.modules.inventory.models import Product, TagRequestRecord
 from app.modules.inventory.schemas import (
     LabelRef,
@@ -184,6 +192,7 @@ def _line_status(it: PurchaseItem, tagged_qty: int, tagged_g: Decimal) -> Receip
         wst_type=it.wst_type,
         piece_rate=money(it.piece_rate),
         piece_rate_units=it.piece_rate_units,
+        rate_per_gram=money(it.rate_per_gram),
         sub_total=money(it.sub_total),
     )
 
@@ -501,6 +510,11 @@ async def _tag_items(
                 f"Line {line.line_no} is priced per piece: enter how many pieces to tag."
             )
         count = req.quantity
+        if req.sale_price is None or money(req.sale_price) <= 0:
+            raise ValidationError(
+                "Enter the Sale Piece Price of these pieces (greater than 0).",
+                details={"field_errors": {"sale_price": "Sale Piece Price is required and must be greater than 0."}},
+            )
     else:
         if req.quantity is not None:
             raise ValidationError(
@@ -569,16 +583,13 @@ async def _tag_items(
         gross = Decimal(item.gross_wt or 0)
         net = gross
         pure = net * pv / Decimal("100") if pv else _ZERO
-        # Net MC: per-piece when charged /pcs, else rate × net weight (/gm).
-        # Money (nearest paisa, half-up): inputs are normalised before they are used.
-        mc_amount = money(item.mc)
-        net_mc = mc_amount if item.mc_type == "/pcs" else money(mc_amount * net)
-        # Sale MC (Phase 3, item 9): same MC Type and weight basis as Purchase MC.
+        # Purchase MC and wastage come from the purchase line (decision D, 2026-12-12).
+        pc = charges.purchase_charges(line, gross)
+        # Sale MC and Sale Wastage, each in its own type (decision E). An earlier client
+        # sends no Sale MC Type: its Sale MC is in the MC Type it sent.
         sale_mc = money(item.sale_mc)
-        net_sale_mc = sale_mc if item.mc_type == "/pcs" else money(sale_mc * net)
-        hm_charge = money(item.hm_charge)
-        hm_tax_pct = Decimal(item.hm_tax_pct or 0)
-        hm_with_tax = hm_charge + money(hm_charge * hm_tax_pct / Decimal("100"))
+        sale_mc_type = item.sale_mc_type or item.mc_type
+        net_sale_mc = charges.sale_mc_amount(sale_mc, sale_mc_type, net)
         p = Product(
             branch_id=branch_id, created_by=actor_user_id, updated_by=actor_user_id,
             tag_number=f"__pending__{req.purchase_item_id}_{len(created)}_{dt.datetime.now().timestamp()}",
@@ -593,19 +604,21 @@ async def _tag_items(
             dealer_id=purchase.dealer_id, purchase_order_number=purchase.invoice_no,
             # INV-015: the line's Rate/Grm (per gram of pure weight), inherited at tagging.
             purchase_rate=money(line.rate_per_gram),
-            pcs=1, pcs_rate=money(item.piece_rate),
+            # Sale Rate (Stage 2): the entered per-piece value; ``piece_rate`` is the name
+            # earlier clients used for it. pcs_rate is the purchase-side Piece Rate: 0 here.
+            pcs=1, pcs_rate=_ZERO, sale_price=_sale_rate(item),
             gross_wt=_q(gross, _WT_Q), less_wt=_ZERO,
             net_wt=_q(net, _WT_Q), pure_wt=_q(pure, _WT_Q), avail_wt=_q(net, _WT_Q),
-            mc=money(mc_amount), mc_type=item.mc_type, net_mc=money(net_mc),
-            sale_mc=sale_mc, net_sale_mc=net_sale_mc,
-            wastage=Decimal(item.wastage or 0), wastage_type=item.wastage_type,
-            hm_charge=money(hm_charge), hm_tax_pct=hm_tax_pct,
-            hm_with_tax=money(hm_with_tax),
+            mc=pc["mc"], mc_type=pc["mc_type"], net_mc=pc["net_mc"],
+            sale_mc=sale_mc, sale_mc_type=sale_mc_type, net_sale_mc=net_sale_mc,
+            wastage=pc["wastage"], wastage_type=pc["wastage_type"],
+            sale_wastage=charges.w3(item.sale_wastage), sale_wastage_type=item.sale_wastage_type,
+            hm_charge=_ZERO, hm_tax_pct=_ZERO, hm_with_tax=_ZERO,
             huid="", rfid_tag_number="",
             is_stone_product=req.is_stone_product,
             stone_wt=_q(req.stone_wt, _WT_Q), stone_cost=money(req.stone_cost),
             product_video=req.product_video or "", status="in_stock",
-            total_amount=money(item.piece_rate),
+            total_amount=_sale_rate(item),
             specifications=[], additional_charges=[],
         )
         session.add(p)
@@ -640,10 +653,10 @@ async def _tag_piece_line(
             floor_id=sec.floor_id,
             inward_type_id=req.inward_type_id,
             dealer_id=purchase.dealer_id, purchase_order_number=purchase.invoice_no,
-            pcs=1, pcs_rate=rate,
+            pcs=1, pcs_rate=rate, sale_price=money(req.sale_price),
             gross_wt=_ZERO, less_wt=_ZERO, net_wt=_ZERO, pure_wt=_ZERO, avail_wt=_ZERO,
             mc=_ZERO, mc_type="/pcs", net_mc=_ZERO,
-            wastage=_ZERO, wastage_type="/pcs",
+            wastage=_ZERO, wastage_type="/pcs", sale_mc_type="/pcs", sale_wastage=_ZERO, sale_wastage_type="/pcs",
             hm_charge=_ZERO, hm_tax_pct=_ZERO, hm_with_tax=_ZERO,
             huid="", rfid_tag_number="",
             is_stone_product=req.is_stone_product,
@@ -659,11 +672,19 @@ async def _tag_piece_line(
     return created
 
 
+def _sale_rate(item) -> Decimal:
+    value = item.sale_price if item.sale_price is not None else item.piece_rate
+    return money(value or 0)
+
+
 async def _finish(
     session: AsyncSession, purchase: Purchase, line: PurchaseItem, created: list[Product],
     already: int, already_g: Decimal, new_g: Decimal, warnings: list[str], actor_user_id: int,
     record: TagRequestRecord,
 ) -> TagResult:
+    # Purchase Value of the new pieces (earlier pieces come first, so they keep theirs).
+    await costing.recalc_line(session, line, actor=actor_user_id, action="purchase_value_recalc",
+                              new_ids={p.id for p in created})
     updated_line = _line_status(line, already + len(created), already_g + new_g)
     updated_line.product_type_id = purchase.product_type_id
     result = TagResult(
@@ -679,6 +700,8 @@ async def _finish(
             "receipt_no": purchase.receipt_no, "tagged": len(created),
             "transaction_type": line.transaction_type,
             "tags": [p.tag_number for p in created],
+            "purchase_values": [None if p.purchase_value is None else str(p.purchase_value) for p in created],
+            "sale_prices": [None if p.sale_price is None else str(p.sale_price) for p in created],
             "idempotency_key": record.idempotency_key,
         },
     )

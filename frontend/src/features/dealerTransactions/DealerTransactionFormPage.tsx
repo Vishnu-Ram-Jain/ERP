@@ -16,7 +16,7 @@ import {
 } from "./api";
 import { DIRECTION_LABEL, confirmCancelTxn } from "./DealerTransactionListPage";
 import {
-  EMPTY_SETTLE, formatMg, formatPaise, isEmpty, mg, needed, oldestFirst, paise, pureOf, rowProblem, settleable,
+  EMPTY_SETTLE, formatMg, formatPaise, isEmpty, mg, needed, newMetalRow, oldestFirst, paise, pureOf, rowProblem, settleable,
   type Direction, type Settle,
 } from "./settlementRules";
 
@@ -296,7 +296,7 @@ function TxnForm({ txn }: { txn?: DealerTxnDetail }) {
                     <Button type="text" danger icon={<DeleteOutlined />} onClick={() => setMetals((ms) => ms.filter((_, j) => j !== i))} />
                   </Space>
                 ))}
-                <Button size="small" icon={<PlusOutlined />} onClick={() => setMetals((ms) => [...ms, { gross_wt: "", purity_pct: "99.9" }])}>Add metal</Button>
+                <Button size="small" icon={<PlusOutlined />} onClick={() => setMetals((ms) => [...ms, newMetalRow()])}>Add metal</Button>
               </Card>
             </Col>
           </Row>

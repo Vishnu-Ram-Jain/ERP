@@ -54,8 +54,8 @@ async def list_inventory(
     sort_dir: str = Query("desc", pattern="^(asc|desc)$"),
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=MAX_PAGE_SIZE),
-    # "in_stock" (default), "reversed", "voided", or "all".
-    status: str | None = Query("in_stock", pattern="^(in_stock|reversed|voided|all)?$"),
+    # "in_stock" (default), "sold" (Sales Stage 3), "reversed", "voided", or "all".
+    status: str | None = Query("in_stock", pattern="^(in_stock|sold|reversed|voided|all)?$"),
     f_name: str | None = None,
     f_tag_number: str | None = None,
     f_dealer: str | None = None,
@@ -66,7 +66,7 @@ async def list_inventory(
     section_id: int | None = Query(None, ge=1),
     product_type_id: int | None = Query(None, ge=1),
     session: AsyncSession = Depends(get_session),
-    _: User = Depends(CAN_READ),
+    user: User = Depends(CAN_READ),
 ):
     params = ListParams(
         search=search, sort_by=sort_by or "inward_date", sort_dir=sort_dir,
@@ -79,6 +79,8 @@ async def list_inventory(
         ids={"category_id": category_id, "subcategory_id": subcategory_id, "section_id": section_id,
              "product_type_id": product_type_id},
     )
+    codes = set(user.effective_permission_codes)
+    rows = [service.strip_cost(r, codes) for r in rows]
     return PagedInventory(items=rows, total=total, page=page, page_size=page_size, summary=summary)
 
 
@@ -142,21 +144,21 @@ async def tag_request_status(
 async def get_asset_by_tag(
     tag_number: str,
     session: AsyncSession = Depends(get_session),
-    _: User = Depends(CAN_READ),
+    user: User = Depends(CAN_READ),
 ):
     """Read-only asset lookup by Tag Number (Find the Asset)."""
     p = await service.get_by_tag(session, tag_number)
-    return await service.build_detail(session, p)
+    return service.strip_cost(await service.build_detail(session, p), set(user.effective_permission_codes))
 
 
 @router.get("/{product_id}", response_model=ProductDetail)
 async def get_product(
     product_id: int,
     session: AsyncSession = Depends(get_session),
-    _: User = Depends(CAN_READ),
+    user: User = Depends(CAN_READ),
 ):
     p = await service.get_product(session, product_id, include_voided=True)
-    return await service.build_detail(session, p)
+    return service.strip_cost(await service.build_detail(session, p), set(user.effective_permission_codes))
 
 
 @router.post("", response_model=ProductDetail, status_code=201)
@@ -167,7 +169,7 @@ async def create_product(
 ):
     branch_id = await _default_branch_id(session)
     p = await service.create_product(session, body, user.id, branch_id)
-    return ProductDetail.model_validate(p)
+    return service.strip_cost(ProductDetail.model_validate(p), set(user.effective_permission_codes))
 
 
 @router.api_route("/{product_id}", methods=["PUT", "PATCH"], response_model=ProductDetail)
@@ -181,17 +183,21 @@ async def update_product(
     is required. Tag Number, Purchase ID, purchase line, Dealer, status and creation
     details never change. Recorded in the asset's Change History."""
     p = await editing.edit_product(session, product_id, body, user.id)
-    return await service.build_detail(session, p)
+    return service.strip_cost(await service.build_detail(session, p), set(user.effective_permission_codes))
 
 
 @router.get("/{product_id}/history", response_model=list[AssetHistoryEntry])
 async def product_history(
     product_id: int,
     session: AsyncSession = Depends(get_session),
-    _: User = Depends(CAN_READ),
+    user: User = Depends(CAN_READ),
 ):
-    """Change History of an asset: its audit entries, oldest first."""
-    return await editing.history(session, product_id)
+    """Change History of an asset: its audit entries, oldest first. Purchase Value figures
+    are left out for users without sale:view_cost."""
+    entries = await editing.history(session, product_id)
+    if not service.can_view_cost(set(user.effective_permission_codes)):
+        entries = [editing.without_cost(e) for e in entries if e.action not in editing.COST_ONLY_ACTIONS]
+    return entries
 
 
 @router.delete("/{product_id}", status_code=204)

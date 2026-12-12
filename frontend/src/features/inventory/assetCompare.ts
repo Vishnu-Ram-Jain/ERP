@@ -1,0 +1,61 @@
+// "Purchase vs Sale" of an inventory asset, side by side (owner 2026-12-12). Used by the
+// asset view and its print. Cost rows (Purchase Value, Markup) only for sale:view_cost.
+import { saleMcAmount, wastageGrams } from "./pieceCharges.ts";
+
+export interface ComparableAsset {
+  transaction_type?: string | null;
+  net_wt: string;
+  pcs_rate: string;
+  purchase_rate: string;
+  mc: string;
+  mc_type: string;
+  net_mc: string;
+  wastage: string;
+  wastage_type: string;
+  sale_mc: string;
+  sale_mc_type?: string;
+  sale_wastage?: string;
+  sale_wastage_type?: string;
+  sale_price?: string | null;
+  purchase_value?: string | null;
+}
+
+export interface CompareRow { field: string; purchase: string; sale: string }
+
+const m2 = (v: unknown) => Number(v ?? 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const w3 = (v: unknown) => Number(v ?? 0).toFixed(3);
+const rupees = (v: unknown) => `₹${m2(v)}`;
+
+export function purchaseVsSale(p: ComparableAsset, showCost: boolean): CompareRow[] {
+  const sale = p.sale_price === null || p.sale_price === undefined ? null : Number(p.sale_price);
+  const cost = p.purchase_value === null || p.purchase_value === undefined ? null : Number(p.purchase_value);
+  const rows: CompareRow[] = [];
+  if (p.transaction_type === "piece") {
+    rows.push({ field: "Piece Price", purchase: rupees(p.pcs_rate), sale: sale === null ? "Not Set" : rupees(sale) });
+  } else {
+    const saleType = p.sale_mc_type || "/gm";
+    const saleWstType = p.sale_wastage_type || "%";
+    const saleMc = saleMcAmount(p.sale_mc, saleType, p.net_wt);
+    rows.push(
+      { field: "MC", purchase: m2(p.mc), sale: saleType === "%" ? `${Number(p.sale_mc)}` : m2(p.sale_mc) },
+      { field: "MC Type", purchase: p.mc_type, sale: saleType },
+      { field: "Total MC", purchase: rupees(p.net_mc), sale: saleMc === null ? "% of the metal value, at sale" : rupees(saleMc) },
+      { field: "Wastage", purchase: `${Number(p.wastage)}`, sale: `${Number(p.sale_wastage ?? 0)}` },
+      { field: "Wst Type", purchase: p.wastage_type, sale: saleWstType },
+      { field: "Wastage (g)", purchase: w3(wastageGrams(p.wastage, p.wastage_type, p.net_wt)),
+        sale: w3(wastageGrams(p.sale_wastage, saleWstType, p.net_wt)) },
+      { field: "Rate", purchase: Number(p.purchase_rate) > 0 ? `${rupees(p.purchase_rate)} /g pure` : "—",
+        sale: sale !== null && sale > 0 ? `${rupees(sale)} (fixed)` : "Priced at sale" },
+    );
+  }
+  if (showCost) {
+    const saleValue = sale !== null && sale > 0 ? sale : null;
+    rows.push({ field: "Value", purchase: cost === null ? "Not Available" : rupees(cost),
+      sale: saleValue === null ? (p.transaction_type === "piece" ? "Not Set" : "At sale") : rupees(saleValue) });
+    if (cost !== null && saleValue !== null) {
+      const markup = Math.round(saleValue * 100) - Math.round(cost * 100);
+      rows.push({ field: "Markup", purchase: "", sale: rupees(markup / 100) });
+    }
+  }
+  return rows;
+}

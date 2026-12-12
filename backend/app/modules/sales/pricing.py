@@ -1,0 +1,269 @@
+"""Sale pricing (Sales Stage 3, owner approval 2026-12-11). Pure functions, no database.
+
+Money: 2 dp, weights: 3 dp, ROUND_HALF_UP, rounded where each figure is produced. The
+browser mirrors these rules in ``frontend/src/features/sales/saleRules.ts`` for display;
+the server's figures are the ones saved.
+
+Sale Value of a line
+--------------------
+* Fixed: the piece's Sale Rate (weight piece) or Sale Piece Price (Piece line) > 0 is the
+  whole Sale Value; wastage and Sale MC are not added again.
+* Calculated (weight piece, Sale Rate 0):
+    line rate     = round2(Silver Rate x purity / 100)
+    wastage grams = Net Wt x % / 100 (%) | Net Wt x value (/gm) | value (/pcs)   (3 dp)
+    metal value   = round2((Net Wt + wastage grams) x line rate)
+    Sale MC       = round2(Sale MC x Net Wt) (/gm) | Sale MC (/pcs) | round2(metal value x % / 100) (%)
+    Sale Value    = metal value + Sale MC
+  H/M charge, stone cost and Purchase MC are never part of the Sale Value (decision 6).
+
+Discounts (one mode per bill)
+-----------------------------
+* line:    every line has % or amount (0 allowed); amount <= Sale Value.
+* percent: bill discount = round2(Subtotal x % / 100).
+* final:   a GST-inclusive Final Amount F; GST is worked back from F so the bill ends
+           exactly at F: CGST = round2(F x c / (100 + c + s)), SGST likewise, IGST =
+           round2(F x i / (100 + i)), Taxable = F - GST, bill discount = Subtotal - Taxable.
+
+GST (normal bills): each component = round2(Taxable x rate / 100). Bill Total = Taxable + GST.
+Net Payable = max(Bill Total - Exchange, 0); the excess of the exchange goes to the party's
+balance as a credit. No round off.
+"""
+from dataclasses import dataclass, field
+from decimal import ROUND_HALF_UP, Decimal
+
+from app.common.money import money
+
+_ZERO = Decimal("0")
+_HUNDRED = Decimal("100")
+_WT_Q = Decimal("0.001")
+_PCT_Q = Decimal("0.01")
+
+FIXED = "fixed"
+CALCULATED = "calculated"
+PIECE = "piece"
+PCT = "pct"
+AMOUNT = "amount"
+
+
+def w3(v) -> Decimal:
+    return Decimal(v or 0).quantize(_WT_Q, rounding=ROUND_HALF_UP)
+
+
+class PricingError(ValueError):
+    """A line or the bill cannot be priced; the message is shown to the user."""
+
+
+@dataclass
+class PieceInput:
+    """What pricing needs from an inventory piece."""
+    tag: str
+    transaction_type: str | None
+    sale_price: Decimal | None
+    purity: Decimal | None
+    net_wt: Decimal
+    wastage: Decimal
+    wastage_type: str
+    sale_mc: Decimal
+    mc_type: str
+
+
+@dataclass
+class LinePrice:
+    pricing: str
+    line_rate: Decimal | None
+    wastage_wt: Decimal
+    metal_value: Decimal
+    mc_value: Decimal
+    sale_value: Decimal
+
+
+def price_line(p: PieceInput, silver_rate: Decimal | None) -> LinePrice:
+    price = Decimal(p.sale_price) if p.sale_price is not None else None
+    if price is not None and price > 0:
+        return LinePrice(FIXED, None, _ZERO, _ZERO, _ZERO, money(price))
+    if p.transaction_type == PIECE:
+        raise PricingError(f"{p.tag}: its Sale Piece Price is not set. Set it on the asset before selling it.")
+    if p.purity is None or Decimal(p.purity) <= 0:
+        raise PricingError(f"{p.tag}: it has no purity, so its price cannot be calculated. Set a Sale Rate "
+                           "or the purity on the asset.")
+    net = w3(p.net_wt)
+    if net <= 0:
+        raise PricingError(f"{p.tag}: its Net Wt is 0, so its price cannot be calculated. Set a Sale Rate.")
+    if silver_rate is None or Decimal(silver_rate) <= 0:
+        raise PricingError(f"{p.tag}: enter the Silver Rate; this piece is priced from it (its Sale Rate is 0).")
+    rate = money(Decimal(silver_rate) * Decimal(p.purity) / _HUNDRED)
+    wastage = Decimal(p.wastage or 0)
+    if p.wastage_type == "/gm":
+        wastage_wt = w3(net * wastage)
+    elif p.wastage_type == "/pcs":
+        wastage_wt = w3(wastage)
+    else:
+        wastage_wt = w3(net * wastage / _HUNDRED)
+    metal = money((net + wastage_wt) * rate)
+    mc = Decimal(p.sale_mc or 0)
+    if p.mc_type == "/pcs":
+        mc_value = money(mc)
+    elif p.mc_type == "%":
+        mc_value = money(metal * mc / _HUNDRED)
+    else:
+        mc_value = money(mc * net)
+    return LinePrice(CALCULATED, rate, wastage_wt, metal, mc_value, metal + mc_value)
+
+
+def line_discount(sale_value: Decimal, kind: str, value: Decimal) -> Decimal:
+    """The discount amount of one line (line mode)."""
+    v = Decimal(value)
+    if v < 0:
+        raise PricingError("A discount cannot be negative.")
+    if kind == PCT:
+        if v > _HUNDRED:
+            raise PricingError("A discount cannot be more than 100 %.")
+        amount = money(sale_value * v / _HUNDRED)
+    elif kind == AMOUNT:
+        amount = money(v)
+    else:
+        raise PricingError("Choose % or ₹ for the discount.")
+    if amount > sale_value:
+        raise PricingError(f"The discount {amount:,.2f} is more than the Sale Value {sale_value:,.2f}.")
+    return amount
+
+
+def markup(line_value: Decimal, purchase_value: Decimal | None) -> tuple[Decimal | None, Decimal | None]:
+    """(markup, markup %) after the line discount; None when the cost is unknown or 0."""
+    if purchase_value is None or Decimal(purchase_value) <= 0:
+        return None, None
+    m = money(line_value - Decimal(purchase_value))
+    pct = (m * _HUNDRED / Decimal(purchase_value)).quantize(_PCT_Q, rounding=ROUND_HALF_UP)
+    return m, pct
+
+
+@dataclass
+class TaxRates:
+    cgst: Decimal = _ZERO
+    sgst: Decimal = _ZERO
+    igst: Decimal = _ZERO
+
+
+@dataclass
+class Totals:
+    subtotal: Decimal
+    line_discount: Decimal
+    bill_discount: Decimal
+    taxable: Decimal
+    cgst: Decimal
+    sgst: Decimal
+    igst: Decimal
+    bill_total: Decimal
+    exchange_value: Decimal
+    net_payable: Decimal
+    exchange_excess: Decimal
+
+    @property
+    def tax_total(self) -> Decimal:
+        return self.cgst + self.sgst + self.igst
+
+
+def _gst(taxable: Decimal, r: TaxRates) -> tuple[Decimal, Decimal, Decimal]:
+    return (money(taxable * r.cgst / _HUNDRED), money(taxable * r.sgst / _HUNDRED),
+            money(taxable * r.igst / _HUNDRED))
+
+
+def max_final_amount(subtotal: Decimal, r: TaxRates) -> Decimal:
+    """The highest Final Amount allowed: the bill total with no discount (no surcharge)."""
+    c, s, i = _gst(subtotal, r)
+    return subtotal + c + s + i
+
+
+def totals(sale_values: list[Decimal], line_discounts: list[Decimal], *, mode: str, rates: TaxRates,
+           discount_pct: Decimal | None = None, final_amount: Decimal | None = None,
+           exchange_value: Decimal = _ZERO) -> Totals:
+    subtotal = money(sum(sale_values, _ZERO))
+    line_disc = money(sum(line_discounts, _ZERO))
+    bill_disc = _ZERO
+    if mode == "percent":
+        pct = Decimal(discount_pct if discount_pct is not None else 0)
+        if pct <= 0 or pct > _HUNDRED:
+            raise PricingError("Enter a bill discount % greater than 0 and at most 100.")
+        bill_disc = money(subtotal * pct / _HUNDRED)
+    if mode == "final":
+        f = money(final_amount if final_amount is not None else 0)
+        cap = max_final_amount(subtotal, rates)
+        if f <= 0:
+            raise PricingError("Enter a Final Amount greater than 0.")
+        if f > cap:
+            raise PricingError(f"The Final Amount {f:,.2f} is more than the bill total without discount "
+                               f"({cap:,.2f}). A Final Amount can only give a discount.")
+        denominator = _HUNDRED + rates.cgst + rates.sgst + rates.igst
+        cgst = money(f * rates.cgst / denominator)
+        sgst = money(f * rates.sgst / denominator)
+        igst = money(f * rates.igst / denominator)
+        taxable = f - cgst - sgst - igst
+        bill_disc = subtotal - taxable
+        if bill_disc < 0:
+            raise PricingError(f"The Final Amount {f:,.2f} is more than the bill total without discount "
+                               f"({cap:,.2f}). A Final Amount can only give a discount.")
+    else:
+        taxable = subtotal - line_disc - bill_disc
+        if taxable < 0:
+            raise PricingError("The discounts are more than the Subtotal.")
+        cgst, sgst, igst = _gst(taxable, rates)
+    bill_total = taxable + cgst + sgst + igst
+    exchange = money(exchange_value)
+    net = bill_total - exchange
+    return Totals(subtotal=subtotal, line_discount=line_disc, bill_discount=money(bill_disc), taxable=money(taxable),
+                  cgst=cgst, sgst=sgst, igst=igst, bill_total=money(bill_total), exchange_value=exchange,
+                  net_payable=money(max(net, _ZERO)), exchange_excess=money(max(-net, _ZERO)))
+
+
+@dataclass
+class ExchangeRow:
+    gross_wt: Decimal
+    less_wt: Decimal
+    net_wt: Decimal
+    purity: Decimal
+    rate: Decimal
+    pure_wt: Decimal
+    value: Decimal
+
+
+def default_exchange_rate(silver_rate: Decimal, purity: Decimal) -> Decimal:
+    return money(Decimal(silver_rate) * Decimal(purity) / _HUNDRED)
+
+
+def exchange_row(gross, less, purity, rate) -> ExchangeRow:
+    g, l_ = w3(gross), w3(less)
+    if g <= 0:
+        raise PricingError("Gross Wt must be greater than 0.")
+    if l_ < 0 or l_ >= g:
+        raise PricingError("Less Wt cannot be negative and must be less than the Gross Wt.")
+    p = Decimal(purity)
+    if p <= 0 or p > _HUNDRED:
+        raise PricingError("Purity must be greater than 0 and at most 100.")
+    r = money(rate)
+    if r <= 0:
+        raise PricingError("Rate/g must be greater than 0.")
+    net = g - l_
+    return ExchangeRow(g, l_, net, p, r, w3(net * p / _HUNDRED), money(net * r))
+
+
+@dataclass
+class PaymentStatus:
+    amount_due: Decimal
+    payment_status: str = field(default="")
+
+
+def payment_status(net_payable: Decimal, paid: Decimal, credit: Decimal) -> PaymentStatus:
+    due = money(net_payable - paid - credit)
+    if due <= 0:
+        return PaymentStatus(_ZERO, "paid")
+    if paid + credit <= 0:
+        return PaymentStatus(due, "unpaid")
+    return PaymentStatus(due, "partly_paid")
+
+
+def delivery_status(flags: list[bool]) -> str:
+    if flags and all(flags):
+        return "delivered"
+    if any(flags):
+        return "partly_delivered"
+    return "not_delivered"

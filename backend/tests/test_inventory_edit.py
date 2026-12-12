@@ -66,9 +66,8 @@ async def test_a_weight_piece_is_edited_and_recalculated(client, admin_token):
     cat, sub, sec = await _second_class(client, h, c, "EDT")
     before = await _stored(a["id"])
     r = await _edit(client, h, a["id"], category_id=cat, subcategory_id=sub, section_id=sec,
-                    gross_wt="5.5", mc="20", sale_mc="30", mc_type="/gm", wastage="2",
-                    wastage_type="/gm", pcs_rate="150", hm_charge="45", hm_tax_pct="18",
-                    name="Edited ring", huid="AB12CD")
+                    gross_wt="5.5", sale_mc="30", sale_mc_type="/gm", sale_wastage="2",
+                    sale_wastage_type="/gm", sale_price="150", name="Edited ring", huid="AB12CD")
     assert r.status_code == 200, r.text
     after = await _stored(a["id"])
     # The Tag Number never changes, even with a new Subcategory (its prefix stays).
@@ -77,9 +76,12 @@ async def test_a_weight_piece_is_edited_and_recalculated(client, admin_token):
     # Recalculated with the tagging rules: net = gross, pure = net x 92.5 %, MC x net.
     assert (after.gross_wt, after.net_wt, after.avail_wt) == (Decimal("5.500"),) * 3
     assert after.pure_wt == Decimal("5.088")  # 5.5 x 0.925 = 5.0875 -> 5.088 (as tagging)
-    assert (after.mc, after.net_mc) == (Decimal("20.00"), Decimal("110.00"))
-    assert (after.sale_mc, after.net_sale_mc) == (Decimal("30.00"), Decimal("165.00"))
-    assert (after.hm_with_tax, after.total_amount) == (Decimal("53.10"), Decimal("150.00"))
+    # Purchase MC from the line (owner 2026-12-12): 50 flat on 10 g, shared by the new weight.
+    assert (after.mc, after.mc_type, after.net_mc) == (Decimal("27.50"), "/pcs", Decimal("27.50"))
+    assert (after.sale_mc, after.sale_mc_type, after.net_sale_mc) == (Decimal("30.00"), "/gm", Decimal("165.00"))
+    assert (after.sale_wastage, after.sale_wastage_type) == (Decimal("2.000"), "/gm")
+    # Total Amount of a weight piece = its Sale Rate (Sales Stage 2).
+    assert (after.total_amount, after.sale_price) == (Decimal("150.00"), Decimal("150.00"))
     assert (after.name, after.huid, after.reason_for_edit) == ("Edited ring", "AB12CD", REASON)
     # The purchase line is not changed; its tagged weight follows the piece.
     st = await _receipt(client, h, p)
@@ -95,7 +97,7 @@ async def test_editing_never_touches_the_purchase_or_the_dealer_balance(client, 
     p, a = await _tag_one(client, h, c, gross="4")
     purchase_before = (await client.get(f"/api/purchases/{p['id']}", headers=h)).json()
     dealer_before = (await client.get(f"/api/dealers/{c['dealer']}", headers=h)).json()
-    r = await _edit(client, h, a["id"], gross_wt="6", mc="99", sale_mc="120", pcs_rate="500")
+    r = await _edit(client, h, a["id"], gross_wt="6", sale_mc="120", sale_price="500")
     assert r.status_code == 200, r.text
     purchase_after = (await client.get(f"/api/purchases/{p['id']}", headers=h)).json()
     dealer_after = (await client.get(f"/api/dealers/{c['dealer']}", headers=h)).json()
@@ -212,17 +214,18 @@ async def test_purchase_figures_of_a_tagged_piece_cannot_change(client, admin_to
     assert r.status_code == 422 and field in r.json()["details"]["field_errors"], r.text
 
 
-async def test_a_tagged_piece_keeps_its_two_mc_types_and_needs_a_sale_mc(client, admin_token):
+async def test_a_tagged_piece_has_separate_mc_types_and_needs_a_sale_mc(client, admin_token):
+    """Owner 2026-12-12: the Purchase MC Type comes from the purchase line (locked); the Sale
+    MC has its own Sale MC Type."""
     h = _h(admin_token)
     c = await _ctx(client, h)
     _p, a = await _tag_one(client, h, c)
-    assert (await _edit(client, h, a["id"], mc_type="%")).status_code == 422
+    assert (await _edit(client, h, a["id"], mc_type="/gm")).status_code == 422
     assert (await _edit(client, h, a["id"], sale_mc="0")).status_code == 422
-    # /pcs: Purchase MC and Sale MC both become flat amounts (one shared MC Type).
-    r = await _edit(client, h, a["id"], mc_type="/pcs", mc="40", sale_mc="55")
+    r = await _edit(client, h, a["id"], sale_mc_type="/pcs", sale_mc="55")
     assert r.status_code == 200, r.text
     s = await _stored(a["id"])
-    assert (s.mc_type, s.net_mc, s.net_sale_mc) == ("/pcs", Decimal("40.00"), Decimal("55.00"))
+    assert (s.mc_type, s.net_mc, s.sale_mc_type, s.net_sale_mc) == ("/pcs", Decimal("20.00"), "/pcs", Decimal("55.00"))
 
 
 async def test_a_piece_without_sale_mc_stays_viewable_and_needs_one_to_be_edited(client, admin_token):
@@ -246,40 +249,48 @@ async def test_nothing_changed_is_refused(client, admin_token):
 
 # --- Piece-Rate pieces and the Piece Rate amendment -------------------------------------
 
-async def test_a_piece_rate_piece_edits_its_rate_but_has_no_weight(client, admin_token):
+async def test_a_piece_rate_piece_edits_its_sale_piece_price_but_has_no_weight(client, admin_token):
+    """Sales Stage 2: the Purchase Piece Price (Piece Rate) comes from the purchase and is
+    read-only; the Sale Piece Price is edited (> 0)."""
     h = _h(admin_token)
     c = await _ctx(client, h)
     p = await _posted(client, h, c, [piece_line(c, pcs=4, rate="250")])
-    r = await _tag(client, h, {"receipt_no": p["receipt_no"], "purchase_item_id": p["items"][0]["id"], "quantity": 1})
+    r = await _tag(client, h, {"receipt_no": p["receipt_no"], "purchase_item_id": p["items"][0]["id"], "quantity": 1, "sale_price": "500"})
     pid = r.json()["created"][0]["id"]
-    for field, value in (("gross_wt", "5"), ("sale_mc", "10"), ("purity_id", 1), ("mc", "3")):
+    for field, value in (("gross_wt", "5"), ("sale_mc", "10"), ("purity_id", 1), ("mc", "3"),
+                         ("pcs_rate", "300"), ("sale_price", "0")):
         bad = await _edit(client, h, pid, **{field: value})
         assert bad.status_code == 422 and field in bad.json()["details"]["field_errors"], bad.text
-    ok = await _edit(client, h, pid, pcs_rate="300")
+    ok = await _edit(client, h, pid, sale_price="650")
     assert ok.status_code == 200, ok.text
     s = await _stored(pid)
-    assert (s.pcs_rate, s.total_amount, s.gross_wt, s.net_mc) == (
-        Decimal("300.00"), Decimal("300.00"), Decimal("0.000"), Decimal("0.00"))
+    assert (s.pcs_rate, s.total_amount, s.sale_price, s.purchase_value, s.gross_wt, s.net_mc) == (
+        Decimal("250.00"), Decimal("250.00"), Decimal("650.00"), Decimal("250.00"),
+        Decimal("0.000"), Decimal("0.00"))
 
 
 async def test_a_piece_rate_amendment_rerates_pieces_still_on_the_old_rate(client, admin_token):
-    """Existing behaviour kept (ERP-DEV-033 3d): the amendment re-rates the in-stock pieces
-    that still hold the old line rate, each with an audit entry (old -> new). A piece whose
-    rate was edited to another value is not on the old rate, so it keeps its edited rate."""
+    """ERP-DEV-033 3d, with Sales Stage 2: the amendment re-rates the Purchase Piece Price
+    and Purchase Value of the in-stock pieces, each with an audit entry (old -> new); the
+    Sale Piece Price is never touched."""
     h = _h(admin_token)
     c = await _ctx(client, h)
     p = await _posted(client, h, c, [piece_line(c, pcs=4, rate="250")])
-    r = await _tag(client, h, {"receipt_no": p["receipt_no"], "purchase_item_id": p["items"][0]["id"], "quantity": 2})
-    edited, untouched = [x["id"] for x in r.json()["created"]]
-    assert (await _edit(client, h, edited, pcs_rate="300")).status_code == 200
+    r = await _tag(client, h, {"receipt_no": p["receipt_no"], "purchase_item_id": p["items"][0]["id"], "quantity": 2, "sale_price": "500"})
+    first, second = [x["id"] for x in r.json()["created"]]
+    assert (await _edit(client, h, first, sale_price="420")).status_code == 200
     body = _resubmit(p, reason="Dealer corrected the piece rate")
     body["items"][0]["piece_rate"] = "275"
     am = await client.put(f"/api/purchases/{p['id']}/amend", headers=h, json=body)
     assert am.status_code == 200, am.text
-    assert (await _stored(untouched)).pcs_rate == Decimal("275.00")
-    assert (await _stored(edited)).pcs_rate == Decimal("300.00")
-    rerate = [e for e in await _history(client, h, untouched) if e["action"] == "purchase_rate_amend"]
+    a, b = await _stored(first), await _stored(second)
+    assert (a.pcs_rate, a.purchase_value, a.sale_price) == (Decimal("275.00"), Decimal("275.00"), Decimal("420.00"))
+    assert (b.pcs_rate, b.purchase_value, b.sale_price) == (Decimal("275.00"), Decimal("275.00"), Decimal("500.00"))
+    hist = await _history(client, h, second)
+    rerate = [e for e in hist if e["action"] == "purchase_rate_amend"]
     assert rerate and (rerate[0]["before"]["pcs_rate"], rerate[0]["after"]["pcs_rate"]) == ("250.00", "275.00")
+    cost = [e for e in hist if e["action"] == "purchase_value_amend"]
+    assert cost and (cost[0]["before"]["purchase_value"], cost[0]["after"]["purchase_value"]) == ("250.00", "275.00")
 
 
 # --- eligibility, permissions, history and rollback --------------------------------------
@@ -322,7 +333,8 @@ async def test_every_edit_is_in_the_change_history(client, admin_token):
     assert e["before"]["tag"] == a["tag_number"]
     assert (e["before"]["gross_wt"], e["after"]["gross_wt"]) == ("4.000", "5.000")
     assert e["after"]["name"] == "Fixed" and e["after"]["reason"] == REASON
-    assert e["before"]["net_mc"] == "40.00" and e["after"]["net_mc"] == "50.00"  # recalculated
+    # Recalculated from the line (50 flat on 10 g, shared by weight).
+    assert e["before"]["net_mc"] == "20.00" and e["after"]["net_mc"] == "25.00"
 
 
 async def test_a_refused_edit_changes_and_records_nothing(client, admin_token):
@@ -353,6 +365,6 @@ async def test_a_direct_entry_is_edited_with_the_non_tag_rules(client, admin_tok
     s = await _stored(a["id"])
     assert (s.net_wt, s.avail_wt, s.net_sale_mc) == (Decimal("8.000"), Decimal("8.000"), Decimal("40.00"))
     assert (s.net_mc, s.total_amount, s.pcs) == (Decimal("77.00"), Decimal("900.00"), 2)
-    # "%": the percentage is kept, its amount stays unavailable before Sales.
-    assert (await _edit(client, h, a["id"], mc_type="%", sale_mc="12")).status_code == 200
+    # A "%" Sale MC (its own type since 2026-12-12): the amount stays unknown before the sale.
+    assert (await _edit(client, h, a["id"], sale_mc_type="%", sale_mc="12")).status_code == 200
     assert (await _stored(a["id"])).net_sale_mc == Decimal("0")

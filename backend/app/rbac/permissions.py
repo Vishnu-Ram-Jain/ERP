@@ -50,6 +50,16 @@ PERMISSION_CATALOG: list[tuple[str, str, str]] = [
     ("dealer_transaction:create", "dealers", "Add dealer transactions (settle balances)"),
     ("dealer_transaction:update", "dealers", "Edit dealer transactions (reason required)"),
     ("dealer_transaction:cancel", "dealers", "Cancel dealer transactions (reason required)"),
+    # Sales (owner 2026-12-11): internal cost information (Purchase Value, later Markup)
+    ("sale:view_cost", "sales", "View purchase cost (Purchase Value) and markup"),
+    # Sales Stage 3 (owner 2026-12-11)
+    ("sale:read", "sales", "View sales bills and print them"),
+    ("sale:create", "sales", "Create sales bills"),
+    ("sale:collect", "sales", "Collect payments and mark sold items delivered"),
+    ("sale:cancel", "sales", "Cancel sales bills (reason required; also after delivery)"),
+    # Owner 2026-12-12: remove items, re-set the discount, Due Date and Remark of a saved bill
+    ("sale:edit", "sales", "Edit sales bills: remove items, discount, due date, remark (reason required)"),
+    ("print_settings:manage", "sales", "Change the Bill Print Configuration"),
     # Master data
     ("lookup:manage", "masterdata", "Add / edit dropdown master data"),
     # User & access management
