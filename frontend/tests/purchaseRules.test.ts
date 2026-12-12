@@ -6,6 +6,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  calculationPurity, isPurityCorrection,
   ADJUST_BY_TXN, CASH_AND_CARRY, LEGACY_ADJUST_TYPES, SETTLEMENT, TAX_COMPONENTS, adjustTypeOptions, chargeWeight,
   CREDIT_PAYMENT_MODE_NOTE, PAYMENT_MODES, availableModes, creditFields, crDr, defaultPaymentAmount, initialPayments,
   isAdjustTypeAllowed, matchingSgst, paymentBalance, paymentEntryProblems, paymentProblems, paymentSummary,
@@ -539,4 +540,19 @@ test("taxRowProblems mirrors the backend: wrong purpose and mismatched CGST/SGST
     ["CGST and SGST rates must be equal: 'CGST - 1.5 (Purchase)' is 1.5% and 'SGST - 2.5 (Purchase)' is 2.5%."]);
   const both = taxRowProblems("CGST + SGST", row(5), row(6));
   assert.equal(both.length, 3);                    // two purposes + the rate mismatch
+});
+
+test("purity correction: a tagged line keeps calculating from the billed purity (owner 2026-12-12)", () => {
+  const saved = { purity: 92.5, billed_purity: null, saved_purity: 92.5, tagged_qty: 2 };
+  assert.equal(calculationPurity(saved), 92.5);
+  const corrected = { ...saved, purity: 80 };
+  assert.equal(calculationPurity(corrected), 92.5);          // figures stay as billed
+  assert.ok(isPurityCorrection(corrected));
+  // Saved after a correction: purity 80, billed 92.5; a further correction keeps 92.5.
+  assert.equal(calculationPurity({ purity: 80, billed_purity: 92.5, saved_purity: 80, tagged_qty: 2 }), 92.5);
+  assert.equal(calculationPurity({ purity: 70, billed_purity: 92.5, saved_purity: 80, tagged_qty: 2 }), 92.5);
+  // An untagged line, or a new one, is recalculated from what is entered.
+  assert.equal(calculationPurity({ ...saved, purity: 80, tagged_qty: 0 }), 80);
+  assert.ok(!isPurityCorrection({ ...saved, purity: 80, tagged_qty: 0 }));
+  assert.equal(calculationPurity({ purity: 80, billed_purity: null, saved_purity: null, tagged_qty: 0 }), 80);
 });

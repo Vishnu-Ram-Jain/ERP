@@ -507,3 +507,18 @@ export function crDr(value: number, digits: number): string {
   if (v === 0) return (0).toFixed(digits);
   return `${Math.abs(v).toFixed(digits)} ${v > 0 ? "Cr" : "Dr"}`;
 }
+
+/** The purity a line's figures are calculated from (mirror of backend lifecycle._purity_change
+ *  and service._compute_item, owner decision 2026-12-12). A line whose purity was corrected
+ *  after tagging keeps calculating from the billed purity; changing a tagged line's purity is
+ *  such a correction (the purchase figures do not move); an untagged line is recalculated. */
+export interface PurityState { purity: number; billed_purity: number | null; saved_purity: number | null; tagged_qty: number }
+export function calculationPurity(r: PurityState): number {
+  if (r.saved_purity === null || r.purity === r.saved_purity) return r.billed_purity ?? r.purity;
+  if (r.tagged_qty > 0) return r.billed_purity ?? r.saved_purity;
+  return r.purity;
+}
+/** True when this edit is a purity correction of a tagged line (shown as a note on the form). */
+export function isPurityCorrection(r: PurityState): boolean {
+  return r.tagged_qty > 0 && r.saved_purity !== null && r.purity !== r.saved_purity;
+}

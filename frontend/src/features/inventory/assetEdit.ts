@@ -119,6 +119,7 @@ const ACTION_LABELS: Record<string, string> = {
   create: "Added (Non-Tag Entry)",
   edit: "Edited",
   purchase_rate_amend: "Rate changed by purchase amendment",
+  purchase_purity_amend: "Purity corrected by purchase amendment",
   void: "Voided",
 };
 

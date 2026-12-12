@@ -82,6 +82,9 @@ class PurchaseItemRow(BaseModel):
     gross_wt: Decimal
     net_wt: Decimal
     purity: Decimal
+    # Owner 2026-12-12: the purity the dealer billed, when a tagged line's purity was
+    # corrected (the purchase is calculated from it); null = same as Purity.
+    billed_purity: Decimal | None = None
     misc_cost: Decimal
     stone_cost: Decimal
     calc_type: str

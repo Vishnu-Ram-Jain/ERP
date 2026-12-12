@@ -33,6 +33,7 @@ import {
   roundWeight, roundWeightHalfEven, commonRatePerGram, ratePerGramProblems, roundOffProblems, settle, settlementProblems, subcategoriesFor, taxComplete, taxRowProblems,
   CASH_AND_CARRY, CREDIT_PAYMENT_MODE_NOTE, PAYMENT_MODES, PAYMENT_REFERENCE_MAX, availableModes, defaultPaymentAmount,
   initialPayments, paymentBalance, paymentEntryProblems, paymentProblems, paymentSummary, paymentsApply, paymentsPayload,
+  calculationPurity, isPurityCorrection,
   type LineRequiredField, type NonMetalTotals, type PaymentRow, type SettlementLine, type TaxSelection,
 } from "./purchaseRules";
 import { pieceRateNotices, pieceRateNoticeText } from "./amendNotices";
@@ -74,6 +75,9 @@ interface Row {
   transaction_type: TransactionType | null;
   hsn_id: number | null; category_id: number | null; subcategory_id: number | null; section_id: number | null;
   pcs: number; gross_wt: number; net_wt: number; purity: number; misc_cost: number; stone_cost: number;
+  /** Owner 2026-12-12: the billed purity kept by a purity correction (null = none) and the
+   *  purity as saved (null on a new row); see purchaseRules.calculationPurity. */
+  billed_purity: number | null; saved_purity: number | null;
   calc_type: string; wastage: number; wst_type: string; touch_pct: number;
   mc_value: number; mc_units: string; piece_rate: number; piece_rate_units: string; rate_per_gram: number;
   tax_id: number | null; remark: string;
@@ -87,6 +91,7 @@ function blank(): Row {
     transaction_type: "gm",
     hsn_id: null, category_id: null, subcategory_id: null, section_id: null,
     pcs: 0, gross_wt: 0, net_wt: 0, purity: 0, misc_cost: 0, stone_cost: 0,
+    billed_purity: null, saved_purity: null,
     calc_type: "Touch in %", wastage: 0, wst_type: "%", touch_pct: 0,
     mc_value: 0, mc_units: "flat", piece_rate: 0, piece_rate_units: "flat", rate_per_gram: 0,
     tax_id: null, remark: "",
@@ -117,7 +122,7 @@ function calcItem(r: Row, taxRate: number, settlementRules = false) {
   else if (r.wst_type === "/pcs") totWst = n(r.pcs) * n(r.wastage);
   else totWst = n(r.wastage);
   const useTouch = (r.calc_type === "Touch in %" || r.calc_type === "Both") && n(r.touch_pct) > 0;
-  const fineness = useTouch ? n(r.touch_pct) : n(r.purity);
+  const fineness = useTouch ? n(r.touch_pct) : calculationPurity(r);
   const pure = (net * fineness) / 100 + (r.calc_type === "Wastage" || r.calc_type === "Both" ? totWst : 0);
   const mcAmt = r.mc_units === "gm" ? R(m(r.mc_value) * net) : m(r.mc_value);
   const mcPerGram = r.mc_units === "gm" ? m(r.mc_value) : net ? R(m(r.mc_value) / net) : 0;
@@ -250,6 +255,7 @@ export function PurchaseFormPage() {
       hsn_id: it.hsn?.id ?? null, category_id: it.category?.id ?? null,
       subcategory_id: it.subcategory?.id ?? null, section_id: it.section?.id ?? null,
       pcs: n(it.pcs), gross_wt: n(it.gross_wt), net_wt: n(it.net_wt), purity: n(it.purity),
+      billed_purity: it.billed_purity == null ? null : n(it.billed_purity), saved_purity: n(it.purity),
       misc_cost: n(it.misc_cost), stone_cost: n(it.stone_cost), calc_type: it.calc_type,
       wastage: n(it.wastage), wst_type: it.wst_type, touch_pct: n(it.touch_pct),
       mc_value: n(it.mc_value), mc_units: it.mc_units, piece_rate: n(it.piece_rate),
@@ -568,7 +574,7 @@ export function PurchaseFormPage() {
   const taggedCol = {
     title: "Tagged", width: 84, fixed: "left" as const,
     render: (_v: unknown, r: Row) => r.id == null ? <Tag color="blue">New</Tag> : (
-      <Tooltip title={r.tagged_qty ? `${r.tagged_qty} piece(s) tagged${r.transaction_type === "piece" ? "" : ` (${wt(r.tagged_g_wt)} g)`}. Category, Subcategory, Purity and Transaction Type are locked; Qty can't go below ${r.tagged_qty}.` : "Nothing tagged yet"}>
+      <Tooltip title={r.tagged_qty ? `${r.tagged_qty} piece(s) tagged${r.transaction_type === "piece" ? "" : ` (${wt(r.tagged_g_wt)} g)`}. Category, Subcategory and Transaction Type are locked (a Purity change corrects the pieces in stock only); Qty can't go below ${r.tagged_qty}.` : "Nothing tagged yet"}>
         <Tag color={r.tagged_qty ? "green" : "default"} icon={r.tagged_qty ? <LockOutlined /> : undefined}>{r.tagged_qty}/{r.pcs}</Tag>
       </Tooltip>
     ),
@@ -619,7 +625,17 @@ export function PurchaseFormPage() {
         status={rateStatus(r)} onChange={(v) => setCell(r.key, { rate_per_gram: n(v) })} /> },
     { title: "Gross Wt*", width: 90, onCell: wCell, render: (_v: unknown, r: Row) => <InputNumber min={r.tagged_g_wt} step={0.001} disabled={byPiece(r)} style={{ width: 82 }} value={r.gross_wt} onChange={(v) => setCell(r.key, { gross_wt: n(v) })} /> },
     { title: "Net Wt", width: 90, onCell: wCell, render: (_v: unknown, r: Row) => <InputNumber min={0} step={0.001} disabled={byPiece(r)} style={{ width: 82 }} value={r.net_wt} onChange={(v) => setCell(r.key, { net_wt: n(v) })} /> },
-    { title: "Purity%*", width: 80, onCell: wCell, render: (_v: unknown, r: Row) => <InputNumber min={0} max={100} disabled={byPiece(r) || isLocked(r, "purity")} style={{ width: 72 }} value={r.purity} onChange={(v) => setCell(r.key, { purity: n(v) })} /> },
+    { title: "Purity%*", width: 80, onCell: wCell, render: (_v: unknown, r: Row) => (
+      <div>
+        <InputNumber min={0} max={100} disabled={byPiece(r) || isLocked(r, "purity")} style={{ width: 72 }} value={r.purity} onChange={(v) => setCell(r.key, { purity: n(v) })} />
+        {/* Owner 2026-12-12: a purity correction keeps the purchase figures at the billed purity. */}
+        {(isPurityCorrection(r) || r.billed_purity !== null) && (
+          <Tooltip title="Purity correction: the purchase figures (Pure Wt, settlement, dealer balance) stay at the billed purity; the pieces still in stock take the new purity, sold pieces and Tag Numbers do not change.">
+            <div style={{ fontSize: 11, color: "#A9822F" }}>Billed {calculationPurity(r)}</div>
+          </Tooltip>
+        )}
+      </div>
+    ) },
     { title: "Misc Cost", width: 84, onCell: wCell, render: (_v: unknown, r: Row) => <InputNumber min={0} disabled={byPiece(r)} style={{ width: 76 }} value={r.misc_cost} onChange={(v) => setCell(r.key, { misc_cost: n(v) })} /> },
     { title: "Calc Type", width: 110, onCell: wCell, render: (_v: unknown, r: Row) => <Select style={{ width: 104 }} disabled={byPiece(r)} value={r.calc_type} options={["Wastage", "Touch in %", "Both"].map((x) => ({ value: x, label: x }))} onChange={(v) => setCell(r.key, { calc_type: v })} /> },
     { title: "Wastage", width: 80, onCell: wCell, render: (_v: unknown, r: Row) => <InputNumber min={0} disabled={wstDisabled(r)} style={{ width: 72 }} value={r.wastage} onChange={(v) => setCell(r.key, { wastage: n(v) })} /> },
@@ -716,7 +732,7 @@ export function PurchaseFormPage() {
       {mode === "amend" && (
         <Alert type="warning" showIcon icon={<LockOutlined />} style={{ marginBottom: 14 }}
           message={`Controlled amendment · ${postedLine}`}
-          description="Every change is recorded field-by-field with your reason. Purchase ID and Product Type cannot change. On lines with tagged pieces, Category, Subcategory, Purity and Transaction Type are locked, Qty and Gross Wt cannot go below what is already tagged, and the line cannot be removed. Dealer, Invoice No and Section changes (and the Piece Rate of a Piece line) are carried to the tagged items." />
+          description="Every change is recorded field-by-field with your reason. Purchase ID and Product Type cannot change. On lines with tagged pieces, Category, Subcategory and Transaction Type are locked (a Purity change is a correction: the purchase figures and dealer balance stay at the billed purity, the pieces in stock take the new one), Qty and Gross Wt cannot go below what is already tagged, and the line cannot be removed. Dealer, Invoice No and Section changes (and the Piece Rate of a Piece line) are carried to the tagged items." />
       )}
       {mode === "draft" && (
         <Alert type="info" showIcon style={{ marginBottom: 14 }}
