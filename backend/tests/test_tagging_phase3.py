@@ -262,7 +262,7 @@ async def test_multi_tag_over_the_pending_count_or_weight_tags_nothing(client, a
     too_many = await _tag(client, h, _body(p, [{"gross_wt": "1", "sale_mc": "8"} for _ in range(5)]))
     assert too_many.status_code == 409, too_many.text
     too_heavy = await _tag(client, h, _body(p, [{"gross_wt": "10.001", "sale_mc": "8"} for _ in range(4)]))
-    assert too_heavy.status_code in (409, 422), too_heavy.text
+    assert too_heavy.status_code == 409 and too_heavy.json()["code"] == "tag_weight_exceeded", too_heavy.text
     st = (await client.get(f"/api/inventory/receipt/{p['receipt_no']}", headers=h)).json()
     assert st["tagged_qty"] == 0 and st["pending_g_wt"] == "40.000"
 
@@ -275,7 +275,9 @@ async def test_multi_tag_retry_with_the_same_key_creates_nothing_more(client, ad
     key = f"test-{uuid.uuid4().hex}"
     first = await _tag(client, h, body, key)
     again = await _tag(client, h, body, key)
-    assert first.status_code == 201 and again.status_code in (200, 201), again.text
+    # A retry returns the original result: same status and body, marked as a replay.
+    assert first.status_code == 201 and again.status_code == 201, again.text
+    assert again.headers.get("Idempotent-Replayed") == "true" and "Idempotent-Replayed" not in first.headers
     assert [x["id"] for x in again.json()["created"]] == [x["id"] for x in first.json()["created"]]
     st = (await client.get(f"/api/inventory/receipt/{p['receipt_no']}", headers=h)).json()
     assert st["tagged_qty"] == 3

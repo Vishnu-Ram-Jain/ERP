@@ -56,7 +56,10 @@ Architecture details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Database: [d
 - `master`: GitHub's original README-only commit `8c36469`. It is **not** the code baseline yet. Do not push to it.
 - `feature/purchase-settlement-manual-qa`: the **shared development (integration) branch**. It holds the full project and the
   Purchase settlement implementation (`d949667`). Branch from it and target pull requests at it.
-- Feature branches: `feature/<topic>`, `fix/<topic>`, `docs/<topic>`. One concern per branch.
+- Feature branches: `feature/<topic>`, `fix/<topic>`, `docs/<topic>`, `chore/<topic>`. **Branch by functional scope**
+  (owner 2026-12-12): a new branch only for a major module, a substantial feature, broad infrastructure or a hotfix;
+  small related changes, fixes, tests and docs go on the active branch they belong to, as separate logical commits.
+  One PR per coherent feature or batch. Migrations are coordinated so there is one head.
 
 Workflow details: [docs/DEVELOPMENT_WORKFLOW.md](docs/DEVELOPMENT_WORKFLOW.md).
 
@@ -215,5 +218,12 @@ Test by risk, and never run the same suite twice on the same code.
   before a pull request is opened or merged, and after a merge that resolved conflicts in code.
 - **Documentation-only changes** need no application tests.
 - **Servers.** Do not restart or rebuild the API or frontend between checks unless the code they serve changed.
-- **Never remove a test** without owner approval. Critical financial, inventory, security, migration and
-  concurrency coverage is always kept.
+- **CI** (GitHub Actions, [DEVELOPMENT_WORKFLOW.md §8](docs/DEVELOPMENT_WORKFLOW.md)) is the release-level regression:
+  a green run on a commit is that commit's full result; do not repeat it locally.
+- **Low-risk test maintenance** may be done without asking each time: removing confirmed exact duplicates or unused
+  helpers, parametrising repetitive tests, consolidating identical scenarios at the same layer, cheaper setup, shared
+  helpers, exact assertions. Removing unique or critical coverage, test-architecture changes, new dependencies and
+  parallel test runs need the owner's approval. The protected coverage list is in
+  [TESTING_AND_QA.md §9](docs/TESTING_AND_QA.md); that coverage is always kept. Never delete a failing test, weaken
+  isolation, or replace an integration test with mocks for speed. Add no dependency without approval.
+- **Reports are concise**: what changed, exact test counts with the commit, CI result, what was not verified.

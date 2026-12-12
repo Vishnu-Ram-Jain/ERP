@@ -14,16 +14,15 @@ How work is done on Silvix, by people and by Claude Code sessions. The short ver
 | 6 | Separate implemented from pending | Never redo finished work; never assume a pending item is done |
 | 7 | Do not rely on old conversations | Everything needed must be in the repository. If it is not, ask the owner, then write it down |
 | 8 | Get approval | The owner approves any change to calculations, accounting, tax, rounding, ledger, permissions or schema **before** implementation (plan with worked example first) |
-| 9 | Work on a feature branch | One concern per branch, created from the integration branch |
+| 9 | Work on a branch | One coherent feature or batch of related changes per branch (§2), from the latest integration branch |
 | 10 | Open a pull request | Into the integration branch, with tests, docs and an exact report; the owner merges |
 
-## 2. Branches (actual situation, 2026-12-05)
+## 2. Branches (2026-12-12)
 
 | Branch | Role |
 |---|---|
 | `master` | GitHub's initial README-only commit (`8c36469`). **Not** the code baseline. Do not push to it or base work on it. It may later become the stable branch; that is the owner's decision |
 | `feature/purchase-settlement-manual-qa` | **The integration branch.** The whole project plus the purchase settlement work (`d949667`). Base all work on it and target all pull requests at it |
-| `docs/complete-project-context` | This documentation (pull request into the integration branch) |
 
 There is **no** `main` or `develop` branch. Do not create one without the owner's agreement.
 
@@ -36,7 +35,27 @@ force-push, and never rewrite published history.
 - `feature/<topic>`: new functionality (e.g. `feature/dealer-transaction-screen`)
 - `fix/<topic>`: a bug fix
 - `docs/<topic>`: documentation only
-- `chore/<topic>`: tooling, dependencies
+- `chore/<topic>`: tooling, dependencies, test infrastructure
+
+### When to create a branch (owner instruction 2026-12-12)
+
+Branches follow functional scope, not tracking IDs. This supersedes the earlier "one concern per branch" rule.
+
+- **A new branch** is for a major business module, a substantial independent feature, significant architectural
+  refactoring, broad technical infrastructure, work that genuinely needs isolation, or an urgent hotfix.
+- **No new branch** for a minor UI or wording change, a field default, a column order, a minor validation, a related
+  bug fix, a test change, a documentation update or a separate ERP-DEV ID. Put it on the active branch it belongs to.
+  Several small independent improvements requested together go on one general improvements branch.
+- Before creating a branch, check whether an active branch can take the work safely. Never put work on an unrelated
+  or already approved release branch just to save a branch.
+- A migration does not by itself need its own branch (see §7 for coordination).
+- Start each branch from the latest integration branch and keep it short-lived.
+
+### Worktrees
+
+Use a separate Git worktree only when two pieces of work really run in parallel. After a merge, list the merged
+branches and unused worktrees and propose their cleanup. Deleting any branch, local or remote, needs the owner's
+approval.
 
 ### Life of a change
 
@@ -57,13 +76,18 @@ rebase of anything already pushed).
 - **Stage by explicit path.** Never `git add -A`, `git add .` or `git commit -a`. Some local-only folders are not
   git-ignored ([LOCAL_DEVELOPMENT_SETUP.md §7](LOCAL_DEVELOPMENT_SETUP.md#7-things-that-must-stay-local)).
 - Review `git diff --cached --stat` and `git diff --cached` before every commit.
-- One logical change per commit. Messages follow the existing style: `feat(purchases): …`, `fix(inventory): …`,
+- One logical change per commit. Within a branch, separate commits tell the requirements apart (for example one per
+  ERP-DEV item). Messages follow the existing style: `feat(purchases): …`, `fix(inventory): …`,
   `docs: …`, `test(qa): …`, `chore(db): …`.
 - **Line endings are mixed** in this repository (some files CRLF, some LF). Keep each file's existing endings. Check with
   `git ls-files --eol <file>`, and run `git diff --check` before committing.
 - Claude Code sessions commit, push or open pull requests **only when the task explicitly asks for it**.
 
 ## 4. Pull requests
+
+Prefer one pull request per coherent feature or batch of related improvements: tests and documentation travel with
+the code they belong to. Avoid long stacks of dependent pull requests and parallel branches that change the same
+shared files. Keep each one reviewable, and never combine unrelated major modules in one pull request.
 
 Each pull request should contain:
 - what changed and why, with the owner decision it implements (link [DECISION_LOG.md](DECISION_LOG.md));
@@ -101,8 +125,13 @@ secrets; publishing anything under `backend/qa/reports/evidence/` or `backend/qa
   the repository.
 - Coordinate before touching the same area. Purchase calculation files (`purchases/service.py`, `lifecycle.py`,
   `pricing.py`, `purchaseRules.ts`, `PurchaseFormPage.tsx`) and migrations conflict easily.
-- **Migrations:** only one open pull request with a new migration at a time. If two branches each add one, the second
-  must re-point its `down_revision` to the new head after the first is merged, so there is always exactly one head.
+- **Migrations.** Before adding one: read the Alembic graph (`alembic heads`, `alembic history`), check the active
+  branches for competing migrations, and combine related schema changes in one migration where they belong together.
+  Keep one open pull request with a new migration at a time where possible. When two branches each added one, the
+  second either re-points its `down_revision` (only if that migration has never been applied to a database that must be
+  kept) or adds an empty merge revision, so the integration branch always has exactly one head. Never rewrite a
+  migration that has been applied to a kept database. Backup, rehearsal and reconciliation before migrating the
+  owner's database are unchanged ([DATABASE_AND_MIGRATIONS.md](DATABASE_AND_MIGRATIONS.md)).
 - Record every owner decision you receive in `DECISION_LOG.md`, so the other developer and future sessions see it.
 
 ## 8. Continuous integration (GitHub Actions)
@@ -123,3 +152,7 @@ included) and on every push to `feature/purchase-settlement-manual-qa`.
 - **Safety:** pip and npm downloads are cached. The workflow has read-only repository access and uses test values
   only (no secrets). It never deploys, migrates a real database or merges anything.
 - **Branch protection is not configured.** Making these checks required is a separate owner decision.
+- **Using CI results.** A green CI run on a commit is that commit's release-level regression result: quote it instead
+  of running the same full suites again locally. Local runs stay targeted ([TESTING_AND_QA.md §9](TESTING_AND_QA.md)).
+  A failing run is investigated and fixed at its cause; tests are never weakened and checks never disabled to make it
+  pass.

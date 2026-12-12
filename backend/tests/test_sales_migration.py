@@ -3,27 +3,18 @@
 Runs Alembic in a subprocess against a throw-away SQLite file of its own (never the test
 database and never a developer database).
 """
-import os
 import sqlite3
-import subprocess
-import sys
 import tempfile
 from pathlib import Path
 
 import pytest
 
-BACKEND = Path(__file__).resolve().parent.parent
+from tests.migration_db import alembic as _alembic, database_at
+
 BEFORE = "d2f7b4a9c1e6"
 THIS = "e3b9d5a7c2f4"
 NEW_TABLES = {"sales", "sale_items", "sale_events", "sale_payments", "old_silver_items",
               "customer_ledger_entries", "print_settings"}
-
-
-def _alembic(db: Path, *args: str) -> None:
-    env = {**os.environ, "DATABASE_URL": f"sqlite+aiosqlite:///{db}"}
-    r = subprocess.run([sys.executable, "-m", "alembic", *args], cwd=BACKEND, env=env,
-                       capture_output=True, text=True, timeout=300)
-    assert r.returncode == 0, r.stderr[-3000:]
 
 
 def _tables(con) -> set[str]:
@@ -38,7 +29,7 @@ def _columns(con, table) -> set[str]:
 async def test_upgrade_downgrade_upgrade():
     with tempfile.TemporaryDirectory() as tmp:
         db = Path(tmp) / "mig.db"
-        _alembic(db, "upgrade", BEFORE)
+        database_at(BEFORE, db)
         con = sqlite3.connect(db)
         assert not (NEW_TABLES & _tables(con)) and "gstin" not in _columns(con, "customers")
         con.close()

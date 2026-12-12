@@ -7,7 +7,7 @@ import sqlite3
 import tempfile
 from pathlib import Path
 
-from tests.test_receipt_migration import _alembic, _insert
+from tests.migration_db import alembic as _alembic, database_at, insert as _insert
 
 BEFORE = "c9e5a1f3d7b2"
 THIS = "a4c8e2f6b9d1"
@@ -23,7 +23,7 @@ def _cols(db: Path) -> set[str]:
 def test_upgrade_downgrade_upgrade():
     with tempfile.TemporaryDirectory() as tmp:
         db = Path(tmp) / "mig.db"
-        _alembic(db, "upgrade", BEFORE)
+        database_at(BEFORE, db)
         con = sqlite3.connect(db)
         branch = _insert(con, "branches", code="M", name="Manikonda")
         dealer = _insert(con, "dealers", name="Mig Dealer", short_code="MIG", unique_id="MIG-P1", is_deleted=0)

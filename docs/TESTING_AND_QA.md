@@ -21,6 +21,7 @@ data. Commands are in [LOCAL_DEVELOPMENT_SETUP.md §6](LOCAL_DEVELOPMENT_SETUP.m
 | **Sales Stage 3** (`feature/sales-core`, 2026-12-11, merged as PR #11) | Baseline (Stage 2) 799 passed, 1 skipped; 201. After Stage 3: backend **830 passed, 1 skipped** (new `test_sales.py` 30 tests, `test_sales_migration.py` 1; `test_list_filters_and_paging.py` updated: `status=sold` is now valid); frontend **209 passed** (new `saleRules.test.ts` 8); type-check + build pass; single head `e3b9d5a7c2f4`; `alembic check` clean; Final Amount checked for every paisa up to the cap on three subtotals, both supplies. Migration on a scratch copy of the owner's database: 7 new tables empty, every existing row identical (old columns compared), 14 pieces still `in_stock`; the copy's Tax Master has exactly one CGST / SGST "Sale" and one IGST "Sale_Others" row, and Silver has the Receipt HSN 711311. Manual check on that copy (API and browser): calculated coin 156.84/g × 10 g = 1,568.40, bill 2 % discount 37.37, GST 27.47 + 27.47, total 1,885.97, exchange 602.88, due 783.09 (browser preview identical to the server); Final Amount 400 inter-state, IGST 11.65; dealer bill moved the dealer balance by the 312.00 due; cancel after delivery with refund (balance back to 0, pieces sellable again, asset history Sold / Returned to stock), cancel keeping 100.00 as dealer credit; A4 and A5 print with CANCELLED mark; print settings saved (version 1) | — |
 | **Sales Stage 3, owner feedback** (2026-12-12, decisions A–G and small fixes, merged as PR #11) | Before: 830 passed, 1 skipped; 209. After: backend **841 passed, 1 skipped** (new `test_piece_charges.py` 7 tests, `test_sales.py` 3 (excess paid out, due date, customer financials), `test_inventory_cost_migration.py` 1; `test_sales_migration.py` extended; inventory and dashboard tests updated as on Stage 2; the weight-piece edit refusal no longer says "bought at a Piece Rate"); frontend **217 passed** (`pieceCharges.test.ts`, `assetCompare.test.ts`, due-date rules in `saleRules.test.ts`, `assetEdit.test.ts` updated); type-check + build pass; single head `e3b9d5a7c2f4`; `alembic check` clean. Scratch copy of the owner's database rebuilt and migrated to head: 14 pieces got Sale MC Type / Sale Wastage copied; purchases, lines, dealers and the dealer ledger identical to the copy; existing pieces' purchase MC / wastage unchanged. API check: excess 6,351.00 paid out by UPI (no credit), refused without a mode; due date refused when missing and before the bill date, saved 11-01-2027; cancel refused until the payout is confirmed paid back, then recorded; customer financials 2 bills / 721.00 / Txn −6,251.00 → after cancel 1 / 412.00 / 100.00, Debit 312.00. Browser check: tagging (10 g → Total P.MC 20.00, Purchase Value 1,620.00, Rate/g 160.00), asset Purchase vs Sale, Add Sale (no Item Type, excess choice, Due Date default), bill view Due Date, A4 portrait invoice with Due Date | — |
 | **Integration branch after PRs #8–#11** (`e60353d` = merged `d712362`, 2026-12-12) | Backend **858 passed, 1 skipped** (5 min 13 s; new `test_purchase_purity_costing.py`, `test_sales_purity_correction.py`); frontend **221 passed** (10 s); type-check + build pass (19 s); single head `b5d7f9a1c3e6`; `alembic check` clean; upgrade / downgrade / upgrade reconciled on a scratch copy of the owner's database |
+| **Test optimisation** (`chore/development-optimization`, 2026-12-12, uncommitted at the time) | Backend **858 passed, 1 skipped** in 4 min 45 s (pytest 279.9 s, was 313.5 s; §11); no frontend change (CI on `56fa370`: 221 passed, build passed) |
 | **Owner's manual test of the settlement rules** | **Pending** | Checklist: [PURCHASE_MODULE.md §12](PURCHASE_MODULE.md#12-manual-testing-checklist) |
 
 The skipped backend test is `test_inventory_void_concurrency.py::test_postgres_cancel_refuses_when_a_lock_skipping_void_commits_mid_cancel`,
@@ -32,11 +33,15 @@ which needs PostgreSQL (§4). Any other skip or failure is new and must be inves
   separate unit and integration folders. Most tests are **API-level integration tests** that call the real FastAPI app
   through `httpx` (fixture `client`) and sign in as the seeded admin (fixture `admin_token`). A few call service functions
   directly.
+- **`admin_token`** comes from one real login per session, reused by every test that only acts as the admin, and
+  renewed after half the token lifetime (2026-12-12). Every other user logs in inside its own test, and the
+  authentication and RBAC tests call `/api/auth/login` themselves.
 - **Isolation (`conftest.py`):** before the app is imported, `DATABASE_URL` is pointed at a **new temporary SQLite file**, and
   `STORAGE_DIR` at a temporary folder. The schema is created and the seed run once per session. The run **aborts** if the
   resolved database is `backend/silvix.db`. Your development database and uploads are never touched.
 - **Helpers:** `_idem.py` (a fresh `Idempotency-Key` per tagging call), `_nontag.py` (valid Non-Tag Entry references),
-  `_required.py` (mandatory master fields), `_pg_target.py` (PostgreSQL safety gate).
+  `_required.py` (mandatory master fields), `_pg_target.py` (PostgreSQL safety gate), `migration_db.py` (Alembic runs
+  and per-test scratch databases for the migration tests, see §5).
 - **Coverage map:** which test file covers which rule is listed per rule in [BUSINESS_RULES.md](BUSINESS_RULES.md), and for
   purchases in [PURCHASE_MODULE.md §11](PURCHASE_MODULE.md#11-tests).
 - **Concurrency tests** (`test_purchase_concurrency.py`, `test_inventory_void_concurrency.py`, the race tests in
@@ -79,6 +84,12 @@ For a new migration ([DATABASE_AND_MIGRATIONS.md §8](DATABASE_AND_MIGRATIONS.md
    totals, ledger sums per dealer, payments and every copied reference; upgrade → downgrade → upgrade again; `PRAGMA
    integrity_check` and `foreign_key_check`). `backend/tests/test_receipt_migration.py` runs `f6d2b8e4a7c1` up, down and up
    on its own temporary file inside the suite.
+
+**Migration tests in the suite** (`test_*migration*.py`, the migration tests in `test_customer_mobile.py`) start from
+`tests/migration_db.database_at(revision, path)`: each test gets its own copy of a template database. The templates
+are built once per session, by a real `alembic upgrade` of an empty file through `TEMPLATE_REVISIONS` (oldest first)
+in one Alembic subprocess. Each test then runs its own upgrade, downgrade and upgrade again in subprocesses. A new
+migration test that starts from another revision adds it to `TEMPLATE_REVISIONS`.
 
 **Reconciliation of 2026-12-09 (`e5c1a7d3f9b2` Round Off sign, `f6d2b8e4a7c1` Receipt No).** Run on a copy of a scratch QA
 database plus synthetic rows covering: settlement-rule and historical purchases, three financial years, posting order
@@ -145,7 +156,22 @@ the same commit instead of running it again.
 | Integration checkpoint (before opening or merging a PR, after a merge that resolved code conflicts) | Full backend suite, `npm test`, `npm run build` |
 
 `npm run build` already runs the TypeScript check (`tsc --noEmit`), so a separate type-check is not needed.
-Do not restart the API or the frontend between checks unless the code they serve has changed.
+Do not restart the API or the frontend between checks unless the code they serve has changed. A green CI run on a
+commit counts as its integration checkpoint result. Before adding a test, check whether an existing test can be
+extended or parametrised. Batch related changes before testing.
+
+**Low-risk maintenance (no separate approval needed, owner 2026-12-12):** remove confirmed exact duplicates and unused
+helpers or fixtures; consolidate tests of an identical scenario at the same layer; parametrise repetitive tests;
+remove tests of functionality whose removal is a documented owner decision; make setup cheaper, create less test data,
+drop redundant requests; move genuinely shared helpers into common modules; make assertions exact. Do not force
+deletions to lower the count, and keep opposite-outcome, boundary and negative cases even when their setup looks alike.
+The same rule tested at another layer (frontend mirror, service, API) is not duplication.
+
+**Protected coverage (never removed or weakened without the owner's approval):** purchase and sales calculations;
+dealer and customer ledgers; GST, discounts and rounding; Purchase Value allocation; inventory quantities and weights;
+Tag Number generation and immutability; purchase amendments; payments, refunds and settlements; sale edit and
+cancellation; restoring the original inventory; authentication and RBAC; cost visibility; migrations; audit history;
+regression tests of past bugs; concurrency; idempotency; atomic transactions and rollback; boundary and negative cases.
 
 ## 10. Test suite audit — baseline 2026-12-12
 
@@ -182,8 +208,8 @@ over 1 s). By file: `test_sales.py` 14.8 s, `test_purchase_amendment_validation.
 
 **Obsolete or superseded.** `test_inventory.py::test_create_inventory_computes_weights` still sends an H/M charge
 on a direct entry and expects `hm_with_tax` 53.10. Decision G (2026-12-12) removed H/M from Non-Tag Entry, but only
-on the screen: the API still accepts it. The owner must decide whether the backend should also ignore H/M on direct
-entries (a business change) or keep this test as a check of the API's older behaviour. The other H/M tests already
+on the screen: the API still accepts it. *Resolved 2026-12-12 (owner approval): a direct entry now ignores H/M and
+stores 0, and that test (and `test_money_rounding.py::test_non_tag_money_inputs_are_normalised`) checks it.* The other H/M tests already
 check the new rule.
 
 **Weak assertions.**
@@ -204,7 +230,9 @@ check the new rule.
 3. Migration tests check one revision at a time. Upgrading the owner's current revision to the head is checked only
    by the manual reconciliation on a scratch copy.
 
-**Recommendations, for approval, in order of gain over risk.** None of them removes coverage.
+**Recommendations, for approval, in order of gain over risk.** None of them removes coverage. Status after the
+optimisation of 2026-12-12 (§11): 1, 2, 3 and 4 done; 5 partly done (migration helpers); 6 assessed in §12 and
+kept in the backlog.
 1. Make the admin token session-scoped: tokens last 60 minutes, and no test changes the admin's login. Expected
    saving about 40 s (about 13 %).
 2. Migrate one template database per session for the migration tests, and copy it for each test. About 20 s.
@@ -214,3 +242,67 @@ check the new rule.
 6. Before any parallel run: give each worker its own database file and seed. `pytest-xdist` is not added now.
 
 Expected result of 1–2: about 5 min 20 s → about 4 min 20 s.
+
+## 11. Test optimisation results (2026-12-12, branch `chore/development-optimization`)
+
+Same Mac, one process, `pytest -q -p no:cacheprovider --durations=0`, compared with the §10 baseline (`e60353d`).
+In this run the owner's API and frontend dev servers were running; in the baseline they were not confirmed to be.
+
+| | Baseline (`e60353d`) | After | Change |
+|---|---|---|---|
+| Backend result | 858 passed, 1 skipped | 858 passed, 1 skipped | No test added or removed |
+| pytest time | 313.5 s | 279.9 s | −33.6 s (−10.7 %) |
+| Wall time | 5 min 19 s | 4 min 45 s | −34 s |
+| Fixture setup (sum) | 53 s | 3.6 s | −49 s |
+| Test bodies (sum) | 255 s | 271.7 s | +17 s (no test body changed except the 4 assertions; most likely machine load) |
+| Migration tests (7, call + setup) | ≈ 37 s | 24.7 s | −12 s |
+| Frontend | 221 passed, 10 s; build 19 s | unchanged (no frontend change; CI on `56fa370`: 221 passed, build passed) | — |
+
+Targeted before/after pairs (each run twice, same conditions):
+- Sales, dealer ledger, Phase 3 tagging and purchases (76 tests): 29.6 / 30.2 s → 28.3 / 28.2 s (one login per test removed).
+- The 5 files with migration tests (32 tests): 37.9 / 38.1 s → 27.0 / 26.5 s (templates and token).
+
+What changed:
+1. `admin_token`: one real login per session, renewed after half the token lifetime (§2).
+2. Migration tests: per-test copies of template databases built once (`tests/migration_db.py`, §5). The helpers
+   `_alembic` and `_insert` that three files imported from `test_receipt_migration.py`, and the two other copies of
+   `_alembic`, are now in that module.
+3. Exact assertions: a sold piece's edit and void → 409 with the exact message; a too-heavy multi-tag → 409
+   `tag_weight_exceeded`; a tagging retry → 201 (the original status) with `Idempotent-Replayed: true`, which the first
+   call does not carry; a path-like document id → 404 (the encoded slashes are decoded before routing, so no route
+   matches). No API inconsistency was found.
+
+No test was removed, merged or parametrised: the audit found no exact duplicate, and the two near-similar pairs test
+opposite outcomes. Afterwards, on the owner's approval, a direct entry ignores H/M (decision G): the H/M assertions
+of `test_create_inventory_computes_weights` and `test_non_tag_money_inputs_are_normalised` now expect 0, and the
+inventory, tagging, edit and H/M test files pass (181 passed, 1 skipped).
+
+Remaining opportunities: the seven migration tests still start 2–3 Alembic subprocesses each (≈ 1.2 s per process
+start); `test_list_filters_and_paging::…beyond_2000` creates 2,000+ rows (3 s); 38 files still import helpers from
+other test files (move them into `tests/_*.py` modules when those files are next changed); parallel runs (§12).
+
+## 12. Parallel testing assessment (2026-12-12, recommendation only)
+
+`pytest-xdist` is not installed and not proposed for now. What a parallel run would need:
+
+- **Database isolation.** All tests share one SQLite file with a fixed name (`<TMPDIR>/silvix_test.db`, removed and
+  rebuilt at start by `conftest.py`). Two workers would delete and overwrite each other's database. Each worker needs
+  its own file (for example suffixed with `PYTEST_XDIST_WORKER`), its own `create_all` and its own seed. The optional
+  PostgreSQL run would need one database per worker, or stays serial.
+- **Shared rows.** Some tests change shared master rows for a moment (a sale tax made inactive, a day's silver rate
+  inserted) or depend on shop-wide counters (Receipt No, Bill No). That is safe inside one process but not across
+  workers on one database. Per-worker databases remove the problem.
+- **Global state.** Per process only: the cached admin token, the migration template folder (`mkdtemp`) and the
+  upload folder (`mkdtemp`). None is shared between processes.
+- **Fixture dependencies.** `_prepare_db` (session, autouse) and the session event loop work per worker unchanged.
+  No test depends on another test's order.
+- **Timing-sensitive tests.** The concurrency races (`test_purchase_concurrency.py`, `test_inventory_void_concurrency.py`,
+  `test_daily_base_rate.py` with separate processes) may run slower or flake under CPU contention. Run them in one
+  worker group (`--dist loadgroup`) or serially.
+- **Expected benefit.** The Mac has 8 logical cores (4 performance cores). With 4 workers the suite could take about
+  1.5–2 minutes instead of about 5, plus a few seconds of schema and seed per worker. Measure before adopting.
+
+Owner decision 2026-12-12: not now; revisit when test time becomes a real bottleneck in development or CI. Proposal
+for that time (needs the owner's approval: a new dependency and a test-architecture change): add `pytest-xdist`
+to the development requirements, give each worker its own SQLite file, keep the concurrency files in one group, run
+the suite three times with `-n 4` to check for flakiness, and keep CI serial until the results are stable.

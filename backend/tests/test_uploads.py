@@ -245,9 +245,10 @@ async def test_path_traversal_is_impossible(client, admin_token):
         await s.execute(update(Employee).where(Employee.id == emp["id"]).values(photo_path="../../app/main.py"))
         await s.commit()
     assert (await client.get(f"/api/employees/{emp['id']}/photo", headers=h)).status_code == 404
-    # path-like ids in the URL are rejected by the router
+    # path-like ids in the URL never reach a handler: the encoded slashes are decoded before
+    # routing, so the path matches no route (404) and no file is served
     r = await client.get(f"/api/employees/{emp['id']}/documents/..%2F..%2Fmain/file", headers=h)
-    assert r.status_code in (404, 422)
+    assert r.status_code == 404, r.text
 
 
 # 9 + 10. Document retrieval authorisation ------------------------------------------

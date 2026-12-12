@@ -1,6 +1,6 @@
 # Project Status
 
-**As of 2026-12-09**: PRs #2–#6 merged into the integration branch `feature/purchase-settlement-manual-qa` (at `5b7671b`, PR #6); the owner's database migrated to its head. Update this file in every pull
+**As of 2026-12-12**: PRs #2–#13 merged into the integration branch `feature/purchase-settlement-manual-qa` (Sales core PR #11, CI PR #13 at `56fa370`); the owner's database migrated to the head `b5d7f9a1c3e6`. Update this file in every pull
 request that changes the status of anything below.
 
 Labels: **Implemented** (code + automated tests) · **Manually verified** (the owner tested it by hand and said so) ·
@@ -14,7 +14,7 @@ Labels: **Implemented** (code + automated tests) · **Manually verified** (the o
 | Integration branch | `feature/purchase-settlement-manual-qa`. 2026-12-12: PRs #8–#11 merged with merge commits, in order #8 Dealer Transaction purity default (`3a82cec`), #9 purity correction (`f478d50`), #10 inventory Purchase Value and selling price (`dfb66df`), #11 Sales core (`d712362`); code tested at `e60353d` (identical tree to `d712362`). Earlier: PRs #2–#7 merged 2026-12-08/09 |
 | `master` | README-only initial commit `8c36469` (not the code baseline) |
 | Alembic head | `b5d7f9a1c3e6` (single head; merge revisions `f1a3c5e7b9d2` and `b5d7f9a1c3e6` join `a4c8e2f6b9d1`, `d2f7b4a9c1e6` and `e3b9d5a7c2f4`) |
-| Owner's `silvix.db` | At **`c9e5a1f3d7b2`** (Dealer Transactions, migrated 2026-12-09 on the owner's approval, after a verified backup `backups/silvix-before-dealer-transactions-20261209-193732.db` (identical to the live database); reconciliation passed: all 33 existing tables identical, the 3 new tables empty, dealer balances unchanged, integrity and foreign keys clean, `alembic check` clean; then `python -m app.seed` added only the 4 `dealer_transaction:*` permissions (32 → 36), users and grants unchanged). The owner's main working folder runs the integration branch. Before that at `b8d4f0e2c6a3` (Phase 3 migrations `a7c3e9d1b5f2` and `b8d4f0e2c6a3` applied 2026-12-09 on the owner's approval, after a verified backup `backups/silvix-before-phase3-20261209-135113.db` (contents equal to the original, restore tested) and with a reconciliation that passed: every pre-existing table's rows identical, purchase totals, payments, ledger and dealer balances and Tag Numbers unchanged, integrity and foreign keys clean, 2 mobiles normalised, 4 pieces Sale MC 0 → "Not Set"). Before that at `f6d2b8e4a7c1` (migrated 2026-12-09 on the owner's approval, after a reconciliation on a copy passed 34 of 34 checks and a verified backup `backups/silvix-before-phase2-20261209-081940.db`). Its 2 posted purchases were renumbered M2627RMO0001/0002 → Y2627AMA0001/0002 (old numbers kept in `original_receipt_no`); totals, payments and the dealer ledger values are unchanged. |
+| Owner's `silvix.db` | At **`b5d7f9a1c3e6`** (Purity correction, Purchase Value and selling price, Sales core; migrated 2026-12-12 on the owner's approval, after a verified backup `backups/silvix-before-sales-20261212-084800.db` (integrity ok, identical to the live database) and a rehearsal on a copy with identical results. Reconciliation passed: every existing row unchanged apart from the revision row; 7 new tables and the new columns added; the seed added only 7 permissions (36 → 43; `print_settings:manage`, `sale:cancel`, `sale:collect`, `sale:create`, `sale:edit`, `sale:read`, `sale:view_cost`), users unchanged; dealer balance unchanged; Purchase Value allocated to all 14 live pieces (0 Not Available), Sale Rate copied from their Piece Rate (no Piece-line pieces, so none Not Set); integrity and foreign keys clean; `alembic check` clean). Before that at `c9e5a1f3d7b2` (Dealer Transactions, migrated 2026-12-09 on the owner's approval, after a verified backup `backups/silvix-before-dealer-transactions-20261209-193732.db` (identical to the live database); reconciliation passed: all 33 existing tables identical, the 3 new tables empty, dealer balances unchanged, integrity and foreign keys clean, `alembic check` clean; then `python -m app.seed` added only the 4 `dealer_transaction:*` permissions (32 → 36), users and grants unchanged). The owner's main working folder runs the integration branch. Before that at `b8d4f0e2c6a3` (Phase 3 migrations `a7c3e9d1b5f2` and `b8d4f0e2c6a3` applied 2026-12-09 on the owner's approval, after a verified backup `backups/silvix-before-phase3-20261209-135113.db` (contents equal to the original, restore tested) and with a reconciliation that passed: every pre-existing table's rows identical, purchase totals, payments, ledger and dealer balances and Tag Numbers unchanged, integrity and foreign keys clean, 2 mobiles normalised, 4 pieces Sale MC 0 → "Not Set"). Before that at `f6d2b8e4a7c1` (migrated 2026-12-09 on the owner's approval, after a reconciliation on a copy passed 34 of 34 checks and a verified backup `backups/silvix-before-phase2-20261209-081940.db`). Its 2 posted purchases were renumbered M2627RMO0001/0002 → Y2627AMA0001/0002 (old numbers kept in `original_receipt_no`); totals, payments and the dealer ledger values are unchanged. |
 | Not on GitHub, by owner decision | `.env`, `silvix.db` and backups, `backend/qa/reports/evidence/`, `backend/qa/dataset/`, `backend/tests/test_dataset_script.py`, uploads |
 | Published history | Rewritten before publication to exclude QA evidence; differs from the owner's older local `master` |
 
@@ -22,7 +22,7 @@ Labels: **Implemented** (code + automated tests) · **Manually verified** (the o
 
 | Area | Status | Owner sign-off |
 |---|---|---|
-| Auth (JWT + refresh), RBAC (37 permissions with `sale:view_cost` on the Sales Stage 2 branch, per-user grants), audit log | Implemented | Committed (no dated sign-off recorded) |
+| Auth (JWT + refresh), RBAC (43 permissions, per-user grants), audit log | Implemented | Committed (no dated sign-off recorded) |
 | Employees, Customers, Dealers (master data, codes, opening balances) | Implemented | Committed (no dated sign-off recorded) |
 | Product meta data (types, purities, categories, subcategories, sections, HSN, taxes, labels, specifications) | Implemented | Committed (no dated sign-off recorded) |
 | Silver rates: single 99.9 base rate, derived purities | Implemented | Approved for commit 2026-11-18 |
@@ -99,8 +99,19 @@ From the approved 2026-12-01 milestone ([history doc §12.1–12.3](history/ARCH
 - Excel "Download All" stops at 100,000 rows per file (narrow the filters beyond that). List state is kept per browser tab
   (`sessionStorage`), not per user.
 - Receipt numbering relies on the branch-row lock plus the unique index; a second branch would need a shop-wide lock.
-- No production deployment, backups, HTTPS or CI exist. The code runs on SQLite; PostgreSQL support is tested only by the
-  optional run.
+- No production deployment, backups or HTTPS exist. CI (GitHub Actions) runs the tests on pull requests and on the
+  integration branch (PR #13, 2026-12-12); branch protection is not configured. The code runs on SQLite; PostgreSQL
+  support is tested only by the optional run.
+
+### Technical findings to fix (tracked 2026-12-12; proposals need the owner's approval)
+
+| # | Finding | Proposed fix | Priority |
+|---|---|---|---|
+| T1 | Downgrading `e3b9d5a7c2f4` / `d2f7b4a9c1e6` leaves the `sale:edit` and `sale:view_cost` permission rows (schema and data unaffected; seen in the reconciliation) | A new, additive cleanup in the next migration that touches permissions, or extend the downgrade of a **not yet deployed** migration only; deployed migrations are not rewritten. Add an assertion to the migration test | Low: downgrades are rare and the rows grant nothing on an older code version |
+| T2 | PostgreSQL row-lock and concurrency behaviour has no verified coverage (the PostgreSQL test is skipped without a dedicated database) | Create a dedicated `silvix_test` PostgreSQL database (local or a CI service container) and run `test_purchase_concurrency` and the lock tests there, in CI when PostgreSQL is adopted | Medium; High before any PostgreSQL deployment |
+| T3 | Upgrading from an older deployed revision to the head has no automated test (only the manual rehearsal on a copy) | One migration test that builds a small populated database at a deployed revision (template `c9e5a1f3d7b2`) and upgrades it to the head, checking integrity, foreign keys and unchanged rows | Medium |
+| T4 | ~~Direct entry still accepted H/M~~ | **Closed 2026-12-12**: a direct entry ignores H/M and stores 0, like tagging; existing values kept; no migration; tests updated | — |
+| P1 | Parallel backend tests (`pytest-xdist`, one database per worker; [TESTING_AND_QA.md §12](TESTING_AND_QA.md)) | Not now (owner 2026-12-12); revisit when test time becomes a real bottleneck. Needs approval: new dependency | Backlog |
 - Old documents (`docs/history/`, QA/UAT reports, `backend/qa/`) describe earlier states; see the notes at their top.
 
 ## 7. Future scope (needs requirements and approval)

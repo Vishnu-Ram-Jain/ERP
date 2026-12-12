@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.test_receipt_migration import _alembic, _insert
+from tests.migration_db import alembic as _alembic, database_at, insert as _insert
 
 BEFORE = "c9e5a1f3d7b2"
 THIS = "d2f7b4a9c1e6"
@@ -79,7 +79,7 @@ def _money(v):
 
 
 def test_backfill_downgrade_and_upgrade_again(db):
-    _alembic(db, "upgrade", BEFORE)
+    database_at(BEFORE, db)
     ids = _seed(db)
     before = _state(db)
     assert not before["has_columns"]
@@ -114,7 +114,7 @@ def test_sale_charge_columns_copy_the_current_values(db):
     """Owner 2026-12-12 (decision E): the new Sale MC Type, Sale Wastage and Sale Wst Type start
     as copies of each piece's current MC Type, Wastage and Wst Type (unknown types fall back to
     /gm and %); the downgrade drops them again."""
-    _alembic(db, "upgrade", BEFORE)
+    database_at(BEFORE, db)
     con = sqlite3.connect(db)
     branch = _insert(con, "branches", code="M", name="Manikonda")
 
