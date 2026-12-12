@@ -28,6 +28,7 @@ inventory tagging** (Tag and Multi-tag), a read-only **dashboard summary**, audi
 editing** (ERP-DEV-033) and **Dealer Transactions** (settling dealer balances, ERP-DEV-034). Merged 2026-12-12: inventory Purchase Value
 and selling price (Sales Stage 2) and **Sales core** (Stage 3: bills, invoice printing, cancellation, customer ledger). Sold Items,
 Pending Payments, Collect Payment and dealer sale settlement (Stages 4–5) merged 2026-12-12 (PR #15) and released to `master` (PR #16).
+Sales enhancements ERP-DEV-065–076 released 2026-12-12 (PR #19, release PR #20).
 Purchase Return, Old Silver Process and many other screens are not built yet.
 Details: [docs/PROJECT_OVERVIEW.md](docs/PROJECT_OVERVIEW.md).
 
@@ -45,7 +46,7 @@ backend/app/core/        config, database, security (JWT), exceptions (error env
 backend/app/common/      money rounding, row locking, list-query engine, reference validation, UTC type
 backend/app/auth|rbac|audit/   login/refresh/me, roles+permissions, audit log
 backend/app/modules/<m>/ models.py · schemas.py · service.py · router.py  (purchases also: pricing.py, lifecycle.py)
-backend/alembic/versions/      migrations (single head: d8e2f4a6b1c3, sales enhancements; not yet applied to the owner's database)
+backend/alembic/versions/      migrations (single head: d8e2f4a6b1c3, sales enhancements; owner's database migrated 2026-12-12)
 frontend/src/core/       API client (JWT refresh), auth context, money helpers
 frontend/src/features/<m>/     pages + api.ts (TanStack Query hooks) + pure rule modules (unit-tested)
 ```
