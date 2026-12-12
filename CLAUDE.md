@@ -45,7 +45,7 @@ backend/app/core/        config, database, security (JWT), exceptions (error env
 backend/app/common/      money rounding, row locking, list-query engine, reference validation, UTC type
 backend/app/auth|rbac|audit/   login/refresh/me, roles+permissions, audit log
 backend/app/modules/<m>/ models.py · schemas.py · service.py · router.py  (purchases also: pricing.py, lifecycle.py)
-backend/alembic/versions/      migrations (single head: c3e7a9d5f1b4, dealer sale settlement)
+backend/alembic/versions/      migrations (single head: d8e2f4a6b1c3, sales enhancements; not yet applied to the owner's database)
 frontend/src/core/       API client (JWT refresh), auth context, money helpers
 frontend/src/features/<m>/     pages + api.ts (TanStack Query hooks) + pure rule modules (unit-tested)
 ```
@@ -62,6 +62,10 @@ Architecture details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Database: [d
   (owner 2026-12-12): a new branch only for a major module, a substantial feature, broad infrastructure or a hotfix;
   small related changes, fixes, tests and docs go on the active branch they belong to, as separate logical commits.
   One PR per coherent feature or batch. Migrations are coordinated so there is one head.
+- **Runtime isolation (ERP-DEV-079)**: a branch is not runtime isolation. Never let changes reload into an application
+  using the shop database. While the owner's app runs, develop schema / financial changes in one feature worktree; dev
+  and QA servers use scratch databases and their own ports (check both first); stopping the owner's app needs approval;
+  code and database revision are released together ([DEVELOPMENT_WORKFLOW.md §9](docs/DEVELOPMENT_WORKFLOW.md)).
 
 Workflow details: [docs/DEVELOPMENT_WORKFLOW.md](docs/DEVELOPMENT_WORKFLOW.md).
 
@@ -119,6 +123,12 @@ Workflow details: [docs/DEVELOPMENT_WORKFLOW.md](docs/DEVELOPMENT_WORKFLOW.md).
   out (Cash / UPI / Bank Transfer; confirmed paid back on cancel); an amount due needs a Due Date (default bill + 30);
   customer financials are calculated live; the invoice is portrait. Stage 5: a Receive Dealer Transaction settles
   dealer bills; `sales.dealer_settled` is backend-maintained; a settled bill cannot be cancelled or edited below it.
+  Enhancements (ERP-DEV-065–076, 2026-12-12): a Sale-Rate-0 piece is priced on **purity points** (purity + purchase
+  wastage % + Sale Wastage %; /gm, /pcs Sale Wastage stays weight); every bill names an **Employee**; a Bill % / Final
+  Amount discount is **shared over the lines** (`discount_type 'bill'`); Edit Bill can **add items** (today's rate, own
+  `silver_rate` per line); an **own-product exchange** puts the shop's sold piece back in stock with its Tag Number
+  (`old_silver_items.status 'restocked'`, source line `exchanged`); a Dealer Transaction row may carry its **own Silver
+  Rate**; Credit Days and Credit Date must agree on Credit purchases; auto Sale Wastage for Silver Articles at tagging.
 - **Customers**: mobile numbers are unique among non-deleted customers, compared in a normalised 10-digit form
   (`customers/mobile.py`, migration `a7c3e9d1b5f2`). Address is optional; Pincode is required.
 - **Wording**: the purchase number is shown to users as **Purchase ID** (column `receipt_no` and the API are unchanged).

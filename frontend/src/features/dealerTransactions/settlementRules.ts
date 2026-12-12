@@ -17,6 +17,8 @@ export interface Settle {
   value_by_metal: string;
   metal_by_metal: string;
   metal_by_money: string;
+  /** ERP-DEV-076: this row's own Silver Rate; blank = the transaction's conversion rate. */
+  rate?: string;
 }
 
 export const EMPTY_SETTLE: Settle = { value_by_money: "", value_by_metal: "", metal_by_metal: "", metal_by_money: "" };
@@ -117,14 +119,17 @@ export interface Needed {
   converts: boolean;
 }
 
-/** The money and pure metal a settlement needs, at rate R (null/invalid -> conversions count 0). */
+/** The money and pure metal a settlement needs: each row converts at its own Silver Rate, or at
+ *  the transaction's rate R when it has none (ERP-DEV-076; invalid -> conversions count 0). */
 export function needed(settles: Settle[], rate: string | null | undefined): Needed {
-  const r = paise(rate);
-  const ok = r > 0;
+  const header = paise(rate);
   let money = 0;
   let metal = 0;
   let conv = false;
   for (const s of settles) {
+    const own = paise(s.rate);
+    const r = own > 0 ? own : header;
+    const ok = r > 0;
     money += paise(s.value_by_money) || 0;
     metal += mg(s.metal_by_metal) || 0;
     const m = mg(s.metal_by_money) || 0;

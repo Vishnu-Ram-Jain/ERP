@@ -129,6 +129,11 @@ class ExchangeSummary(BaseModel):
     excess_credited: Decimal       # excess kept as the party's credit
     excess_paid_out: Decimal       # excess paid out (Cash / UPI / Bank Transfer)
     by_product: list[ProductRow]
+    # ERP-DEV-075: the shop's own sold pieces taken back (back in stock, not old silver). They are not in the
+    # old-silver figures above, but their value is part of applied + excess:
+    # value + own_product_value = applied + excess_credited + excess_paid_out.
+    own_product_entries: int = 0
+    own_product_value: Decimal = Decimal("0.00")
 
 
 class DashboardSummary(BaseModel):

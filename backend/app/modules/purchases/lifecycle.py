@@ -1201,6 +1201,36 @@ async def posted_state_problems(
     return problems
 
 
+def credit_terms(purchase: Purchase) -> tuple:
+    """The three credit fields, compared before and after a save (ERP-DEV-065)."""
+    return (purchase.business_model, purchase.cr_days, purchase.credit_date, purchase.transaction_date)
+
+
+def validate_credit_terms(purchase: Purchase, *, before: tuple | None = None) -> None:
+    """ERP-DEV-065 (owner 2026-12-12): on a Credit purchase, Credit Date = Transaction Date +
+    Credit Days, in calendar days; the Credit Date is never before the Transaction Date and
+    Credit Days is a whole number >= 0. Checked when a save sets or changes them (``before``
+    = the stored values on an edit or amendment), so an older purchase saved before the rule
+    is never recalculated and can be amended without touching its credit terms."""
+    if purchase.business_model != pricing.CREDIT:
+        return
+    if before is not None and credit_terms(purchase) == before:
+        return
+    days, credit, txn = int(purchase.cr_days or 0), purchase.credit_date, purchase.transaction_date
+    if days < 0:
+        raise ValidationError("Credit Days must be 0 or more.", details={"cr_days": "Must be 0 or more"})
+    if credit is None or txn is None:
+        return    # a draft may leave a date blank; posting requires both
+    if credit < txn:
+        raise ValidationError("The Credit Date cannot be before the Transaction Date.",
+                              details={"credit_date": "Cannot be before the Transaction Date"})
+    if (credit - txn).days != days:
+        raise ValidationError(
+            f"Credit Days ({days}) and the Credit Date ({credit:%d-%m-%Y}) disagree: the Transaction Date "
+            f"{txn:%d-%m-%Y} plus {days} day(s) is {txn + dt.timedelta(days=days):%d-%m-%Y}.",
+            details={"cr_days": "Must equal Credit Date minus Transaction Date"})
+
+
 def validate_pricing(purchase: Purchase, *, previous_adjust_type: str | None = None) -> None:
     """Every save (draft, amendment): each line uses only its Transaction Type's
     inputs, and the Txn Adjust Type is one offered for the Txn Type (a withdrawn type

@@ -318,3 +318,41 @@ async def test_business_model_does_not_change_any_figure(client, admin_token, ad
         figures.add((tuple(p[f] for f in FIGURES),
                      tuple(tuple(it[f] for f in LINE_FIGURES) for it in p["items"])))
     assert len(figures) == 1, figures
+
+
+# ------------------------------------------------------------------ ERP-DEV-065 credit terms
+async def test_credit_date_must_follow_from_credit_days(client, admin_token):
+    h = _h(admin_token)
+    c = await _ctx(client, h)
+    ok = await _create(client, h, payload(c, [piece_line(c)], business_model="Credit", cr_days=30,
+                                          credit_date="2027-01-11", transaction_date="2026-12-12"))
+    assert (ok["cr_days"], ok["credit_date"]) == (30, "2027-01-11")
+    for over, field in [({"cr_days": 29}, "cr_days"), ({"credit_date": "2026-12-11", "cr_days": 0}, "credit_date"),
+                        ({"cr_days": -1, "credit_date": "2026-12-11"}, "cr_days")]:
+        body = payload(c, [piece_line(c)], business_model="Credit", cr_days=30, credit_date="2027-01-11",
+                       transaction_date="2026-12-12")
+        body.update(over)
+        r = await client.post("/api/purchases", headers=h, json=body)
+        assert r.status_code == 422 and field in r.json()["details"], (over, r.text)
+    # A new Transaction Date must move the Credit Date with it.
+    r = await client.put(f"/api/purchases/{ok['id']}", headers=h, json=_resubmit(ok, transaction_date="2026-12-13", credit_date="2027-01-11"))
+    assert r.status_code == 422, r.text
+    r = await client.put(f"/api/purchases/{ok['id']}", headers=h,
+                         json=_resubmit(ok, transaction_date="2026-12-13", credit_date="2027-01-12"))
+    assert (r.json()["cr_days"], r.json()["credit_date"]) == (30, "2027-01-12")
+
+
+async def test_older_inconsistent_credit_terms_are_kept_until_changed(client, admin_token):
+    """A purchase saved before the rule keeps its values: an amendment that does not touch
+    them is accepted, nothing is recalculated."""
+    h = _h(admin_token)
+    c = await _ctx(client, h)
+    p = await _create(client, h, payload(c, [piece_line(c)], business_model="Credit", cr_days=0,
+                                         credit_date="2026-12-12", transaction_date="2026-12-12"))
+    async with engine.begin() as conn:     # as stored before ERP-DEV-065
+        await conn.execute(text("UPDATE purchases SET credit_date='2026-12-13' WHERE id=:i"), {"i": p["id"]})
+    posted = await _post(client, h, p["id"])
+    r = await client.put(f"/api/purchases/{p['id']}/amend", headers=h,
+                          json=_resubmit(posted, remark="checked", reason="Remark"))
+    assert r.status_code == 200, r.text
+    assert (r.json()["cr_days"], r.json()["credit_date"]) == (0, "2026-12-13")

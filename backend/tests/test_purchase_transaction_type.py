@@ -11,6 +11,7 @@ Purchases here are created under the settlement rules (2026-12-04): no line tax,
 Bill Value / Charges inputs; the default Txn Adjust Type is Pure Wt With Mc(Value). The
 settlement figures themselves are tested in tests/test_purchase_settlement.py.
 """
+import datetime as dt
 import uuid
 from decimal import Decimal
 
@@ -77,12 +78,21 @@ def piece_line(c, pcs=4, rate="250", **kw):
             "piece_rate_units": "flat", **kw}
 
 
+def credit_consistent(body: dict, header: dict) -> dict:
+    """ERP-DEV-065: a body whose Transaction Date or Credit Days were overridden without a
+    Credit Date gets the matching Credit Date (Transaction Date + Credit Days)."""
+    if "credit_date" not in header and ({"transaction_date", "cr_days"} & header.keys()) and body.get("transaction_date"):
+        day = dt.date.fromisoformat(body["transaction_date"]) + dt.timedelta(days=int(body.get("cr_days") or 0))
+        body["credit_date"] = day.isoformat()
+    return body
+
+
 def payload(c, lines, **hdr):
-    return {"invoice_no": f"TT-{uuid.uuid4().hex[:8]}", "dealer_id": c["dealer"], "product_type_id": c["silver"],
+    return credit_consistent({"invoice_no": f"TT-{uuid.uuid4().hex[:8]}", "dealer_id": c["dealer"], "product_type_id": c["silver"],
             "received_type": "Direct Purchase", "txn_type": "Metal",
             "txn_adjust_type": "Pure Wt With Mc(Value)",
             "business_model": "Credit", "cr_days": 0, "credit_date": "2026-11-20",
-            "transaction_date": "2026-11-20", "items": lines, **hdr}
+            "transaction_date": "2026-11-20", "items": lines, **hdr}, hdr)
 
 
 async def _create(client, h, body):
@@ -117,7 +127,7 @@ def _resubmit(detail, **header):
                               "remark"]},
     } for it in detail["items"]]
     body.update(header)
-    return body
+    return credit_consistent(body, header)
 
 
 def _money(v):

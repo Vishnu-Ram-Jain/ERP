@@ -37,21 +37,35 @@ Money 2 dp, weights 3 dp, ROUND_HALF_UP, rounded where each figure is produced.
 * **Fixed**: the piece's Sale Rate (weight piece) or Sale Piece Price (Piece line) > 0 is the whole Sale Value.
 * **Calculated** (weight piece with Sale Rate 0), from the bill's **Silver Rate** (99.9, default = the bill
   date's rate, never an older day's; editable):
-  * line rate = round2(Silver Rate × purity / 100)
-  * wastage g = Net × % / 100 (`%`) | Net × value (`/gm`) | value (`/pcs`), 3 dp
+  * **purity points** (ERP-DEV-068, 2026-12-12) = purity + purchase wastage (if %) + Sale Wastage (if %); no cap at 100
+  * line rate = round2(Silver Rate × purity points / 100)
+  * wastage g = 0 (`%`: already in the points, never weight too) | Net × value (`/gm`) | value (`/pcs`), 3 dp
   * metal = round2((Net + wastage g) × line rate)
   * Sale MC = round2(Sale MC × Net) (`/gm`) | Sale MC (`/pcs`) | round2(metal × % / 100) (`%`)
   * **Sale Value = metal + Sale MC**. H/M charge, stone cost and Purchase MC are not part of it.
 * A Piece-line piece without a Sale Piece Price, or a weight piece with no purity or Net Wt 0 and Sale Rate 0,
   cannot be priced and is refused.
 
-**Worked example** (design): Net 6.000 g, purity 92.5, wastage 5 %, Sale MC 15 /gm, Silver Rate 185:
-line rate 171.13; wastage 0.300 g; metal 6.300 × 171.13 = 1,078.12; MC 90.00; **Sale Value 1,168.12**.
+* Each calculated line stores the `silver_rate` and `pricing_purity` it was priced at; the invoice prints the
+  purchase purity. Lines saved before 2026-12-12 keep their figures (snapshot NULL).
+
+**Worked example** (design, wastage as weight): Net 6.000 g, purity 92.5, Sale Wastage 0.3 /pcs, Sale MC 15 /gm,
+Silver Rate 185: line rate 171.13; wastage 0.300 g; metal 6.300 × 171.13 = 1,078.12; MC 90.00; **Sale Value 1,168.12**.
+
+**Purity points** (owner's example): Silver Articles purity 70, purchase wastage 10 %, Sale Wastage 20 %, Net 10 g,
+Silver Rate 156.50: points 100; Rate/g 156.50; metal 1,565.00. A 5 % Sale Wastage on a 92.5 piece at 185 (no
+purchase wastage) gives 97.5 points, Rate/g 180.38, metal 1,803.80 on 10 g. A /gm Sale Wastage 0.05 on a purity-80
+piece with purchase wastage 10 %: points 90, Rate/g 135.00 at 150, wastage 0.500 g, metal 10.5 × 135 = 1,417.50.
 
 ## 3. Discounts, GST, exchange (one discount mode per bill)
 
 * **Per line**: every line has % or ₹ (0 allowed); the amount ≤ the line's Sale Value.
 * **Bill %**: bill discount = round2(Subtotal × % / 100).
+* **Shared over the lines** (ERP-DEV-074, 2026-12-12): a Bill % or Final Amount discount is allocated by Sale Value:
+  share = round2(D × value / Σ values); the paisa difference goes to the largest line (first of equal ones); never
+  negative or above the line's value; 0-value lines get nothing. Stored in `discount_amount` with `discount_type 'bill'`;
+  line value = Sale Value − share; Σ line values = Taxable; markup per line net of its share; bill markup = Σ line
+  markups. Example: 2 % of 1,168.12 + 500.00 = 33.36 → 23.36 and 10.00. Recomputed on every edit.
 * **Final Amount** F (GST-inclusive): GST is worked back from F, so the bill ends exactly at F, with no round off:
   CGST = round2(F × c / (100 + c + s)), SGST likewise, IGST = round2(F × i / (100 + i)); Taxable = F − GST;
   discount = Subtotal − Taxable. F may not exceed the undiscounted bill total (no surcharge).
@@ -196,6 +210,36 @@ Customer balance: −77.80 before; after, +226.90 (refund the 200) or +426.90 (k
 
 Dealer sale bills are settled through the existing Dealer Transaction endpoints (`dealer_transaction:*`, §10).
 No permission was added in Stages 4–5.
+
+## 7.1 Sales enhancements (ERP-DEV-065–076, owner approval 2026-12-12)
+
+* **Employee** (067): every new bill names an active employee (`sales.employee_id`, `employee_name` as saved);
+  changeable in Edit Bill (audited); on the bill, Sales list, Sold Items and the invoice ("Sales person"). Billed By
+  stays the signed-in user. `GET /sales/context` lists the active employees.
+* **Edit Bill from the Sales list** (069): Action menu → Edit Bill (active bills, `sale:edit`).
+* **Add items in Edit Bill** (070): `add_lines` (in-stock pieces by Tag Number, from `GET /sales/sellable`) and
+  `silver_rate` (default today's 99.9 rate; required when a calculated piece is added; never an older day's) on
+  `POST /sales/{id}/edit-preview` and `/edit`. New lines are priced like Add Sale and keep their own `silver_rate`;
+  existing lines and the header rate do not change; the bill's saved GST rates apply; a Bill % is reapplied, a Final
+  Amount must be entered again; on a line-discount bill each new line carries a line discount. The extra amount is
+  outstanding; the ledger is reversed and reposted once; the pieces move `in_stock → sold` under the purchase and bill
+  locks. The preview returns `added`, `silver_rate` and every line after the edit (`lines`). Invoice: one
+  "Silver rate (items n, m): ₹…/g" line per rate other than the header's.
+* **Own-product exchange** (075): `GET /sales/own-product?tag=` finds the piece's latest active, delivered sale line
+  (404 unknown tag; 409 with the reason: in stock, already taken back, bill not active, not delivered, Net Wt 0). An
+  exchange row `{own_product: true, tag_number, purity_pct}`: value = round2(V × purity / 100) where V = the line's
+  value after discount, without GST (older Bill % / Final Amount bills: its share computed on the fly); Rate/g =
+  round2(V / Net Wt), information only; pure = round3(Net × purity / 100). On save the same asset goes back to
+  `in_stock` with its Tag Number and every field (Purchase Value kept); the row is `restocked` with `product_id`,
+  `source_sale_item_id`, `source_value`; the source line becomes `exchanged` (stays active). While taken back the
+  source bill cannot be cancelled, lose that item or change its value. Cancelling the exchange bill reverses it only
+  while the piece is in stock (back to `sold`, row cancelled). Restocked rows are not unprocessed old silver on the
+  dashboard; the Exchange card reports them apart ("Our products taken back", count and value), so old-silver value +
+  own products = applied to bills + excess. Sold Items keeps the original sale, marked "Taken back"; a resale adds its own row.
+* **Invoice** (072): "Silver rate: ₹…/g" (no "(99.9)"). A revised bill whose calculated items use more than one rate
+  (070) prints one line per rate naming its items, e.g. "Silver rate (items 1, 2): ₹156.50/g" and "Silver rate (item 3):
+  ₹160.00/g" (fixed-price items have none); each line keeps its own saved rate and purity points (`invoiceRates`). **Save message** (071): "The pieces are marked sold. A saved
+  bill can be edited or cancelled from the Sales list."
 
 ## 8. Not built
 

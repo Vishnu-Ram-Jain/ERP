@@ -57,6 +57,20 @@ export function creditFields(businessModel: string, crDays: number, creditDate: 
     : { disabled: false, crDays, creditDate };
 }
 
+const DAY_MS = 86_400_000;
+const utc = (iso: string) => { const [y, m, d] = iso.split("-").map(Number); return Date.UTC(y, m - 1, d); };
+
+/** ERP-DEV-065 (mirror of backend lifecycle.validate_credit_terms): Credit Date =
+ *  Transaction Date + Credit Days, in calendar days. Dates are "YYYY-MM-DD". */
+export function creditDateFor(transactionDate: string, crDays: number): string {
+  return new Date(utc(transactionDate) + Math.max(0, Math.trunc(crDays)) * DAY_MS).toISOString().slice(0, 10);
+}
+
+/** Credit Days = Credit Date − Transaction Date (never below 0: an earlier Credit Date is refused). */
+export function creditDaysFor(transactionDate: string, creditDate: string): number {
+  return Math.max(0, Math.round((utc(creditDate) - utc(transactionDate)) / DAY_MS));
+}
+
 // ---------------------------------------------------------------- Cash and Carry payments
 /** Mirror of backend pricing.PAYMENT_MODES: how a Cash and Carry purchase is paid (split
  *  payments, owner decision 2026-12-08). Each mode at most once; never "Credit". */

@@ -93,7 +93,9 @@ async def test_edit_purchase_charges_are_locked_sale_charges_are_not(client, adm
     assert (last_edit["before"]["mc"], last_edit["after"]["mc"]) == ("120.00", "100.00")
 
 
-async def test_sale_pricing_uses_the_sale_wastage_not_the_purchase_one(client, admin_token):
+async def test_sale_pricing_adds_a_percent_purchase_wastage_as_purity_points(client, admin_token):
+    """ERP-DEV-068 (owner 2026-12-12; supersedes "the purchase wastage takes no part in the sale price"):
+    a % purchase wastage adds purity points; it is never extra weight."""
     from tests.test_sales import bill, customer, saved
     h = _h(admin_token)
     c = await _ctx(client, h)
@@ -102,9 +104,10 @@ async def test_sale_pricing_uses_the_sale_wastage_not_the_purchase_one(client, a
     sold = await saved(client, h, bill(await customer(client, h), [pid],
                                        payments=[{"mode": "Cash", "amount": "1"}]))
     item = sold["items"][0]
-    # Silver 185 x 92.5 % = 171.13; no sale wastage: 6 x 171.13 = 1,026.78 + MC 90 = 1,116.78.
-    assert (D(item["wastage_wt"]), D(item["metal_value"]), D(item["sale_value"])) == (
-        D("0"), D("1026.78"), D("1116.78"))
+    # Points 92.5 + purchase 5 % = 97.5; Silver 185 x 97.5 % = 180.38; no sale wastage, no weight
+    # added: 6 x 180.38 = 1,082.28 + MC 90 = 1,172.28.
+    assert (D(item["wastage_wt"]), D(item["line_rate"]), D(item["pricing_purity"]), D(item["metal_value"]),
+            D(item["sale_value"])) == (D("0"), D("180.38"), D("97.5"), D("1082.28"), D("1172.28"))
 
 
 async def test_a_direct_entry_has_its_own_sale_charges(client, admin_token):
@@ -130,3 +133,56 @@ async def test_charge_rules():
     assert charges.wastage_grams(D("0.1"), "/gm", D("6")) == D("0.600")
     assert charges.sale_mc_amount(D("15"), "/gm", D("6")) == D("90.00")
     assert charges.sale_mc_amount(D("10"), "%", D("6")) == 0
+
+
+# ------------------------------------------------------------------ ERP-DEV-066 automatic Sale Wastage
+@pytest.mark.parametrize("ptype, purity, wst, wst_type, expected", [
+    ("Silver Articles", "70", "10", "%", (D("20.000"), "%")),       # the owner's example
+    ("silver articles", "80", "10", "%", (D("10.000"), "%")),
+    ("Silver Articles", "92.5", "10", "%", (D("0.000"), "%")),      # purity + wastage >= 100: 0
+    ("Silver Articles", "80", "0", "%", (D("0"), "%")),             # no purchase wastage: no default
+    ("Silver Articles", "80", "0.5", "/gm", (D("0"), "/gm")),       # /gm: type only, no formula
+    ("Silver Articles", "80", "2", "/pcs", (D("0"), "/pcs")),
+    ("Silver", "80", "10", "%", (D("0"), "%")),                     # other Product Types unchanged
+    (None, "80", "10", "%", (D("0"), "%")),
+])
+async def test_default_sale_wastage(ptype, purity, wst, wst_type, expected):
+    assert charges.default_sale_wastage(ptype, D(purity), D(wst), wst_type) == expected
+
+
+async def _articles_ctx(client, h):
+    import uuid
+    c = await _ctx(client, h)
+    types = {t["name"]: t["id"] for t in (await client.get("/api/product-types", headers=h)).json()}
+    run = uuid.uuid4().hex[:5].upper()
+    cat = (await client.post("/api/product-categories", headers=h,
+                             json={"name": f"SA Cat {run}", "product_type_id": types["Silver Articles"]})).json()["id"]
+    sub = (await client.post("/api/product-subcategories", headers=h, json={
+        "name": f"SA Sub {run}", "category_id": cat, "product_type_id": types["Silver Articles"],
+        "tag_prefix": "SAS"})).json()["id"]
+    return {**c, "silver": types["Silver Articles"], "cat": cat, "sub": sub}
+
+
+async def test_silver_articles_get_the_automatic_sale_wastage_unless_entered(client, admin_token):
+    h = _h(admin_token)
+    c = await _articles_ctx(client, h)
+    line = {**gm_line(c, pcs=3, gross="15", purity="80", touch_pct="80", wastage="10", wst_type="%"), "_c": c}
+    ids = await _tagged(client, h, line, [
+        {"gross_wt": "5", "sale_mc": "10"},                                          # default
+        {"gross_wt": "5", "sale_mc": "10", "sale_wastage": "4", "sale_wastage_type": "/pcs"},  # entered
+        {"gross_wt": "5", "sale_mc": "10", "sale_wastage": "0"}])                    # entered 0 is kept
+    a, b, z = [await _stored(i) for i in ids]
+    assert (a.sale_wastage, a.sale_wastage_type) == (D("10.000"), "%")
+    assert (b.sale_wastage, b.sale_wastage_type) == (D("4.000"), "/pcs")
+    assert (z.sale_wastage, z.sale_wastage_type) == (D("0.000"), "%")
+    # Purchase Value, purity and pure weight are not touched by the sale default.
+    assert a.pure_wt == D("4.000") and a.wastage == D("10.000")
+
+
+async def test_other_product_types_keep_zero_sale_wastage_by_default(client, admin_token):
+    h = _h(admin_token)
+    c = await _ctx(client, h)
+    line = {**gm_line(c, pcs=1, gross="5", wastage="5", wst_type="%"), "_c": c}
+    (pid,) = await _tagged(client, h, line, [{"gross_wt": "5", "sale_mc": "10"}])
+    s = await _stored(pid)
+    assert (s.sale_wastage, s.sale_wastage_type) == (D("0.000"), "%")

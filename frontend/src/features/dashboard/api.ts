@@ -45,6 +45,8 @@ export interface ExchangeSummary {
   applied: string;
   excess_credited: string;
   excess_paid_out: string;
+  own_product_entries: number;
+  own_product_value: string;
   by_product: ProductRow[];
 }
 

@@ -599,6 +599,7 @@ async def create_purchase(
     await lifecycle.validate_classification(session, purchase, data)
     lifecycle.reconcile(purchase, data, {}, locked=False)
     lifecycle.reconcile_payments(purchase, data, previous_business_model=None, actor=actor_user_id)
+    lifecycle.validate_credit_terms(purchase)
     lifecycle.validate_pricing(purchase)
     await lifecycle.validate_tax_selection(session, purchase)
     await _recompute(session, purchase)
@@ -632,7 +633,9 @@ async def update_draft(
     pair_before = lifecycle.invoice_pair(purchase)
     adjust_before = purchase.txn_adjust_type
     model_before = purchase.business_model
+    credit_before = lifecycle.credit_terms(purchase)
     lifecycle.reconcile(purchase, data, tagged, locked=False)
+    lifecycle.validate_credit_terms(purchase, before=credit_before)
     lifecycle.reconcile_payments(purchase, data, previous_business_model=model_before, actor=actor_user_id)
     lifecycle.validate_pricing(purchase, previous_adjust_type=adjust_before)
     await lifecycle.validate_tax_selection(session, purchase)
@@ -699,7 +702,9 @@ async def amend_purchase(
     adjust_before = purchase.txn_adjust_type
     model_before = purchase.business_model
     dealer_before = purchase.dealer_id
+    credit_before = lifecycle.credit_terms(purchase)
     changes = lifecycle.reconcile(purchase, data, tagged, locked=True)
+    lifecycle.validate_credit_terms(purchase, before=credit_before)
     await lifecycle.validate_purity_corrections(session, purchase, changes, tagged)
     changes += lifecycle.reconcile_payments(purchase, data, previous_business_model=model_before,
                                             actor=actor_user_id)

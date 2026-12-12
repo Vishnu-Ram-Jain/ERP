@@ -40,7 +40,7 @@ async def _payload(client, h):
         "invoice_no": f"INV-900-{uuid.uuid4().hex[:8]}", "dealer_id": dealer, "product_type_id": silver,
         "received_type": "Direct Purchase", "txn_type": "Metal",
         "txn_adjust_type": "Pure Wt With Mc(Value)", "business_model": "Credit",
-        "cr_days": 30, "transaction_date": "2026-02-02", "credit_date": "2026-02-02",
+        "cr_days": 30, "transaction_date": "2026-02-02", "credit_date": "2026-03-04",
         "tax_basis": "Whole Purchase", "tax_type": "IGST", "tax_detail_id": igst3,
         "tds_applicable_amt": "0",
         "items": [{
@@ -95,7 +95,8 @@ async def test_receipt_no_is_the_reference(client, admin_token):
     # Receipt No is immutable across (authorised) amendments.
     payload = await _payload(client, h)
     payload["items"][0]["id"] = b["items"][0]["id"]
-    payload.update(invoice_no="INV-CHANGED", reason="Invoice number typo")
+    # ERP-DEV-078: a unique number (an invoice number is unique per dealer, and the dealer is shared).
+    payload.update(invoice_no=f"INV-CHANGED-{uuid.uuid4().hex[:8]}", reason="Invoice number typo")
     upd = await client.put(f"/api/purchases/{b['id']}/amend", headers=h, json=payload)
     assert upd.status_code == 200, upd.text
     assert upd.json()["receipt_no"] == b["receipt_no"]
