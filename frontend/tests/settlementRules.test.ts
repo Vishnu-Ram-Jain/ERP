@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  EMPTY_SETTLE, formatMg, formatPaise, mg, needed, oldestFirst, paise, pureOf, rowProblem, settleable,
+  DEFAULT_METAL_PURITY, EMPTY_SETTLE, formatMg, formatPaise, mg, needed, newMetalRow, oldestFirst, paise, pureOf, rowProblem, settleable,
 } from "../src/features/dealerTransactions/settlementRules.ts";
 
 const opening = { key: "opening", ref: "Opening Balance", remaining_value: "1257.50", remaining_metal: "9.250" };
@@ -61,4 +61,14 @@ test("Oldest First fills rows in order, up to each row's outstanding", () => {
   assert.deepEqual(Object.keys(recv.settles), ["opening"]);
   assert.deepEqual(recv.settles.opening, { ...EMPTY_SETTLE, metal_by_metal: "1.500" });
   assert.equal(recv.leftValue, "5.00");
+});
+
+test("a new metal row starts at purity 100, so pure weight equals gross until edited", () => {
+  assert.equal(DEFAULT_METAL_PURITY, "100");
+  const row = newMetalRow();
+  assert.deepEqual(row, { gross_wt: "", purity_pct: "100" });
+  assert.equal(formatMg(pureOf("12.345", row.purity_pct)), "12.345");
+  // Purity stays editable: the existing formula applies to any value.
+  assert.equal(formatMg(pureOf("10", "99.9")), "9.990");
+  assert.notEqual(newMetalRow(), newMetalRow()); // a fresh object each time
 });
