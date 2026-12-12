@@ -25,8 +25,8 @@ ERP ("Zinger"). It is used by the shop Admin and employees only; there is no cus
 are grams. Built so far: auth and RBAC, employees, customers, dealers (suppliers), product master data, daily silver rates,
 **dealer purchases** (draft → posted → amended/cancelled, with settlement rules and a dealer ledger), **receipt-based
 inventory tagging** (Tag and Multi-tag), a read-only **dashboard summary**, audited **inventory
-editing** (ERP-DEV-033) and **Dealer Transactions** (settling dealer balances, ERP-DEV-034). On the Sales branches (not merged): inventory Purchase Value
-and selling price (Stage 2) and **Sales core** (Stage 3: bills, invoice printing, cancellation, customer ledger). Sold Items,
+editing** (ERP-DEV-033) and **Dealer Transactions** (settling dealer balances, ERP-DEV-034). Merged 2026-12-12: inventory Purchase Value
+and selling price (Sales Stage 2) and **Sales core** (Stage 3: bills, invoice printing, cancellation, customer ledger). Sold Items,
 Pending Payments, Purchase Return and many other screens are not built yet.
 Details: [docs/PROJECT_OVERVIEW.md](docs/PROJECT_OVERVIEW.md).
 

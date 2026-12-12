@@ -100,10 +100,18 @@ ones.
 
 ## 5. Migration chain
 
-Single linear chain. Head: **`c9e5a1f3d7b2`** on the integration branch (PRs #2–#6 merged 2026-12-09). The owner's database is
-at this head since 2026-12-09 (Dealer Transactions migration applied after a verified backup and a passed reconciliation).
-`feature/inventory-cost-sale-price` (Sales Stage 2, not merged) adds **`d2f7b4a9c1e6`** on top; the owner's database is not
-migrated to it. `feature/sales-core` (Sales Stage 3, not merged) adds **`e3b9d5a7c2f4`** on top of that.
+Linear up to `c9e5a1f3d7b2`, then joined by two merge revisions. Head: **`b5d7f9a1c3e6`** (PRs #8–#11 merged 2026-12-12).
+The owner's database is at `c9e5a1f3d7b2` since 2026-12-09 and is **not yet migrated** to the new head.
+
+```
+c9e5a1f3d7b2 ──┬── a4c8e2f6b9d1 (purity, #9) ──────────────┬── f1a3c5e7b9d2 (merge) ──┬── b5d7f9a1c3e6 (merge, head)
+               └── d2f7b4a9c1e6 (inventory cost, #10) ──┬──┘                          │
+                                                      └── e3b9d5a7c2f4 (sales, #11) ──┘
+```
+
+Merge revisions were used instead of re-pointing `d2f7b4a9c1e6` because it could not be confirmed that no other
+developer database had applied it; no existing revision was changed. The migrations are independent (raw SQL,
+separate tables and columns), so Alembic may run `a4c8e2f6b9d1` and `d2f7b4a9c1e6` in either order.
 
 | # | Revision | Purpose |
 |---|---|---|
