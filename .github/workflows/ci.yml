@@ -6,6 +6,7 @@ name: CI
 on:
   pull_request:
     branches:
+      - master                                  # release PRs from the integration branch
       - feature/purchase-settlement-manual-qa   # integration branch
       - "feature/**"                            # stacked feature PRs
       - "fix/**"
