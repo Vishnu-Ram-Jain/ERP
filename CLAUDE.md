@@ -27,7 +27,8 @@ are grams. Built so far: auth and RBAC, employees, customers, dealers (suppliers
 inventory tagging** (Tag and Multi-tag), a read-only **dashboard summary**, audited **inventory
 editing** (ERP-DEV-033) and **Dealer Transactions** (settling dealer balances, ERP-DEV-034). Merged 2026-12-12: inventory Purchase Value
 and selling price (Sales Stage 2) and **Sales core** (Stage 3: bills, invoice printing, cancellation, customer ledger). Sold Items,
-Pending Payments, Purchase Return and many other screens are not built yet.
+Pending Payments, Collect Payment and dealer sale settlement (Stages 4–5) are on `feature/sales-completion` (not merged).
+Purchase Return, Old Silver Process and many other screens are not built yet.
 Details: [docs/PROJECT_OVERVIEW.md](docs/PROJECT_OVERVIEW.md).
 
 ## 3. Stack and layout
@@ -44,7 +45,7 @@ backend/app/core/        config, database, security (JWT), exceptions (error env
 backend/app/common/      money rounding, row locking, list-query engine, reference validation, UTC type
 backend/app/auth|rbac|audit/   login/refresh/me, roles+permissions, audit log
 backend/app/modules/<m>/ models.py · schemas.py · service.py · router.py  (purchases also: pricing.py, lifecycle.py)
-backend/alembic/versions/      migrations (single head: b5d7f9a1c3e6, the merge revision joining f1a3c5e7b9d2 and e3b9d5a7c2f4)
+backend/alembic/versions/      migrations (single head: b5d7f9a1c3e6 on the integration branch; c3e7a9d5f1b4 on feature/sales-completion)
 frontend/src/core/       API client (JWT refresh), auth context, money helpers
 frontend/src/features/<m>/     pages + api.ts (TanStack Query hooks) + pure rule modules (unit-tested)
 ```
@@ -115,7 +116,8 @@ Workflow details: [docs/DEVELOPMENT_WORKFLOW.md](docs/DEVELOPMENT_WORKFLOW.md).
   Customer ledger `customer_ledger_entries` (+ Cr / − Dr); dealer bills post `source_type 'sale'` to the dealer ledger.
   Cost and markup only for `sale:view_cost`, never on the invoice. 2026-12-12: an exchange excess is credited or paid
   out (Cash / UPI / Bank Transfer; confirmed paid back on cancel); an amount due needs a Due Date (default bill + 30);
-  customer financials are calculated live; the invoice is portrait.
+  customer financials are calculated live; the invoice is portrait. Stage 5: a Receive Dealer Transaction settles
+  dealer bills; `sales.dealer_settled` is backend-maintained; a settled bill cannot be cancelled or edited below it.
 - **Customers**: mobile numbers are unique among non-deleted customers, compared in a normalised 10-digit form
   (`customers/mobile.py`, migration `a7c3e9d1b5f2`). Address is optional; Pincode is required.
 - **Wording**: the purchase number is shown to users as **Purchase ID** (column `receipt_no` and the API are unchanged).
@@ -196,7 +198,7 @@ The backend tests sign in as `admin` / `admin123`. If your `.env` sets another `
 - Refusals raise the typed errors in `app/core/exceptions.py`: 422 `validation_error`, 409 `conflict`, 403
   `permission_denied`, 404 `not_found`, 503 `database_busy`. The body is always `{code, message, details}`.
 - Every write that checks a quantity or balance first takes the row lock (`app/common/locking.lock_row`). The lock order is
-  purchase → branch → dealer.
+  purchase → sale bill → branch → dealer.
 - New or changed foreign-key ids are validated (`app/common/references.py`), giving a field-specific 422.
 - Important writes call `record_audit` (`app/audit/service.py`). Purchase amendments also write `purchase_change_logs`.
 - Line endings are mixed in this repo. Preserve each file's existing endings; check with `git ls-files --eol <file>`.

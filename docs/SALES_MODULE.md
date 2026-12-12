@@ -1,4 +1,4 @@
-# Sales module (Sales Stage 3: Sales core)
+# Sales module (Stages 3–5: Sales core, Sold Items, Pending Payments, dealer sale settlement)
 
 Owner approval: 2026-12-11 (Sales design, Stage 3 decisions 1–10, "Metal + Sale MC only" for decision 6).
 Branch: `feature/sales-core` (built on Stage 2, `feature/inventory-cost-sale-price`). Migration `e3b9d5a7c2f4`.
@@ -185,14 +185,82 @@ Customer balance: −77.80 before; after, +226.90 (refund the 200) or +426.90 (k
 | GET | `/sales/{id}`, `/sales/{id}/invoice` | `sale:read` or `sale:create` |
 | GET / POST | `/sales/{id}/cancel-preview`, `/sales/{id}/cancel` | `sale:cancel` |
 | POST | `/sales/{id}/edit-preview`, `/sales/{id}/edit` (Idempotency-Key) | `sale:edit` |
+| GET | `/sales/items` (Sold Items; filters, summary over all matching items) | `sale:read` |
+| GET | `/sales?pending=true&due_from=&due_to=&overdue=` (Pending Payments) | `sale:read` |
+| POST | `/sales/{id}/collect` (Idempotency-Key) | `sale:collect` |
+| POST | `/sales/deliver` (Idempotency-Key) | `sale:collect` |
 | GET | `/sales/customer-balance/{id}` | `customer:read` or `sale:create` |
 | GET | `/sales/customer-balance/{id}/history` | `customer:read` |
 | GET / PUT | `/print-settings/sale_invoice` | read: `sale:read`, `sale:create` or `print_settings:manage`; PUT: `print_settings:manage` |
 | GET / POST / DELETE | `/print-settings/sale_invoice/logo` | GET: read; POST / DELETE: `print_settings:manage` |
 
-`sale:collect` is created for Stage 4 (Pending Payments) and is not used yet.
+Dealer sale bills are settled through the existing Dealer Transaction endpoints (`dealer_transaction:*`, §10).
+No permission was added in Stages 4–5.
 
-## 8. Not in Stage 3
+## 8. Not built
 
-Sold Items and Pending Payments (Stage 4; menu items shown as Coming Soon), Old Silver Process (Coming Soon),
-Dealer Transaction Receive for sale bills (Stage 5).
+Old Silver Process (Coming Soon), sale returns, estimation, customer opening balances, interest and reminders,
+GST credit notes (decision 9 open).
+
+## 9. Stage 4 (owner approval 2026-12-12): Sold Items, Pending Payments, delivery, dashboard
+
+**Sold Items (ERP-DEV-040)** — `sales/collection.py::sold_items`. One row per `sale_items` row that is active on an
+active, non-deleted bill, from the bill's saved snapshot (Tag, Category, Subcategory, Purity, Net Wt, Sale Value,
+line discount). A piece sold, returned (cancel or edit) and sold again shows only its current sale. Purchase Value
+and Markup only for `sale:view_cost`; the summary's cost totals only when every cost is known. Filters: dates,
+Bill No, party type and name, Tag, Category, Subcategory, payment status, delivery. Download Page / All (XLSX).
+
+**Delivery** — `POST /sales/deliver` marks chosen undelivered items of one or more bills delivered (time, employee,
+event `delivery` per bill with the tags, audit per piece). The bill's delivery status is derived from its items.
+Delivery never changes an amount, and payment never needs delivery or the reverse.
+
+**Pending Payments (ERP-DEV-041)** — active **customer** bills with `amount_due > 0` (dealer bills are settled in
+Dealer Transactions). Overdue = Due Date before today with an amount due (highlighted; filter). The summary covers
+every matching bill: Bill Total, exchange, Net Payable, paid (money), Customer Balance used, outstanding, overdue.
+
+**Collect Payment** — `sales/collection.py::collect`. Modes Cash, UPI, Debit Card, Credit Card, Bank Transfer,
+Cheque (no Customer Balance), each once, amount > 0, total ≤ the amount due, optional reference. Refused on cancelled
+bills, dealer bills and bills with nothing due. One event `collection` per save (shown in the bill's history), one
+`sale_payments` row per mode, one customer-ledger Credit `collection` (+). `amount_paid` grows; amount due and
+status are recomputed; the Due Date is cleared when nothing is due. Optional delivery of chosen items in the same
+transaction. Locks bill → customer; Idempotency-Key. A later cancel refunds or keeps as credit everything paid,
+collections included; a bill edit re-posts the balance due before later collections, so the ledger stays equal to
+−(amount due).
+
+**Dashboard (ERP-DEV-057 / 058)** — `dashboard/service.py`, `sale:read`. Bill figures: active bills dated in the
+period (outstanding and pending delivery as they stand now). **Payments received** = money that changed hands in
+the period by its own date: counter payments, collections and Dealer Transaction money on dealer bills (§10), less
+refunds. GST paid is part of the money received (a payment of 1,030 on 1,000 + 30 GST counts 1,030). Never money:
+Customer Balance, old silver, metal settlements. Exchange: received rows of active bills dated in the period;
+applied to bills, excess credited and excess paid out shown separately.
+
+## 10. Stage 5 (owner approval 2026-12-12): dealer sale settlement (ERP-DEV-042)
+
+A dealer bill that leaves an amount due posts a money **Debit** to the dealer ledger (source `sale`). A **Receive**
+Dealer Transaction settles it, partly or fully, with money and/or metal at the conversion rate (existing rules:
+default 99.9 rate, metal purity default 100, 2 dp money / 3 dp metal). Never a Pay, never metal owed, never more
+than is due, no advance, no automatic netting. Collect Payment stays refused on dealer bills.
+
+* Receive lists the dealer's active bills with something due: Bill No, Bill Date, Due Date, Net Payable, paid at the
+  counter, settled by transactions, outstanding (source shown as "Sale Bill").
+* An allocation has `target = 'sale'` and `sale_id` (never a `purchase_id`); it posts its own Credit (`dealer_txn`),
+  linked through `ledger_entry_id`. The bill must be an active bill of the same dealer.
+* `sales.dealer_settled` = sum of (₹ by money + ₹ by metal) of the bill's **active** allocations (current version of
+  active transactions). It is a maintained aggregate, recomputed from the allocations by
+  `dealer_transactions/sale_bills.py::refresh` after every create, edit and cancel of a transaction touching the
+  bill (audit `dealer_settlement` on the bill); never edited by a user.
+* Amount due = Net Payable − money paid at the counter (net of refunds) − Customer Balance (0) − `dealer_settled`.
+  Net Payable already has the exchange taken off. The Due Date is kept (a cancelled settlement brings the amount
+  due back).
+* Edit of a transaction = reversal + new version; cancel = reversal. Both refresh every bill of the old and new
+  versions. Locks: purchases → sale bills → branch → dealer (a bill edit / cancel locks bill → dealer).
+* A **bill edit** that would leave the Net Payable below `dealer_settled` and a **bill cancellation** while any active
+  allocation exists are refused, naming the transactions: edit or cancel them first. Delivery alone never blocks a
+  cancellation (delivered items are confirmed back as before). An allowed edit refunds counter money above what
+  remains; the re-posted balance due includes what transactions settled, so the bill's ledger effect stays −(amount
+  due).
+* The bill page lists its active settlements (transaction, date, ₹ by money, ₹ by metal and rate).
+* Dashboard: only the **₹ by money** of active sale allocations counts as money received, by transaction date. A bill
+  owes no metal, so a sale allocation has no "metal bought with money"; a transaction's money rows equal the sum of
+  its allocations' money parts, so what is attributed to bills never exceeds the money received. A cancelled
+  transaction counts nothing; an edited one counts its current version.

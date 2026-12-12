@@ -32,6 +32,7 @@ flowchart LR
     E["dealer_ledger_entries<br/>append-only, signed value + metal"] -->|Σ entries| B
     P[Posted Credit purchase<br/>calc_version = 2] -->|post / amend / reversal| E
     F["Dealer Transaction (ERP-DEV-034)"] -->|"source_type dealer_txn"| E
+    S["Dealer sale bill (Sales Stage 3)"] -->|"source_type sale (Dr: amount due)"| E
 ```
 
 - **Opening position** = the dealer master's Credit − Debit, for value and for metal (`ledger.opening_of`). These four fields
@@ -196,8 +197,31 @@ not built (shown as not available).
   settled (value or metal), cannot change dealer or Business Model, and cannot be cancelled; the dealer's opening balance
   cannot be reduced below what is settled against it or change side. Increases are allowed. The refusal names the
   transactions; nothing is reallocated silently.
-- **Concurrency**: locks purchases (ascending id) → branch (numbering) → dealer, then re-reads and re-validates; a create
-  needs an `Idempotency-Key`; an edit or cancel sends the version it changes (409 if it changed).
+- **Concurrency**: locks purchases (ascending id) → sale bills (ascending id) → branch (numbering) → dealer, then
+  re-reads and re-validates; a create needs an `Idempotency-Key`; an edit or cancel sends the version it changes (409 if
+  it changed).
+
+### 7.1 Dealer sale bills (Stage 5, ERP-DEV-042, owner 2026-12-12)
+
+A dealer bill with an amount due posts a money **Debit** (`source_type "sale"`, operation `sale_due`, −amount due). A
+**Receive** settles it like any Debit row: allocation `target = "sale"` with `sale_id` (migration `c3e7a9d5f1b4`; a
+check allows exactly one source id per target), its own `dt_post` Credit (+) linked by `ledger_entry_id`. Money or metal
+at the conversion rate; never Pay, never metal owed, never more than due. The bill must be an active bill of the same
+dealer.
+
+- **Row on the Receive screen**: original = −(Net Payable − money paid at the counter, net of refunds); settled = the
+  active allocations; remaining = −(amount due). Shown as "Sale Bill" with Bill Date, Due Date, Net Payable and paid.
+- **`sales.dealer_settled`** = Σ (₹ by money + ₹ by metal) of the bill's active allocations, recomputed from the
+  allocations after every create, edit and cancel touching the bill (`dealer_transactions/sale_bills.py::refresh`), and
+  the bill's amount due and payment status with it. It can never exceed what the bill owes (the save is refused).
+- **Reconciliation**: the bill's open dealer-ledger effect (its `sale` entries + its settlement entries and their
+  reversals) = −(amount due); the dealer balance = opening + Σ entries = Σ remaining of the listed rows.
+- **Safeguards**: a bill edit below `dealer_settled` and a bill cancellation while settled are refused, naming the
+  transactions. An allowed edit re-posts the balance due including what is settled (`(edited, before Dealer
+  Transaction settlements)`).
+- **Example** (`test_dealer_sale_settlement.py`): bill 1,203.16, 203.16 paid → Dr 1,000.00. Receive 400 by UPI → bill
+  due 600.00 (partly paid), balance −600.00; Receive 600 → paid, balance 0.00. Edit of the first Receive moving 250 to
+  another bill: `dt_amend_rev` −400, `dt_amend` +700 and +250; cancel: `dt_cancel_rev`, the amounts due come back.
 
 Worked example (owner's, `test_dealer_transactions.py::test_worked_example`): outstanding 1,257.50 Cr / 9.250 g Cr; Pay
 1,000 cash, 5 g of metal and 2 g paid in cash at 95/g → money 1,190.00, metal 5.000 g pure, ledger −1,000.00 / −7.000 g,
@@ -215,6 +239,10 @@ reads balances with one grouped query (query count checked).
 `backend/tests/test_dealer_transactions.py` (ERP-DEV-034): the worked example · Transaction ID · outstanding rows · partial
 and full settlement · Pay / Receive · over-settlement and advances refused · money and metal must match · conversion and
 rounding · default 99.9 rate · no TDS · idempotency · edit and cancel · purchase and opening-balance safeguards · permissions
-· list filters and totals · concurrent settlements. Frontend `frontend/tests/settlementRules.test.ts` mirrors the rules.
+· list filters and totals · concurrent settlements. `backend/tests/test_dealer_sale_settlement.py` (Stage 5): bill rows,
+partial and full, money / metal / mixed across several targets, refusals (wrong dealer, customer or cancelled bill, Pay,
+metal, advance) and atomic rollback, edit and cancel restoring amounts due, `dealer_settled` reconciliation, bill edit and
+cancel safeguards, concurrency, idempotency, permissions, dashboard money attribution.
+Frontend `frontend/tests/settlementRules.test.ts` mirrors the rules.
 Frontend `frontend/tests/purchaseRules.test.ts` covers the `Cr`/`Dr` display; `frontend/tests/dealerBalance.test.ts` the
 Current Balance text and colour.
