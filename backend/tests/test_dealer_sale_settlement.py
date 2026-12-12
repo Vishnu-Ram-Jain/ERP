@@ -102,6 +102,14 @@ async def reconciled(sale_id) -> bool:
             "WHERE a.sale_id=:i"), {"i": sale_id})).scalar_one()
     due = D(b.net_payable) - D(b.amount_paid) - D(b.credit_used) - D(b.dealer_settled)
     ledger_effect = (D(str(own)) + D(str(dt_part)) + D(str(rev))).quantize(D("0.01"))
+    if b.status == "cancelled":
+        # A cancelled bill keeps its saved figures and has no active settlement; its settlement
+        # entries are all reversed and of its own entries only the money kept as credit stays
+        # open (Stage 3 cancel: kept as credit, or refunded and nothing open).
+        kept = D(b.amount_paid) if b.cancel_settlement == "credit" else D("0")
+        return (D(b.dealer_settled) == settled == 0
+                and (D(str(dt_part)) + D(str(rev))).quantize(D("0.01")) == 0
+                and D(str(own)).quantize(D("0.01")) == kept)
     return (D(b.dealer_settled) == settled and D(b.amount_due) == due.quantize(D("0.01"))
             and ledger_effect == -D(b.amount_due))
 
@@ -203,6 +211,7 @@ async def test_refusals_and_atomic_rollback(client, admin_token):
         "dealer_id": other, "direction": "receive", "allocations": [sale(theirs["id"], value_by_money=10)],
         "payments": [cash(10)]})).json()["message"]
     assert "is cancelled" in msg
+    assert await reconciled(theirs["id"])
     r = await collect(client, h, s["id"], [{"mode": "Cash", "amount": "10"}])
     assert r.status_code == 409 and "Dealer Transactions" in r.json()["message"]
 
@@ -287,6 +296,7 @@ async def test_bill_edit_and_cancel_are_refused_while_settled(client, admin_toke
                      items_returned=True)
     assert r.status_code == 200, r.text
     assert await _balance(client, h, dealer) == ("0.00", "0.000")
+    assert await reconciled(s["id"])
 
 
 # ------------------------------------------------------------------ concurrency, idempotency, permissions
