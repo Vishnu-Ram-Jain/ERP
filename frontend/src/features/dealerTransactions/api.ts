@@ -4,12 +4,18 @@ import { filterParams } from "@/core/listFilters";
 import type { ListQuery } from "@/core/listState";
 import type { Direction } from "./settlementRules";
 
+/** A liability the dealer transaction can settle. Sale bills (Stage 5, ERP-DEV-042) are the
+ * dealer's active sale bills with an amount due: a Debit settled only by a Receive. */
 export interface OutstandingRow {
-  target: "opening" | "purchase";
+  target: "opening" | "purchase" | "sale";
   purchase_id: number | null;
+  sale_id?: number | null;
   ref: string;
   date: string | null;
   txn_adjust_type: string;
+  due_date?: string | null;
+  net_payable?: string | null;   // sale bills: Net Payable
+  paid?: string | null;          // sale bills: money paid at the counter (net of refunds)
   original_value: string;
   original_metal: string;
   settled_value: string;
@@ -35,8 +41,9 @@ export interface DealerOutstanding {
 export interface Allocation {
   id: number;
   version: number;
-  target: "opening" | "purchase";
+  target: "opening" | "purchase" | "sale";
   purchase_id: number | null;
+  sale_id?: number | null;
   ref: string;
   value_by_money: string;
   value_by_metal: string;

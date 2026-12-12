@@ -213,6 +213,17 @@ class EventOut(BaseModel):
     created_at: dt.datetime
 
 
+class DealerSettlementOut(BaseModel):
+    """One active Dealer Transaction allocation settling this dealer bill (Stage 5)."""
+    transaction_id: int
+    txn_no: str
+    txn_date: dt.date
+    version: int
+    value_by_money: Decimal       # settled with money received
+    value_by_metal: Decimal       # settled with metal received (at the conversion rate)
+    conversion_rate: Decimal | None = None
+
+
 class SaleDetail(BaseModel):
     id: int
     bill_no: str
@@ -250,6 +261,7 @@ class SaleDetail(BaseModel):
     amount_paid: Decimal
     credit_used: Decimal
     amount_due: Decimal
+    dealer_settled: Decimal = Decimal("0")   # Stage 5: settled through Dealer Transactions (dealer bills)
     payment_status: str
     delivery_status: str
     status: str
@@ -268,6 +280,7 @@ class SaleDetail(BaseModel):
     cost_visible: bool = False
     items: list[SaleLineOut]
     exchange: list[ExchangeOut]
+    dealer_settlements: list[DealerSettlementOut] = []
     payments: list[PaymentOut]
     events: list[EventOut]
 
@@ -290,6 +303,7 @@ class SaleListRow(BaseModel):
     amount_paid: Decimal
     credit_used: Decimal
     amount_due: Decimal
+    dealer_settled: Decimal = Decimal("0")
     due_date: dt.date | None = None
     payment_status: str
     delivery_status: str

@@ -44,6 +44,7 @@ from app.common.references import raise_field_errors
 from app.core.exceptions import ConflictError, ValidationError
 from app.modules.customers import ledger as cledger
 from app.modules.customers.models import Customer
+from app.modules.dealer_transactions import guards
 from app.modules.dealers import ledger as dledger
 from app.modules.dealers.models import Dealer
 from app.modules.inventory import service as inventory
@@ -143,11 +144,13 @@ def plan(sale: Sale, draft: SaleEditDraft, *, excess_settlement: str | None = No
     except pricing.PricingError as e:
         raise ValidationError(f"Cannot edit this bill: {e}", details={"field_errors": {"discount_mode": str(e)}})
 
-    # Money: Customer Balance comes back first, then money.
+    # Money: Customer Balance comes back first, then money. What Dealer Transactions settle on
+    # a dealer bill (Stage 5) stays applied: an edit below it is refused (``_blockers``).
     old_paid, old_credit = money(sale.amount_paid), money(sale.credit_used)
+    settled = money(sale.dealer_settled or 0)
     credit = min(old_credit, t.net_payable)
-    paid = min(old_paid, money(t.net_payable - credit))
-    status = pricing.payment_status(t.net_payable, paid, credit)
+    paid = min(old_paid, max(money(t.net_payable - credit - settled), _ZERO))
+    status = pricing.payment_status(t.net_payable, money(paid + settled), credit)
 
     # Exchange excess.
     old_e, new_e = money(sale.exchange_excess), t.exchange_excess
@@ -182,13 +185,15 @@ def _collected(entries: list) -> Decimal:
 
 def _new_entries(sale: Sale, p: Plan, collected: Decimal = _ZERO) -> list[tuple[str, Decimal, str]]:
     """The ledger figures the edited bill posts (signed; same rules as a new bill). The balance
-    due is posted before later collections (whose own entries stay open), as at the sale:
-    amount due + collected."""
+    due is posted before later collections and Dealer Transaction settlements (whose own
+    entries stay open), as at the sale: amount due + collected + dealer settled."""
     rows: list[tuple[str, Decimal, str]] = []
-    due = money(p.due + collected)
+    settled = money(sale.dealer_settled or 0)
+    due = money(p.due + collected + settled)
     if due > 0:
         rows.append((cledger.OP_SALE_DUE, -due, f"Balance due on bill {sale.bill_no} (edited"
-                     + (", before later collections)" if collected > 0 else ")")))
+                     + (", before later collections)" if collected > 0 else
+                        ", before Dealer Transaction settlements)" if settled > 0 else ")")))
     if p.credit > 0:
         rows.append((cledger.OP_CREDIT_USED, -p.credit, f"Customer Balance used on bill {sale.bill_no} (edited)"))
     if p.t.exchange_excess > 0 and p.excess_settlement == EXCESS_CREDIT:
@@ -215,6 +220,9 @@ async def _blockers(session: AsyncSession, sale: Sale, p: Plan, entries: list, *
         for r in rows:
             if r.status != service.STATUS_SOLD:
                 out.append(f"{r.tag_number} is no longer sold ({r.status}); it cannot be taken off this bill.")
+    blocker = await guards.sale_edit_blocker(session, sale, p.t.net_payable)
+    if blocker:
+        out.append(blocker)
     if sale.party_type == CUSTOMER and sale.customer_id:
         old = _bill_entries(entries)
         new = _new_entries(sale, p, _collected(entries))
@@ -309,6 +317,9 @@ async def edit(session: AsyncSession, sale_id: int, body: SaleEdit, actor: User,
         raise ConflictError(f"Bill {sale.bill_no} is cancelled; it cannot be edited.")
 
     p = plan(sale, body, excess_settlement=body.excess_settlement, excess_payout_mode=body.excess_payout_mode)
+    settled_blocker = await guards.sale_edit_blocker(session, sale, p.t.net_payable)
+    if settled_blocker:                       # Stage 5: before any confirmation is asked for
+        raise ConflictError("Cannot edit this bill: " + settled_blocker, details={"blocked": [settled_blocker]})
     errors: dict[str, str] = {}
     # Due date: required when an amount is left due, on or after the bill date.
     due_date = None

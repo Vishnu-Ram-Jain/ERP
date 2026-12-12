@@ -145,6 +145,8 @@ export interface SaleDetail {
   amount_paid: string;
   credit_used: string;
   amount_due: string;
+  /** Stage 5: what Dealer Transactions (Receive) settle on a dealer bill. */
+  dealer_settled: string;
   due_date: string | null;
   payment_status: string;
   delivery_status: string;
@@ -163,6 +165,18 @@ export interface SaleDetail {
   exchange: ExchangeLine[];
   payments: SalePayment[];
   events: SaleEvent[];
+  dealer_settlements: DealerSettlement[];
+}
+
+/** An active Dealer Transaction allocation settling a dealer bill (Stage 5). */
+export interface DealerSettlement {
+  transaction_id: number;
+  txn_no: string;
+  txn_date: string;
+  version: number;
+  value_by_money: string;
+  value_by_metal: string;
+  conversion_rate: string | null;
 }
 
 export interface SaleRow {

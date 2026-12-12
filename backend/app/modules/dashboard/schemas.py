@@ -97,8 +97,9 @@ class SalesSummary(BaseModel):
       Bill Date is in the period; ``outstanding`` and ``pending_delivery`` are what those bills
       still have outstanding / undelivered NOW (not an as-of-date balance);
     * ``received`` / ``refunded``: money that changed hands on any bill, by the date of the
-      event (sale, later collection, edit or cancellation refund). Customer Balance and old
-      silver exchange are not money and are never counted."""
+      event (sale, later collection, edit or cancellation refund; dealer settlement money
+      allocated to sale bills by its transaction date). Customer Balance, old silver exchange
+      and dealer metal settlement are not money and are never counted."""
     bills: int
     items: int
     bill_total: Decimal            # Total Sales Value: after discounts, with GST, before exchange
@@ -110,6 +111,7 @@ class SalesSummary(BaseModel):
     received: Decimal              # money received in the period
     refunded: Decimal              # money refunded in the period
     net_received: Decimal          # received - refunded
+    dealer_txn_received: Decimal = Decimal("0")   # part of received: Dealer Transaction money on sale bills
     by_product: list[ProductRow]
 
 

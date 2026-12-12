@@ -220,8 +220,9 @@ export function DashboardPage() {
                   <Typography.Paragraph type="secondary" style={{ fontSize: 12, margin: "10px 0 0" }}>
                     Bills, items, values, outstanding and pending delivery: active bills dated in the period (outstanding and pending
                     delivery as they stand now). Total Sales Value is after discounts, with GST, before exchange.
-                    Payments received: money received in the period on any bill ({inr(sl.received)}) less refunds ({inr(sl.refunded)}),
-                    by payment date; GST paid is part of it. Customer Balance and old silver are not money.
+                    Payments received: money received in the period on any bill ({inr(sl.received)}, of which {inr(sl.dealer_txn_received)} through
+                    Dealer Transactions on dealer bills) less refunds ({inr(sl.refunded)}), by payment date; GST paid is part of it. Customer
+                    Balance, old silver and metal settlements are not money.
                   </Typography.Paragraph>
                 </Card>
               </Col>

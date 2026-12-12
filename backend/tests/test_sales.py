@@ -519,8 +519,15 @@ async def test_dealer_bill_posts_to_the_dealer_ledger(client, admin_token):
     after = (await client.get(f"/api/dealer-transactions/outstanding?dealer_id={c['dealer']}", headers=h)).json()
     assert D(after["balance_value"]) == D(before["balance_value"]) - D("1000.00")
     assert D(after["balance_metal"]) == D(before["balance_metal"])
-    # Settling sale bills is Stage 5: the outstanding rows are unchanged.
-    assert after["rows"] == before["rows"]
+    # Stage 5 (ERP-DEV-042) supersedes "the outstanding rows are unchanged": the purchase and
+    # opening rows are unchanged, and the bill's amount due is now one more row (a Debit a
+    # Receive can settle).
+    assert [r for r in after["rows"] if r["target"] != "sale"] == [r for r in before["rows"] if r["target"] != "sale"]
+    new = [r for r in after["rows"] if r not in before["rows"]]
+    assert len(new) == 1 and new[0]["target"] == "sale" and new[0]["sale_id"] == s["id"]
+    assert (new[0]["ref"], new[0]["net_payable"], new[0]["paid"]) == (s["bill_no"], "1203.16", "203.16")
+    assert (D(new[0]["original_value"]), D(new[0]["settled_value"]), D(new[0]["remaining_value"]),
+            D(new[0]["remaining_metal"])) == (D("-1000.00"), 0, D("-1000.00"), 0)
 
 
 # ------------------------------------------------------------------ cancellation

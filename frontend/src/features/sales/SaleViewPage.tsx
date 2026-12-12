@@ -151,6 +151,21 @@ export function SaleViewPage() {
                 ]} />
             )}
           </Card>
+          {s.party_type === "dealer" && (
+            <Card size="small" title="Dealer Transaction settlements" style={{ marginBottom: 12 }}>
+              {s.dealer_settlements.length === 0
+                ? <Typography.Text type="secondary">None. {s.status === "active" && Number(s.amount_due) > 0 ? "The amount due is settled through Dealer Transactions (Receive)." : ""}</Typography.Text>
+                : (
+                  <Table rowKey={(r) => `${r.transaction_id}-${r.version}`} size="small" pagination={false} dataSource={s.dealer_settlements}
+                    columns={[
+                      { title: "Date", render: (_v, r) => fmtDate(r.txn_date) },
+                      { title: "Transaction", render: (_v, r) => <Link to={`/dealers-transaction/${r.transaction_id}`}>{r.txn_no}</Link> },
+                      { title: "By money", align: "right", render: (_v, r) => fmtMoney(r.value_by_money) },
+                      { title: "By metal", align: "right", render: (_v, r) => (Number(r.value_by_metal) > 0 ? `${fmtMoney(r.value_by_metal)} (at ₹${fmtMoney(r.conversion_rate ?? "")}/g)` : "—") },
+                    ]} />
+                )}
+            </Card>
+          )}
           <Card size="small" title="History">
             <Timeline items={s.events.map((e) => ({
               color: e.kind === "cancel" ? "red" : "green",
@@ -180,6 +195,7 @@ export function SaleViewPage() {
               {Number(s.exchange_excess) > 0 && <Descriptions.Item label={s.excess_settlement === "cash" ? `Exchange excess (paid out, ${s.excess_payout_mode})` : "Exchange excess (credited)"}>₹{fmtMoney(s.exchange_excess)}</Descriptions.Item>}
               <Descriptions.Item label="Paid">₹{fmtMoney(s.amount_paid)}</Descriptions.Item>
               {Number(s.credit_used) > 0 && <Descriptions.Item label="Customer credit used">₹{fmtMoney(s.credit_used)}</Descriptions.Item>}
+              {Number(s.dealer_settled) > 0 && <Descriptions.Item label="Settled by Dealer Transactions">₹{fmtMoney(s.dealer_settled)}</Descriptions.Item>}
               <Descriptions.Item label={<b>Due</b>}><b>₹{fmtMoney(s.amount_due)}</b></Descriptions.Item>
               {s.due_date && <Descriptions.Item label="Due Date">{fmtDate(s.due_date)}</Descriptions.Item>}
               {s.cost_visible && <Descriptions.Item label="Purchase Value">{s.purchase_value == null ? "Not Available" : `₹${fmtMoney(s.purchase_value)}`}</Descriptions.Item>}

@@ -72,3 +72,18 @@ test("a new metal row starts at purity 100, so pure weight equals gross until ed
   assert.equal(formatMg(pureOf("10", "99.9")), "9.990");
   assert.notEqual(newMetalRow(), newMetalRow()); // a fresh object each time
 });
+
+test("a dealer sale bill (Stage 5) is a money Debit: only a Receive settles it, never its metal", () => {
+  const rows = [
+    { key: "opening", ref: "Opening Balance", remaining_value: "-50.00", remaining_metal: "0" },
+    { key: "s7", ref: "S2627-00007", remaining_value: "-1000.00", remaining_metal: "0" },
+  ];
+  assert.equal(settleable("receive", rows[1].remaining_value), true);
+  assert.equal(settleable("pay", rows[1].remaining_value), false);
+  assert.equal(settleable("receive", rows[1].remaining_metal), false);
+  const r = oldestFirst("receive", rows, "300", "2");
+  assert.deepEqual(r.settles.opening, { ...EMPTY_SETTLE, value_by_money: "50.00" });
+  assert.deepEqual(r.settles.s7, { ...EMPTY_SETTLE, value_by_money: "250.00" });
+  assert.equal(r.leftMetal, "2.000"); // a bill owes no metal
+  assert.match(rowProblem("receive", rows[1], { ...EMPTY_SETTLE, value_by_money: "1000.01" }) ?? "", /more than/);
+});

@@ -11,6 +11,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.common.dates import business_today
 from app.common.money import money
 from app.core.exceptions import ValidationError
+from app.modules.dealer_transactions.guards import active_join as dt_active_join
+from app.modules.dealer_transactions.models import SALE as DT_SALE
+from app.modules.dealer_transactions.models import DealerTransaction
+from app.modules.dealer_transactions.models import DealerTransactionAllocation as DTA
 from app.modules.dashboard.schemas import (
     DashboardSummary, ExchangeSummary, MarkupSummary, ProductRow, PurchaseDay, PurchaseGroup, PurchaseSummary,
     RatePoint, RateTrend, SalesSummary, StockSummary,
@@ -170,11 +174,30 @@ async def _sales(session: AsyncSession, date_from: dt.date, date_to: dt.date) ->
         .join(SaleEvent, SalePayment.event_id == SaleEvent.id).join(Sale, SalePayment.sale_id == Sale.id)
         .where(Sale.is_deleted.is_(False), SalePayment.mode != CUSTOMER_BALANCE,
                SaleEvent.event_date >= date_from, SaleEvent.event_date <= date_to))).one()
+    dealer_txn = await _dealer_sale_money(session, date_from, date_to)
+    received = money(received) + dealer_txn
     return SalesSummary(
         bills=int(n), items=int(items), bill_total=money(total), exchange_applied=money(applied),
         net_payable=money(net), credit_used=money(credit), outstanding=money(due), pending_delivery=int(pending),
         received=money(received), refunded=money(refunded), net_received=money(received - money(refunded)),
-        by_product=_products(by_product))
+        dealer_txn_received=dealer_txn, by_product=_products(by_product))
+
+
+async def _dealer_sale_money(session: AsyncSession, date_from: dt.date, date_to: dt.date) -> Decimal:
+    """Money received through Dealer Transactions for dealer sale bills (Stage 5), by the
+    transaction date: the "value settled with money" of each ACTIVE allocation (current
+    version) against a sale bill. A bill owes no metal, so nothing of a sale allocation is
+    metal bought with money; the value settled with metal is metal, not money. Every
+    transaction's money rows equal the sum of its allocations' money parts (Dealer
+    Transaction rule), so what is attributed to bills never exceeds the money received and
+    each rupee is counted once. A cancelled transaction counts nothing; an edited one counts
+    its current version on its current date."""
+    v = (await session.execute(
+        select(func.coalesce(func.sum(DTA.value_by_money), 0))
+        .join(DealerTransaction, dt_active_join())
+        .where(DTA.target == DT_SALE, DealerTransaction.txn_date >= date_from,
+               DealerTransaction.txn_date <= date_to))).scalar_one()
+    return money(v)
 
 
 async def _exchange(session: AsyncSession, date_from: dt.date, date_to: dt.date) -> ExchangeSummary:
