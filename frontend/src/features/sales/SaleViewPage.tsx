@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom"
 import {
   Alert, App, Button, Card, Checkbox, Col, DatePicker, Descriptions, Empty, Input, InputNumber, Modal, Radio, Row, Select, Space, Table, Tag, Timeline, Typography,
 } from "antd";
-import { ArrowLeftOutlined, CloseCircleOutlined, EditOutlined, PrinterOutlined } from "@ant-design/icons";
+import { ArrowLeftOutlined, CarOutlined, CloseCircleOutlined, EditOutlined, PrinterOutlined, WalletOutlined } from "@ant-design/icons";
 import dayjs from "dayjs";
 import { useAuth } from "@/core/auth";
 import { errorMessage } from "@/core/api";
@@ -11,12 +11,18 @@ import { newIdempotencyKey } from "@/features/inventory/api";
 import { useCancelPreview, useCancelSale, useEditPreview, useEditSale, useSale, type EditDraft, type SaleDetail, type SaleLine } from "./api";
 import { MONEY_MODES, PAYOUT_MODES, defaultDueDate, dueDateProblem, editRefundProblems, formatPaise, paise, type PaymentRow } from "./saleRules";
 import { DeliveryTag, fmtDate, fmtMoney, PaymentTag, StatusTag } from "./SalesListPage";
+import { CollectPaymentModal, DeliverModal } from "./CollectPaymentModal";
 
 const PAY_KIND: Record<string, [string, string]> = {
   payment: ["Payment", "green"], refund: ["Refund", "orange"],
   payout: ["Excess paid out", "purple"], paid_back: ["Excess paid back", "blue"],
 };
 const EVENT_LABEL: Record<string, string> = { sale: "Bill saved", collection: "Payment collected", delivery: "Delivered", cancel: "Bill cancelled", edit: "Bill edited" };
+/** Tags a delivery event, or a collection that also delivered, marked delivered. */
+function deliveredTags(e: { kind: string; details: Record<string, unknown> | null }): string[] {
+  const list = e.details?.[e.kind === "delivery" ? "items" : "delivered"];
+  return Array.isArray(list) ? list.map((d) => String((d as { tag?: string }).tag ?? "")) : [];
+}
 const when = (v: string | null) => (v ? dayjs(v).format("DD-MM-YYYY HH:mm") : "—");
 
 /** /sales/:id: the saved bill, its payments and its history. ?cancel=1 opens the cancel dialog. */
@@ -29,6 +35,14 @@ export function SaleViewPage() {
   const { data: s, isLoading } = useSale(saleId);
   const [cancelOpen, setCancelOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
+  const [collectOpen, setCollectOpen] = useState(false);
+  const [deliverOpen, setDeliverOpen] = useState(false);
+  useEffect(() => {
+    if (params.get("collect") === "1" && s?.status === "active" && can("sale:collect")) {
+      setCollectOpen(true);
+      setParams({}, { replace: true });
+    }
+  }, [params, s, can, setParams]);
   useEffect(() => {
     if (params.get("cancel") === "1" && s?.status === "active" && can("sale:cancel")) {
       setCancelOpen(true);
@@ -39,6 +53,8 @@ export function SaleViewPage() {
   if (isLoading) return <Card loading />;
   if (!s) return <Empty description="Bill not found" />;
   const cancelled = s.status === "cancelled";
+  const canCollect = !cancelled && s.party_type === "customer" && Number(s.amount_due) > 0 && can("sale:collect");
+  const canDeliver = !cancelled && s.items.some((i) => i.is_active && !i.delivered) && can("sale:collect");
 
   return (
     <div>
@@ -52,6 +68,8 @@ export function SaleViewPage() {
         <Space>
           <Button icon={<ArrowLeftOutlined />} onClick={() => navigate("/sales")}>Back</Button>
           <Button icon={<PrinterOutlined />} onClick={() => window.open(`/sales/${s.id}/print`, "_blank")}>Print</Button>
+          {canCollect && <Button type="primary" icon={<WalletOutlined />} onClick={() => setCollectOpen(true)}>Collect Payment</Button>}
+          {canDeliver && <Button icon={<CarOutlined />} onClick={() => setDeliverOpen(true)}>Mark Delivered</Button>}
           {!cancelled && can("sale:edit") && <Button icon={<EditOutlined />} onClick={() => setEditOpen(true)}>Edit Bill</Button>}
           {!cancelled && can("sale:cancel") && <Button danger icon={<CloseCircleOutlined />} onClick={() => setCancelOpen(true)}>Cancel Bill</Button>}
         </Space>
@@ -124,7 +142,9 @@ export function SaleViewPage() {
               <Table rowKey="id" size="small" pagination={false} dataSource={s.payments}
                 columns={[
                   { title: "Date", render: (_v, p) => fmtDate(p.date) },
-                  { title: "Type", render: (_v, p) => <Tag color={PAY_KIND[p.kind]?.[1] ?? "default"}>{PAY_KIND[p.kind]?.[0] ?? p.kind}</Tag> },
+                  { title: "Type", render: (_v, p) => (p.kind === "payment" && p.event_kind === "collection"
+                    ? <Tag color="cyan">Collected later</Tag>
+                    : <Tag color={PAY_KIND[p.kind]?.[1] ?? "default"}>{PAY_KIND[p.kind]?.[0] ?? p.kind}</Tag>) },
                   { title: "Mode", dataIndex: "mode" },
                   { title: "Reference", render: (_v, p) => p.reference || "—" },
                   { title: "Amount", align: "right", render: (_v, p) => fmtMoney(p.amount) },
@@ -134,7 +154,10 @@ export function SaleViewPage() {
           <Card size="small" title="History">
             <Timeline items={s.events.map((e) => ({
               color: e.kind === "cancel" ? "red" : "green",
-              children: <div><b>{EVENT_LABEL[e.kind] ?? e.kind}</b> · {when(e.created_at)} · {e.actor_name}{e.reason ? <div>Reason: {e.reason}</div> : null}</div>,
+              children: <div><b>{EVENT_LABEL[e.kind] ?? e.kind}</b> · {when(e.created_at)} · {e.actor_name}
+                {e.kind === "collection" && e.details ? <div>₹{fmtMoney(String(e.details.collected ?? ""))} collected; due after: ₹{fmtMoney(String(e.details.amount_due ?? ""))}</div> : null}
+                {deliveredTags(e).length > 0 ? <div>Delivered: {deliveredTags(e).join(", ")}</div> : null}
+                {e.reason ? <div>{e.kind === "collection" ? "Remark" : "Reason"}: {e.reason}</div> : null}</div>,
             }))} />
           </Card>
         </Col>
@@ -168,6 +191,8 @@ export function SaleViewPage() {
 
       {cancelOpen && <CancelDialog sale={s} onClose={() => setCancelOpen(false)} />}
       {editOpen && <EditDialog sale={s} onClose={() => setEditOpen(false)} />}
+      <CollectPaymentModal saleId={s.id} open={collectOpen} onClose={() => setCollectOpen(false)} />
+      <DeliverModal saleId={s.id} open={deliverOpen} onClose={() => setDeliverOpen(false)} />
     </div>
   );
 }

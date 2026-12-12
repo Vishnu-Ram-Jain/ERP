@@ -13,6 +13,40 @@ export interface PurchaseGroup {
   earlier_calculation: number;
 }
 
+export interface ProductRow { category: string; pieces: number; net_wt: string; value: string }
+
+/** Sales of the period (ERP-DEV-057). Bill figures: active bills with a Bill Date in the period
+ * (outstanding / pending delivery = what those bills still have NOW). Money: by event date. */
+export interface SalesSummary {
+  bills: number;
+  items: number;
+  bill_total: string;
+  exchange_applied: string;
+  net_payable: string;
+  credit_used: string;
+  outstanding: string;
+  pending_delivery: number;
+  received: string;
+  refunded: string;
+  net_received: string;
+  by_product: ProductRow[];
+}
+
+/** Old silver taken in on active bills dated in the period (ERP-DEV-058). */
+export interface ExchangeSummary {
+  bills: number;
+  entries: number;
+  gross_wt: string;
+  less_wt: string;
+  net_wt: string;
+  pure_wt: string;
+  value: string;
+  applied: string;
+  excess_credited: string;
+  excess_paid_out: string;
+  by_product: ProductRow[];
+}
+
 export interface DashboardSummary {
   date_from: string;
   date_to: string;
@@ -44,6 +78,8 @@ export interface DashboardSummary {
     previous_rate: string | null;
     today_set: boolean;
   } | null;
+  sales: SalesSummary | null;
+  exchange: ExchangeSummary | null;
 }
 
 export function useDashboardSummary(range: { from: string; to: string } | null) {
