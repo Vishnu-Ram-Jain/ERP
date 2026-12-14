@@ -20,7 +20,7 @@ from app.modules.dashboard.schemas import (
     RatePoint, RateTrend, SalesSummary, StockSummary,
 )
 from app.modules.inventory.models import Product
-from app.modules.inventory.service import STATUS_IN_STOCK, STATUS_REVERSED, STATUS_VOIDED
+from app.modules.inventory.service import STATUS_IN_STOCK, STATUS_REVERSED, STATUS_VOIDED, can_view_cost
 from app.modules.metal_rates import service as rates
 from app.modules.metal_rates.models import DailyRate
 from app.modules.purchases.models import STATUS_POSTED, Purchase
@@ -266,6 +266,10 @@ async def get_summary(session: AsyncSession, codes: set[str], date_from: dt.date
     stock = markup = None
     if can_stock:
         stock, markup = await _stock(session, date_from, date_to, today)
+        # ERP-DEV-082: the expected markup compares Sale MC with Purchase MC (cost), so it is
+        # sent only to holders of sale:view_cost, like Purchase Value and the sales markup.
+        if not can_view_cost(codes):
+            markup = None
     return DashboardSummary(
         date_from=date_from, date_to=date_to, today=today,
         rates_today=await rates.get_daily_rates(session, today) if can_rates else None,

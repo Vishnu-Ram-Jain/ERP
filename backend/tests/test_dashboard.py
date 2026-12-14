@@ -183,6 +183,13 @@ async def test_sections_follow_permissions(client, admin_token):
     buyer = await _summary(client, await employee(["purchase:read"]))
     assert buyer["purchases"] is not None
     assert buyer["stock"] is buyer["markup"] is buyer["rate_trend"] is buyer["rates_today"] is None
+    # ERP-DEV-082: the expected MC markup (Sale MC vs Purchase MC) needs sale:view_cost as well.
+    stock_only = await _summary(client, await employee(["inventory:read"]))
+    assert stock_only["stock"] is not None and stock_only["markup"] is None
+    with_cost = await _summary(client, await employee(["inventory:read", "sale:view_cost"]))
+    assert with_cost["stock"] is not None and with_cost["markup"] is not None
+    cost_only = await _summary(client, await employee(["sale:view_cost"]))
+    assert cost_only["stock"] is None and cost_only["markup"] is None
     nobody = await _summary(client, await employee([]))
     assert all(nobody[k] is None for k in ("purchases", "stock", "markup", "rate_trend", "rates_today"))
     assert (await client.get("/api/dashboard/summary", params={"date_from": _today(), "date_to": _today()})).status_code == 401
