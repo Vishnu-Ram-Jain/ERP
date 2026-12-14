@@ -1,14 +1,13 @@
 # CLAUDE.md — Silvix ERP
 
-Standing instructions for every Claude Code session in this repository. Keep this file short.
-Detailed explanations are in `docs/`, linked below.
+Standing instructions for every Claude Code session in this repository. Keep this file short: permanent instructions,
+safeguards and approval gates only. Business detail lives in `docs/` (map in §9).
 
 ## 1. Start of every session (mandatory)
 
-1. Read this file, then [docs/PROJECT_STATUS.md](docs/PROJECT_STATUS.md).
-2. Read the documentation of the area you will touch (map in §9). Purchase work requires
-   [docs/PURCHASE_MODULE.md](docs/PURCHASE_MODULE.md), [docs/BUSINESS_RULES.md](docs/BUSINESS_RULES.md) and
-   [docs/DEALER_LEDGER_AND_ACCOUNTING.md](docs/DEALER_LEDGER_AND_ACCOUNTING.md).
+1. Read this file, then [docs/PROJECT_STATUS.md](docs/PROJECT_STATUS.md) §1 (where the code is) and §4–§5 (pending work,
+   open decisions). Read the rest of it only when the task concerns status, releases or the backlog.
+2. Read **only** the documents your task needs (§9). Do not load the accounting history for a screen tweak.
 3. Check the Git state: `git status`, `git branch -a`, `git log --oneline -15`.
 4. Read the actual source code and tests of that area. **The code is the source of truth**. Documentation can be out of
    date; if it disagrees with the code, say so and do not silently pick one.
@@ -17,20 +16,17 @@ Detailed explanations are in `docs/`, linked below.
 7. Before changing a business calculation, an accounting rule, a permission or the database schema, get the owner's approval
    (§6).
 8. Work on a feature branch and open a pull request. Never push directly to `master` or to the integration branch.
+9. Do not re-read a file you have already read in the session unless it changed.
 
 ## 2. Project in one paragraph
 
 Silvix is a custom ERP for a single-branch **silver jewellery shop** (branch "Manikonda", code `M`), replacing the shop's old
 ERP ("Zinger"). It is used by the shop Admin and employees only; there is no customer or dealer login. Money is INR, weights
-are grams. Built so far: auth and RBAC, employees, customers, dealers (suppliers), product master data, daily silver rates,
-**dealer purchases** (draft → posted → amended/cancelled, with settlement rules and a dealer ledger), **receipt-based
-inventory tagging** (Tag and Multi-tag), a read-only **dashboard summary**, audited **inventory
-editing** (ERP-DEV-033) and **Dealer Transactions** (settling dealer balances, ERP-DEV-034). Merged 2026-12-12: inventory Purchase Value
-and selling price (Sales Stage 2) and **Sales core** (Stage 3: bills, invoice printing, cancellation, customer ledger). Sold Items,
-Pending Payments, Collect Payment and dealer sale settlement (Stages 4–5) merged 2026-12-12 (PR #15) and released to `master` (PR #16).
-Sales enhancements ERP-DEV-065–076 released 2026-12-12 (PR #19, release PR #20).
-Purchase Return, Old Silver Process and many other screens are not built yet.
-Details: [docs/PROJECT_OVERVIEW.md](docs/PROJECT_OVERVIEW.md).
+are grams. Built: auth and RBAC, employees, customers, dealers, product master data, daily silver rates, dealer purchases
+with settlement rules and a dealer ledger, receipt-based tagging, audited inventory editing, Dealer Transactions, Sales
+(bills, invoices, edit, cancellation, collections, exchange, customer ledger) and a dashboard. Not built yet: Purchase
+Return, Old Silver Process and the other "Coming soon" screens. Current status: [docs/PROJECT_STATUS.md](docs/PROJECT_STATUS.md);
+overview: [docs/PROJECT_OVERVIEW.md](docs/PROJECT_OVERVIEW.md).
 
 ## 3. Stack and layout
 
@@ -70,72 +66,21 @@ Architecture details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Database: [d
 
 Workflow details: [docs/DEVELOPMENT_WORKFLOW.md](docs/DEVELOPMENT_WORKFLOW.md).
 
-## 5. Business-critical rules (summary; details in docs/BUSINESS_RULES.md)
+## 5. Critical financial safeguards (detail: [docs/BUSINESS_RULES.md](docs/BUSINESS_RULES.md), quick reference §13)
 
 - **Money**: always `Decimal`, 2 dp, **ROUND_HALF_UP**, rounded where it is produced (`app/common/money.py`,
-  `frontend/src/core/money.ts`). Never use float for money.
-- **Weights of new purchases**: 3 dp **ROUND_HALF_UP** (`purchases/pricing.round_weight`). Historical purchases keep their
-  original half-even rounding.
-- **Two purchase calculations coexist.** `purchases.calc_version = 2` means the settlement rules (every purchase saved since
-  2026-12-04). `NULL` means historical: it keeps its original calculation and **never enters the dealer ledger**. Never
-  recalculate or migrate historical purchases.
-- **Txn Adjust Type decides the settlement** (Pure Wt / Pure Wt With Mc(Value) / Pure Wt With Charges As Wt / Bill Value /
-  Bill Value With Tax). Tax is purchase-level only, applied once. Piece Value is not a charge. TDS comes only out of money.
-  Formulas are in [docs/PURCHASE_MODULE.md](docs/PURCHASE_MODULE.md).
-- **Dealer ledger**: append-only. `balance = dealer opening balance (master fields) + Σ ledger entries`. Credit (+) = the shop
-  owes the dealer; Debit (−) = the dealer owes the shop. Only Credit purchases under the settlement rules post entries; Cash
-  and Carry posts none. See [docs/DEALER_LEDGER_AND_ACCOUNTING.md](docs/DEALER_LEDGER_AND_ACCOUNTING.md).
-- **Dealer Transactions (ERP-DEV-034)**: settle the opening balance and posted Credit purchases (Pay settles Cr, Receive
-  settles Dr; partial or full; never an advance); conversion rate default = the day's 99.9 rate on a pure gram, stored;
-  money and metal rows must equal what changes hands; **no TDS at settlement**; own ledger entries (`dealer_txn`), edit =
-  reversal + new version, cancel = reversal, both with a reason. A settled purchase cannot be cancelled, change dealer or
-  Business Model, or be amended below what is settled; a settled opening balance cannot shrink below it or change side.
-- **Purchase rules of 2026-12-09 (Phase 2)**: Round Off is entered ≥ 0 and **deducted**; Credit purchases have no Payment
-  Mode (saved blank); every gm line needs Rate/Grm > 0 and all gm lines share one rate; Receipt No = `Y` + FY + 3 letters of
-  the dealer's Short Code + one shop-wide counter per FY (`purchases/receipts.py`). The approved data migrations
-  `e5c1a7d3f9b2` (Round Off sign) and `f6d2b8e4a7c1` (renumbering, old number kept in `original_receipt_no`, historical
-  receipts included) are the only exceptions to "never migrate historical purchases".
-- **Purity correction (2026-12-12)**: a tagged line's Purity can be changed in an amendment; the purchase keeps
-  calculating from `billed_purity` (figures and dealer balance never move); only in-stock pieces take the new purity;
-  Tag Numbers unchanged ([docs/PURCHASE_MODULE.md](docs/PURCHASE_MODULE.md) §9.1).
-- **Lifecycle**: draft → posted → cancelled (terminal). Posted purchases are never deleted; they are amended (with a reason,
-  field-audited) or cancelled. Purchase lines are never deleted and recreated (ids are stable; tagged inventory points at
-  them).
-- **Inventory**: assets in stock are edited only through the audited edit (ERP-DEV-033: `inventory:update`, reason
-  required; Tag Number, Purchase ID, purchase line and Dealer never change; an edit never touches the purchase or the
-  ledger). Tagged qty ≤ purchased qty, and tagged gross weight ≤ purchased gross weight
-  (zero tolerance). Tagging needs an `Idempotency-Key`. A piece on the wrong purchase is voided (with a reason) and tagged again.
-  Phase 3 (2026-12-09): each piece has a Purchase MC and a **Sale MC** (required > 0 when tagged or entered directly; stored with an internal `net_sale_mc`) and its **own Category / Subcategory / Section** (default: the purchase line's; the line is not
-  changed; the Tag Number follows the piece's Subcategory). Multi-tag (gm and Piece lines) is one tagging request.
-  Sales Stage 2 (2026-12-11): each piece stores a **Purchase Value** (its share of the line's Sub Total, by weight, in
-  tagging order, exact to the paisa; recalculated only while `in_stock`; NULL = Not Available) and a selling price
-  (`sale_price`: Sale Rate on weight pieces, 0 = priced at sale; Sale Piece Price > 0 on Piece lines). Purchase Value
-  is sent only to holders of `sale:view_cost` (`inventory/costing.py`).
-  Piece charges (2026-12-12): a tagged weight piece's Purchase MC / MC Type / Wastage come from its purchase line
-  (read-only; a flat line value is shared by weight); the sale side has its own Sale MC Type, Sale Wastage and Sale
-  Wst Type; H/M is no longer entered (`inventory/charges.py`).
-- **Sales (Stage 3, 2026-12-11)**: details in [docs/SALES_MODULE.md](docs/SALES_MODULE.md). Only `in_stock` pieces with an HSN
-  are sold (`in_stock → sold`); a saved bill is changed only by a bill edit (2026-12-12, `sale:edit`: take items off, re-set
-  the discount, Due Date, Remark; `sales/edit.py`) or cancelled (even after delivery: same pieces back unchanged,
-  ledger reversed, money all refunded or all kept as credit). Sale Value = fixed price, or metal (with wastage) + Sale MC only.
-  One discount mode; a Final Amount ends the bill exactly (GST worked back). GST from the Tax Master ("Sale" / "Sale_Others").
-  Customer ledger `customer_ledger_entries` (+ Cr / − Dr); dealer bills post `source_type 'sale'` to the dealer ledger.
-  Cost and markup only for `sale:view_cost`, never on the invoice. 2026-12-12: an exchange excess is credited or paid
-  out (Cash / UPI / Bank Transfer; confirmed paid back on cancel); an amount due needs a Due Date (default bill + 30);
-  customer financials are calculated live; the invoice is portrait. Stage 5: a Receive Dealer Transaction settles
-  dealer bills; `sales.dealer_settled` is backend-maintained; a settled bill cannot be cancelled or edited below it.
-  Enhancements (ERP-DEV-065–076, 2026-12-12): a Sale-Rate-0 piece is priced on **purity points** (purity + purchase
-  wastage % + Sale Wastage %; /gm, /pcs Sale Wastage stays weight); every bill names an **Employee**; a Bill % / Final
-  Amount discount is **shared over the lines** (`discount_type 'bill'`); Edit Bill can **add items** (today's rate, own
-  `silver_rate` per line); an **own-product exchange** puts the shop's sold piece back in stock with its Tag Number
-  (`old_silver_items.status 'restocked'`, source line `exchanged`); a Dealer Transaction row may carry its **own Silver
-  Rate**; Credit Days and Credit Date must agree on Credit purchases; auto Sale Wastage for Silver Articles at tagging.
-- **Customers**: mobile numbers are unique among non-deleted customers, compared in a normalised 10-digit form
-  (`customers/mobile.py`, migration `a7c3e9d1b5f2`). Address is optional; Pincode is required.
-- **Wording**: the purchase number is shown to users as **Purchase ID** (column `receipt_no` and the API are unchanged).
-- **Backend is authoritative.** Frontend rule modules (e.g. `purchaseRules.ts`) mirror the backend for display and early
-  warnings. A rule change must be made in both places, with tests in both.
-- **Soft delete everywhere.** Business rows are never hard-deleted.
+  `frontend/src/core/money.ts`). Never float. Weights of new purchases: 3 dp ROUND_HALF_UP. Never move a rounding point.
+- **History is frozen.** Historical purchases (`calc_version` NULL) keep their calculation and never enter the dealer
+  ledger; saved bills keep their saved prices and rates. Never recalculate or migrate historical records.
+- **Ledgers are append-only** (dealer and customer). Changes are reversals plus new entries. Credit (+) = the shop owes;
+  Debit (−) = the other party owes.
+- **Nothing business-related is deleted**: soft delete; posted purchases are amended or cancelled; purchase lines keep their
+  ids; Tag Numbers, Purchase ID, purchase line and Dealer of a piece never change.
+- **Integrity controls stay**: row locks (`lock_row`, order purchase → sale bill → branch → dealer), `Idempotency-Key` on
+  tagging, sales and settlements, atomic rollback, audit (`record_audit`, `purchase_change_logs`).
+- **Cost and markup** are sent only to holders of `sale:view_cost`, never printed on an invoice.
+- **Backend is authoritative.** Frontend rule modules mirror it; a rule change is made in both, with tests in both.
+- Statutory GST items (ERP-DEV-050, ERP-DEV-080) wait for the accountant: do not implement GST treatments.
 
 ## 6. Never do without explicit owner approval
 
@@ -143,6 +88,7 @@ Workflow details: [docs/DEVELOPMENT_WORKFLOW.md](docs/DEVELOPMENT_WORKFLOW.md).
 - Add, change or drop a migration, or change the schema. Migrations must be additive and reversible.
 - Reset, recreate, clean, reseed or run destructive commands against any developer's database, including `backend/silvix.db`.
 - Change `SECRET_KEY` or any secret, or edit someone's `.env`.
+- Restore a backup over the shop database `backend/silvix.db`.
 - Commit, push, open or merge a pull request (unless the task explicitly asks for it), force-push, or rewrite shared history.
 - Change permissions or what a role can do.
 - Publish QA evidence, datasets or anything under `backend/qa/reports/evidence/` or `backend/qa/dataset/`.
@@ -155,37 +101,43 @@ Workflow details: [docs/DEVELOPMENT_WORKFLOW.md](docs/DEVELOPMENT_WORKFLOW.md).
   run against `backend/silvix.db`); the optional PostgreSQL tests require a dedicated database they are allowed to wipe.
 - Use `git add -A` / `git add .` / `git commit -a`. Stage files by explicit path and review `git diff --cached`.
 - Force-push, or delete or overwrite a remote branch.
+- Reset `backend/silvix.db` (live shop records), delete its records for testing, replace it with synthetic data or run
+  destructive scripts against it (ERP-DEV-083). Keep every backup in `backend/backups/`. Reset only scratch databases whose
+  isolation is verified.
 
 ## 8. How to handle a feature request
 
-1. Restate the requirement. Read the related docs, code and tests.
-2. Report what already exists, the gaps, and any conflict with the rules above or with an earlier owner decision
+1. Restate the requirement. Read the related docs, code and tests (§9).
+2. Report what already exists, the gaps, and any conflict with the rules or with an earlier owner decision
    ([docs/DECISION_LOG.md](docs/DECISION_LOG.md)). If a field mapping or formula is ambiguous, stop and show the evidence.
    Never guess.
 3. Propose a plan: the files, the formulas with a worked example, the migration (if any), and the tests. Wait for approval.
 4. Implement on a feature branch. Update the backend and the frontend mirror together.
-5. Run the automated tests (§10), then a manual check on a **scratch copy** of the database, never the developer's main one.
+5. Run the tests by risk (§12), then a manual check on a **scratch copy** of the database, never the developer's main one.
 6. Update the docs (`PROJECT_STATUS.md`, `DECISION_LOG.md`, the module doc) in the same pull request.
 7. Report exact test counts. Never claim a test or a manual check passed unless it was actually run.
 
-## 9. Documentation map
+## 9. Which documents to read (selective loading)
 
-| File | Read it for |
+| Task | Read |
 |---|---|
-| [docs/PROJECT_STATUS.md](docs/PROJECT_STATUS.md) | What is implemented, tested, pending; what needs approval |
-| [docs/PROJECT_OVERVIEW.md](docs/PROJECT_OVERVIEW.md) | Business, users, processes, modules, scope |
-| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Backend/frontend structure, request flow, auth, errors, conventions |
-| [docs/DATABASE_AND_MIGRATIONS.md](docs/DATABASE_AND_MIGRATIONS.md) | Tables, relationships, Alembic chain, safe migration practice |
-| [docs/BUSINESS_RULES.md](docs/BUSINESS_RULES.md) | Every owner-confirmed rule, its code location and its tests |
-| [docs/PURCHASE_MODULE.md](docs/PURCHASE_MODULE.md) | Purchase form, formulas, Txn Adjust Types with worked examples |
-| [docs/DEALER_LEDGER_AND_ACCOUNTING.md](docs/DEALER_LEDGER_AND_ACCOUNTING.md) | Ledger design, signs, posting/reversal examples |
-| [docs/SALES_MODULE.md](docs/SALES_MODULE.md) | Sales bills, pricing, discounts, GST, exchange, ledgers, cancellation, printing |
-| [docs/DECISION_LOG.md](docs/DECISION_LOG.md) | Chronological owner decisions and their status |
-| [docs/DEVELOPMENT_WORKFLOW.md](docs/DEVELOPMENT_WORKFLOW.md) | Branches, approvals, PRs, commit hygiene |
-| [docs/LOCAL_DEVELOPMENT_SETUP.md](docs/LOCAL_DEVELOPMENT_SETUP.md) | Fresh-clone setup, run, test, build |
-| [docs/TESTING_AND_QA.md](docs/TESTING_AND_QA.md) | Test structure, scratch databases, manual QA, exclusions |
-| `docs/history/`, `docs/QA-REPORT-*.md`, `docs/UAT-REPORT-*.md`, `backend/qa/reports/` | Historical records; not current specs |
-| `requirements/*.md` | The owner's original field specifications (Customer, Dealer, Employee, Purchase) |
+| Any task | this file; PROJECT_STATUS §1, §4–§5 |
+| Purchase form, calculation, amendment | [PURCHASE_MODULE](docs/PURCHASE_MODULE.md), [BUSINESS_RULES](docs/BUSINESS_RULES.md) §3–§7, §12 |
+| Dealer ledger, Dealer Transactions, settlement | [DEALER_LEDGER_AND_ACCOUNTING](docs/DEALER_LEDGER_AND_ACCOUNTING.md), BUSINESS_RULES §8 |
+| Inventory, tagging, costing | BUSINESS_RULES §9 (+ PURCHASE_MODULE §9 for purity correction) |
+| Sales, invoices, exchange, customer ledger | [SALES_MODULE](docs/SALES_MODULE.md) |
+| Rates, purity | BUSINESS_RULES §10 |
+| Permissions, validation, auth | BUSINESS_RULES §11, [ARCHITECTURE](docs/ARCHITECTURE.md) |
+| Migration or schema | [DATABASE_AND_MIGRATIONS](docs/DATABASE_AND_MIGRATIONS.md) |
+| Tests, QA, scratch databases | [TESTING_AND_QA](docs/TESTING_AND_QA.md) |
+| Git, PRs, CI, runtime isolation | [DEVELOPMENT_WORKFLOW](docs/DEVELOPMENT_WORKFLOW.md) |
+| Fresh setup | [LOCAL_DEVELOPMENT_SETUP](docs/LOCAL_DEVELOPMENT_SETUP.md) |
+| Why a rule is what it is, superseded rules | [DECISION_LOG](docs/DECISION_LOG.md) (search it; do not read it whole) |
+| Minor UI change (no rule) | the screen's code and its `frontend/tests`; no business documents |
+| Documentation-only change | the documents concerned; no code exploration |
+
+Historical records, not specs: `docs/history/`, `docs/QA-REPORT-*.md`, `docs/UAT-REPORT-*.md`, `backend/qa/reports/`.
+The owner's original field specifications: `requirements/*.md`.
 
 ## 10. Commands (Windows PowerShell; run from the folder shown)
 
@@ -215,6 +167,11 @@ The backend tests sign in as `admin` / `admin123`. If your `.env` sets another `
 - Important writes call `record_audit` (`app/audit/service.py`). Purchase amendments also write `purchase_change_logs`.
 - Line endings are mixed in this repo. Preserve each file's existing endings; check with `git ls-files --eol <file>`.
 - Tests: add a backend test for every rule, plus a frontend test when the form mirrors it.
+- **Continuous maintenance** (owner 2026-12-13): check for an existing component, hook or helper before writing one;
+  avoid duplicate implementations; remove obsolete code your change leaves behind; consolidate only logic that is truly
+  equivalent (same precision, rounding, transaction and error behaviour); add no dependency without approval; check the
+  queries and requests a change adds (no N+1, no redundant requests, no stale balances); keep docs short and
+  authoritative. Do this inside the current branch. A broad audit only at milestones or when measurements show a need.
 
 ## 12. Testing efficiency (owner instruction 2026-12-12)
 

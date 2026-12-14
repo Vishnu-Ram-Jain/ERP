@@ -58,25 +58,38 @@ passed, 1 skipped; frontend 191 passed; type-check and build pass. On `feature/d
 passed, 1 skipped; frontend 187 passed; type-check and build pass. **Integration branch after all merges (2026-12-09): backend
 785 passed, 1 skipped; frontend 195 passed; type-check and build pass.**
 
-## 3. Next: manual testing (Pending)
+## 3. Next: code optimisation (awaiting the owner's PR approval)
 
-The owner and the second developer test the settlement round with
-[PURCHASE_MODULE.md §12](PURCHASE_MODULE.md#12-manual-testing-checklist). Items 13–14 (historical purchases and drafts)
-can only be run on the owner's database. Findings go into issues or a fix branch; nothing merges into the integration branch
-until the owner agrees.
+The owner's manual acceptance of everything released so far passed (2026-12-13). The code optimisation ERP-DEV-059–064,
+with ERP-DEV-016, 081, 082 and 083, is done on `chore/code-optimization` (uncommitted until the owner approves
+the commits and the PR); results in [TESTING_AND_QA §1](TESTING_AND_QA.md), decisions in [DECISION_LOG](DECISION_LOG.md)
+(2026-12-13).
 
-## 4. Pending (approved, not done)
+## 4. Backlog (the single authoritative list)
 
-From the approved 2026-12-01 milestone ([history doc §12.1–12.3](history/ARCHITECTURE_PLAN_AND_PHASES.md)):
+Every open, deferred or recently closed tracked item. Anything open here needs the owner's approval before work starts.
 
-| # | Item | Notes |
-|---|---|---|
-| 1 | Review and finish the **test-dataset script** | A draft exists only in the owner's working tree. It was written **before** the settlement rules and must be brought up to date before it is reviewed. It must not run before the owner approves it |
-| 2 | **PUR-029 unique-index migration** | Partial unique index on (dealer, normalised invoice no) as a safety net; design in history §12.1. Needs a new migration after `c7e2f4a9b1d5`, with owner approval |
-| 3 | **One full development-database reset** (owner's database) | Rebuild from migrations + seed, create the dataset via the API, rotate `SECRET_KEY`, verify. Approved 2026-12-01; **not executed**. Never run it without the owner's explicit go-ahead on the day |
-| 4 | DB-014 cleanup | Done by the reset |
-| 5 | Assets tagged before INV-015 show Purchase Rate 0 | Replaced by the reset |
-| 6 | **Sales module** (design approved 2026-12-11, [DECISION_LOG](DECISION_LOG.md)) | Five stages, one branch and PR each: (1) Dealer Transaction purity default 100 (ERP-DEV-035, merged PR #8); (2) inventory Purchase Value and Sale Rate / Sale Piece Price; (3) Sales core with configurable bill printing (stages 1–3 merged 2026-12-12, PRs #8, #10, #11); (4) Sold Items and Pending Payments; (5) dealer sale bills in Dealer Transaction → Receive. A technical design is approved before Stages 2 and 3 |
+| ID | Item | Status | Notes |
+|---|---|---|---|
+| ERP-DEV-016 | Dependency security: frontend findings, extended to the backend (2026-12-13) | **Done**, except react-router (see next row) | Final (2026-12-15): axios 1.7.9 → 1.20.0; react-router-dom 6.28.0 → 6.30.6 (react-router 6.30.6, @remix-run/router 1.23.4); follow-redirects → 1.16.3; source-map-js 1.2.1 → 1.3.0 (build only, via Vite → postcss); PyJWT 2.10.1 → 2.15.0; python-multipart 0.0.19 → 0.0.31; Pillow 11.3.0 → 13.0.0; FastAPI 0.115.5 → 0.133.0 with Starlette 0.41.3 → 1.3.1 (now pinned); pytest 8.3.4 → 9.0.3 with pytest-asyncio 0.24.0 → 1.3.0 (dev). Backend audit: 0 advisories in 45 packages. Frontend: only react-router |
+| ERP-DEV-016 (react-router) | react-router 6.30.6: four advisories with no 6.x fix | **Mitigated in the app; the package stays vulnerable** | GHSA-wrjc-x8rr-h8h6 (open redirect via backslash, applies only to the post-login return path): `safeInternalPath`. GHSA-x8j4-g9rr-8j87 (polynomial route matching, browser only: a crafted link could freeze the tab that opens it): `routablePath` collapses slash runs and caps the path at 2,048 characters before the router starts. GHSA-337j-9hxr-rhxg (SSR) and GHSA-7m2v-44vx-v55w (`redirect()` in data routers): not applicable, the app is a client-only declarative `<BrowserRouter>`. **Future technical requirement: migrate to react-router 7** (major), which fixes all four |
+| ERP-DEV-017 | Dealer address layout warning | Open | Named by the owner; not investigated yet |
+| ERP-DEV-050 | Statutory GST item (named by the owner, linked to ERP-DEV-080) | **Pending the accountant** | Do not implement |
+| ERP-DEV-052 | Migration downgrade permission cleanup: downgrading `e3b9d5a7c2f4` / `d2f7b4a9c1e6` leaves the `sale:edit` and `sale:view_cost` permission rows | Open, Low | Additive cleanup in the next migration that touches permissions (deployed migrations are not rewritten), plus a migration-test assertion |
+| ERP-DEV-053 | PostgreSQL integration and row-locking tests (skipped without a dedicated database) | Open, Medium; High before any PostgreSQL deployment | A dedicated `silvix_test` PostgreSQL database (local or CI service) running `test_purchase_concurrency` and the lock tests |
+| ERP-DEV-054 | Automated upgrade test from an older deployed revision to the head | Open, Medium | Build a small populated database at a deployed revision (template `c9e5a1f3d7b2`), upgrade, check integrity, foreign keys and unchanged rows |
+| ERP-DEV-055 | Direct entry accepted H/M | **Done** 2026-12-12 | PR #14 (`46c6d50`): a direct entry ignores H/M and stores 0, like tagging |
+| ERP-DEV-056 | Parallel backend tests (`pytest-xdist`, [TESTING_AND_QA §12](TESTING_AND_QA.md)) | **Deferred** (owner 2026-12-12) | Revisit when test time is a real bottleneck; new dependency needs approval |
+| ERP-DEV-059–064 | Code quality, architecture, security and performance optimisation | **Done**, awaiting PR | `chore/code-optimization` |
+| ERP-DEV-077 | Own-product reacquisition cost and profitability reporting | **Deferred** (owner 2026-12-12) | A taken-back piece keeps its Purchase Value; markup method unchanged |
+| ERP-DEV-080 | GST adjustments, credit / debit notes, monthly GST filing | **Pending the accountant**; High, before commercial production | See §5 |
+| ERP-DEV-081 | Business dates use the shop's date (`business_today`), not the machine's | **Done**, awaiting PR | Review and fixes recorded in DECISION_LOG 2026-12-13 |
+| ERP-DEV-082 | Dashboard Expected MC Markup needs `sale:view_cost` as well as `inventory:read` | **Done**, awaiting PR | Backend sends `markup: null` without it; the card is hidden |
+| ERP-DEV-083 | Full reset of the owner's database (was §4 item 3, approved 2026-12-01) | **Withdrawn permanently** (owner 2026-12-13) | `backend/silvix.db` holds live shop records; see CLAUDE.md §6–§7 |
+| ERP-DEV-084 | Silent list limits (scalability) | **Future requirement** | Dealer pickers load the first 200 dealers (`purchases/api.ts` `useDealerOptions`, `InventoryFormPage.tsx`) or 1,000 (`dealerTransactions/api.ts`); a dealer beyond the limit cannot be chosen, which would **block recording a valid purchase or Dealer Transaction**. A customer's Sales tab (`CustomerSalesTabs.tsx`) shows only the latest 200 bills, an **incomplete customer history** (the Sales list filtered by customer is complete). Excel exports page through all rows (2,000 per request, 100,000 per file). Recommended: searchable, paginated pickers or server-side type-ahead, and a paginated customer Sales tab. Not a problem at today's volumes (1 dealer, 4 customers) |
+| — | Test-dataset script (2026-12-01 milestone) | Open | Draft only in the owner's working tree, written before the settlement rules; must be updated and approved, and **never runs against the owner's database** |
+| PUR-029 | Unique-index migration on (dealer, normalised invoice no) | Open | Safety net; design in history §12.1; new migration needs approval |
+| DB-014, INV-015 history | Old QA record with a pre-fix money value; assets tagged before INV-015 show Purchase Rate 0 | Open | Were to be fixed by the withdrawn reset. If such records exist in the owner's database, only an audited, non-destructive correction proposed to and approved by the owner may fix them |
 
 ## 5. Open owner decisions (do not implement)
 
@@ -88,7 +101,6 @@ From the approved 2026-12-01 milestone ([history doc §12.1–12.3](history/ARCH
 | CALC-016 (inventory) | Weight rounding for tagging/inventory (purchases are decided: 3 dp half-up) |
 | — | Lock or separately audit dealer opening balances after the old-ERP import? |
 | — | Enforce dealer Min/Max Credit Value? |
-| — | Upgrade the pre-existing vulnerable frontend dependencies (`react-router`, `axios`)? |
 | ERP-DEV-080 | **GST adjustments, credit / debit notes and monthly GST filing support** — pending accountant confirmation; **High, before commercial production**. Linked to decision 9 and ERP-DEV-050. Proposed scope and the open accountant questions: [DECISION_LOG](DECISION_LOG.md) (2026-12-12, GST). Not implemented; no proposed GST treatment is an approved rule |
 
 ## 6. Known limitations
@@ -97,8 +109,7 @@ From the approved 2026-12-01 milestone ([history doc §12.1–12.3](history/ARCH
 - Dealer opening-balance fields are editable by anyone with `dealer:update`, and balances follow immediately.
 - A historical draft holding a Stone Cost cannot be saved (no input to clear it); none existed when this was implemented.
 - Inventory weights use Decimal's default half-even rounding.
-- `npm audit --omit=dev` reports 5 advisories in `react-router`, `axios` and `follow-redirects` that predate Phase 2 (the new
-  `fflate` 0.8.3 has none). Upgrading them is a separate task.
+- react-router 6 keeps four advisories that need version 7; the applicable two are mitigated in the app (ERP-DEV-016 in §4).
 - Excel "Download All" stops at 100,000 rows per file (narrow the filters beyond that). List state is kept per browser tab
   (`sessionStorage`), not per user.
 - Receipt numbering relies on the branch-row lock plus the unique index; a second branch would need a shop-wide lock.
@@ -106,15 +117,8 @@ From the approved 2026-12-01 milestone ([history doc §12.1–12.3](history/ARCH
   integration branch (PR #13, 2026-12-12); branch protection is not configured. The code runs on SQLite; PostgreSQL
   support is tested only by the optional run.
 
-### Technical findings to fix (tracked 2026-12-12; proposals need the owner's approval)
+Technical findings T1–T4 and P1 (2026-12-12) are now ERP-DEV-052–056 in §4.
 
-| # | Finding | Proposed fix | Priority |
-|---|---|---|---|
-| T1 | Downgrading `e3b9d5a7c2f4` / `d2f7b4a9c1e6` leaves the `sale:edit` and `sale:view_cost` permission rows (schema and data unaffected; seen in the reconciliation) | A new, additive cleanup in the next migration that touches permissions, or extend the downgrade of a **not yet deployed** migration only; deployed migrations are not rewritten. Add an assertion to the migration test | Low: downgrades are rare and the rows grant nothing on an older code version |
-| T2 | PostgreSQL row-lock and concurrency behaviour has no verified coverage (the PostgreSQL test is skipped without a dedicated database) | Create a dedicated `silvix_test` PostgreSQL database (local or a CI service container) and run `test_purchase_concurrency` and the lock tests there, in CI when PostgreSQL is adopted | Medium; High before any PostgreSQL deployment |
-| T3 | Upgrading from an older deployed revision to the head has no automated test (only the manual rehearsal on a copy) | One migration test that builds a small populated database at a deployed revision (template `c9e5a1f3d7b2`) and upgrades it to the head, checking integrity, foreign keys and unchanged rows | Medium |
-| T4 | ~~Direct entry still accepted H/M~~ | **Closed 2026-12-12**: a direct entry ignores H/M and stores 0, like tagging; existing values kept; no migration; tests updated | — |
-| P1 | Parallel backend tests (`pytest-xdist`, one database per worker; [TESTING_AND_QA.md §12](TESTING_AND_QA.md)) | Not now (owner 2026-12-12); revisit when test time becomes a real bottleneck. Needs approval: new dependency | Backlog |
 - Old documents (`docs/history/`, QA/UAT reports, `backend/qa/`) describe earlier states; see the notes at their top.
 
 ## 7. Future scope (needs requirements and approval)
@@ -127,8 +131,7 @@ deployment.
 Deferred by the owner (2026-12-12, recorded in [DECISION_LOG](DECISION_LOG.md)):
 - **ERP-DEV-077** own-product reacquisition cost and profitability reporting (a taken-back piece keeps its Purchase
   Value; the markup method is unchanged).
-- **ERP-DEV-059–064** comprehensive code quality and performance optimisation: **not started**. PR #14 was the earlier
-  development and test efficiency work, not this exercise.
+- ERP-DEV-059–064 (code optimisation), deferred on 2026-12-12, was approved and done on 2026-12-13 (§3, §4).
 
 Done in the enhancements release: **ERP-DEV-078** (two order-dependent tests made independent of other files' data)
 and **ERP-DEV-079** (runtime isolation rules, [DEVELOPMENT_WORKFLOW.md §9](DEVELOPMENT_WORKFLOW.md)).
