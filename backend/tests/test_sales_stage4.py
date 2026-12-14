@@ -6,6 +6,7 @@ each) = Bill Total 1,203.16.
 """
 import asyncio
 import datetime as dt
+from app.common.dates import business_today
 from decimal import Decimal
 
 import pytest
@@ -29,7 +30,7 @@ from tests.test_sales_edit import edit
 
 pytestmark = pytest.mark.asyncio
 D = Decimal
-TODAY = dt.date.today()
+TODAY = business_today()
 
 
 async def collect(client, h, sale_id, payments, key=None, **kw):

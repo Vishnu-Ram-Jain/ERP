@@ -58,7 +58,7 @@ from app.modules.inventory import service as inventory
 from app.modules.inventory.models import Product
 from app.modules.dealer_transactions.service import today_rate
 from app.modules.purchases.models import Purchase
-from app.modules.sales import own_product, pricing, service
+from app.modules.sales import pricing, service
 from app.modules.sales.cancel import _active_items, _amount, _open_entries, _paid_by_mode
 from app.modules.sales.models import (
     CANCELLED,
@@ -84,7 +84,6 @@ from app.modules.sales.schemas import (
     EditAddLine,
     EditLineOut,
     EditPreview,
-    ModeAmount,
     SaleEdit,
     SaleEditDraft,
 )

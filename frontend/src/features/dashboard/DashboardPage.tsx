@@ -302,7 +302,7 @@ export function DashboardPage() {
 
       <Row gutter={[16, 16]} style={{ marginTop: 16 }}>
         {data?.stock && (
-          <Col xs={24} lg={14}>
+          <Col xs={24} lg={data.markup ? 14 : 24}>
             <Card title="Stock" loading={isLoading} style={{ height: "100%" }}
               extra={<Typography.Text type="secondary">In stock now</Typography.Text>}>
               <Row gutter={[16, 16]}>

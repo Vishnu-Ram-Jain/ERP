@@ -1,52 +1,57 @@
+import { Suspense, lazy, type ComponentType } from "react";
 import { Navigate, Route, Routes } from "react-router-dom";
 import { AppLayout } from "@/components/AppLayout";
 import { ProtectedRoute } from "@/components/ProtectedRoute";
 import { LoginPage } from "@/features/auth/LoginPage";
 import { DashboardPage } from "@/features/dashboard/DashboardPage";
-import { RateEntryPage } from "@/features/metal-rates/RateEntryPage";
-import { EmployeeListPage } from "@/features/employees/EmployeeListPage";
-import { EmployeeFormPage } from "@/features/employees/EmployeeFormPage";
-import { EmployeeProfilePage } from "@/features/employees/EmployeeProfilePage";
-import { CustomerListPage } from "@/features/customers/CustomerListPage";
-import { CustomerFormPage } from "@/features/customers/CustomerFormPage";
-import { CustomerProfilePage } from "@/features/customers/CustomerProfilePage";
-import { DealerListPage } from "@/features/dealers/DealerListPage";
-import { DealerFormPage } from "@/features/dealers/DealerFormPage";
-import { DealerProfilePage } from "@/features/dealers/DealerProfilePage";
 import { ComingSoonPage } from "@/components/ComingSoonPage";
-import {
-  ProductTypePage,
-  MetalStandardsPage,
-  PurityPage,
-  CategoryPage,
-  SubcategoryPage,
-  SpecificationsPage,
-  SectionPage,
-  HsnPage,
-} from "@/features/products/MetaDataPages";
-import {
-  SubcategoryFormPage,
-  SpecificationFormPage,
-} from "@/features/products/MetaFormPages";
-import { InventoryListPage } from "@/features/inventory/InventoryListPage";
-import { InventoryEditRoute, InventoryFormPage } from "@/features/inventory/InventoryFormPage";
-import { ReceiptTaggingPage } from "@/features/inventory/ReceiptTaggingPage";
-import { AssetDetailPage } from "@/features/inventory/AssetDetailPage";
-import { FindAssetPage } from "@/features/inventory/FindAssetPage";
-import { PurchaseListPage } from "@/features/purchases/PurchaseListPage";
-import { PurchaseFormPage } from "@/features/purchases/PurchaseFormPage";
-import { DealerTransactionListPage } from "@/features/dealerTransactions/DealerTransactionListPage";
-import { DealerTransactionFormPage } from "@/features/dealerTransactions/DealerTransactionFormPage";
-import { SalesListPage } from "@/features/sales/SalesListPage";
-import { AddSalePage } from "@/features/sales/AddSalePage";
-import { SaleViewPage } from "@/features/sales/SaleViewPage";
-import { SoldItemsPage } from "@/features/sales/SoldItemsPage";
-import { PendingPaymentsPage } from "@/features/sales/PendingPaymentsPage";
-import { SalePrintPage } from "@/features/sales/SalePrintPage";
-import { BillPrintSettingsPage } from "@/features/sales/BillPrintSettingsPage";
+import { PageLoading } from "@/components/PageLoading";
+
+// Pages load on first visit (ERP-DEV-063): the first screen no longer downloads every page.
+// Login, the layout and the Dashboard (the landing page) stay in the main bundle.
+const page = <K extends string>(load: () => Promise<Record<K, ComponentType>>, name: K) =>
+  lazy(() => load().then((m) => ({ default: m[name] })));
+const RateEntryPage = page(() => import("@/features/metal-rates/RateEntryPage"), "RateEntryPage");
+const EmployeeListPage = page(() => import("@/features/employees/EmployeeListPage"), "EmployeeListPage");
+const EmployeeFormPage = page(() => import("@/features/employees/EmployeeFormPage"), "EmployeeFormPage");
+const EmployeeProfilePage = page(() => import("@/features/employees/EmployeeProfilePage"), "EmployeeProfilePage");
+const CustomerListPage = page(() => import("@/features/customers/CustomerListPage"), "CustomerListPage");
+const CustomerFormPage = page(() => import("@/features/customers/CustomerFormPage"), "CustomerFormPage");
+const CustomerProfilePage = page(() => import("@/features/customers/CustomerProfilePage"), "CustomerProfilePage");
+const DealerListPage = page(() => import("@/features/dealers/DealerListPage"), "DealerListPage");
+const DealerFormPage = page(() => import("@/features/dealers/DealerFormPage"), "DealerFormPage");
+const DealerProfilePage = page(() => import("@/features/dealers/DealerProfilePage"), "DealerProfilePage");
+const ProductTypePage = page(() => import("@/features/products/MetaDataPages"), "ProductTypePage");
+const MetalStandardsPage = page(() => import("@/features/products/MetaDataPages"), "MetalStandardsPage");
+const PurityPage = page(() => import("@/features/products/MetaDataPages"), "PurityPage");
+const CategoryPage = page(() => import("@/features/products/MetaDataPages"), "CategoryPage");
+const SubcategoryPage = page(() => import("@/features/products/MetaDataPages"), "SubcategoryPage");
+const SpecificationsPage = page(() => import("@/features/products/MetaDataPages"), "SpecificationsPage");
+const SectionPage = page(() => import("@/features/products/MetaDataPages"), "SectionPage");
+const HsnPage = page(() => import("@/features/products/MetaDataPages"), "HsnPage");
+const SubcategoryFormPage = page(() => import("@/features/products/MetaFormPages"), "SubcategoryFormPage");
+const SpecificationFormPage = page(() => import("@/features/products/MetaFormPages"), "SpecificationFormPage");
+const InventoryListPage = page(() => import("@/features/inventory/InventoryListPage"), "InventoryListPage");
+const InventoryEditRoute = page(() => import("@/features/inventory/InventoryFormPage"), "InventoryEditRoute");
+const InventoryFormPage = page(() => import("@/features/inventory/InventoryFormPage"), "InventoryFormPage");
+const ReceiptTaggingPage = page(() => import("@/features/inventory/ReceiptTaggingPage"), "ReceiptTaggingPage");
+const AssetDetailPage = page(() => import("@/features/inventory/AssetDetailPage"), "AssetDetailPage");
+const FindAssetPage = page(() => import("@/features/inventory/FindAssetPage"), "FindAssetPage");
+const PurchaseListPage = page(() => import("@/features/purchases/PurchaseListPage"), "PurchaseListPage");
+const PurchaseFormPage = page(() => import("@/features/purchases/PurchaseFormPage"), "PurchaseFormPage");
+const DealerTransactionListPage = page(() => import("@/features/dealerTransactions/DealerTransactionListPage"), "DealerTransactionListPage");
+const DealerTransactionFormPage = page(() => import("@/features/dealerTransactions/DealerTransactionFormPage"), "DealerTransactionFormPage");
+const SalesListPage = page(() => import("@/features/sales/SalesListPage"), "SalesListPage");
+const AddSalePage = page(() => import("@/features/sales/AddSalePage"), "AddSalePage");
+const SaleViewPage = page(() => import("@/features/sales/SaleViewPage"), "SaleViewPage");
+const SoldItemsPage = page(() => import("@/features/sales/SoldItemsPage"), "SoldItemsPage");
+const PendingPaymentsPage = page(() => import("@/features/sales/PendingPaymentsPage"), "PendingPaymentsPage");
+const SalePrintPage = page(() => import("@/features/sales/SalePrintPage"), "SalePrintPage");
+const BillPrintSettingsPage = page(() => import("@/features/sales/BillPrintSettingsPage"), "BillPrintSettingsPage");
 
 export default function App() {
   return (
+    <Suspense fallback={<PageLoading />}>
     <Routes>
       <Route path="/login" element={<LoginPage />} />
       <Route element={<ProtectedRoute />}>
@@ -120,5 +125,6 @@ export default function App() {
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
+    </Suspense>
   );
 }

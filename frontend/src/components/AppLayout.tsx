@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { Suspense, useEffect, useMemo, useState } from "react";
 import { Outlet, useLocation, useNavigate } from "react-router-dom";
 import {
   Avatar,
@@ -16,6 +16,7 @@ import { api } from "@/core/api";
 import { useAuth } from "@/core/auth";
 import { LiveRateWidget } from "./LiveRateWidget";
 import { FailedDialogHost } from "./FailedDialog";
+import { PageLoading } from "./PageLoading";
 import { BRAND } from "@/theme";
 import { findActive, flattenNav, visibleNav } from "./navigation/navConfig";
 import { TopNav } from "./navigation/TopNav";
@@ -213,7 +214,10 @@ export function AppLayout() {
       )}
 
       <Content style={{ margin: isDesktop ? 24 : 12, minWidth: 0 }}>
-        <Outlet />
+        {/* The menu stays visible while a page's code loads. */}
+        <Suspense fallback={<PageLoading />}>
+          <Outlet />
+        </Suspense>
         <FailedDialogHost />
       </Content>
     </Layout>

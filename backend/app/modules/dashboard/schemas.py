@@ -1,7 +1,7 @@
 """Dashboard summary (Phase 3, item 12). Read-only; every figure comes from stored data.
 
 A section is ``null`` when the user may not read its data (purchases: purchase:read; stock and
-markup: inventory:read; rates: metal_rate:read or metal_rate:manage; sales and exchange: sale:read)."""
+markup: inventory:read, and for markup also sale:view_cost (ERP-DEV-082); rates: metal_rate:read or metal_rate:manage; sales and exchange: sale:read)."""
 import datetime as dt
 from decimal import Decimal
 

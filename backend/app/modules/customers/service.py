@@ -8,6 +8,7 @@ from sqlalchemy.orm import aliased
 
 from app.audit.service import record_audit
 from app.common.list_query import ListParams, apply_list_query, paginate
+from app.common.dates import business_today
 from app.core.exceptions import ConflictError, NotFoundError
 from app.modules.customers.code_gen import build_customer_code, next_customer_sequence
 from app.modules.customers.mobile import normalise_mobile
@@ -166,7 +167,7 @@ async def create_customer(
         cust_seq=seq,
         created_by=actor_user_id,
         updated_by=actor_user_id,
-        enroll_date=data.enroll_date or dt.date.today(),
+        enroll_date=data.enroll_date or business_today(),
         **{f: getattr(data, f) for f in _SCALAR_FIELDS if f != "enroll_date"},
     )
     await _claim_mobile(session, cust, reveal=reveal, exclude_id=None)

@@ -8,6 +8,7 @@ be cancelled even after delivery: the same pieces come back unchanged, the ledge
 reversed and the money paid is refunded or kept as credit.
 """
 import datetime as dt
+from app.common.dates import business_today
 import re
 import uuid
 from decimal import Decimal
@@ -105,7 +106,7 @@ def exchange_row(**kw):
     return {"gross_wt": "10", "less_wt": "0.5", "purity_pct": "80", **kw}
 
 
-DUE = (dt.date.today() + dt.timedelta(days=30)).isoformat()
+DUE = (business_today() + dt.timedelta(days=30)).isoformat()
 
 
 def bill(party_id, product_ids, party="customer", **kw):
@@ -465,7 +466,7 @@ async def test_a_due_amount_needs_a_due_date(client, admin_token):
     body.pop("due_date")
     r = await save(client, h, body)
     assert r.status_code == 422 and "due_date" in r.json()["details"]["field_errors"]
-    r = await save(client, h, {**body, "due_date": (dt.date.today() - dt.timedelta(days=1)).isoformat()})
+    r = await save(client, h, {**body, "due_date": (business_today() - dt.timedelta(days=1)).isoformat()})
     assert r.status_code == 422 and "before the bill date" in r.json()["details"]["field_errors"]["due_date"]
     s = await saved(client, h, {**body, "due_date": DUE})
     assert s["due_date"] == DUE
@@ -490,7 +491,7 @@ async def test_customer_financials_follow_sales_and_cancellations(client, admin_
     assert (await fin())["no_of_sales"] == 0
     s1 = await saved(client, h, bill(cust, [a], payments=[{"mode": "Cash", "amount": "1000"}]))
     s2 = await saved(client, h, bill(cust, [b], payments=[{"mode": "UPI", "amount": "1203.16"}]))
-    today = dt.date.today().isoformat()
+    today = business_today().isoformat()
     assert await fin() == {"no_of_sales": 2, "sales_value": "2406.32", "last_purchase_date": today,
                            "txn_value": "2203.16", "credit_value": "0", "debit_value": "203.16",
                            "last_visit_date": None}
