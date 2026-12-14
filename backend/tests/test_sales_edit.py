@@ -6,6 +6,7 @@ Subtotal 1,168.12, discount 23.36, taxable 1,144.76, CGST / SGST 17.17 each, Bil
 1,179.10, Net Payable 0, exchange excess 226.90; the 200 paid is refunded or kept as credit.
 """
 import datetime as dt
+from app.common.dates import business_today
 from decimal import Decimal
 
 import pytest
@@ -96,7 +97,7 @@ async def test_worked_example_remove_the_coin_and_refund(client, admin_token):
     assert [x["operation"] for x in hist["entries"]] == ["sale_due", "edit_reversal", "exchange_credit"]
     # Invoice: the remaining item only, marked revised.
     inv = (await client.get(f"/api/sales/{s['id']}/invoice", headers=h)).json()["invoice"]
-    assert len(inv["lines"]) == 1 and inv["revised_on"] == dt.date.today().isoformat()
+    assert len(inv["lines"]) == 1 and inv["revised_on"] == business_today().isoformat()
     assert inv["bill_total"] == "1179.10"
     rows = (await client.get(f"/api/sales?customer_id={cust}", headers=h)).json()["items"]
     assert rows[0]["items"] == 1

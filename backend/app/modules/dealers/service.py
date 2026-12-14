@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit.service import record_audit
 from app.common.locking import lock_row
+from app.common.dates import business_today
 from app.common.money import money
 from app.common.list_query import ListParams, apply_list_query, ilike, paginate
 from app.core.exceptions import ConflictError, NotFoundError, ValidationError
@@ -148,7 +149,7 @@ async def create_dealer(
         dealer_seq=seq,
         created_by=actor_user_id,
         updated_by=actor_user_id,
-        enroll_date=data.enroll_date or dt.date.today(),
+        enroll_date=data.enroll_date or business_today(),
         **{f: getattr(data, f) for f in _SCALAR_FIELDS},
     )
     session.add(dealer)

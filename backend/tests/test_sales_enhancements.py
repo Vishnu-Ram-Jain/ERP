@@ -2,6 +2,7 @@
 items added through Edit Bill, ERP-DEV-074 bill discount shared over the lines, ERP-DEV-075
 own-product exchange (the shop's piece back into stock with its Tag Number)."""
 import datetime as dt
+from app.common.dates import business_today
 import uuid
 from decimal import Decimal
 
@@ -174,7 +175,7 @@ async def test_own_product_exchange_lifecycle(client, admin_token):
     assert line["line_value"] == "1051.31"                                # 1,168.12 - 116.81
 
     async def os_entries():
-        today = dt.date.today().isoformat()
+        today = business_today().isoformat()
         r = await client.get("/api/dashboard/summary", headers=h, params={"date_from": today, "date_to": today})
         assert r.status_code == 200, r.text
         e = r.json()["exchange"]
