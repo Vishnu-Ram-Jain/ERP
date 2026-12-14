@@ -42,6 +42,7 @@ from app.modules.product_sections.models import ProductSection
 from app.modules.product_subcategories.models import ProductSubcategory
 from app.modules.product_types.models import ProductType
 from app.modules.purchases import pricing
+from app.modules.purchases.receipts import fy_code
 from app.modules.purchases.models import (
     STATUS_CANCELLED,
     STATUS_DRAFT,
@@ -171,11 +172,6 @@ def _norm(v) -> str:
     if isinstance(v, (dt.date, dt.datetime)):
         return v.isoformat()
     return str(v)
-
-
-def fy_code(day: dt.date) -> str:
-    start = day.year if day.month >= 4 else day.year - 1
-    return f"{start % 100:02d}{(start + 1) % 100:02d}"
 
 
 @dataclass

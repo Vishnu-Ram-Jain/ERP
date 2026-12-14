@@ -3,7 +3,7 @@ from fastapi import APIRouter, Depends, File, Form, Query, UploadFile
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth.deps import get_current_user, require_permission
+from app.auth.deps import require_permission
 from app.common.crud import soft_delete_row
 from app.common.list_query import ListParams
 from app.core.database import get_session

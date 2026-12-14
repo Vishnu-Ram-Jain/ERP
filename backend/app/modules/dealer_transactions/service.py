@@ -185,8 +185,11 @@ async def rows_of(session: AsyncSession, dealer: Dealer, *, exclude_txn_id: int 
                ledger.DealerLedgerEntry.dealer_id == dealer.id)
         .group_by(ledger.DealerLedgerEntry.source_id))).all()
     ids = {pid for pid, _, _ in sums} | {pid for (t, pid) in moves if t == PURCHASE}
+    # Only the columns a row shows: loading whole Purchase objects also loaded their joined
+    # dealer, product type, taxes and every purchase line (ERP-DEV-062).
     purchases = {p.id: p for p in (await session.execute(
-        select(Purchase).where(Purchase.id.in_(ids)))).unique().scalars()} if ids else {}
+        select(Purchase.id, Purchase.receipt_no, Purchase.transaction_date, Purchase.txn_adjust_type)
+        .where(Purchase.id.in_(ids)))).all()} if ids else {}
     by_id = {pid: (money(v), _w(m)) for pid, v, m in sums}
     for pid in sorted(ids):
         p = purchases.get(pid)

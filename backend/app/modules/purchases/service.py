@@ -72,11 +72,6 @@ def _q(v, q, rounding=ROUND_HALF_EVEN) -> Decimal:
     return Decimal(v or 0).quantize(q, rounding=rounding)
 
 
-def _fy_code(day: dt.date) -> str:
-    """Indian financial year (Apr-Mar) as a 4-digit code, e.g. FY2025-26 -> '2526'."""
-    return receipts.fy_code(day)
-
-
 async def _next_receipt_no(session: AsyncSession, day: dt.date, dealer_short_code: str | None) -> str:
     """Next Receipt No (``receipts``): one shop-wide counter per financial year. The caller
     holds the branch lock, so the highest counter cannot change underneath it."""

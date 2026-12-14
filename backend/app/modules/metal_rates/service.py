@@ -49,27 +49,6 @@ def derive_rate(base_rate: Decimal, purity_value) -> Decimal:
     return (base * Decimal(purity_value) / Decimal(100)).quantize(_RATE_Q, rounding=_RATE_ROUNDING)
 
 
-async def list_groups(session: AsyncSession) -> list[ProductType]:
-    """Product types that have at least one active purity (Silver, Silver Articles)."""
-    type_ids = (
-        await session.execute(
-            select(Purity.product_type_id)
-            .where(Purity.is_deleted.is_(False), Purity.is_active.is_(True))
-            .distinct()
-        )
-    ).scalars().all()
-    if not type_ids:
-        return []
-    rows = (
-        await session.execute(
-            select(ProductType)
-            .where(ProductType.id.in_(type_ids), ProductType.is_deleted.is_(False))
-            .order_by(ProductType.order_no, ProductType.name)
-        )
-    ).scalars().all()
-    return list(rows)
-
-
 async def _active_purities(session: AsyncSession) -> list[Purity]:
     return (
         (
