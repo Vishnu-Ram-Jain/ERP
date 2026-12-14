@@ -44,6 +44,7 @@ from sqlalchemy.orm import selectinload
 
 from app.audit.service import record_audit
 from app.common.list_query import ilike
+from app.common.dates import business_today
 from app.common.locking import lock_row
 from app.common.money import money
 from app.common.references import Ref, validate_references
@@ -600,7 +601,7 @@ async def _tag_items(
             tag_number=f"__pending__{req.purchase_item_id}_{len(created)}_{dt.datetime.now().timestamp()}",
             receipt_number=purchase.receipt_no, purchase_item_id=line.id,
             transaction_type=line.transaction_type,  # inherited, never re-chosen
-            inward_date=dt.date.today(), name=name,
+            inward_date=business_today(), name=name,
             product_type_id=purchase.product_type_id, category_id=cat.id,
             subcategory_id=sub.id, purity_id=purity_row.id,
             section_id=sec.id,
@@ -652,7 +653,7 @@ async def _tag_piece_line(
             branch_id=branch_id, created_by=actor_user_id, updated_by=actor_user_id,
             tag_number=f"__pending__{line.id}_{i}_{dt.datetime.now().timestamp()}",
             receipt_number=purchase.receipt_no, purchase_item_id=line.id,
-            transaction_type=PIECE, inward_date=dt.date.today(), name=name,
+            transaction_type=PIECE, inward_date=business_today(), name=name,
             product_type_id=purchase.product_type_id, category_id=cat.id,
             subcategory_id=sub.id, purity_id=None,
             section_id=sec.id,

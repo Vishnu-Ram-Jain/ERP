@@ -12,6 +12,7 @@ A one-piece dealer bill is 1,203.16 (Sale Value 1,168.12 + CGST / SGST 17.52 eac
 """
 import asyncio
 import datetime as dt
+from app.common.dates import business_today
 from decimal import Decimal
 
 import pytest
@@ -28,7 +29,7 @@ from tests.test_sales_stage4 import collect, detail, summary
 
 pytestmark = pytest.mark.asyncio
 D = Decimal
-TODAY = dt.date.today()
+TODAY = business_today()
 RATE = "100"          # conversion rate used where metal settles value
 
 

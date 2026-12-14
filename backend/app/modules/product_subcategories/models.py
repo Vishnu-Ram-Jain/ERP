@@ -1,7 +1,7 @@
 """Product Subcategory — under a Category (e.g. Gold Ring → GOLD RING category)."""
 from decimal import Decimal
 
-from sqlalchemy import Boolean, ForeignKey, Integer, Numeric, String, Text
+from sqlalchemy import Boolean, ForeignKey, Numeric, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.common.models import AuditMixin, PKMixin, SoftDeleteMixin, TimestampMixin

@@ -15,10 +15,6 @@ def normalise(value: str | None) -> str:
     return (value or "").replace(" ", "").strip().upper()
 
 
-def is_valid(value: str | None) -> bool:
-    return bool(GSTIN_RE.match(normalise(value)))
-
-
 def check(value: str | None, *, required: bool = False) -> str:
     """The normalised GSTIN, or "" when empty and not required. Raises ValueError (for a
     Pydantic validator) when the format is wrong."""

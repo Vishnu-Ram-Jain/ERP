@@ -17,7 +17,6 @@ from app.modules.inventory.schemas import (
     ProductCreate,
     ProductDetail,
     ProductEdit,
-    ProductListRow,
     ReceiptStatus,
     ReceiptSuggestion,
     TagRequest,

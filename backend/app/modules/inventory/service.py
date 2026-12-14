@@ -9,6 +9,7 @@ from sqlalchemy.orm import aliased
 
 from app.audit.service import record_audit
 from app.common.list_query import ListParams, apply_list_query, ilike, paginate
+from app.common.dates import business_today
 from app.common.locking import lock_row
 from app.common.money import money
 from app.common.references import Ref, raise_field_errors, reference_errors
@@ -198,19 +199,11 @@ async def non_tag_errors(session: AsyncSession, data) -> dict[str, str]:
 def _age_days(inward: dt.date | None) -> int:
     if not inward:
         return 0
-    return max((dt.date.today() - inward).days, 0)
+    return max((business_today() - inward).days, 0)
 
 
 async def _added_by_names(session: AsyncSession, products: list[Product]) -> dict[int, str]:
-    ids = {p.created_by for p in products if p.created_by}
-    if not ids:
-        return {}
-    rows = (
-        await session.execute(
-            select(User.id, User.full_name, User.username).where(User.id.in_(ids))
-        )
-    ).all()
-    return {r.id: (r.full_name or r.username) for r in rows}
+    return await _user_names(session, {p.created_by for p in products})
 
 
 def to_row(product: Product, names: dict[int, str]) -> ProductListRow:
