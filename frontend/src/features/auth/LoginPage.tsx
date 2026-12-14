@@ -4,6 +4,7 @@ import { Button, Form, Input, Typography, message } from "antd";
 import { LockOutlined, UserOutlined } from "@ant-design/icons";
 import { useAuth } from "@/core/auth";
 import { errorMessage } from "@/core/api";
+import { safeInternalPath } from "@/core/safeNavigation";
 import { BRAND } from "@/theme";
 
 export function LoginPage() {
@@ -12,7 +13,8 @@ export function LoginPage() {
   const location = useLocation();
   const [loading, setLoading] = useState(false);
 
-  const from = (location.state as { from?: { pathname: string } })?.from?.pathname ?? "/";
+  // The page to return to comes from the address bar: only a path of this app is followed (ERP-DEV-016).
+  const from = safeInternalPath((location.state as { from?: { pathname?: unknown } } | null)?.from?.pathname);
 
   if (user) {
     navigate(from, { replace: true });
