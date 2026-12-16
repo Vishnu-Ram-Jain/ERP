@@ -65,8 +65,8 @@ export function SubcategoryFormPage() {
     try {
       if (isEdit) {
         // Short Code is no longer entered (ERP-DEV-014). The server replaces every field on
-        // update, so the stored value is sent back unchanged: it may still be the fallback
-        // Tag Number prefix of a subcategory without a Tag Prefix (inventory build_tag_number).
+        // update, so the stored value is sent back unchanged (historical data; like the Tag
+        // Prefix, it no longer takes part in new Tag Numbers).
         await update.mutateAsync({ id: Number(id), payload: { ...rows[0], short_code: editing?.short_code ?? "" } });
         message.success("Subcategory updated");
       } else {
@@ -115,7 +115,8 @@ export function SubcategoryFormPage() {
                     </Form.Item>
                   </Col>
                   <Col xs={12} md={3}>
-                    <Form.Item name={[name, "tag_prefix"]} label="Tag Prefix">
+                    <Form.Item name={[name, "tag_prefix"]} label="Tag Prefix (legacy)"
+                      tooltip="Legacy data, kept for reference. It is not used for new Tag Numbers: every new Tag Number is an 8-digit number generated automatically.">
                       <Input />
                     </Form.Item>
                   </Col>

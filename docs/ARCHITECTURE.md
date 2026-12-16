@@ -190,8 +190,9 @@ Invoice Already Generated. Try Another") and `tag_weight_exceeded`.
   by authenticated endpoints. Images are re-encoded; anything not on the allow-list is rejected.
 - **Identifiers**: Employee `M{MM}{YY}emp{NNN}`, Customer `MCUST{000001}`, Dealer `MDLR{000001}` plus a manual short code
   (≥ 4 characters, unique), purchase Receipt No `M{FY}RMO{0001}` (Indian financial year, e.g. `2627`; issued at posting),
-  Tag Number `[Prefix]-[Purity]-[Serial]` (prefix = the subcategory's tag prefix or short code, else the first 4 letters of the
-  category; serial = the product id) or `[Prefix]-PC-[Serial]` for Piece assets (`inventory/service.build_tag_number`).
+  Tag Number: 8 digits = a 7-digit shop-wide serial (1000000-9999999, table `tag_number_counter`) + its Luhn check digit,
+  e.g. `10000008`, issued in the creating transaction after the purchase lock (`inventory/numbering.py`, 2026-12-16).
+  Tag Numbers issued before (`[Prefix]-[Purity]-[Serial]`, e.g. `SILV-925-000042`) are kept unchanged and still match exactly.
 
 ## 7. Known architectural limitations
 
