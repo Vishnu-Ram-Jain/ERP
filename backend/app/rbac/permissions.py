@@ -60,6 +60,8 @@ PERMISSION_CATALOG: list[tuple[str, str, str]] = [
     # Owner 2026-12-12: remove items, re-set the discount, Due Date and Remark of a saved bill
     ("sale:edit", "sales", "Edit sales bills: remove items, discount, due date, remark (reason required)"),
     ("print_settings:manage", "sales", "Change the Bill Print Configuration"),
+    # Tag Printing P3 (Design v5): independent of the Bill Print Configuration
+    ("tag_print_settings:manage", "tag_printing", "Change the Tag Print Configuration"),
     # Master data
     ("lookup:manage", "masterdata", "Add / edit dropdown master data"),
     # User & access management

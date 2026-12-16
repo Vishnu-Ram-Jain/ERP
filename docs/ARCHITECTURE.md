@@ -52,7 +52,9 @@ flowchart TB
 Domain packages: `branches`, `customers`, `dealers` (incl. `ledger.py`), `employees`, `geo` (pincode lookup and cache),
 `hsn_codes`, `inventory` (incl. `tagging.py`), `lookups`, `metal_rates`, `metal_standards`, `product_categories`,
 `product_labels`, `product_sections`, `product_specifications`, `product_subcategories`, `product_types`, `purchases`
-(incl. `pricing.py`, `lifecycle.py`), `taxes`.
+(incl. `pricing.py`, `lifecycle.py`), `taxes`, `tag_print` (Tag Print Configuration, Tag Printing P3: `catalog.py` field
+catalogue, approved default template, validation and warnings; immutable saved versions; independent of the Bill Print
+Configuration in `print_settings`).
 
 ### 2.2 Layers inside a module
 
@@ -79,6 +81,7 @@ Every router is mounted under `/api` (`settings.api_prefix`):
 | `/employees`, `/customers`, `/dealers` | list/detail/create/update/delete (+ active toggle) | `<entity>:read/create/update/delete`, `employee.salary:read`, `employee.bank:read` |
 | `/purchases` | `GET ""` (list + page totals), `GET /{id}`, `GET /{id}/history`, `POST ""` (draft), `PUT /{id}` (draft edit), `POST /{id}/post`, `PUT /{id}/amend`, `POST /{id}/cancel`, `DELETE /{id}` (draft only), `POST/GET /{id}/image`, `GET /dealer/{dealer_id}/balance` | `purchase:read/create/update/delete/post/amend/cancel` |
 | `/inventory` | list, `GET /receipt/{receipt_no}`, `POST /tag` (needs `Idempotency-Key`), `GET /tag-requests/{key}`, `GET /asset/{tag_number}`, `GET /{id}`, `POST ""` (Non-Tag Entry), `DELETE /{id}?reason=` (void) | `inventory:*` |
+| `/tag-print` | `GET /config` (current saved configuration, version 0 = approved defaults never saved, plus defaults, field catalogue, warnings, provisional physical limits), `PUT /config` (Save Settings: `{base_version, config}` → new version; 409 `config_version_conflict`, 422 `field_errors`), `GET /config/defaults` (Restore Defaults preview, never saved), `GET /config/versions`, `GET /config/versions/{v}` | `tag_print_settings:manage` |
 | `/product-types`, `/product-categories`, `/product-subcategories`, `/product-specifications`, `/product-sections`, `/product-labels`, `/metal-standards`, `/hsn-codes`, `/taxes` | master data | `product_meta:read/manage` |
 | `/lookups`, `/geo`, `/branches` | dropdown master data, pincode lookup, branches | `lookup:manage`, `branch:read`, … |
 
@@ -121,6 +124,11 @@ sequenceDiagram
   ("Nothing was saved. Please try again"), with `Retry-After: 2`.
 - Concurrency tests: `test_purchase_concurrency.py`, `test_inventory_void_concurrency.py`, plus concurrent-request cases in
   `test_duplicate_invoice.py` and `test_gm_weight_limit.py`. PostgreSQL-only variants run only when `TEST_POSTGRES_URL` is set.
+- Tag Print Configuration (`tag_print`) takes no lock: each save inserts a new row `base_version + 1` into
+  `tag_print_config_versions` (unique `version`, check `base_version = version - 1`). Two saves from the same base: one wins,
+  the other gets 409 `config_version_conflict` (stale base, or the unique version on a race). Rows are append-only:
+  triggers refuse UPDATE/DELETE (SQLite) and UPDATE/DELETE/TRUNCATE (PostgreSQL). Tests: `test_tag_print_config.py`,
+  `test_tag_print_config_migration.py`.
 
 ## 3. Authentication and authorization
 
@@ -201,3 +209,6 @@ Invoice Already Generated. Try Another") and `tag_weight_exceeded`.
   origin.
 - There is no CI pipeline and no Docker/deployment configuration in the repository.
 - Tagging-recovery state lives in the browser's `sessionStorage`. Unresolved operations end when the tab is closed.
+- The Tag Print Configuration's append-only triggers are tested live on SQLite only. On PostgreSQL they are verified
+  statically (the rendered migration SQL); the PostgreSQL-only TRUNCATE test runs only when `TEST_POSTGRES_URL` is set.
+  Triggers do not stop a database owner who deliberately disables them or drops the table.
