@@ -166,8 +166,7 @@ dealer is chosen. While typing, it previews Added from the figures on screen.
 
 **Implemented** (merged 2026-12-09 in PR #6; owner specification and decisions D6–D10 and D-A–D-D of 2026-12-09;
 design: [proposals/DEALER_TRANSACTIONS_DESIGN.md](proposals/DEALER_TRANSACTIONS_DESIGN.md)). Code:
-`backend/app/modules/dealer_transactions/` (`service.py`, `guards.py`), screen Dealer → Dealer Transaction. Purchase Return is
-not built (shown as not available).
+`backend/app/modules/dealer_transactions/` (`service.py`, `guards.py`), screen Dealer → Dealer Transaction. Purchase Return notes are settled here by **Receive** (§7.2).
 
 - **What can be settled**: the dealer's opening balance (master Credit − Debit) and each posted **Credit** purchase under the
   settlement rules that still has something outstanding. Drafts, cancelled, Cash and Carry and historical purchases leave
@@ -231,12 +230,52 @@ Worked example (owner's, `test_dealer_transactions.py::test_worked_example`): ou
 1,000 cash, 5 g of metal and 2 g paid in cash at 95/g → money 1,190.00, metal 5.000 g pure, ledger −1,000.00 / −7.000 g,
 remaining 257.50 Cr / 2.250 g Cr.
 
+### 7.2 Purchase Return (ERP-DEV-085, owner 2026-12-16)
+
+Module: [PURCHASE_RETURN_MODULE.md](PURCHASE_RETURN_MODULE.md). A return note debits the ledger (`source_type
+'purchase_return'`; `pr_post`, `pr_amend_rev` / `pr_amend`, `pr_cancel_rev`). Each item's debit is applied first to its own
+purchase's outstanding, money and metal separately; the excess is owed by the dealer **on the note**
+(`purchase_return_applications`, target `return`). The opening balance is never reduced (D3) and nothing is netted with
+other purchases (D4). In Add Transaction a purchase is shown net of its returns ("Returned ₹… / … g") and a note with
+something owed is a **Purchase Return** row that only a **Receive** settles (allocation `purchase_return_id`); once a
+Receive settles it, the note can no longer be edited (except its remark) or cancelled. A later Pay on the purchase does not
+block reversing a return.
+
+Worked example (scratch QA): ₹90.00 Cr / 13.875 g Cr on one purchase; Value return of a 5 g piece at an agreed ₹400 →
+₹90.00 against the purchase, ₹310.00 owed on the note, balance ₹310.00 Dr / 13.875 g Cr; Receive ₹310 → ₹0.00 / 13.875 g Cr.
+
+### 7.3 Dealer Details → Transactions: the ledger history (owner 2026-12-17)
+
+A read-only statement of `dealer_ledger_entries` (`GET /api/dealers/{id}/ledger`, `dealer:read`; `dealers/history.py`,
+`DealerTransactionsTab.tsx`). Nothing is written or recalculated.
+
+- **Rows**: every entry of the dealer (purchases, Dealer Transactions, dealer sale bills, Purchase Returns), amendments and
+  reversals included and labelled, in **posting order** (entry id). Posting date = the business date the entry was
+  recorded; the document's own date (`entry_date`) is shown under it when different. Document numbers link to the
+  document only for users who can read that module.
+- **Running balance** = dealer master opening + every entry up to that row, value and metal separately, always over the
+  **complete** ledger: a type filter, search or page hides rows, never movements.
+- **Summary**: Opening (dealer master); Brought forward (opening + entries posted before From Date); Debits / Credits of
+  the rows matching the filters; Period closing (every entry posted up to To Date: a past period need not equal today);
+  Current Balance (`ledger.balance()`). Unfiltered, the last running balance equals the Current Balance.
+- Filters: posting date From / To, document type; search on document number or narration; pages 50–2000; Excel page / all.
+- Historical purchases (`calc_version` NULL) never posted to the ledger: their effect is inside the opening balance (§5).
+
+Worked example (scratch QA dealer 794049): opening ₹500.00 Cr / 2.000 g Cr; purchases +₹1,200 / +18.5 g and +₹50 / +9.25 g
+→ ₹1,750.00 Cr / 29.750 g Cr; return PR…0001 posted (−₹85 / −10.175 g) and cancelled (+₹85 / +10.175 g); return PR…0003
+−₹1,200 (its purchase) and −₹940 (owed on the note) → ₹390.00 Dr / 29.750 g Cr = Current Balance. Totals: Cr ₹1,335.00 /
+37.925 g, Dr ₹2,225.00 / 10.175 g; 500 + 1,335 − 2,225 = −390.
+
 ## 8. Tests
 
 `backend/tests/test_dealer_ledger.py`: Credit adds value and metal to the opening balance · Cash and Carry leaves nothing ·
 each adjust type → value/metal/both · outstanding value is Net Payable after tax and TDS · refused/failed posting writes
 nothing · cancellation reversal · amendment reversal + replacement · amendment to another dealer · switching Credit ↔ Cash
 and Carry · balance reconstruction · historical purchases never enter the ledger.
+`backend/tests/test_dealer_ledger_history.py` (§7.3): every source with its labels, reversals pointing at their entry,
+exact running balances, closing = Current Balance · type filter and one-row pages keep the complete-ledger balances ·
+search · posting-date period with brought forward and a historical closing · refusals (date range, type, deleted dealer,
+permission) · query count independent of the ledger size.
 `backend/tests/test_dealer_current_balance.py`: zero balance · opening only (positive and negative) · Credit post, amend and
 cancel move the Current Balance · Cash and Carry leaves it unchanged · list totals cover every filtered dealer · the list
 reads balances with one grouped query (query count checked).
@@ -247,6 +286,8 @@ rounding · default 99.9 rate · no TDS · idempotency · edit and cancel · pur
 partial and full, money / metal / mixed across several targets, refusals (wrong dealer, customer or cancelled bill, Pay,
 metal, advance) and atomic rollback, edit and cancel restoring amounts due, `dealer_settled` reconciliation, bill edit and
 cancel safeguards, concurrency, idempotency, permissions, dashboard money attribution.
-Frontend `frontend/tests/settlementRules.test.ts` mirrors the rules.
+`backend/tests/test_purchase_returns.py` (ERP-DEV-085): methods, application to own purchases, no netting, Receive settles
+and then blocks, a later Pay does not block, edit / cancel reversals, reconciliation.
+Frontend `frontend/tests/settlementRules.test.ts` mirrors the rules; `returnRules.test.ts` the return methods.
 Frontend `frontend/tests/purchaseRules.test.ts` covers the `Cr`/`Dr` display; `frontend/tests/dealerBalance.test.ts` the
 Current Balance text and colour.

@@ -5,11 +5,15 @@ import type { ListQuery } from "@/core/listState";
 import type { Direction } from "./settlementRules";
 
 /** A liability the dealer transaction can settle. Sale bills (Stage 5, ERP-DEV-042) are the
- * dealer's active sale bills with an amount due: a Debit settled only by a Receive. */
+ * dealer's active sale bills with an amount due, and Purchase Return Notes what a return leaves
+ * owed by the dealer: Debits settled only by a Receive. */
+export type Target = "opening" | "purchase" | "sale" | "purchase_return";
+
 export interface OutstandingRow {
-  target: "opening" | "purchase" | "sale";
+  target: Target;
   purchase_id: number | null;
   sale_id?: number | null;
+  purchase_return_id?: number | null;
   ref: string;
   date: string | null;
   txn_adjust_type: string;
@@ -20,6 +24,8 @@ export interface OutstandingRow {
   original_metal: string;
   settled_value: string;
   settled_metal: string;
+  returned_value?: string;       // purchases: what active Purchase Returns took off it (signed)
+  returned_metal?: string;
   remaining_value: string;
   remaining_metal: string;
 }
@@ -41,9 +47,10 @@ export interface DealerOutstanding {
 export interface Allocation {
   id: number;
   version: number;
-  target: "opening" | "purchase" | "sale";
+  target: Target;
   purchase_id: number | null;
   sale_id?: number | null;
+  purchase_return_id?: number | null;
   ref: string;
   value_by_money: string;
   value_by_metal: string;
@@ -175,7 +182,7 @@ function useInvalidate() {
   const qc = useQueryClient();
   return () => {
     for (const key of ["dealer-transactions", "dealer-transaction", "dealer-outstanding", "dealer-balance", "dealers",
-      "dealer", "purchases", "purchase", "dashboard-summary"]) {
+      "dealer", "purchases", "purchase", "dashboard-summary", "purchase-returns", "purchase-return"]) {
       qc.invalidateQueries({ queryKey: [key] });
     }
   };

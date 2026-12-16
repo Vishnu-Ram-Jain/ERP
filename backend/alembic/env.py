@@ -35,6 +35,7 @@ import app.modules.dealer_transactions.models  # noqa: F401,E402
 import app.modules.customers.ledger  # noqa: F401,E402
 import app.modules.sales.models  # noqa: F401,E402
 import app.modules.print_settings.models  # noqa: F401,E402
+import app.modules.purchase_returns.models  # noqa: F401,E402
 
 config = context.config
 config.set_main_option("sqlalchemy.url", settings.database_url)

@@ -17,6 +17,9 @@ safeguards and approval gates only. Business detail lives in `docs/` (map in §9
    (§6).
 8. Work on a feature branch and open a pull request. Never push directly to `master` or to the integration branch.
 9. Do not re-read a file you have already read in the session unless it changed.
+10. **Token efficiency** (owner 2026-12-17): keep context and reports concise, reuse earlier findings and results, and
+    avoid repeated repository investigation and unnecessary work, never at the cost of functionality, security or data
+    integrity.
 
 ## 2. Project in one paragraph
 
@@ -24,8 +27,8 @@ Silvix is a custom ERP for a single-branch **silver jewellery shop** (branch "Ma
 ERP ("Zinger"). It is used by the shop Admin and employees only; there is no customer or dealer login. Money is INR, weights
 are grams. Built: auth and RBAC, employees, customers, dealers, product master data, daily silver rates, dealer purchases
 with settlement rules and a dealer ledger, receipt-based tagging, audited inventory editing, Dealer Transactions, Sales
-(bills, invoices, edit, cancellation, collections, exchange, customer ledger) and a dashboard. Not built yet: Purchase
-Return, Old Silver Process and the other "Coming soon" screens. Current status: [docs/PROJECT_STATUS.md](docs/PROJECT_STATUS.md);
+(bills, invoices, edit, cancellation, collections, exchange, customer ledger) and a dashboard. Purchase Return and the Dealer Details
+Transactions tab (dealer ledger history) are built on `feature/purchase-return` (awaiting owner review). Not built yet: Old Silver Process and the other "Coming soon" screens. Current status: [docs/PROJECT_STATUS.md](docs/PROJECT_STATUS.md);
 overview: [docs/PROJECT_OVERVIEW.md](docs/PROJECT_OVERVIEW.md).
 
 ## 3. Stack and layout
@@ -42,7 +45,8 @@ backend/app/core/        config, database, security (JWT), exceptions (error env
 backend/app/common/      money rounding, row locking, list-query engine, reference validation, UTC type
 backend/app/auth|rbac|audit/   login/refresh/me, roles+permissions, audit log
 backend/app/modules/<m>/ models.py · schemas.py · service.py · router.py  (purchases also: pricing.py, lifecycle.py)
-backend/alembic/versions/      migrations (single head: d8e2f4a6b1c3, sales enhancements; owner's database migrated 2026-12-12)
+backend/alembic/versions/      migrations (single head: a9c4e6f8b2d5, Purchase Return, on feature/purchase-return; released head and
+                               owner's database: d8e2f4a6b1c3, sales enhancements, migrated 2026-12-12)
 frontend/src/core/       API client (JWT refresh), auth context, money helpers
 frontend/src/features/<m>/     pages + api.ts (TanStack Query hooks) + pure rule modules (unit-tested)
 ```

@@ -440,6 +440,10 @@ STATUS_IN_STOCK = "in_stock"
 # Retired because its purchase was cancelled (goods reversed to the dealer). The row,
 # its Tag Number and its purchase_item_id link are kept for history; never reused.
 STATUS_REVERSED = "reversed"
+# Sent back to its dealer on an active Purchase Return (2026-12-16). The row keeps its Tag
+# Number, details and Purchase Value; it is out of stock, Sales and stock figures. Cancelling
+# the return (or removing the piece from it) brings the same row back to in_stock.
+STATUS_RETURNED = "returned"
 # Voided by a user (entered wrongly). Soft-deleted too, so it never counts as stock or
 # as Tagged on its purchase line; the Tag Number is retired and never reused.
 STATUS_VOIDED = "voided"

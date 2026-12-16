@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
 import {
-  Alert, App, Button, Card, Checkbox, Col, Input, Row, Segmented, Space, Switch, Table, Tag, Typography, Upload,
+  Alert, App, Button, Card, Checkbox, Col, Input, Row, Segmented, Space, Switch, Tag, Typography, Upload,
 } from "antd";
-import { ArrowDownOutlined, ArrowUpOutlined, DeleteOutlined, SaveOutlined, UndoOutlined, UploadOutlined } from "@ant-design/icons";
+import { DeleteOutlined, SaveOutlined, UndoOutlined, UploadOutlined } from "@ant-design/icons";
+import { PrintColumnsTable } from "@/components/PrintColumnsTable";
 import { errorMessage } from "@/core/api";
-import { useLogo, useLogoUrl, usePrintSettings, useSavePrintSettings, type PrintColumn, type PrintSettings } from "./api";
+import { useLogo, useLogoUrl, usePrintSettings, useSavePrintSettings, type PrintSettings } from "./api";
 import { InvoiceDocument, SAMPLE_INVOICE } from "./InvoiceDocument";
 import { isValidGstin, normaliseGstin } from "./saleRules";
 
@@ -32,21 +33,11 @@ export function BillPrintSettingsPage() {
   if (isLoading || !data || !s) return <Card loading />;
 
   const mandatory = new Set(data.catalogue.filter((c) => c.mandatory).map((c) => c.key));
-  const labelOf = Object.fromEntries(data.catalogue.map((c) => [c.key, c.label]));
+  const labelOf = Object.fromEntries(data.catalogue.map((c) => [c.key, c.heading]));
   const dirty = JSON.stringify(s) !== JSON.stringify(data.settings);
   const gstinBad = Boolean(s.general.gstin) && !isValidGstin(s.general.gstin);
   const setGeneral = <K extends keyof PrintSettings["general"]>(k: K, v: PrintSettings["general"][K]) =>
     setS((x) => (x ? { ...x, general: { ...x.general, [k]: v } } : x));
-  const setColumn = (i: number, patch: Partial<PrintColumn>) =>
-    setS((x) => (x ? { ...x, columns: x.columns.map((c, j) => (j === i ? { ...c, ...patch } : c)) } : x));
-  const move = (i: number, d: -1 | 1) => setS((x) => {
-    if (!x) return x;
-    const cols = [...x.columns];
-    const j = i + d;
-    if (j < 0 || j >= cols.length) return x;
-    [cols[i], cols[j]] = [cols[j], cols[i]];
-    return { ...x, columns: cols };
-  });
 
   async function submit() {
     if (gstinBad) { message.error("Enter a valid 15-character GSTIN or leave it blank."); return; }
@@ -94,13 +85,8 @@ export function BillPrintSettingsPage() {
             <Typography.Paragraph type="secondary" style={{ fontSize: 12 }}>
               Columns marked <Tag>Required</Tag> are needed on a tax invoice and cannot be hidden. Cost and markup are never printable.
             </Typography.Paragraph>
-            <Table<PrintColumn> size="small" rowKey="key" pagination={false} dataSource={s.columns}
-              columns={[
-                { title: "", width: 70, render: (_v, _c, i) => <Space size={2}><Button size="small" type="text" icon={<ArrowUpOutlined />} disabled={i === 0} onClick={() => move(i, -1)} /><Button size="small" type="text" icon={<ArrowDownOutlined />} disabled={i === s.columns.length - 1} onClick={() => move(i, 1)} /></Space> },
-                { title: "Field", render: (_v, c) => <span>{labelOf[c.key] ?? c.key} {mandatory.has(c.key) && <Tag>Required</Tag>}</span> },
-                { title: "Heading", render: (_v, c, i) => <Input size="small" maxLength={30} value={c.heading} onChange={(e) => setColumn(i, { heading: e.target.value })} /> },
-                { title: "Show", width: 60, render: (_v, c, i) => <Checkbox checked={c.visible} disabled={mandatory.has(c.key)} onChange={(e) => setColumn(i, { visible: e.target.checked })} /> },
-              ]} />
+            <PrintColumnsTable columns={s.columns} mandatory={mandatory} labels={labelOf}
+              onChange={(columns) => setS((x) => (x ? { ...x, columns } : x))} />
           </Card>
 
           <Card size="small" title="Sections" style={{ marginBottom: 12 }}>

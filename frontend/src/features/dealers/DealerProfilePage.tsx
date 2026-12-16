@@ -17,6 +17,7 @@ import { useAuth } from "@/core/auth";
 import { BRAND } from "@/theme";
 import { useDealer } from "./api";
 import { balanceColor, balanceText } from "./balance";
+import { DealerTransactionsTab } from "./DealerTransactionsTab";
 
 const d = (v: string | null) => (v ? dayjs(v).format("DD MMM YYYY") : "—");
 const inr = (v: string) => `₹${Number(v).toLocaleString("en-IN")}`;
@@ -119,7 +120,7 @@ export function DealerProfilePage() {
             { key: "financials", label: "Credit / Debit", children: financials },
             { key: "invoice", label: "Purchase Invoice", children: <ComingSoon module="Purchase invoices" /> },
             { key: "approved", label: "Approved List", children: <ComingSoon module="Dealer approved list" /> },
-            { key: "txn", label: "Transactions", children: <ComingSoon module="Dealer transactions" /> },
+            { key: "txn", label: "Transactions", children: <DealerTransactionsTab dealerId={dl.id} shortCode={dl.short_code} /> },
           ]}
         />
       </Card>

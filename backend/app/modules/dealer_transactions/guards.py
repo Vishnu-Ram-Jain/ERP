@@ -22,6 +22,7 @@ from app.modules.dealer_transactions.models import (
     OPENING,
     PAY,
     PURCHASE,
+    PURCHASE_RETURN,
     SALE,
     DealerTransaction,
     DealerTransactionAllocation,
@@ -43,22 +44,27 @@ def active_join():
 
 async def moves(session: AsyncSession, *where) -> dict[tuple[str, int | None], tuple[Decimal, Decimal]]:
     """Signed ledger movement of every active settlement matching ``where``, by row:
-    {("opening", None) | ("purchase", purchase_id) | ("sale", sale_id): (value, metal)}. A
-    Pay settles a Credit balance (movement -), a Receive settles a Debit balance (movement +)."""
+    {("opening", None) | ("purchase", purchase_id) | ("sale", sale_id) | ("purchase_return",
+    return_id): (value, metal)}. A Pay settles a Credit balance (movement -), a Receive settles
+    a Debit balance (movement +)."""
     rows = await session.execute(
-        select(A.target, A.purchase_id, A.sale_id, T.direction,
+        select(A.target, A.purchase_id, A.sale_id, A.purchase_return_id, T.direction,
                func.coalesce(func.sum(A.value_by_money + A.value_by_metal), 0),
                func.coalesce(func.sum(A.metal_by_metal + A.metal_by_money), 0))
         .join(T, active_join())
         .where(*where)
-        .group_by(A.target, A.purchase_id, A.sale_id, T.direction))
+        .group_by(A.target, A.purchase_id, A.sale_id, A.purchase_return_id, T.direction))
     out: dict[tuple[str, int | None], tuple[Decimal, Decimal]] = {}
-    for target, pid, sid, direction, value, metal in rows:
+    for target, pid, sid, rid, direction, value, metal in rows:
         sign = -1 if direction == PAY else 1
-        key = (target, pid if target == PURCHASE else sid if target == SALE else None)
+        key = (target, source_id(target, pid, sid, rid))
         v, m = out.get(key, (_ZERO, _ZERO))
         out[key] = (money(v + sign * money(value)), _w(m + sign * _w(metal)))
     return out
+
+
+def source_id(target: str, purchase_id, sale_id, return_id) -> int | None:
+    return {PURCHASE: purchase_id, SALE: sale_id, PURCHASE_RETURN: return_id}.get(target)
 
 
 async def _txn_nos(session: AsyncSession, *where) -> list[str]:
@@ -85,28 +91,38 @@ def _fmt(v: Decimal, metal: bool) -> str:
 async def guard_purchase_amendment(session: AsyncSession, purchase, *, dealer_before, model_before,
                                    new_outstanding: tuple[Decimal, Decimal]) -> None:
     """Refuse an amendment of a purchase with active settlements that would change its
-    dealer or Business Model, or leave less outstanding than is already settled."""
+    dealer or Business Model, or leave less outstanding than is already settled. What active
+    Purchase Returns took off the purchase counts as settled too (owner 2026-12-16)."""
+    from app.modules.purchase_returns import queries as pr_queries   # no import cycle
     where = (A.target == PURCHASE, A.purchase_id == purchase.id)
-    mv = (await moves(session, *where)).get((PURCHASE, purchase.id))
-    if mv is None or mv == (_ZERO, _ZERO):
+    mv = (await moves(session, *where)).get((PURCHASE, purchase.id), (_ZERO, _ZERO))
+    returned = (await pr_queries.applied_to_purchases(session, [purchase.id])).get(purchase.id)
+    if returned is not None:
+        mv = (money(mv[0] - returned[0]), _w(mv[1] - returned[1]))
+    if mv == (_ZERO, _ZERO):
         return
-    nos = ", ".join(await _txn_nos(session, *where))
+    txns = await _txn_nos(session, *where)
+    names = [f"Dealer Transaction {', '.join(txns)}"] if txns else []
+    if returned is not None and returned != (_ZERO, _ZERO):
+        names.append(f"Purchase Return {', '.join(await pr_queries.return_nos_for_purchase(session, purchase.id))}")
+    nos = " and ".join(names)
+    detail = ", ".join(txns)
     ref = purchase.receipt_no or f"#{purchase.id}"
     if purchase.dealer_id != dealer_before:
-        raise ConflictError(f"Purchase {ref} is settled by Dealer Transaction {nos}, so its dealer cannot change. "
-                            "Cancel those settlements first.", details={"dealer_id": "settled", "transactions": nos})
+        raise ConflictError(f"Purchase {ref} is settled by {nos}, so its dealer cannot change. "
+                            "Cancel those settlements first.", details={"dealer_id": "settled", "transactions": detail})
     if purchase.business_model != model_before:
-        raise ConflictError(f"Purchase {ref} is settled by Dealer Transaction {nos}, so its Business Model cannot "
+        raise ConflictError(f"Purchase {ref} is settled by {nos}, so its Business Model cannot "
                             "change. Cancel those settlements first.",
-                            details={"business_model": "settled", "transactions": nos})
+                            details={"business_model": "settled", "transactions": detail})
     errors = []
     for new, move, metal in ((new_outstanding[0], mv[0], False), (new_outstanding[1], mv[1], True)):
         if problem(new, move):
             errors.append(f"{'metal' if metal else 'value'} {_fmt(-move, metal)} is settled but the amendment "
                           f"would leave {_fmt(new, metal)}")
     if errors:
-        raise ConflictError(f"Purchase {ref} is settled by Dealer Transaction {nos}: " + "; ".join(errors)
-                            + ". Edit or cancel those settlements first.", details={"transactions": nos})
+        raise ConflictError(f"Purchase {ref} is settled by {nos}: " + "; ".join(errors)
+                            + ". Edit or cancel those settlements first.", details={"transactions": detail})
 
 
 async def guard_purchase_cancel(session: AsyncSession, purchase) -> None:
@@ -161,3 +177,9 @@ async def sale_edit_blocker(session: AsyncSession, sale, new_net_payable: Decima
     nos = ", ".join(await sale_txn_nos(session, sale.id))
     return (f"{settled:,.2f} of bill {sale.bill_no} is settled by Dealer Transaction {nos}; the edit would leave a "
             f"Net Payable of {money(new_net_payable):,.2f}. Edit or cancel those settlements first.")
+
+
+# ------------------------------------------------------------------ Purchase Return Notes
+async def return_txn_nos(session: AsyncSession, return_id: int) -> list[str]:
+    """Active Dealer Transactions that settle what this Purchase Return Note leaves owed."""
+    return await _txn_nos(session, A.target == PURCHASE_RETURN, A.purchase_return_id == return_id)

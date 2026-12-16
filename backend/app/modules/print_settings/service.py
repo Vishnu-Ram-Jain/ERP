@@ -1,20 +1,38 @@
 """Read and save the print settings of a document type (validated, versioned, audited)."""
+from pydantic import BaseModel
+from pydantic import ValidationError as SchemaError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit.service import record_audit
 from app.common.locking import lock_row
-from app.core.exceptions import ConflictError, NotFoundError
+from app.core.exceptions import ConflictError, NotFoundError, ValidationError
 from app.modules.print_settings import catalog
-from app.modules.print_settings.models import SALE_INVOICE, PrintSetting
+from app.modules.print_settings.models import PURCHASE_RETURN, SALE_INVOICE, PrintSetting
 
-DOCUMENT_TYPES = (SALE_INVOICE,)
+DOCUMENT_TYPES = (SALE_INVOICE, PURCHASE_RETURN)
 ENTITY = "print_settings"
 
 
 def _check_type(document_type: str) -> None:
     if document_type not in DOCUMENT_TYPES:
         raise NotFoundError(f"There are no print settings for '{document_type}'.")
+
+
+def spec(document_type: str) -> catalog.DocumentSpec:
+    _check_type(document_type)
+    return catalog.SPECS[document_type]
+
+
+def parse(document_type: str, data: dict) -> BaseModel:
+    """The document type's settings, validated (422 with the reason when invalid)."""
+    try:
+        return spec(document_type).model.model_validate(data)
+    except SchemaError as e:
+        reasons = "; ".join(str(err.get("msg", "")).removeprefix("Value error, ") for err in e.errors())
+        raise ValidationError(f"The print settings are not valid: {reasons}",
+                              details={"errors": [{"loc": list(err.get("loc", ())), "msg": err.get("msg", "")}
+                                                  for err in e.errors()]}) from None
 
 
 async def row(session: AsyncSession, document_type: str = SALE_INVOICE) -> PrintSetting | None:
@@ -24,15 +42,15 @@ async def row(session: AsyncSession, document_type: str = SALE_INVOICE) -> Print
         .execution_options(populate_existing=True))).scalar_one_or_none()
 
 
-async def current(session: AsyncSession, document_type: str = SALE_INVOICE) -> tuple[catalog.InvoiceSettings, int, bool]:
+async def current(session: AsyncSession, document_type: str = SALE_INVOICE) -> tuple[BaseModel, int, bool]:
     """(settings, version, has_logo). Defaults (version 0) until the first save."""
     r = await row(session, document_type)
     if r is None:
-        return catalog.defaults(), 0, False
-    return catalog.InvoiceSettings.model_validate(r.settings), r.version, bool(r.logo_path)
+        return spec(document_type).defaults(), 0, False
+    return spec(document_type).model.model_validate(r.settings), r.version, bool(r.logo_path)
 
 
-async def save(session: AsyncSession, document_type: str, body: catalog.InvoiceSettings, *,
+async def save(session: AsyncSession, document_type: str, body: BaseModel, *,
                base_version: int, actor: int) -> int:
     """Save the settings. ``base_version`` must be the version the user edited (two people
     editing at once: the second save is refused instead of silently overwriting)."""
@@ -67,7 +85,7 @@ async def set_logo(session: AsyncSession, document_type: str, key: str, *, actor
     only after the commit."""
     r = await row(session, document_type)
     if r is None:
-        r = PrintSetting(document_type=document_type, settings=catalog.defaults().model_dump(mode="json"),
+        r = PrintSetting(document_type=document_type, settings=spec(document_type).defaults().model_dump(mode="json"),
                          version=1, created_by=actor, updated_by=actor)
         session.add(r)
         old = ""

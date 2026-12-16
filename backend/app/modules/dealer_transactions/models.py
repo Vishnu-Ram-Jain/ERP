@@ -39,6 +39,7 @@ CANCELLED = "cancelled"
 OPENING = "opening"
 PURCHASE = "purchase"
 SALE = "sale"          # a dealer sale bill (Stage 5, ERP-DEV-042): Receive only
+PURCHASE_RETURN = "purchase_return"   # what a Purchase Return Note leaves owed by the dealer: Receive only
 MONEY = "money"
 METAL = "metal"
 
@@ -74,11 +75,13 @@ class DealerTransaction(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, Ba
 class DealerTransactionAllocation(PKMixin, Base):
     __tablename__ = "dealer_transaction_allocations"
     __table_args__ = (
-        CheckConstraint("target IN ('opening', 'purchase', 'sale')", name="target_valid"),
+        CheckConstraint("target IN ('opening', 'purchase', 'sale', 'purchase_return')", name="target_valid"),
         CheckConstraint(
-            "(target = 'opening' AND purchase_id IS NULL AND sale_id IS NULL) OR "
-            "(target = 'purchase' AND purchase_id IS NOT NULL AND sale_id IS NULL) OR "
-            "(target = 'sale' AND sale_id IS NOT NULL AND purchase_id IS NULL)",
+            "(target = 'opening' AND purchase_id IS NULL AND sale_id IS NULL AND purchase_return_id IS NULL) OR "
+            "(target = 'purchase' AND purchase_id IS NOT NULL AND sale_id IS NULL AND purchase_return_id IS NULL) OR "
+            "(target = 'sale' AND sale_id IS NOT NULL AND purchase_id IS NULL AND purchase_return_id IS NULL) OR "
+            "(target = 'purchase_return' AND purchase_return_id IS NOT NULL AND purchase_id IS NULL "
+            "AND sale_id IS NULL)",
             name="target_matches_source"),
         CheckConstraint("value_by_money >= 0 AND value_by_metal >= 0 AND metal_by_metal >= 0 "
                         "AND metal_by_money >= 0", name="amounts_not_negative"),
@@ -90,6 +93,8 @@ class DealerTransactionAllocation(PKMixin, Base):
     target: Mapped[str] = mapped_column(String(10), nullable=False)
     purchase_id: Mapped[int | None] = mapped_column(ForeignKey("purchases.id"), nullable=True, index=True)
     sale_id: Mapped[int | None] = mapped_column(ForeignKey("sales.id"), nullable=True, index=True)   # Stage 5
+    purchase_return_id: Mapped[int | None] = mapped_column(ForeignKey("purchase_returns.id"), nullable=True,
+                                                           index=True)   # Purchase Return (2026-12-16)
     value_by_money: Mapped[Decimal] = mapped_column(_MONEY, nullable=False, default=_ZERO)   # Rs settled with money
     value_by_metal: Mapped[Decimal] = mapped_column(_MONEY, nullable=False, default=_ZERO)   # Rs settled with metal
     metal_by_metal: Mapped[Decimal] = mapped_column(_METAL, nullable=False, default=_ZERO)   # g settled with metal

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { App, Button, Dropdown, Input, Segmented, Select, Space, Tag, Tooltip, Typography } from "antd";
+import { App, Button, Dropdown, Input, Segmented, Select, Space, Tag, Typography } from "antd";
 import { CloseCircleOutlined, EditOutlined, EyeOutlined, MoreOutlined, PlusOutlined, RollbackOutlined } from "@ant-design/icons";
 import dayjs from "dayjs";
 import { DataTable, type DataColumn } from "@/components/DataTable";
@@ -184,9 +184,9 @@ export function DealerTransactionListPage() {
         }
         rightToolbar={
           <Space>
-            <Tooltip title="Purchase Return is not available yet">
-              <Button icon={<RollbackOutlined />} disabled>Purchase Return</Button>
-            </Tooltip>
+            {(can("purchase_return:read") || can("purchase_return:create")) && (
+              <Button icon={<RollbackOutlined />} onClick={() => navigate("/purchase-returns")}>Purchase Return</Button>
+            )}
             {can("dealer_transaction:create") && (
               <GoldButton icon={<PlusOutlined />} onClick={() => navigate("/dealers-transaction/add")}>Add Transaction</GoldButton>
             )}
