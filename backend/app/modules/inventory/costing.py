@@ -19,6 +19,12 @@ tagged line leaves the rest unallocated; flat charges are never counted twice.
 Unknown cost (NULL, shown "Not Available", never 0): a direct entry (no purchase line), or a
 line whose Sub Total or basis is not positive.
 
+Untagged Purchase Returns (owner 2026-12-16, D5): quantity / weight of a line returned to the
+dealer without being tagged takes its place in the same sequence, after the pieces that existed
+when it was saved (``seq_after_product_id``). Its cost is fixed when it is saved; pieces tagged
+later come after it, so the same cost is never allocated twice, and a line consumed entirely by
+pieces and untagged returns adds up exactly to S (``purchase_returns.lots``).
+
 Only pieces in stock (``RECALC_STATUSES``, the same allow-list as purchase re-rating) are
 ever rewritten. A piece in any other state (sold, reversed) keeps its value; its weight
 still counts in W, so in-stock pieces never take over its share. Every change to an
@@ -67,6 +73,25 @@ def weight_of(product: Product) -> Decimal:
     return Decimal(1) if product.transaction_type == PIECE else Decimal(product.gross_wt or 0)
 
 
+async def untagged_returns(session: AsyncSession, line_id: int):
+    from app.modules.purchase_returns.queries import untagged_consumers   # no import cycle
+    return await untagged_consumers(session, line_id)
+
+
+def piece_values(line, pieces, returns) -> list[Decimal | None]:
+    """Purchase Values of ``pieces`` (live, by id) when the line's untagged returns
+    ``returns`` [(seq_after_product_id, item id, basis, ...)] sit in the same sequence."""
+    seq: list[tuple[tuple, Decimal, int | None]] = [((p.id, 1, 0), weight_of(p), i) for i, p in enumerate(pieces)]
+    seq += [((after, 2, rid), basis, None) for after, rid, basis, *_ in returns]
+    seq.sort(key=lambda e: e[0])
+    values = allocate(line.sub_total, basis_of(line), [w for _, w, _ in seq])
+    out: list[Decimal | None] = [None] * len(pieces)
+    for (_, _, idx), value in zip(seq, values):
+        if idx is not None:
+            out[idx] = value
+    return out
+
+
 async def recalc_line(session: AsyncSession, line, *, actor: int | None, action: str,
                       new_ids: set[int] | None = None, context: dict | None = None) -> int:
     """Recalculate the Purchase Value of the in-stock pieces of purchase line ``line``.
@@ -82,7 +107,7 @@ async def recalc_line(session: AsyncSession, line, *, actor: int | None, action:
             .execution_options(populate_existing=True)
         )
     ).scalars().all()
-    values = allocate(line.sub_total, basis_of(line), [weight_of(p) for p in pieces])
+    values = piece_values(line, pieces, await untagged_returns(session, line.id))
     new_ids = new_ids or set()
     changed = 0
     for p, value in zip(pieces, values):

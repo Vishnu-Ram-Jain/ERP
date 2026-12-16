@@ -309,6 +309,9 @@ class ReceiptLine(BaseModel):
     tagged_g_wt: Decimal
     pending_qty: int
     pending_g_wt: Decimal
+    # Returned to the dealer untagged (Purchase Return): no longer pending.
+    returned_qty: int = 0
+    returned_g_wt: Decimal = Decimal("0")
     # prefill hints for the tagging dialog
     product_type_id: int | None = None
     category_id: int | None = None
@@ -340,6 +343,9 @@ class ReceiptStatus(BaseModel):
     total_g_wt: Decimal
     tagged_g_wt: Decimal
     pending_g_wt: Decimal
+    # Returned to the dealer untagged (Purchase Return): neither tagged nor pending.
+    returned_qty: int = 0
+    returned_g_wt: Decimal = Decimal("0")
     lines: list[ReceiptLine] = []
 
 

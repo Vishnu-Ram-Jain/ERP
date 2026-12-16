@@ -115,7 +115,7 @@ async def _cost_review(session: AsyncSession, items: list[SaleItem]) -> list[str
         pieces = (await session.execute(
             select(Product).where(Product.purchase_item_id == line_id, Product.is_deleted.is_(False))
             .order_by(Product.id))).unique().scalars().all()
-        values = costing.allocate(line.sub_total, costing.basis_of(line), [costing.weight_of(p) for p in pieces])
+        values = costing.piece_values(line, pieces, await costing.untagged_returns(session, line_id))
         for p, v in zip(pieces, values):
             if p.id in products:
                 kept = p.purchase_value

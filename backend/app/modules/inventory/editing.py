@@ -214,6 +214,7 @@ async def _check_line_weight(session: AsyncSession, product: Product, old_gross:
     plus this piece's new weight may equal but never exceed the line's purchased Gross Wt.
     Only an increase is checked: a decrease is always allowed."""
     from app.modules.inventory.tagging import TagWeightExceededError, tagged_totals
+    from app.modules.purchase_returns.queries import returned_untagged
     from app.modules.purchases.models import PurchaseItem
 
     if new_gross <= old_gross:
@@ -222,7 +223,9 @@ async def _check_line_weight(session: AsyncSession, product: Product, old_gross:
     if line is None:
         return
     _qty, tagged_g = (await tagged_totals(session, [line.id])).get(line.id, (0, _ZERO))
-    others = Decimal(tagged_g).quantize(_WT_Q) - old_gross
+    # Weight returned to the dealer untagged (Purchase Return) is used up as well.
+    _rqty, returned_g = (await returned_untagged(session, [line.id])).get(line.id, (0, _ZERO))
+    others = Decimal(tagged_g).quantize(_WT_Q) + returned_g - old_gross
     purchased = Decimal(line.gross_wt or 0).quantize(_WT_Q)
     available = purchased - others
     if new_gross > available:
@@ -252,7 +255,8 @@ async def edit_product(session: AsyncSession, product_id: int, body: ProductEdit
     if product is None:
         raise NotFoundError("Product not found")
     if product.status != service.STATUS_IN_STOCK or product.is_deleted:
-        state = {"voided": "voided", "reversed": "reversed (its purchase was cancelled)"}.get(
+        state = {"voided": "voided", "reversed": "reversed (its purchase was cancelled)",
+                 "returned": "returned to its dealer (Purchase Return)"}.get(
             product.status, f"'{product.status}'")
         raise ConflictError(
             f"Inventory item {product.tag_number} is {state} and cannot be edited.")

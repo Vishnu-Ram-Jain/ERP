@@ -1,23 +1,33 @@
-"""Bill Print Configuration endpoints (Sales Stage 3).
+"""Print Configuration endpoints (Sales Stage 3; Purchase Return Note 2026-12-16).
 
-Reading the settings (and the logo) is allowed to whoever may view or create sales, since
-printing a bill uses them; changing them needs ``print_settings:manage`` (owner decision 5).
+Reading the settings (and the logo) of a document type is allowed to whoever may view or
+create that document (sale_invoice: sales; purchase_return: Purchase Returns), since printing
+uses them; changing them needs ``print_settings:manage`` (owner decision 5).
 """
+from typing import Any
+
 from fastapi import APIRouter, Depends, File, UploadFile
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth.deps import require_permission
+from app.auth.deps import get_current_user, require_permission
 from app.core.database import get_session
-from app.core.exceptions import NotFoundError
+from app.core.exceptions import NotFoundError, PermissionDeniedError
 from app.core.uploads import discard, file_response, store_image
-from app.modules.print_settings import catalog, service
+from app.modules.print_settings import service
 from app.rbac.models import User
 
 router = APIRouter(prefix="/print-settings", tags=["print-settings"])
 
-CAN_READ = require_permission("sale:read", "sale:create", "print_settings:manage")
 CAN_MANAGE = require_permission("print_settings:manage")
+
+
+async def can_read(document_type: str, user: User = Depends(get_current_user)) -> User:
+    readers = service.spec(document_type).readers          # 404 for an unknown document type
+    codes = user.effective_permission_codes
+    if "*" in codes or "print_settings:manage" in codes or any(c in codes for c in readers):
+        return user
+    raise PermissionDeniedError("You do not have permission to perform this action.")
 
 
 class ColumnInfo(BaseModel):
@@ -31,32 +41,35 @@ class PrintSettingsOut(BaseModel):
     document_type: str
     version: int
     has_logo: bool
-    settings: catalog.InvoiceSettings
-    defaults: catalog.InvoiceSettings
+    settings: dict[str, Any]      # the document type's settings model (catalog.SPECS)
+    defaults: dict[str, Any]
     catalogue: list[ColumnInfo]
 
 
 class PrintSettingsIn(BaseModel):
     base_version: int
-    settings: catalog.InvoiceSettings
+    settings: dict[str, Any]      # validated against the document type's model
 
 
 async def _out(session: AsyncSession, document_type: str) -> PrintSettingsOut:
     settings, version, has_logo = await service.current(session, document_type)
-    return PrintSettingsOut(document_type=document_type, version=version, has_logo=has_logo, settings=settings,
-                            defaults=catalog.defaults(),
-                            catalogue=[ColumnInfo(**c) for c in catalog.catalogue()])
+    spec = service.spec(document_type)
+    return PrintSettingsOut(document_type=document_type, version=version, has_logo=has_logo,
+                            settings=settings.model_dump(mode="json"),
+                            defaults=spec.defaults().model_dump(mode="json"),
+                            catalogue=[ColumnInfo(**c) for c in spec.catalogue()])
 
 
 @router.get("/{document_type}", response_model=PrintSettingsOut)
-async def get_settings(document_type: str, session: AsyncSession = Depends(get_session), _: User = Depends(CAN_READ)):
+async def get_settings(document_type: str, session: AsyncSession = Depends(get_session), _: User = Depends(can_read)):
     return await _out(session, document_type)
 
 
 @router.put("/{document_type}", response_model=PrintSettingsOut)
 async def save_settings(document_type: str, body: PrintSettingsIn, session: AsyncSession = Depends(get_session),
                         user: User = Depends(CAN_MANAGE)):
-    await service.save(session, document_type, body.settings, base_version=body.base_version, actor=user.id)
+    settings = service.parse(document_type, body.settings)
+    await service.save(session, document_type, settings, base_version=body.base_version, actor=user.id)
     return await _out(session, document_type)
 
 
@@ -82,7 +95,7 @@ async def remove_logo(document_type: str, session: AsyncSession = Depends(get_se
 
 
 @router.get("/{document_type}/logo")
-async def get_logo(document_type: str, session: AsyncSession = Depends(get_session), _: User = Depends(CAN_READ)):
+async def get_logo(document_type: str, session: AsyncSession = Depends(get_session), _: User = Depends(can_read)):
     r = await service.row(session, document_type)
     if r is None or not r.logo_path:
         raise NotFoundError("No logo has been uploaded.")
