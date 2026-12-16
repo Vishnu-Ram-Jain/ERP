@@ -54,7 +54,8 @@ Domain packages: `branches`, `customers`, `dealers` (incl. `ledger.py`), `employ
 `product_labels`, `product_sections`, `product_specifications`, `product_subcategories`, `product_types`, `purchases`
 (incl. `pricing.py`, `lifecycle.py`), `taxes`, `tag_print` (Tag Print Configuration, Tag Printing P3: `catalog.py` field
 catalogue, approved default template, validation and warnings; immutable saved versions; independent of the Bill Print
-Configuration in `print_settings`).
+Configuration in `print_settings`. Tag Printing P4: `labels.py` label data and print eligibility, `printing.py` print,
+reprint and test-label requests with retry keys and the append-only print history).
 
 ### 2.2 Layers inside a module
 
@@ -81,7 +82,8 @@ Every router is mounted under `/api` (`settings.api_prefix`):
 | `/employees`, `/customers`, `/dealers` | list/detail/create/update/delete (+ active toggle) | `<entity>:read/create/update/delete`, `employee.salary:read`, `employee.bank:read` |
 | `/purchases` | `GET ""` (list + page totals), `GET /{id}`, `GET /{id}/history`, `POST ""` (draft), `PUT /{id}` (draft edit), `POST /{id}/post`, `PUT /{id}/amend`, `POST /{id}/cancel`, `DELETE /{id}` (draft only), `POST/GET /{id}/image`, `GET /dealer/{dealer_id}/balance` | `purchase:read/create/update/delete/post/amend/cancel` |
 | `/inventory` | list, `GET /receipt/{receipt_no}`, `POST /tag` (needs `Idempotency-Key`), `GET /tag-requests/{key}`, `GET /asset/{tag_number}`, `GET /{id}`, `POST ""` (Non-Tag Entry), `DELETE /{id}?reason=` (void) | `inventory:*` |
-| `/tag-print` | `GET /config` (current saved configuration, version 0 = approved defaults never saved, plus defaults, field catalogue, warnings, provisional physical limits), `PUT /config` (Save Settings: `{base_version, config}` → new version; 409 `config_version_conflict`, 422 `field_errors`), `GET /config/defaults` (Restore Defaults preview, never saved), `GET /config/versions`, `GET /config/versions/{v}` | `tag_print_settings:manage` |
+| `/tag-print` | `GET /config` (current saved configuration, version 0 = approved defaults never saved, plus defaults, field catalogue, warnings, provisional physical limits), `PUT /config` (Save Settings: `{base_version, config}` → new version; 409 `config_version_conflict`, 422 `field_errors`), `GET /config/defaults` (Restore Defaults preview, never saved), `GET /config/versions`, `GET /config/versions/{v}` | `tag_print_settings:manage` (versions also `tag_print_log:read`) |
+| `/tag-print` (P4) | `GET /layout`, `GET /candidates?product_ids=&tag_number=` (advisory), `POST /requests` (print and/or reprint, `{config_version, product_ids, reason}`; `product_ids` are inventory item ids, `products.id`, the id the sales and inventory APIs call `product_id`; needs `Idempotency-Key`; 201 accepted, 200 + `replayed: true` + `Idempotent-Replayed` on a retry; 409 `request_key_reused`, `config_version_stale`, `tag_print_not_configured`; 422 `labels_not_printable`; 403 per label), `POST /requests/test` (one TEST ONLY label), `GET /requests`, `GET /requests/{id}`, `GET /log` | `tag_print:print`, `tag_print:reprint` (checked per label), `tag_print_log:read` |
 | `/product-types`, `/product-categories`, `/product-subcategories`, `/product-specifications`, `/product-sections`, `/product-labels`, `/metal-standards`, `/hsn-codes`, `/taxes` | master data | `product_meta:read/manage` |
 | `/lookups`, `/geo`, `/branches` | dropdown master data, pincode lookup, branches | `lookup:manage`, `branch:read`, … |
 
@@ -129,6 +131,15 @@ sequenceDiagram
   the other gets 409 `config_version_conflict` (stale base, or the unique version on a race). Rows are append-only:
   triggers refuse UPDATE/DELETE (SQLite) and UPDATE/DELETE/TRUNCATE (PostgreSQL). Tests: `test_tag_print_config.py`,
   `test_tag_print_config_migration.py`.
+- Tag print requests (`tag_print/printing.py`, P4) lock **purchases (ascending id) → items (ascending id)** with `lock_row`
+  on `updated_at` (no value changes), then re-check the retry key, the configuration version, each item's stock status,
+  the print/reprint classification and the permissions **under those locks**, and insert `tag_print_requests` +
+  `tag_print_log` in the same transaction. Every stock-status change is an UPDATE of the item's row and sales, voids,
+  cancellations and tagging lock the purchase first, so none can commit between the print's check and its commit
+  (PostgreSQL: row locks; SQLite: the database write lock). Unique `request_key` and the partial unique index
+  `uq_tag_print_log_first_print` (one `print` per item) are the final guards; a unique violation rolls back and the
+  request is evaluated again. A refusal writes nothing and leaves the key unused. Tests: `test_tag_print_requests.py`
+  (gated races against sale, void, purchase cancellation and other prints), `test_tag_print_requests_migration.py`.
 
 ## 3. Authentication and authorization
 
@@ -212,3 +223,11 @@ Invoice Already Generated. Try Another") and `tag_weight_exceeded`.
 - The Tag Print Configuration's append-only triggers are tested live on SQLite only. On PostgreSQL they are verified
   statically (the rendered migration SQL); the PostgreSQL-only TRUNCATE test runs only when `TEST_POSTGRES_URL` is set.
   Triggers do not stop a database owner who deliberately disables them or drops the table.
+- Tag print locking (P4) is tested live on SQLite only (whole-database write lock). The PostgreSQL row-lock behaviour
+  follows from the same lock order and is covered by the same gated tests when `TEST_POSTGRES_URL` is set; it has not
+  been run against a live PostgreSQL server. Items with no purchase (Non-Tag Entry) are locked by item only, so a
+  multi-item print and a multi-item sale sharing two such items in opposite order can deadlock on PostgreSQL: PostgreSQL
+  aborts one with 503 `database_busy` and a retry with the same key is safe. Any database error other than a unique
+  violation rolls the whole request back before it is reported, so nothing is kept and the key stays unused; this is
+  tested offline (the real asyncpg error translation) and by injecting that PostgreSQL error into a real request on
+  SQLite, plus a live SQLite lock timeout, not against a live PostgreSQL server.

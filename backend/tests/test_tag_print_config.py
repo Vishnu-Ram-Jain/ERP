@@ -510,6 +510,11 @@ async def test_only_tag_print_settings_manage_can_use_the_settings_api(client, a
             assert (await client.get(path, headers=eh)).status_code == 200, path
     r = await client.put(URL, headers=eh, json=put_body)
     assert r.status_code == 200 and r.json()["saved_by_user_id"] == uid
+    # P4: the print history permission can read the saved versions (Design v5 section 9), nothing else.
+    _uid, logr = await _employee(client, h, ["tag_print_log:read"])
+    for method, path in ENDPOINTS:
+        r = await client.request(method, path, headers=logr, json=put_body if method == "PUT" else None)
+        assert r.status_code == (200 if "/versions" in path else 403), (method, path)
     # ... and it grants nothing in the Bill Print Configuration.
     bill = (await client.get("/api/print-settings/sale_invoice", headers=h)).json()
     r = await client.put("/api/print-settings/sale_invoice", headers=eh,
@@ -517,11 +522,13 @@ async def test_only_tag_print_settings_manage_can_use_the_settings_api(client, a
     assert r.status_code == 403
 
 
-async def test_permission_catalogue_has_only_the_p3_permission():
+async def test_permission_catalogue_has_the_tag_printing_permissions():
     codes = [c for c, _m, _d in PERMISSION_CATALOG]
     assert codes.count("tag_print_settings:manage") == 1
     assert ("tag_print_settings:manage", "tag_printing", "Change the Tag Print Configuration") in PERMISSION_CATALOG
-    assert not [c for c in codes if c.startswith(("tag_print:", "tag_print_log"))]   # P4, not P3
+    # P3 added the settings permission; P4 the print, reprint and history permissions (Design v5 5.4).
+    assert sorted(c for c, m, _d in PERMISSION_CATALOG if m == "tag_printing") == [
+        "tag_print:print", "tag_print:reprint", "tag_print_log:read", "tag_print_settings:manage"]
 
 
 async def test_unknown_version_is_404(client, admin_token):

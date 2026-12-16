@@ -1,7 +1,9 @@
-"""Tag Print Configuration settings API (Design v5, Tag Printing P3).
+"""Tag Print Configuration settings API (Design v5, Tag Printing P3) and print requests (P4).
 
-Every endpoint needs ``tag_print_settings:manage`` (Admin holds it). The Bill Print permission
-``print_settings:manage`` grants nothing here. Print, reprint and print history are P4.
+The settings endpoints need ``tag_print_settings:manage``; the saved versions can also be read
+with ``tag_print_log:read``. Printing needs ``tag_print:print`` / ``tag_print:reprint`` (checked
+for every label), the history ``tag_print_log:read``. Admin holds all. The Bill Print permission
+``print_settings:manage`` grants nothing here.
 
 * ``GET  /tag-print/config``                 current saved configuration (version 0 = defaults,
                                                 never saved), the approved default template,
@@ -12,22 +14,38 @@ Every endpoint needs ``tag_print_settings:manage`` (Admin holds it). The Bill Pr
                                                 the saved Shop Code and physical settings; NOT saved
 * ``GET  /tag-print/config/versions``        saved versions, newest first
 * ``GET  /tag-print/config/versions/{v}``    one saved version, exactly as stored
+
+P4 (every write needs an ``Idempotency-Key`` header: a new key per deliberate action, the same
+key only to retry it; 201 = accepted now, 200 = replay of the stored result, ``replayed: true``):
+
+* ``GET  /tag-print/layout``                 the current saved layout for the print page
+* ``GET  /tag-print/candidates``             advisory: printable or not, print or reprint
+* ``POST /tag-print/requests``               print and/or reprint inventory labels
+* ``POST /tag-print/requests/test``          one TEST ONLY label (no inventory item)
+* ``GET  /tag-print/requests``, ``/{id}``     accepted requests (history)
+* ``GET  /tag-print/log``                    one row per inventory label requested (history)
 """
 import datetime as dt
 
-from fastapi import APIRouter, Depends, Query
-from pydantic import BaseModel, Field
+from typing import Literal
+
+from fastapi import APIRouter, Depends, Header, Query, Response
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.deps import require_permission
 from app.common.list_query import MAX_PAGE_SIZE
 from app.core.database import get_session
-from app.modules.tag_print import catalog, service
+from app.modules.tag_print import catalog, printing, service
 from app.rbac.models import User
 
 router = APIRouter(prefix="/tag-print", tags=["tag-print"])
 
 CAN_MANAGE = require_permission("tag_print_settings:manage")
+CAN_READ_VERSIONS = require_permission("tag_print_settings:manage", printing.PERM_LOG)
+CAN_PRINT_OR_REPRINT = require_permission(printing.PERM_PRINT, printing.PERM_REPRINT)
+CAN_PRINT = require_permission(printing.PERM_PRINT)
+CAN_READ_LOG = require_permission(printing.PERM_LOG)
 
 
 class CatalogFieldOut(BaseModel):
@@ -137,7 +155,7 @@ async def restore_defaults_preview(session: AsyncSession = Depends(get_session),
 
 @router.get("/config/versions", response_model=VersionPageOut)
 async def list_versions(page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=MAX_PAGE_SIZE),
-                        session: AsyncSession = Depends(get_session), _: User = Depends(CAN_MANAGE)):
+                        session: AsyncSession = Depends(get_session), _: User = Depends(CAN_READ_VERSIONS)):
     rows, total = await service.list_versions(session, page, page_size)
     names = await service.user_names(session, {r.saved_by_user_id for r in rows})
     return VersionPageOut(items=[VersionSummaryOut(**_summary(r, names)) for r in rows],
@@ -145,7 +163,201 @@ async def list_versions(page: int = Query(1, ge=1), page_size: int = Query(20, g
 
 
 @router.get("/config/versions/{version}", response_model=VersionOut)
-async def get_version(version: int, session: AsyncSession = Depends(get_session), _: User = Depends(CAN_MANAGE)):
+async def get_version(version: int, session: AsyncSession = Depends(get_session),
+                      _: User = Depends(CAN_READ_VERSIONS)):
     row = await service.get_version(session, version)
     names = await service.user_names(session, {row.saved_by_user_id})
     return VersionOut(**_summary(row, names), config_schema=row.config_schema, config=row.config)
+
+
+# =============================================================================================
+# P4: print requests and history
+# =============================================================================================
+class LayoutOut(BaseModel):
+    version: int
+    saved_at: dt.datetime
+    config_sha256: str
+    shop: dict
+    template: dict
+    physical: dict
+
+
+class CandidateOut(BaseModel):
+    product_id: int
+    tag_number: str | None
+    printable: bool
+    reason: str | None
+    would_be: Literal["print", "reprint"]
+    last_requested_at: dt.datetime | None
+
+
+class CandidatesOut(BaseModel):
+    config_version: int
+    items: list[CandidateOut]
+
+
+class LabelOut(BaseModel):
+    position: int
+    product_id: int | None              # None only for the test label
+    tag_number: str                     # the item's stored Tag Number (QR payload); TEST ONLY for a test
+    action: Literal["print", "reprint", "test"]
+    values: dict[str, str]              # switched-on fields that print, in catalogue order
+    suppressed: dict[str, str]          # switched-on fields that print nothing, with the reason
+
+
+class PrintRequestIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    config_version: int
+    product_ids: list[int]
+    reason: str | None = None
+
+
+class TestRequestIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    config_version: int
+
+
+class PrintRequestOut(BaseModel):
+    request_id: int
+    replayed: bool
+    kind: Literal["labels", "test"]
+    requested_at: dt.datetime
+    user_id: int
+    config_version: int
+    config_sha256: str
+    reason: str | None
+    test_only: bool
+    marking: str | None = None
+    layout: dict
+    labels: list[LabelOut]
+
+
+class RequestSummaryOut(BaseModel):
+    request_id: int
+    kind: str
+    requested_at: dt.datetime
+    user_id: int
+    user_name: str | None
+    config_version: int
+    reason: str | None
+    label_count: int
+    print_count: int
+    reprint_count: int
+
+
+class RequestPageOut(BaseModel):
+    items: list[RequestSummaryOut]
+    total: int
+    page: int
+    page_size: int
+
+
+class RequestLabelOut(LabelOut):
+    current_status: str | None          # the item's stock status today (information only)
+
+
+class RequestDetailOut(BaseModel):
+    request_id: int
+    kind: str
+    requested_at: dt.datetime
+    user_id: int
+    user_name: str | None
+    config_version: int
+    config_sha256: str
+    reason: str | None
+    label_count: int
+    test_only: bool
+    layout: dict
+    labels: list[RequestLabelOut]
+
+
+class LogRowOut(BaseModel):
+    log_id: int
+    request_id: int
+    requested_at: dt.datetime
+    user_id: int
+    user_name: str | None
+    action: Literal["print", "reprint"]
+    position: int
+    product_id: int
+    tag_number: str
+    config_version: int
+    reason: str | None
+    values: dict[str, str]
+    suppressed: dict[str, str]
+    current_status: str | None
+
+
+class LogPageOut(BaseModel):
+    items: list[LogRowOut]
+    total: int
+    page: int
+    page_size: int
+
+
+def _accepted(response: Response, result: dict, replayed: bool) -> dict:
+    if replayed:
+        response.status_code = 200
+        response.headers["Idempotent-Replayed"] = "true"
+    return result
+
+
+@router.get("/layout", response_model=LayoutOut)
+async def get_layout(session: AsyncSession = Depends(get_session), _: User = Depends(CAN_PRINT_OR_REPRINT)):
+    return await printing.layout(session)
+
+
+@router.get("/candidates", response_model=CandidatesOut)
+async def get_candidates(product_ids: list[int] = Query(default=[]), tag_number: str | None = None,
+                         session: AsyncSession = Depends(get_session), _: User = Depends(CAN_PRINT_OR_REPRINT)):
+    return await printing.candidates(session, product_ids, tag_number)
+
+
+@router.post("/requests", response_model=PrintRequestOut, status_code=201)
+async def post_request(body: PrintRequestIn, response: Response,
+                       idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+                       session: AsyncSession = Depends(get_session), user: User = Depends(CAN_PRINT_OR_REPRINT)):
+    """Print and/or reprint inventory labels. The server classifies every label from the accepted
+    history and checks the matching permission for each; the whole request is refused otherwise."""
+    result, replayed = await printing.request_labels(
+        session, user, idempotency_key, config_version=body.config_version, product_ids=body.product_ids,
+        reason=body.reason)
+    return _accepted(response, result, replayed)
+
+
+@router.post("/requests/test", response_model=PrintRequestOut, status_code=201)
+async def post_test_request(body: TestRequestIn, response: Response,
+                            idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+                            session: AsyncSession = Depends(get_session), user: User = Depends(CAN_PRINT)):
+    """One TEST ONLY label with the saved configuration; no inventory item, no label history row."""
+    result, replayed = await printing.request_test(session, user, idempotency_key,
+                                                   config_version=body.config_version)
+    return _accepted(response, result, replayed)
+
+
+@router.get("/requests", response_model=RequestPageOut)
+async def list_requests(page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=MAX_PAGE_SIZE),
+                        kind: Literal["labels", "test"] | None = None, user_id: int | None = None,
+                        date_from: dt.date | None = None, date_to: dt.date | None = None,
+                        session: AsyncSession = Depends(get_session), _: User = Depends(CAN_READ_LOG)):
+    items, total = await printing.list_requests(session, page=page, page_size=page_size, kind=kind,
+                                                user_id=user_id, date_from=date_from, date_to=date_to)
+    return RequestPageOut(items=items, total=total, page=page, page_size=page_size)
+
+
+@router.get("/requests/{request_id}", response_model=RequestDetailOut)
+async def get_request(request_id: int, session: AsyncSession = Depends(get_session),
+                      _: User = Depends(CAN_READ_LOG)):
+    return await printing.get_request(session, request_id)
+
+
+@router.get("/log", response_model=LogPageOut)
+async def list_log(page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=MAX_PAGE_SIZE),
+                   tag_number: str | None = None, product_id: int | None = None, user_id: int | None = None,
+                   action: Literal["print", "reprint"] | None = None,
+                   date_from: dt.date | None = None, date_to: dt.date | None = None,
+                   session: AsyncSession = Depends(get_session), _: User = Depends(CAN_READ_LOG)):
+    items, total = await printing.list_log(session, page=page, page_size=page_size, tag_number=tag_number,
+                                           product_id=product_id, user_id=user_id, action=action,
+                                           date_from=date_from, date_to=date_to)
+    return LogPageOut(items=items, total=total, page=page, page_size=page_size)
