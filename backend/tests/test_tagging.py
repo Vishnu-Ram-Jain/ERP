@@ -3,6 +3,7 @@ import uuid
 
 import pytest
 
+from app.modules.inventory.numbering import is_valid_tag_number
 from tests._required import dealer_required, line_classification
 from tests._idem import tag_headers
 
@@ -71,7 +72,7 @@ async def test_tag_creates_individual_items(client, admin_token):
     res = r.json()
     assert len(res["created"]) == 3
     tags = [c["tag_number"] for c in res["created"]]
-    assert len(set(tags)) == 3 and all("-" in t for t in tags)  # unique, formatted
+    assert len(set(tags)) == 3 and all(is_valid_tag_number(t) for t in tags)  # unique, 8-digit + check digit
     assert res["line"]["tagged_qty"] == 3 and res["line"]["pending_qty"] == 7
     # each created product is pcs=1 and carries the receipt
     prod = (await client.get(f"/api/inventory/{res['created'][0]['id']}", headers=h)).json()
