@@ -35,6 +35,7 @@ const item = (label: string, value: ReactNode) => ({ key: label, label, children
 const STATUS_LABELS: Record<string, string> = {
   in_stock: "In Stock",
   reversed: "Reversed (purchase cancelled)",
+  returned: "Returned to dealer (Purchase Return)",
   voided: "VOIDED",
 };
 const statusLabel = (s?: string) => (s ? STATUS_LABELS[s] ?? s : "—");

@@ -65,27 +65,33 @@ const num = (v: unknown) => Number(v ?? 0) || 0;
 const money = (v: string | number) => Number(v).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 /* Blue = Total purchased · Green = Tagged / entered · Red = Pending */
-const C = { total: "#1e5aa8", tagged: BRAND.primary, pending: "#b4433b" };
+const C = { total: "#1e5aa8", tagged: BRAND.primary, pending: "#b4433b", returned: "#b45309" };
 
 /* -------- Total | Tagged | Pending summary -------- */
 function StatusSummary({ s }: { s: ReceiptStatus }) {
   const cell = (v: ReactNode, color: string) => (
     <span style={{ color, fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>{v}</span>
   );
+  // Purchase Return: untagged goods sent back to the dealer are neither tagged nor pending.
+  const returned = (s.returned_qty ?? 0) > 0;
+  const head = (label: string, color: string) => <div style={{ textAlign: "right", fontWeight: 600, color }}>{label}</div>;
   return (
     <Card size="small" style={{ background: BRAND.surface }}>
-      <div style={{ display: "grid", gridTemplateColumns: "auto repeat(3,1fr)", gap: "4px 22px", maxWidth: 480 }}>
+      <div style={{ display: "grid", gridTemplateColumns: `auto repeat(${returned ? 4 : 3},1fr)`, gap: "4px 22px", maxWidth: returned ? 600 : 480 }}>
         <div />
-        <div style={{ textAlign: "right", fontWeight: 600, color: C.total }}>Total</div>
-        <div style={{ textAlign: "right", fontWeight: 600, color: C.tagged }}>Tagged</div>
-        <div style={{ textAlign: "right", fontWeight: 600, color: C.pending }}>Pending</div>
+        {head("Total", C.total)}
+        {head("Tagged", C.tagged)}
+        {returned && head("Returned", C.returned)}
+        {head("Pending", C.pending)}
         <div style={{ color: "#5B6B63" }}>G.Wt</div>
         <div style={{ textAlign: "right" }}>{cell(wt(s.total_g_wt), C.total)}</div>
         <div style={{ textAlign: "right" }}>{cell(wt(s.tagged_g_wt), C.tagged)}</div>
+        {returned && <div style={{ textAlign: "right" }}>{cell(wt(s.returned_g_wt ?? "0"), C.returned)}</div>}
         <div style={{ textAlign: "right" }}>{cell(wt(s.pending_g_wt), C.pending)}</div>
         <div style={{ color: "#5B6B63" }}>Pcs</div>
         <div style={{ textAlign: "right" }}>{cell(s.total_qty, C.total)}</div>
         <div style={{ textAlign: "right" }}>{cell(s.tagged_qty, C.tagged)}</div>
+        {returned && <div style={{ textAlign: "right" }}>{cell(s.returned_qty, C.returned)}</div>}
         <div style={{ textAlign: "right" }}>{cell(s.pending_qty, C.pending)}</div>
       </div>
     </Card>
