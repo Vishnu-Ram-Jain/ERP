@@ -12,10 +12,17 @@ const subs = [
 ];
 
 test("Sale MC must be more than 0", () => {
-  assert.equal(saleMcProblem(0), "Sale MC must be more than 0.");
-  assert.equal(saleMcProblem(-1, "Piece 2: "), "Piece 2: Sale MC must be more than 0.");
-  assert.equal(saleMcProblem(null), "Sale MC must be more than 0.");
-  assert.equal(saleMcProblem(Number.NaN), "Sale MC must be more than 0.");
+  const need = "Sale MC must be more than 0 (it may be 0 only when a Sale Value is set).";
+  assert.equal(saleMcProblem(0), need);
+  assert.equal(saleMcProblem(-1, null, "Piece 2: "), "Piece 2: Sale MC cannot be negative.");
+  assert.equal(saleMcProblem(null), need);
+  assert.equal(saleMcProblem(Number.NaN), need);
+  // Owner 2026-12-17 (item 6): 0 is allowed when a Sale Value > 0 is set; negative never.
+  assert.equal(saleMcProblem(0, 1500), null);
+  assert.equal(saleMcProblem(0, "1500.00"), null);
+  assert.equal(saleMcProblem(0, 0), need);
+  assert.equal(saleMcProblem(-1, 1500), "Sale MC cannot be negative.");
+  assert.equal(saleMcProblem(null, 1500, "Piece 1: "), `Piece 1: ${need}`);
   assert.equal(saleMcProblem(0.01), null);
 });
 

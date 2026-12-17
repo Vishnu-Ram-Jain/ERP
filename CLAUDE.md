@@ -17,6 +17,9 @@ safeguards and approval gates only. Business detail lives in `docs/` (map in §9
    (§6).
 8. Work on a feature branch and open a pull request. Never push directly to `master` or to the integration branch.
 9. Do not re-read a file you have already read in the session unless it changed.
+10. **Token efficiency** (owner 2026-12-17): keep context and reports concise, reuse earlier findings and results, and
+    avoid repeated repository investigation and unnecessary work, never at the cost of functionality, security or data
+    integrity.
 
 ## 2. Project in one paragraph
 
@@ -24,8 +27,8 @@ Silvix is a custom ERP for a single-branch **silver jewellery shop** (branch "Ma
 ERP ("Zinger"). It is used by the shop Admin and employees only; there is no customer or dealer login. Money is INR, weights
 are grams. Built: auth and RBAC, employees, customers, dealers, product master data, daily silver rates, dealer purchases
 with settlement rules and a dealer ledger, receipt-based tagging, audited inventory editing, Dealer Transactions, Sales
-(bills, invoices, edit, cancellation, collections, exchange, customer ledger) and a dashboard. Not built yet: Purchase
-Return, Old Silver Process and the other "Coming soon" screens. Current status: [docs/PROJECT_STATUS.md](docs/PROJECT_STATUS.md);
+(bills, invoices, edit, cancellation, collections, exchange, customer ledger) and a dashboard. Purchase Return and the Dealer Details
+Transactions tab (dealer ledger history) were released to the integration branch on 2026-12-17 (PR #27). Old Silver Process, Melting and Shop Metal Stock (ERP-DEV-087) were released to the integration branch on 2026-12-17. Not built yet: the other "Coming soon" screens. Current status: [docs/PROJECT_STATUS.md](docs/PROJECT_STATUS.md);
 overview: [docs/PROJECT_OVERVIEW.md](docs/PROJECT_OVERVIEW.md).
 
 ## 3. Stack and layout
@@ -42,7 +45,8 @@ backend/app/core/        config, database, security (JWT), exceptions (error env
 backend/app/common/      money rounding, row locking, list-query engine, reference validation, UTC type
 backend/app/auth|rbac|audit/   login/refresh/me, roles+permissions, audit log
 backend/app/modules/<m>/ models.py · schemas.py · service.py · router.py  (purchases also: pricing.py, lifecycle.py)
-backend/alembic/versions/      migrations (single head: d8e2f4a6b1c3, sales enhancements; owner's database migrated 2026-12-12)
+backend/alembic/versions/      migrations (single head: e7b3d9f1a5c8, Old Silver Process; integration branch and the
+                               owner's database since 2026-12-17; master: d8e2f4a6b1c3)
 frontend/src/core/       API client (JWT refresh), auth context, money helpers
 frontend/src/features/<m>/     pages + api.ts (TanStack Query hooks) + pure rule modules (unit-tested)
 ```
@@ -126,6 +130,7 @@ Workflow details: [docs/DEVELOPMENT_WORKFLOW.md](docs/DEVELOPMENT_WORKFLOW.md).
 | Dealer ledger, Dealer Transactions, settlement | [DEALER_LEDGER_AND_ACCOUNTING](docs/DEALER_LEDGER_AND_ACCOUNTING.md), BUSINESS_RULES §8 |
 | Inventory, tagging, costing | BUSINESS_RULES §9 (+ PURCHASE_MODULE §9 for purity correction) |
 | Sales, invoices, exchange, customer ledger | [SALES_MODULE](docs/SALES_MODULE.md) |
+| Old silver melting / retagging, Shop Metal Stock | [OLD_SILVER_PROCESS](docs/OLD_SILVER_PROCESS.md) |
 | Rates, purity | BUSINESS_RULES §10 |
 | Permissions, validation, auth | BUSINESS_RULES §11, [ARCHITECTURE](docs/ARCHITECTURE.md) |
 | Migration or schema | [DATABASE_AND_MIGRATIONS](docs/DATABASE_AND_MIGRATIONS.md) |

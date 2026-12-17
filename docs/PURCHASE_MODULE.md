@@ -356,6 +356,10 @@ stateDiagram-v2
     cancelled --> [*]
 ```
 
+**Purchase Return guards** (ERP-DEV-085): while an active return holds goods of a posted purchase, the amendment cannot
+change its dealer or Business Model and the lines involved accept only a remark change; the purchase cannot be cancelled
+until those returns are (`purchase_returns.service.guard_purchase_amendment` / `guard_purchase_cancel`).
+
 **On every save** (create, draft edit, amendment), in this order (`service.create_purchase` / `update_draft` /
 `amend_purchase`):
 1. Status check (`lifecycle.ensure_can`; allow-list per action).
@@ -435,6 +439,8 @@ When a purchase under the settlement rules is posted with Business Model **Credi
 `value = Net Payable`, `metal = Settlement Pure Wt`. Cash and Carry appends nothing. Amendments append a reversal and a
 replacement only when the outstanding figures or the dealer change. Cancellation appends reversals. Historical purchases never
 post entries. Full details and examples: [DEALER_LEDGER_AND_ACCOUNTING.md](DEALER_LEDGER_AND_ACCOUNTING.md).
+A Purchase Return debits the dealer against the purchase its goods came from, never more than the purchase still has
+open ([PURCHASE_RETURN_MODULE.md](PURCHASE_RETURN_MODULE.md)).
 
 ## 11. Tests
 

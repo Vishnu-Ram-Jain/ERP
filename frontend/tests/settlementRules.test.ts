@@ -2,7 +2,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  DEFAULT_METAL_PURITY, EMPTY_SETTLE, formatMg, formatPaise, mg, needed, newMetalRow, oldestFirst, paise, pureOf, rowProblem, settleable,
+  DEFAULT_METAL_PURITY, EMPTY_SETTLE, formatMg, formatPaise, mg, needed, newMetalRow, oldestFirst, paise, pureOf, purchaseViewLink,
+  rowProblem, settleable,
 } from "../src/features/dealerTransactions/settlementRules.ts";
 
 const opening = { key: "opening", ref: "Opening Balance", remaining_value: "1257.50", remaining_metal: "9.250" };
@@ -94,4 +95,8 @@ test("ERP-DEV-076: each row converts at its own Silver Rate (mirror of backend t
   assert.equal(needed([row("2", "100"), row("1.5", "120")], "95").money, 38000);
   assert.equal(needed([row("2", "100"), row("1")], "95").money, 29500);
   assert.equal(needed([row("1")], "").money, 0);
+});
+
+test("an Outstanding Purchase ID opens the purchase read-only (owner 2026-12-17)", () => {
+  assert.equal(purchaseViewLink(42), "/dealers-purchase/42/edit?view=1");
 });

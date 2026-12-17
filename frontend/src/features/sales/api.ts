@@ -2,6 +2,7 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tansta
 import { api } from "@/core/api";
 import { filterParams } from "@/core/listFilters";
 import type { ListQuery } from "@/core/listState";
+import type { PrintColumn } from "@/components/PrintColumnsTable";
 
 /** Sales (Stage 3). Shapes mirror backend/app/modules/sales/schemas.py. Money and weights are decimal strings. */
 
@@ -573,7 +574,7 @@ export function useCollectPayment(id: number) {
 }
 
 // ------------------------------------------------------------------ invoice and print settings
-export interface PrintColumn { key: string; heading: string; visible: boolean }
+export type { PrintColumn };
 
 export interface PrintSettings {
   general: {
@@ -590,7 +591,7 @@ export interface PrintSettingsOut {
   has_logo: boolean;
   settings: PrintSettings;
   defaults: PrintSettings;
-  catalogue: { key: string; label: string; mandatory: boolean }[];
+  catalogue: { key: string; heading: string; visible: boolean; mandatory: boolean }[];
 }
 
 export interface Invoice {
@@ -668,29 +669,30 @@ export function useSavePrintSettings() {
   });
 }
 
-export function useLogo() {
+/** Upload / remove the logo of a document type's print settings (default: the sale invoice). */
+export function useLogo(docType: string = SALE_INVOICE) {
   const qc = useQueryClient();
   const done = () => { qc.invalidateQueries({ queryKey: ["print-settings"] }); qc.invalidateQueries({ queryKey: ["print-logo"] }); };
   const upload = useMutation({
     mutationFn: async (file: File) => {
       const form = new FormData();
       form.append("file", file);
-      return (await api.post<PrintSettingsOut>(`/print-settings/${SALE_INVOICE}/logo`, form)).data;
+      return (await api.post<PrintSettingsOut>(`/print-settings/${docType}/logo`, form)).data;
     },
     onSuccess: done,
   });
   const remove = useMutation({
-    mutationFn: async () => (await api.delete<PrintSettingsOut>(`/print-settings/${SALE_INVOICE}/logo`)).data,
+    mutationFn: async () => (await api.delete<PrintSettingsOut>(`/print-settings/${docType}/logo`)).data,
     onSuccess: done,
   });
   return { upload, remove };
 }
 
 /** The logo as an object URL (the endpoint needs the bearer token, so an <img src> cannot fetch it). */
-export function useLogoUrl(hasLogo: boolean, version: number) {
+export function useLogoUrl(hasLogo: boolean, version: number, docType: string = SALE_INVOICE) {
   return useQuery({
-    queryKey: ["print-logo", version],
-    queryFn: async () => URL.createObjectURL((await api.get<Blob>(`/print-settings/${SALE_INVOICE}/logo`, { responseType: "blob" })).data),
+    queryKey: ["print-logo", docType, version],
+    queryFn: async () => URL.createObjectURL((await api.get<Blob>(`/print-settings/${docType}/logo`, { responseType: "blob" })).data),
     enabled: hasLogo,
     staleTime: Infinity,
   });

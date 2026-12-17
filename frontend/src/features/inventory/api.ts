@@ -119,8 +119,8 @@ export interface InventoryFilters {
   subcategory_id: number | null;
   section_id: number | null;
   product_type_id: number | null;
-  /** In stock by default; reversed / voided pieces are kept for traceability. */
-  status: "in_stock" | "reversed" | "voided" | "all";
+  /** In stock by default; reversed / returned / voided pieces are kept for traceability. */
+  status: "in_stock" | "reversed" | "returned" | "voided" | "all";
 }
 
 export const EMPTY_INVENTORY_FILTERS: InventoryFilters = {
@@ -247,6 +247,9 @@ export interface ReceiptLine {
   tagged_g_wt: string;
   pending_qty: number;
   pending_g_wt: string;
+  /** Returned to the dealer untagged (Purchase Return): no longer pending. */
+  returned_qty?: number;
+  returned_g_wt?: string;
   product_type_id: number | null;
   category_id: number | null;
   subcategory_id: number | null;
@@ -275,6 +278,9 @@ export interface ReceiptStatus {
   total_g_wt: string;
   tagged_g_wt: string;
   pending_g_wt: string;
+  /** Returned to the dealer untagged (Purchase Return): neither tagged nor pending. */
+  returned_qty?: number;
+  returned_g_wt?: string;
   lines: ReceiptLine[];
 }
 

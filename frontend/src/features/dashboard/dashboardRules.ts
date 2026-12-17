@@ -112,3 +112,26 @@ export function markupNote(m: { pieces_with_sale_mc: number; pieces_without_sale
   parts.push("Expected, not a profit figure.");
   return parts.join(" ");
 }
+
+/** One table row per payment mode: Sales money (received, refunded) beside Dealer Transaction
+ *  money (received, paid), in the server's mode order (Sales modes first); a section the user
+ *  cannot see is null. Amounts stay strings as the server rounded them. */
+export interface PaymentModeLine {
+  mode: string;
+  sales: { received: string; paid: string; net: string } | null;
+  dealer: { received: string; paid: string; net: string } | null;
+}
+
+type ModeMoney = { mode: string; received: string; paid: string; net: string };
+
+export function paymentModeLines(p: { sales: ModeMoney[] | null; dealer_transactions: ModeMoney[] | null }): PaymentModeLine[] {
+  const modes: string[] = [];
+  for (const r of [...(p.sales ?? []), ...(p.dealer_transactions ?? [])]) if (!modes.includes(r.mode)) modes.push(r.mode);
+  const zero = { received: "0.00", paid: "0.00", net: "0.00" };
+  const pick = (rows: ModeMoney[] | null, mode: string) => {
+    if (!rows) return null;
+    const r = rows.find((x) => x.mode === mode);
+    return r ? { received: r.received, paid: r.paid, net: r.net } : zero;
+  };
+  return modes.map((mode) => ({ mode, sales: pick(p.sales, mode), dealer: pick(p.dealer_transactions, mode) }));
+}

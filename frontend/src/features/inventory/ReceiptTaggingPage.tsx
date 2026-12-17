@@ -65,27 +65,33 @@ const num = (v: unknown) => Number(v ?? 0) || 0;
 const money = (v: string | number) => Number(v).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 /* Blue = Total purchased · Green = Tagged / entered · Red = Pending */
-const C = { total: "#1e5aa8", tagged: BRAND.primary, pending: "#b4433b" };
+const C = { total: "#1e5aa8", tagged: BRAND.primary, pending: "#b4433b", returned: "#b45309" };
 
 /* -------- Total | Tagged | Pending summary -------- */
 function StatusSummary({ s }: { s: ReceiptStatus }) {
   const cell = (v: ReactNode, color: string) => (
     <span style={{ color, fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>{v}</span>
   );
+  // Purchase Return: untagged goods sent back to the dealer are neither tagged nor pending.
+  const returned = (s.returned_qty ?? 0) > 0;
+  const head = (label: string, color: string) => <div style={{ textAlign: "right", fontWeight: 600, color }}>{label}</div>;
   return (
     <Card size="small" style={{ background: BRAND.surface }}>
-      <div style={{ display: "grid", gridTemplateColumns: "auto repeat(3,1fr)", gap: "4px 22px", maxWidth: 480 }}>
+      <div style={{ display: "grid", gridTemplateColumns: `auto repeat(${returned ? 4 : 3},1fr)`, gap: "4px 22px", maxWidth: returned ? 600 : 480 }}>
         <div />
-        <div style={{ textAlign: "right", fontWeight: 600, color: C.total }}>Total</div>
-        <div style={{ textAlign: "right", fontWeight: 600, color: C.tagged }}>Tagged</div>
-        <div style={{ textAlign: "right", fontWeight: 600, color: C.pending }}>Pending</div>
+        {head("Total", C.total)}
+        {head("Tagged", C.tagged)}
+        {returned && head("Returned", C.returned)}
+        {head("Pending", C.pending)}
         <div style={{ color: "#5B6B63" }}>G.Wt</div>
         <div style={{ textAlign: "right" }}>{cell(wt(s.total_g_wt), C.total)}</div>
         <div style={{ textAlign: "right" }}>{cell(wt(s.tagged_g_wt), C.tagged)}</div>
+        {returned && <div style={{ textAlign: "right" }}>{cell(wt(s.returned_g_wt ?? "0"), C.returned)}</div>}
         <div style={{ textAlign: "right" }}>{cell(wt(s.pending_g_wt), C.pending)}</div>
         <div style={{ color: "#5B6B63" }}>Pcs</div>
         <div style={{ textAlign: "right" }}>{cell(s.total_qty, C.total)}</div>
         <div style={{ textAlign: "right" }}>{cell(s.tagged_qty, C.tagged)}</div>
+        {returned && <div style={{ textAlign: "right" }}>{cell(s.returned_qty, C.returned)}</div>}
         <div style={{ textAlign: "right" }}>{cell(s.pending_qty, C.pending)}</div>
       </div>
     </Card>
@@ -278,7 +284,7 @@ function TagModal({ line, mode, status, pendingOp, running, onRun, onAcknowledge
     const pieces: ItemRow[] = [];
     if (mode === "multi") {
       if (!multiCheck.ok) { message.error(multiCheck.message, 8); return; }
-      const problem = saleMcProblem(multiRow.saleMc) ?? classProblem(multiRow, subs);
+      const problem = saleMcProblem(multiRow.saleMc, multiRow.saleRate) ?? classProblem(multiRow, subs);
       if (problem) { message.error(problem); return; }
       multiCheck.weights.forEach(() => pieces.push({ ...multiRow, gross_wt: multiWeight as number }));
     } else {
@@ -286,7 +292,7 @@ function TagModal({ line, mode, status, pendingOp, running, onRun, onAcknowledge
       if (rows.some((r) => num(r.gross_wt) <= 0)) { message.error("Each piece needs a Gross Weight > 0."); return; }
       const where = (i: number) => (rows.length > 1 ? `Piece ${i + 1}: ` : "");
       const problem = rows
-        .map((r, i) => saleMcProblem(r.saleMc, where(i)) ?? classProblem(r, subs, where(i)))
+        .map((r, i) => saleMcProblem(r.saleMc, r.saleRate, where(i)) ?? classProblem(r, subs, where(i)))
         .find((x) => x !== null);
       if (problem) { message.error(problem); return; }
       pieces.push(...rows);
@@ -364,7 +370,7 @@ function TagModal({ line, mode, status, pendingOp, running, onRun, onAcknowledge
       { title: "Sale MC Type", width: 92, render: (_v: unknown, r: ItemRow) => <Select style={{ width: 84 }} value={r.saleMcType} onChange={(v) => setCell(r.key, { saleMcType: v })} options={SALE_MC_TYPES.map((x) => ({ value: x, label: x }))} /> },
       { title: "Sale Wst", width: 80, render: (_v: unknown, r: ItemRow) => nInput(r, "saleWst", 72, 0.001) },
       { title: "Sale Wst Type", width: 92, render: (_v: unknown, r: ItemRow) => <Select style={{ width: 84 }} value={r.saleWstType} onChange={(v) => setCell(r.key, { saleWstType: v })} options={SALE_WASTAGE_TYPES.map((x) => ({ value: x, label: x }))} /> },
-      { title: <Tooltip title={SALE_RATE_HELP}>Sale Rate</Tooltip>, width: 96, render: (_v: unknown, r: ItemRow) => nInput(r, "saleRate", 88) },
+      { title: <Tooltip title={SALE_RATE_HELP}>Sale Value</Tooltip>, width: 96, render: (_v: unknown, r: ItemRow) => nInput(r, "saleRate", 88) },
     ] },
     { title: "", width: 44, fixed: "right" as const, render: (_v: unknown, r: ItemRow) => <Button size="small" danger icon={<DeleteOutlined />} onClick={() => removeRow(r.key)} /> },
   ];
@@ -534,7 +540,7 @@ function TagModal({ line, mode, status, pendingOp, running, onRun, onAcknowledge
                 <Col xs={12} md={4}>{lbl("Sale Wst Type")}
                   <Select style={{ width: "100%" }} value={multiRow.saleWstType} onChange={(v) => setMultiRow((m) => ({ ...m, saleWstType: v }))}
                     options={SALE_WASTAGE_TYPES.map((x) => ({ value: x, label: x }))} /></Col>
-                <Col xs={12} md={4}><Tooltip title={SALE_RATE_HELP}>{lbl("Sale Rate")}</Tooltip>{mInput("saleRate")}</Col>
+                <Col xs={12} md={4}><Tooltip title={SALE_RATE_HELP}>{lbl("Sale Value")}</Tooltip>{mInput("saleRate")}</Col>
               </Row>
               {!multiCheck.ok && multiWeight !== null && (
                 <div role="alert" style={{ color: "#dc2626", fontSize: 12, marginTop: 8 }}>{multiCheck.message}</div>

@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.auth.deps import require_permission
 from app.common.list_query import MAX_PAGE_SIZE, ListParams
 from app.core.database import get_session
-from app.modules.dealers import service
+from app.modules.dealers import history, service
 from app.modules.dealers.schemas import (
     DealerCreate,
     DealerDetail,
@@ -90,6 +90,23 @@ async def get_dealer(
 ):
     dealer = await service.get_dealer(session, dealer_id)
     return _with_balance(DealerDetail.model_validate(dealer), await service.dealer_balance(session, dealer))
+
+
+@router.get("/{dealer_id}/ledger", response_model=history.LedgerHistory)
+async def dealer_ledger_history(
+    dealer_id: int,
+    date_from: dt.date | None = None,
+    date_to: dt.date | None = None,
+    source_type: str | None = None,
+    search: str | None = None,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=1, le=MAX_PAGE_SIZE),
+    session: AsyncSession = Depends(get_session),
+    _: User = Depends(CAN_READ),
+):
+    """The dealer's ledger history (Dealer Details -> Transactions), read-only."""
+    return await history.history(session, dealer_id, history.LedgerHistoryParams(
+        date_from=date_from, date_to=date_to, source_type=source_type, search=search, page=page, page_size=page_size))
 
 
 @router.post("", response_model=DealerDetail, status_code=201)

@@ -347,6 +347,19 @@ async def test_dashboard_sales_and_exchange(client, admin_token):
     assert delta(x1, x0, "value") == (D("1406.00") + ex2,)
     assert delta(x1, x0, "applied", "excess_credited", "excess_paid_out") == (
         D("1406.00") + D(two["bill_total"]), ex2 - D(two["bill_total"]), D("0"))
+    # Payments by mode (owner 2026-12-17, item 3): by money date, refunds included; they add up
+    # to the Sales received / refunded figures (with the Dealer Transaction part apart).
+    def mode(body, name):
+        return next(r for r in body["payments_by_mode"]["sales"] if r["mode"] == name)
+    for name, got, paid in (("Cash", "500", "0"), ("UPI", "300", "100"), ("Credit Card", "0", "0")):
+        assert delta(mode(after, name), mode(before, name), "received", "paid", "net") == (
+            D(got), D(paid), D(got) - D(paid)), name
+    for body in (before, after):
+        total, sales = body["payments_by_mode"]["sales_total"], body["sales"]
+        assert D(total["received"]) + D(sales["dealer_txn_received"]) == D(sales["received"])
+        assert (total["paid"], total["mode"]) == (sales["refunded"], "Total")
+        assert [r["mode"] for r in body["payments_by_mode"]["sales"]][:6] == [
+            "Cash", "UPI", "Debit Card", "Credit Card", "Bank Transfer", "Cheque"]
 
 
 async def test_dashboard_counts_a_collection_on_its_own_date_and_needs_sale_read(client, admin_token):
@@ -372,3 +385,4 @@ async def test_dashboard_counts_a_collection_on_its_own_date_and_needs_sale_read
     clerk = await _user(client, h, ["inventory:read"])
     body = await summary(client, clerk)
     assert body["sales"] is None and body["exchange"] is None
+    assert body["payments_by_mode"] is None

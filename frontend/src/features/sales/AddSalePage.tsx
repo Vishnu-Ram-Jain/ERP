@@ -232,7 +232,7 @@ export function AddSalePage() {
     { title: "HSN", render: (_v: unknown, l: Line) => l.piece.hsn_code || <Tag color="red">None</Tag> },
     { title: "Purity", render: (_v: unknown, l: Line) => l.piece.purity_label || l.piece.purity || "—" },
     { title: "Net Wt", align: "right" as const, render: (_v: unknown, l: Line) => l.piece.transaction_type === "piece" ? `${l.piece.pcs} pcs` : Number(l.piece.net_wt).toFixed(3) },
-    { title: "Wastage", render: (_v: unknown, l: Line, i: number) => (priced[i].ok && priced[i].price.pricing === "calculated" ? `${l.piece.wastage} ${l.piece.wastage_type} (${formatMg(priced[i].price.wastageMg)} g)` : "—") },
+    { title: <Tooltip title="Sale Wastage: the wastage charged on this sale (not the purchase wastage)">Sale Wst</Tooltip>, render: (_v: unknown, l: Line, i: number) => (priced[i].ok && priced[i].price.pricing === "calculated" ? `${l.piece.wastage} ${l.piece.wastage_type} (${formatMg(priced[i].price.wastageMg)} g)` : "—") },
     { title: <Tooltip title="Silver Rate x purity points / 100, per gram. Purity points = purity + purchase wastage % + Sale Wastage % (a /gm or /pcs Sale Wastage is extra weight instead)">Rate/g (purity pts)</Tooltip>, align: "right" as const, render: (_v: unknown, _l: Line, i: number) => (priced[i].ok && priced[i].price.lineRate != null ? fmtMoney(formatPaise(priced[i].price.lineRate!)) : "—") },
     { title: "Sale MC", align: "right" as const, render: (_v: unknown, l: Line, i: number) => (priced[i].ok && priced[i].price.pricing === "calculated" ? `${fmtMoney(formatPaise(priced[i].price.mc))} (${l.piece.sale_mc} ${l.piece.mc_type})` : "—") },
     {
@@ -259,6 +259,9 @@ export function AddSalePage() {
       render: (_v: unknown, _l: Line, i: number) => fmtMoney(formatPaise(shares[i])),
     }] : []),
     ...(costVisible ? [{
+      title: <Tooltip title="The piece's Purchase Value (acquisition cost)">Purchase Value</Tooltip>, align: "right" as const,
+      render: (_v: unknown, l: Line) => (l.piece.purchase_value != null ? fmtMoney(l.piece.purchase_value) : <span style={{ color: "#94a3b8" }}>Not Available</span>),
+    }, {
       title: "Markup", align: "right" as const,
       render: (_v: unknown, l: Line, i: number) => {
         const m = markup(values[i] - lineOff(i), l.piece.purchase_value);

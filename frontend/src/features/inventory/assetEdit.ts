@@ -112,14 +112,14 @@ export function editPayload(kind: AssetKind, values: Record<string, unknown>, or
 }
 
 /** The selling price's label for this kind of asset. */
-export const salePriceLabel = (kind: AssetKind) => (kind === "piece" ? "Sale Piece Price" : "Sale Rate");
+export const salePriceLabel = (kind: AssetKind) => (kind === "piece" ? "Sale Piece Price" : "Sale Value");
 
 /** A Piece-line piece needs a Sale Piece Price > 0; elsewhere a Sale Rate >= 0 (0 = priced at sale). */
 export function salePriceProblem(kind: AssetKind, v: unknown): string | null {
   const n = blank(v) ? null : Number(v);
   if (kind === "piece") return n !== null && n > 0 ? null : "Sale Piece Price must be greater than 0.";
-  if (n === null) return "Enter a Sale Rate (0 = priced at sale).";
-  return n >= 0 ? null : "Sale Rate cannot be negative.";
+  if (n === null) return "Enter a Sale Value (0 = priced at sale).";
+  return n >= 0 ? null : "Sale Value cannot be negative.";
 }
 
 export const EDIT_REASON_MIN = 5;
@@ -154,7 +154,7 @@ const FIELD_LABELS: Record<string, string> = {
   category_id: "Category", subcategory_id: "Subcategory", section_id: "Section", purity_id: "Purity",
   floor_id: "Floor", weight_range_id: "Weight Range", inward_type_id: "Inward Type", order_type_id: "Order Type",
   product_label_id: "Product Label", purchase_order_number: "Purchase / Order Number", pcs: "Pcs",
-  pcs_rate: "Piece Rate", purchase_rate: "Purchase Rate", sale_price: "Sale Rate / Sale Piece Price",
+  pcs_rate: "Piece Rate", purchase_rate: "Purchase Rate", sale_price: "Sale Value / Sale Piece Price",
   purchase_value: "Purchase Value", gross_wt: "Gross Wt", less_wt: "Less Wt",
   net_wt: "Net Wt", pure_wt: "Pure Wt", avail_wt: "Available Wt", mc: "P.MC", mc_type: "P.MC Type",
   net_mc: "Total P.MC", sale_mc: "Sale MC", sale_mc_type: "Sale MC Type", wastage: "P.Wst",

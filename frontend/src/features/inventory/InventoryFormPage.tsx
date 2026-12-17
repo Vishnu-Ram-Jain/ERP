@@ -234,7 +234,7 @@ export function InventoryFormPage({ editId }: { editId?: number } = {}) {
               <InputNumber step={0.001} style={{ width: "100%" }} disabled={dis("less_wt")} /></Form.Item></Col>
             <Col xs={12} md={4}><Form.Item label="Net Wt (g)"><InputNumber value={netWt} disabled style={{ width: "100%" }} /></Form.Item></Col>
             <Col xs={12} md={4}><Form.Item label="Pure Wt (g)"><InputNumber value={Number(pureWt.toFixed(3))} disabled style={{ width: "100%" }} /></Form.Item></Col>
-            <Col xs={12} md={4}><Form.Item name="total_amount" label="Total Amount" tooltip={kind === "weight" ? "= the Sale Rate" : kind === "piece" ? "= the Purchase Piece Price" : "Leave blank to auto = Pcs Rate x Pcs"}><InputNumber disabled={dis("total_amount")} min={0} prefix="₹" style={{ width: "100%" }} /></Form.Item></Col>
+            <Col xs={12} md={4}><Form.Item name="total_amount" label="Total Amount" tooltip={kind === "weight" ? "= the Sale Value" : kind === "piece" ? "= the Purchase Piece Price" : "Leave blank to auto = Pcs Rate x Pcs"}><InputNumber disabled={dis("total_amount")} min={0} prefix="₹" style={{ width: "100%" }} /></Form.Item></Col>
           </Row>
           {kind !== "piece" && <>
             {/* Owner 2026-12-12: purchase and sale charges side by side. A tagged piece's purchase
@@ -261,13 +261,13 @@ export function InventoryFormPage({ editId }: { editId?: number } = {}) {
               </Col>
             </Row>
             <Typography.Text strong style={{ display: "block", margin: "4px 0 8px", color: "#64748b" }}>
-              Sale charges (price the piece at sale when its Sale Rate is 0)</Typography.Text>
+              Sale charges (price the piece at sale when its Sale Value is 0)</Typography.Text>
             <Row gutter={16}>
               <Col xs={12} md={6}>
                 <Form.Item label="Sale MC / Sale MC Type" required={!dis("sale_mc")}>
                   <Space.Compact style={{ width: "100%" }}>
-                    <Form.Item name="sale_mc" noStyle
-                      rules={rulesOf("sale_mc", [{ validator: (_r: unknown, v: unknown) => { const e = saleMcProblem(typeof v === "number" ? v : null); return e ? Promise.reject(new Error(e)) : Promise.resolve(); } }])}>
+                    <Form.Item name="sale_mc" noStyle dependencies={["sale_price"]}
+                      rules={rulesOf("sale_mc", [{ validator: (_r: unknown, v: unknown) => { const e = saleMcProblem(typeof v === "number" ? v : null, form.getFieldValue("sale_price")); return e ? Promise.reject(new Error(e)) : Promise.resolve(); } }])}>
                       <InputNumber min={0} style={{ width: "60%" }} disabled={dis("sale_mc")} /></Form.Item>
                     <Form.Item name="sale_mc_type" noStyle><Select disabled={dis("sale_mc_type")} style={{ width: "40%" }}
                       options={SALE_MC_TYPES.map((v) => ({ value: v, label: v }))} /></Form.Item>
