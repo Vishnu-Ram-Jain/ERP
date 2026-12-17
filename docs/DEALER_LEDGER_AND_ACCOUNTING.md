@@ -260,6 +260,11 @@ A read-only statement of `dealer_ledger_entries` (`GET /api/dealers/{id}/ledger`
   Current Balance (`ledger.balance()`). Unfiltered, the last running balance equals the Current Balance.
 - Filters: posting date From / To, document type; search on document number or narration; pages 50–2000; Excel page / all.
 - Historical purchases (`calc_version` NULL) never posted to the ledger: their effect is inside the opening balance (§5).
+- **Information rows** (owner 2026-12-17): the dealer's purchases with no ledger posting (Cash and Carry, paid at
+  purchase; historical; and such purchases cancelled) are listed at their posting time, marked "No balance effect", with
+  their Net Payable and the money paid at purchase. No Dr / Cr; the running balance is the previous row's; they never
+  change the totals, brought forward, closing or Current Balance, and nothing is posted for them. They follow the type
+  filter (Purchase), the search and the period, and count in the row total and the Excel.
 
 Worked example (scratch QA dealer 794049): opening ₹500.00 Cr / 2.000 g Cr; purchases +₹1,200 / +18.5 g and +₹50 / +9.25 g
 → ₹1,750.00 Cr / 29.750 g Cr; return PR…0001 posted (−₹85 / −10.175 g) and cancelled (+₹85 / +10.175 g); return PR…0003
