@@ -243,7 +243,9 @@ No permission was added in Stages 4–5.
 
 ## 8. Not built
 
-Old Silver Process (Coming Soon), sale returns, estimation, customer opening balances, interest and reminders,
+Old Silver Process (melting, retagging, Shop Metal Stock): [OLD_SILVER_PROCESS.md](OLD_SILVER_PROCESS.md).
+
+Sale returns, estimation, customer opening balances, interest and reminders,
 GST credit notes (decision 9 open).
 
 ## 9. Stage 4 (owner approval 2026-12-12): Sold Items, Pending Payments, delivery, dashboard
