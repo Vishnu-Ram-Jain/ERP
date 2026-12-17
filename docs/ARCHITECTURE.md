@@ -55,7 +55,8 @@ Domain packages: `branches`, `customers`, `dealers` (incl. `ledger.py`), `employ
 (incl. `pricing.py`, `lifecycle.py`), `taxes`, `tag_print` (Tag Print Configuration, Tag Printing P3: `catalog.py` field
 catalogue, approved default template, validation and warnings; immutable saved versions; independent of the Bill Print
 Configuration in `print_settings`. Tag Printing P4: `labels.py` label data and print eligibility, `printing.py` print,
-reprint and test-label requests with retry keys and the append-only print history).
+reprint and test-label requests with retry keys and the append-only print history. P4a: MRP from the Sale Rate
+(`products.sale_price`) and the read-only item preview, sharing `labels.item_values` / `build_label` with printing).
 
 ### 2.2 Layers inside a module
 
@@ -84,6 +85,7 @@ Every router is mounted under `/api` (`settings.api_prefix`):
 | `/inventory` | list, `GET /receipt/{receipt_no}`, `POST /tag` (needs `Idempotency-Key`), `GET /tag-requests/{key}`, `GET /asset/{tag_number}`, `GET /{id}`, `POST ""` (Non-Tag Entry), `DELETE /{id}?reason=` (void) | `inventory:*` |
 | `/tag-print` | `GET /config` (current saved configuration, version 0 = approved defaults never saved, plus defaults, field catalogue, warnings, provisional physical limits), `PUT /config` (Save Settings: `{base_version, config}` → new version; 409 `config_version_conflict`, 422 `field_errors`), `GET /config/defaults` (Restore Defaults preview, never saved), `GET /config/versions`, `GET /config/versions/{v}` | `tag_print_settings:manage` (versions also `tag_print_log:read`) |
 | `/tag-print` (P4) | `GET /layout`, `GET /candidates?product_ids=&tag_number=` (advisory), `POST /requests` (print and/or reprint, `{config_version, product_ids, reason}`; `product_ids` are inventory item ids, `products.id`, the id the sales and inventory APIs call `product_id`; needs `Idempotency-Key`; 201 accepted, 200 + `replayed: true` + `Idempotent-Replayed` on a retry; 409 `request_key_reused`, `config_version_stale`, `tag_print_not_configured`; 422 `labels_not_printable`; 403 per label), `POST /requests/test` (one TEST ONLY label), `GET /requests`, `GET /requests/{id}`, `GET /log` | `tag_print:print`, `tag_print:reprint` (checked per label), `tag_print_log:read` |
+| `/tag-print` (P4a) | `GET /preview?product_id=` or `?tag_number=` (exactly one; read-only; the Tag Number lookup includes soft-deleted items, a preview-only lookup that leaves Find the Asset unchanged; 422 `tag_number_ambiguous` when records differ only in letter case): `{product_id, tag_number, status, printable, reason, config_version, fields: {key: {value, reason}} for every catalogue field, label: {values, suppressed}}` with the current saved configuration; records nothing | **both** `tag_print_settings:manage` and `inventory:read` (a local ALL-permissions check, `require_all_permissions`; 403 lists `details.missing_permissions`) |
 | `/product-types`, `/product-categories`, `/product-subcategories`, `/product-specifications`, `/product-sections`, `/product-labels`, `/metal-standards`, `/hsn-codes`, `/taxes` | master data | `product_meta:read/manage` |
 | `/lookups`, `/geo`, `/branches` | dropdown master data, pincode lookup, branches | `lookup:manage`, `branch:read`, … |
 
@@ -231,3 +233,7 @@ Invoice Already Generated. Try Another") and `tag_weight_exceeded`.
   violation rolls the whole request back before it is reported, so nothing is kept and the key stays unused; this is
   tested offline (the real asyncpg error translation) and by injecting that PostgreSQL error into a real request on
   SQLite, plus a live SQLite lock timeout, not against a live PostgreSQL server.
+- The tag-print gate (`tag_print_not_configured`) checks only that label width, height and flag split are saved; it
+  cannot tell whether they are the shop's confirmed P0 measurements (any values inside the provisional limits pass).
+  A server-side physical-layout confirmation must be designed and approved separately before real printing is enabled
+  in P5; the frontend must not bypass the backend's print restrictions.

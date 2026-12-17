@@ -39,6 +39,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.common.dates import business_tz
 from app.common.locking import lock_row
 from app.core.exceptions import AppError, ConflictError, NotFoundError, PermissionDeniedError, ValidationError
+from app.modules.inventory import numbering
 from app.modules.inventory import service as inventory
 from app.modules.inventory.models import Product
 from app.modules.purchases.models import Purchase, PurchaseItem
@@ -366,7 +367,7 @@ async def request_test(session: AsyncSession, user: User, key: str | None, *,
 
 
 # --------------------------------------------------------------------------------------------
-# Read-only: layout and candidates for the print page
+# Read-only: layout and candidates for the print page; the item preview
 # --------------------------------------------------------------------------------------------
 async def layout(session: AsyncSession) -> dict:
     row = await service.latest_row(session)
@@ -400,6 +401,63 @@ async def candidates(session: AsyncSession, product_ids: list[int], tag_number: 
                       "reason": why, "would_be": ACTION_REPRINT if pid in last else ACTION_PRINT,
                       "last_requested_at": last.get(pid)})
     return {"config_version": row.version if row else 0, "items": items}
+
+
+class AmbiguousTagNumber(ValidationError):
+    code = "tag_number_ambiguous"
+
+
+async def _preview_item_by_tag(session: AsyncSession, tag_number: str) -> Product:
+    """The preview's own Tag Number lookup: Find the Asset's matching rule (the stored Tag Number,
+    any format, letter case and surrounding spaces ignored) over EVERY record, soft-deleted ones
+    included, so a deleted item's labels can still be inspected. Find the Asset itself
+    (``inventory.get_by_tag``) and every other lookup are unchanged.
+
+    Stored Tag Numbers are unique as typed, so only records differing in letter case can match
+    together; then the one stored exactly as entered wins, otherwise the caller must use the id."""
+    wanted = tag_number.strip()
+    found = (await session.execute(
+        select(Product).where(func.lower(Product.tag_number) == wanted.lower()).order_by(Product.id)
+    )).unique().scalars().all()
+    if not found:
+        # As Find the Asset: an 8-digit number with a wrong check digit is reported as mistyped.
+        raise NotFoundError(numbering.lookup_miss_message(
+            tag_number, f"No inventory item found for Tag '{tag_number}'"))
+    if len(found) == 1:
+        return found[0]
+    exact = [p for p in found if p.tag_number == wanted]
+    if len(exact) == 1:
+        return exact[0]
+    msg = (f"Several inventory items carry the Tag Number '{wanted}' in different letter cases. "
+           "Enter it exactly as stored, or preview by item id.")
+    raise AmbiguousTagNumber(msg, details={"field_errors": {"tag_number": msg},
+                                           "product_ids": [p.id for p in found]})
+
+
+async def preview(session: AsyncSession, product_id: int | None, tag_number: str | None) -> dict:
+    """Read-only label data of ONE inventory item (P4a), for the configuration page's preview.
+
+    Exactly one of ``product_id`` / ``tag_number`` (``_preview_item_by_tag``: Find the Asset's
+    exact-match rule, soft-deleted items included). Sold, voided, reversed and deleted items are
+    shown too, marked not printable. The values come from the same mapping as a print request
+    (``labels.item_values`` / ``labels.build_label``) with the current saved configuration (version 0
+    = the approved defaults). Nothing is written: no request, no history, no key, no item change."""
+    given_tag = tag_number is not None
+    if (product_id is None) == (not given_tag) or (given_tag and not tag_number.strip()):
+        msg = "Give exactly one of product_id or tag_number."
+        raise ValidationError(msg, details={"field_errors": {"product_id": msg, "tag_number": msg}})
+    if given_tag:
+        p = await _preview_item_by_tag(session, tag_number)
+    else:
+        p = (await session.execute(select(Product).where(Product.id == product_id))).unique().scalar_one_or_none()
+        if p is None:
+            raise NotFoundError(f"Inventory item {product_id} does not exist.")
+    cur = await service.current(session)
+    why = labels.refusal(p, p.id)
+    return {"product_id": p.id, "tag_number": p.tag_number, "status": labels.current_status(p),
+            "printable": why is None, "reason": why, "config_version": cur.version,
+            "fields": {k: {"value": v, "reason": r} for k, (v, r) in labels.item_values(p, cur.config).items()},
+            "label": labels.build_label(p, cur.config)}
 
 
 # --------------------------------------------------------------------------------------------

@@ -17,8 +17,9 @@ The default coordinates are a PROVISIONAL draft (two flags, the eight approved d
 They are not printer-calibrated: the final values are set against the measured label (P0) and
 approved before printer acceptance (P6).
 
-What each field prints (P4) comes from existing data only; MRP has no data source in V1 and is
-never substituted by any price or cost (D1). Size is not in the catalogue (P2 is not approved).
+What each field prints (P4) comes from existing data only. MRP prints the item's Sale Rate
+(``products.sale_price``; owner decision 2026-12-17, P4a, superseding D1), formatted only and never
+substituted by any other price or cost. Size is not in the catalogue (P2 is not approved).
 """
 import hashlib
 import json
@@ -55,8 +56,9 @@ CATALOG: tuple[CatalogField, ...] = (
     CatalogField("pcs", "Pcs", "text", True, "Pcs", True, "The item's stored Pcs"),
     CatalogField("tag_number", "Tag No.", "text", True, "", True, "The item's Tag Number, exactly as stored"),
     CatalogField("subproduct", "Subproduct", "text", True, "", True, "Subcategory name"),
-    CatalogField("mrp", "MRP", "text", True, "MRP", False,
-                 "None yet: MRP is not recorded on items, so it is not printed (never replaced by another price)"),
+    CatalogField("mrp", "MRP", "text", True, "MRP", True,
+                 "The item's Sale Rate (Sale Piece Price on Piece-line items), as stored, e.g. ₹1,234.50; "
+                 "0.00 prints as ₹0.00; not printed when the Sale Rate is not set"),
     CatalogField("gross_wt", "Gross Wt.", "text", True, "G.Wt", True, "The item's stored Gross Wt. (g, 3 decimals)"),
     CatalogField("net_wt", "Net Wt.", "text", False, "N.Wt", True, "The item's stored Net Wt. (g, 3 decimals)"),
     CatalogField("purity", "Purity", "text", False, "Purity", True, "Purity label"),
@@ -427,8 +429,6 @@ def warnings(cfg: TagPrintConfig) -> list[dict]:
     if f.shop_code.enabled and not cfg.shop.shop_code:
         out.append({"code": "shop_code_blank",
                     "message": "Shop Code is switched on but has not been set, so it will not print."})
-    if f.mrp.enabled and not BY_KEY["mrp"].has_source:
-        out.append({"code": "mrp_no_source", "message": "MRP has no data source yet, so it will not print."})
     if not f.qr_code.enabled:
         out.append({"code": "qr_code_off", "message": "QR Code is off: scanners will not be able to read these tags."})
     if not f.tag_number.enabled:

@@ -83,10 +83,10 @@ async def test_the_approved_default_template():
     assert cfg["shop"] == {"shop_code": ""}                           # D5: blank, never assumed
     assert cfg["physical"] == {"label_width_mm": None, "label_height_mm": None, "flag_split_mm": None,
                                "gap_mm": None, "offset_x_mm": 0.0, "offset_y_mm": 0.0}   # P0 pending
-    assert f["mrp"]["enabled"] and not catalog.BY_KEY["mrp"].has_source          # D1
+    assert f["mrp"]["enabled"] and catalog.BY_KEY["mrp"].has_source              # P4a: the Sale Rate
     parsed = catalog.validate(cfg)
     assert catalog.dump(parsed) == cfg                                # stored form round-trips exactly
-    assert [w["code"] for w in catalog.warnings(parsed)] == ["shop_code_blank", "mrp_no_source", "label_size_not_set"]
+    assert [w["code"] for w in catalog.warnings(parsed)] == ["shop_code_blank", "label_size_not_set"]
     assert catalog.default_config() is not catalog.default_config()   # fresh copies, never shared
 
 
@@ -106,7 +106,7 @@ async def test_version_0_is_the_defaults_and_the_table_is_append_only_on_a_model
             assert out.config == catalog.default_config()
             assert out.defaults == {"template": catalog.default_template()}
             assert [c.key for c in out.catalog] == DEFAULT_ON + DEFAULT_OFF
-            assert [w.code for w in out.warnings] == ["shop_code_blank", "mrp_no_source", "label_size_not_set"]
+            assert [w.code for w in out.warnings] == ["shop_code_blank", "label_size_not_set"]
             assert out.limits == catalog.limits_out() and out.limits["provisional"] is True
         finally:
             await engine.dispose()
@@ -119,8 +119,9 @@ async def test_get_returns_the_saved_configuration_catalogue_and_defaults(client
                          "defaults", "catalog", "warnings", "limits"}
     assert body["defaults"] == {"template": catalog.default_template()}
     mrp = next(c for c in body["catalog"] if c["key"] == "mrp")
-    assert mrp["has_source"] is False and mrp["default_enabled"] is True
-    assert all(c["has_source"] for c in body["catalog"] if c["key"] != "mrp")
+    assert mrp["has_source"] is True and mrp["default_enabled"] is True and mrp["default_caption"] == "MRP"
+    assert "Sale Rate" in mrp["source"] and "₹0.00" in mrp["source"]        # P4a
+    assert all(c["has_source"] for c in body["catalog"])
     catalog.validate(body["config"])                                   # always a valid configuration
 
 
@@ -356,18 +357,18 @@ async def test_every_other_field_is_optional(client, admin_token):
     assert "qr_code_off" in codes and "shop_code_blank" not in codes and "mrp_no_source" not in codes
 
 
-async def test_blank_shop_code_and_missing_mrp_source_never_block_saving(client, admin_token):
+async def test_blank_shop_code_never_blocks_saving_and_mrp_has_no_warning(client, admin_token):
     h = _h(admin_token)
     def defaults_with_blank_shop(cfg):
         cfg["template"] = catalog.default_template()
         cfg["shop"]["shop_code"] = ""
     saved = await _save(client, h, defaults_with_blank_shop)
     codes = [w["code"] for w in saved["warnings"]]
-    assert "shop_code_blank" in codes and "mrp_no_source" in codes
+    assert "shop_code_blank" in codes and "mrp_no_source" not in codes             # P4a: MRP has a source
     assert _fields(saved["config"])["mrp"]["enabled"] and _fields(saved["config"])["shop_code"]["enabled"]
     warn = {w["code"]: w["message"] for w in saved["warnings"]}
     assert warn["shop_code_blank"] == "Shop Code is switched on but has not been set, so it will not print."
-    assert warn["mrp_no_source"] == "MRP has no data source yet, so it will not print."
+    assert not any("MRP" in m for m in warn.values())
 
 
 async def test_overlapping_fields_warn_but_save(client, admin_token):

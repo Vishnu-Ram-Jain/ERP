@@ -208,9 +208,9 @@ async def test_every_field_maps_to_its_verified_source():
     assert out == {"values": {"qr_code": "10000008", "shop_code": "SMJ", "product": "BANGLES", "pcs": "1",
                               "tag_number": "10000008", "subproduct": "Nakas Bangles", "gross_wt": "12.345 g",
                               "net_wt": "12.345 g", "purity": "92.5", "item_name": "Ring 7",
-                              "section": "Counter A", "huid": "AB12CD"},
-                   "suppressed": {"mrp": "no_source"}}
-    assert list(out["values"]) == [k for k in ALL if k != "mrp"]                     # catalogue order
+                              "section": "Counter A", "huid": "AB12CD", "mrp": "₹9,87,654.32"},
+                   "suppressed": {}}
+    assert list(out["values"]) == ALL                                                # catalogue order
 
 
 async def test_switched_off_fields_are_not_part_of_the_label():
@@ -228,29 +228,98 @@ async def test_each_optional_field_is_independent(field):
 
 
 async def test_missing_values_suppress_the_whole_field():
-    item = _item(category=None, subcategory=None, purity=None, section=None, name="  ", huid="", pcs=0)
+    item = _item(category=None, subcategory=None, purity=None, section=None, name="  ", huid="", pcs=0,
+                 sale_price=None)
     out = labels.build_label(item, _cfg(shop="   "))
     assert out["suppressed"] == {"shop_code": "blank", "product": "missing", "pcs": "missing",
-                                 "subproduct": "missing", "mrp": "no_source", "purity": "missing",
+                                 "subproduct": "missing", "mrp": "not_set", "purity": "missing",
                                  "item_name": "missing", "section": "missing", "huid": "missing"}
     assert set(out["values"]) == {"qr_code", "tag_number", "gross_wt", "net_wt"}
 
 
-async def test_mrp_never_uses_another_price():
-    out = labels.build_label(_item(), _cfg())
-    assert "mrp" not in out["values"] and out["suppressed"]["mrp"] == "no_source"
-    dumped = json.dumps(out)
-    for figure in ("987654", "876543", "765432", "654321"):
-        assert figure not in dumped
-    # The builder's code (not its comments) never reads a price or cost, nor the Tag Number generator.
+# ------------------------------------------------------------------ MRP = Sale Rate (P4a)
+@pytest.mark.parametrize("sale_rate, printed", [
+    (D("10.00"), "₹10.00"),
+    (D("10"), "₹10.00"),
+    (D("1234567.50"), "₹12,34,567.50"),
+    (D("0.01"), "₹0.01"),
+    (D("0.00"), "₹0.00"),                 # zero is a stored value: printed, NOT suppressed
+    (D("0"), "₹0.00"),
+    (D("-0.00"), "₹0.00"),                # never "-0.00"
+    (D("999.00"), "₹999.00"),
+    (D("100000.00"), "₹1,00,000.00"),
+    (D("99999.995"), "₹1,00,000.00"),     # ROUND_HALF_UP (only if a value ever had more decimals)
+])
+async def test_mrp_is_the_stored_sale_rate_formatted_only(sale_rate, printed):
+    out = labels.build_label(_item(sale_price=sale_rate), _cfg(enable=["qr_code", "mrp"]))
+    assert out == {"values": {"qr_code": "10000008", "mrp": printed}, "suppressed": {}}
+
+
+async def test_a_zero_sale_rate_is_not_treated_as_missing():
+    """Regression guard: ``Decimal("0.00")`` is falsy in Python; only None means "not set"."""
+    assert not D("0.00")                                                 # why the guard is needed
+    for zero in (D("0.00"), D("0"), D("0.000")):
+        out = labels.build_label(_item(sale_price=zero), _cfg(enable=["mrp"]))
+        assert out == {"values": {"mrp": "₹0.00"}, "suppressed": {}}
+        assert labels.item_values(_item(sale_price=zero), _cfg())["mrp"] == ("₹0.00", None)
+    out = labels.build_label(_item(sale_price=None), _cfg(enable=["mrp"]))
+    assert out == {"values": {}, "suppressed": {"mrp": "not_set"}}       # NULL: the whole field, caption too
+    assert labels.item_values(_item(sale_price=None), _cfg())["mrp"] == (None, "not_set")
+
+
+async def test_screenshot_item_10000008_with_sale_rate_zero_prints_mrp_zero():
+    out = labels.build_label(_item(tag_number="10000008", sale_price=D("0.00")), _cfg())
+    assert out["values"]["mrp"] == "₹0.00" and out["values"]["tag_number"] == "10000008"
+    assert "mrp" not in out["suppressed"]
+    assert labels.build_label(_item(tag_number="10000009", sale_price=D("10.00")), _cfg())["values"]["mrp"] == "₹10.00"
+
+
+@pytest.mark.parametrize("pcs, gross, net", [(1, D("6.000"), D("6.000")), (3, D("12.345"), D("11.000")),
+                                             (12, D("0.000"), D("0.000"))])
+async def test_mrp_is_never_multiplied_by_pcs_or_weight(pcs, gross, net):
+    out = labels.build_label(_item(pcs=pcs, gross_wt=gross, net_wt=net, sale_price=D("250.00")), _cfg())
+    assert out["values"]["mrp"] == "₹250.00"
+
+
+@pytest.mark.parametrize("sale_rate, expected", [(D("0.00"), ("₹0.00", None)), (None, (None, "not_set"))])
+async def test_mrp_never_uses_another_price(sale_rate, expected):
+    """Distinct non-zero purchase and cost figures with a zero or NULL Sale Rate: MRP is still the Sale
+    Rate (or suppressed), and none of the other figures appears anywhere in the label data."""
+    item = _item(sale_price=sale_rate, purchase_rate=D("876543.21"), purchase_value=D("765432.10"),
+                 mc=D("654321.09"), net_mc=D("543210.98"), pcs_rate=D("432109.87"), sale_mc=D("321098.76"),
+                 net_sale_mc=D("210987.65"), stone_cost=D("198765.43"), total_amount=D("187654.32"))
+    out = labels.build_label(item, _cfg())
+    assert (out["values"].get("mrp"), out["suppressed"].get("mrp")) == expected
+    dumped = json.dumps(out, ensure_ascii=False) + json.dumps(labels.item_values(item, _cfg()), ensure_ascii=False)
+    for figure in ("876543", "8,76,543", "765432", "7,65,432", "654321", "6,54,321", "543210", "5,43,210",
+                   "432109", "4,32,109", "321098", "3,21,098", "210987", "2,10,987", "198765", "1,98,765",
+                   "187654", "1,87,654"):
+        assert figure not in dumped, figure
+
+
+def _names_used(tree) -> list[str]:
+    used = [n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)]
+    used += [n.id for n in ast.walk(tree) if isinstance(n, ast.Name)]
+    used += [a.name for n in ast.walk(tree) if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names]
+    used += [n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module]
+    return used
+
+
+async def test_the_label_builder_reads_no_other_price_and_sale_rate_only_for_mrp():
+    """Source guard: the builder's code (not its comments) reads ``sale_price`` exactly once, inside
+    ``_mrp``, and never another price, cost, metal rate or GST, nor the Tag Number generator."""
     tree = ast.parse(open(labels.__file__, encoding="utf-8").read())
-    used = {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
-    used |= {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
-    used |= {a.name for n in ast.walk(tree) if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names}
-    used |= {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module}
-    for forbidden in ("sale_price", "purchase_rate", "purchase_value", "mc", "net_mc", "pcs_rate", "sale_mc",
-                      "net_sale_mc", "stone_cost", "total_amount", "numbering", "allocate"):
+    used = _names_used(tree)
+    for forbidden in ("purchase_rate", "purchase_value", "mc", "net_mc", "pcs_rate", "sale_mc", "net_sale_mc",
+                      "stone_cost", "total_amount", "sale_wastage", "metal_rates", "rate_per_gram", "gst",
+                      "gst_rate", "tax", "numbering", "allocate"):
         assert not [u for u in used if u == forbidden or u.endswith("." + forbidden)], forbidden
+    assert used.count("sale_price") == 1
+    [mrp_fn] = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_mrp"]
+    assert _names_used(mrp_fn).count("sale_price") == 1
+    # The None check is explicit (a truthiness test would drop 0.00).
+    src = ast.unparse(mrp_fn)
+    assert "is None" in src and "if not" not in src
 
 
 @pytest.mark.parametrize("gross, net, expected", [
@@ -288,8 +357,8 @@ async def test_the_test_label_is_marked_test_only():
     assert out["values"]["qr_code"] == labels.TEST_LABEL_ID == "TEST ONLY"
     assert out["values"]["tag_number"] == "TEST ONLY" and out["values"]["shop_code"] == "SMJ"
     assert set(v for k, v in out["values"].items() if k != "shop_code") == {"TEST ONLY"}
-    assert out["suppressed"] == {"mrp": "no_source"}
-    assert labels.build_test_label(_cfg(shop=""))["suppressed"] == {"shop_code": "blank", "mrp": "no_source"}
+    assert out["suppressed"] == {"mrp": "test_label"}                  # no item, so no Sale Rate: never invented
+    assert labels.build_test_label(_cfg(shop=""))["suppressed"] == {"shop_code": "blank", "mrp": "test_label"}
 
 
 # ================================================================== requests: happy path and mapping
@@ -310,8 +379,9 @@ async def test_default_template_print_returns_the_saved_layout_and_exact_label_d
     [label] = body["labels"]
     assert (label["position"], label["product_id"], label["tag_number"], label["action"]) == (1, w, p.tag_number, "print")
     assert label["values"] == {"qr_code": p.tag_number, "shop_code": "SMJ", "product": p.category.name, "pcs": "1",
-                               "tag_number": p.tag_number, "subproduct": p.subcategory.name, "gross_wt": "6.000 g"}
-    assert label["suppressed"] == {"mrp": "no_source"}
+                               "tag_number": p.tag_number, "subproduct": p.subcategory.name, "mrp": "₹0.00",
+                               "gross_wt": "6.000 g"}                         # Sale Rate 0.00 prints as ₹0.00
+    assert label["suppressed"] == {}
     assert len(p.tag_number) == 8 and p.tag_number.isdigit()                    # a new (P1) Tag Number
 
 
@@ -328,12 +398,14 @@ async def test_optional_fields_non_tag_entry_and_historical_tag(client, admin_to
     n, p = await _product(nt), await _product(pc)
     assert by_id[nt]["values"] == {
         "qr_code": n.tag_number, "shop_code": "SMJ", "product": n.category.name, "pcs": "3",
-        "tag_number": n.tag_number, "subproduct": n.subcategory.name, "gross_wt": "2.000 g", "net_wt": "0.000 g",
+        "tag_number": n.tag_number, "subproduct": n.subcategory.name, "mrp": "₹0.00", "gross_wt": "2.000 g",
+        "net_wt": "0.000 g",
         "purity": "92.5", "item_name": "Anklet pair", "section": n.section.name, "huid": "HU1234"}
     assert by_id[w]["tag_number"] == legacy and by_id[w]["values"]["qr_code"] == legacy
     assert by_id[w]["values"]["purity"] == "92.5" and by_id[w]["values"]["net_wt"] == "6.000 g"
     # A piece-tagged item: no weight recorded, no purity.
-    assert by_id[pc]["suppressed"] == {"mrp": "no_source", "gross_wt": "no_weight", "net_wt": "no_weight",
+    assert by_id[pc]["values"]["mrp"] == "₹500.00"                          # the Sale Piece Price
+    assert by_id[pc]["suppressed"] == {"gross_wt": "no_weight", "net_wt": "no_weight",
                                        "purity": "missing", "huid": "missing"}
     assert by_id[pc]["values"]["item_name"] == p.name
     assert [lb["position"] for lb in body["labels"]] == [1, 2, 3]                 # the order asked for
@@ -347,15 +419,15 @@ async def test_blank_shop_code_prints_no_shop_code(client, admin_token):
     assert "shop_code" not in label["values"] and label["suppressed"]["shop_code"] == "blank"
 
 
-async def test_mrp_is_suppressed_even_when_prices_are_set(client, admin_token):
+async def test_mrp_is_the_sale_rate_even_when_other_prices_are_set(client, admin_token):
     h = _h(admin_token)
     version = await _configure(client, h, enable=ALL)
     [w] = await _weight(client, h, sale_price=D("987654.32"), purchase_rate=D("876543.21"),
                         purchase_value=D("765432.10"), mc=D("654321.09"))
     r = await _post(client, h, [w], version)
     body = await _ok(r)
-    assert body["labels"][0]["suppressed"]["mrp"] == "no_source"
-    for figure in ("987654", "876543", "765432", "654321"):
+    assert body["labels"][0]["values"]["mrp"] == "₹9,87,654.32" and "mrp" not in body["labels"][0]["suppressed"]
+    for figure in ("876543", "8,76,543", "765432", "7,65,432", "654321", "6,54,321"):
         assert figure not in r.text
 
 

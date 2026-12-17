@@ -24,6 +24,11 @@ key only to retry it; 201 = accepted now, 200 = replay of the stored result, ``r
 * ``POST /tag-print/requests/test``          one TEST ONLY label (no inventory item)
 * ``GET  /tag-print/requests``, ``/{id}``     accepted requests (history)
 * ``GET  /tag-print/log``                    one row per inventory label requested (history)
+
+P4a (read-only; needs BOTH ``tag_print_settings:manage`` and ``inventory:read``):
+
+* ``GET  /tag-print/preview``                one item's label data (``product_id`` or ``tag_number``),
+                                                the same mapping as printing; records nothing
 """
 import datetime as dt
 
@@ -33,9 +38,10 @@ from fastapi import APIRouter, Depends, Header, Query, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth.deps import require_permission
+from app.auth.deps import get_current_user, require_permission
 from app.common.list_query import MAX_PAGE_SIZE
 from app.core.database import get_session
+from app.core.exceptions import PermissionDeniedError
 from app.modules.tag_print import catalog, printing, service
 from app.rbac.models import User
 
@@ -46,6 +52,24 @@ CAN_READ_VERSIONS = require_permission("tag_print_settings:manage", printing.PER
 CAN_PRINT_OR_REPRINT = require_permission(printing.PERM_PRINT, printing.PERM_REPRINT)
 CAN_PRINT = require_permission(printing.PERM_PRINT)
 CAN_READ_LOG = require_permission(printing.PERM_LOG)
+
+
+def require_all_permissions(*required: str):
+    """Like ``require_permission`` but EVERY code is needed (``*`` passes): the item preview shows
+    inventory data, so managing the configuration alone is not enough."""
+
+    async def checker(user: User = Depends(get_current_user)) -> User:
+        codes = user.effective_permission_codes
+        missing = [code for code in required if "*" not in codes and code not in codes]
+        if missing:
+            raise PermissionDeniedError("You do not have permission to perform this action.",
+                                        details={"missing_permissions": missing})
+        return user
+
+    return checker
+
+
+CAN_PREVIEW = require_all_permissions("tag_print_settings:manage", "inventory:read")
 
 
 class CatalogFieldOut(BaseModel):
@@ -288,6 +312,27 @@ class LogRowOut(BaseModel):
     current_status: str | None
 
 
+class PreviewFieldOut(BaseModel):
+    value: str | None                   # what this field would print for the item (formatted)
+    reason: str | None                  # why it prints nothing (None when it has a value)
+
+
+class PreviewLabelOut(BaseModel):
+    values: dict[str, str]              # exactly what a print request would return now for this item
+    suppressed: dict[str, str]
+
+
+class PreviewOut(BaseModel):
+    product_id: int
+    tag_number: str | None
+    status: str | None                  # stock status today (in_stock, sold, voided, reversed, deleted)
+    printable: bool                     # could be printed now (the server decides again on a request)
+    reason: str | None                  # why not, when not printable
+    config_version: int                 # the saved configuration used (0 = the approved defaults)
+    fields: dict[str, PreviewFieldOut]  # EVERY catalogue field, switched on or not, catalogue order
+    label: PreviewLabelOut              # the saved template applied: switched-on fields only
+
+
 class LogPageOut(BaseModel):
     items: list[LogRowOut]
     total: int
@@ -361,3 +406,10 @@ async def list_log(page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, 
                                            product_id=product_id, user_id=user_id, action=action,
                                            date_from=date_from, date_to=date_to)
     return LogPageOut(items=items, total=total, page=page, page_size=page_size)
+
+
+@router.get("/preview", response_model=PreviewOut)
+async def get_preview(product_id: int | None = Query(default=None, ge=1), tag_number: str | None = None,
+                      session: AsyncSession = Depends(get_session), _: User = Depends(CAN_PREVIEW)):
+    """Read-only label data of one inventory item for the configuration preview (P4a). Writes nothing."""
+    return await printing.preview(session, product_id, tag_number)
