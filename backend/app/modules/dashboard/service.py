@@ -22,8 +22,15 @@ from app.modules.dealer_transactions.models import DealerTransactionExchange
 from app.modules.dealer_transactions.models import DealerTransactionAllocation as DTA
 from app.modules.dashboard.schemas import (
     DashboardSummary, ExchangeSummary, MarkupSummary, ModeRow, PaymentsByMode, ProductRow, PurchaseDay,
-    PurchaseGroup, PurchaseSummary, RatePoint, RateTrend, SalesSummary, StockSummary
+    ProcessRow, PurchaseGroup, PurchaseSummary, RatePoint, RateTrend, SalesSummary, ShopMetalSummary, StockSummary
 )
+from app.modules.metal_stock import service as metal_stock
+from app.modules.metal_stock.models import ADJUSTMENT as ADJUSTMENT_SOURCE
+from app.modules.metal_stock.models import DEALER_TRANSACTION as DT_SOURCE
+from app.modules.metal_stock.models import MELTING as MELTING_SOURCE
+from app.modules.metal_stock.models import OPENING as OPENING_SOURCE
+from app.modules.metal_stock.models import ShopMetalMovement
+from app.modules.old_silver import service as old_silver
 from app.modules.inventory.models import Product
 from app.modules.inventory.service import STATUS_IN_STOCK, STATUS_REVERSED, STATUS_VOIDED, can_view_cost
 from app.modules.metal_rates import service as rates
@@ -32,7 +39,8 @@ from app.modules.purchases.models import STATUS_POSTED, Purchase
 from app.modules.purchases.pricing import CASH_AND_CARRY
 from app.modules.purchases.pricing import PAYMENT_MODES as DT_PAYMENT_MODES
 from app.modules.sales.models import (
-    ACTIVE as SALE_ACTIVE, EXCESS_CASH, EXCESS_CREDIT, K_PAYMENT, K_REFUND, OS_RECEIVED, OS_RESTOCKED, OldSilverItem, Sale,
+    ACTIVE as SALE_ACTIVE, EXCESS_CASH, EXCESS_CREDIT, K_PAYMENT, K_REFUND, OS_PROCESSED, OS_PROCESSING, OS_RECEIVED,
+    OS_RESTOCKED, OldSilverItem, Sale,
     SaleEvent, SaleItem, SalePayment,
 )
 from app.modules.sales.service import CUSTOMER_BALANCE, MONEY_MODES
@@ -252,7 +260,9 @@ async def _payments_by_mode(session: AsyncSession, date_from: dt.date, date_to: 
 async def _exchange(session: AsyncSession, date_from: dt.date, date_to: dt.date) -> ExchangeSummary:
     bills = and_(Sale.is_deleted.is_(False), Sale.status == SALE_ACTIVE,
                  Sale.bill_date >= date_from, Sale.bill_date <= date_to)
-    rows = and_(bills, OldSilverItem.status == OS_RECEIVED)
+    # ERP-DEV-087: old silver stays old silver taken in while it is processed (melted / retagged).
+    rows = and_(bills, OldSilverItem.own_product.is_(False),
+                OldSilverItem.status.in_((OS_RECEIVED, OS_PROCESSING, OS_PROCESSED)))
     nb, ne, gw, lw, nw, pw, value = (await session.execute(select(
         func.count(func.distinct(OldSilverItem.sale_id)), func.count(OldSilverItem.id),
         func.coalesce(func.sum(OldSilverItem.gross_wt), 0), func.coalesce(func.sum(OldSilverItem.less_wt), 0),
@@ -278,7 +288,26 @@ async def _exchange(session: AsyncSession, date_from: dt.date, date_to: dt.date)
         bills=int(nb), entries=int(ne), gross_wt=_wt(gw), less_wt=_wt(lw), net_wt=_wt(nw), pure_wt=_wt(pw),
         value=money(value), applied=money(applied), excess_credited=money(credited),
         excess_paid_out=money(paid_out), by_product=_products(by_product),
-        own_product_entries=int(own_n), own_product_value=money(own_value))
+        own_product_entries=int(own_n), own_product_value=money(own_value),
+        process=[ProcessRow(status=k, entries=n, gross_wt=_wt(g), pure_wt=_wt(p))
+                 for k, (n, g, p, _v) in (await old_silver.process_summary(session, date_from, date_to)).items()])
+
+
+async def _shop_metal(session: AsyncSession, date_from: dt.date, date_to: dt.date) -> ShopMetalSummary:
+    M = ShopMetalMovement
+    src = {k: _wt(v) for k, v in (await session.execute(
+        select(M.source_type, func.coalesce(func.sum(M.pure_wt), 0))
+        .where(M.movement_date >= date_from, M.movement_date <= date_to, M.source_type != DT_SOURCE)
+        .group_by(M.source_type))).all()}
+    received, paid = (await session.execute(select(
+        func.coalesce(func.sum(case((M.pure_wt > 0, M.pure_wt), else_=0)), 0),
+        func.coalesce(func.sum(case((M.pure_wt < 0, -M.pure_wt), else_=0)), 0))
+        .where(M.movement_date >= date_from, M.movement_date <= date_to, M.source_type == DT_SOURCE))).one()
+    balance = (await metal_stock.stock(session)).balance
+    zero = _wt(0)
+    return ShopMetalSummary(balance=_wt(balance), melting_in=src.get(MELTING_SOURCE, zero),
+                            dealer_received=_wt(received), dealer_paid=_wt(paid),
+                            adjustments=_wt(src.get(OPENING_SOURCE, zero) + src.get(ADJUSTMENT_SOURCE, zero)))
 
 
 async def _rate_trend(session: AsyncSession, today: dt.date) -> RateTrend | None:
@@ -329,4 +358,6 @@ async def get_summary(session: AsyncSession, codes: set[str], date_from: dt.date
         exchange=await _exchange(session, date_from, date_to) if can_sales else None,
         payments_by_mode=await _payments_by_mode(session, date_from, date_to, can_sales,
                                                  _has(codes, "dealer_transaction:read")),
+        shop_metal=await _shop_metal(session, date_from, date_to)
+        if _has(codes, "shop_metal:read", "shop_metal:adjust") else None,
     )

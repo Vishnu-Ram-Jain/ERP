@@ -48,6 +48,19 @@ export interface ExchangeSummary {
   own_product_entries: number;
   own_product_value: string;
   by_product: ProductRow[];
+  /** ERP-DEV-087: awaiting / pending / processed. */
+  process?: ProcessRow[];
+}
+
+export interface ProcessRow { status: "awaiting" | "pending" | "processed"; entries: number; gross_wt: string; pure_wt: string }
+
+/** ERP-DEV-087: Shop Metal Stock (pure grams) and its movements in the period. */
+export interface ShopMetalSummary {
+  balance: string;
+  melting_in: string;
+  dealer_received: string;
+  dealer_paid: string;
+  adjustments: string;
 }
 
 /** Money of one payment mode in the period (owner 2026-12-17, item 3). */
@@ -94,6 +107,7 @@ export interface DashboardSummary {
   sales: SalesSummary | null;
   exchange: ExchangeSummary | null;
   payments_by_mode?: PaymentsByMode | null;
+  shop_metal?: ShopMetalSummary | null;
 }
 
 export function useDashboardSummary(range: { from: string; to: string } | null) {

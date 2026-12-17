@@ -82,6 +82,8 @@ async def _prepare_db():
     await seed()
     from tests import _employee
     await _employee.ensure()
+    from tests import _metal_stock
+    await _metal_stock.ensure()
     yield
     await engine.dispose()
 

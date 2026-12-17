@@ -48,6 +48,9 @@ const SoldItemsPage = page(() => import("@/features/sales/SoldItemsPage"), "Sold
 const PendingPaymentsPage = page(() => import("@/features/sales/PendingPaymentsPage"), "PendingPaymentsPage");
 const SalePrintPage = page(() => import("@/features/sales/SalePrintPage"), "SalePrintPage");
 const BillPrintSettingsPage = page(() => import("@/features/sales/BillPrintSettingsPage"), "BillPrintSettingsPage");
+const OldSilverProcessPage = page(() => import("@/features/oldSilver/OldSilverProcessPage"), "OldSilverProcessPage");
+const OldSilverReceiptPage = page(() => import("@/features/oldSilver/OldSilverReceiptPage"), "OldSilverReceiptPage");
+const ShopMetalStockPage = page(() => import("@/features/oldSilver/ShopMetalStockPage"), "ShopMetalStockPage");
 const PurchaseReturnListPage = page(() => import("@/features/purchaseReturns/PurchaseReturnListPage"), "PurchaseReturnListPage");
 const PurchaseReturnFormPage = page(() => import("@/features/purchaseReturns/PurchaseReturnFormPage"), "PurchaseReturnFormPage");
 const PurchaseReturnViewPage = page(() => import("@/features/purchaseReturns/PurchaseReturnViewPage"), "PurchaseReturnViewPage");
@@ -98,7 +101,9 @@ export default function App() {
           <Route path="/sales/add" element={<AddSalePage />} />
           <Route path="/sales/sold-items" element={<SoldItemsPage />} />
           <Route path="/sales/pending-payments" element={<PendingPaymentsPage />} />
-          <Route path="/sales/old-silver-process" element={<ComingSoonPage title="Old Silver Process" />} />
+          <Route path="/sales/old-silver-process" element={<OldSilverProcessPage />} />
+          <Route path="/sales/old-silver-process/receipts/:id" element={<OldSilverReceiptPage />} />
+          <Route path="/sales/shop-metal-stock" element={<ShopMetalStockPage />} />
           <Route path="/sales/:id" element={<SaleViewPage />} />
           <Route path="/settings/bill-print" element={<BillPrintSettingsPage />} />
           <Route path="/settings/return-print" element={<ReturnPrintSettingsPage />} />

@@ -130,7 +130,11 @@ _MONEY = {"pcs_rate", "purchase_rate", "net_mc", "sale_mc", "hm_charge", "total_
 
 
 def kind_of(product: Product) -> str:
-    """``direct`` (no purchase), ``piece`` (Piece line) or ``weight`` (gm / legacy line)."""
+    """``direct`` (no purchase), ``piece`` (Piece line), ``weight`` (gm / legacy line) or
+    ``old_silver`` (retagged from an Old Silver Receipt, ERP-DEV-087: edited like a weight
+    piece; its weight and cost share are checked within its receipt line)."""
+    if getattr(product, "old_silver_line_id", None) is not None:
+        return "old_silver"
     if product.purchase_item_id is None:
         return "direct"
     return "piece" if product.transaction_type == "piece" else "weight"
@@ -219,6 +223,9 @@ async def _check_line_weight(session: AsyncSession, product: Product, old_gross:
 
     if new_gross <= old_gross:
         return
+    if product.old_silver_line_id is not None:
+        await _check_old_silver_weight(session, product, old_gross, new_gross)
+        return
     line = await session.get(PurchaseItem, product.purchase_item_id)
     if line is None:
         return
@@ -240,14 +247,47 @@ async def _check_line_weight(session: AsyncSession, product: Product, old_gross:
         )
 
 
+async def _check_old_silver_weight(session: AsyncSession, product: Product, old_gross: Decimal,
+                                   new_gross: Decimal) -> None:
+    """The receipt line's other live pieces plus the new weight may equal, never exceed, the
+    exchange item's Gross Wt (called under the receipt lock)."""
+    from sqlalchemy import func
+
+    from app.modules.inventory.tagging import TagWeightExceededError
+    from app.modules.old_silver.models import OldSilverBatchLine
+
+    line = await session.get(OldSilverBatchLine, product.old_silver_line_id)
+    if line is None:
+        return
+    tagged = (await session.execute(select(func.coalesce(func.sum(Product.gross_wt), 0)).where(
+        Product.old_silver_line_id == line.id, Product.is_deleted.is_(False)))).scalar()
+    others = Decimal(tagged).quantize(_WT_Q) - old_gross
+    available = Decimal(line.gross_wt).quantize(_WT_Q) - others
+    if new_gross > available:
+        shown = max(available, _ZERO)
+        raise TagWeightExceededError(
+            f"Cannot set G.Wt to {new_gross:.3f} g. Only {shown:.3f} g is available for this piece on its "
+            f"Old Silver Receipt line.",
+            details={"attempted_g": f"{new_gross:.3f}", "available_g": f"{shown:.3f}",
+                     "field_errors": {"gross_wt": f"Only {shown:.3f} g is available for this piece."}})
+
+
 async def edit_product(session: AsyncSession, product_id: int, body: ProductEdit,
                        actor_user_id: int) -> Product:
-    # Lock order purchase -> piece, as for tagging, amendment, cancellation and voiding.
+    # Lock order purchase -> piece, as for tagging, amendment, cancellation and voiding
+    # (an old silver piece: its Old Silver Receipt -> piece).
     purchase_id = await service._purchase_id_of(session, product_id)
     if purchase_id is not None:
         from app.modules.purchases.models import Purchase
 
         await lock_row(session, Purchase, purchase_id)
+    from app.modules.old_silver import service as old_silver
+
+    receipt_id = await old_silver.batch_of_product(session, product_id)
+    if receipt_id is not None:
+        from app.modules.old_silver.models import OldSilverBatch
+
+        await lock_row(session, OldSilverBatch, receipt_id)
     await lock_row(session, Product, product_id)
     product = (await session.execute(
         select(Product).where(Product.id == product_id, service._visible(True))
@@ -322,7 +362,7 @@ async def edit_product(session: AsyncSession, product_id: int, body: ProductEdit
             errors.setdefault(f, msg)
         for f, msg in (await reference_errors(session, _references(values))).items():
             errors.setdefault(f, msg)
-        if kind == "weight":
+        if kind in ("weight", "old_silver"):
             if not values["purity_id"]:
                 errors.setdefault("purity_id", "Purity is required.")
             if not (values["gross_wt"] and values["gross_wt"] > 0):
@@ -337,7 +377,7 @@ async def edit_product(session: AsyncSession, product_id: int, body: ProductEdit
     raise_field_errors(errors, "Cannot save this edit: ")
 
     # Recalculate, with the rules the asset was created with.
-    if kind == "weight":
+    if kind in ("weight", "old_silver"):
         await _check_line_weight(session, product, _norm("gross_wt", product.gross_wt),
                                  values["gross_wt"])
         net = values["gross_wt"] - (values["less_wt"] or _ZERO)
@@ -351,7 +391,7 @@ async def edit_product(session: AsyncSession, product_id: int, body: ProductEdit
             "net_sale_mc": charges.sale_mc_amount(values["sale_mc"], values["sale_mc_type"], net),
             "total_amount": money(values["sale_price"] or 0),
         }
-        if not _same(values["gross_wt"], _norm("gross_wt", product.gross_wt)):
+        if kind == "weight" and not _same(values["gross_wt"], _norm("gross_wt", product.gross_wt)):
             # The purchase charges follow the new weight, from the line (decision D).
             from app.modules.purchases.models import PurchaseItem
 
@@ -406,6 +446,10 @@ async def edit_product(session: AsyncSession, product_id: int, body: ProductEdit
             await costing.recalc_line(session, line, actor=actor_user_id,
                                       action="purchase_value_recalc",
                                       context={"after_edit_of": product.tag_number})
+    if kind == "old_silver" and "gross_wt" in after:
+        # Its share of the exchange value follows its weight; the receipt's progress too.
+        await old_silver.after_piece_change(session, product, actor=actor_user_id,
+                                            context={"after_edit_of": product.tag_number})
     await session.commit()
     # Reload, so the Category / Subcategory / Purity... shown are the new ones.
     return (await session.execute(

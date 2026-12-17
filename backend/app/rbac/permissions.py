@@ -55,6 +55,11 @@ PERMISSION_CATALOG: list[tuple[str, str, str]] = [
     ("purchase_return:create", "dealers", "Return goods to dealers (Purchase Return)"),
     ("purchase_return:update", "dealers", "Edit Purchase Returns (reason required)"),
     ("purchase_return:cancel", "dealers", "Cancel Purchase Returns (reason required)"),
+    # Old Silver Process and Shop Metal Stock (ERP-DEV-087, owner 2026-12-17; Admin only by default)
+    ("old_silver:read", "sales", "View exchange old silver, Melting entries and Old Silver Receipts"),
+    ("old_silver:process", "sales", "Melt or retag exchange old silver (Old Silver Process)"),
+    ("shop_metal:read", "sales", "View the Shop Metal Stock and its movements"),
+    ("shop_metal:adjust", "sales", "Set the opening Shop Metal Stock and record adjustments (reason required)"),
     # Sales (owner 2026-12-11): internal cost information (Purchase Value, later Markup)
     ("sale:view_cost", "sales", "View purchase cost (Purchase Value) and markup"),
     # Sales Stage 3 (owner 2026-12-11)
