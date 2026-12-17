@@ -284,7 +284,7 @@ function TagModal({ line, mode, status, pendingOp, running, onRun, onAcknowledge
     const pieces: ItemRow[] = [];
     if (mode === "multi") {
       if (!multiCheck.ok) { message.error(multiCheck.message, 8); return; }
-      const problem = saleMcProblem(multiRow.saleMc) ?? classProblem(multiRow, subs);
+      const problem = saleMcProblem(multiRow.saleMc, multiRow.saleRate) ?? classProblem(multiRow, subs);
       if (problem) { message.error(problem); return; }
       multiCheck.weights.forEach(() => pieces.push({ ...multiRow, gross_wt: multiWeight as number }));
     } else {
@@ -292,7 +292,7 @@ function TagModal({ line, mode, status, pendingOp, running, onRun, onAcknowledge
       if (rows.some((r) => num(r.gross_wt) <= 0)) { message.error("Each piece needs a Gross Weight > 0."); return; }
       const where = (i: number) => (rows.length > 1 ? `Piece ${i + 1}: ` : "");
       const problem = rows
-        .map((r, i) => saleMcProblem(r.saleMc, where(i)) ?? classProblem(r, subs, where(i)))
+        .map((r, i) => saleMcProblem(r.saleMc, r.saleRate, where(i)) ?? classProblem(r, subs, where(i)))
         .find((x) => x !== null);
       if (problem) { message.error(problem); return; }
       pieces.push(...rows);
@@ -370,7 +370,7 @@ function TagModal({ line, mode, status, pendingOp, running, onRun, onAcknowledge
       { title: "Sale MC Type", width: 92, render: (_v: unknown, r: ItemRow) => <Select style={{ width: 84 }} value={r.saleMcType} onChange={(v) => setCell(r.key, { saleMcType: v })} options={SALE_MC_TYPES.map((x) => ({ value: x, label: x }))} /> },
       { title: "Sale Wst", width: 80, render: (_v: unknown, r: ItemRow) => nInput(r, "saleWst", 72, 0.001) },
       { title: "Sale Wst Type", width: 92, render: (_v: unknown, r: ItemRow) => <Select style={{ width: 84 }} value={r.saleWstType} onChange={(v) => setCell(r.key, { saleWstType: v })} options={SALE_WASTAGE_TYPES.map((x) => ({ value: x, label: x }))} /> },
-      { title: <Tooltip title={SALE_RATE_HELP}>Sale Rate</Tooltip>, width: 96, render: (_v: unknown, r: ItemRow) => nInput(r, "saleRate", 88) },
+      { title: <Tooltip title={SALE_RATE_HELP}>Sale Value</Tooltip>, width: 96, render: (_v: unknown, r: ItemRow) => nInput(r, "saleRate", 88) },
     ] },
     { title: "", width: 44, fixed: "right" as const, render: (_v: unknown, r: ItemRow) => <Button size="small" danger icon={<DeleteOutlined />} onClick={() => removeRow(r.key)} /> },
   ];
@@ -540,7 +540,7 @@ function TagModal({ line, mode, status, pendingOp, running, onRun, onAcknowledge
                 <Col xs={12} md={4}>{lbl("Sale Wst Type")}
                   <Select style={{ width: "100%" }} value={multiRow.saleWstType} onChange={(v) => setMultiRow((m) => ({ ...m, saleWstType: v }))}
                     options={SALE_WASTAGE_TYPES.map((x) => ({ value: x, label: x }))} /></Col>
-                <Col xs={12} md={4}><Tooltip title={SALE_RATE_HELP}>{lbl("Sale Rate")}</Tooltip>{mInput("saleRate")}</Col>
+                <Col xs={12} md={4}><Tooltip title={SALE_RATE_HELP}>{lbl("Sale Value")}</Tooltip>{mInput("saleRate")}</Col>
               </Row>
               {!multiCheck.ok && multiWeight !== null && (
                 <div role="alert" style={{ color: "#dc2626", fontSize: 12, marginTop: 8 }}>{multiCheck.message}</div>

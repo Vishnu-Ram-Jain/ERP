@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { balanceColor, balanceText } from "../src/features/dealers/balance.ts";
-import { differentTransactionDate, documentLink, drCr, isReversal, revisionText } from "../src/features/dealers/ledgerHistory.ts";
+import { differentTransactionDate, documentLink, drCr, isInfoRow, isReversal, revisionText } from "../src/features/dealers/ledgerHistory.ts";
 
 test("value balances show Cr / Dr with Indian grouping; zero has neither", () => {
   assert.equal(balanceText("105000.5", "value"), "₹1,05,000.50 Cr");
@@ -54,4 +54,11 @@ test("revision: a purchase's amendment number, or a later version of a transacti
   assert.equal(revisionText("purchase_return", 1), null);
   assert.equal(revisionText("purchase_return", 2), "Version 2");
   assert.equal(revisionText("dealer_txn", 3), "Version 3");
+});
+
+test("purchases with no ledger posting are information rows (owner 2026-12-17)", () => {
+  assert.equal(isInfoRow({ kind: "info" }), true);
+  assert.equal(isInfoRow({ kind: "ledger" }), false);
+  // An information row has no movement, so it shows no Dr / Cr.
+  assert.deepEqual(drCr("0.00", 2), { dr: "", cr: "" });
 });

@@ -17,7 +17,7 @@ import { BRAND } from "@/theme";
 import { useDashboardSummary, type DashboardSummary, type ProductRow } from "./api";
 import {
   PERIOD_OPTIONS, periodRange, rateChange, rateStripText, trendEstimate, type Period, type RatePoint,
-  markupNote,
+  markupNote, paymentModeLines, type PaymentModeLine,
 } from "./dashboardRules";
 
 const INK_MUTED = "#64748b";
@@ -258,6 +258,50 @@ export function DashboardPage() {
               </Col>
             </Row>
           </>
+        );
+      })()}
+
+      {/* Payments by mode (owner 2026-12-17, item 3): actual money by the date it moved. */}
+      {data?.payments_by_mode && (() => {
+        const pm = data.payments_by_mode;
+        const lines = paymentModeLines(pm);
+        const money = (v: string | undefined) => (v === undefined ? "—" : inr(v));
+        const cols = [
+          { title: "Mode", dataIndex: "mode", key: "mode" },
+          ...(pm.sales ? [
+            { title: "Sales received", key: "sr", align: "right" as const, render: (l: PaymentModeLine) => money(l.sales?.received) },
+            { title: "Refunded", key: "sp", align: "right" as const, render: (l: PaymentModeLine) => money(l.sales?.paid) },
+            { title: "Sales net", key: "sn", align: "right" as const, render: (l: PaymentModeLine) => <b>{money(l.sales?.net)}</b> },
+          ] : []),
+          ...(pm.dealer_transactions ? [
+            { title: "Received from dealers", key: "dr", align: "right" as const, render: (l: PaymentModeLine) => money(l.dealer?.received) },
+            { title: "Paid to dealers", key: "dp", align: "right" as const, render: (l: PaymentModeLine) => money(l.dealer?.paid) },
+          ] : []),
+        ];
+        const total: PaymentModeLine = {
+          mode: "Total",
+          sales: pm.sales_total ? { received: pm.sales_total.received, paid: pm.sales_total.paid, net: pm.sales_total.net } : null,
+          dealer: pm.dealer_transactions_total ? { received: pm.dealer_transactions_total.received, paid: pm.dealer_transactions_total.paid, net: pm.dealer_transactions_total.net } : null,
+        };
+        return (
+          <Card size="small" style={{ marginTop: 16 }} loading={isLoading} title="Payments by mode">
+            <Table<PaymentModeLine> size="small" pagination={false} rowKey="mode" columns={cols} dataSource={lines}
+              summary={() => (
+                <Table.Summary.Row style={{ fontWeight: 600 }}>
+                  {cols.map((c, i) => (
+                    <Table.Summary.Cell key={c.key} index={i} align={i ? "right" : undefined}>
+                      {i === 0 ? "Total" : "render" in c && c.render ? c.render(total) : null}
+                    </Table.Summary.Cell>
+                  ))}
+                </Table.Summary.Row>
+              )} />
+            <Typography.Paragraph type="secondary" style={{ fontSize: 12, margin: "10px 0 0" }}>
+              Actual money by the date it moved. Sales: money received and refunded on any bill (the Sales card's
+              Payments received also includes money from dealers on dealer bills, shown here under Dealer Transactions).
+              Dealer Transactions: money received from and paid to dealers (active transactions). Customer Balance, old
+              silver exchange and metal are not money and are not counted.
+            </Typography.Paragraph>
+          </Card>
         );
       })()}
 

@@ -70,10 +70,10 @@ test("only changed, editable fields are sent; numbers as strings", () => {
     { sale_mc_type: "%", sale_wastage: "0.5" });
 });
 
-test("Sale Rate (weight / direct) and Sale Piece Price (Piece line)", () => {
+test("Sale Value (weight / direct) and Sale Piece Price (Piece line)", () => {
   assert.equal(formValues(asset({ sale_price: "150.00" })).sale_price, 150);
   assert.equal(formValues(asset({ transaction_type: "piece", sale_price: null })).sale_price, null);   // Not Set
-  assert.equal(salePriceLabel("weight"), "Sale Rate");
+  assert.equal(salePriceLabel("weight"), "Sale Value");
   assert.equal(salePriceLabel("piece"), "Sale Piece Price");
   assert.equal(salePriceProblem("weight", 0), null);                   // 0 = priced at sale
   assert.ok(salePriceProblem("weight", null));

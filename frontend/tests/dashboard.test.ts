@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  addDays, linearTrend, markupNote, periodRange, rateChange, rateStripText, trendEstimate,
+  addDays, linearTrend, markupNote, paymentModeLines, periodRange, rateChange, rateStripText, trendEstimate,
 } from "../src/features/dashboard/dashboardRules.ts";
 
 const TODAY = "2026-12-09"; // a Wednesday
@@ -56,4 +56,19 @@ test("the markup note says which pieces are in the figure and discloses those le
   assert.match(all, /Expected, not a profit figure\.$/);
   const clean = markupNote({ pieces_with_sale_mc: 3, pieces_without_sale_mc: 0, pieces_percent_mc: 0 });
   assert.doesNotMatch(clean, /not included/);
+});
+
+test("payments by mode: one line per mode, Sales beside Dealer Transactions (owner 2026-12-17)", () => {
+  const row = (mode: string, received: string, paid: string) => ({ mode, received, paid, net: (Number(received) - Number(paid)).toFixed(2) });
+  const lines = paymentModeLines({
+    sales: [row("Cash", "500.00", "0.00"), row("UPI", "300.00", "100.00")],
+    dealer_transactions: [row("Cash", "0.00", "200.00"), row("Bank Transfer", "250.00", "0.00")],
+  });
+  assert.deepEqual(lines.map((l) => l.mode), ["Cash", "UPI", "Bank Transfer"]);
+  assert.deepEqual(lines[0], { mode: "Cash", sales: { received: "500.00", paid: "0.00", net: "500.00" }, dealer: { received: "0.00", paid: "200.00", net: "-200.00" } });
+  assert.deepEqual(lines[1].dealer, { received: "0.00", paid: "0.00", net: "0.00" });   // a mode one side never used
+  assert.deepEqual(lines[2].sales, { received: "0.00", paid: "0.00", net: "0.00" });
+  // A section the user cannot see stays null.
+  const salesOnly = paymentModeLines({ sales: [row("Cash", "1.00", "0.00")], dealer_transactions: null });
+  assert.deepEqual(salesOnly, [{ mode: "Cash", sales: { received: "1.00", paid: "0.00", net: "1.00" }, dealer: null }]);
 });

@@ -2,7 +2,8 @@
  * Tagging dialog rules of Phase 3 (pure; unit-tested). The server checks every one of them
  * again and is authoritative; these only avoid sending a request certain to be refused.
  *
- * - Item 9: Sale MC is required and must be more than 0 (no rule against Purchase MC).
+ * - Item 9: Sale MC is never negative and must be more than 0, except that it may be 0 when a
+ *   Sale Value > 0 is set (owner 2026-12-17, item 6); no rule against Purchase MC.
  * - Item 10: each piece has a Category, a Subcategory belonging to it (or tied to no
  *   Category) and a Section, defaulting to the purchase line's.
  * - Item 11: Multi-tag = one row of details + Number of pieces + Weight per piece, sent as
@@ -44,9 +45,15 @@ export function classProblem(cls: PieceClass, subs: readonly SubcategoryOption[]
   return null;
 }
 
-/** Sale MC must be more than 0 (Phase 3, item 9). */
-export function saleMcProblem(value: number | null | undefined, where = ""): string | null {
-  return typeof value === "number" && Number.isFinite(value) && value > 0 ? null : `${where}Sale MC must be more than 0.`;
+/** Sale MC (Phase 3 item 9; owner 2026-12-17, item 6; server: charges.sale_mc_error): never
+ *  negative; more than 0, except 0 when a Sale Value > 0 is set (that value is the whole sale
+ *  price, so the Sale MC is not used). Piece-line pieces keep their own rule. */
+export function saleMcProblem(value: number | null | undefined, saleValue?: number | string | null, where = ""): string | null {
+  const ok = typeof value === "number" && Number.isFinite(value);
+  if (ok && value < 0) return `${where}Sale MC cannot be negative.`;
+  if (ok && value > 0) return null;
+  if (ok && value === 0 && Number(saleValue ?? 0) > 0) return null;
+  return `${where}Sale MC must be more than 0 (it may be 0 only when a Sale Value is set).`;
 }
 
 export type MultiTagCheck = { ok: true; count: number; weights: string[] } | { ok: false; message: string };

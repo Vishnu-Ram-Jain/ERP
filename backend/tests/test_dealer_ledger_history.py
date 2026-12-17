@@ -173,3 +173,61 @@ async def test_query_count_does_not_grow_with_the_ledger(client, admin_token):
     finally:
         event.remove(engine.sync_engine, "before_cursor_execute", count)
     assert counts[0] == counts[1], counts
+
+
+async def test_purchases_with_no_ledger_posting_are_information_rows(client, admin_token):
+    """Owner 2026-12-17: Cash and Carry, cancelled and historical purchases are listed with no
+    balance effect: no ledger entry, no Dr / Cr, running balances, totals and closing unchanged."""
+    from tests.test_purchase_transaction_type import _create_paid, _post, payload
+    h, c, dealer = await _setup(client, admin_token, credit_value="500")
+    credit = await _purchase(client, h, c, dealer)
+
+    async def cash_and_carry():
+        return await _post(client, h, (await _create_paid(client, h, payload(
+            c, [gm_line(c)], dealer_id=dealer, business_model="Cash and Carry")))["id"])
+
+    cc = await cash_and_carry()
+    cancelled = await cash_and_carry()
+    r = await client.post(f"/api/purchases/{cancelled['id']}/cancel", headers=h, json={"reason": "Entered twice"})
+    assert r.status_code == 200, r.text
+    old = await cash_and_carry()
+    async with engine.begin() as conn:                      # as a purchase posted before the ledger
+        await conn.execute(text("UPDATE purchase_payments SET is_deleted=1 WHERE purchase_id=:i"), {"i": old["id"]})
+        await conn.execute(text("UPDATE purchases SET calc_version=NULL, bill_value_by='Net Weight & Value', "
+                                "business_model='Credit' WHERE id=:i"), {"i": old["id"]})
+    out = await _history(client, h, dealer)
+    rows = out["items"]
+    info = {r["source_id"]: r for r in rows if r["kind"] == "info"}
+    assert set(info) == {cc["id"], cancelled["id"], old["id"]}
+    assert info[cc["id"]]["operation_label"] == "Cash and Carry purchase (paid at purchase)"
+    assert info[cancelled["id"]]["operation_label"].startswith("Cancelled · Cash and Carry")
+    assert info[old["id"]]["operation_label"].startswith("Historical purchase")
+    assert D(info[cc["id"]]["info_paid"]) == D(info[cc["id"]]["info_amount"]) > 0
+    assert info[old["id"]]["info_paid"] == "0.00"
+    for r in info.values():
+        assert (r["value"], r["metal"], r["id"], r["narration"]) == ("0.00", "0.000", None, "No balance effect")
+        assert r["source_ref"] and r["key"] == f"P{r['source_id']}"
+    # Each information row carries the running balance of the row before it.
+    for prev, row in zip(rows, rows[1:]):
+        if row["kind"] == "info":
+            assert (row["running_value"], row["running_metal"]) == (prev["running_value"], prev["running_metal"])
+    assert rows.index(next(r for r in rows if r["source_id"] == credit["id"] and r["kind"] == "ledger")) \
+        < rows.index(info[cc["id"]])                                            # posting order
+    ledger_rows = [r for r in rows if r["kind"] == "ledger"]
+    assert D(out["credit_value"]) == sum((D(r["value"]) for r in ledger_rows if D(r["value"]) > 0), D(0))
+    assert D(out["debit_value"]) == sum((-D(r["value"]) for r in ledger_rows if D(r["value"]) < 0), D(0))
+    assert (out["closing_value"], out["closing_metal"]) == (out["current_value"], out["current_metal"]) \
+        == await _balance(client, h, dealer)
+    assert out["total"] == len(rows) == len(ledger_rows) + 3
+    async with engine.connect() as conn:                    # nothing was posted for them
+        n = (await conn.execute(text("SELECT count(*) FROM dealer_ledger_entries WHERE source_type='purchase' "
+                                     "AND source_id IN (:a, :b, :c)"),
+                                {"a": cc["id"], "b": cancelled["id"], "c": old["id"]})).scalar_one()
+    assert n == 0
+    # Filters: the Purchase type and a search on the Purchase ID include them; others do not.
+    typed = await _history(client, h, dealer, source_type="purchase")
+    assert {r["source_id"] for r in typed["items"] if r["kind"] == "info"} == set(info)
+    assert all(r["kind"] == "ledger" for r in (await _history(client, h, dealer, source_type="dealer_txn"))["items"])
+    found = await _history(client, h, dealer, search=cc["receipt_no"])
+    assert [r["key"] for r in found["items"]] == [f"P{cc['id']}"]
+    assert (found["debit_value"], found["credit_value"]) == ("0.00", "0.00")

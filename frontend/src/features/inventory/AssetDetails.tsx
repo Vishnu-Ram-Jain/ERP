@@ -11,7 +11,7 @@ import { useAuth } from "@/core/auth";
 import { salePriceText } from "./purchaseValue";
 
 /** "Sale Piece Price" on a Piece-line piece, "Sale Rate" elsewhere (Sales Stage 2). */
-const saleLabel = (p: Product) => (p.transaction_type === "piece" ? "Sale Piece Price" : "Sale Rate");
+const saleLabel = (p: Product) => (p.transaction_type === "piece" ? "Sale Piece Price" : "Sale Value");
 const saleText = (p: Product, money: (v: string) => string) =>
   p.sale_price === null || p.sale_price === undefined ? salePriceText(null) : `₹${money(p.sale_price)}`;
 

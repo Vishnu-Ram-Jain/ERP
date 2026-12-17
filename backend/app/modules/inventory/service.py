@@ -179,8 +179,9 @@ async def non_tag_errors(session: AsyncSession, data) -> dict[str, str]:
         errors["less_wt"] = "Less Wt cannot be negative (Net Wt cannot be more than Gross Wt)."
     elif gross is not None and gross > 0 and less > gross:
         errors["less_wt"] = "Less Wt cannot be more than Gross Wt (Net Wt cannot be negative)."
-    if not (data.sale_mc and data.sale_mc > 0):
-        errors["sale_mc"] = "Sale MC is required and must be greater than 0."
+    mc_error = charges.sale_mc_error(data.sale_mc, getattr(data, "sale_price", None))
+    if mc_error:
+        errors["sale_mc"] = mc_error
     if getattr(data, "sale_mc_type", None) and data.sale_mc_type not in charges.SALE_MC_TYPES:
         errors["sale_mc_type"] = "Sale MC Type must be /gm, /pcs or %."
     if getattr(data, "sale_wastage_type", "%") not in charges.SALE_WASTAGE_TYPES:

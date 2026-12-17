@@ -373,7 +373,14 @@ function EditDialog({ sale, onClose }: { sale: SaleDetail; onClose: () => void }
       const piece = await fetchSellable(tag);
       setAdded((a) => [...a, { piece, delivered: true, discount_type: "pct", discount_value: "" }]);
       setScan("");
-      // A Final Amount was agreed for the old items: it is entered again (ERP-DEV-070).
+      // Owner 2026-12-17 (item 4): an added tag sets the bill discount to No discount so the new
+      // totals show at once; another discount can be chosen again. A Final Amount agreed for the
+      // old items is entered again (ERP-DEV-070). A line-discount bill keeps its lines' discounts
+      // and the added line starts with none.
+      if (!lineBill && mode !== "none") {
+        setMode("none");
+        message.info("Discount set to No discount for the new totals; choose another discount if needed.");
+      }
       if (mode === "final") setFinalAmt(null);
       setRefunds([]); setSettlement(null);
     } catch (e) {

@@ -120,7 +120,7 @@ export function DealerProfilePage() {
             { key: "financials", label: "Credit / Debit", children: financials },
             { key: "invoice", label: "Purchase Invoice", children: <ComingSoon module="Purchase invoices" /> },
             { key: "approved", label: "Approved List", children: <ComingSoon module="Dealer approved list" /> },
-            { key: "txn", label: "Transactions", children: <DealerTransactionsTab dealerId={dl.id} shortCode={dl.short_code} /> },
+            { key: "txn", label: "Transactions", children: <DealerTransactionsTab key={dl.id} dealerId={dl.id} shortCode={dl.short_code} /> },
           ]}
         />
       </Card>

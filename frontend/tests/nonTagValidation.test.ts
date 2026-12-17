@@ -29,6 +29,10 @@ test("Sale MC is required and greater than zero on a direct entry (Phase 3)", ()
     assert.deepEqual(Object.keys(nonTagErrors({ ...valid, sale_mc: v })), ["sale_mc"], `sale_mc=${String(v)}`);
   }
   assert.deepEqual(nonTagErrors({ ...valid, sale_mc: 0.01 }), {});
+  // Owner 2026-12-17 (item 6): Sale MC 0 with a Sale Value > 0; never negative.
+  assert.deepEqual(nonTagErrors({ ...valid, sale_mc: 0, sale_price: 1500 }), {});
+  assert.deepEqual(Object.keys(nonTagErrors({ ...valid, sale_mc: -1, sale_price: 1500 })), ["sale_mc"]);
+  assert.deepEqual(Object.keys(nonTagErrors({ ...valid, sale_mc: 0, sale_price: 0 })), ["sale_mc"]);
 });
 
 test("Gross Wt must be present and greater than zero", () => {

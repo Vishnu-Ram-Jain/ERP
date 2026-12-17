@@ -3,7 +3,7 @@ from decimal import Decimal
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.common.money import Money
 
@@ -367,8 +367,9 @@ class TagItemInput(BaseModel):
     # that ``mc_type`` is the Sale MC Type when ``sale_mc_type`` is not sent (earlier clients).
     mc: Decimal = Field(default=Decimal("0"), ge=0)
     mc_type: Literal["/gm", "/pcs"] = "/gm"
-    # Sale MC (Phase 3, item 9): required, > 0, in the Sale MC Type (decision E).
-    sale_mc: Decimal = Field(gt=0, description="Sale MC of this piece (> 0), in sale_mc_type")
+    # Sale MC (Phase 3, item 9), in the Sale MC Type (decision E): never negative; > 0 unless
+    # a Sale Value > 0 is set (owner 2026-12-17, item 6; ``charges.sale_mc_error``).
+    sale_mc: Decimal = Field(default=Decimal("0"), ge=0, description="Sale MC of this piece, in sale_mc_type")
     sale_mc_type: Literal["/gm", "/pcs", "%"] | None = None
     # Sale Wastage and its type (decision E): used to price the piece at sale. Not sent:
     # the default of ERP-DEV-066 (``charges.default_sale_wastage``).
@@ -388,6 +389,14 @@ class TagItemInput(BaseModel):
     # No longer entered (decision G): ignored, the piece gets 0.
     hm_charge: Decimal = Field(default=Decimal("0"), ge=0)
     hm_tax_pct: Decimal = Field(default=Decimal("0"), ge=0, le=100)
+
+    @model_validator(mode="after")
+    def _sale_mc_rule(self):
+        from app.modules.inventory.charges import sale_mc_error
+        error = sale_mc_error(self.sale_mc, self.sale_price if self.sale_price is not None else self.piece_rate)
+        if error:
+            raise ValueError(error)
+        return self
 
 
 class TagRequest(BaseModel):

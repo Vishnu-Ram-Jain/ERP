@@ -2,7 +2,10 @@
  * Dealer Details -> Transactions: the dealer's ledger history (read-only). Every movement of the
  * balance (purchases, Dealer Transactions, dealer sale bills, Purchase Returns), reversals and
  * amendments included, in posting order. Running balances come from the complete ledger, so a
- * type filter, a search or a page never changes them.
+ * type filter, a search or a page never changes them. Purchases that never posted to the ledger
+ * (Cash and Carry, historical, and such purchases cancelled) are listed as information rows with no
+ * balance effect (owner 2026-12-17). The parent remounts this tab per dealer (key), so the list
+ * state never carries over from another dealer.
  */
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
@@ -16,9 +19,10 @@ import { dateRangeError } from "@/core/listFilters";
 import { activeFilterCount, DEFAULT_PAGE_SIZE, PAGE_SIZES, useListState } from "@/core/listState";
 import { fetchLedgerHistory, useLedgerHistory, type LedgerHistoryFilters, type LedgerHistoryRow } from "./api";
 import { balanceColor, balanceText } from "./balance";
-import { differentTransactionDate, documentLink, drCr, isReversal, LEDGER_SOURCE_OPTIONS, revisionText } from "./ledgerHistory";
+import { differentTransactionDate, documentLink, drCr, isInfoRow, isReversal, LEDGER_SOURCE_OPTIONS, revisionText } from "./ledgerHistory";
 
 const EMPTY: LedgerHistoryFilters = { date_from: "", date_to: "", source_type: null };
+const money = (v: string | null | undefined) => Number(v ?? 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const d = (v: string | null) => (v ? dayjs(v).format("DD-MM-YYYY") : "—");
 
 function Balance({ value, metal }: { value: string; metal: string }) {
@@ -75,10 +79,13 @@ export function DealerTransactionsTab({ dealerId, shortCode }: { dealerId: numbe
         <div style={isReversal(r) ? { color: "#64748b" } : undefined}>
           {r.operation_label}
           {isReversal(r) && <Tag style={{ marginLeft: 6 }}>Reversal</Tag>}
+          {isInfoRow(r) && <Tag color="blue" style={{ marginLeft: 6 }}>No balance effect</Tag>}
+          {isInfoRow(r) && <div style={{ fontSize: 12, color: "#94a3b8" }}>Net Payable ₹{money(r.info_amount)} · Paid at purchase ₹{money(r.info_paid)}</div>}
           {revisionText(r.source_type, r.amendment_no) && <div style={{ fontSize: 12, color: "#94a3b8" }}>{revisionText(r.source_type, r.amendment_no)}</div>}
         </div>
       ),
-      exportValue: (r) => r.operation_label + (isReversal(r) ? " (reversal)" : ""),
+      exportValue: (r) => r.operation_label + (isReversal(r) ? " (reversal)" : "")
+        + (isInfoRow(r) ? ` (no balance effect; Net Payable ${money(r.info_amount)}, paid ${money(r.info_paid)})` : ""),
     },
     { key: "dr_value", title: "Dr (₹)", align: "right", render: (r) => drCr(r.value, 2).dr, exportValue: (r) => drCr(r.value, 2).dr, excel: { kind: "money", value: (r) => (Number(r.value) < 0 ? -Number(r.value) : null) } },
     { key: "cr_value", title: "Cr (₹)", align: "right", render: (r) => drCr(r.value, 2).cr, exportValue: (r) => drCr(r.value, 2).cr, excel: { kind: "money", value: (r) => (Number(r.value) > 0 ? Number(r.value) : null) } },
@@ -94,7 +101,7 @@ export function DealerTransactionsTab({ dealerId, shortCode }: { dealerId: numbe
     <div>
       <Alert type="info" showIcon style={{ marginBottom: 12 }}
         message="Every movement of this dealer's balance, in the order it was posted. Balances always include every entry, whatever the filters or page."
-        description="Opening balance = the Dealer Master Credit / Debit. Purchases entered before ledger tracking started never posted here: their effect is inside that opening balance." />
+        description="Opening balance = the Dealer Master Credit / Debit. Cash and Carry purchases (paid at purchase) and purchases entered before ledger tracking started never post to the ledger: they are listed for information with no balance effect." />
       <SummaryStrip title="Balances" items={[
         { label: "Opening (Dealer Master)", value: data ? <Balance value={data.opening_value} metal={data.opening_metal} /> : "—" },
         ...(periodShown ? [{ label: "Brought forward", value: data ? <Balance value={data.brought_forward_value} metal={data.brought_forward_metal} /> : "—" }] : []),
@@ -105,7 +112,7 @@ export function DealerTransactionsTab({ dealerId, shortCode }: { dealerId: numbe
       ]} />
       <div style={{ marginTop: 12 }}>
         <DataTable<LedgerHistoryRow>
-          rowKey="id"
+          rowKey="key"
           columns={columns}
           data={data?.items ?? []}
           loading={isFetching}
@@ -119,12 +126,12 @@ export function DealerTransactionsTab({ dealerId, shortCode }: { dealerId: numbe
           pageSizes={PAGE_SIZES}
           hiddenColumns={list.hidden}
           onHiddenColumnsChange={list.setHidden}
-          emptyText={<Typography.Text type="secondary">No ledger entries{activeFilterCount(list.filters) || list.search ? " match the filters" : " yet"}.</Typography.Text>}
+          emptyText={<Typography.Text type="secondary">No entries{activeFilterCount(list.filters) || list.search ? " match the filters" : " yet"}.</Typography.Text>}
           excel={{
             module: `Dealer Transactions ${shortCode}`,
             fetchAll: async (onProgress) => {
               const { fetchAllRows } = await import("@/core/listExport");
-              return fetchAllRows((page, pageSize) => fetchLedgerHistory(dealerId, { ...q, page, pageSize }), (r) => r.id, { onProgress });
+              return fetchAllRows((page, pageSize) => fetchLedgerHistory(dealerId, { ...q, page, pageSize }), (r) => r.key, { onProgress });
             },
           }}
           filterPanel={{

@@ -63,9 +63,9 @@ export function priceLine(p: PieceLike, silverRate: string | null | undefined): 
   if (fixed > 0) return { ok: true, price: { pricing: "fixed", lineRate: null, wastageMg: 0, metal: 0, mc: 0, saleValue: fixed } };
   if (p.transaction_type === "piece") return { ok: false, error: `${p.tag_number}: its Sale Piece Price is not set.` };
   const purity = milli(p.purity);
-  if (!(purity > 0)) return { ok: false, error: `${p.tag_number}: it has no purity; set a Sale Rate or the purity.` };
+  if (!(purity > 0)) return { ok: false, error: `${p.tag_number}: it has no purity; set a Sale Value or the purity.` };
   const net = mg(p.net_wt);
-  if (!(net > 0)) return { ok: false, error: `${p.tag_number}: its Net Wt is 0; set a Sale Rate.` };
+  if (!(net > 0)) return { ok: false, error: `${p.tag_number}: its Net Wt is 0; set a Sale Value.` };
   const rate = paise(silverRate);
   if (!(rate > 0)) return { ok: false, error: `${p.tag_number}: enter the Silver Rate; this piece is priced from it.` };
   // ERP-DEV-068 (mirror of backend pricing.price_line): purity points. Only % wastages add
