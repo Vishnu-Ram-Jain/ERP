@@ -38,6 +38,12 @@ export function differentTransactionDate(posting: string, transaction: string | 
   return transaction && transaction !== posting ? transaction : null;
 }
 
+/** A purchase with no ledger posting (Cash and Carry, historical, or such a purchase cancelled),
+ *  listed for information only: no Dr / Cr, the running balance is unchanged. */
+export function isInfoRow(row: { kind: string }): boolean {
+  return row.kind === "info";
+}
+
 /** A reversal entry (it cancels an earlier entry out). */
 export function isReversal(row: { reverses_id: number | null }): boolean {
   return row.reverses_id != null;

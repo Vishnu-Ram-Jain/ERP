@@ -185,3 +185,7 @@ export function oldestFirst(direction: Direction, rows: OutstandingLike[], value
   }
   return { settles: out, leftValue: formatPaise(v), leftMetal: formatMg(m) };
 }
+
+/** The purchase of an Outstanding row, opened read-only in a new tab (owner 2026-12-17, item 5):
+ *  the purchase page in view mode, even for users who may amend or cancel it. */
+export const purchaseViewLink = (purchaseId: number) => `/dealers-purchase/${purchaseId}/edit?view=1`;

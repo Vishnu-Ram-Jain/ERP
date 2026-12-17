@@ -170,7 +170,9 @@ export async function suggestDealerContacts(q: string, signal: AbortSignal): Pro
 
 // ------------------------------------------------------------------ Transactions tab (ledger history)
 export interface LedgerHistoryRow {
-  id: number;
+  key: string;                    // "L<entry id>", or "P<purchase id>" for an information row
+  kind: "ledger" | "info";
+  id: number | null;              // ledger entry id; null for an information row
   posting_date: string;
   transaction_date: string | null;
   source_type: string;
@@ -188,6 +190,9 @@ export interface LedgerHistoryRow {
   narration: string;
   actor_name: string;
   created_at: string;
+  // Information rows only (a purchase with no ledger posting): its Net Payable and the money paid.
+  info_amount?: string | null;
+  info_paid?: string | null;
 }
 
 export interface LedgerHistory {

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import {
   Alert, App, Button, Card, Col, ConfigProvider, DatePicker, Divider, Input, InputNumber,
   Radio, Row, Select, Space, Spin, Switch, Table, Tag, Tooltip, Typography,
@@ -158,9 +158,13 @@ export function PurchaseFormPage() {
   // new | draft (freely editable) | amend (posted, authorised) | view (posted & locked, or cancelled)
   const isPosted = existing?.status === "posted";
   const isCancelled = existing?.status === "cancelled";
+  // ?view=1 (owner 2026-12-17, item 5): opened from another screen to look at, read-only, even
+  // for users who may amend or cancel it.
+  const [params] = useSearchParams();
+  const viewOnly = params.get("view") === "1";
   const mode: "new" | "draft" | "amend" | "view" =
     !isEdit ? "new"
-      : isCancelled ? "view"
+      : isCancelled || viewOnly ? "view"
         : isPosted ? (can("purchase:amend") ? "amend" : "view") : "draft";
   const readOnly = mode === "view";
 
@@ -243,7 +247,7 @@ export function PurchaseFormPage() {
     setRemark(existing.remark);
     // A purchase recorded with a single Payment Mode before split payments opens (when it
     // can be edited) with that mode pre-filled for the full Net Payable, to be checked.
-    const editable = existing.status === "draft" || (existing.status === "posted" && can("purchase:amend"));
+    const editable = !viewOnly && (existing.status === "draft" || (existing.status === "posted" && can("purchase:amend")));
     setPayments(initialPayments(existing.payments ?? [], editable ? existing.recorded_payment_mode : null,
       n(existing.pay_amount)).map(payRow));
     setTdsApplicable(n(existing.tds_applicable_amt)); setTdsSlab(n(existing.tds_slab_pct));
@@ -1065,7 +1069,7 @@ export function PurchaseFormPage() {
         {mode === "amend" && (
           <Button type="primary" icon={<SaveOutlined />} loading={amend.isPending} onClick={saveAmendment}>Save Amendment</Button>
         )}
-        {isPosted && existing && can("purchase:cancel") && (
+        {isPosted && existing && !viewOnly && can("purchase:cancel") && (
           <Button danger icon={<CloseCircleOutlined />} loading={cancel.isPending}
             onClick={() => confirmCancelPurchase({ modal, message }, cancel, existing)}>
             Cancel Purchase

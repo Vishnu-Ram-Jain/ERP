@@ -16,7 +16,7 @@ import {
 } from "./api";
 import { DIRECTION_LABEL, confirmCancelTxn } from "./DealerTransactionListPage";
 import {
-  EMPTY_SETTLE, formatMg, formatPaise, isEmpty, mg, needed, newMetalRow, oldestFirst, paise, pureOf, rowProblem, settleable,
+  EMPTY_SETTLE, formatMg, formatPaise, isEmpty, mg, needed, newMetalRow, oldestFirst, paise, pureOf, purchaseViewLink, rowProblem, settleable,
   type Direction, type Settle,
 } from "./settlementRules";
 
@@ -35,14 +35,17 @@ const sourceTag = (target: string) => <Tag color={SOURCE[target]?.[1]} style={{ 
 const rupees = (v: string | null | undefined) => `₹${Number(v ?? 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
 /** What identifies a liability row: its source, reference and (sale bills) the bill's figures. */
-function liability(r: OutstandingRow) {
+function liability(r: OutstandingRow, canOpenPurchase: boolean) {
   const returned = Number(r.returned_value ?? 0) || Number(r.returned_metal ?? 0)
     ? ` · Returned ${rupees(String(-Number(r.returned_value ?? 0)))} / ${wt(-Number(r.returned_metal ?? 0))} g` : "";
   const sub = r.target === "purchase" ? `${d(r.date)} · ${r.txn_adjust_type}${returned}`
     : r.target === "sale" ? `Bill ${d(r.date)} · Due ${d(r.due_date ?? null)} · Net Payable ${rupees(r.net_payable)} · Paid ${rupees(r.paid)}`
       : r.target === "purchase_return" ? `Return ${d(r.date)} · owed by the dealer on the note`
         : "Dealer master";
-  return <div><Space size={6}>{sourceTag(r.target)}<span>{r.ref}</span></Space><div style={{ color: "#94a3b8", fontSize: 12 }}>{sub}</div></div>;
+  const ref = r.target === "purchase" && r.purchase_id && canOpenPurchase
+    ? <a href={purchaseViewLink(r.purchase_id)} target="_blank" rel="noopener noreferrer" title="Open the purchase in a new tab (read-only)">{r.ref}</a>
+    : <span>{r.ref}</span>;
+  return <div><Space size={6}>{sourceTag(r.target)}{ref}</Space><div style={{ color: "#94a3b8", fontSize: 12 }}>{sub}</div></div>;
 }
 const L = ({ children }: { children: React.ReactNode }) => <div style={{ fontSize: 12, color: "#64748b", marginBottom: 4 }}>{children}</div>;
 
@@ -217,7 +220,7 @@ function TxnForm({ txn }: { txn?: DealerTxnDetail }) {
       onChange={(v) => setSettle(r.key, field, v == null ? "" : String(v))} />
   );
   const columns = [
-    { title: "Liability", key: "ref", render: (_: unknown, r: OutstandingRow) => liability(r) },
+    { title: "Liability", key: "ref", render: (_: unknown, r: OutstandingRow) => liability(r, can("purchase:read")) },
     { title: "Original", key: "orig", render: (_: unknown, r: OutstandingRow) => <div>{balanceText(r.original_value, "value")}<br />{balanceText(r.original_metal, "metal")}</div> },
     { title: "Settled (by transactions)", key: "set", render: (_: unknown, r: OutstandingRow) => <div>{balanceText(String(-Number(r.settled_value)), "value").replace(/ (Cr|Dr)$/, "")}<br />{balanceText(String(-Number(r.settled_metal)), "metal").replace(/ (Cr|Dr)$/, "")}</div> },
     { title: "Remaining", key: "rem", render: (_: unknown, r: OutstandingRow) => <div style={{ fontWeight: 600 }}><span style={{ color: balanceColor(r.remaining_value) }}>{balanceText(r.remaining_value, "value")}</span><br /><span style={{ color: balanceColor(r.remaining_metal) }}>{balanceText(r.remaining_metal, "metal")}</span></div> },

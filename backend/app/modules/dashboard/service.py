@@ -13,11 +13,16 @@ from app.common.money import money
 from app.core.exceptions import ValidationError
 from app.modules.dealer_transactions.guards import active_join as dt_active_join
 from app.modules.dealer_transactions.models import SALE as DT_SALE
+from app.modules.dealer_transactions.models import ACTIVE as DT_ACTIVE
+from app.modules.dealer_transactions.models import MONEY as DT_MONEY
+from app.modules.dealer_transactions.models import PAY as DT_PAY
+from app.modules.dealer_transactions.models import RECEIVE as DT_RECEIVE
 from app.modules.dealer_transactions.models import DealerTransaction
+from app.modules.dealer_transactions.models import DealerTransactionExchange
 from app.modules.dealer_transactions.models import DealerTransactionAllocation as DTA
 from app.modules.dashboard.schemas import (
-    DashboardSummary, ExchangeSummary, MarkupSummary, ProductRow, PurchaseDay, PurchaseGroup, PurchaseSummary,
-    RatePoint, RateTrend, SalesSummary, StockSummary,
+    DashboardSummary, ExchangeSummary, MarkupSummary, ModeRow, PaymentsByMode, ProductRow, PurchaseDay,
+    PurchaseGroup, PurchaseSummary, RatePoint, RateTrend, SalesSummary, StockSummary
 )
 from app.modules.inventory.models import Product
 from app.modules.inventory.service import STATUS_IN_STOCK, STATUS_REVERSED, STATUS_VOIDED, can_view_cost
@@ -25,11 +30,12 @@ from app.modules.metal_rates import service as rates
 from app.modules.metal_rates.models import DailyRate
 from app.modules.purchases.models import STATUS_POSTED, Purchase
 from app.modules.purchases.pricing import CASH_AND_CARRY
+from app.modules.purchases.pricing import PAYMENT_MODES as DT_PAYMENT_MODES
 from app.modules.sales.models import (
     ACTIVE as SALE_ACTIVE, EXCESS_CASH, EXCESS_CREDIT, K_PAYMENT, K_REFUND, OS_RECEIVED, OS_RESTOCKED, OldSilverItem, Sale,
     SaleEvent, SaleItem, SalePayment,
 )
-from app.modules.sales.service import CUSTOMER_BALANCE
+from app.modules.sales.service import CUSTOMER_BALANCE, MONEY_MODES
 
 MAX_PERIOD_DAYS = 366
 TREND_DAYS = 30
@@ -200,6 +206,49 @@ async def _dealer_sale_money(session: AsyncSession, date_from: dt.date, date_to:
     return money(v)
 
 
+def _mode_rows(sums: dict[str, tuple], modes: tuple[str, ...]) -> tuple[list[ModeRow], ModeRow]:
+    """One row per mode (the usual modes always, any other mode found after them) and a total."""
+    rows = []
+    for mode in [*modes, *sorted(set(sums) - set(modes))]:
+        got, paid = (money(v) for v in sums.get(mode, (0, 0)))
+        rows.append(ModeRow(mode=mode, received=got, paid=paid, net=money(got - paid)))
+    got = money(sum((r.received for r in rows), _ZERO))
+    paid = money(sum((r.paid for r in rows), _ZERO))
+    return rows, ModeRow(mode="Total", received=got, paid=paid, net=money(got - paid))
+
+
+async def _payments_by_mode(session: AsyncSession, date_from: dt.date, date_to: dt.date,
+                            can_sales: bool, can_dealer: bool) -> PaymentsByMode | None:
+    """Grouped queries only; see ``PaymentsByMode``."""
+    out = PaymentsByMode()
+    if can_sales:
+        rows = (await session.execute(
+            select(SalePayment.mode,
+                   func.coalesce(func.sum(case((SalePayment.kind == K_PAYMENT, SalePayment.amount), else_=0)), 0),
+                   func.coalesce(func.sum(case((SalePayment.kind == K_REFUND, SalePayment.amount), else_=0)), 0))
+            .join(SaleEvent, SalePayment.event_id == SaleEvent.id).join(Sale, SalePayment.sale_id == Sale.id)
+            .where(Sale.is_deleted.is_(False), SalePayment.mode != CUSTOMER_BALANCE,
+                   SalePayment.kind.in_((K_PAYMENT, K_REFUND)),
+                   SaleEvent.event_date >= date_from, SaleEvent.event_date <= date_to)
+            .group_by(SalePayment.mode))).all()
+        out.sales, out.sales_total = _mode_rows({m: (g, p) for m, g, p in rows}, MONEY_MODES)
+    if can_dealer:
+        X = DealerTransactionExchange
+        rows = (await session.execute(
+            select(X.mode,
+                   func.coalesce(func.sum(case((DealerTransaction.direction == DT_RECEIVE, X.amount), else_=0)), 0),
+                   func.coalesce(func.sum(case((DealerTransaction.direction == DT_PAY, X.amount), else_=0)), 0))
+            .join(DealerTransaction, and_(X.transaction_id == DealerTransaction.id,
+                                          X.version == DealerTransaction.version))
+            .where(X.kind == DT_MONEY, DealerTransaction.status == DT_ACTIVE,
+                   DealerTransaction.is_deleted.is_(False),
+                   DealerTransaction.txn_date >= date_from, DealerTransaction.txn_date <= date_to)
+            .group_by(X.mode))).all()
+        out.dealer_transactions, out.dealer_transactions_total = _mode_rows(
+            {m: (g, p) for m, g, p in rows}, DT_PAYMENT_MODES)
+    return out if (can_sales or can_dealer) else None
+
+
 async def _exchange(session: AsyncSession, date_from: dt.date, date_to: dt.date) -> ExchangeSummary:
     bills = and_(Sale.is_deleted.is_(False), Sale.status == SALE_ACTIVE,
                  Sale.bill_date >= date_from, Sale.bill_date <= date_to)
@@ -278,4 +327,6 @@ async def get_summary(session: AsyncSession, codes: set[str], date_from: dt.date
         rate_trend=await _rate_trend(session, today) if can_rates else None,
         sales=await _sales(session, date_from, date_to) if can_sales else None,
         exchange=await _exchange(session, date_from, date_to) if can_sales else None,
+        payments_by_mode=await _payments_by_mode(session, date_from, date_to, can_sales,
+                                                 _has(codes, "dealer_transaction:read")),
     )

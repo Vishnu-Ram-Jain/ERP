@@ -7,7 +7,9 @@
  *  * Less Wt may not be negative or more than Gross Wt (Net Wt = Gross - Less stays
  *    between 0 and Gross Wt).
  *  * Dealer and Product Label are optional.
+ *  * Sale MC: never negative; > 0, or 0 when a Sale Value > 0 is set (tagRows.saleMcProblem).
  */
+import { saleMcProblem } from "./tagRows.ts";
 
 export const NON_TAG_REQUIRED: ReadonlyArray<readonly [field: string, label: string]> = [
   ["product_type_id", "Product Type"],
@@ -42,11 +44,11 @@ export function nonTagErrors(values: Record<string, unknown>): Record<string, st
   if (g) errors.gross_wt = g;
   const l = lessWtError(values.less_wt, values.gross_wt);
   if (l) errors.less_wt = l;
-  // Phase 3 (2026-12-09): Sale MC is required and > 0 on a new direct entry (server: same rule).
-  const sale = Number(values.sale_mc);
-  if (values.sale_mc === null || values.sale_mc === undefined || values.sale_mc === "" || !(sale > 0)) {
-    errors.sale_mc = "Sale MC is required and must be greater than 0.";
-  }
+  // Phase 3 (2026-12-09) and owner 2026-12-17 (item 6): Sale MC is never negative and is > 0,
+  // except 0 when a Sale Value > 0 is set (server: charges.sale_mc_error).
+  const blank = values.sale_mc === null || values.sale_mc === undefined || values.sale_mc === "";
+  const mcProblem = saleMcProblem(blank ? null : Number(values.sale_mc), values.sale_price as number | string | null | undefined);
+  if (mcProblem) errors.sale_mc = mcProblem;
   return errors;
 }
 

@@ -139,7 +139,7 @@ export function InventoryListPage() {
     { key: "pcs", title: "Pcs", dataIndex: "pcs", align: "right", excel: { kind: "int" } },
     { key: "pcs_rate", title: "Pcs Rate", align: "right", render: (r) => Number(r.pcs_rate).toLocaleString("en-IN"), exportValue: (r) => r.pcs_rate, excel: { kind: "money" } },
     // Sales Stage 2: Sale Rate (weight piece; 0 = priced at sale) / Sale Piece Price (Piece line).
-    { key: "sale_price", title: "Sale Rate / Price", align: "right", render: (r) => (r.sale_price == null ? salePriceText(null) : inr(r.sale_price)),
+    { key: "sale_price", title: "Sale Value / Price", align: "right", render: (r) => (r.sale_price == null ? salePriceText(null) : inr(r.sale_price)),
       exportValue: (r) => r.sale_price ?? salePriceText(null), excel: { kind: "money" } },
     // Internal cost: only for sale:view_cost (the server sends null to everyone else).
     ...(can("sale:view_cost") ? [{ key: "purchase_value", title: "Purchase Value", align: "right" as const,

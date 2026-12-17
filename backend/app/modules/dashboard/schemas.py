@@ -136,6 +136,30 @@ class ExchangeSummary(BaseModel):
     own_product_value: Decimal = Decimal("0.00")
 
 
+class ModeRow(BaseModel):
+    mode: str
+    received: Decimal              # money in
+    paid: Decimal                  # money out: refunds (sales) or paid to dealers
+    net: Decimal                   # received - paid
+
+
+class PaymentsByMode(BaseModel):
+    """Actual money by payment mode in the period (owner 2026-12-17, item 3), by the date the
+    money moved. Customer Balance, old silver exchange (its value and any excess paid out,
+    reported on the Exchange card) and metal are not money and are never counted.
+
+    * ``sales`` (sale:read): ``sale_payments`` on any bill by event date: received = payments,
+      paid = refunds. The total received + ``SalesSummary.dealer_txn_received`` equals
+      ``SalesSummary.received``, and the total paid equals ``SalesSummary.refunded``.
+    * ``dealer_transactions`` (dealer_transaction:read): the money rows of every active Dealer
+      Transaction (current version) by transaction date: received = Receive, paid = Pay. Money
+      received for dealer sale bills is counted here, not in ``sales``."""
+    sales: list[ModeRow] | None = None
+    sales_total: ModeRow | None = None
+    dealer_transactions: list[ModeRow] | None = None
+    dealer_transactions_total: ModeRow | None = None
+
+
 class DashboardSummary(BaseModel):
     date_from: dt.date
     date_to: dt.date
@@ -147,3 +171,4 @@ class DashboardSummary(BaseModel):
     rate_trend: RateTrend | None
     sales: SalesSummary | None = None          # sale:read
     exchange: ExchangeSummary | None = None    # sale:read
+    payments_by_mode: PaymentsByMode | None = None   # sale:read and / or dealer_transaction:read

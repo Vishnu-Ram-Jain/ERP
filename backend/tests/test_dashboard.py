@@ -193,3 +193,39 @@ async def test_sections_follow_permissions(client, admin_token):
     nobody = await _summary(client, await employee([]))
     assert all(nobody[k] is None for k in ("purchases", "stock", "markup", "rate_trend", "rates_today"))
     assert (await client.get("/api/dashboard/summary", params={"date_from": _today(), "date_to": _today()})).status_code == 401
+
+
+async def test_payments_by_mode_counts_dealer_transaction_money_in_and_out(client, admin_token):
+    """Owner 2026-12-17 (item 3): the money rows of active Dealer Transactions (current version)
+    by transaction date: Receive in, Pay out. Metal is never counted; a cancelled transaction
+    counts nothing; it needs dealer_transaction:read."""
+    from tests.test_dealer_ledger import _dealer
+    from tests.test_dealer_transactions import URL, _save, cash, metal, opening
+    h = _h(admin_token)
+    owed = await _dealer(client, h, credit_value="1000", credit_metal="5")
+    owes = await _dealer(client, h, debit_value="800")
+
+    def by_mode(body):
+        return {r["mode"]: r for r in body["payments_by_mode"]["dealer_transactions"]}
+
+    before = await _summary(client, h)
+    await _save(client, h, owed, [opening(value_by_money="300", metal_by_metal="2")],
+                payments=[cash(200), cash(100, "UPI")], metals=[metal("2", "100")])
+    await _save(client, h, owes, [opening(value_by_money="250")], direction="receive",
+                payments=[cash(250, "Bank Transfer")])
+    gone = await _save(client, h, owes, [opening(value_by_money="50")], direction="receive", payments=[cash(50)])
+    r = await client.post(f"{URL}/{gone['id']}/cancel", headers=h, json={"version": 1, "reason": "Entered twice"})
+    assert r.status_code == 200, r.text
+    after = await _summary(client, h)
+    b, a = by_mode(before), by_mode(after)
+    D = Decimal
+    for name, got, paid in (("Cash", "0", "200"), ("UPI", "0", "100"), ("Bank Transfer", "250", "0"), ("Cheque", "0", "0")):
+        assert (D(a[name]["received"]) - D(b[name]["received"]), D(a[name]["paid"]) - D(b[name]["paid"])) == (
+            D(got), D(paid)), name
+        assert D(a[name]["net"]) == D(a[name]["received"]) - D(a[name]["paid"])
+    total = after["payments_by_mode"]["dealer_transactions_total"]
+    assert D(total["received"]) == sum((D(r["received"]) for r in a.values()), D(0))
+    assert D(total["paid"]) == sum((D(r["paid"]) for r in a.values()), D(0))
+    # Another period does not count them.
+    old = await _summary(client, h, "2020-01-01", "2020-01-01")
+    assert old["payments_by_mode"]["dealer_transactions_total"]["received"] == "0.00"

@@ -50,6 +50,16 @@ export interface ExchangeSummary {
   by_product: ProductRow[];
 }
 
+/** Money of one payment mode in the period (owner 2026-12-17, item 3). */
+export interface ModeRow { mode: string; received: string; paid: string; net: string }
+
+export interface PaymentsByMode {
+  sales: ModeRow[] | null;                       // received = payments, paid = refunds
+  sales_total: ModeRow | null;
+  dealer_transactions: ModeRow[] | null;         // received = Receive, paid = Pay
+  dealer_transactions_total: ModeRow | null;
+}
+
 export interface DashboardSummary {
   date_from: string;
   date_to: string;
@@ -83,6 +93,7 @@ export interface DashboardSummary {
   } | null;
   sales: SalesSummary | null;
   exchange: ExchangeSummary | null;
+  payments_by_mode?: PaymentsByMode | null;
 }
 
 export function useDashboardSummary(range: { from: string; to: string } | null) {

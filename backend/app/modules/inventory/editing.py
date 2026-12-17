@@ -327,12 +327,13 @@ async def edit_product(session: AsyncSession, product_id: int, body: ProductEdit
                 errors.setdefault("purity_id", "Purity is required.")
             if not (values["gross_wt"] and values["gross_wt"] > 0):
                 errors.setdefault("gross_wt", "Gross Wt is required and must be greater than 0.")
-            if not (values["sale_mc"] and values["sale_mc"] > 0):
-                errors.setdefault("sale_mc", "Sale MC is required and must be greater than 0.")
+            mc_error = charges.sale_mc_error(values["sale_mc"], values.get("sale_price"))
+            if mc_error:
+                errors.setdefault("sale_mc", mc_error)
         if kind == "piece" and "sale_price" in given and not (values["sale_price"] and values["sale_price"] > 0):
             errors.setdefault("sale_price", "Sale Piece Price must be greater than 0.")
     if kind != "piece" and "sale_price" in given and values["sale_price"] is None:
-        errors.setdefault("sale_price", "Enter a Sale Rate (0 = priced at sale).")
+        errors.setdefault("sale_price", "Enter a Sale Value (0 = priced at sale).")
     raise_field_errors(errors, "Cannot save this edit: ")
 
     # Recalculate, with the rules the asset was created with.

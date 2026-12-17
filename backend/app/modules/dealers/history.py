@@ -7,14 +7,18 @@ dealer master opening, whatever the type filter, search or page: a filter hides 
 movements. The posting date is the business date the entry was recorded; the transaction date
 (``entry_date``) is the document's own date and is shown when it differs.
 
-Purchases posted before the ledger existed (``calc_version`` NULL) never entered it: their
-effect is inside the dealer master opening balance. Nothing here writes or recalculates.
+Information rows (owner 2026-12-17): the dealer's purchases that never posted to the ledger
+(Cash and Carry, paid at purchase; historical purchases from before the ledger, whose effect is
+inside the opening balance; and such purchases later cancelled) are listed at their posting time
+with "no balance effect". They carry no Dr / Cr, never change a running balance, a total, the
+brought forward, the closing or the Current Balance, and nothing is posted for them. Nothing here
+writes or recalculates.
 """
 import datetime as dt
 from decimal import ROUND_HALF_UP, Decimal
 
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.dates import business_tz
@@ -23,9 +27,15 @@ from app.common.money import money
 from app.core.exceptions import ValidationError
 from app.modules.dealers import ledger
 from app.modules.dealers.service import get_dealer
+from app.modules.purchases.models import STATUS_CANCELLED, STATUS_POSTED, Purchase, PurchasePayment
 
 _ZERO = Decimal("0")
 _WT_Q = Decimal("0.001")
+_W0 = Decimal("0.000")
+_M0 = Decimal("0.00")
+LEDGER = "ledger"
+INFO = "info"
+CASH_AND_CARRY = "Cash and Carry"
 
 SOURCE_LABELS = {
     "purchase": "Purchase",
@@ -60,7 +70,9 @@ OPERATION_LABELS = {
 
 
 class LedgerHistoryEntry(BaseModel):
-    id: int
+    key: str                      # "L<entry id>" or "P<purchase id>" (information row)
+    kind: str                     # ledger | info
+    id: int | None                # ledger entry id; None for an information row
     posting_date: dt.date
     transaction_date: dt.date | None
     source_type: str
@@ -78,6 +90,9 @@ class LedgerHistoryEntry(BaseModel):
     narration: str
     actor_name: str
     created_at: dt.datetime
+    # Information rows only: the purchase's Net Payable and the money paid at purchase.
+    info_amount: Decimal | None = None
+    info_paid: Decimal | None = None
 
 
 class LedgerHistory(BaseModel):
@@ -88,7 +103,7 @@ class LedgerHistory(BaseModel):
     # The balance before the period (opening + every entry posted before From Date).
     brought_forward_value: Decimal
     brought_forward_metal: Decimal
-    # Movements of the rows that match the filters (all pages), as positive Dr / Cr.
+    # Movements of the ledger rows that match the filters (all pages), as positive Dr / Cr.
     debit_value: Decimal
     credit_value: Decimal
     debit_metal: Decimal
@@ -125,6 +140,33 @@ def posting_date(created_at: dt.datetime) -> dt.date:
     return created_at.astimezone(business_tz()).date()
 
 
+def _aware(ts: dt.datetime) -> dt.datetime:
+    return ts if ts.tzinfo else ts.replace(tzinfo=dt.timezone.utc)
+
+
+def info_label(business_model: str, calc_version: int | None, status: str) -> str:
+    if calc_version is None:
+        label = "Historical purchase (before ledger tracking; inside the opening balance)"
+    elif business_model == CASH_AND_CARRY:
+        label = "Cash and Carry purchase (paid at purchase)"
+    else:
+        label = "Purchase with no ledger posting"
+    return f"Cancelled · {label}" if status == STATUS_CANCELLED else label
+
+
+async def _unposted_purchases(session: AsyncSession, dealer_id: int):
+    """The dealer's posted or cancelled purchases with no ledger entry for this dealer."""
+    E = ledger.DealerLedgerEntry
+    posted = select(E.source_id).where(E.dealer_id == dealer_id, E.source_type == ledger.SOURCE_PURCHASE)
+    return (await session.execute(
+        select(Purchase.id, Purchase.receipt_no, Purchase.status, Purchase.business_model, Purchase.calc_version,
+               Purchase.pay_amount, Purchase.transaction_date, Purchase.posted_at, Purchase.created_at,
+               Purchase.posted_by)
+        .where(Purchase.dealer_id == dealer_id, Purchase.is_deleted.is_(False),
+               Purchase.status.in_((STATUS_POSTED, STATUS_CANCELLED)), Purchase.id.not_in(posted))
+        .order_by(Purchase.id))).all()
+
+
 async def history(session: AsyncSession, dealer_id: int, q: LedgerHistoryParams) -> LedgerHistory:
     from app.modules.sales.service import user_names  # shared actor-name lookup
 
@@ -141,31 +183,52 @@ async def history(session: AsyncSession, dealer_id: int, q: LedgerHistoryParams)
     rows = (await session.execute(
         select(E.id, E.value, E.metal, E.created_at, E.source_type, E.source_ref, E.narration)
         .where(E.dealer_id == dealer_id).order_by(E.id))).all()
+    infos = sorted(await _unposted_purchases(session, dealer_id),
+                   key=lambda p: (_aware(p.posted_at or p.created_at), p.id))
     ov, om = ledger.opening_of(dealer)
     ov, om = money(ov), _w3(om)
     run_v, run_m = ov, om
     bf_v, bf_m = ov, om
     close_v, close_m = ov, om
-    running: dict[int, tuple[Decimal, Decimal]] = {}
-    matched: list[int] = []
+    running: dict[str, tuple[Decimal, Decimal]] = {}
+    matched: list[str] = []
     dr_v = cr_v = dr_m = cr_m = _ZERO
     needle = (q.search or "").strip().lower()
+
+    def in_period(day: dt.date) -> bool:
+        return not ((q.date_from and day < q.date_from) or (q.date_to and day > q.date_to))
+
+    def wanted(source_type: str, ref: str, narration: str) -> bool:
+        if q.source_type and source_type != q.source_type:
+            return False
+        return not needle or needle in (ref or "").lower() or needle in (narration or "").lower()
+
+    def emit_infos(before: dt.datetime | None) -> None:
+        """Information rows posted before ``before`` (all that remain when None)."""
+        while infos and (before is None or _aware(infos[0].posted_at or infos[0].created_at) < _aware(before)):
+            p = infos.pop(0)
+            key = f"P{p.id}"
+            running[key] = (run_v, run_m)
+            label = info_label(p.business_model, p.calc_version, p.status)
+            if in_period(posting_date(p.posted_at or p.created_at)) and wanted("purchase", p.receipt_no or "", label):
+                matched.append(key)
+            info_rows[key] = (p, label)
+
+    info_rows: dict[str, tuple] = {}
     for r in rows:
+        emit_infos(r.created_at)
         v, m = money(r.value), _w3(r.metal)
         run_v, run_m = money(run_v + v), _w3(run_m + m)
-        running[r.id] = (run_v, run_m)
+        key = f"L{r.id}"
+        running[key] = (run_v, run_m)
         day = posting_date(r.created_at)
         if q.date_from and day < q.date_from:
             bf_v, bf_m = run_v, run_m
         if q.date_to is None or day <= q.date_to:
             close_v, close_m = run_v, run_m
-        if (q.date_from and day < q.date_from) or (q.date_to and day > q.date_to):
+        if not in_period(day) or not wanted(r.source_type, r.source_ref, r.narration):
             continue
-        if q.source_type and r.source_type != q.source_type:
-            continue
-        if needle and needle not in (r.source_ref or "").lower() and needle not in (r.narration or "").lower():
-            continue
-        matched.append(r.id)
+        matched.append(key)
         if v < 0:
             dr_v -= v
         else:
@@ -174,25 +237,48 @@ async def history(session: AsyncSession, dealer_id: int, q: LedgerHistoryParams)
             dr_m -= m
         else:
             cr_m += m
+    emit_infos(None)
     if q.date_from is None:
         bf_v, bf_m = ov, om
 
     start = (q.page - 1) * q.page_size
-    page_ids = matched[start:start + q.page_size]
+    page_keys = matched[start:start + q.page_size]
+    ledger_ids = [int(k[1:]) for k in page_keys if k[0] == "L"]
+    info_ids = [int(k[1:]) for k in page_keys if k[0] == "P"]
+    entries = {e.id: e for e in (await session.execute(
+        select(E).where(E.id.in_(ledger_ids)))).scalars()} if ledger_ids else {}
+    paid: dict[int, Decimal] = {}
+    if info_ids:
+        paid = dict((await session.execute(
+            select(PurchasePayment.purchase_id, func.coalesce(func.sum(PurchasePayment.amount), 0))
+            .where(PurchasePayment.purchase_id.in_(info_ids), PurchasePayment.is_deleted.is_(False))
+            .group_by(PurchasePayment.purchase_id))).all())
+    actors = {e.created_by for e in entries.values()} | {info_rows[f"P{i}"][0].posted_by for i in info_ids}
+    names = await user_names(session, actors)
+
     items: list[LedgerHistoryEntry] = []
-    if page_ids:
-        entries = (await session.execute(select(E).where(E.id.in_(page_ids)).order_by(E.id))).scalars().all()
-        names = await user_names(session, {e.created_by for e in entries})
-        for e in entries:
-            rv, rm = running[e.id]
+    for key in page_keys:
+        rv, rm = running[key]
+        if key[0] == "L":
+            e = entries[int(key[1:])]
             items.append(LedgerHistoryEntry(
-                id=e.id, posting_date=posting_date(e.created_at), transaction_date=e.entry_date,
+                key=key, kind=LEDGER, id=e.id, posting_date=posting_date(e.created_at), transaction_date=e.entry_date,
                 source_type=e.source_type, source_label=SOURCE_LABELS.get(e.source_type, e.source_type),
                 source_id=e.source_id, source_ref=e.source_ref or "", operation=e.operation,
                 operation_label=OPERATION_LABELS.get((e.source_type, e.operation), e.operation),
                 amendment_no=e.amendment_no, reverses_id=e.reverses_id,
                 value=money(e.value), metal=_w3(e.metal), running_value=rv, running_metal=rm,
                 narration=e.narration or "", actor_name=names.get(e.created_by, ""), created_at=e.created_at))
+            continue
+        p, label = info_rows[key]
+        ts = p.posted_at or p.created_at
+        items.append(LedgerHistoryEntry(
+            key=key, kind=INFO, id=None, posting_date=posting_date(ts), transaction_date=p.transaction_date,
+            source_type="purchase", source_label="Purchase", source_id=p.id, source_ref=p.receipt_no or "",
+            operation="info", operation_label=label, amendment_no=None, reverses_id=None,
+            value=_M0, metal=_W0, running_value=rv, running_metal=rm,
+            narration="No balance effect", actor_name=names.get(p.posted_by, ""), created_at=ts,
+            info_amount=money(p.pay_amount or 0), info_paid=money(paid.get(p.id, 0))))
 
     current = await ledger.balance(session, dealer)
     return LedgerHistory(
@@ -202,3 +288,4 @@ async def history(session: AsyncSession, dealer_id: int, q: LedgerHistoryParams)
         closing_value=close_v, closing_metal=close_m,
         current_value=money(current.value), current_metal=_w3(current.metal),
         total=len(matched), page=q.page, page_size=q.page_size, items=items)
+
