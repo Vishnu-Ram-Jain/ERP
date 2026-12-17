@@ -14,6 +14,7 @@ import { errorMessage } from "@/core/api";
 import { useAuth } from "@/core/auth";
 import { SILVER_RATE_PATH } from "@/features/metal-rates/api";
 import { BRAND } from "@/theme";
+import { PROCESS_STATUS_LABEL } from "@/features/oldSilver/oldSilverRules";
 import { useDashboardSummary, type DashboardSummary, type ProductRow } from "./api";
 import {
   PERIOD_OPTIONS, periodRange, rateChange, rateStripText, trendEstimate, type Period, type RatePoint,
@@ -184,7 +185,8 @@ export function DashboardPage() {
     </Space>
   );
 
-  const nothing = data && !data.rates_today && !data.purchases && !data.stock && !data.rate_trend && !data.sales;
+  const nothing = data && !data.rates_today && !data.purchases && !data.stock && !data.rate_trend && !data.sales
+    && !data.shop_metal;
 
   return (
     <div>
@@ -243,10 +245,21 @@ export function DashboardPage() {
                       <Col xs={24}><Statistic title={`Our products taken back (${ex.own_product_entries}, back in stock)`}
                         value={inr(ex.own_product_value)} /></Col>)}
                   </Row>
+                  {ex.process && ex.process.length > 0 && (
+                    <Row gutter={[12, 12]} style={{ marginTop: 8 }}>
+                      {ex.process.map((p) => (
+                        <Col xs={8} key={p.status}>
+                          <Statistic title={PROCESS_STATUS_LABEL[p.status]} value={p.entries}
+                            suffix={<span style={{ fontSize: 12 }}> · {grams(p.gross_wt)}</span>} />
+                        </Col>
+                      ))}
+                    </Row>
+                  )}
                   <Typography.Paragraph type="secondary" style={{ fontSize: 12, margin: "10px 0 0" }}>
                     Saved exchange rows of active bills dated in the period, at the rates they were taken in. Total value (plus our
-                    products taken back) = applied to bills + excess (credited or paid out). Old silver stays Received; it is not
-                    sellable stock; our products taken back are back in stock and are not old silver.
+                    products taken back) = applied to bills + excess (credited or paid out). Old silver is not sellable stock until
+                    it is retagged (<Link to="/sales/old-silver-process">Old Silver Process</Link>); melted silver goes to the Shop
+                    Metal Stock. Our products taken back are back in stock and are not old silver.
                   </Typography.Paragraph>
                 </Card>
               </Col>
@@ -260,6 +273,23 @@ export function DashboardPage() {
           </>
         );
       })()}
+
+      {/* Shop Metal Stock (ERP-DEV-087): shown separately from the inventory stock. */}
+      {data?.shop_metal && (
+        <Card size="small" style={{ marginTop: 16 }} loading={isLoading} title="Shop Metal Stock (pure silver)"
+          extra={<Link to="/sales/shop-metal-stock">Movements</Link>}>
+          <Row gutter={[12, 12]}>
+            <Col xs={12} md={5}><Statistic title="Balance now" value={grams(data.shop_metal.balance)} /></Col>
+            <Col xs={12} md={5}><Statistic title="From melting" value={grams(data.shop_metal.melting_in)} /></Col>
+            <Col xs={12} md={5}><Statistic title="Received from dealers" value={grams(data.shop_metal.dealer_received)} /></Col>
+            <Col xs={12} md={5}><Statistic title="Paid to dealers" value={grams(data.shop_metal.dealer_paid)} /></Col>
+            <Col xs={12} md={4}><Statistic title="Opening / adjustments" value={grams(data.shop_metal.adjustments)} /></Col>
+          </Row>
+          <Typography.Paragraph type="secondary" style={{ fontSize: 12, margin: "10px 0 0" }}>
+            The balance is today's; the other figures are movements dated in the period (pure grams, 100 %).
+          </Typography.Paragraph>
+        </Card>
+      )}
 
       {/* Payments by mode (owner 2026-12-17, item 3): actual money by the date it moved. */}
       {data?.payments_by_mode && (() => {

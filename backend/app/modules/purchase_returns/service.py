@@ -288,6 +288,10 @@ async def plan_block(session: AsyncSession, block, *, dealer: Dealer, errors: di
                 state = {SOLD: "sold", STATUS_RETURNED: "already returned to its dealer"}.get(p.status, p.status)
                 errors[name] = f"Tag {tag} is {state}; only pieces in stock can be returned."
                 continue
+            if p.old_silver_line_id is not None:
+                errors[name] = (f"Tag {tag} was retagged from exchange old silver (Old Silver Receipt "
+                                f"{p.receipt_number}); it has no dealer and cannot be returned.")
+                continue
             line = lines.get(p.purchase_item_id) if p.purchase_item_id else None
             if line is None:
                 errors[name] = (f"Tag {tag} was entered directly (Non-Tag Entry) and has no purchase; it cannot be "
@@ -949,6 +953,9 @@ async def piece_for_tag(session: AsyncSession, tag: str) -> PieceOut:
         state = (f"already on Purchase Return {on}" if on else
                  {SOLD: "sold"}.get(p.status, p.status.replace("_", " ")))
         raise ValidationError(f"Tag {p.tag_number} is {state}; only pieces in stock can be returned.")
+    if p.old_silver_line_id is not None:
+        raise ValidationError(f"Tag {p.tag_number} was retagged from exchange old silver (Old Silver Receipt "
+                              f"{p.receipt_number}); it has no dealer and cannot be returned.")
     if not p.purchase_item_id:
         raise ValidationError(f"Tag {p.tag_number} was entered directly (Non-Tag Entry) and has no purchase; it cannot "
                               "be returned to a dealer.")

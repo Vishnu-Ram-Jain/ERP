@@ -115,6 +115,23 @@ class SalesSummary(BaseModel):
     by_product: list[ProductRow]
 
 
+class ProcessRow(BaseModel):
+    """ERP-DEV-087: exchange old silver of the period by process status."""
+    status: str                    # awaiting / pending / processed
+    entries: int
+    gross_wt: Decimal
+    pure_wt: Decimal
+
+
+class ShopMetalSummary(BaseModel):
+    """ERP-DEV-087: the Shop Metal Stock (pure grams) and its movements dated in the period."""
+    balance: Decimal
+    melting_in: Decimal
+    dealer_received: Decimal
+    dealer_paid: Decimal
+    adjustments: Decimal           # opening + adjustments (signed)
+
+
 class ExchangeSummary(BaseModel):
     """Old silver taken in on ACTIVE bills dated in the period (ERP-DEV-058), from the saved
     exchange rows (never revalued). Rows of cancelled bills are left out."""
@@ -134,6 +151,7 @@ class ExchangeSummary(BaseModel):
     # value + own_product_value = applied + excess_credited + excess_paid_out.
     own_product_entries: int = 0
     own_product_value: Decimal = Decimal("0.00")
+    process: list[ProcessRow] = []     # ERP-DEV-087: Awaiting Processing / Processing Pending / Processed
 
 
 class ModeRow(BaseModel):
@@ -172,3 +190,4 @@ class DashboardSummary(BaseModel):
     sales: SalesSummary | None = None          # sale:read
     exchange: ExchangeSummary | None = None    # sale:read
     payments_by_mode: PaymentsByMode | None = None   # sale:read and / or dealer_transaction:read
+    shop_metal: ShopMetalSummary | None = None       # shop_metal:read (ERP-DEV-087)

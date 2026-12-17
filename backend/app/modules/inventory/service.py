@@ -502,6 +502,13 @@ async def delete_product(
         from app.modules.purchases.models import Purchase
 
         await lock_row(session, Purchase, purchase_id)
+    from app.modules.old_silver import service as old_silver
+
+    receipt_id = await old_silver.batch_of_product(session, product_id)   # ERP-DEV-087: receipt -> piece
+    if receipt_id is not None:
+        from app.modules.old_silver.models import OldSilverBatch
+
+        await lock_row(session, OldSilverBatch, receipt_id)
     await lock_row(session, Product, product_id)
     product = await get_product(session, product_id, include_voided=True)
     if product.status != STATUS_IN_STOCK:
@@ -527,6 +534,10 @@ async def delete_product(
             await costing.recalc_line(session, line, actor=actor_user_id,
                                       action="purchase_value_recalc",
                                       context={"after_void_of": product.tag_number})
+    if product.old_silver_line_id is not None:
+        # Its line can be tagged again; the other pieces' share and the receipt's progress follow.
+        await old_silver.after_piece_change(session, product, actor=actor_user_id,
+                                            context={"after_void_of": product.tag_number})
     await record_audit(
         session, actor_user_id=actor_user_id, action="void",
         entity_type="product", entity_id=product.id,

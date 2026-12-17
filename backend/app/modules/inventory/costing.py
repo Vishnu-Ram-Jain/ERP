@@ -25,6 +25,12 @@ when it was saved (``seq_after_product_id``). Its cost is fixed when it is saved
 later come after it, so the same cost is never allocated twice, and a line consumed entirely by
 pieces and untagged returns adds up exactly to S (``purchase_returns.lots``).
 
+Old Silver Receipts (ERP-DEV-087): a piece retagged from exchange old silver belongs to an Old
+Silver Receipt line (``old_silver_line_id``) instead of a purchase line. The same allocation
+applies with S = the exchange item's value and L = its Gross Wt (partial tagging leaves the rest
+unallocated). A line CLOSED with weight left untagged shares its exact remainder: the in-stock
+pieces take S minus the kept values of the others, by weight, so the line adds up to S exactly.
+
 Only pieces in stock (``RECALC_STATUSES``, the same allow-list as purchase re-rating) are
 ever rewritten. A piece in any other state (sold, reversed) keeps its value; its weight
 still counts in W, so in-stock pieces never take over its share. Every change to an
@@ -108,6 +114,40 @@ async def recalc_line(session: AsyncSession, line, *, actor: int | None, action:
         )
     ).scalars().all()
     values = piece_values(line, pieces, await untagged_returns(session, line.id))
+    return await _apply(session, pieces, values, actor=actor, action=action, new_ids=new_ids, context=context)
+
+
+def old_silver_values(line, pieces) -> list[Decimal | None]:
+    """Purchase Values of the live pieces (by id) of Old Silver Receipt line ``line``."""
+    if not line.closed:
+        return allocate(line.value, line.gross_wt, [weight_of(p) for p in pieces])
+    kept = [p.status not in RECALC_STATUSES for p in pieces]
+    fixed = sum((money(p.purchase_value) for p, k in zip(pieces, kept) if k and p.purchase_value is not None),
+                _ZERO)
+    live = [weight_of(p) for p, k in zip(pieces, kept) if not k]
+    shares = iter(allocate(money(Decimal(line.value) - fixed), sum(live, _ZERO), live))
+    return [p.purchase_value if k else next(shares) for p, k in zip(pieces, kept)]
+
+
+async def recalc_old_silver_line(session: AsyncSession, line, *, actor: int | None, action: str,
+                                 new_ids: set[int] | None = None, context: dict | None = None) -> int:
+    """``recalc_line`` for an Old Silver Receipt line. Callers hold the receipt's lock."""
+    await session.flush()
+    pieces = (
+        await session.execute(
+            select(Product)
+            .where(Product.old_silver_line_id == line.id, Product.is_deleted.is_(False))
+            .order_by(Product.id)
+            .execution_options(populate_existing=True)
+        )
+    ).scalars().all()
+    return await _apply(session, pieces, old_silver_values(line, pieces), actor=actor, action=action,
+                        new_ids=new_ids, context=context)
+
+
+async def _apply(session: AsyncSession, pieces, values, *, actor: int | None, action: str,
+                 new_ids: set[int] | None, context: dict | None) -> int:
+    """Write the new values of the in-stock pieces (compare-and-set, one audit entry each)."""
     new_ids = new_ids or set()
     changed = 0
     for p, value in zip(pieces, values):

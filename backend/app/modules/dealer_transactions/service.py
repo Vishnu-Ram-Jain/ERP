@@ -87,6 +87,7 @@ from app.modules.dealers import ledger
 from app.modules.dealers.models import Dealer
 from app.modules.metal_rates.models import DailyRate, Purity
 from app.modules.metal_rates.service import BASE_PURITY
+from app.modules.metal_stock import service as metal_stock
 from app.modules.purchase_returns import queries as pr_queries
 from app.modules.purchase_returns.models import ACTIVE as PR_ACTIVE
 from app.modules.purchase_returns.models import PurchaseReturn
@@ -586,6 +587,9 @@ async def _create(session, body: DealerTxnCreate, actor: int, branch_id: int, ke
     session.add(txn)
     await session.flush()
     entries = await _write_version(session, txn, p, OP_POST, actor)
+    # ERP-DEV-087: the metal physically paid / received moves the Shop Metal Stock (last lock).
+    metal = await metal_stock.dealer_transaction(session, txn, p.metals, actor=actor,
+                                                 created_at=dt.datetime.now(dt.timezone.utc))
     bills = await sale_bills.refresh(session, [a["sale_id"] for a in p.allocations], actor=actor,
                                      txn_no=txn.txn_no, action="create")
     notes = await _refresh_returns(session, [a["purchase_return_id"] for a in p.allocations], actor=actor,
@@ -593,7 +597,7 @@ async def _create(session, body: DealerTxnCreate, actor: int, branch_id: int, ke
     await record_audit(session, actor_user_id=actor, action="create", entity_type=ENTITY, entity_id=txn.id,
                        after={"txn_no": txn.txn_no, "version": 1, "direction": txn.direction,
                               "txn_date": day.isoformat(), **_summary(p), "ledger_entries": entries,
-                              "sale_bills": bills, "purchase_returns": notes})
+                              "metal_movements": metal, "sale_bills": bills, "purchase_returns": notes})
     await session.commit()
     return txn.id
 
@@ -681,6 +685,9 @@ async def amend(session: AsyncSession, txn_id: int, body: DealerTxnAmend, actor:
     if _same(p, cur_alloc, cur_x, txn, body):
         raise ValidationError("Nothing to save: no part of the transaction was changed.")
     before = {"version": txn.version, "txn_date": txn.txn_date.isoformat(), "remark": txn.remark}
+    created_at = txn.created_at
+    old_metals = [{"gross_wt": x.gross_wt, "purity_pct": x.purity_pct, "pure_wt": x.pure_wt}
+                  for x in cur_x if x.kind == METAL]
     new_version = txn.version + 1
     reversed_ids = await _reverse(session, txn, OP_AMEND_REVERSAL, actor, new_version)
     txn.version = new_version
@@ -689,6 +696,8 @@ async def amend(session: AsyncSession, txn_id: int, body: DealerTxnAmend, actor:
     txn.remark = body.remark
     txn.updated_by = actor
     entries = await _write_version(session, txn, p, OP_AMEND, actor)
+    metal = await metal_stock.dealer_transaction(session, txn, p.metals, actor=actor, created_at=created_at,
+                                                 old=old_metals)
     bills = await sale_bills.refresh(session, old_sales + [a["sale_id"] for a in p.allocations], actor=actor,
                                      txn_no=txn.txn_no, action="amend")
     notes = await _refresh_returns(session, old_returns + [a["purchase_return_id"] for a in p.allocations],
@@ -697,8 +706,8 @@ async def amend(session: AsyncSession, txn_id: int, body: DealerTxnAmend, actor:
                        before=before,
                        after={"txn_no": txn.txn_no, "version": new_version, "txn_date": txn.txn_date.isoformat(),
                               "remark": txn.remark, **_summary(p), "reason": body.reason,
-                              "reversed_entries": reversed_ids, "ledger_entries": entries, "sale_bills": bills,
-                              "purchase_returns": notes})
+                              "reversed_entries": reversed_ids, "ledger_entries": entries,
+                              "metal_movements": metal, "sale_bills": bills, "purchase_returns": notes})
     await session.commit()
     return txn.id
 
@@ -712,7 +721,9 @@ async def cancel(session: AsyncSession, txn_id: int, body: DealerTxnCancel, acto
     _ensure_current(txn, body.version, "cancel")
     sales = await _current_sale_ids(session, txn)
     returns = await _current_return_ids(session, txn)
+    created_at = txn.created_at
     reversed_ids = await _reverse(session, txn, OP_CANCEL_REVERSAL, actor, txn.version)
+    metal = await metal_stock.dealer_transaction(session, txn, [], actor=actor, created_at=created_at, cancel=True)
     txn.status = CANCELLED
     txn.cancel_reason = body.reason
     txn.cancelled_at = dt.datetime.now(dt.timezone.utc)
@@ -723,6 +734,7 @@ async def cancel(session: AsyncSession, txn_id: int, body: DealerTxnCancel, acto
     await record_audit(session, actor_user_id=actor, action="cancel", entity_type=ENTITY, entity_id=txn.id,
                        before={"status": ACTIVE}, after={"txn_no": txn.txn_no, "status": CANCELLED,
                                                          "reason": body.reason, "reversed_entries": reversed_ids,
+                                                         "metal_movements": metal,
                                                          "sale_bills": bills, "purchase_returns": notes})
     await session.commit()
     return txn.id
