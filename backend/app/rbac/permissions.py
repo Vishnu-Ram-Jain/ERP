@@ -70,6 +70,13 @@ PERMISSION_CATALOG: list[tuple[str, str, str]] = [
     # Owner 2026-12-12: remove items, re-set the discount, Due Date and Remark of a saved bill
     ("sale:edit", "sales", "Edit sales bills: remove items, discount, due date, remark (reason required)"),
     ("print_settings:manage", "sales", "Change the Bill Print Configuration"),
+    # Expenses and Reports (owner 2026-12-18; Admin only by default)
+    ("expense:read", "reports", "View expenses and the Expense report"),
+    ("expense:create", "reports", "Add expenses (fully paid; receipt attachment)"),
+    ("expense:edit", "reports", "Edit expenses (reason required; audited)"),
+    ("expense:cancel", "reports", "Cancel expenses (reason required; audited)"),
+    ("expense_meta:manage", "reports", "Add / edit expense categories and subcategories"),
+    ("report:profit_loss", "reports", "View the Profit & Loss report (includes purchase cost)"),
     # Master data
     ("lookup:manage", "masterdata", "Add / edit dropdown master data"),
     # User & access management

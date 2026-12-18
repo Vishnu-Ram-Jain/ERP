@@ -51,6 +51,13 @@ const BillPrintSettingsPage = page(() => import("@/features/sales/BillPrintSetti
 const OldSilverProcessPage = page(() => import("@/features/oldSilver/OldSilverProcessPage"), "OldSilverProcessPage");
 const OldSilverReceiptPage = page(() => import("@/features/oldSilver/OldSilverReceiptPage"), "OldSilverReceiptPage");
 const ShopMetalStockPage = page(() => import("@/features/oldSilver/ShopMetalStockPage"), "ShopMetalStockPage");
+const ExpensesPage = page(() => import("@/features/expenses/ExpensesPage"), "ExpensesPage");
+const ExpenseConfigPage = page(() => import("@/features/expenses/ExpenseConfigPage"), "ExpenseConfigPage");
+const SalesReportPage = page(() => import("@/features/reports/ReportsPages"), "SalesReportPage");
+const PurchaseReportPage = page(() => import("@/features/reports/ReportsPages"), "PurchaseReportPage");
+const DealerLedgerReportPage = page(() => import("@/features/reports/ReportsPages"), "DealerLedgerReportPage");
+const ExpenseReportPage = page(() => import("@/features/reports/ReportsPages"), "ExpenseReportPage");
+const ProfitLossPage = page(() => import("@/features/reports/ReportsPages"), "ProfitLossPage");
 const PurchaseReturnListPage = page(() => import("@/features/purchaseReturns/PurchaseReturnListPage"), "PurchaseReturnListPage");
 const PurchaseReturnFormPage = page(() => import("@/features/purchaseReturns/PurchaseReturnFormPage"), "PurchaseReturnFormPage");
 const PurchaseReturnViewPage = page(() => import("@/features/purchaseReturns/PurchaseReturnViewPage"), "PurchaseReturnViewPage");
@@ -104,6 +111,14 @@ export default function App() {
           <Route path="/sales/old-silver-process" element={<OldSilverProcessPage />} />
           <Route path="/sales/old-silver-process/receipts/:id" element={<OldSilverReceiptPage />} />
           <Route path="/sales/shop-metal-stock" element={<ShopMetalStockPage />} />
+          <Route path="/expenses" element={<ExpensesPage />} />
+          <Route path="/expenses/categories" element={<ExpenseConfigPage />} />
+          <Route path="/reports/sales" element={<SalesReportPage />} />
+          <Route path="/reports/purchases" element={<PurchaseReportPage />} />
+          <Route path="/reports/dealer-ledger" element={<DealerLedgerReportPage />} />
+          <Route path="/reports/expenses" element={<ExpenseReportPage />} />
+          <Route path="/reports/profit-loss" element={<ProfitLossPage />} />
+          <Route path="/reports/day-book" element={<ComingSoonPage title="Day Book" />} />
           <Route path="/sales/:id" element={<SaleViewPage />} />
           <Route path="/settings/bill-print" element={<BillPrintSettingsPage />} />
           <Route path="/settings/return-print" element={<ReturnPrintSettingsPage />} />
