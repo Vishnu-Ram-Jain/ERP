@@ -19,12 +19,20 @@ from tests.test_tag_print_requests import (
     _product, _snapshot, _sql, _weight,
 )
 from tests.test_tagging_hardening import _employee
+from tests._tag_physical import synthetic_metrics
 
 pytestmark = pytest.mark.asyncio
 
 D = Decimal
 MANAGE, INV_READ = "tag_print_settings:manage", "inventory:read"
 PREVIEW_KEYS = {"product_id", "tag_number", "status", "printable", "reason", "config_version", "fields", "label"}
+
+
+@pytest.fixture(autouse=True)
+def _synthetic_font_metrics():
+    """P5: SYNTHETIC font metrics (not a real font) so the content-fit gate can run."""
+    with synthetic_metrics():
+        yield
 
 
 def _preview(client, h, **params):

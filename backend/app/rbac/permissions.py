@@ -66,6 +66,11 @@ PERMISSION_CATALOG: list[tuple[str, str, str]] = [
     ("tag_print:print", "tag_printing", "Request the first print of an item's tag, and test labels"),
     ("tag_print:reprint", "tag_printing", "Request a reprint of an item's tag"),
     ("tag_print_log:read", "tag_printing", "View the tag print and reprint history"),
+    # Tag Printing P5 (P0 V2 design D5): physical readiness. Exactly two codes; no third (F-8).
+    ("tag_print_physical:confirm", "tag_printing",
+     "Confirm the measured physical tag layout (P0) and revoke that confirmation"),
+    ("tag_print_physical:accept", "tag_printing",
+     "Record P6 test runs, record or revoke the physical printing acceptance (P6) that enables real tag printing"),
     # Master data
     ("lookup:manage", "masterdata", "Add / edit dropdown master data"),
     # User & access management

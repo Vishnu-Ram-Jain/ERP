@@ -1,0 +1,220 @@
+/**
+ * P5: the physical label renderer (labelGeometry.ts, PhysicalLabel.tsx), the Tag Print Preview
+ * decisions (printFlow.ts). The layout editor's logic is tested in tagLayoutEditor.test.tsx.
+ *
+ * The geometry is ARBITRARY test data (the backend's `tests/_tag_physical.measured_physical`), not
+ * the shop's measurements; the expected regions are the backend's own `geometry.derive` /
+ * `box_rect` output for it. Run with:  npm test
+ */
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { renderToStaticMarkup } from "react-dom/server";
+import {
+  boxRect, derive, DOT_MM, pageLayout, qrPlacement, runText, tagShape, baselineOffsetMm, missingShapeKeys,
+} from "../src/features/tagPrint/labelGeometry.ts";
+import { labelFrame, PhysicalLabel, qrModules } from "../src/features/tagPrint/PhysicalLabel.tsx";
+import {
+  actionCounts, parseSelection, previewCaption, previewUrl, printEnvHeader, printReadiness, snapshotStale, CLIENT_RENDERER_VERSION,
+} from "../src/features/tagPrint/printFlow.ts";
+import type { ManifestFont, PrintPreviewOut } from "../src/features/tagPrint/printTypes.ts";
+import type { LabelValues, Measurement, Physical } from "../src/features/tagPrint/types.ts";
+import { defaultPhysical, defaultTemplate } from "./tagPrintFixtures.ts";
+
+const m = (v: number): Measurement => ({ value_mm: v, value_range_mm: null, unit: "mm", status: "measured",
+  method: { instrument: "digital_calliper", accuracy_mm: 0.02, samples_mm: null, span_mm: null, intervals: null, note: null },
+  recorded_by_user_id: null, recorded_at: null });
+const choice = (v: number) => ({ value_mm: v, unit: "mm" as const, kind: "layout_input" as const, rationale: "test layout choice",
+  selected_by_user_id: null, selected_at: null });
+
+function measured(): Physical {
+  const p = defaultPhysical();
+  Object.assign(p.geometry, {
+    tail_direction: "+x", liner_width_mm: m(108), body_offset_x_mm: m(5), tag_width_mm: m(98), tag_height_mm: m(18),
+    body_width_mm: m(68), body_height_mm: m(18), tail_length_mm: m(30), tail_width_mm: m(3), tail_alignment: "centred",
+    flag_split_mm: m(34), split_kind: "fold", gap_mm: m(3), pitch_mm: m(21),
+  });
+  Object.assign(p.layout, { margin_left_mm: choice(1), margin_right_mm: choice(1), margin_top_mm: choice(1),
+    margin_bottom_mm: choice(1), keepout_width_mm: choice(2) });
+  return p;
+}
+
+const near = (a: number, b: number) => assert.ok(Math.abs(a - b) < 1e-9, `${a} != ${b}`);
+const nearRect = (r: { x0: number; x1: number; y0: number; y1: number }, e: [number, number, number, number]) =>
+  [r.x0, r.x1, r.y0, r.y1].forEach((v, i) => near(v, e[i]));
+
+test("derive and boxRect mirror the server (geometry.derive / box_rect)", () => {
+  const d = derive(measured())!;
+  nearRect(d.body, [0, 68, 0, 18]);
+  nearRect(d.band!, [33, 35, 0, 18]);
+  nearRect(d.flags.left, [1, 33, 1, 17]);
+  nearRect(d.flags.right, [35, 67, 1, 17]);
+  const t = defaultTemplate();
+  nearRect(boxRect(d.flags.left, t.fields.qr_code), [1.96, 16.36, 1.8, 16.2]);
+  nearRect(boxRect(d.flags.right, t.fields.tag_number), [35.96, 66.04, 1.64, 5.48]);
+  nearRect(boxRect(d.flags.right, t.fields.mrp), [35.96, 66.04, 9.32, 12.52]);
+});
+
+test("nothing is guessed: a missing measurement or layout choice gives no shape / no regions", () => {
+  assert.equal(tagShape(defaultPhysical().geometry), null);
+  assert.deepEqual(missingShapeKeys(defaultPhysical().geometry),
+    ["tag_width_mm", "tag_height_mm", "body_width_mm", "body_height_mm", "flag_split_mm", "split_kind", "tail_direction"]);
+  const p = measured();
+  p.layout.keepout_width_mm = null;                      // a fold/unknown line needs its keep-out band
+  assert.equal(derive(p), null);
+  assert.ok(tagShape(p.geometry));                       // the stock can still be drawn
+  const q = measured();
+  q.layout.margin_top_mm = null;
+  assert.equal(derive(q), null);
+});
+
+test("the tag is drawn with its recorded dimensions: body, centred tail, line, corner range upper bound", () => {
+  const p = measured();
+  p.geometry.corner_radius_mm = { ...m(0), value_mm: null, value_range_mm: [1, 1.5], status: "estimated",
+    method: { instrument: "photo_estimate", accuracy_mm: null, samples_mm: null, span_mm: null, intervals: null, note: null } };
+  const s = tagShape(p.geometry)!;
+  assert.deepEqual([s.tagW, s.tagH, s.bodyW, s.bodyH, s.splitX, s.cornerR], [98, 18, 68, 18, 34, 1.5]);
+  nearRect(s.tail!, [68, 98, 7.5, 10.5]);                // 30 long, 3 wide, centred on the 18 mm body
+});
+
+test("page: the die-cut tag by default; the liner basis is the full liner width; offsets and rotation apply", () => {
+  const p = measured();
+  const s = tagShape(p.geometry)!;
+  const tagPage = pageLayout(p, s)!;
+  assert.deepEqual([tagPage.basis, tagPage.basisDefaulted, tagPage.pageW, tagPage.pageH, tagPage.tagX], ["tag", true, 98, 18, 0]);
+  p.printer.page_basis = "liner";
+  p.printer.offset_x_mm = 0.5;
+  p.printer.print_rotation_deg = 180;
+  const liner = pageLayout(p, s)!;
+  assert.deepEqual([liner.basis, liner.basisDefaulted, liner.pageW, liner.pageH, liner.tagX, liner.rotation], ["liner", false, 108, 18, 5.5, 180]);
+});
+
+test("QR modules are whole printer dots with a 4-module quiet zone", () => {
+  const box = { x0: 0, x1: 14.4, y0: 0, y1: 14.4 };
+  const q = qrPlacement(box, 21)!;
+  assert.equal(q.dots, Math.floor(14.4 / 29 / DOT_MM));
+  near(q.moduleMm, q.dots * DOT_MM);
+  assert.ok(q.sideMm + 8 * q.moduleMm <= 14.4 + 1e-9);
+  assert.equal(qrPlacement({ x0: 0, x1: 3, y0: 0, y1: 3 }, 21), null);       // not even one dot per module
+  assert.equal(qrModules("54644179", "M").length, 21);                       // an 8-digit Tag Number: version 1
+});
+
+test("text: caption rule and the vertical centring of the face's ascender-descender extent", () => {
+  assert.equal(runText("MRP", "1500.00"), "MRP 1500.00");
+  assert.equal(runText("  ", "SMJ"), "SMJ");
+  near(baselineOffsetMm(6, 932, -189, 1000), ((932 - 189) / 2 / 1000) * 6 * (25.4 / 72));
+});
+
+const FONTS: ManifestFont[] = [false, true].map((bold) => ({
+  family_key: "sans", bold, italic: false, file: bold ? "FiraSansCondensed-Bold.ttf" : "FiraSansCondensed-Regular.ttf",
+  format: "truetype", sha256: "x", font_version: "Version 4.203", font_name: "", license: "", copyright: "", source: "",
+  css_family: "SilvixLabelSans", css_weight: bold ? 700 : 400, css_style: "normal", url: "", units_per_em: 1000, ascender: 935,
+  descender: -265, line_gap: 0,
+}));
+const VALUES: LabelValues = { qr_code: "54644179", shop_code: "SMJ", product: "SILVER", pcs: "1", tag_number: "54644179",
+  subproduct: "Photo Frames", mrp: "1500.00", gross_wt: "0.000 g" };
+
+test("print mode draws only the label content at physical size, each value once", () => {
+  const frame = labelFrame(measured())!;
+  const html = renderToStaticMarkup(<PhysicalLabel frame={frame} template={defaultTemplate()} values={VALUES} fonts={FONTS}
+    fontsReady mode="print" />);
+  assert.match(html, /width="98mm" height="18mm"/);
+  assert.match(html, /viewBox="0 0 98 18"/);
+  assert.doesNotMatch(html, /data-guides|data-part=/);                         // no outline, line, band or regions
+  assert.match(html, />MRP 1500\.00</);
+  assert.match(html, />Pcs 1</);
+  assert.match(html, /font-family="&quot;SilvixLabelSans&quot;"/);
+  assert.doesNotMatch(html, /Arial|Helvetica|sans-serif/);                     // no generic fallback
+  assert.match(html, /font-kerning:none/);
+  assert.equal((html.match(/data-qr-modules="21"/g) ?? []).length, 1);
+});
+
+test("screen mode adds the stock guides and the zoom; without verified fonts no text is drawn", () => {
+  const frame = labelFrame(measured())!;
+  const html = renderToStaticMarkup(<PhysicalLabel frame={frame} template={defaultTemplate()} values={VALUES} fonts={FONTS}
+    fontsReady={false} mode="screen" zoom={3} />);
+  assert.match(html, /width="294mm" height="54mm"/);
+  for (const part of ["body", "tail", "line", "band", "region-left", "region-right"]) assert.match(html, new RegExp(`data-part="${part}"`));
+  assert.doesNotMatch(html, /<text/);
+  assert.match(html, /data-font="unavailable"/);
+});
+
+test("an italic field has no bundled face: refused on screen, never substituted", () => {
+  const t = defaultTemplate();
+  t.fields.mrp.italic = true;
+  const html = renderToStaticMarkup(<PhysicalLabel frame={labelFrame(measured())!} template={t} values={VALUES} fonts={FONTS}
+    fontsReady mode="print" />);
+  assert.doesNotMatch(html, /MRP 1500/);
+});
+
+// --- workflow ----------------------------------------------------------------------------------
+
+test("preview URLs keep the selection order and parse back; bad selections are refused", () => {
+  const url = previewUrl("labels", [7, 3, 7, 9], "/products/products/inventory");
+  assert.equal(url, "/tag-print/preview?ids=7%2C3%2C9&from=%2Fproducts%2Fproducts%2Finventory");
+  const sel = parseSelection(url.slice(url.indexOf("?")));
+  assert.deepEqual([sel.kind, sel.ids, sel.from, sel.error], ["labels", [7, 3, 9], "/products/products/inventory", null]);
+  assert.equal(parseSelection("?test=1").kind, "test");
+  for (const bad of ["", "?ids=", "?ids=1,x", "?ids=1,1", "?ids=0"]) assert.ok(parseSelection(bad).error, bad);
+  assert.ok(parseSelection(`?ids=${Array.from({ length: 201 }, (_, i) => i + 1).join(",")}`).error);
+});
+
+test("the environment signal comes from userAgentData; without it the server will refuse", () => {
+  assert.deepEqual(JSON.parse(printEnvHeader({ userAgentData: { brands: [{ brand: "Google Chrome", version: "131" }], mobile: false } })),
+    { brands: [{ brand: "Google Chrome", version: "131" }], mobile: false });
+  assert.deepEqual(JSON.parse(printEnvHeader({})), { brands: [], mobile: null });
+});
+
+function prepared(over: Partial<PrintPreviewOut> = {}, readiness: Partial<PrintPreviewOut["readiness"]> = {}): PrintPreviewOut {
+  return {
+    kind: "labels", config_version: 4, config_sha256: "s", saved_at: "2026-12-18T00:00:00Z", config_schema: 2,
+    shop: { shop_code: "SMJ" }, template: defaultTemplate(), physical: measured(), derived: null,
+    readiness: { state: "REAL_PRINT_ALLOWED", configured: true, not_configured_reason: null, missing_fields: [], blockers: [],
+      layout_issues: [], test_only_allowed: true, real_print_allowed: true, ...readiness },
+    renderer: { renderer_version: CLIENT_RENDERER_VERSION, fonts: FONTS, metrics_sha256: "m", repertoire: "r",
+      fit: { safety_margin: 0.05, line_factor: 1.2, disabled_features: [] }, qr: { quiet_zone_modules: 4, module_rounding: "whole_dots" },
+      page: { default_basis: "tag", dpi: 203 }, bundled_families: ["sans"], font_errors: [], text_fit_validated: true },
+    marking: null,
+    items: [{ product_id: 3, tag_number: "1", printable: true, reason: null, would_be: "print", last_requested_at: null },
+      { product_id: 9, tag_number: "2", printable: true, reason: null, would_be: "reprint", last_requested_at: null }],
+    selected_count: 2, printable_count: 2,
+    representative: { position: 1, product_id: 3, tag_number: "1", action: "print", values: VALUES, suppressed: {} },
+    representative_fit: [], ...over,
+  };
+}
+const OK = { fontsReady: true, framed: true, placed: true };
+
+test("Print is offered only when the server's state, every item, the shape and the fonts allow it", () => {
+  assert.deepEqual(printReadiness(prepared(), OK), { allowed: true, reasons: [] });
+  const blocked = printReadiness(prepared({}, { state: "TEST_ONLY_ALLOWED", real_print_allowed: false,
+    blockers: [{ code: "tag_print_physical_unaccepted", message: "P6 pending", real_print_only: true }] }), OK);
+  assert.equal(blocked.allowed, false);
+  assert.deepEqual(blocked.reasons, ["P6 pending"]);
+  const test = printReadiness(prepared({ kind: "test", items: [] }, { state: "TEST_ONLY_ALLOWED", real_print_allowed: false,
+    blockers: [{ code: "tag_print_physical_unaccepted", message: "P6 pending", real_print_only: true }] }), OK);
+  assert.equal(test.allowed, true);                                       // TEST ONLY stays separate
+  const refused = prepared();
+  refused.items[1] = { ...refused.items[1], printable: false, reason: "sold" };
+  assert.equal(printReadiness(refused, OK).allowed, false);                // no partial batch from here
+  assert.equal(printReadiness(prepared(), { ...OK, fontsReady: false }).allowed, false);
+  assert.equal(printReadiness(prepared(), { ...OK, placed: false }).allowed, false);
+  const old = prepared();
+  old.renderer = { ...old.renderer, renderer_version: CLIENT_RENDERER_VERSION + 1 };
+  assert.equal(printReadiness(old, OK).allowed, false);
+  assert.equal(printReadiness(prepared({}, { configured: false, not_configured_reason: "schema_1" }), OK).allowed, false);
+});
+
+test("captions and counts: one representative, N tags", () => {
+  assert.equal(previewCaption(prepared()), "Previewing 1 of 2 tags");
+  assert.equal(previewCaption(prepared({ selected_count: 1 })), "Previewing 1 of 1 tag");
+  assert.equal(previewCaption(prepared({ representative: null })), "No printable tag among the 2 selected");
+  assert.equal(previewCaption(prepared({ kind: "test" })), "Previewing the TEST ONLY label");
+  assert.deepEqual(actionCounts(prepared()), { print: 1, reprint: 1, refused: 0 });
+});
+
+test("a preview of an older saved version or readiness state is flagged before Print", () => {
+  const p = prepared();
+  assert.equal(snapshotStale(p, undefined), null);                                     // not known yet: no claim
+  assert.equal(snapshotStale(p, { config_version: 4, state: "REAL_PRINT_ALLOWED" }), null);
+  assert.match(snapshotStale(p, { config_version: 5, state: "REAL_PRINT_ALLOWED" })!, /now version 5; this preview shows version 4/);
+  assert.match(snapshotStale(p, { config_version: 4, state: "BLOCKED" })!, /now BLOCKED/);
+});

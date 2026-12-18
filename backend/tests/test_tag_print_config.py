@@ -19,12 +19,13 @@ from app.audit.models import AuditLog
 from app.core.config import settings
 from app.core.database import AsyncSessionLocal, Base, engine
 from app.modules.print_settings.models import PrintSetting
-from app.modules.tag_print import catalog, router as tp_router, service
+from app.modules.tag_print import catalog, geometry, router as tp_router, service, slots
 from app.modules.tag_print.models import APPEND_ONLY_MESSAGE, TagPrintConfigVersion
 from app.rbac.models import User
 from app.rbac.permissions import PERMISSION_CATALOG
 from tests.test_purchase_transaction_type import _h
 from tests.test_tagging_hardening import _employee
+from tests._tag_physical import MEASURED, m
 
 pytestmark = pytest.mark.asyncio
 
@@ -81,8 +82,13 @@ async def test_the_approved_default_template():
                         "mrp": "MRP", "gross_wt": "G.Wt", "net_wt": "N.Wt", "purity": "Purity",
                         "item_name": "", "section": "", "huid": "HUID"}          # D9, D10
     assert cfg["shop"] == {"shop_code": ""}                           # D5: blank, never assumed
-    assert cfg["physical"] == {"label_width_mm": None, "label_height_mm": None, "flag_split_mm": None,
-                               "gap_mm": None, "offset_x_mm": 0.0, "offset_y_mm": 0.0}   # P0 pending
+    # Schema 2 (P5): nothing physical is known or assumed until P0; offsets 0 (Design v5 C-8).
+    assert cfg["schema"] == 2
+    assert set(cfg["physical"]) == {"geometry", "layout", "printer"}
+    assert all(v is None for v in cfg["physical"]["geometry"].values())
+    assert all(v is None for v in cfg["physical"]["layout"].values())
+    assert {k: v for k, v in cfg["physical"]["printer"].items() if v is not None} == {"offset_x_mm": 0.0,
+                                                                                    "offset_y_mm": 0.0}
     assert f["mrp"]["enabled"] and catalog.BY_KEY["mrp"].has_source              # P4a: the Sale Rate
     parsed = catalog.validate(cfg)
     assert catalog.dump(parsed) == cfg                                # stored form round-trips exactly
@@ -104,10 +110,11 @@ async def test_version_0_is_the_defaults_and_the_table_is_append_only_on_a_model
                 out = await tp_router._out(s)
             assert (out.version, out.saved_at, out.saved_by_user_id, out.config_sha256) == (0, None, None, None)
             assert out.config == catalog.default_config()
-            assert out.defaults == {"template": catalog.default_template()}
+            assert out.defaults == {"template": catalog.default_template(), "slots": slots.DEFAULT_SLOTS}
             assert [c.key for c in out.catalog] == DEFAULT_ON + DEFAULT_OFF
             assert [w.code for w in out.warnings] == ["shop_code_blank", "label_size_not_set"]
-            assert out.limits == catalog.limits_out() and out.limits["provisional"] is True
+            assert out.limits == geometry.limits_out() and out.limits["schema"] == 2
+            assert out.upgraded_from_schema is None and out.legacy_physical_v1 is None
         finally:
             await engine.dispose()
 
@@ -116,8 +123,10 @@ async def test_get_returns_the_saved_configuration_catalogue_and_defaults(client
     h = _h(admin_token)
     body = await _get(client, h)
     assert set(body) == {"version", "saved_at", "saved_by_user_id", "saved_by_name", "config_sha256", "config",
-                         "defaults", "catalog", "warnings", "limits"}
-    assert body["defaults"] == {"template": catalog.default_template()}
+                         "defaults", "catalog", "warnings", "limits", "config_schema", "upgraded_from_schema",
+                         "legacy_physical_v1", "positions"}
+    assert body["config_schema"] == 2 and body["config"]["schema"] == 2
+    assert body["defaults"] == {"template": catalog.default_template(), "slots": slots.DEFAULT_SLOTS}
     mrp = next(c for c in body["catalog"] if c["key"] == "mrp")
     assert mrp["has_source"] is True and mrp["default_enabled"] is True and mrp["default_caption"] == "MRP"
     assert "Sale Rate" in mrp["source"] and "₹0.00" in mrp["source"]        # P4a
@@ -147,7 +156,7 @@ async def test_save_creates_an_immutable_reconstructable_snapshot_and_audits_it(
 
     one = (await client.get(f"{URL}/versions/{v}", headers=h)).json()
     assert one["config"] == saved["config"] and one["config_sha256"] == saved["config_sha256"]
-    assert (one["version"], one["base_version"], one["config_schema"]) == (v, v - 1, 1)
+    assert (one["version"], one["base_version"], one["config_schema"]) == (v, v - 1, 2)
     assert catalog.sha256(one["config"]) == one["config_sha256"]       # exact reconstruction
     assert catalog.dump(catalog.validate(one["config"])) == one["config"]
 
@@ -157,8 +166,9 @@ async def test_save_creates_an_immutable_reconstructable_snapshot_and_audits_it(
 
     async with AsyncSessionLocal() as s:
         audit = (await s.execute(select(AuditLog).where(AuditLog.entity_type == "tag_print_config",
-                                                        AuditLog.entity_id == v))).scalar_one()
-    assert audit.action == "tag_print_config.save"
+                                                        AuditLog.entity_id == v,
+                                                        AuditLog.action == "tag_print_config.save"))).scalar_one()
+    # (P5: a save that ends P0 / P6 also writes a separate tag_print_physical.invalidated entry.)
     assert audit.after == {"version": v, "config": saved["config"], "config_sha256": saved["config_sha256"]}
     if before["version"]:
         assert audit.before["version"] == before["version"] and audit.before["config"] == before["config"]
@@ -240,9 +250,7 @@ def _many(*fs):
 
 
 T = ("template", "fields")
-def MEASURED(cfg):                                                   # a fresh dict every time
-    cfg["physical"] = {"label_width_mm": 60, "label_height_mm": 30, "flag_split_mm": 30, "gap_mm": 3,
-                       "offset_x_mm": 0, "offset_y_mm": 0}
+G = ("physical", "geometry")
 
 INVALID = [
     ("unknown field", _set(T + ("size",), {"enabled": True}), "template.fields.size", "'size' is not a Tag Print field."),
@@ -269,14 +277,29 @@ INVALID = [
     ("string number", _set(T + ("pcs", "x"), "5"), "template.fields.pcs.x", None),
     ("NaN", _set(T + ("pcs", "x"), math.nan), "template.fields.pcs.x", None),
     ("long shop code", _set(("shop", "shop_code"), "X" * 13), "shop.shop_code", None),
-    ("zero label width", _set(("physical", "label_width_mm"), 0), "physical.label_width_mm",
-     "Label width: label width must be between 5 and 120 mm (provisional limit until the label is measured)."),
-    ("offset too large", _set(("physical", "offset_x_mm"), 6), "physical.offset_x_mm",
-     "Printer offset X: printer offset must be between -5 and 5 mm."),
-    ("flag split not positive", _set(("physical", "flag_split_mm"), 0), "physical.flag_split_mm",
-     "Flag split: flag split must be between 0.01 and 300 mm (provisional limit until the label is measured)."),
+    # Schema 2 physical rules (P0 V2 design sections 11.2-11.4), on the arbitrary test geometry.
+    ("tag wider than the printer takes", _many(MEASURED, _set(G + ("tag_width_mm",), m(119))),
+     "physical.geometry.tag_width_mm",
+     "The tag width across the print head must be between 18 and 118 mm (TVS LP 46 NEO)."),
+    ("tag shorter than 10 mm in the feed", _many(MEASURED, _set(G + ("tag_height_mm",), m(9.5)),
+                                                 _set(G + ("body_height_mm",), m(9.5))),
+     "physical.geometry.tag_height_mm", "Tag height in the feed direction must be at least 10 mm (TVS LP 46 NEO)."),
+    ("gap under 2 mm with gap detection", _many(MEASURED, _set(G + ("gap_mm",), m(1.5))), "physical.geometry.gap_mm",
+     "The gap must be at least 2 mm for gap detection (TVS LP 46 NEO)."),
+    ("flag split outside the body", _many(MEASURED, _set(G + ("flag_split_mm",), m(80))),
+     "physical.geometry.flag_split_mm",
+     "The flag split must lie inside the body (measured from the body's left edge)."),
+    ("measured without an instrument", _many(MEASURED, _set(G + ("gap_mm",), {"value_mm": 3, "unit": "mm",
+                                                                              "status": "measured"})),
+     "physical.geometry.gap_mm", None),
+    ("a photo estimate called measured", _many(MEASURED, _set(G + ("gap_mm",), m(3, instrument="photo_estimate"))),
+     "physical.geometry.gap_mm", None),
+    ("value differs from its readings", _many(MEASURED, _set(G + ("gap_mm",), m(3, samples_mm=[3.1, 3.2]))),
+     "physical.geometry.gap_mm", None),
+    ("offset too large", _many(MEASURED, _set(("physical", "printer", "offset_x_mm"), 6)),
+     "physical.printer.offset_x_mm", None),
     ("unknown physical setting", _set(("physical", "dpi"), 203), "physical.dpi", "'dpi' is not a physical setting."),
-    ("unknown schema", _set(("schema",), 2), "schema", None),
+    ("unknown schema", _set(("schema",), 3), "schema", None),
     ("unknown top-level key", _set(("extra",), 1), "extra", "'extra' is not a Tag Print setting."),
 ]
 
@@ -299,36 +322,35 @@ async def test_invalid_settings_are_refused_and_nothing_is_saved(client, admin_t
     assert (await _get(client, h))["version"] == cur["version"]          # nothing saved
 
 
-async def test_measurements_save_and_the_physical_limits_are_reported_as_provisional(client, admin_token):
+async def test_measurements_save_and_the_printer_limits_are_reported(client, admin_token):
     h = _h(admin_token)
     saved = await _save(client, h, MEASURED)
-    assert saved["config"]["physical"]["label_width_mm"] == 60.0
+    assert saved["config"]["physical"]["geometry"]["tag_width_mm"]["value_mm"] == 98.0
     assert "label_size_not_set" not in [w["code"] for w in saved["warnings"]]
     limits = saved["limits"]
-    assert limits["provisional"] is True and "P0" in limits["note"]
-    assert {k: (v["min"], v["max"]) for k, v in limits.items() if k.endswith("_mm") and k not in ("offset_mm", "qr_min_side_mm")} \
-        == {k: tuple(v) for k, v in catalog.PROVISIONAL_PHYSICAL_LIMITS.items()}
+    assert limits["schema"] == 2
+    assert limits["printer"]["roll_width_max_mm"]["value_mm"] == 110          # conservative manual value (D6)
+    assert limits["printer"]["print_width_max_mm"]["value_mm"] == 104
+    assert limits["consistency_tolerance_mm"] == {"value": 0.5, "provisional": True}       # D2
     assert limits["offset_mm"] == {"min": -5, "max": 5, "provisional": False}            # approved (C-8)
     assert limits["qr_min_side_mm"]["value"] == 8.0 and limits["qr_min_side_mm"]["enforced"] is False
 
 
-async def test_no_label_geometry_is_assumed(client, admin_token):
-    """Until P0 confirms how the flags sit on the label, the flag split is not compared with the
-    width or height, and the QR box is not converted to millimetres (C-6 not enforced yet)."""
+async def test_a_small_qr_box_is_only_a_warning(client, admin_token):
+    """D7: the provisional 8 mm QR minimum warns and never blocks saving."""
     h = _h(admin_token)
-    def odd_but_possible(cfg):
-        MEASURED(cfg)
-        cfg["physical"]["flag_split_mm"] = 75.0                  # larger than the width: not refused
-        _fields(cfg)["qr_code"].update(w=10.0, h=10.0)            # small box: not refused in mm terms
-    saved = await _save(client, h, odd_but_possible)
-    assert saved["config"]["physical"]["flag_split_mm"] == 75.0
+    saved = await _save(client, h, lambda c: (MEASURED(c), _fields(c)["qr_code"].update(w=10.0, h=20.0)))
+    assert "qr_below_provisional_minimum" in [w["code"] for w in saved["warnings"]]
     await _save(client, h, lambda c: (MEASURED(c), _fields(c)["qr_code"].update(w=45.0, h=90.0)))
 
 
 async def test_qr_code_and_tag_no_cannot_both_be_switched_off(client, admin_token):
+    # Starts from the approved default template, so it does not depend on what earlier tests saved
+    # (it used to fail when run after a test that left Tag No. switched off).
     h = _h(admin_token)
     cur = await _get(client, h)
     cfg = copy.deepcopy(cur["config"])
+    cfg["template"] = catalog.default_template()
     _fields(cfg)["qr_code"]["enabled"] = False
     _fields(cfg)["tag_number"]["enabled"] = False
     r = await _put(client, h, cfg, cur["version"])
@@ -337,7 +359,10 @@ async def test_qr_code_and_tag_no_cannot_both_be_switched_off(client, admin_toke
         "QR Code and Tag No. cannot both be switched off: a tag must carry at least one way to identify the piece.")}
     assert (await _get(client, h))["version"] == cur["version"]
 
-    only_tag = await _save(client, h, lambda c: _fields(c)["qr_code"].update(enabled=False))
+    def only_tag_no(c):
+        c["template"] = catalog.default_template()
+        _fields(c)["qr_code"].update(enabled=False)
+    only_tag = await _save(client, h, only_tag_no)
     assert "qr_code_off" in [w["code"] for w in only_tag["warnings"]]
     only_qr = await _save(client, h, lambda c: (_fields(c)["qr_code"].update(enabled=True),
                                                  _fields(c)["tag_number"].update(enabled=False)))
@@ -411,9 +436,7 @@ async def test_concurrent_saves_from_the_same_base_save_exactly_once(client, adm
     assert after["config"] == winner["config"]
 
 
-async def test_racing_saves_lose_on_the_unique_version_not_by_overwriting(monkeypatch):
-    """Both saves read the same latest version BEFORE either commits: the database's unique
-    ``version`` decides; the loser gets the clean 409 and nothing of it is stored."""
+async def _race(monkeypatch, *, guard: bool):
     real = service.latest_row
     read, go = asyncio.Event(), asyncio.Event()
 
@@ -424,6 +447,12 @@ async def test_racing_saves_lose_on_the_unique_version_not_by_overwriting(monkey
             await go.wait()
         return row
     monkeypatch.setattr(service, "latest_row", gated)
+    if not guard:
+        from app.modules.tag_print import physical
+
+        async def no_guard(session, *, bump):          # simulate a code path that forgot the guard
+            return 0
+        monkeypatch.setattr(physical, "acquire_guard", no_guard)
     admin = await _admin_id()
     async with AsyncSessionLocal() as s0:
         base = (await service.current(s0)).version
@@ -432,12 +461,23 @@ async def test_racing_saves_lose_on_the_unique_version_not_by_overwriting(monkey
     cfg_a, cfg_b = catalog.default_config(), catalog.default_config()
     cfg_a["shop"]["shop_code"], cfg_b["shop"]["shop_code"] = "RACE-A", "RACE-B"
     try:
-        loser = asyncio.create_task(service.save(b, cfg_b, base_version=base, actor=admin))
+        first = asyncio.create_task(service.save(b, cfg_b, base_version=base, actor=admin))
         await read.wait()                                   # B has read `base` as the latest version
-        won = await service.save(a, cfg_a, base_version=base, actor=admin)
-        go.set()
-        with pytest.raises(service.ConfigVersionConflict) as exc:
-            await loser
+        if guard:
+            second = asyncio.create_task(service.save(a, cfg_a, base_version=base, actor=admin))
+            await asyncio.sleep(0.3)
+            assert not second.done()                        # A waits on the guard B holds
+            go.set()
+            won = await first
+            with pytest.raises(service.ConfigVersionConflict) as exc:
+                await second                                # A then reads B's version: a clean 409
+            winner = "RACE-B"
+        else:
+            won = await service.save(a, cfg_a, base_version=base, actor=admin)
+            go.set()
+            with pytest.raises(service.ConfigVersionConflict) as exc:
+                await first
+            winner = "RACE-A"
         assert exc.value.details == {"current_version": base + 1}
     finally:
         go.set()
@@ -446,8 +486,21 @@ async def test_racing_saves_lose_on_the_unique_version_not_by_overwriting(monkey
     assert won.version == base + 1
     async with AsyncSessionLocal() as s:
         rows = (await s.execute(select(TagPrintConfigVersion).where(TagPrintConfigVersion.version == base + 1))).scalars().all()
-        assert len(rows) == 1 and rows[0].config["shop"]["shop_code"] == "RACE-A"
+        assert len(rows) == 1 and rows[0].config["shop"]["shop_code"] == winner
         assert (await service.latest_row(s)).version == base + 1
+
+
+async def test_saves_are_serialised_by_the_physical_guard(monkeypatch):
+    """P5: a save takes the physical guard first, so a second save from the same base waits for
+    the first to commit and then gets the clean 409; nothing is overwritten."""
+    await _race(monkeypatch, guard=True)
+
+
+async def test_racing_saves_lose_on_the_unique_version_not_by_overwriting(monkeypatch):
+    """Backstop: even if a code path forgot the guard and both saves read the same latest version
+    before either commits, the database's unique ``version`` decides; the loser gets the clean 409
+    and nothing of it is stored."""
+    await _race(monkeypatch, guard=False)
 
 
 # --- Restore Defaults ------------------------------------------------------------------------
@@ -456,7 +509,7 @@ async def test_restore_defaults_resets_only_the_template_and_persists_nothing(cl
     h = _h(admin_token)
     def customise(cfg):
         MEASURED(cfg)
-        cfg["physical"].update(offset_x_mm=1.25, offset_y_mm=-0.5)
+        cfg["physical"]["printer"].update(offset_x_mm=1.25, offset_y_mm=-0.5)
         cfg["shop"]["shop_code"] = "TST"
         _fields(cfg)["mrp"]["enabled"] = False
         _fields(cfg)["pcs"].update(caption="Qty", font="serif", bold=True, align="right", rotation=90)
@@ -468,7 +521,10 @@ async def test_restore_defaults_resets_only_the_template_and_persists_nothing(cl
     d = r.json()
     assert d["persisted"] is False and d["base_version"] == saved["version"]
     assert d["restored"] == ["template"] and d["kept"] == ["shop", "physical"]
-    assert d["config"]["template"] == catalog.default_template()            # the approved template
+    # The approved template, placed in the numbered positions of the saved safe regions
+    restored = catalog.slotted_default_template(saved["config"]["physical"])
+    assert d["config"]["template"] == restored
+    assert {k: f.get("slot") for k, f in restored["fields"].items()} == slots.DEFAULT_SLOTS
     assert d["config"]["shop"] == saved["config"]["shop"]                    # Shop Code kept
     assert d["config"]["physical"] == saved["config"]["physical"]            # size and calibration kept
     assert "shop_code_blank" not in [w["code"] for w in d["warnings"]]
@@ -479,7 +535,7 @@ async def test_restore_defaults_resets_only_the_template_and_persists_nothing(cl
     r = await _put(client, h, d["config"], d["base_version"])                # only Save Settings persists
     assert r.status_code == 200
     stored = r.json()["config"]
-    assert stored["template"] == catalog.default_template()
+    assert stored["template"] == restored
     assert stored["shop"] == saved["config"]["shop"] and stored["physical"] == saved["config"]["physical"]
 
 
@@ -527,9 +583,11 @@ async def test_permission_catalogue_has_the_tag_printing_permissions():
     codes = [c for c, _m, _d in PERMISSION_CATALOG]
     assert codes.count("tag_print_settings:manage") == 1
     assert ("tag_print_settings:manage", "tag_printing", "Change the Tag Print Configuration") in PERMISSION_CATALOG
-    # P3 added the settings permission; P4 the print, reprint and history permissions (Design v5 5.4).
+    # P3 added the settings permission; P4 the print, reprint and history permissions (Design v5 5.4);
+    # P5 exactly the two physical codes of D5 (no third code, F-8).
     assert sorted(c for c, m, _d in PERMISSION_CATALOG if m == "tag_printing") == [
-        "tag_print:print", "tag_print:reprint", "tag_print_log:read", "tag_print_settings:manage"]
+        "tag_print:print", "tag_print:reprint", "tag_print_log:read", "tag_print_physical:accept",
+        "tag_print_physical:confirm", "tag_print_settings:manage"]
 
 
 async def test_unknown_version_is_404(client, admin_token):

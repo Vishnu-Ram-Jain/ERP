@@ -48,6 +48,8 @@ const SoldItemsPage = page(() => import("@/features/sales/SoldItemsPage"), "Sold
 const PendingPaymentsPage = page(() => import("@/features/sales/PendingPaymentsPage"), "PendingPaymentsPage");
 const SalePrintPage = page(() => import("@/features/sales/SalePrintPage"), "SalePrintPage");
 const BillPrintSettingsPage = page(() => import("@/features/sales/BillPrintSettingsPage"), "BillPrintSettingsPage");
+const TagPrintPreviewPage = page(() => import("@/features/tagPrint/TagPrintPreviewPage"), "TagPrintPreviewPage");
+const TagPrintConfigPage = page(() => import("@/features/tagPrint/TagPrintConfigPage"), "TagPrintConfigPage");
 
 export default function App() {
   return (
@@ -57,6 +59,8 @@ export default function App() {
       <Route element={<ProtectedRoute />}>
         {/* The printable invoice: no menu, sized for A4 / A5. */}
         <Route path="/sales/:id/print" element={<SalePrintPage />} />
+        {/* The Tag Print Preview (P5): the same pattern, sized to the physical tag. */}
+        <Route path="/tag-print/preview" element={<TagPrintPreviewPage />} />
         <Route element={<AppLayout />}>
           <Route path="/" element={<DashboardPage />} />
           <Route path="/metal-rates" element={<RateEntryPage />} />
@@ -90,6 +94,7 @@ export default function App() {
           <Route path="/sales/old-silver-process" element={<ComingSoonPage title="Old Silver Process" />} />
           <Route path="/sales/:id" element={<SaleViewPage />} />
           <Route path="/settings/bill-print" element={<BillPrintSettingsPage />} />
+          <Route path="/settings/tag-print" element={<TagPrintConfigPage />} />
 
           {/* Products / Meta Data */}
           <Route path="/products/meta/product-type" element={<ProductTypePage />} />

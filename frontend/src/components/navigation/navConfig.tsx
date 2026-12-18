@@ -169,7 +169,12 @@ export const NAV: NavModule[] = [
     key: "settings",
     label: "Settings",
     icon: <SettingOutlined />,
-    groups: [{ items: [{ path: "/settings/bill-print", label: "Bill Print Configuration", perms: ["print_settings:manage"] }] }],
+    groups: [{
+      items: [
+        { path: "/settings/bill-print", label: "Bill Print Configuration", perms: ["print_settings:manage"] },
+        { path: "/settings/tag-print", label: "Tag Print Configuration", perms: ["tag_print_settings:manage"] },
+      ],
+    }],
   },
 ];
 

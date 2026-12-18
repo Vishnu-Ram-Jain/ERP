@@ -36,6 +36,7 @@ import app.modules.customers.ledger  # noqa: F401,E402
 import app.modules.sales.models  # noqa: F401,E402
 import app.modules.print_settings.models  # noqa: F401,E402
 import app.modules.tag_print.models  # noqa: F401,E402
+import app.modules.tag_print.physical_models  # noqa: F401,E402
 
 config = context.config
 config.set_main_option("sqlalchemy.url", settings.database_url)

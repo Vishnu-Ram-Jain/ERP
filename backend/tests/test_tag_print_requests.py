@@ -3,6 +3,13 @@
 Design v5 sections 3, 5-7 and the owner's P4 decisions (2026-12-17). The test database is shared
 by the whole session, so every test saves its own configuration first (with label measurements:
 arbitrary values inside the provisional limits, NOT the shop's P0 measurements).
+
+P5: configurations are schema 2 (``tests._tag_physical``: arbitrary test geometry, NOT the shop's
+P0 measurements). Before printing, each saved version is confirmed (P0, through the API) and, for
+real labels, given a P6 acceptance inserted directly into this throw-away test database (no P6
+endpoint exists yet). Print calls send the renderer and environment headers. Content fit runs
+with SYNTHETIC metrics (not a real font). The P5 gate itself is tested in
+``test_tag_print_physical_gate.py``.
 """
 import ast
 import asyncio
@@ -29,6 +36,7 @@ from tests.test_purchase_transaction_type import _ctx, _h
 from tests.test_sales import bill, cancel, customer, piece_piece, saved, weight_pieces
 from tests.test_tag_print_config import MEASURED, _fields, _save
 from tests.test_tagging_hardening import _employee, _set_perms
+from tests._tag_physical import PRINT_HEADERS, TILE, UNMEASURED, make_ready, synthetic_metrics
 
 pytestmark = pytest.mark.asyncio
 
@@ -42,6 +50,12 @@ PRINT, REPRINT, LOG = "tag_print:print", "tag_print:reprint", "tag_print_log:rea
 
 
 # ------------------------------------------------------------------ helpers
+@pytest.fixture(autouse=True)
+def _synthetic_font_metrics():
+    with synthetic_metrics():
+        yield
+
+
 def _key() -> str:
     return f"tp-{uuid.uuid4().hex}"
 
@@ -51,13 +65,17 @@ async def _configure(client, h, *, enable=(), disable=(), shop="SMJ", measured=T
         if measured:
             MEASURED(cfg)
         else:
-            cfg["physical"].update(label_width_mm=None, label_height_mm=None, flag_split_mm=None)
+            UNMEASURED(cfg)
+        TILE(cfg)                                    # P5: enabled boxes must not overlap (section 15.2 A)
         cfg["shop"]["shop_code"] = shop
         for k in enable:
             _fields(cfg)[k]["enabled"] = True
         for k in disable:
             _fields(cfg)[k]["enabled"] = False
-    return (await _save(client, h, mutate))["version"]
+    version = (await _save(client, h, mutate))["version"]
+    if measured:
+        await make_ready(client, h)
+    return version
 
 
 async def _default_template(client, h, shop="SMJ") -> int:
@@ -66,18 +84,20 @@ async def _default_template(client, h, shop="SMJ") -> int:
         cfg["template"] = catalog.default_template()
         MEASURED(cfg)
         cfg["shop"]["shop_code"] = shop
-    return (await _save(client, h, mutate))["version"]
+    version = (await _save(client, h, mutate))["version"]
+    await make_ready(client, h)
+    return version
 
 
 def _post(client, h, ids, version, *, key=None, reason=None):
     body = {"config_version": version, "product_ids": ids}
     if reason is not None:
         body["reason"] = reason
-    return client.post(f"{URL}/requests", headers={**h, "Idempotency-Key": key or _key()}, json=body)
+    return client.post(f"{URL}/requests", headers={**h, **PRINT_HEADERS, "Idempotency-Key": key or _key()}, json=body)
 
 
 def _post_test(client, h, version, *, key=None):
-    return client.post(f"{URL}/requests/test", headers={**h, "Idempotency-Key": key or _key()},
+    return client.post(f"{URL}/requests/test", headers={**h, **PRINT_HEADERS, "Idempotency-Key": key or _key()},
                        json={"config_version": version})
 
 
@@ -172,8 +192,8 @@ def print_gate(monkeypatch):
         await orig_lock(session, model, row_id, column)
         session.info["tp_locked"] = True
 
-    async def replay(session, key, req_hash, user):
-        out = await orig_replay(session, key, req_hash, user)
+    async def replay(session, key, req_hash, user, *signals):      # P5: + the compatibility signals
+        out = await orig_replay(session, key, req_hash, user, *signals)
         if session.info.get("tp_locked"):
             await g.pause()
         return out
@@ -1185,9 +1205,19 @@ async def test_a_qr_only_test_label_still_carries_the_test_marking(client, admin
 
 async def test_an_item_created_after_the_first_read_is_locked_before_its_check(client, admin_token, monkeypatch):
     """A request naming an id that does not exist yet, created between the first read and the locks:
-    the item is still locked before its eligibility is checked."""
+    the item is still locked before its eligibility is checked.
+
+    P5: on SQLite the physical guard (the first statement) takes the database write lock, so no
+    other writer can create an item mid-request; on PostgreSQL the guard is a row lock that does not
+    block item creation. To keep exercising that interleaving here, this test reads the generation
+    without taking the guard (the request still records the correct generation)."""
     h = _h(admin_token)
     version = await _configure(client, h)
+
+    async def read_generation(session, *, bump):
+        assert bump is False
+        return (await session.execute(text("SELECT state_generation FROM tag_print_physical_guard"))).scalar_one()
+    monkeypatch.setattr(printing.physical, "acquire_guard", read_generation)
     a = await _nontag(client, h)
     async with AsyncSessionLocal() as s:
         future = (await s.execute(select(func.max(text("id"))).select_from(text("products")))).scalar_one() + 1

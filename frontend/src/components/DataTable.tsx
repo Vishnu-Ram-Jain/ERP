@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { App, Badge, Button, Checkbox, Dropdown, Input, Space, Table, Tooltip } from "antd";
+import type { TableProps } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { escapeHtml } from "@/core/html";
 import { errorMessage } from "@/core/api";
@@ -87,6 +88,8 @@ interface Props<T> {
   onHiddenColumnsChange?: (hidden: string[]) => void;
   /** Shown when there are no rows (default: a message that depends on the filters). */
   emptyText?: ReactNode;
+  /** Optional row checkboxes (antd `rowSelection`), e.g. to print tags for the selected rows. */
+  rowSelection?: TableProps<T>["rowSelection"];
 }
 
 function cellText<T>(col: DataColumn<T>, row: T, index: number): string {
@@ -132,6 +135,7 @@ export function DataTable<T extends object>({
   hiddenColumns,
   onHiddenColumnsChange,
   emptyText,
+  rowSelection,
 }: Props<T>) {
   const paged = Boolean(pageSizes?.length);
   const { message } = App.useApp();
@@ -485,6 +489,7 @@ export function DataTable<T extends object>({
       <div ref={wrapRef}>
         <Table<T>
           rowKey={rowKey}
+          rowSelection={rowSelection}
           columns={antColumns}
           dataSource={rows}
           loading={paged ? loading : loading && query.page <= 1}

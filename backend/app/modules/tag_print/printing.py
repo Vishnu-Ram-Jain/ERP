@@ -20,6 +20,15 @@ Transaction of an inventory-label request (one transaction, all or nothing):
 4. Insert the request row and its label rows, commit. Any refusal rolls everything back, so a
    refused request records nothing and does not use up its key.
 
+Physical readiness gate (P5, P0 V2 design sections 15-16): every attempt of every request first
+takes the physical guard (``physical.acquire_guard``, no bump: a print never changes readiness),
+then the shared gate (``physical.gate``: renderer token, configuration set up and current, P0
+active, P6 active for real labels, supported browser, geometric fit), then the P4 checks above,
+then the per-label content fit for the whole batch. The request row, its label rows and its
+``tag_print_request_physical`` link row (the server-computed fingerprints it relied on) commit
+together. A replay re-checks the gate (section 16) and releases the stored response only if the
+physical state it relied on is still in force. Lock order: guard, purchases, items.
+
 Concurrency guarantees: two requests for the same item are serialised by the item locks, so the
 second always sees the first's history (and is classified ``reprint``); the partial unique index
 "one ``print`` per item" and the unique request key are the database's own final guards. A unique
@@ -43,8 +52,7 @@ from app.modules.inventory import numbering
 from app.modules.inventory import service as inventory
 from app.modules.inventory.models import Product
 from app.modules.purchases.models import Purchase, PurchaseItem
-from app.modules.tag_print import labels, service
-from app.modules.tag_print.catalog import TagPrintConfig
+from app.modules.tag_print import catalog, labels, physical, renderer, service
 from app.modules.tag_print.models import (
     ACTION_PRINT, ACTION_REPRINT, KIND_LABELS, KIND_TEST, MAX_LABELS, TagPrintConfigVersion, TagPrintLog,
     TagPrintRequest,
@@ -62,12 +70,8 @@ MAX_ATTEMPTS = 3
 KEY_RE = re.compile(r"^[A-Za-z0-9_\-:.]{8,128}$")    # the project's Idempotency-Key format
 
 
-class NotConfigured(ConflictError):
-    code = "tag_print_not_configured"
-
-
-class StaleConfigVersion(ConflictError):
-    code = "config_version_stale"
+NotConfigured = physical.NotConfigured                 # moved to physical (shared gate); names kept
+StaleConfigVersion = physical.StaleConfigVersion
 
 
 class RequestKeyReused(ConflictError):
@@ -103,10 +107,8 @@ class _Replayed(Exception):
         self.response = response
 
 
-NOT_CONFIGURED = ("Tag printing is not set up yet: save the Tag Print Configuration with the label width, "
-                  "height and flag split first. Nothing was recorded.")
-STALE = ("The Tag Print Configuration was changed after this page was opened. Reload to print with the "
-         "current configuration. Nothing was recorded.")
+NOT_CONFIGURED = physical.NOT_CONFIGURED
+STALE = physical.STALE
 KEY_REUSED = ("This request key was already used for a different request. Nothing was recorded by this "
               "request. Start a new print request.")
 BUSY = ("Another print request was being recorded at the same moment. Nothing was recorded by this request: "
@@ -175,10 +177,18 @@ def _has(user: Actor, code: str) -> bool:
     return "*" in user.codes or code in user.codes
 
 
-async def _replay(session: AsyncSession, key: str, req_hash: str, user: Actor) -> dict | None:
+@dataclass(frozen=True)
+class Signals:
+    """The untrusted compatibility headers of a print-creating call (never part of the request hash)."""
+    renderer: str | None = None
+    env: str | None = None
+
+
+async def _replay(session: AsyncSession, key: str, req_hash: str, user: Actor, sig: Signals) -> dict | None:
     """The stored result of the completed request with this key, or None if the key is unused.
     The same key with another body or from another user is refused without disclosing anything.
-    A replay is still subject to the caller's current permissions."""
+    A replay is still subject to the caller's current permissions, then to the physical replay gate
+    (precedence: key reuse, label permissions, physical state)."""
     rec = (await session.execute(
         select(TagPrintRequest).where(TagPrintRequest.request_key == key)
         .execution_options(populate_existing=True))).scalar_one_or_none()
@@ -192,17 +202,8 @@ async def _replay(session: AsyncSession, key: str, req_hash: str, user: Actor) -
         raise PermissionDeniedError(
             "You no longer have permission to receive this print request again. Nothing was recorded.",
             details={"missing_permissions": missing})
+    await physical.replay_check(session, rec, sig.renderer, sig.env)
     return {**rec.response, "replayed": True}
-
-
-async def _configured(session: AsyncSession, config_version: int) -> tuple[TagPrintConfigVersion, TagPrintConfig]:
-    row = await service.latest_row(session)
-    cfg = TagPrintConfig.model_validate(row.config) if row is not None else None
-    if row is None or not cfg.physical.label_size_known():
-        raise NotConfigured(NOT_CONFIGURED, details={"current_version": row.version if row else 0})
-    if config_version != row.version:
-        raise StaleConfigVersion(STALE, details={"current_version": row.version})
-    return row, cfg
 
 
 async def _next_request_id(session: AsyncSession) -> int:
@@ -220,7 +221,7 @@ def _layout(row: TagPrintConfigVersion) -> dict:
     return {"template": row.config["template"], "physical": row.config["physical"]}
 
 
-async def _run(session: AsyncSession, key: str, req_hash: str, user: Actor, accept) -> tuple[dict, bool]:
+async def _run(session: AsyncSession, key: str, req_hash: str, user: Actor, accept, sig: Signals) -> tuple[dict, bool]:
     """Replay, or accept once; a unique violation (a concurrent duplicate or a concurrent first
     print of the same item) rolls back and evaluates the request again. Any other database error
     (a PostgreSQL deadlock or lock timeout, SQLite "database is locked") rolls the whole request
@@ -228,10 +229,12 @@ async def _run(session: AsyncSession, key: str, req_hash: str, user: Actor, acce
     key stays unused, so the same request may simply be sent again."""
     for _ in range(MAX_ATTEMPTS):
         try:
-            done = await _replay(session, key, req_hash, user)
+            generation = await physical.acquire_guard(session, bump=False)   # FIRST statement of the attempt
+            done = await _replay(session, key, req_hash, user, sig)
             if done is not None:
+                await session.rollback()      # nothing was written; release the guard
                 return done, True
-            return await accept(), False
+            return await accept(generation), False
         except _Replayed as r:
             await session.rollback()          # releases the locks; nothing was written
             return r.response, True
@@ -250,7 +253,8 @@ async def _run(session: AsyncSession, key: str, req_hash: str, user: Actor, acce
 # Inventory labels (print and reprint)
 # --------------------------------------------------------------------------------------------
 async def request_labels(session: AsyncSession, user: User, key: str | None, *, config_version: int,
-                         product_ids: list[int], reason: str | None) -> tuple[dict, bool]:
+                         product_ids: list[int], reason: str | None,
+                         sig: Signals = Signals()) -> tuple[dict, bool]:
     user = Actor.of(user)
     key = check_key(key)
     ids = _product_ids(product_ids)
@@ -259,8 +263,11 @@ async def request_labels(session: AsyncSession, user: User, key: str | None, *, 
     req_hash = fingerprint({"kind": KIND_LABELS, "config_version": config_version, "product_ids": ids,
                             "reason": reason})
 
-    async def accept() -> dict:
-        await _configured(session, config_version)                     # fail fast (re-checked below)
+    async def accept(generation: int) -> dict:
+        # The guard is held, so readiness and the configuration cannot change until commit.
+        ready = await physical.gate(session, config_version=config_version, real=True,
+                                    renderer_token=sig.renderer, env=sig.env)
+        row, cfg = ready.row, ready.cfg
         purchase_ids = sorted({pid for pid in (await session.execute(
             select(PurchaseItem.purchase_id).join(Product, Product.purchase_item_id == PurchaseItem.id)
             .where(Product.id.in_(ids)))).scalars() if pid})
@@ -271,10 +278,9 @@ async def request_labels(session: AsyncSession, user: User, key: str | None, *, 
             await lock_row(session, Product, pid, "updated_at")
 
         # --- under the locks ---------------------------------------------------------------
-        done = await _replay(session, key, req_hash, user)
+        done = await _replay(session, key, req_hash, user, sig)
         if done is not None:
             raise _Replayed(done)
-        row, cfg = await _configured(session, config_version)
         # An id that did not exist at the first read but does now (created meanwhile) is locked too,
         # so no item is ever checked without its lock. Its purchase is not locked: lock order only.
         late = sorted(set((await session.execute(select(Product.id).where(Product.id.in_(ids)))).scalars())
@@ -311,14 +317,17 @@ async def request_labels(session: AsyncSession, user: User, key: str | None, *, 
             p = products[pid]
             items.append({"position": pos, "product_id": pid, "tag_number": p.tag_number,
                           "action": action[pid], **labels.build_label(p, cfg)})
+        physical.check_content(ready, items)                           # all or nothing for the batch
         response = {"request_id": request_id, "kind": KIND_LABELS, "requested_at": now.isoformat(),
                     "user_id": user.id, "config_version": row.version, "config_sha256": row.config_sha256,
-                    "reason": reason, "test_only": False, "marking": None, "layout": _layout(row), "labels": items}
+                    "reason": reason, "test_only": False, "marking": None, "layout": _layout(row), "labels": items,
+                    "renderer_version": renderer.LABEL_RENDERER_VERSION}
         session.add(TagPrintRequest(
             id=request_id, request_key=key, request_hash=req_hash, kind=KIND_LABELS, config_version=row.version,
             config_sha256=row.config_sha256, user_id=user.id, requested_at=now, reason=reason,
             label_count=len(items), response=response))
         await session.flush()
+        session.add(physical.link_row(request_id, ready, generation, real=True))
         session.add_all([TagPrintLog(request_id=request_id, position=it["position"], product_id=it["product_id"],
                                      tag_number=it["tag_number"], action=it["action"],
                                      printed_values={"values": it["values"], "suppressed": it["suppressed"]})
@@ -327,21 +336,23 @@ async def request_labels(session: AsyncSession, user: User, key: str | None, *, 
         await session.commit()
         return {**response, "replayed": False}
 
-    return await _run(session, key, req_hash, user, accept)
+    return await _run(session, key, req_hash, user, accept, sig)
 
 
 # --------------------------------------------------------------------------------------------
 # Test label
 # --------------------------------------------------------------------------------------------
 async def request_test(session: AsyncSession, user: User, key: str | None, *,
-                       config_version: int) -> tuple[dict, bool]:
+                       config_version: int, sig: Signals = Signals()) -> tuple[dict, bool]:
     user = Actor.of(user)
     key = check_key(key)
     config_version = _version(config_version)
     req_hash = fingerprint({"kind": KIND_TEST, "config_version": config_version})
 
-    async def accept() -> dict:
-        row, cfg = await _configured(session, config_version)
+    async def accept(generation: int) -> dict:
+        ready = await physical.gate(session, config_version=config_version, real=False,
+                                    renderer_token=sig.renderer, env=sig.env)
+        row, cfg = ready.row, ready.cfg
         clash = (await session.execute(select(Product.id).where(
             func.lower(func.trim(Product.tag_number)) == labels.TEST_LABEL_ID.lower()).limit(1))).first()
         if clash is not None:
@@ -351,30 +362,38 @@ async def request_test(session: AsyncSession, user: User, key: str | None, *,
         request_id, now = await _next_request_id(session), _now()
         label = {"position": 1, "product_id": None, "tag_number": labels.TEST_LABEL_ID, "action": ACTION_TEST,
                  **labels.build_test_label(cfg)}
+        physical.check_content(ready, [label])
         response = {"request_id": request_id, "kind": KIND_TEST, "requested_at": now.isoformat(),
                     "user_id": user.id, "config_version": row.version, "config_sha256": row.config_sha256,
                     "reason": None, "test_only": True, "marking": labels.TEST_MARKING,
-                    "layout": _layout(row), "labels": [label]}
+                    "layout": _layout(row), "labels": [label], "renderer_version": renderer.LABEL_RENDERER_VERSION}
         session.add(TagPrintRequest(
             id=request_id, request_key=key, request_hash=req_hash, kind=KIND_TEST, config_version=row.version,
             config_sha256=row.config_sha256, user_id=user.id, requested_at=now, reason=None, label_count=1,
             response=response))
         await session.flush()
+        session.add(physical.link_row(request_id, ready, generation, real=False))
+        await session.flush()
         await session.commit()
         return {**response, "replayed": False}
 
-    return await _run(session, key, req_hash, user, accept)
+    return await _run(session, key, req_hash, user, accept, sig)
 
 
 # --------------------------------------------------------------------------------------------
 # Read-only: layout and candidates for the print page; the item preview
 # --------------------------------------------------------------------------------------------
 async def layout(session: AsyncSession) -> dict:
-    row = await service.latest_row(session)
-    if row is None or not TagPrintConfig.model_validate(row.config).physical.label_size_known():
-        raise NotConfigured(NOT_CONFIGURED, details={"current_version": row.version if row else 0})
+    """The saved layout for the print page (read-only, advisory: the gate decides on each request)."""
+    r = await physical.evaluate(session)
+    if not r.configured:
+        raise NotConfigured(NOT_CONFIGURED, details={"current_version": r.config_version,
+                                                     "reason": r.not_configured_reason, "missing_fields": r.missing})
+    row = r.row
     return {"version": row.version, "saved_at": row.saved_at, "config_sha256": row.config_sha256,
-            "shop": row.config["shop"], **_layout(row)}
+            "shop": row.config["shop"], **_layout(row), "config_schema": row.config_schema,
+            "renderer_version": renderer.LABEL_RENDERER_VERSION, "readiness_state": r.state,
+            "derived": r.derived.out() if r.derived else None}
 
 
 async def candidates(session: AsyncSession, product_ids: list[int], tag_number: str | None) -> dict:
@@ -550,3 +569,74 @@ async def list_log(session: AsyncSession, *, page: int, page_size: int, tag_numb
               "suppressed": lg.printed_values["suppressed"],
               "current_status": labels.current_status(products.get(lg.product_id))} for lg, r in rows]
     return items, int(total)
+
+
+# --------------------------------------------------------------------------------------------
+# Tag Print Preview (P5): read-only preparation of one batch for the shared preview screen
+# --------------------------------------------------------------------------------------------
+def _readiness_brief(r: physical.Readiness) -> dict:
+    return {"state": r.state, "configured": r.configured, "not_configured_reason": r.not_configured_reason,
+            "missing_fields": r.missing, "blockers": r.blockers, "layout_issues": r.layout_issues,
+            "test_only_allowed": r.state in (physical.TEST_ONLY_ALLOWED, physical.REAL_PRINT_ALLOWED),
+            "real_print_allowed": r.state == physical.REAL_PRINT_ALLOWED}
+
+
+def _snapshot(r: physical.Readiness) -> dict:
+    """The saved configuration version the preview renders: an immutable stored row."""
+    row = r.row
+    return {"config_version": row.version, "config_sha256": row.config_sha256, "saved_at": row.saved_at,
+            "config_schema": row.config_schema, "shop": row.config["shop"], **_layout(row),
+            "derived": r.derived.out() if r.derived else None, "positions": _positions(r)}
+
+
+def _positions(r: physical.Readiness) -> dict:
+    from app.modules.tag_print import slots
+    return slots.out(r.derived)
+
+
+def _fit(r: physical.Readiness, label: dict | None) -> list[dict] | None:
+    """Advisory content fit of the REPRESENTATIVE label only (None: cannot be evaluated). It says
+    nothing about the other labels of the batch: the server checks every one on Print."""
+    if label is None or r.cfg is None or r.derived is None:
+        return None
+    return renderer.content_fit(r.cfg, r.derived, [label])
+
+
+async def prepare_labels(session: AsyncSession, product_ids: list[int]) -> dict:
+    """Everything the Tag Print Preview needs for an inventory batch, from the latest SAVED
+    configuration version. Writes nothing: no request, no history row, no key, no item change.
+
+    The representative label is the first selected item that is printable now (selection order);
+    the others are listed with their advisory classification. On Print the server rebuilds and
+    checks EVERY label again under the guard (``request_labels``)."""
+    ids = _product_ids(product_ids)
+    r = await physical.evaluate(session)
+    if r.row is None:
+        raise NotConfigured(NOT_CONFIGURED, details={"current_version": 0, "reason": "no_configuration"})
+    cfg = r.cfg or catalog.parse(r.row.config)
+    cand = await candidates(session, ids, None)
+    items = cand["items"]
+    rep = None
+    for it in items:
+        if it["printable"]:
+            p = (await session.execute(select(Product).where(Product.id == it["product_id"]))).unique().scalar_one()
+            rep = {"position": ids.index(it["product_id"]) + 1, "product_id": p.id, "tag_number": p.tag_number,
+                   "action": it["would_be"], **labels.build_label(p, cfg)}
+            break
+    return {"kind": KIND_LABELS, **_snapshot(r), "readiness": _readiness_brief(r), "renderer": renderer.manifest_out(),
+            "marking": None, "items": items, "selected_count": len(items),
+            "printable_count": sum(1 for it in items if it["printable"]),
+            "representative": rep, "representative_fit": _fit(r, rep)}
+
+
+async def prepare_test(session: AsyncSession) -> dict:
+    """The TEST ONLY label of the latest saved version, for the preview. Writes nothing."""
+    r = await physical.evaluate(session)
+    if r.row is None:
+        raise NotConfigured(NOT_CONFIGURED, details={"current_version": 0, "reason": "no_configuration"})
+    cfg = r.cfg or catalog.parse(r.row.config)
+    rep = {"position": 1, "product_id": None, "tag_number": labels.TEST_LABEL_ID, "action": ACTION_TEST,
+           **labels.build_test_label(cfg)}
+    return {"kind": KIND_TEST, **_snapshot(r), "readiness": _readiness_brief(r), "renderer": renderer.manifest_out(),
+            "marking": labels.TEST_MARKING, "items": [], "selected_count": 1, "printable_count": 1,
+            "representative": rep, "representative_fit": _fit(r, rep)}

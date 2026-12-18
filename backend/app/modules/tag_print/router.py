@@ -29,6 +29,19 @@ P4a (read-only; needs BOTH ``tag_print_settings:manage`` and ``inventory:read``)
 
 * ``GET  /tag-print/preview``                one item's label data (``product_id`` or ``tag_number``),
                                                 the same mapping as printing; records nothing
+
+P5 physical readiness gate (P0 V2 design sections 14.3 and 15; increment 1):
+
+* ``GET  /tag-print/physical/readiness``     BLOCKED / TEST_ONLY_ALLOWED / REAL_PRINT_ALLOWED, the
+                                                server fingerprints, blockers and effective limits
+                                                (manage, print, reprint or log:read)
+* ``POST /tag-print/physical/confirmations`` P0 confirmation (``tag_print_physical:confirm``)
+* ``POST /tag-print/physical/confirmations/{id}/revoke``  ends the lineage (same permission)
+* ``GET  /tag-print/physical/history``       confirmations and revocations (manage or log:read)
+
+``POST /requests`` and ``/requests/test`` (and their replays) also need the untrusted
+compatibility headers ``X-Tag-Renderer-Version`` and ``X-Tag-Print-Env``; the request body and its
+fingerprint are unchanged.
 """
 import datetime as dt
 
@@ -41,8 +54,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.auth.deps import get_current_user, require_permission
 from app.common.list_query import MAX_PAGE_SIZE
 from app.core.database import get_session
-from app.core.exceptions import PermissionDeniedError
-from app.modules.tag_print import catalog, printing, service
+from app.core.exceptions import NotFoundError, PermissionDeniedError
+from app.modules.tag_print import catalog, geometry, physical, printing, renderer, service, slots
 from app.rbac.models import User
 
 router = APIRouter(prefix="/tag-print", tags=["tag-print"])
@@ -52,6 +65,10 @@ CAN_READ_VERSIONS = require_permission("tag_print_settings:manage", printing.PER
 CAN_PRINT_OR_REPRINT = require_permission(printing.PERM_PRINT, printing.PERM_REPRINT)
 CAN_PRINT = require_permission(printing.PERM_PRINT)
 CAN_READ_LOG = require_permission(printing.PERM_LOG)
+CAN_READ_READINESS = require_permission("tag_print_settings:manage", printing.PERM_PRINT, printing.PERM_REPRINT,
+                                        printing.PERM_LOG)
+CAN_READ_PHYSICAL_HISTORY = require_permission("tag_print_settings:manage", printing.PERM_LOG)
+CAN_CONFIRM = require_permission(physical.PERM_CONFIRM)
 
 
 def require_all_permissions(*required: str):
@@ -85,6 +102,7 @@ class CatalogFieldOut(BaseModel):
 class WarningOut(BaseModel):
     code: str
     message: str
+    fields: list[str] = []
 
 
 class TagPrintConfigOut(BaseModel):
@@ -97,7 +115,11 @@ class TagPrintConfigOut(BaseModel):
     defaults: dict
     catalog: list[CatalogFieldOut]
     warnings: list[WarningOut]
-    limits: dict                      # physical limits; flagged provisional until P0/P6
+    limits: dict                      # printer limits in force (schema 2)
+    config_schema: int = catalog.CONFIG_SCHEMA          # schema of ``config`` (always 2: a draft for a V1 row)
+    upgraded_from_schema: int | None = None             # 1 when the latest SAVED version is schema 1
+    legacy_physical_v1: dict | None = None              # that row's V1 physical block (read-only reference)
+    positions: dict | None = None                       # numbered positions of the saved safe regions (slots.py)
 
 
 class TagPrintConfigIn(BaseModel):
@@ -135,20 +157,29 @@ class VersionOut(VersionSummaryOut):
     config: dict
 
 
+async def _warnings(session: AsyncSession, cfg) -> tuple[list[WarningOut], dict]:
+    eff = await physical.effective_limits(session, cfg.physical.printer)
+    _, physical_warnings = geometry.save_check(cfg.physical, eff, cfg.template)
+    return ([WarningOut(**w) for w in catalog.warnings(cfg)] + [WarningOut(**w) for w in physical_warnings],
+            geometry.limits_out(eff))
+
+
 async def _out(session: AsyncSession) -> TagPrintConfigOut:
     cur = await service.current(session)
     row = cur.row
     names = await service.user_names(session, {row.saved_by_user_id} if row else set())
+    warnings, limits = await _warnings(session, cur.config)
     return TagPrintConfigOut(
         version=cur.version, saved_at=row.saved_at if row else None,
         saved_by_user_id=row.saved_by_user_id if row else None,
         saved_by_name=names.get(row.saved_by_user_id) if row else None,
         config_sha256=row.config_sha256 if row else None,
-        config=row.config if row else catalog.dump(cur.config),
-        defaults={"template": catalog.default_template()},
+        config=row.config if row is not None and cur.upgraded_from_schema is None else catalog.dump(cur.config),
+        defaults={"template": catalog.default_template(), "slots": slots.DEFAULT_SLOTS},
+        positions=slots.out(geometry.derive(cur.config.physical)),
         catalog=[CatalogFieldOut(**c) for c in catalog.catalog_out()],
-        warnings=[WarningOut(**w) for w in catalog.warnings(cur.config)],
-        limits=catalog.limits_out())
+        warnings=warnings, limits=limits, upgraded_from_schema=cur.upgraded_from_schema,
+        legacy_physical_v1=cur.legacy_physical_v1)
 
 
 def _summary(row, names: dict[int, str]) -> dict:
@@ -173,8 +204,8 @@ async def save_config(body: TagPrintConfigIn, session: AsyncSession = Depends(ge
 async def restore_defaults_preview(session: AsyncSession = Depends(get_session), _: User = Depends(CAN_MANAGE)):
     cur = await service.current(session)
     restored = service.restored_defaults(cur)
-    return RestoredDefaultsOut(base_version=cur.version, config=catalog.dump(restored),
-                               warnings=[WarningOut(**w) for w in catalog.warnings(restored)])
+    warnings, _ = await _warnings(session, restored)
+    return RestoredDefaultsOut(base_version=cur.version, config=catalog.dump(restored), warnings=warnings)
 
 
 @router.get("/config/versions", response_model=VersionPageOut)
@@ -204,6 +235,10 @@ class LayoutOut(BaseModel):
     shop: dict
     template: dict
     physical: dict
+    config_schema: int | None = None
+    renderer_version: int | None = None
+    readiness_state: str | None = None
+    derived: dict | None = None
 
 
 class CandidateOut(BaseModel):
@@ -254,6 +289,7 @@ class PrintRequestOut(BaseModel):
     marking: str | None = None
     layout: dict
     labels: list[LabelOut]
+    renderer_version: int | None = None     # P5: the server's renderer version (requests recorded before P5: none)
 
 
 class RequestSummaryOut(BaseModel):
@@ -340,6 +376,10 @@ class LogPageOut(BaseModel):
     page_size: int
 
 
+def _signals(renderer_version: str | None, env: str | None) -> printing.Signals:
+    return printing.Signals(renderer=renderer_version, env=env)
+
+
 def _accepted(response: Response, result: dict, replayed: bool) -> dict:
     if replayed:
         response.status_code = 200
@@ -361,22 +401,27 @@ async def get_candidates(product_ids: list[int] = Query(default=[]), tag_number:
 @router.post("/requests", response_model=PrintRequestOut, status_code=201)
 async def post_request(body: PrintRequestIn, response: Response,
                        idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+                       renderer_version: str | None = Header(default=None, alias=renderer.HEADER),
+                       print_env: str | None = Header(default=None, alias=physical.ENV_HEADER),
                        session: AsyncSession = Depends(get_session), user: User = Depends(CAN_PRINT_OR_REPRINT)):
     """Print and/or reprint inventory labels. The server classifies every label from the accepted
     history and checks the matching permission for each; the whole request is refused otherwise."""
     result, replayed = await printing.request_labels(
         session, user, idempotency_key, config_version=body.config_version, product_ids=body.product_ids,
-        reason=body.reason)
+        reason=body.reason, sig=_signals(renderer_version, print_env))
     return _accepted(response, result, replayed)
 
 
 @router.post("/requests/test", response_model=PrintRequestOut, status_code=201)
 async def post_test_request(body: TestRequestIn, response: Response,
                             idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+                            renderer_version: str | None = Header(default=None, alias=renderer.HEADER),
+                            print_env: str | None = Header(default=None, alias=physical.ENV_HEADER),
                             session: AsyncSession = Depends(get_session), user: User = Depends(CAN_PRINT)):
     """One TEST ONLY label with the saved configuration; no inventory item, no label history row."""
     result, replayed = await printing.request_test(session, user, idempotency_key,
-                                                   config_version=body.config_version)
+                                                   config_version=body.config_version,
+                                                   sig=_signals(renderer_version, print_env))
     return _accepted(response, result, replayed)
 
 
@@ -413,3 +458,80 @@ async def get_preview(product_id: int | None = Query(default=None, ge=1), tag_nu
                       session: AsyncSession = Depends(get_session), _: User = Depends(CAN_PREVIEW)):
     """Read-only label data of one inventory item for the configuration preview (P4a). Writes nothing."""
     return await printing.preview(session, product_id, tag_number)
+
+
+# =============================================================================================
+# P5: the shared Tag Print Preview (read-only) and the bundled label fonts
+# =============================================================================================
+@router.get("/print-preview")
+async def get_print_preview(product_ids: list[int] = Query(default=[]), session: AsyncSession = Depends(get_session),
+                            _: User = Depends(CAN_PRINT_OR_REPRINT)):
+    """The saved configuration version, the advisory classification of every selected item and ONE
+    representative label (the first printable item, selection order). Writes nothing; printing
+    is a separate ``POST /requests`` that checks every label again."""
+    return await printing.prepare_labels(session, product_ids)
+
+
+@router.get("/print-preview/test")
+async def get_print_preview_test(session: AsyncSession = Depends(get_session), _: User = Depends(CAN_PRINT)):
+    """The TEST ONLY label of the saved version, for the preview. Writes nothing."""
+    return await printing.prepare_test(session)
+
+
+@router.get("/fonts/{file}")
+async def get_font(file: str, _: User = Depends(CAN_READ_READINESS)):
+    """The exact bytes of a bundled label font (``renderer.BUNDLED_FONTS``) that loaded and passed its
+    checks. The client verifies ``X-Content-SHA256`` against the manifest before using it."""
+    entry = next((f for f in renderer.MANIFEST["fonts"] if f.get("file") == file and "sha256" in f), None)
+    if entry is None:
+        raise NotFoundError(f"No bundled label font named {file!r}.")
+    data = (renderer.FONT_DIR / entry["file"]).read_bytes()
+    return Response(content=data, media_type="font/ttf",
+                    headers={"Cache-Control": "private, max-age=86400", "X-Content-SHA256": entry["sha256"]})
+
+
+# =============================================================================================
+# P5: physical readiness (P0 confirmation; P6 records follow in a later increment)
+# =============================================================================================
+class ConfirmationIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    config_version: int = Field(ge=0)
+    f1e: str = Field(min_length=64, max_length=64)       # concurrency token only: the server recomputes F1e
+    basis: Literal["measured", "owner_baseline"]
+    decision_ref: Literal["D8"] | None = None
+    acknowledgement: str = Field(max_length=1000)
+    notes: str | None = Field(default=None, max_length=500)
+
+
+class RevokeIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reason: str = Field(max_length=1000)
+
+
+@router.get("/physical/readiness")
+async def get_readiness(session: AsyncSession = Depends(get_session), _: User = Depends(CAN_READ_READINESS)):
+    """Advisory: the state the gate would decide now. Every print request decides again under the guard."""
+    return await physical.readiness_out(session)
+
+
+@router.post("/physical/confirmations", status_code=201)
+async def post_confirmation(body: ConfirmationIn, response: Response, session: AsyncSession = Depends(get_session),
+                            user: User = Depends(CAN_CONFIRM)):
+    result, created = await physical.confirm(
+        session, user, config_version=body.config_version, f1e=body.f1e, basis=body.basis,
+        decision_ref=body.decision_ref, acknowledgement=body.acknowledgement, notes=body.notes)
+    if not created:
+        response.status_code = 200
+    return result
+
+
+@router.post("/physical/confirmations/{confirmation_id}/revoke", status_code=201)
+async def revoke_confirmation(confirmation_id: int, body: RevokeIn, session: AsyncSession = Depends(get_session),
+                              user: User = Depends(CAN_CONFIRM)):
+    return await physical.revoke_confirmation(session, user, confirmation_id, body.reason)
+
+
+@router.get("/physical/history")
+async def get_physical_history(session: AsyncSession = Depends(get_session),
+                               _: User = Depends(CAN_READ_PHYSICAL_HISTORY)):
+    return await physical.history_out(session)

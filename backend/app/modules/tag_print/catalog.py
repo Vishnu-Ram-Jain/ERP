@@ -8,10 +8,18 @@ A configuration is one JSON document with three parts:
 * ``template`` - the visual template: for every catalogue field its on/off state, flag,
   position and size (percent of the flag area, one decimal place), rotation, and for text
   fields caption, font, size, bold, italic and alignment; for the QR Code its error level.
+  ``slot`` (optional, P5 layout editor) is the numbered position the field occupies
+  (``slots.py``); a stored field without a position is placed freely, as before.
   Restore Defaults replaces this part only (``DEFAULT_TEMPLATE``).
 * ``shop`` - the Shop Code text (blank by default; never assumed).
-* ``physical`` - the measured label dimensions and the printer calibration offsets (mm).
-  Unknown until the shop's measurements (P0): every dimension is ``None`` by default.
+* ``physical`` - schema 1: label width, height, flag split, gap and printer offsets (geometry never
+  defined; rows stay readable but can no longer be saved or printed). Schema 2 (P0 V2 design,
+  ``physical_schema.py``): the measured tag geometry with provenance, the owner's layout choices
+  and the printer block. Unknown until the shop's measurements (P0): nothing is pre-filled.
+
+Schemas (P0 V2 design section 12): stored versions keep their own ``schema``. Schema-1 rows are
+never rewritten and validate through the frozen ``TagPrintConfigV1``; new saves are schema 2 only
+(``config_schema_outdated`` otherwise). ``parse`` reads either.
 
 The default coordinates are a PROVISIONAL draft (two flags, the eight approved default fields).
 They are not printer-calibrated: the final values are set against the measured label (P0) and
@@ -26,11 +34,15 @@ import json
 from dataclasses import dataclass
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError as PydanticValidationError, field_validator, model_validator
+from pydantic import (BaseModel, ConfigDict, Field, ValidationError as PydanticValidationError, field_validator,
+                      model_serializer, model_validator)
 
 from app.core.exceptions import ValidationError
+from app.modules.tag_print import physical_schema
+from app.modules.tag_print.physical_schema import PhysicalV2
 
-CONFIG_SCHEMA = 1
+CONFIG_SCHEMA = 2                        # new saves; schema 1 is read-only history
+LEGACY_SCHEMA = 1
 
 # ---------------------------------------------------------------------------------------------
 # Catalogue
@@ -99,8 +111,6 @@ PROVISIONAL_PHYSICAL_LIMITS: dict[str, tuple[float, float]] = {
 # flag geometry, which is not confirmed. To be enforced, with the measured value, after P0/P6.
 QR_MIN_SIDE_MM_PROVISIONAL = 8.0
 QR_MIN_SIDE_ENFORCED = False
-PROVISIONAL_NOTE = ("Provisional limits until the shop's label measurements (P0) and the printer test (P6); "
-                    "they are not the printer's specification.")
 
 _EPS = 1e-9
 
@@ -132,6 +142,16 @@ class BoxField(_Strict):
     w: float = Field(gt=0, le=100)
     h: float = Field(gt=0, le=100)
     rotation: Literal[0, 90, 180, 270]
+    # The numbered position (slots.py). Optional: versions saved before the layout editor have
+    # none, and their stored JSON is unchanged (``slot`` is left out of the dump when None).
+    slot: int | None = Field(default=None, ge=1, le=99)
+
+    @model_serializer(mode="wrap")
+    def _dump(self, handler):
+        data = handler(self)
+        if data.get("slot") is None:
+            data.pop("slot", None)
+        return data
 
     @field_validator("x", "y", "w", "h")
     @classmethod
@@ -219,7 +239,8 @@ def _provisional(key: str, v, what: str):
     return _mm(v, *PROVISIONAL_PHYSICAL_LIMITS[key], what, provisional=True)
 
 
-class Physical(_Strict):
+class PhysicalV1(_Strict):
+    """Schema-1 physical settings. FROZEN: existing rows only; never saved again."""
     label_width_mm: float | None
     label_height_mm: float | None
     flag_split_mm: float | None
@@ -256,13 +277,37 @@ class Physical(_Strict):
         return None not in (self.label_width_mm, self.label_height_mm, self.flag_split_mm)
 
 
-class TagPrintConfig(_Strict):
-    """The whole configuration, as saved in each version snapshot."""
+class TagPrintConfigV1(_Strict):
+    """A schema-1 snapshot (P3/P4/P4a history). FROZEN: read only."""
     model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
     config_schema: Literal[1] = Field(alias="schema")
     template: Template
     shop: Shop
-    physical: Physical
+    physical: PhysicalV1
+
+
+class TagPrintConfigV2(_Strict):
+    """The whole configuration, schema 2 (the only schema that can be saved or printed)."""
+    model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
+    config_schema: Literal[2] = Field(alias="schema")
+    template: Template
+    shop: Shop
+    physical: PhysicalV2
+
+
+TagPrintConfig = TagPrintConfigV2        # the current schema
+Physical = PhysicalV1                    # schema-1 name kept for existing imports
+
+
+def parse(config: dict) -> TagPrintConfigV1 | TagPrintConfigV2:
+    """A stored snapshot of either schema (stored snapshots were validated when saved)."""
+    if config.get("schema") == LEGACY_SCHEMA:
+        return TagPrintConfigV1.model_validate(config)
+    return TagPrintConfigV2.model_validate(config)
+
+
+def is_v2(cfg) -> bool:
+    return isinstance(cfg, TagPrintConfigV2)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -303,8 +348,8 @@ def default_shop() -> dict:
 
 
 def default_physical() -> dict:
-    return {"label_width_mm": None, "label_height_mm": None, "flag_split_mm": None, "gap_mm": None,
-            "offset_x_mm": 0.0, "offset_y_mm": 0.0}
+    """Schema 2, nothing known (no size is assumed)."""
+    return physical_schema.default_physical()
 
 
 def default_config() -> dict:
@@ -312,19 +357,37 @@ def default_config() -> dict:
             "physical": default_physical()}
 
 
+def slotted_default_template(physical: dict | None) -> dict:
+    """The approved default template placed in the numbered positions (``slots.DEFAULT_SLOTS``) of
+    these physical settings' safe regions; the provisional coordinates when the regions are not
+    defined (no margins or keep-out chosen yet)."""
+    from app.modules.tag_print import geometry, slots       # local imports: geometry imports this module
+    template = default_template()
+    if physical is None:
+        return template
+    try:
+        derived = geometry.derive(PhysicalV2.model_validate(physical))
+    except PydanticValidationError:
+        return template
+    return slots.materialize(template, derived, slots.DEFAULT_SLOTS)
+
+
 def with_default_template(config: dict) -> dict:
-    """Restore Defaults (D4): the approved template, keeping Shop Code and physical settings."""
-    return {"schema": CONFIG_SCHEMA, "template": default_template(),
-            "shop": dict(config["shop"]), "physical": dict(config["physical"])}
+    """Restore Defaults (D4): the approved template (in the numbered positions when the safe regions
+    are defined), keeping Shop Code and the whole physical block (geometry, layout choices and
+    printer) byte for byte."""
+    return {"schema": config["schema"], "template": slotted_default_template(config.get("physical")),
+            "shop": json.loads(json.dumps(config["shop"])), "physical": json.loads(json.dumps(config["physical"]))}
 
 
 # ---------------------------------------------------------------------------------------------
 # Validation
 # ---------------------------------------------------------------------------------------------
-_PROPERTY = {"enabled": "on/off", "flag": "flag", "x": "position X", "y": "position Y", "w": "width",
+_PROPERTY = {"enabled": "on/off", "flag": "flag", "slot": "numbered position", "x": "position X", "y": "position Y", "w": "width",
              "h": "height", "rotation": "rotation", "error_level": "error correction level", "caption": "caption",
              "font": "font", "size_pt": "font size", "bold": "bold", "italic": "italic", "align": "alignment"}
 _PART = {"template": "Template", "shop": "Shop", "physical": "Physical settings", "schema": "Schema"}
+_BLOCK = {"geometry": "Tag geometry", "layout": "Layout choice", "printer": "Printer"}
 _PHYSICAL = {"label_width_mm": "Label width", "label_height_mm": "Label height", "flag_split_mm": "Flag split",
              "gap_mm": "Gap between labels", "offset_x_mm": "Printer offset X", "offset_y_mm": "Printer offset Y"}
 
@@ -347,6 +410,11 @@ def _message(loc: tuple, err: dict) -> str:
         if kind == "extra_forbidden":
             return f"{label} has no setting '{prop}'."
         return f"{label} {_PROPERTY.get(prop, prop)}: {'is required' if kind == 'missing' else msg}."
+    if len(parts) >= 3 and parts[0] == "physical" and parts[1] in _BLOCK:
+        if kind == "extra_forbidden":
+            return f"'{'.'.join(parts[2:])}' is not a {_BLOCK[parts[1]].lower()} setting."
+        what = f"{_BLOCK[parts[1]]} {'.'.join(parts[2:])}"
+        return f"{what}: {'is required' if kind == 'missing' else msg}."
     if len(parts) >= 2 and parts[0] == "physical":
         if kind == "extra_forbidden":
             return f"'{parts[1]}' is not a physical setting."
@@ -361,15 +429,29 @@ def _message(loc: tuple, err: dict) -> str:
     return f"{where}: {'is required' if kind == 'missing' else msg}."
 
 
-def validate(raw) -> TagPrintConfig:
-    """Validate a whole configuration (C-2 .. C-9). Raises the application's 422
-    (``details.field_errors``: dotted path -> message) listing every problem found."""
+class ConfigSchemaOutdated(ValidationError):
+    code = "config_schema_outdated"
+
+
+SCHEMA_OUTDATED = ("This page sent a schema-1 Tag Print Configuration, which can no longer be saved. "
+                   "Reload the page and save again. Nothing was saved.")
+
+
+def validate(raw) -> TagPrintConfigV2:
+    """Validate a whole schema-2 configuration (C-2 .. C-9 and the per-object physical rules).
+    Raises the application's 422 (``details.field_errors``: dotted path -> message) listing every
+    problem found; a schema-1 body is refused with 422 ``config_schema_outdated``. The cross-field
+    physical rules (section 11.4) are checked by ``geometry.save_check`` (they need the effective
+    printer limits)."""
     if not isinstance(raw, dict):
         raise ValidationError("The Tag Print Configuration must be an object.",
                               details={"field_errors": {"config": "Must be an object."}})
+    if raw.get("schema") == LEGACY_SCHEMA:
+        raise ConfigSchemaOutdated(SCHEMA_OUTDATED, details={"field_errors": {"schema": SCHEMA_OUTDATED},
+                                                             "accepted_schema": CONFIG_SCHEMA})
     errors: dict[str, str] = {}
     try:
-        cfg = TagPrintConfig.model_validate(raw)
+        cfg = TagPrintConfigV2.model_validate(raw)
     except PydanticValidationError as exc:
         for err in exc.errors():
             loc = tuple(p for p in err["loc"] if not str(p).startswith("function-"))
@@ -386,18 +468,6 @@ def validate(raw) -> TagPrintConfig:
         raise ValidationError("Cannot save the Tag Print Configuration: " + " ".join(errors.values()),
                               details={"field_errors": errors})
     return cfg
-
-
-def limits_out() -> dict:
-    """The physical limits in force, flagged as provisional (shown by the Settings API)."""
-    return {
-        "provisional": True,
-        "note": PROVISIONAL_NOTE,
-        **{k: {"min": lo, "max": hi} for k, (lo, hi) in PROVISIONAL_PHYSICAL_LIMITS.items()},
-        "offset_mm": {"min": -OFFSET_MAX_MM, "max": OFFSET_MAX_MM, "provisional": False},
-        "qr_min_side_mm": {"value": QR_MIN_SIDE_MM_PROVISIONAL, "enforced": QR_MIN_SIDE_ENFORCED,
-                           "reason": "Not checked until the label's flag geometry is confirmed (P0)."},
-    }
 
 
 def dump(cfg: TagPrintConfig) -> dict:
@@ -439,9 +509,16 @@ def warnings(cfg: TagPrintConfig) -> list[dict]:
             if _overlap(a, b):
                 out.append({"code": "fields_overlap",
                             "message": f"{BY_KEY[ka].label} and {BY_KEY[kb].label} overlap on the {a.flag} flag."})
-    if not cfg.physical.label_size_known():
-        out.append({"code": "label_size_not_set",
-                    "message": "Label size has not been measured and saved: printing is disabled until it is."})
+    if not is_v2(cfg):
+        if not cfg.physical.label_size_known():
+            out.append({"code": "label_size_not_set",
+                        "message": "Label size has not been measured and saved: printing is disabled until it is."})
+    else:
+        from app.modules.tag_print import geometry          # local import: geometry imports this module
+        if geometry.missing_required(cfg.physical):
+            out.append({"code": "label_size_not_set",
+                        "message": "The tag's physical measurements are incomplete: printing is disabled until "
+                                   "they are saved and confirmed."})
     return out
 
 

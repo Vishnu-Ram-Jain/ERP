@@ -90,6 +90,62 @@ jobs:
         # conftest.py points the tests at a throw-away SQLite file in the runner's temp folder.
         run: python -m pytest -q -p no:cacheprovider
 
+  backend-postgres:
+    # Row-level locking (the Tag Print physical guard, print/void/sale serialisation) can only be
+    # verified on PostgreSQL. A throw-away PostgreSQL service container on the runner; the test
+    # database is created empty for this job and wiped by the test session (tests/_pg_target.py).
+    name: Tag printing on PostgreSQL
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: silvix_ci
+          POSTGRES_PASSWORD: ci-only-password
+          POSTGRES_DB: silvix_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U silvix_ci -d silvix_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      # Test-only values: no real secret, user or database is involved.
+      SECRET_KEY: ci-only-secret-key-not-used-anywhere-else-0123456789
+      SEED_ADMIN_USERNAME: admin
+      SEED_ADMIN_PASSWORD: admin123
+      PGPASSWORD: ci-only-password
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            backend/requirements.txt
+            backend/requirements-dev.txt
+      - name: Install dependencies
+        run: pip install -r requirements.txt -r requirements-dev.txt
+      - name: Upgrade an empty PostgreSQL database and compare it with the models
+        run: |
+          psql -h localhost -U silvix_ci -d silvix_test -c "CREATE DATABASE silvix_ci_migrations"
+          DATABASE_URL=postgresql+asyncpg://silvix_ci:ci-only-password@localhost:5432/silvix_ci_migrations \
+            python -m alembic upgrade head
+          DATABASE_URL=postgresql+asyncpg://silvix_ci:ci-only-password@localhost:5432/silvix_ci_migrations \
+            python -m alembic check
+      - name: Tag printing tests on PostgreSQL
+        env:
+          TEST_POSTGRES_URL: postgresql+asyncpg://silvix_ci:ci-only-password@localhost:5432/silvix_test
+          TEST_POSTGRES_CONFIRM_WIPE: silvix_test
+        run: python -m pytest -q -p no:cacheprovider -rs tests/test_tag_print_config.py tests/test_tag_print_requests.py tests/test_tag_print_preview.py tests/test_tag_print_physical_gate.py tests/test_tag_print_physical_concurrency.py tests/test_tag_print_v2_schema.py
+
   frontend:
     name: Frontend tests and build
     needs: changes
