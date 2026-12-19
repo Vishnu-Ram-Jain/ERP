@@ -5,7 +5,8 @@
   fits geometrically (32 x 16 mm flags, a 2 mm keep-out band).
 * ``confirm_p0`` - a real P0 confirmation through the API (basis ``measured``).
 * ``accept_p6_for_tests`` - inserts a P6 test run and acceptance DIRECTLY into the throw-away test
-  database, because increment 1 has no P6 endpoint yet. Marked ``"test_fixture": True``. It must
+  database: there is no acceptance endpoint yet, and the test-run endpoint can never give
+  ``passed_full`` without the calibration labels. Marked ``"test_fixture": True``. It must
   never be used against any other database (the conftest guard refuses to run on anything but the
   throw-away database).
 * ``synthetic_metrics`` - a SYNTHETIC width table (every glyph 0.3 em by default) so the content-fit
@@ -117,7 +118,7 @@ async def accept_p6_for_tests(*, scope="full") -> int:
             kind="full", config_version=r.config_version, f1v=r.f1v, f2=r.f2, layout_sha256=r.layout_sha256,
             layout_snapshot={"test_fixture": True}, renderer_version=renderer.LABEL_RENDERER_VERSION,
             lineage_id=r.confirmation.lineage_id, environment={"test_fixture": True},
-            checklist=[{"test_fixture": True}], outcome="passed_full", test_request_ids=[],
+            checklist=[], outcome="passed_full", test_request_ids=[],
             recorded_by_user_id=1, recorded_at=now, guard_generation=gen)
         s.add(run)
         await s.flush()

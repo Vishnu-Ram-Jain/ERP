@@ -1,6 +1,6 @@
 # Tag Printing: current status
 
-**As of 2026-12-20.** Code: branch `feature/tag_printing_submodule`, based on commit `9967085` plus the print-CSS fix (§3).
+**As of 2026-12-20.** Code: branch `feature/tag_printing_submodule`, commit `bb240c2` plus P6 test-run recording (§7, A4).
 
 This page is the authoritative record of where Tag Printing stands. Where it disagrees with
 [TAG_PRINTING_HANDOFF.md](TAG_PRINTING_HANDOFF.md) (written 2026-12-18) or with a status line in [design/](design/), this
@@ -47,7 +47,7 @@ Phases were renumbered by Design v5. Use the "Phase" column; the first plan (202
 | Print buttons | Done | Inventory list (one or many), Asset Detail, Receipt Tagging, Non-Tag Entry |
 | Print history | Partial | Append-only in the backend; no screen |
 | Readiness gate and P0 | Done | P0 confirm and revoke are API only |
-| P6 recording | **Not built** | Tables and the permission `tag_print_physical:accept` exist; no endpoint or screen uses them |
+| P6 recording | Partial | Test runs can be recorded through the API (`p6.py`, `p6_rules.py`). Risk records, acceptance, pilot and all screens are not built |
 | 20-label pilot limit (O-9) | **Not built** | The gate does not limit a limited acceptance to 20 labels |
 
 ## 4. Superseded decisions
@@ -120,32 +120,94 @@ before the fix and 1 after; three labels took 5 before and 3 after.
 
 Because P4-X1 is not authorised, the full P6 route is unavailable and O-9 is the only route.
 
-## 7. Blockers and order of work
+## 7. Remaining-work checklist
 
-1. Freeze the layout (M27, overflow) and the print method. A change to the margins, positions, offsets or printer settings
-   cancels a P6 acceptance.
-2. Build P6 recording and the 20-label pilot limit.
-3. Merge with the integration branch (§8).
-4. Release to the shop with the owner's approval: backup, migration, then `python -m app.seed` for the new permissions.
-5. Save the configuration and record P0, then run and record P6, **in the shop's database**. P0 and P6 records belong to the
-   database they are made in, so the scratch records do not carry over.
-6. Print, inspect and record the first 20 real tags (pilot) before normal use.
+Assessed against the code and the design documents on 2026-12-20 (`bb240c2`, plus A4). "Built, blocked" means the code exists but
+P6 must be accepted before it can be used.
 
-Also open: screens for print history, P0 / P6, margin approval and offsets; the login page drops the test mode of the preview
-address; a test with a non-Admin user; a CI run including PostgreSQL; `DECISION_LOG.md` and `PROJECT_STATUS.md` still list
-tag printing as not built.
+| ID | Item | Status | What is missing |
+|---|---|---|---|
+| **A** | **Backend and database** | | |
+| A1 | Tag Number counter, configuration versions, print requests and log | DONE | – |
+| A2 | Readiness gate, P0 confirm and revoke | DONE | – |
+| A3 | P6 tables and their database protections | DONE | – |
+| A4 | P6 test-run recording, outcome worked out by the server | DONE | API only; the screen is B5. No real run is recorded |
+| A5 | Owner risk records (O-8, O-9) | NOT STARTED | Endpoints, owner-only check, audit |
+| A6 | P6 acceptance and revoke | NOT STARTED | Endpoints, evidence rules, audit |
+| A7 | 20-label pilot limit and inspection record | NOT STARTED | The gate does not count pilot labels |
+| A8 | Printer-limit resolutions | NOT STARTED | Not needed for the current stock (105.8 and 66 mm are within the limits) |
+| **B** | **Configuration and layout editor** | | |
+| B1 | Settings page; numbered, draggable positions | DONE | – |
+| B2 | Margin approval (M27) | PARTIALLY DONE | API only |
+| B3 | Printer offsets, model, serial, firmware, minimum sizes | PARTIALLY DONE | Stored by the API; no screen to change them |
+| B4 | P0 confirm and revoke screen | PARTIALLY DONE | API only; status is shown |
+| B5 | P6 screens: test run, risk records, acceptance, pilot | NOT STARTED | Needs A5 to A7 |
+| B6 | Configuration version history screen | PARTIALLY DONE | API only |
+| **C** | **QR and label renderer** | | |
+| C1 | QR payload, field mapping, MRP, bundled font, server fit check | DONE | Software only; printed readability is H4 to H6 |
+| C2 | Product text overflow | BLOCKED | Owner decision (§6) |
+| C3 | Width evidence for PT6 and PT13, and the browser's drawn-width check | NOT STARTED | Predicted widths, longest-text report, check before printing |
+| **D** | **Tagging integration** | | |
+| D1 | Receipt Tagging and Non-Tag Entry: new numbers, print offer after saving | DONE | Real printing from it is E1 |
+| **E** | **Inventory printing** | | |
+| E1 | Print Tag, bulk print (up to 200), reprint with reason | BLOCKED | Built; waits for P6 |
+| E2 | Recovery after a lost answer or a page reload | PARTIALLY DONE | A retry on the same page reuses the key. After a reload it does not, and the message says "Nothing was printed" although the request may be recorded |
+| E3 | Print method for staff | PARTIALLY DONE | Manual Windows steps (§5) |
+| **F** | **History and audit** | | |
+| F1 | Append-only requests, label log and audit | DONE | – |
+| F2 | Print history screen | NOT STARTED | API exists |
+| F3 | Physical history | PARTIALLY DONE | P0 and test runs; acceptance and risk lists stay empty until A5 to A7. No screen |
+| **G** | **Permissions and idempotency** | | |
+| G1 | Server permission checks; one record per request key | DONE | `tag_print_physical:accept` records test runs; A5 to A7 will use it too |
+| G2 | Preview address kept through login | NOT STARTED | The login page drops it |
+| G3 | Check of the screens as a non-Admin user | NOT STARTED | – |
+| **H** | **Physical validation** | | |
+| H1 | Printer, driver, stock profile, one TEST ONLY label, on-screen QR scan | DONE | See §5 for what is recorded and what the owner confirmed |
+| H2 | Alignment reference for PT3 and PT4 | BLOCKED | The design uses ticks from P4-X1, which is not authorised. The solid TEST ONLY bars could serve instead; owner decision |
+| H3 | Printer tests PT1 to PT13 | BLOCKED | Needs B3, C2, C3, H2 and a fixed layout |
+| H4 | Scanner tests S1 to S9, including printed labels | BLOCKED | Needs labels from H3 |
+| H5 | P6 acceptance | BLOCKED | Needs A5, A6, H3, H4 |
+| H6 | First 20 real tags (pilot) | BLOCKED | Needs A7 and H5 |
+| **I** | **Production readiness** | | |
+| I1 | CI including PostgreSQL; Chrome | NOT STARTED | CI needs a pull request without merge conflicts |
+| I2 | Full regression and end-to-end QA | NOT STARTED | At the final checkpoint |
+| I3 | Bring the branch up to date with `master` (§8) | NOT STARTED | – |
+| I4 | Business rules, architecture, decision log, project status | PARTIALLY DONE | Physical gate and P6 procedure missing |
+| I5 | Release to the shop | BLOCKED | Needs everything above and the owner's approval |
 
-## 8. Merging
+**Rules the server applies to a test run (A4):**
 
-- **Target: `feature/purchase-settlement-manual-qa`**, the integration branch
-  ([DEVELOPMENT_WORKFLOW.md](../DEVELOPMENT_WORKFLOW.md) §2). `master` receives release pull requests from it only.
-- This branch was started from `master` (`88c572a`), so it does not contain the later Purchase Return, owner feedback, Old
-  Silver Process or Expenses and Reporting work.
-- **Two migration heads will exist** after the merge: `b8e3d1f5a2c7` (tag printing) and `c4f8a2e6d9b1` (Expenses and
-  Reporting). The scratch database already has the tag migrations and must be kept, so the workflow's rule calls for an
-  empty merge revision, not a re-pointed migration.
-- Releasing this branch also changes Tag Numbers for the shop: new pieces get 8-digit numbers and Non-Tag Entry no longer
-  accepts a typed number.
+- The outcome is never entered: the server works it out. Any FAIL gives `failed`; a missing or blocked test gives `incomplete`.
+- A FULL PASS is refused unless the recorded numbers prove it. PT6 and PT13 can only be PARTIAL without the calibration labels
+  (P4-X1), so the best possible outcome today is `passed_limited`.
+- The minimum text size (PT7) and QR size (PT8) must first be saved in the printer settings, and the run's TEST ONLY labels
+  printed with that version.
+- If the tag has adhesive elsewhere or a second part (Q1), PT5 cannot pass until the tag geometry is updated.
+- A test run never allows real printing.
+
+**Order of work:** A5 to A7 together (no acceptance may exist before the pilot limit does) → B2 and B3 with the layout
+decisions → C3 → B4 and B5 → F2, F3, E2, G2, G3 → E3 → H3 to H6 → I1 to I5.
+
+## 8. Branch and merge direction
+
+Owner decision, 2026-12-20:
+
+- Work on Tag Printing only, on `feature/tag_printing_submodule`. No other module, and no merge of the integration branch
+  just to bring in unrelated work.
+- Nothing goes into `master` until Tag Printing is complete and explicitly approved. The final merge is from this branch to
+  `master`. For this branch, that replaces the general rule that `master` receives release pull requests from the integration
+  branch only.
+
+To settle before the final merge:
+
+- `master` has moved on (Purchase Return, owner feedback, Old Silver Process), so it must be merged into this branch at the
+  end. Six files conflict today, and there will be two migration heads: `b8e3d1f5a2c7` and the one on `master`. The scratch
+  database must be kept, so the workflow's rule calls for an empty merge revision, not a re-pointed migration.
+- **P6 and the database.** P0 and P6 records belong to the database they are made in, and the 20 pilot labels need real
+  inventory. The shop's database has neither this code nor those records, so a formal P6 there is only possible after the
+  release. The owner decides how acceptance before the merge and acceptance in the shop fit together.
+- Releasing also changes Tag Numbers for the shop: new pieces get 8-digit numbers, and Non-Tag Entry no longer accepts a typed
+  number. The new permissions need `python -m app.seed`.
 
 ## 9. Design documents
 
@@ -155,4 +217,4 @@ tag printing as not built.
 | [P4 design](design/Tag_Printing_P4_Design.md) | Implemented |
 | [P5 design](design/Tag_Printing_P5_Design.md) | Implemented in part; see §3 and §4 |
 | [P0 V2 hardware design, r11](design/Tag_Printing_P0_Hardware_Assessment_v2.md) | In force for the gate and P6; see §4. The scanner's serial number was removed from two lines of this copy; nothing else was edited |
-| [Physical gate and migration proposal](design/Tag_Printing_P5_Gate_Migration_Proposal.md) | Increment 1 implemented; increment 2 (P6 recording) not built |
+| [Physical gate and migration proposal](design/Tag_Printing_P5_Gate_Migration_Proposal.md) | Increment 1 implemented; increment 2 (P6 recording): test runs only |

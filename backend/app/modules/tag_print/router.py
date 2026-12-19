@@ -37,7 +37,11 @@ P5 physical readiness gate (P0 V2 design sections 14.3 and 15; increment 1):
                                                 (manage, print, reprint or log:read)
 * ``POST /tag-print/physical/confirmations`` P0 confirmation (``tag_print_physical:confirm``)
 * ``POST /tag-print/physical/confirmations/{id}/revoke``  ends the lineage (same permission)
-* ``GET  /tag-print/physical/history``       confirmations and revocations (manage or log:read)
+* ``POST /tag-print/physical/test-runs``     record a P6 test run (``tag_print_physical:accept``); the
+                                                server derives the layout and the outcome. A run
+                                                never allows real printing
+* ``GET  /tag-print/physical/history``       confirmations, revocations and test runs (manage or
+                                                log:read)
 
 ``POST /requests`` and ``/requests/test`` (and their replays) also need the untrusted
 compatibility headers ``X-Tag-Renderer-Version`` and ``X-Tag-Print-Env``; the request body and its
@@ -45,17 +49,17 @@ fingerprint are unchanged.
 """
 import datetime as dt
 
-from typing import Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Header, Query, Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.deps import get_current_user, require_permission
 from app.common.list_query import MAX_PAGE_SIZE
 from app.core.database import get_session
 from app.core.exceptions import NotFoundError, PermissionDeniedError
-from app.modules.tag_print import catalog, geometry, physical, printing, renderer, service, slots
+from app.modules.tag_print import catalog, geometry, p6, p6_rules, physical, printing, renderer, service, slots
 from app.rbac.models import User
 
 router = APIRouter(prefix="/tag-print", tags=["tag-print"])
@@ -69,6 +73,7 @@ CAN_READ_READINESS = require_permission("tag_print_settings:manage", printing.PE
                                         printing.PERM_LOG)
 CAN_READ_PHYSICAL_HISTORY = require_permission("tag_print_settings:manage", printing.PERM_LOG)
 CAN_CONFIRM = require_permission(physical.PERM_CONFIRM)
+CAN_ACCEPT = require_permission(physical.PERM_ACCEPT)
 
 
 def require_all_permissions(*required: str):
@@ -491,7 +496,7 @@ async def get_font(file: str, _: User = Depends(CAN_READ_READINESS)):
 
 
 # =============================================================================================
-# P5: physical readiness (P0 confirmation; P6 records follow in a later increment)
+# P5: physical readiness (P0 confirmation, P6 test runs; the P6 acceptance is not built yet)
 # =============================================================================================
 class ConfirmationIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -531,7 +536,68 @@ async def revoke_confirmation(confirmation_id: int, body: RevokeIn, session: Asy
     return await physical.revoke_confirmation(session, user, confirmation_id, body.reason)
 
 
+# One line of text without control characters; a blank one is refused (leave an optional field out instead).
+Line = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500, pattern=r"^[^\x00-\x1f\x7f]+$")]
+Short = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64, pattern=r"^[^\x00-\x1f\x7f]+$")]
+
+
+class RunItemIn(BaseModel):
+    """One test of the checklist. ``measurements`` are checked by ``p6_rules`` for the item."""
+    model_config = ConfigDict(extra="forbid")
+    item: Literal[p6_rules.FULL_ITEMS]
+    result: Literal["FULL_PASS", "PARTIAL", "NOT_RUN", "BLOCKED", "FAIL", "NOT_APPLICABLE"]
+    scope_performed: Line | None = None
+    scope_missing: Line | None = None
+    blocked_by: Line | None = None
+    na_reason: Line | None = None
+    measurements: dict[str, Any] = Field(default_factory=dict)
+    evidence_refs: list[Line] = Field(default_factory=list, max_length=50)
+    tested_by: Short | None = None
+    tested_at: AwareDatetime | None = None
+    note: Line | None = None
+
+
+class RunEnvironmentIn(BaseModel):
+    """What was used to print (section 20.4). The browser cannot read the driver: those are the operator's."""
+    model_config = ConfigDict(extra="forbid")
+    browser: Literal[physical.SUPPORTED_BRANDS]
+    browser_version: Annotated[str, StringConstraints(pattern=r"^\d{1,5}(\.\d{1,6}){3}$")]      # the full version
+    os_name: Short
+    os_build: Short
+    driver_name: Short
+    driver_version: Short | None = None
+    printer_port: Short | None = None
+    stock_name: Short | None = None
+    media_type: Short | None = None
+    print_method: Short | None = None
+    darkness: Short | None = None
+    speed: Short | None = None
+    dialog_settings: Line | None = None
+
+
+class TestRunIn(BaseModel):
+    __test__ = False
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["full", "spot_check"]
+    config_version: int = Field(ge=1)                    # concurrency tokens: the server derives both from the
+    f2: str = Field(min_length=64, max_length=64)        # run's TEST ONLY requests
+    printer_serial: Short | None = None
+    scanner_serial: Short | None = None
+    environment: RunEnvironmentIn
+    checklist: list[RunItemIn] = Field(min_length=1, max_length=len(p6_rules.FULL_ITEMS))
+    test_request_ids: list[Annotated[int, Field(ge=1, strict=True)]] = Field(min_length=1, max_length=200)
+
+
+@router.post("/physical/test-runs", status_code=201)
+async def post_test_run(body: TestRunIn, session: AsyncSession = Depends(get_session), user: User = Depends(CAN_ACCEPT)):
+    return await p6.record_test_run(
+        session, user, kind=body.kind, config_version=body.config_version, f2=body.f2,
+        printer_serial=body.printer_serial, scanner_serial=body.scanner_serial,
+        environment=body.environment.model_dump(), checklist=[i.model_dump() for i in body.checklist],
+        test_request_ids=body.test_request_ids)
+
+
 @router.get("/physical/history")
 async def get_physical_history(session: AsyncSession = Depends(get_session),
                                _: User = Depends(CAN_READ_PHYSICAL_HISTORY)):
-    return await physical.history_out(session)
+    return await p6.history_out(session)

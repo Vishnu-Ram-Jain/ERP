@@ -668,4 +668,4 @@ async def history_out(session: AsyncSession) -> dict:
                              "resolution_id": v.resolution_id, "risk_acceptance_id": v.risk_acceptance_id,
                              "reason": v.reason, "revoked_by_user_id": v.revoked_by_user_id,
                              "revoked_at": v.revoked_at} for v in revs],
-            "test_runs": [], "acceptances": [], "resolutions": [], "owner_risk_acceptances": []}
+            "acceptances": [], "resolutions": [], "owner_risk_acceptances": []}
