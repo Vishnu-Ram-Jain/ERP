@@ -1,4 +1,5 @@
-"""P6 test-run checklist rules (P0 V2 design sections 11.7, 20.2, 20.3, 20.5 and 21). Pure: no SQL.
+"""P6 rules: the test-run checklist, the owner decisions and the pilot labels (P0 V2 design sections
+11.7, 20.2, 20.3, 20.5, 20.6 and 21). Pure: no SQL.
 
 Nobody enters an outcome. A person records what each test measured; these rules decide whether the
 recorded numbers support the recorded result, and ``outcome`` derives the run's outcome:
@@ -37,6 +38,38 @@ BATCH_LABELS = (1, 5, 10, 15, 20)
 ATTACHMENTS = ("ring", "chain", "bangle")
 LINE_NATURES = ("fold", "crease", "glue_line", "manufacturing_mark", "print_boundary")
 MEASUREMENTS_MAX_CHARS = 8000
+EVIDENCE_ITEMS = (*(f"W{i}" for i in range(1, 10)), "self_test", "sensor_waveform", "media_ribbon")   # 20.1, 24
+
+FULL, LIMITED = "full", "limited"                               # the scope of an acceptance
+PILOT_LABELS = 20                                               # 20.5.1
+U10_ITEMS = ("PT2", "PT3", "PT4", "PT10")                       # operational compatibility (U10-B)
+LIMITATION_REASON = "P4-X1 not authorised (O-6)"
+
+# The owner decisions that can be recorded in the application (20.6): O-8 and O-9, approved for use by the owner on
+# 2026-12-20. Listing one here accepts no risk: each use still needs the owner's own record, with a rationale and
+# the exact acknowledgement. No runtime action can add to this list.
+OWNER_RISK_ACCEPTANCES: dict[str, dict[str, str]] = {
+    "O-8": {
+        "title": "Use this tag stock although the printer manual's dimension b is not clarified",
+        "discrepancy": "The LP 46 NEO manual (Appx 1.2) says b ≤ 1 mm; the tag stock's liner margins are about "
+                       "2.9 mm and 2.2 mm (D8). TVS-E has not clarified what b means (U10-A unresolved).",
+        "acknowledgement": "I accept the risk of using this tag stock on this printer although TVS-E has not "
+                           "clarified manual dimension b. This is not a manufacturer compliance claim."},
+    "O-9": {
+        "title": "Accept P6 with PT6 and PT13 only partially tested",
+        "discrepancy": "Not certified: that real business text (long amounts, long descriptions, maximum-length "
+                       "strings) prints inside its boxes as the server predicts, and the width of any text not "
+                       "printed in PT13.",
+        "acknowledgement": "I accept P6 with PT6 and PT13 performed only partially, because P4-X1 is not authorised. "
+                           "Long business text is not verified in print."},
+}
+ACKNOWLEDGEMENTS = {
+    FULL: "I accept physical printing for this printer, tag stock and layout on the recorded test run and evidence.",
+    LIMITED: "I accept physical printing for this printer, tag stock and layout on the recorded test run and "
+             "evidence, as a limited acceptance: PT6 and PT13 are partial, long text is not verified in print, and "
+             "only 20 real labels may be printed until their inspection is recorded.",
+    "layout": "I approve these layout choices as verified by the recorded P6 run.",
+}
 _EPS = 1e-9
 
 
@@ -318,8 +351,26 @@ def _pt12(m, ctx):
     m.zero("rows_written")
 
 
+def predicted_width(box, value: str) -> tuple[str, float | None]:
+    text = renderer.run_text(box.caption, value)
+    return text, renderer.width_mm(text, box.font, box.bold, box.italic, box.size_pt)
+
+
+def _compare_width(r: _Reader, key: str, box, value: str, measured: float | None) -> dict | None:
+    """The printed width against the server's own prediction: the client never supplies the prediction."""
+    text, predicted = predicted_width(box, value)
+    if predicted is None:
+        r.fail("field", f"'{key}' cannot be predicted: its label font is not loaded")
+    if predicted is None or measured is None:
+        return None
+    tolerance = max(WIDTH_TOLERANCE_MM, WIDTH_TOLERANCE_RATIO * predicted)
+    if abs(measured - predicted) > tolerance + _EPS:
+        r.fail("measured_mm", f"differs from the predicted {predicted:.2f} mm by more than {tolerance:.2f} mm")
+    return {"field": key, "text": text, "predicted_mm": round(predicted, 3), "measured_mm": measured,
+            "tolerance_mm": round(tolerance, 3)}
+
+
 def _pt13(m, ctx):
-    """Printed widths against the server's own prediction: the client never supplies the prediction."""
     boxes, covered, checks = dict(ctx.text_fields()), set(), []
     for r in m.rows("widths"):
         key, measured = r.text("field"), r.number("measured_mm", low=0.1)
@@ -331,17 +382,10 @@ def _pt13(m, ctx):
             r.fail("field", f"'{key}' prints nothing on this run's TEST ONLY label")
             continue
         b = boxes[key]
-        text = renderer.run_text(b.caption, ctx.test_values[key])
-        predicted = renderer.width_mm(text, b.font, b.bold, b.italic, b.size_pt)
-        if predicted is None:
-            r.fail("field", f"'{key}' cannot be predicted: its label font is not loaded")
-        elif measured is not None:
-            tolerance = max(WIDTH_TOLERANCE_MM, WIDTH_TOLERANCE_RATIO * predicted)
-            checks.append({"field": key, "text": text, "predicted_mm": round(predicted, 3), "measured_mm": measured,
-                           "tolerance_mm": round(tolerance, 3)})
+        compared = _compare_width(r, key, b, ctx.test_values[key], measured)
+        if compared is not None:
+            checks.append(compared)
             covered.add((b.font, b.bold, b.italic, b.size_pt))
-            if abs(measured - predicted) > tolerance + _EPS:
-                r.fail("measured_mm", f"differs from the predicted {predicted:.2f} mm by more than {tolerance:.2f} mm")
     for font, bold, italic, size in sorted(ctx.faces - covered):
         m.missing.append(f"no printed width for {font} {'bold' if bold else 'regular'}{' italic' if italic else ''} "
                          f"{size:g} pt")
@@ -411,15 +455,18 @@ def _measure(check, item: dict, ctx: Context) -> tuple[_Reader, dict]:
     return m, derived
 
 
+def _unstorable(measurements: dict) -> list[str]:
+    try:
+        too_long = len(json.dumps(measurements, allow_nan=False)) > MEASUREMENTS_MAX_CHARS
+    except ValueError:
+        return ["The measurements contain a number that is not finite."]
+    return ["The measurements are too long."] if too_long else []
+
+
 def _check_item(item: dict, ctx: Context) -> tuple[list[str], dict]:
     """(why the item is refused, what the server derived from it)."""
     key, result = item["item"], item["result"]
-    problems: list[str] = []
-    try:
-        if len(json.dumps(item["measurements"], allow_nan=False)) > MEASUREMENTS_MAX_CHARS:
-            problems.append("The measurements are too long.")
-    except ValueError:
-        problems.append("The measurements contain a number that is not finite.")
+    problems = _unstorable(item["measurements"])
     if result in PERFORMED and (not item["tested_by"] or not item["tested_at"]):
         problems.append("Who tested it and when are required.")
     for need, results in (("scope_performed", (PARTIAL,)), ("scope_missing", (PARTIAL, BLOCKED_ITEM)),
@@ -498,3 +545,35 @@ def open_items(checklist: list[dict]) -> list[dict]:
     return [{"item": i["item"], "result": i["result"], "scope_missing": i.get("scope_missing"),
              "blocked_by": i.get("blocked_by"), "below_minimum": i["derived"].get("below_minimum", [])}
             for i in checklist if not _passed(i)]
+
+
+# ---------------------------------------------------------------------------------------------
+# The pilot labels of a limited acceptance (20.5.1)
+# ---------------------------------------------------------------------------------------------
+def check_pilot_label(row: dict, tag_number: str, values: dict, cfg) -> tuple[list[str], dict]:
+    """One inspected real label. A ``pass`` is refused unless its measurements prove it; the server never turns it
+    into a ``fail`` by itself, because a failed label ends the acceptance: the inspector must say so."""
+    problems = _unstorable(row["measurements"])
+    if problems:
+        return problems, {}
+    if row["result"] == "fail":
+        return ([] if row["note"] else ["Say what is wrong with the label (note)."]), {}
+    m = _Reader(row["measurements"])
+    m.text("scanned_text", equals=tag_number)
+    m.true("first_attempt", "inside_boxes", "legible")
+    if "₹" in values.get("mrp", ""):
+        m.true("rupee_rendered")
+    boxes = {k: getattr(cfg.template.fields, k) for k in values if k != "qr_code"}
+    longest = sorted(boxes, key=lambda k: -(predicted_width(boxes[k], values[k])[1] or 0))[:2]
+    checks = []
+    for r in m.rows("widths"):
+        key, measured = r.text("field"), r.number("measured_mm", low=0.1)
+        r.done()
+        if key is not None and key not in boxes:
+            r.fail("field", f"'{key}' is not printed on this label")
+        elif key is not None and (compared := _compare_width(r, key, boxes[key], values[key], measured)) is not None:
+            checks.append(compared)
+    m.missing += [f"the printed width of '{key}' (one of its two longest texts) is not recorded"
+                  for key in longest if key not in {c["field"] for c in checks}]
+    m.done()
+    return [p + "." for p in m.missing + m.failed], {"widths": checks}

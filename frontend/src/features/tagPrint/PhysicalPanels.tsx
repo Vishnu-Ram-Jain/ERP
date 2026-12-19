@@ -4,6 +4,7 @@
  * derives readiness from the saved version on every request.
  */
 import { Alert, Card, Descriptions, Space, Tag, Typography } from "antd";
+import { LIMITED_NOTICE, PILOT_NOTICE } from "./printFlow";
 import {
   GEOMETRY_MEASUREMENT_KEYS, LAYOUT_KEYS, type GeometryMeasurementKey, type LayoutInput, type LayoutKey, type Measurement,
   type Physical, type PhysicalV1, type ReadinessOut, type ReadinessState,
@@ -147,9 +148,14 @@ export function ReadinessPanel({ readiness, loading, error }: { readiness?: Read
               ? <Tag color="green">Measurements confirmed (P0)</Tag>
               : <Tag>Measurements not confirmed (P0)</Tag>}
             {readiness.acceptance
-              ? <Tag color="green">Printing accepted (P6)</Tag>
+              ? <Tag color={readiness.acceptance.scope === "limited" ? "gold" : "green"}>
+                  {readiness.acceptance.scope === "limited" ? LIMITED_NOTICE : "Printing accepted (P6)"}</Tag>
               : <Tag>Printing not accepted (P6)</Tag>}
           </Space>
+          {readiness.pilot?.status === "open" && (
+            <Alert type="warning" showIcon style={{ fontSize: 12 }}
+              message={`Pilot: ${readiness.pilot.requested} of ${readiness.pilot.limit} real labels used. ${PILOT_NOTICE}.`} />
+          )}
           {readiness.blockers.map((b, i) => (
             <Alert key={`${b.code}-${i}`} type={b.real_print_only ? "warning" : "error"} showIcon style={{ fontSize: 12 }}
               message={b.message} />

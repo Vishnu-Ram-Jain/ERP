@@ -265,7 +265,7 @@ async def request_labels(session: AsyncSession, user: User, key: str | None, *, 
 
     async def accept(generation: int) -> dict:
         # The guard is held, so readiness and the configuration cannot change until commit.
-        ready = await physical.gate(session, config_version=config_version, real=True,
+        ready = await physical.gate(session, config_version=config_version, real_labels=len(ids),
                                     renderer_token=sig.renderer, env=sig.env)
         row, cfg = ready.row, ready.cfg
         purchase_ids = sorted({pid for pid in (await session.execute(
@@ -321,13 +321,14 @@ async def request_labels(session: AsyncSession, user: User, key: str | None, *, 
         response = {"request_id": request_id, "kind": KIND_LABELS, "requested_at": now.isoformat(),
                     "user_id": user.id, "config_version": row.version, "config_sha256": row.config_sha256,
                     "reason": reason, "test_only": False, "marking": None, "layout": _layout(row), "labels": items,
-                    "renderer_version": renderer.LABEL_RENDERER_VERSION}
+                    "renderer_version": renderer.LABEL_RENDERER_VERSION,
+                    "pilot": ready.pilot is not None and not ready.pilot.passed}
         session.add(TagPrintRequest(
             id=request_id, request_key=key, request_hash=req_hash, kind=KIND_LABELS, config_version=row.version,
             config_sha256=row.config_sha256, user_id=user.id, requested_at=now, reason=reason,
             label_count=len(items), response=response))
         await session.flush()
-        session.add(physical.link_row(request_id, ready, generation, real=True))
+        session.add(physical.link_row(request_id, ready, generation))
         session.add_all([TagPrintLog(request_id=request_id, position=it["position"], product_id=it["product_id"],
                                      tag_number=it["tag_number"], action=it["action"],
                                      printed_values={"values": it["values"], "suppressed": it["suppressed"]})
@@ -350,7 +351,7 @@ async def request_test(session: AsyncSession, user: User, key: str | None, *,
     req_hash = fingerprint({"kind": KIND_TEST, "config_version": config_version})
 
     async def accept(generation: int) -> dict:
-        ready = await physical.gate(session, config_version=config_version, real=False,
+        ready = await physical.gate(session, config_version=config_version, real_labels=0,
                                     renderer_token=sig.renderer, env=sig.env)
         row, cfg = ready.row, ready.cfg
         clash = (await session.execute(select(Product.id).where(
@@ -372,7 +373,7 @@ async def request_test(session: AsyncSession, user: User, key: str | None, *,
             config_sha256=row.config_sha256, user_id=user.id, requested_at=now, reason=None, label_count=1,
             response=response))
         await session.flush()
-        session.add(physical.link_row(request_id, ready, generation, real=False))
+        session.add(physical.link_row(request_id, ready, generation))
         await session.flush()
         await session.commit()
         return {**response, "replayed": False}
@@ -578,7 +579,8 @@ def _readiness_brief(r: physical.Readiness) -> dict:
     return {"state": r.state, "configured": r.configured, "not_configured_reason": r.not_configured_reason,
             "missing_fields": r.missing, "blockers": r.blockers, "layout_issues": r.layout_issues,
             "test_only_allowed": r.state in (physical.TEST_ONLY_ALLOWED, physical.REAL_PRINT_ALLOWED),
-            "real_print_allowed": r.state == physical.REAL_PRINT_ALLOWED}
+            "real_print_allowed": r.real_print_allowed, "pilot": r.pilot.out() if r.pilot else None,
+            "acceptance_scope": r.acceptance.scope if r.acceptance else None}
 
 
 def _snapshot(r: physical.Readiness) -> dict:

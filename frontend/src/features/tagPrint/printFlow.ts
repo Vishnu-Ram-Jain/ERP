@@ -8,6 +8,7 @@
  * /tag-print/requests[/test]`), which checks every label, and only an accepted response is printed.
  */
 import type { PrintPreviewOut } from "./printTypes.ts";
+import type { PilotOut } from "./types.ts";
 
 /** This page's renderer version (`X-Tag-Renderer-Version`); must equal the server's. */
 export const CLIENT_RENDERER_VERSION = 3;
@@ -58,6 +59,15 @@ export function newIdempotencyKey(): string {
   return `tp-${c.randomUUID().replace(/-/g, "")}`;
 }
 
+export const PILOT_NOTICE = "PILOT LABELS: hold for inspection; do not attach or release";
+export const LIMITED_NOTICE = "Limited P6 (PT6, PT13 partial; long text unverified in print)";
+
+/** The pilot that limits this preview's real labels, or null (TEST ONLY, full acceptance, pilot passed). */
+export function openPilot(p: Pick<PrintPreviewOut, "kind" | "readiness">): PilotOut | null {
+  const pilot = p.kind === "labels" ? p.readiness.pilot ?? null : null;
+  return pilot && pilot.status !== "passed" ? pilot : null;
+}
+
 export interface PrintReadiness {
   allowed: boolean;
   /** Why Print is not offered (empty when allowed). Advisory: the server decides on Print. */
@@ -85,6 +95,10 @@ export function printReadiness(p: PrintPreviewOut, opts: { fontsReady: boolean; 
   if (p.kind === "labels") {
     const refused = p.items.filter((i) => !i.printable);
     if (refused.length) reasons.push(`${refused.length} selected item${refused.length > 1 ? "s" : ""} cannot be printed (listed below): go back and change the selection.`);
+  }
+  const pilot = openPilot(p);
+  if (pilot && pilot.remaining > 0 && p.selected_count > pilot.remaining) {
+    reasons.push(`Only ${pilot.remaining} of the ${pilot.limit} pilot labels ${pilot.remaining === 1 ? "is" : "are"} left: select fewer items.`);
   }
   if (!opts.framed) reasons.push("The tag shape cannot be drawn from the saved measurements.");
   else if (!opts.placed) reasons.push("The safe printable regions are not defined (margins and keep-out not chosen).");

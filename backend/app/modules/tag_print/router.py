@@ -40,8 +40,12 @@ P5 physical readiness gate (P0 V2 design sections 14.3 and 15; increment 1):
 * ``POST /tag-print/physical/test-runs``     record a P6 test run (``tag_print_physical:accept``); the
                                                 server derives the layout and the outcome. A run
                                                 never allows real printing
-* ``GET  /tag-print/physical/history``       confirmations, revocations and test runs (manage or
-                                                log:read)
+* ``POST /tag-print/physical/owner-risk-acceptances`` and ``/{id}/revoke``  O-8 / O-9: the owner only
+* ``POST /tag-print/physical/acceptances``   the P6 acceptance: the only record that allows real printing
+                                                (``tag_print_physical:accept``); 200 if already active
+* ``POST /tag-print/physical/acceptances/{id}/revoke``        stops real printing (same permission)
+* ``POST /tag-print/physical/acceptances/{id}/verification``  the 20-label pilot inspection: the owner only
+* ``GET  /tag-print/physical/history``       every P0 and P6 record (manage or log:read)
 
 ``POST /requests`` and ``/requests/test`` (and their replays) also need the untrusted
 compatibility headers ``X-Tag-Renderer-Version`` and ``X-Tag-Print-Env``; the request body and its
@@ -295,6 +299,7 @@ class PrintRequestOut(BaseModel):
     layout: dict
     labels: list[LabelOut]
     renderer_version: int | None = None     # P5: the server's renderer version (requests recorded before P5: none)
+    pilot: bool = False                     # P6 pilot labels: hold for inspection, do not attach or release
 
 
 class RequestSummaryOut(BaseModel):
@@ -496,7 +501,7 @@ async def get_font(file: str, _: User = Depends(CAN_READ_READINESS)):
 
 
 # =============================================================================================
-# P5: physical readiness (P0 confirmation, P6 test runs; the P6 acceptance is not built yet)
+# P5: physical readiness (P0 confirmation and the P6 records)
 # =============================================================================================
 class ConfirmationIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -595,6 +600,96 @@ async def post_test_run(body: TestRunIn, session: AsyncSession = Depends(get_ses
         printer_serial=body.printer_serial, scanner_serial=body.scanner_serial,
         environment=body.environment.model_dump(), checklist=[i.model_dump() for i in body.checklist],
         test_request_ids=body.test_request_ids)
+
+
+class RiskIn(BaseModel):
+    """The server works out the scope, the discrepancy and the evidence from the run."""
+    model_config = ConfigDict(extra="forbid")
+    decision_ref: Literal["O-8", "O-9"]
+    config_version: int = Field(ge=1)
+    f2: str = Field(min_length=64, max_length=64)
+    test_run_id: int = Field(ge=1)
+    rationale: str = Field(max_length=4000)
+    acknowledgement: str = Field(max_length=1000)
+
+
+class EvidenceIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reference: Line
+    note: Line | None = None
+
+
+class ClarificationIn(BaseModel):
+    """TVS-E's written answer about the manual's dimension b (U10-A), quoted exactly. The owner only."""
+    model_config = ConfigDict(extra="forbid")
+    reference: Line
+    statement: str = Field(min_length=10, max_length=2000)
+    statement_date: dt.date
+
+
+class AcceptanceIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    config_version: int = Field(ge=1)
+    f2: str = Field(min_length=64, max_length=64)
+    test_run_id: int = Field(ge=1)
+    evidence: dict[Literal[p6_rules.EVIDENCE_ITEMS], EvidenceIn]
+    manufacturer_clarification: ClarificationIn | None = None
+    risk_acceptance_ids: list[int] = Field(default_factory=list, max_length=10)
+    acknowledgement: str = Field(max_length=1000)
+    layout_acknowledgement: str = Field(max_length=1000)
+
+
+class PilotLabelIn(BaseModel):
+    """One inspected real label; ``p6_rules.check_pilot_label`` checks the measurements of a pass."""
+    model_config = ConfigDict(extra="forbid")
+    request_id: int = Field(ge=1)
+    product_id: int = Field(ge=1)
+    result: Literal["pass", "fail"]
+    inspector: Short
+    inspected_at: AwareDatetime
+    measurements: dict[str, Any] = Field(default_factory=dict)
+    evidence_refs: list[Line] = Field(default_factory=list, max_length=50)
+    note: Line | None = None
+
+
+class VerificationIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    results: list[PilotLabelIn] = Field(min_length=1, max_length=p6_rules.PILOT_LABELS)
+    root_cause: str | None = Field(default=None, max_length=4000)
+
+
+@router.post("/physical/owner-risk-acceptances", status_code=201)
+async def post_owner_risk(body: RiskIn, session: AsyncSession = Depends(get_session),
+                          user: User = Depends(CAN_ACCEPT)):
+    return await p6.record_risk(session, user, **body.model_dump())
+
+
+@router.post("/physical/owner-risk-acceptances/{risk_id}/revoke", status_code=201)
+async def revoke_owner_risk(risk_id: int, body: RevokeIn, session: AsyncSession = Depends(get_session),
+                            user: User = Depends(CAN_ACCEPT)):
+    return await p6.revoke_risk(session, user, risk_id, body.reason)
+
+
+@router.post("/physical/acceptances", status_code=201)
+async def post_acceptance(body: AcceptanceIn, response: Response, session: AsyncSession = Depends(get_session),
+                          user: User = Depends(CAN_ACCEPT)):
+    result, created = await p6.accept(session, user, **body.model_dump(mode="json"))
+    if not created:
+        response.status_code = 200
+    return result
+
+
+@router.post("/physical/acceptances/{acceptance_id}/revoke", status_code=201)
+async def revoke_acceptance(acceptance_id: int, body: RevokeIn, session: AsyncSession = Depends(get_session),
+                            user: User = Depends(CAN_ACCEPT)):
+    return await p6.revoke_acceptance(session, user, acceptance_id, body.reason)
+
+
+@router.post("/physical/acceptances/{acceptance_id}/verification", status_code=201)
+async def post_verification(acceptance_id: int, body: VerificationIn, session: AsyncSession = Depends(get_session),
+                            user: User = Depends(CAN_ACCEPT)):
+    return await p6.record_verification(session, user, acceptance_id, root_cause=body.root_cause,
+                                        results=[x.model_dump() for x in body.results])
 
 
 @router.get("/physical/history")

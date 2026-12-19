@@ -11,7 +11,9 @@ nothing is stored as a flag):
 * ``TEST_ONLY_ALLOWED`` - active P0 and a valid current layout. TEST ONLY labels are allowed; real
   printing and reprinting are refused until P6.
 * ``REAL_PRINT_ALLOWED`` - additionally an unrevoked P6 acceptance whose F2 equals the current F2
-  in the same confirmation lineage, with every referenced risk record active.
+  in the same confirmation lineage, with every referenced risk record active. Under a LIMITED
+  acceptance only the first 20 real labels (the pilot, 20.5.1) can be requested until the owner has
+  recorded their inspection.
 
 **Locking.** Every print request (each attempt) and every readiness-changing write takes the guard
 row as the FIRST statement of its transaction (``acquire_guard``). Lock order: the guard, then the
@@ -31,14 +33,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit.service import record_audit
 from app.core.exceptions import ConflictError, NotFoundError, PermissionDeniedError, ValidationError
-from app.modules.tag_print import catalog, fingerprints, geometry, renderer, service
+from app.modules.tag_print import catalog, fingerprints, geometry, p6_rules, renderer, service
 from app.modules.tag_print.catalog import TagPrintConfigV2
 from app.modules.tag_print.geometry import Effective
 from app.modules.tag_print.models import KIND_LABELS, TagPrintConfigVersion, TagPrintRequest
 from app.modules.tag_print.physical_models import (
     BASIS_MEASURED, BASIS_OWNER, KIND_INITIAL, KIND_REPLACEMENT, TagPrintHardwareLimitResolution,
     TagPrintOwnerRiskAcceptance, TagPrintPhysicalAcceptance, TagPrintPhysicalConfirmation, TagPrintPhysicalGuard,
-    TagPrintPhysicalRevocation, TagPrintRequestPhysical,
+    TagPrintPhysicalRevocation, TagPrintPostAcceptanceVerification, TagPrintRequestPhysical,
 )
 from app.modules.tag_print.physical_schema import PRINTER_MODEL
 from app.rbac.models import Role, User
@@ -78,6 +80,10 @@ class PhysicalUnconfirmed(ConflictError):
 
 class PhysicalUnaccepted(ConflictError):
     code = "tag_print_physical_unaccepted"
+
+
+class PilotVerificationPending(ConflictError):
+    code = "pilot_verification_pending"
 
 
 class LayoutInvalid(ConflictError):
@@ -229,6 +235,26 @@ def limit_basis(eff: Effective, phys) -> dict:
 # Readiness (derived; evaluated after the guard by every gate decision)
 # ---------------------------------------------------------------------------------------------
 @dataclass
+class Pilot:
+    """The controlled pilot of a limited acceptance (20.5.1): how many of its real labels are used."""
+    acceptance_id: int
+    requested: int
+    passed: bool
+
+    @property
+    def remaining(self) -> int:
+        return max(0, p6_rules.PILOT_LABELS - self.requested)
+
+    @property
+    def status(self) -> str:
+        return "passed" if self.passed else "open" if self.remaining else "awaiting_inspection"
+
+    def out(self) -> dict:
+        return {"acceptance_id": self.acceptance_id, "limit": p6_rules.PILOT_LABELS, "requested": self.requested,
+                "remaining": self.remaining, "status": self.status}
+
+
+@dataclass
 class Readiness:
     state: str = BLOCKED
     config_version: int = 0
@@ -250,6 +276,11 @@ class Readiness:
     layout_issues: list = field(default_factory=list)
     confirmation: TagPrintPhysicalConfirmation | None = None
     acceptance: TagPrintPhysicalAcceptance | None = None
+    pilot: Pilot | None = None                    # only under a limited acceptance
+
+    @property
+    def real_print_allowed(self) -> bool:
+        return self.state == REAL_PRINT_ALLOWED and (self.pilot is None or self.pilot.status != "awaiting_inspection")
 
     @property
     def blockers(self) -> list[dict]:
@@ -266,6 +297,10 @@ class Readiness:
             out.append({"code": PhysicalUnaccepted.code, "real_print_only": True,
                         "message": "Real inventory labels are refused until the physical printing acceptance (P6) "
                                    "matches the saved version."})
+        elif self.pilot is not None and self.pilot.status == "awaiting_inspection":
+            out.append({"code": PilotVerificationPending.code, "real_print_only": True,
+                        "message": f"Limited acceptance: all {p6_rules.PILOT_LABELS} pilot labels are used. Real labels "
+                                   "are refused until the owner has recorded their inspection."})
         return out
 
 
@@ -295,6 +330,20 @@ async def _active_acceptance(session: AsyncSession, f2: str, lineage_id: int) ->
         if a.id not in revoked and refs <= existing_risks and not refs & revoked_risks:
             return a
     return None
+
+
+async def pilot_of(session: AsyncSession, a: TagPrintPhysicalAcceptance) -> Pilot | None:
+    """Counted from the link rows on every check; a replay adds no row, so it uses no pilot label."""
+    if a.scope != p6_rules.LIMITED:
+        return None
+    used = (await session.execute(
+        select(func.coalesce(func.sum(TagPrintRequest.label_count), 0))
+        .join(TagPrintRequestPhysical, TagPrintRequestPhysical.request_id == TagPrintRequest.id)
+        .where(TagPrintRequestPhysical.acceptance_id == a.id, TagPrintRequest.kind == KIND_LABELS))).scalar_one()
+    passed = (await session.execute(select(TagPrintPostAcceptanceVerification.id).where(
+        TagPrintPostAcceptanceVerification.acceptance_id == a.id,
+        TagPrintPostAcceptanceVerification.outcome == "passed").limit(1))).first() is not None
+    return Pilot(acceptance_id=a.id, requested=int(used), passed=passed)
 
 
 def provenance(cfg: TagPrintConfigV2) -> tuple[list[str], list[str]]:
@@ -333,6 +382,8 @@ async def evaluate(session: AsyncSession) -> Readiness:
     r.confirmation = await _active_confirmation(session, r.f1e)
     if r.confirmation is not None:
         r.acceptance = await _active_acceptance(session, r.f2, r.confirmation.lineage_id)
+        if r.acceptance is not None:
+            r.pilot = await pilot_of(session, r.acceptance)
     if r.confirmation is None or r.layout_issues:
         r.state = BLOCKED
     elif r.acceptance is None:
@@ -374,8 +425,9 @@ def check_environment(raw: str | None) -> dict:
 # ---------------------------------------------------------------------------------------------
 # The shared print gate (section 15.1) - called by every print path, after the guard
 # ---------------------------------------------------------------------------------------------
-async def gate(session: AsyncSession, *, config_version: int, real: bool, renderer_token: str | None,
+async def gate(session: AsyncSession, *, config_version: int, real_labels: int, renderer_token: str | None,
                env: str | None) -> Readiness:
+    """``real_labels``: how many real inventory labels the request prints (0 for TEST ONLY)."""
     check_renderer(renderer_token)                                                      # step 2
     r = await evaluate(session)
     if not r.configured:                                                                # step 3
@@ -387,11 +439,17 @@ async def gate(session: AsyncSession, *, config_version: int, real: bool, render
         raise PhysicalUnconfirmed(
             "The tag measurements of the saved configuration have not been confirmed (P0). TEST ONLY and real "
             "labels are refused until they are." + NOTHING, details={"state": r.state, "current_version": r.config_version})
-    if real and r.acceptance is None:                                                   # step 6
+    if real_labels and r.acceptance is None:                                            # step 6
         raise PhysicalUnaccepted(
             "Real inventory labels cannot be printed until the physical printing acceptance (P6) matches the saved "
             "configuration. TEST ONLY labels are allowed." + NOTHING,
             details={"state": r.state, "current_version": r.config_version})
+    if real_labels and r.pilot is not None and not r.pilot.passed and real_labels > r.pilot.remaining:
+        left = r.pilot.remaining
+        raise PilotVerificationPending(
+            f"Limited acceptance: only the first {p6_rules.PILOT_LABELS} real labels can be printed until the owner has "
+            f"recorded their inspection. {left} {'label remains' if left == 1 else 'labels remain'}, and this request "
+            f"needs {real_labels}." + NOTHING, details=r.pilot.out())
     check_environment(env)                                                              # step 7 (O-4)
     if r.layout_issues:                                                                 # step 8
         raise LayoutInvalid("The saved tag layout cannot be printed: " + " ".join(i["message"] for i in r.layout_issues)
@@ -411,12 +469,12 @@ def check_content(r: Readiness, labels: list[dict]) -> None:
         raise err
 
 
-def link_row(request_id: int, r: Readiness, generation: int, *, real: bool) -> TagPrintRequestPhysical:
+def link_row(request_id: int, r: Readiness, generation: int) -> TagPrintRequestPhysical:
     return TagPrintRequestPhysical(
         request_id=request_id, f1v=r.f1v, f1e=r.f1e, f2=r.f2, config_version=r.config_version,
         layout_sha256=r.layout_sha256, renderer_version=renderer.LABEL_RENDERER_VERSION,
         confirmation_id=r.confirmation.id, lineage_id=r.confirmation.lineage_id,
-        acceptance_id=r.acceptance.id if r.acceptance is not None else None, environment_run_id=None,
+        acceptance_id=r.acceptance.id if r.acceptance is not None else None, environment_run_id=None,  # O-10
         guard_generation=generation)
 
 
@@ -440,9 +498,9 @@ async def replay_check(session: AsyncSession, rec: TagPrintRequest, renderer_tok
     if link.f2 != r.f2:                                                                 # e
         raise RequestLayoutStale(stale + NOTHING, details={"reason": "layout_changed", "request_id": rec.id})
     if rec.kind == KIND_LABELS:                                                         # f
-        revoked = await _ids(session, TagPrintPhysicalRevocation.acceptance_id)
-        if (link.acceptance_id is None or link.acceptance_id in revoked or r.acceptance is None
-                or r.acceptance.lineage_id != link.lineage_id):
+        # The very acceptance it was printed under: a newer one never revives an older request, whose
+        # labels would not count in the newer acceptance's pilot.
+        if r.acceptance is None or r.acceptance.id != link.acceptance_id:
             raise PhysicalUnaccepted("The physical printing acceptance this request relied on is no longer active. "
                                      "Nothing was sent again." + NOTHING, details={"request_id": rec.id})
     check_environment(env)                                                              # g
@@ -641,9 +699,10 @@ async def readiness_out(session: AsyncSession) -> dict:
         "acceptance": {"id": r.acceptance.id, "f2": r.acceptance.f2, "scope": r.acceptance.scope,
                        "accepted_at": r.acceptance.accepted_at} if r.acceptance else None,
         "test_only_allowed": r.state in (TEST_ONLY_ALLOWED, REAL_PRINT_ALLOWED),
-        "real_print_allowed": r.state == REAL_PRINT_ALLOWED,
+        "real_print_allowed": r.real_print_allowed, "pilot": r.pilot.out() if r.pilot else None,
         "owner_authority": {"active_admins": admins, "unambiguous": admins == 1},
-        "acknowledgements": ACKNOWLEDGEMENTS,
+        "acknowledgements": ACKNOWLEDGEMENTS, "p6_acknowledgements": p6_rules.ACKNOWLEDGEMENTS,
+        "owner_risk_decisions": p6_rules.OWNER_RISK_ACCEPTANCES,
     }
 
 
@@ -668,4 +727,4 @@ async def history_out(session: AsyncSession) -> dict:
                              "resolution_id": v.resolution_id, "risk_acceptance_id": v.risk_acceptance_id,
                              "reason": v.reason, "revoked_by_user_id": v.revoked_by_user_id,
                              "revoked_at": v.revoked_at} for v in revs],
-            "acceptances": [], "resolutions": [], "owner_risk_acceptances": []}
+            "resolutions": []}

@@ -30,8 +30,8 @@ import { fmtMm } from "./labelGeometry.ts";
 import { labelFrame, PhysicalLabel } from "./PhysicalLabel.tsx";
 import { PositionsOverlay } from "./LayoutEditor.tsx";
 import {
-  actionCounts, CLIENT_RENDERER_VERSION, ENV_HEADER, newIdempotencyKey, parseSelection, previewCaption,
-  printEnvHeader, printReadiness, RENDERER_HEADER, snapshotStale, type LatestSaved,
+  actionCounts, CLIENT_RENDERER_VERSION, ENV_HEADER, LIMITED_NOTICE, newIdempotencyKey, openPilot, parseSelection,
+  PILOT_NOTICE, previewCaption, printEnvHeader, printReadiness, RENDERER_HEADER, snapshotStale, type LatestSaved,
 } from "./printFlow.ts";
 import type { PrintPreviewOut } from "./printTypes.ts";
 import { reasonText } from "./previewValues.ts";
@@ -171,7 +171,8 @@ export function TagPrintPreviewPage() {
   // Once the request is accepted the printed labels come from that answer, not from this snapshot.
   const outdated = phase.at === "idle" || phase.at === "refused" ? snapshotStale(p, latest.data) : null;
   const counts = actionCounts(p);
-  const physicallyValidated = p.readiness.real_print_allowed;
+  const physicallyValidated = p.readiness.real_print_allowed || !!p.readiness.acceptance_scope;
+  const pilot = openPilot(p);
   const rep = p.representative;
   const busy = phase.at === "sending" || phase.at === "printing";
   const finished = phase.at === "done";
@@ -210,6 +211,13 @@ export function TagPrintPreviewPage() {
             <Alert type="warning" showIcon style={{ marginBottom: 12 }}
               message="Visual preview only: not physically validated output"
               description="The drawing uses the saved measurements and the bundled label font. It has not been proven on the TVS LP 46 NEO and the actual tag stock (P6 acceptance is pending), so the printed result may differ." />
+          ) : null}
+
+          {pilot ? (
+            <Alert type="warning" showIcon style={{ marginBottom: 12 }} message={PILOT_NOTICE}
+              description={`${LIMITED_NOTICE}. ${pilot.requested} of the ${pilot.limit} pilot labels are used, ${pilot.remaining} left. The owner must record the inspection of all ${pilot.limit} before more can be printed.`} />
+          ) : p.kind === "labels" && p.readiness.acceptance_scope === "limited" ? (
+            <Alert type="info" showIcon style={{ marginBottom: 12 }} message={LIMITED_NOTICE} />
           ) : null}
 
           <Descriptions size="small" column={2} bordered style={{ marginBottom: 12 }}>
@@ -307,6 +315,8 @@ export function TagPrintPreviewPage() {
             <Alert type="error" showIcon style={{ marginBottom: 12 }} message="Nothing was printed" description={phase.message}
               action={phase.stale ? <Button size="small" icon={<ReloadOutlined />} onClick={refresh}>Refresh preview</Button> : undefined} />
           ) : null}
+          {result?.pilot ? <Alert type="warning" showIcon style={{ marginBottom: 12 }} message={PILOT_NOTICE}
+            description={`Keep these labels together in the pilot tray and write request #${result.request_id} on the slip.`} /> : null}
           {finished && result ? (
             <Alert type="success" showIcon style={{ marginBottom: 12 }}
               message={`Request #${result.request_id}${result.replayed ? " (already recorded: replayed)" : ""}: ${result.labels.length} label${result.labels.length === 1 ? "" : "s"} sent to the print dialog`}

@@ -102,10 +102,12 @@ class Bench:
         return await self.client.post(RUNS, headers=headers or self.h, json=self.body(items, **over))
 
 
-async def _bench(client, admin_token, *, requests=5) -> Bench:
+async def _bench(client, admin_token, *, requests=5, setup=None) -> Bench:
     h = _h(admin_token)
     await _prepare(client, h, confirm=False)
     version = await _printer(client, h, min_legible_pt=5, min_qr_module_dots=2)
+    if setup is not None:
+        version = (await _save(client, h, setup))["version"]
     await confirm_p0(client, h)
     ids = [(await _ok(await _post_test(client, h, version)))["request_id"] for _ in range(requests)]
     cfg = catalog.parse((await _get(client, h))["config"])

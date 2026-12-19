@@ -14,10 +14,10 @@ import {
 } from "../src/features/tagPrint/labelGeometry.ts";
 import { labelFrame, PhysicalLabel, qrModules } from "../src/features/tagPrint/PhysicalLabel.tsx";
 import {
-  actionCounts, parseSelection, previewCaption, previewUrl, printEnvHeader, printReadiness, snapshotStale, CLIENT_RENDERER_VERSION,
+  actionCounts, openPilot, parseSelection, previewCaption, previewUrl, printEnvHeader, printReadiness, snapshotStale, CLIENT_RENDERER_VERSION,
 } from "../src/features/tagPrint/printFlow.ts";
 import type { ManifestFont, PrintPreviewOut } from "../src/features/tagPrint/printTypes.ts";
-import type { LabelValues, Measurement, Physical } from "../src/features/tagPrint/types.ts";
+import type { LabelValues, Measurement, Physical, PilotOut } from "../src/features/tagPrint/types.ts";
 import { defaultPhysical, defaultTemplate } from "./tagPrintFixtures.ts";
 
 const m = (v: number): Measurement => ({ value_mm: v, value_range_mm: null, unit: "mm", status: "measured",
@@ -201,6 +201,23 @@ test("Print is offered only when the server's state, every item, the shape and t
   old.renderer = { ...old.renderer, renderer_version: CLIENT_RENDERER_VERSION + 1 };
   assert.equal(printReadiness(old, OK).allowed, false);
   assert.equal(printReadiness(prepared({}, { configured: false, not_configured_reason: "schema_1" }), OK).allowed, false);
+});
+
+test("a limited acceptance: pilot labels are announced, counted and never exceeded", () => {
+  const pilot = (requested: number, status: PilotOut["status"] = "open"): PilotOut =>
+    ({ acceptance_id: 1, limit: 20, requested, remaining: 20 - requested, status });
+  const page = (p: PilotOut | null) => prepared({}, { pilot: p, acceptance_scope: "limited" });
+  assert.equal(printReadiness(page(pilot(18)), OK).allowed, true);              // 2 selected, 2 left
+  const over = printReadiness(page(pilot(19)), OK);
+  assert.equal(over.allowed, false);
+  assert.match(over.reasons[0], /Only 1 of the 20 pilot labels is left/);
+  const used = prepared({}, { pilot: pilot(20, "awaiting_inspection"), real_print_allowed: false,
+    blockers: [{ code: "pilot_verification_pending", message: "Pilot used", real_print_only: true }] });
+  assert.deepEqual(printReadiness(used, OK), { allowed: false, reasons: ["Pilot used"] });
+  assert.equal(openPilot(page(pilot(20, "passed"))), null);
+  assert.equal(printReadiness(page(pilot(20, "passed")), OK).allowed, true);
+  assert.equal(openPilot({ ...page(pilot(20, "awaiting_inspection")), kind: "test" }), null);       // TEST ONLY never limited
+  assert.equal(openPilot(prepared()), null);
 });
 
 test("captions and counts: one representative, N tags", () => {

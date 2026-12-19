@@ -202,6 +202,15 @@ export interface ReadinessBlocker {
   reason?: string | null;
 }
 
+/** The first real labels under a limited P6 acceptance (P0 V2 20.5.1): the server counts and refuses. */
+export interface PilotOut {
+  acceptance_id: number;
+  limit: number;
+  requested: number;
+  remaining: number;
+  status: "open" | "awaiting_inspection" | "passed";
+}
+
 /** `GET /tag-print/physical/readiness`: derived on the server, never stored or trusted from here. */
 export interface ReadinessOut {
   state: ReadinessState;
@@ -222,6 +231,7 @@ export interface ReadinessOut {
   acceptance: { id: number; scope: string; accepted_at: string } | null;
   test_only_allowed: boolean;
   real_print_allowed: boolean;
+  pilot: PilotOut | null;
   owner_authority: { active_admins: number; unambiguous: boolean };
 }
 
@@ -300,4 +310,6 @@ export interface PrintRequestOut {
   layout: { template: Template; physical: Physical | PhysicalV1 };
   renderer_version?: number;
   labels: LabelOut[];
+  /** Pilot labels: hold for inspection, never attach or release (P0 V2 20.5.1). */
+  pilot?: boolean;
 }

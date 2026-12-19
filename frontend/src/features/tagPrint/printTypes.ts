@@ -2,7 +2,7 @@
  * Shapes of the P5 Tag Print Preview API (`GET /api/tag-print/print-preview[/test]`) and of the
  * renderer manifest. Types only.
  */
-import type { CandidateOut, FieldKey, LabelOut, Physical, PositionsOut, ReadinessBlocker, ReadinessState, Template } from "./types.ts";
+import type { CandidateOut, FieldKey, LabelOut, Physical, PilotOut, PositionsOut, ReadinessBlocker, ReadinessState, Template } from "./types.ts";
 
 export interface ManifestFont {
   family_key: "sans" | "serif" | "mono";
@@ -79,6 +79,8 @@ export interface PrintPreviewOut {
     layout_issues: { code: string; message: string; fields: string[] }[];
     test_only_allowed: boolean;
     real_print_allowed: boolean;
+    pilot?: PilotOut | null;
+    acceptance_scope?: "full" | "limited" | null;
   };
   renderer: RendererManifest;
   marking: string | null;
