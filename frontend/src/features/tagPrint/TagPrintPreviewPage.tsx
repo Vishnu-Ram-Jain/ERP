@@ -180,11 +180,13 @@ export function TagPrintPreviewPage() {
     : "@page { margin: 0; }";
 
   return (
-    <div style={{ background: "#e5e7eb", minHeight: "100vh", padding: 16 }}>
+    <div className="tp-preview-page" style={{ background: "#e5e7eb", minHeight: "100vh", padding: 16 }}>
       <style>{`${pageCss}
         .tp-print-root { display: none; }
         @media print {
           html, body { margin: 0 !important; padding: 0 !important; background: #fff !important; }
+          /* The screen padding and full height would shift every label and spill it onto a second tag. */
+          .tp-preview-page { margin: 0 !important; padding: 0 !important; min-height: 0 !important; background: #fff !important; }
           .no-print { display: none !important; }
           .tp-print-root { display: block !important; }
           .tp-print-page { break-after: page; page-break-after: always; overflow: hidden; }
