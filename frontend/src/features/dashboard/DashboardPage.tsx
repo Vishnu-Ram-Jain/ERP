@@ -207,7 +207,8 @@ export function DashboardPage() {
             <Row gutter={[16, 16]}>
               <Col xs={24} lg={12}>
                 <Card size="small" title="Sales" loading={isLoading} style={{ height: "100%" }}
-                  extra={<Space size={12}><Link to="/sales">Bills</Link><Link to="/sales/sold-items">Sold Items</Link><Link to="/sales/pending-payments">Pending Payments</Link></Space>}>
+                  extra={<Space size={12}><Link to="/sales">Bills</Link><Link to="/sales/sold-items">Sold Items</Link><Link to="/sales/pending-payments">Pending Payments</Link>
+                    <ReportLink to="/reports/sales" label="Sales Report" perm="sale:read" /><ReportLink to="/reports/customer-outstanding" label="Outstanding" perm="sale:read" /></Space>}>
                   <Row gutter={[12, 12]}>
                     <Col xs={12} md={8}><Statistic title="Bills" value={sl.bills} /></Col>
                     <Col xs={12} md={8}><Statistic title="Items sold" value={sl.items} /></Col>
@@ -229,7 +230,8 @@ export function DashboardPage() {
                 </Card>
               </Col>
               <Col xs={24} lg={12}>
-                <Card size="small" title="Exchange (old silver received)" loading={isLoading} style={{ height: "100%" }}>
+                <Card size="small" title="Exchange (old silver received)" loading={isLoading} style={{ height: "100%" }}
+                  extra={<ReportLink to="/reports/old-silver" label="Old Silver Register" perm="old_silver:read" />}>
                   <Row gutter={[12, 12]}>
                     <Col xs={12} md={8}><Statistic title="Bills with exchange" value={ex.bills} /></Col>
                     <Col xs={12} md={8}><Statistic title="Entries" value={ex.entries} /></Col>
@@ -277,7 +279,7 @@ export function DashboardPage() {
       {/* Shop Metal Stock (ERP-DEV-087): shown separately from the inventory stock. */}
       {data?.shop_metal && (
         <Card size="small" style={{ marginTop: 16 }} loading={isLoading} title="Shop Metal Stock (pure silver)"
-          extra={<Link to="/sales/shop-metal-stock">Movements</Link>}>
+          extra={<Space size={12}><Link to="/sales/shop-metal-stock">Movements</Link><ReportLink to="/reports/shop-metal" label="Report" perm="shop_metal:read" /></Space>}>
           <Row gutter={[12, 12]}>
             <Col xs={12} md={5}><Statistic title="Balance now" value={grams(data.shop_metal.balance)} /></Col>
             <Col xs={12} md={5}><Statistic title="From melting" value={grams(data.shop_metal.melting_in)} /></Col>
@@ -314,7 +316,8 @@ export function DashboardPage() {
           dealer: pm.dealer_transactions_total ? { received: pm.dealer_transactions_total.received, paid: pm.dealer_transactions_total.paid, net: pm.dealer_transactions_total.net } : null,
         };
         return (
-          <Card size="small" style={{ marginTop: 16 }} loading={isLoading} title="Payments by mode">
+          <Card size="small" style={{ marginTop: 16 }} loading={isLoading} title="Payments by mode"
+            extra={<ReportLink to="/reports/day-book" label="Day Book" perm={["sale:read", "dealer_transaction:read", "purchase:read", "expense:read"]} />}>
             <Table<PaymentModeLine> size="small" pagination={false} rowKey="mode" columns={cols} dataSource={lines}
               summary={() => (
                 <Table.Summary.Row style={{ fontWeight: 600 }}>
@@ -339,7 +342,8 @@ export function DashboardPage() {
         const p = data.purchases;
         return (
           <Card style={{ marginTop: 16 }} loading={isLoading} title="Purchases"
-            extra={<Typography.Text type="secondary">Posted purchases dated in the period</Typography.Text>}>
+            extra={<Space size={12}><Typography.Text type="secondary">Posted purchases dated in the period</Typography.Text>
+              <ReportLink to="/reports/purchases" label="Purchase Report" perm="purchase:read" /><ReportLink to="/reports/dealer-outstanding" label="Dealer Outstanding" perm="dealer:read" /></Space>}>
             <Row gutter={[16, 16]}>
               <Col xs={12} md={4}><Statistic title="Purchases" value={p.totals.count} /></Col>
               <Col xs={12} md={5}><Statistic title="Gross Value (before tax)" value={inr(p.totals.gross_value)} /></Col>
@@ -378,7 +382,8 @@ export function DashboardPage() {
         {data?.stock && (
           <Col xs={24} lg={data.markup ? 14 : 24}>
             <Card title="Stock" loading={isLoading} style={{ height: "100%" }}
-              extra={<Typography.Text type="secondary">In stock now</Typography.Text>}>
+              extra={<Space size={12}><Typography.Text type="secondary">In stock now</Typography.Text>
+                <ReportLink to="/reports/stock" label="Stock Report" perm="inventory:read" /><ReportLink to="/reports/stock-ageing" label="Ageing" perm="inventory:read" /></Space>}>
               <Row gutter={[16, 16]}>
                 <Col xs={12} md={6}><Statistic title="Pieces" value={data.stock.pieces} /></Col>
                 <Col xs={12} md={6}><Statistic title="Gross Wt" value={grams(data.stock.gross_wt)} /></Col>
@@ -436,4 +441,10 @@ export function DashboardPage() {
       })()}
     </div>
   );
+}
+
+/** A link to a report, shown only to users who can open it (owner 2026-12-19). */
+function ReportLink({ to, label, perm }: { to: string; label: string; perm: string | string[] }) {
+  const { can } = useAuth();
+  return can(...(Array.isArray(perm) ? perm : [perm])) ? <Link to={to}>{label}</Link> : null;
 }

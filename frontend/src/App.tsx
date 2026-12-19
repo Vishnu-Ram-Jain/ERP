@@ -58,6 +58,14 @@ const PurchaseReportPage = page(() => import("@/features/reports/ReportsPages"),
 const DealerLedgerReportPage = page(() => import("@/features/reports/ReportsPages"), "DealerLedgerReportPage");
 const ExpenseReportPage = page(() => import("@/features/reports/ReportsPages"), "ExpenseReportPage");
 const ProfitLossPage = page(() => import("@/features/reports/ReportsPages"), "ProfitLossPage");
+const DayBookPage = page(() => import("@/features/reports/ReportsPhase2Pages"), "DayBookPage");
+const CustomerOutstandingPage = page(() => import("@/features/reports/ReportsPhase2Pages"), "CustomerOutstandingPage");
+const DealerOutstandingPage = page(() => import("@/features/reports/ReportsPhase2Pages"), "DealerOutstandingPage");
+const StockReportPage = page(() => import("@/features/reports/ReportsPhase2Pages"), "StockReportPage");
+const StockAgeingPage = page(() => import("@/features/reports/ReportsPhase2Pages"), "StockAgeingPage");
+const OldSilverRegisterPage = page(() => import("@/features/reports/ReportsPhase2Pages"), "OldSilverRegisterPage");
+const ShopMetalReportPage = page(() => import("@/features/reports/ReportsPhase2Pages"), "ShopMetalReportPage");
+const EmployeeSalesPage = page(() => import("@/features/reports/ReportsPhase2Pages"), "EmployeeSalesPage");
 const PurchaseReturnListPage = page(() => import("@/features/purchaseReturns/PurchaseReturnListPage"), "PurchaseReturnListPage");
 const PurchaseReturnFormPage = page(() => import("@/features/purchaseReturns/PurchaseReturnFormPage"), "PurchaseReturnFormPage");
 const PurchaseReturnViewPage = page(() => import("@/features/purchaseReturns/PurchaseReturnViewPage"), "PurchaseReturnViewPage");
@@ -118,7 +126,14 @@ export default function App() {
           <Route path="/reports/dealer-ledger" element={<DealerLedgerReportPage />} />
           <Route path="/reports/expenses" element={<ExpenseReportPage />} />
           <Route path="/reports/profit-loss" element={<ProfitLossPage />} />
-          <Route path="/reports/day-book" element={<ComingSoonPage title="Day Book" />} />
+          <Route path="/reports/day-book" element={<DayBookPage />} />
+          <Route path="/reports/customer-outstanding" element={<CustomerOutstandingPage />} />
+          <Route path="/reports/dealer-outstanding" element={<DealerOutstandingPage />} />
+          <Route path="/reports/stock" element={<StockReportPage />} />
+          <Route path="/reports/stock-ageing" element={<StockAgeingPage />} />
+          <Route path="/reports/old-silver" element={<OldSilverRegisterPage />} />
+          <Route path="/reports/shop-metal" element={<ShopMetalReportPage />} />
+          <Route path="/reports/employee-sales" element={<EmployeeSalesPage />} />
           <Route path="/sales/:id" element={<SaleViewPage />} />
           <Route path="/settings/bill-print" element={<BillPrintSettingsPage />} />
           <Route path="/settings/return-print" element={<ReturnPrintSettingsPage />} />

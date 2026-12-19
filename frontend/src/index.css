@@ -236,3 +236,8 @@ body {
   background: rgba(255, 255, 255, 0.1);
   color: rgba(255, 255, 255, 0.6);
 }
+
+/* Reports (owner 2026-12-19): Print shows the report, not the controls. */
+@media print {
+  .no-print, .ant-layout-sider, .ant-layout-header { display: none !important; }
+}

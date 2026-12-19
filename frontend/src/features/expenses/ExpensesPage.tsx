@@ -1,4 +1,5 @@
 import { useMemo, useRef, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import {
   Alert, App, Button, Card, Col, DatePicker, Descriptions, Drawer, Dropdown, Form, Input, InputNumber, Modal, Row, Select,
   Space, Table, Tag, Timeline, Typography, Upload,
@@ -12,6 +13,7 @@ import { FilterField, FilterGrid } from "@/components/FilterFields";
 import { SummaryStrip } from "@/components/SummaryStrip";
 import { type ExportColumn, ExportError, exportFileName, fetchAllRows, saveFile, workbookBytes } from "@/core/listExport";
 import { downloadProtectedFile } from "@/core/protectedFiles";
+import { PAGE_SIZES } from "@/core/listState";
 import { newIdempotencyKey } from "@/features/inventory/api";
 import { fmtDate, fmtMoney } from "@/features/sales/SalesListPage";
 import {
@@ -42,8 +44,16 @@ const EXPORT: ExportColumn<Expense>[] = [
 export function ExpensesPage() {
   const { can } = useAuth();
   const { message } = App.useApp();
-  const [draft, setDraft] = useState<ExpenseFilters>({ status: "active" });
-  const [filters, setFilters] = useState<ExpenseFilters>({ status: "active" });
+  // The Expense Report drills down here with its period and category in the address.
+  const [params] = useSearchParams();
+  const initial = useMemo<ExpenseFilters>(() => {
+    const f: ExpenseFilters = { status: "active" };
+    for (const k of ["date_from", "date_to", "search", "mode"] as const) if (params.get(k)) f[k] = params.get(k)!;
+    for (const k of ["category_id", "subcategory_id"] as const) if (Number(params.get(k)) > 0) f[k] = Number(params.get(k));
+    return f;
+  }, [params]);
+  const [draft, setDraft] = useState<ExpenseFilters>(initial);
+  const [filters, setFilters] = useState<ExpenseFilters>(initial);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(50);
   const { data, isFetching } = useExpenses(filters, page, pageSize);
@@ -87,6 +97,8 @@ export function ExpensesPage() {
     { title: "Amount", align: "right", width: 120, render: (_, r) => <b>{fmtMoney(r.amount)}</b> },
     { title: "", width: 34, render: (_, r) => (r.has_attachment ? <PaperClipOutlined title="Receipt attached" /> : null) },
     { title: "Status", width: 100, render: (_, r) => <Tag color={STATUS_COLOR[r.status]}>{r.status === "active" ? "Active" : "Cancelled"}</Tag> },
+    { title: "Entered By", width: 130, dataIndex: "created_by_name" },
+    { title: "Action", width: 70, render: (_, r) => <a onClick={() => setViewing(r.id)}>View</a> },
   ];
   const t = data?.totals;
 
@@ -128,7 +140,7 @@ export function ExpensesPage() {
               options={[{ value: "active", label: "Active" }, { value: "cancelled", label: "Cancelled" }, { value: "", label: "All" }]} />
           </FilterField>
           <FilterField label="Search">
-            <Input allowClear placeholder="Expense No, Paid To, description, bill no" value={draft.search ?? ""}
+            <Input allowClear placeholder="Expense ID / No, Paid To, description, bill no" value={draft.search ?? ""}
               onChange={(e) => setDraft((d) => ({ ...d, search: e.target.value }))} />
           </FilterField>
         </FilterGrid>
@@ -150,9 +162,9 @@ export function ExpensesPage() {
         loading={isFetching}
         columns={columns}
         dataSource={data?.items ?? []}
-        scroll={{ x: 1250 }}
+        scroll={{ x: 1450 }}
         onRow={(r) => ({ onDoubleClick: () => setViewing(r.id) })}
-        pagination={{ current: page, pageSize, total: data?.total ?? 0, showSizeChanger: true,
+        pagination={{ current: page, pageSize, total: data?.total ?? 0, showSizeChanger: true, pageSizeOptions: PAGE_SIZES.map(String),
           showTotal: (n) => `${n} expense(s)`, onChange: (p, s) => { setPage(p); setPageSize(s); } }}
       />
       {form && <ExpenseFormModal expense={form === "new" ? null : form} onClose={() => setForm(null)}
