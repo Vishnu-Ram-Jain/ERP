@@ -25,7 +25,7 @@ BACKEND = Path(__file__).resolve().parent.parent
 # next, so one file can be upgraded through them in turn (the build checks the revision
 # reached at every step). Add a revision here when a new migration test needs it.
 TEMPLATE_REVISIONS = ("e5c1a7d3f9b2", "f6d2b8e4a7c1", "c9e5a1f3d7b2", "d2f7b4a9c1e6", "b5d7f9a1c3e6",
-                      "c3e7a9d5f1b4", "d8e2f4a6b1c3", "a9c4e6f8b2d5")
+                      "c3e7a9d5f1b4", "d8e2f4a6b1c3", "a9c4e6f8b2d5", "e7b3d9f1a5c8")
 
 _BUILD = r"""
 import sqlite3, sys

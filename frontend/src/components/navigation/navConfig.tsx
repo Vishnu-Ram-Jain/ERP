@@ -1,7 +1,9 @@
 import type { ReactNode } from "react";
 import {
   AppstoreOutlined,
+  BarChartOutlined,
   DashboardOutlined,
+  FileTextOutlined,
   GoldOutlined,
   IdcardOutlined,
   SettingOutlined,
@@ -157,6 +159,36 @@ export const NAV: NavModule[] = [
           { path: "/sales/pending-payments", label: "Pending Payments", perms: ["sale:read"] },
           { path: "/sales/old-silver-process", label: "Old Silver Process", perms: ["old_silver:read", "old_silver:process"] },
           { path: "/sales/shop-metal-stock", label: "Shop Metal Stock", perms: ["shop_metal:read", "shop_metal:adjust"] },
+        ],
+      },
+    ],
+  },
+  {
+    key: "expenses",
+    label: "Expenses",
+    icon: <FileTextOutlined />,
+    groups: [
+      {
+        items: [
+          { path: "/expenses", label: "Expenses", perms: ["expense:read"] },
+          { path: "/expenses/categories", label: "Expense Categories", perms: ["expense:read", "expense:create", "expense:edit", "expense_meta:manage"] },
+        ],
+      },
+    ],
+  },
+  {
+    key: "reports",
+    label: "Reports",
+    icon: <BarChartOutlined />,
+    groups: [
+      {
+        items: [
+          { path: "/reports/sales", label: "Sales Report", perms: ["sale:read"] },
+          { path: "/reports/purchases", label: "Purchase Report", perms: ["purchase:read"] },
+          { path: "/reports/dealer-ledger", label: "Dealer Ledger", perms: ["dealer:read"] },
+          { path: "/reports/expenses", label: "Expense Report", perms: ["expense:read"] },
+          { path: "/reports/profit-loss", label: "Profit & Loss", perms: ["report:profit_loss"] },
+          { path: "/reports/day-book", label: "Day Book", soon: true },
         ],
       },
     ],
