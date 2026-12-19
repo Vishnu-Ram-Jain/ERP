@@ -1,5 +1,8 @@
 # Tag Printing: handoff
 
+> **Historical checkpoint (2026-12-18).** For the current status, superseded decisions and open blockers, read
+> [CURRENT_STATUS.md](CURRENT_STATUS.md) first. The text below is unchanged.
+
 Checkpoint for resuming work. Branch `feature/tag_printing_submodule`, based on `origin/master` (88c572a).
 Repository `https://github.com/Vishnu-Ram-Jain/ERP.git`, local checkout `C:\Users\ASUS\OneDrive\Desktop\ERP-tag-printing`.
 
