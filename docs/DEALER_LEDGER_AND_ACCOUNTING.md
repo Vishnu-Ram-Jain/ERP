@@ -225,6 +225,15 @@ dealer.
 - **Example** (`test_dealer_sale_settlement.py`): bill 1,203.16, 203.16 paid → Dr 1,000.00. Receive 400 by UPI → bill
   due 600.00 (partly paid), balance −600.00; Receive 600 → paid, balance 0.00. Edit of the first Receive moving 250 to
   another bill: `dt_amend_rev` −400, `dt_amend` +700 and +250; cancel: `dt_cancel_rev`, the amounts due come back.
+- **Bill credit** (ERP-DEV-090, owner 2026-12-19, migration `b6d2e8f4a1c7`): a bill can leave the dealer a **Credit**
+  — money paid on a bill cancelled with "keep as credit" (`cancel_credit`), or an exchange excess kept as credit
+  (`exchange_credit`). Row "Credit from bill …" (target `sale_credit`, `sale_id`): original = Σ the bill's own `sale`
+  ledger entries − the bill's row above (−amount due before settlements; 0 for a cancelled bill), i.e. whatever the bill
+  posted beyond its amount due; a normal bill gives 0 and no row. Only a **Pay** settles it (money or metal, never more
+  than the credit); `dealer_settled` is not touched. While a Pay settles it, the bill cannot be cancelled and an edit that
+  changes its Net Payable or exchange excess is refused, naming the transactions. Example
+  (`test_dealer_bill_credit.py`): bill 1,203.16, 203.16 paid, cancelled keeping credit → +203.16 Cr; Pay 103.16 cash and
+  100.00 in metal (1.000 g at 100/g) → 0.00.
 
 Worked example (owner's, `test_dealer_transactions.py::test_worked_example`): outstanding 1,257.50 Cr / 9.250 g Cr; Pay
 1,000 cash, 5 g of metal and 2 g paid in cash at 95/g → money 1,190.00, metal 5.000 g pure, ledger −1,000.00 / −7.000 g,

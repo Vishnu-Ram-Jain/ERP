@@ -185,7 +185,10 @@ export function CustomerOutstandingPage() {
 }
 
 // ------------------------------------------------------------------ Dealer Outstanding
-const TARGET_LABEL: Record<string, string> = { opening: "Opening balance", purchase: "Credit purchase", sale: "Dealer sale bill" };
+const TARGET_LABEL: Record<string, string> = {
+  opening: "Opening balance", purchase: "Credit purchase", sale: "Dealer sale bill",
+  sale_credit: "Credit from sale bill", purchase_return: "Purchase Return",
+};
 
 export function DealerOutstandingPage() {
   const [dealer, setDealer] = useState<number | undefined>();
@@ -230,6 +233,7 @@ export function DealerOutstandingPage() {
           { title: "Opening remaining", align: "right", render: (_, r) => <>{signed(r.opening_remaining_value, "value")}<br />{signed(r.opening_remaining_metal, "metal")}</> },
           { title: "Credit purchases", align: "right", render: (_, r) => <>{signed(r.purchases_value, "value")}<br />{signed(r.purchases_metal, "metal")}</> },
           { title: "Dealer sales due", align: "right", render: (_, r) => signed(r.sales_receivable, "value") },
+          { title: "Bill credit", align: "right", render: (_, r) => signed(r.bill_credit_value, "value") },
           { title: "Overdue", align: "right", render: (_, r) => <>{signed(r.overdue_value, "value")}<br />{signed(r.overdue_metal, "metal")}</> },
           { title: "Last transaction", render: (_, r) => (r.last_transaction_date ? fmtDate(r.last_transaction_date) : "—") },
           { title: "Unexplained", align: "right", render: (_, r) => (Number(r.unexplained_value) || Number(r.unexplained_metal)
@@ -243,6 +247,7 @@ export function DealerOutstandingPage() {
           { key: "pv", title: "Credit purchases value", kind: "money", value: (r) => r.purchases_value },
           { key: "pm", title: "Credit purchases metal (g)", kind: "weight", value: (r) => r.purchases_metal },
           { key: "sr", title: "Dealer sales due", kind: "money", value: (r) => r.sales_receivable },
+          { key: "bc", title: "Credit from sale bills", kind: "money", value: (r) => r.bill_credit_value },
           { key: "odv", title: "Overdue value", kind: "money", value: (r) => r.overdue_value },
           { key: "odm", title: "Overdue metal (g)", kind: "weight", value: (r) => r.overdue_metal },
           { key: "lt", title: "Last transaction", kind: "date", value: (r) => r.last_transaction_date },

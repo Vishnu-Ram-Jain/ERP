@@ -17,19 +17,16 @@ import {
 import { DIRECTION_LABEL, confirmCancelTxn } from "./DealerTransactionListPage";
 import {
   EMPTY_SETTLE, formatMg, formatPaise, isEmpty, mg, needed, newMetalRow, oldestFirst, paise, pureOf, purchaseViewLink, rowProblem, settleable,
-  type Direction, type Settle,
+  allocationIds, rowKey, type Direction, type Settle,
 } from "./settlementRules";
 
 const MODES = ["Cash", "Bank Transfer", "UPI", "Cheque"];
 const money = (v: string | number) => Number(v).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const wt = (v: string | number) => Number(v).toFixed(3);
 const d = (v: string | null) => (v ? dayjs(v).format("DD-MM-YYYY") : "—");
-const keyOf = (r: { target: string; purchase_id: number | null; sale_id?: number | null; purchase_return_id?: number | null }) =>
-  (r.target === "opening" ? "opening" : r.target === "sale" ? `s${r.sale_id}`
-    : r.target === "purchase_return" ? `r${r.purchase_return_id}` : `p${r.purchase_id}`);
 const SOURCE: Record<string, [string, string]> = {
   opening: ["Opening Balance", "default"], purchase: ["Purchase", "blue"], sale: ["Sale Bill", "purple"],
-  purchase_return: ["Purchase Return", "orange"],
+  purchase_return: ["Purchase Return", "orange"], sale_credit: ["Bill Credit", "green"],
 };
 const sourceTag = (target: string) => <Tag color={SOURCE[target]?.[1]} style={{ marginInlineEnd: 0 }}>{SOURCE[target]?.[0] ?? target}</Tag>;
 const rupees = (v: string | null | undefined) => `₹${Number(v ?? 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -41,6 +38,7 @@ function liability(r: OutstandingRow, canOpenPurchase: boolean) {
   const sub = r.target === "purchase" ? `${d(r.date)} · ${r.txn_adjust_type}${returned}`
     : r.target === "sale" ? `Bill ${d(r.date)} · Due ${d(r.due_date ?? null)} · Net Payable ${rupees(r.net_payable)} · Paid ${rupees(r.paid)}`
       : r.target === "purchase_return" ? `Return ${d(r.date)} · owed by the dealer on the note`
+        : r.target === "sale_credit" ? `Bill ${d(r.date)} · credit kept for the dealer (cancelled bill or exchange excess)`
         : "Dealer master";
   const ref = r.target === "purchase" && r.purchase_id && canOpenPurchase
     ? <a href={purchaseViewLink(r.purchase_id)} target="_blank" rel="noopener noreferrer" title="Open the purchase in a new tab (read-only)">{r.ref}</a>
@@ -86,7 +84,7 @@ function TxnForm({ txn }: { txn?: DealerTxnDetail }) {
   const [rate, setRate] = useState<string>(txn?.current.conversion_rate ?? txn?.conversion_rate ?? "");
   const [rateTouched, setRateTouched] = useState(isEdit);
   const [settles, setSettles] = useState<Record<string, Settle>>(() => Object.fromEntries((txn?.current.allocations ?? [])
-    .map((a) => [keyOf(a), { value_by_money: a.value_by_money, value_by_metal: a.value_by_metal, metal_by_metal: a.metal_by_metal, metal_by_money: a.metal_by_money, rate: a.conversion_rate ?? "" }])));
+    .map((a) => [rowKey(a), { value_by_money: a.value_by_money, value_by_metal: a.value_by_metal, metal_by_metal: a.metal_by_metal, metal_by_money: a.metal_by_money, rate: a.conversion_rate ?? "" }])));
   const [pays, setPays] = useState<PayRow[]>(txn?.current.payments.map((p) => ({ mode: p.mode, amount: p.amount, reference: p.reference })) ?? []);
   const [metals, setMetals] = useState<MetalRow[]>(txn?.current.metals.map((m) => ({ gross_wt: m.gross_wt, purity_pct: m.purity_pct })) ?? []);
   const [remark, setRemark] = useState(txn?.remark ?? "");
@@ -110,7 +108,7 @@ function TxnForm({ txn }: { txn?: DealerTxnDetail }) {
     if (!isEdit) { setSettles({}); }
   }, [dealerId, direction, isEdit]);
 
-  const rows: (OutstandingRow & { key: string })[] = useMemo(() => (out?.rows ?? []).map((r) => ({ ...r, key: keyOf(r) })), [out]);
+  const rows: (OutstandingRow & { key: string })[] = useMemo(() => (out?.rows ?? []).map((r) => ({ ...r, key: rowKey(r) })), [out]);
   const active = rows.filter((r) => !isEmpty(settles[r.key]));
   const problems = active.map((r) => rowProblem(direction, r, settles[r.key])).filter(Boolean) as string[];
   const need = needed(active.map((r) => settles[r.key]), rate);
@@ -144,9 +142,7 @@ function TxnForm({ txn }: { txn?: DealerTxnDetail }) {
     return {
       txn_date: date, conversion_rate: rate && paise(rate) > 0 ? rate : null, remark,
       allocations: active.map((r) => ({
-        target: r.target, purchase_id: r.target === "purchase" ? r.purchase_id : null,
-        sale_id: r.target === "sale" ? r.sale_id : null,
-        purchase_return_id: r.target === "purchase_return" ? r.purchase_return_id : null,
+        ...allocationIds(r),
         value_by_money: settles[r.key].value_by_money || "0", value_by_metal: settles[r.key].value_by_metal || "0",
         metal_by_metal: settles[r.key].metal_by_metal || "0", metal_by_money: settles[r.key].metal_by_money || "0",
         conversion_rate: converting(settles[r.key]) && paise(settles[r.key].rate) > 0 ? settles[r.key].rate : null,

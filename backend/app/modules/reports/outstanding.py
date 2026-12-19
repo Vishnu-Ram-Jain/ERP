@@ -234,6 +234,7 @@ async def dealer_outstanding(session: AsyncSession, *, dealer_id: int | None = N
             opening_remaining_metal=part("opening", True), purchases_value=part("purchase"),
             purchases_metal=part("purchase", True), sales_receivable=part("sale"),
             returns_value=part("purchase_return"), returns_metal=part("purchase_return", True),
+            bill_credit_value=part("sale_credit"),
             last_transaction_date=posting_date(last) if last else None,
             oldest_document_date=min(dated) if dated else None,
             overdue_value=money(sum((i.remaining_value for i in overdue_items), _ZERO)),

@@ -40,6 +40,7 @@ OPENING = "opening"
 PURCHASE = "purchase"
 SALE = "sale"          # a dealer sale bill (Stage 5, ERP-DEV-042): Receive only
 PURCHASE_RETURN = "purchase_return"   # what a Purchase Return Note leaves owed by the dealer: Receive only
+SALE_CREDIT = "sale_credit"   # credit a dealer sale bill left the dealer (cancelled / exchange excess): Pay only
 MONEY = "money"
 METAL = "metal"
 
@@ -75,11 +76,13 @@ class DealerTransaction(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, Ba
 class DealerTransactionAllocation(PKMixin, Base):
     __tablename__ = "dealer_transaction_allocations"
     __table_args__ = (
-        CheckConstraint("target IN ('opening', 'purchase', 'sale', 'purchase_return')", name="target_valid"),
+        CheckConstraint("target IN ('opening', 'purchase', 'sale', 'purchase_return', 'sale_credit')",
+                        name="target_valid"),
         CheckConstraint(
             "(target = 'opening' AND purchase_id IS NULL AND sale_id IS NULL AND purchase_return_id IS NULL) OR "
+            "(target IN ('sale', 'sale_credit') AND sale_id IS NOT NULL AND purchase_id IS NULL "
+            "AND purchase_return_id IS NULL) OR "
             "(target = 'purchase' AND purchase_id IS NOT NULL AND sale_id IS NULL AND purchase_return_id IS NULL) OR "
-            "(target = 'sale' AND sale_id IS NOT NULL AND purchase_id IS NULL AND purchase_return_id IS NULL) OR "
             "(target = 'purchase_return' AND purchase_return_id IS NOT NULL AND purchase_id IS NULL "
             "AND sale_id IS NULL)",
             name="target_matches_source"),
@@ -90,7 +93,7 @@ class DealerTransactionAllocation(PKMixin, Base):
 
     transaction_id: Mapped[int] = mapped_column(ForeignKey("dealer_transactions.id"), nullable=False, index=True)
     version: Mapped[int] = mapped_column(Integer, nullable=False)
-    target: Mapped[str] = mapped_column(String(10), nullable=False)
+    target: Mapped[str] = mapped_column(String(20), nullable=False)
     purchase_id: Mapped[int | None] = mapped_column(ForeignKey("purchases.id"), nullable=True, index=True)
     sale_id: Mapped[int | None] = mapped_column(ForeignKey("sales.id"), nullable=True, index=True)   # Stage 5
     purchase_return_id: Mapped[int | None] = mapped_column(ForeignKey("purchase_returns.id"), nullable=True,

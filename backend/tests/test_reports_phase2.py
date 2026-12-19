@@ -115,10 +115,8 @@ async def test_dealer_outstanding_keeps_payable_and_receivable_apart(client, adm
     rows = {r["dealer_id"]: r for r in rep["rows"]}
     assert (rows[owed]["balance_value"], rows[owed]["balance_metal"]) == ("1000.00", "5.000")
     assert (rows[owes]["balance_value"], rows[owes]["balance_metal"]) == ("-400.00", "-2.000")
-    for did in (owed, owes):                    # open items reconcile with the ledger balance
-        assert (rows[did]["unexplained_value"], rows[did]["unexplained_metal"]) == ("0.00", "0.000")
-    for r in rep["rows"]:                       # whatever does not reconcile is shown, never hidden
-        assert D(r["unexplained_value"]) == D(r["balance_value"]) - sum(D(i["remaining_value"]) for i in r["items"])
+    for r in rep["rows"]:     # open items reconcile with the ledger balance, for every dealer (bill credit too)
+        assert (r["unexplained_value"], r["unexplained_metal"]) == ("0.00", "0.000"), r["dealer"]
     assert d(rep["money_payable"]) == sum(d(r["balance_value"]) for r in rep["rows"] if d(r["balance_value"]) > 0)
     assert d(rep["money_receivable"]) == -sum(d(r["balance_value"]) for r in rep["rows"] if d(r["balance_value"]) < 0)
     assert d(rep["net_money"]) == d(rep["money_payable"]) - d(rep["money_receivable"])

@@ -428,6 +428,7 @@ class DealerOutstandingRow(BaseModel):
     purchases_metal: Decimal
     sales_receivable: Decimal        # open on dealer sale bills (Dr)
     returns_value: Decimal           # open on Purchase Returns (Dr)
+    bill_credit_value: Decimal = Decimal("0")   # credit kept from dealer sale bills (Cr), owner 2026-12-19
     returns_metal: Decimal
     last_transaction_date: dt.date | None
     oldest_document_date: dt.date | None

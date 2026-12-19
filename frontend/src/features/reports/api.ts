@@ -102,7 +102,7 @@ export interface DealerOutstandingItem {
 export interface DealerOutstandingRow {
   dealer_id: number; dealer: string; code: string; contact: string; opening_value: string; opening_metal: string;
   balance_value: string; balance_metal: string; opening_remaining_value: string; opening_remaining_metal: string;
-  purchases_value: string; purchases_metal: string; sales_receivable: string; returns_value: string; returns_metal: string;
+  purchases_value: string; purchases_metal: string; sales_receivable: string; bill_credit_value: string; returns_value: string; returns_metal: string;
   last_transaction_date: string | null; oldest_document_date: string | null; overdue_value: string; overdue_metal: string;
   unexplained_value: string; unexplained_metal: string; items: DealerOutstandingItem[];
 }

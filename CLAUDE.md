@@ -45,8 +45,8 @@ backend/app/core/        config, database, security (JWT), exceptions (error env
 backend/app/common/      money rounding, row locking, list-query engine, reference validation, UTC type
 backend/app/auth|rbac|audit/   login/refresh/me, roles+permissions, audit log
 backend/app/modules/<m>/ models.py · schemas.py · service.py · router.py  (purchases also: pricing.py, lifecycle.py)
-backend/alembic/versions/      migrations (single head: c4f8a2e6d9b1, Expenses and Reporting, on its branch; integration
-                               branch and the owner's database: e7b3d9f1a5c8 since 2026-12-17; master: d8e2f4a6b1c3)
+backend/alembic/versions/      migrations (single head: b6d2e8f4a1c7, dealer bill credit, on feature/reporting-phase2;
+                               integration branch and the owner's database: c4f8a2e6d9b1 since 2026-12-19; master: d8e2f4a6b1c3)
 frontend/src/core/       API client (JWT refresh), auth context, money helpers
 frontend/src/features/<m>/     pages + api.ts (TanStack Query hooks) + pure rule modules (unit-tested)
 ```

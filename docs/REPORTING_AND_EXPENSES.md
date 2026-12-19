@@ -147,6 +147,7 @@ filters) and Print. Totals always cover every matching row, not the page. Charts
 - Day Book has no opening / closing cash (no cash-in-hand balance exists); Day Book money includes exchange payouts and
   payouts returned, which the dashboard's Payments by mode leaves out.
 - Outstanding and stock are current-position reports; GST reports remain excluded (ERP-DEV-080).
-- **Dealer Outstanding, Unexplained**: money kept as credit when a **dealer** sale bill is cancelled is in the dealer
-  ledger but is not an open item of the Dealer Transaction screen, so it shows as Unexplained (found by the tests).
-  Changing the open-item rules is an accounting change: owner decision.
+- **Dealer Outstanding, bill credit** (ERP-DEV-090, owner 2026-12-19): credit a dealer sale bill left the dealer
+  (money kept on a cancelled bill, an exchange excess kept as credit) is an open item ("Credit from bill …", column
+  **Bill credit**), so Unexplained is 0 for every dealer
+  ([DEALER_LEDGER_AND_ACCOUNTING.md §7.1](DEALER_LEDGER_AND_ACCOUNTING.md)).
