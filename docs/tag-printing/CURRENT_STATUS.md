@@ -1,8 +1,7 @@
 # Tag Printing: current status
 
-**As of 2026-12-20.** Code: branch `feature/tag_printing_submodule`, commit `bb544d2` plus the owner's identity check,
-the settings and approval screens, the recovery of interrupted prints (§7: B2 to B5, E2), and print outcomes with the
-stricter pilot rules (§7: A9). These are in the local checkpoint that contains this page. They need migration `c4f7a2e9d6b1` (§1).
+**As of 2026-12-21.** Code: branch `feature/tag_printing_submodule`, brought into `master` with the pull request that
+contains this note. It needs the merge revision `c7a4e1d9f3b8` (§8).
 
 This page is the authoritative record of where Tag Printing stands. Where it disagrees with
 [TAG_PRINTING_HANDOFF.md](TAG_PRINTING_HANDOFF.md) (written 2026-12-18) or with a status line in [design/](design/), this
@@ -12,15 +11,20 @@ lists what has since been superseded. If this page disagrees with the code, the 
 ## 1. Summary
 
 - Numbering, configuration, label rendering, print requests, print history (backend) and TEST ONLY printing are built.
-- **Real inventory tags cannot be printed.** The server refuses them until a P6 physical acceptance is recorded. That can now
-  be recorded on screen (Settings, Tag Print Approval), but only with every approval and all evidence in §7, and none of it
-  exists yet.
+- **Real inventory tags can be printed** (owner decision, 2026-12-21). They no longer wait for P6. Still required: confirmed tag
+  measurements (P0), a valid saved layout, text that fits, and the print permission. The setting `TAG_PRINT_REQUIRE_P6` (default
+  `false`) brings the whole P6 gate and its pilot back.
+- **P6 has not been done and nothing claims that it was.** No test run, owner risk record or acceptance exists. The owner's basis:
+  TEST ONLY labels printed in the right place, and the QR code scanned from the PC screen and from the tag.
 - **The scratch database is at `c4f7a2e9d6b1`** since 2026-12-20 (approved by the owner). It was backed up first, to `backups/`
   beside it and to `D:\Silvix-Backups\`; every existing record was compared before and after and is unchanged. No other lasting database has it.
-- Owner decisions need the owner's own passphrase (§7). **It is not set up on any server yet**, so they are all refused.
+- Owner decisions need the owner's own passphrase (§7). It is set up on the development server since 2026-12-20 (not on the
+  shop's). The owner approved the five margins with it (configuration v10). O-8 and O-9 are not recorded.
+- Scratch configuration v12 (2026-12-21) adds the smallest text (6 pt) and QR square (3 dots), both the sizes in use. The printer's
+  serial number and firmware are left empty for the Admin.
 - One correctly placed TEST ONLY label has been printed. That proves communication and basic position only. It is not
   calibration, not P6, and not production readiness.
-- Nothing is merged. The shop's application and database do not contain Tag Printing.
+- The shop's application and database do not contain Tag Printing until the owner releases them (§8).
 
 ## 2. Phases
 
@@ -36,7 +40,7 @@ Phases were renumbered by Design v5. Use the "Phase" column; the first plan (202
 | P4a | MRP = Sale Rate; read-only item preview | – | Done (`a42a28f`) |
 | P4-X1 | Synthetic calibration labels | – | **Not authorised** (O-6) |
 | P5 | Screens, preview, print buttons, physical gate | P5, P6 | Mostly done (`9967085`); gaps in §3 |
-| P6 | Physical calibration and acceptance | P7 | **Not started**: 0 of 22 tests (PT1 to PT13, S1 to S9) recorded |
+| P6 | Physical calibration and acceptance | P7 | **Optional** since 2026-12-21 (owner); not started: 0 of 22 tests recorded |
 
 ## 3. Implementation
 
@@ -45,8 +49,8 @@ Phases were renumbered by Design v5. Use the "Phase" column; the first plan (202
 | Tag Number and Luhn | Done | Used by Receipt Tagging and Non-Tag Entry; a typed Tag Number is refused; old numbers are unchanged |
 | Configuration | Partial | Versioned and audited. Margins and printer settings have screens; version history has none |
 | Numbered, draggable layout editor | Done (software) | The M27 margins are changed and approved on the Settings page; the fields move with their positions |
-| QR and field mapping | Done (software) | Payload is the stored Tag Number exactly. Readability on a printed tag is unproven |
-| Preview | Partial | Known overflow: Product "DEMO Silver Anklets" needs 18.2 mm, its box is 18.0 mm |
+| QR and field mapping | Done (software) | Payload is the stored Tag Number exactly. A printed TEST ONLY tag was read (§5); the 20-label test is not done |
+| Preview | Done (software) | Checked with 24 made-up items in real Edge (§5, "Name lengths") |
 | Print CSS fix | Done in code | The page's screen padding and height no longer shift labels or add a blank label (§5) |
 | TEST ONLY printing | Partial | Works through the Windows system print window only (§5) |
 | Print Tag / Reprint | Built, **blocked** | Waits for P6 |
@@ -54,7 +58,7 @@ Phases were renumbered by Design v5. Use the "Phase" column; the first plan (202
 | Print history | Partial | Append-only in the backend; no screen |
 | Readiness gate and P0 | Done | P0 is confirmed and withdrawn on the Tag Print Approval page |
 | P6 recording | Done (software) | Tag Print Approval page: test run, owner decisions, acceptance, pilot inspection, withdrawals (`p6.py`, `p6_rules.py`) |
-| Owner's identity | Done (software) | Named owner plus owner passphrase (`owner.py`); the owner still has to set it up |
+| Owner's identity | Done (software) | Named owner plus owner passphrase (`owner.py`). Set up on the development server and used for the margins |
 | Recovery of an interrupted print | Done (software) | After a lost answer, a reload, or from another computer; nothing is recorded or counted twice (E2) |
 | Print outcomes | Done (software) | One print window per request; what came out must be reported before the next print (A9) |
 | 20-label pilot limit (O-9) | Done (software) | Enforced by the print gate and by the database itself |
@@ -71,7 +75,7 @@ The design documents still show the old wording. The right-hand column is what a
 | Estimated values never qualify for P0 | P0 V2, D3 | Only the owner-approved D8 baseline qualifies (D8, F-7); its values stay *estimated* |
 | Free placement of fields by percentage | Design v5, §4 and §10 | Numbered positions with drag and drop (owner, 2026-12-18) |
 | Print from an overlay on the same page | P5 design, Q5 (a recommendation) | A separate preview tab with Print and Close, like the Sales bill |
-| Blockers B-1, B-2, B-3 and B-10 "OPEN" | P0 V2, §27.5 | No longer block TEST ONLY: line entered as `unknown_line` (O-7), tail direction entered, candidate margins saved, font bundled. Owner approval of the margins is still open (§6) |
+| Blockers B-1, B-2, B-3 and B-10 "OPEN" | P0 V2, §27.5 | No longer block TEST ONLY: line entered as `unknown_line` (O-7), tail direction entered, candidate margins saved, font bundled. The owner approved the margins on 2026-12-20 (v10) (§6) |
 | P0 not confirmed; no physical test done; configuration v6 | Handoff, 2026-12-18 | §2 and §5 of this page; the scratch configuration is v9 |
 
 ### MRP rule in force
@@ -101,25 +105,37 @@ It was the last of **six** jobs that reached the printer:
 - Job 6 is the result above.
 
 **Working method:** Print TEST ONLY label → *Print using system dialog* → TVS printer → untick *Let the app change my printing
-preferences* → Silvix stock, Portrait, Thermal Transfer, Labels With Gaps 3.1 mm → Print once.
+preferences* → Silvix stock, Portrait, Thermal Transfer, Labels With Gaps 3.1 mm → Print once. Choose the stock every time: on
+2026-12-20 Windows again reported another default page for the TVS printer. The −3.0 / +1.0 mm offsets are applied once, by the
+app's label drawing only (`labelGeometry.pageLayout`); none was found in the driver.
 
 **Print CSS check (2026-12-20, no printer):** with Edge's PDF output and a synthetic label page, one label took 2 pages
 before the fix and 1 after; three labels took 5 before and 3 after.
 
 ### Not verified
 
-- **QR on a printed label.** The scanner read `TEST ONLY` from the **laptop screen**. No printed-label scan is recorded.
+- **QR on a printed label.** The owner confirmed on 2026-12-20 that the scanner read the printed tag, as well as the laptop
+  screen. The number of scans was not recorded, so this is not yet S3 (20 of 20 labels).
 - **Calibration.** No ruler-checked alignment, repeat run, batch run or sensor calibration.
 - **P6 acceptance.** No test run and no acceptance exist.
 - Chrome, PostgreSQL and CI for this branch: no recorded run.
+
+### Name lengths (owner decision and check, 2026-12-20)
+
+- **Owner:** the shop's Product names (Position 3) never exceed 16 characters. Field positions, fonts, margins, dimensions and
+  offsets stay as they are. No renaming, aliases or display names.
+- **Check:** 24 made-up items in the scratch database (marked `SYNTHETIC`), on configuration v9, on the server and on the
+  preview page in Edge 159. Every value and QR code was right, every name complete at its saved size, the offsets applied once.
+- 21 of them keep to 16 characters: 20 fit, 1 is refused. Of the 3 longer ones, `SILVER PHOTO FRAME` and `MANGALSUTRA CHAINS`
+  are refused and outside the owner's rule. `DEMO Silver Anklets` (19) is also outside it.
+- **16 characters is not a guarantee.** The box holds 17.99 mm and letters differ in width. Of 95 plausible names within the
+  rule, in capitals, 4 are refused: `SANDALWOOD CUPS`, `RUDRAKSHA CHAINS`, `GHUNGROO ANKLETS`, `HANUMAN PENDANTS`. Those up to 14
+  characters all fit, and so do all 95 in normal case. Such a tag is refused before printing; nothing is cut or shrunk.
 
 ## 6. Open owner decisions
 
 | Ref | Decision | Needed before |
 |---|---|---|
-| – | Set up the owner's identity on the server (§7) | Any owner decision |
-| M27 | Approve or change the candidate margins (left and right 1.5, top and bottom 1.2 mm) and the 3.0 mm no-print band | P6 |
-| – | Product overflow: smaller font, wider rows or shorter names | P6 |
 | – | Staff print method: the manual Windows steps in §5, or another way | P6 |
 | Q1 | How the tag is attached, whether it folds, and what the 33.6 mm line is | P6 |
 | Q2, Q3 | Origin of the existing tags; stock and ribbon material | P6 evidence |
@@ -130,10 +146,20 @@ before the fix and 1 after; three labels took 5 before and 3 after.
 
 Because P4-X1 is not authorised, the full P6 route is unavailable and O-9 is the only route.
 
+**Text and QR limits, PT7 and PT8** (owner, 2026-12-21): the sizes in use, 6 pt text and 3 printer dots per QR square, are the
+limits, without printing smaller sizes. The design asks for the smallest that works, so these tests will only prove that the sizes
+in use are readable. Both are saved in the scratch configuration (v12). The formal readings (two people, 20 scans) are not done.
+
+**Where P6 is recorded** (owner, 2026-12-20): in the scratch database first. P0, the test run, the owner's records and the acceptance
+belong to the database they are made in and cannot be moved, so P6 must be done again in the shop's database after the release.
+
+**The decisions above marked P6 no longer hold back real tags** (owner, 2026-12-21: skipped for now). They matter only if the formal
+P6 is carried out later. To do that, set `TAG_PRINT_REQUIRE_P6=true` first: PT1 needs the refusal, and the pilot needs the count.
+
 ## 7. Remaining-work checklist
 
-Assessed against the code and the design documents on 2026-12-20 (`bb544d2`, plus B2 to B5, E2 and A9). "Built, blocked" means the code exists but
-P6 must be accepted before it can be used.
+Assessed against the code and the design documents on 2026-12-20 (`bb544d2`, plus B2 to B5, E2 and A9). Rows that wait for P6 no longer block real
+printing (owner, 2026-12-21).
 
 | ID | Item | Status | What is missing |
 |---|---|---|---|
@@ -142,26 +168,26 @@ P6 must be accepted before it can be used.
 | A2 | Readiness gate, P0 confirm and revoke | DONE | – |
 | A3 | P6 tables and their database protections | DONE | – |
 | A4 | P6 test-run recording, outcome worked out by the server | DONE | No real run is recorded |
-| A5 | Owner risk records (O-8, O-9) | DONE | None is recorded. The owner's identity must be set up first |
+| A5 | Owner risk records (O-8, O-9) | DONE | None is recorded |
 | A6 | P6 acceptance and revoke | DONE | None is recorded |
 | A7 | 20-label pilot limit and inspection record | DONE | – |
 | A9 | Print outcomes: one print window per request, then a report of what came out | DONE | – |
 | A8 | Printer-limit resolutions | NOT STARTED | Not needed for the current stock (105.8 and 66 mm are within the limits) |
 | **B** | **Configuration and layout editor** | | |
 | B1 | Settings page; numbered, draggable positions | DONE | – |
-| B2 | Margin approval (M27) | DONE | The owner has not approved the margins (§6) |
-| B3 | Printer offsets, model, serial, firmware, minimum sizes | DONE | The real serial, firmware and minimum sizes are not entered |
+| B2 | Margin approval (M27) | DONE | Approved by the owner on 2026-12-20 as configuration v10: left and right 1.5, top and bottom 1.2, no-print band 3.0 mm. The printed layout is unchanged from the label in §5 |
+| B3 | Printer offsets, model, serial, firmware, minimum sizes | DONE | Configuration v11 (saved 2026-12-20) adds model, tag detection (gap), print method (thermal transfer) and rotation 0; layout, margins and offsets are those of v10. Serial, firmware and the minimum sizes are still empty |
 | B4 | P0 confirm and revoke screen | DONE | – |
 | B5 | P6 screens: test run, risk records, acceptance, pilot | DONE | – |
 | B6 | Configuration version history screen | PARTIALLY DONE | API only |
 | **C** | **QR and label renderer** | | |
 | C1 | QR payload, field mapping, MRP, bundled font, server fit check | DONE | Software only; printed readability is H4 to H6 |
-| C2 | Product text overflow | BLOCKED | Owner decision (§6) |
-| C3 | Width evidence for PT6 and PT13, and the browser's drawn-width check | NOT STARTED | Predicted widths, longest-text report, check before printing |
+| C2 | Product text overflow | DONE | Owner, 2026-12-20: layout unchanged, Product names at most 16 characters (§5). Names that do not fit are still refused |
+| C3 | Width evidence for PT6 and PT13, and the browser's drawn-width check | DONE | Predicted widths and the longest-text report are prepared (private evidence folder). Check before the print window (design §15.2 B5): `widthCheck.ts`. It computes the expected widths in the browser from the server's font measurements instead of receiving them, and shows a mismatch without storing it: the user gives it as the reason when closing the request, and counts it in PT13. Printed widths are H3 |
 | **D** | **Tagging integration** | | |
 | D1 | Receipt Tagging and Non-Tag Entry: new numbers, print offer after saving | DONE | Real printing from it is E1 |
 | **E** | **Inventory printing** | | |
-| E1 | Print Tag, bulk print (up to 200), reprint with reason | BLOCKED | Built; waits for P6 |
+| E1 | Print Tag, bulk print (up to 200), reprint with reason | DONE | Allowed without P6 since 2026-12-21. Only TEST ONLY labels have come out of the printer so far |
 | E2 | Recovery after a lost answer, a reload, or on another computer | DONE | Was a mandatory blocker to the pilot (H6). Covered by tests and a browser check (below) |
 | E3 | Print method for staff | PARTIALLY DONE | Manual Windows steps (§5) |
 | **F** | **History and audit** | | |
@@ -174,17 +200,17 @@ P6 must be accepted before it can be used.
 | G3 | Check of the screens as a non-Admin user | NOT STARTED | – |
 | **H** | **Physical validation** | | |
 | H1 | Printer, driver, stock profile, one TEST ONLY label, on-screen QR scan | DONE | See §5 for what is recorded and what the owner confirmed |
-| H2 | Alignment reference for PT3 and PT4 | BLOCKED | The design uses ticks from P4-X1, which is not authorised. The solid TEST ONLY bars could serve instead; owner decision |
-| H3 | Printer tests PT1 to PT13 | BLOCKED | Needs B3, C2, C3, H2 and a fixed layout |
+| H2 | Alignment reference for PT3 and PT4 | DONE | Approved by the owner on 2026-12-21, instead of the design's ticks (P4-X1, not authorised). From the body's left and leading edge: left edge of the QR's dark squares, at its top and bottom corner, 3.85 mm; top edge of the QR's dark squares 3.56 mm; top edge of the right black TEST ONLY bar 8.08 mm. Each within 0.5 mm. Nothing on the label changes |
+| H3 | Printer tests PT1 to PT13 | BLOCKED | Needs the printer's serial and firmware, the Q1 answers (PT5) and the printer itself |
 | H4 | Scanner tests S1 to S9, including printed labels | BLOCKED | Needs labels from H3 |
-| H5 | P6 acceptance | BLOCKED | Needs the owner decisions in §6, B2, B3, H3, H4 |
-| H6 | First 20 real tags (pilot) | BLOCKED | Needs H5 and an HTTPS address, or the server computer, for the owner's decisions. E2, which had to be fixed first (owner, 2026-12-20), is done |
+| H5 | P6 acceptance | ON HOLD | Optional (owner, 2026-12-21). Needs the owner decisions in §6, B3, H3, H4 |
+| H6 | First 20 real tags (pilot) | ON HOLD | Only with a limited acceptance. Needs H5 and an HTTPS address, or the server computer, for the owner's decisions. E2, which had to be fixed first (owner, 2026-12-20), is done |
 | **I** | **Production readiness** | | |
 | I1 | CI including PostgreSQL; Chrome | NOT STARTED | CI needs a pull request without merge conflicts |
 | I2 | Full regression and end-to-end QA | NOT STARTED | At the final checkpoint |
-| I3 | Bring the branch up to date with `master` (§8) | NOT STARTED | – |
-| I4 | Business rules, architecture, decision log, project status | PARTIALLY DONE | Physical gate and P6 procedure missing |
-| I5 | Release to the shop | BLOCKED | Needs everything above and the owner's approval |
+| I3 | Bring the branch up to date with `master` (§8) | DONE | 2026-12-21 |
+| I4 | Business rules, architecture, decision log, project status | PARTIALLY DONE | P6 procedure missing |
+| I5 | Release to the shop | NOT STARTED | The steps are in §8 |
 
 **Rules the server applies to a test run (A4):**
 
@@ -196,7 +222,8 @@ P6 must be accepted before it can be used.
 - If the tag has adhesive elsewhere or a second part (Q1), PT5 cannot pass until the tag geometry is updated.
 - A test run never allows real printing.
 
-**What real printing needs (A5 to A7).** If anything is missing, the server refuses and records nothing:
+**What P6 needs (A5 to A7), and what real printing needs while `TAG_PRINT_REQUIRE_P6=true`.** If anything is missing, the server
+refuses and records nothing:
 
 1. P0 confirmed, and a full test run that passed on the saved layout.
 2. All five margins approved by the owner. Printer model, serial, firmware, media detection and print method saved. The same
@@ -264,7 +291,7 @@ cannot be loaded, printing waits.
 - Changing the layout and back without ending the acceptance keeps the same pilot and its count.
 
 **Order of work** (owner, 2026-12-20: complete screens, not only the API): ~~B2 and B3 → E2 → B4 and B5 → browser
-check~~ (done) → C3 → F2, F3, G2, G3 → E3 → H3 to H6 → I1 to I5.
+check → C3~~ (done) → F2, F3, G2, G3 → E3 → H3 to H6 → I1 to I5.
 
 **Browser check, 2026-12-20** (disposable database, invented data, printing switched off): the whole path from P0 to a passed
 pilot; refusals for a wrong passphrase, a wrong measurement, a wrong scan and the 21st label; E2 with a lost answer (15 pilot
@@ -277,31 +304,34 @@ handover is recorded, and once, also when the handover's answer is lost; an open
 leaving the page; a request whose window never opened is continued from another page; a pilot label reported as missing ends
 the pilot and lists its void labels; the PT12 resend is refused; the passphrase field is blocked on a page marked insecure.
 
-**Tests on this working copy, 2026-12-20:** backend Tag Printing tests 392 passed and 3
+**Tests, 2026-12-20, at commit `6421779`:** backend Tag Printing tests 392 passed and 3
 skipped (PostgreSQL only) of 395; the other migration tests and customer tests that share their setup 36 passed; frontend Tag
 Printing tests 74 passed; type-check and production build clean. Not run: the full backend and frontend suites, PostgreSQL (its SQL was
-only checked as text), CI, and real Chrome or Edge.
+only checked as text), CI, and real Chrome or Edge. Later the same day, with the name-length test added: the font and preview, layout
+editor and whole-batch refusal tests, 34 passed; preview page checked in real Edge 159 (§5). Application code unchanged.
+
+**Text width check, 2026-12-21:** renderer and layout editor tests, 29 passed (one new); type-check clean. In real Edge 159, with
+every write answered inside the browser and `window.print` replaced: a normal TEST ONLY label opens the print window once, after
+the handover; with the label font removed the window stays closed, no handover is recorded and the texts are listed. On 24
+made-up labels the only problems were the three names the server refuses; the largest difference between drawn and expected
+width was 0.02 mm. Nothing was printed and no request was recorded.
 
 ## 8. Branch and merge direction
 
-Owner decision, 2026-12-20:
+- 2026-12-20: Tag Printing goes from this branch to `master`, not through the integration branch, once the owner approves.
+- 2026-12-21: the owner approved it, with real printing enabled and without P6. `master` (Purchase Return, owner feedback, Old Silver
+  Process) was merged into this branch. The merge revision `c7a4e1d9f3b8` joins the two migration heads and changes nothing itself.
+- The integration branch does not have Tag Printing yet. Merge `master` into it before new work starts there: its Expenses migration
+  also follows `e7b3d9f1a5c8`, so one more merge revision is needed.
 
-- Work on Tag Printing only, on `feature/tag_printing_submodule`. No other module, and no merge of the integration branch
-  just to bring in unrelated work.
-- Nothing goes into `master` until Tag Printing is complete and explicitly approved. The final merge is from this branch to
-  `master`. For this branch, that replaces the general rule that `master` receives release pull requests from the integration
-  branch only.
+**Releasing to the shop** (not done; needs the owner's approval, with a backup first):
 
-To settle before the final merge:
+1. Back up the shop database, update the code, run `alembic upgrade head`, then `python -m app.seed` for the new permissions.
+2. Enter the tag measurements, margins, offsets and printer settings, and confirm the measurements (P0). These records belong to one
+   database, so they cannot be copied from the scratch database.
+3. Print one TEST ONLY label there, then one real tag, before printing a batch.
 
-- `master` has moved on (Purchase Return, owner feedback, Old Silver Process), so it must be merged into this branch at the
-  end. Six files conflict today, and there will be two migration heads: `c4f7a2e9d6b1` and the one on `master`. The scratch
-  database must be kept, so the workflow's rule calls for an empty merge revision, not a re-pointed migration.
-- **P6 and the database.** P0 and P6 records belong to the database they are made in, and the 20 pilot labels need real
-  inventory. The shop's database has neither this code nor those records, so a formal P6 there is only possible after the
-  release. The owner decides how acceptance before the merge and acceptance in the shop fit together.
-- Releasing also changes Tag Numbers for the shop: new pieces get 8-digit numbers, and Non-Tag Entry no longer accepts a typed
-  number. The new permissions need `python -m app.seed`.
+New pieces then get 8-digit Tag Numbers, and Non-Tag Entry no longer accepts a typed number. Old numbers stay as they are.
 
 ## 9. Design documents
 
@@ -310,5 +340,5 @@ To settle before the final merge:
 | [Design v5](design/Tag_Print_Configuration_Design_v5.md) | Approved 2026-12-16; see §4 for what changed |
 | [P4 design](design/Tag_Printing_P4_Design.md) | Implemented |
 | [P5 design](design/Tag_Printing_P5_Design.md) | Implemented in part; see §3 and §4 |
-| [P0 V2 hardware design, r11](design/Tag_Printing_P0_Hardware_Assessment_v2.md) | In force for the gate and P6; see §4. The scanner's serial number was removed from two lines of this copy; nothing else was edited |
+| [P0 V2 hardware design, r11](design/Tag_Printing_P0_Hardware_Assessment_v2.md) | In force for P0 and P6; its P6 gate on real tags is off by default (owner, 2026-12-21); see §4. The scanner's serial number was removed from two lines of this copy; nothing else was edited |
 | [Physical gate and migration proposal](design/Tag_Printing_P5_Gate_Migration_Proposal.md) | Increment 1 implemented; increment 2 (P6 recording) implemented, with screens |

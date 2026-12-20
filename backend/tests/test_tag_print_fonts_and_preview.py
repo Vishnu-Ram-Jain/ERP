@@ -16,9 +16,11 @@ from app.audit.models import AuditLog
 from app.modules.tag_print import fontfile, renderer
 from app.modules.tag_print.models import TagPrintLog, TagPrintRequest
 from app.modules.tag_print.physical_models import TagPrintRequestPhysical
-from tests._tag_physical import confirm_p0
+from tests._nontag import nontag_refs
+from tests._tag_physical import confirm_p0, make_ready
 from tests.test_purchase_transaction_type import _h
-from tests.test_tag_print_requests import URL, _configure, _weight
+from tests.test_tag_print_config import _fields, _save
+from tests.test_tag_print_requests import URL, _configure, _counts, _post, _weight
 from tests.test_tagging_hardening import _employee
 
 
@@ -204,3 +206,43 @@ async def test_print_preview_validates_the_selection(client, admin_token):
     for ids in ([], [w, w], [0]):
         r = await client.get(f"{URL}/print-preview", headers=h, params={"product_ids": ids})
         assert r.status_code == 422, r.text
+
+
+@pytest.mark.asyncio
+async def test_the_16_character_product_rule_never_replaces_the_width_check(client, admin_token):
+    """The owner keeps Product names to 16 characters (2026-12-20). Letters differ in width, so that is not proof of a
+    fit: with the real label font and a Product box as wide as the shop's (17.99 mm), a tag whose name does not fit is
+    refused, whatever its length, and one such tag refuses its whole batch."""
+    h = _h(admin_token)
+    await _configure(client, h)
+
+    def shop_product_box(cfg):                                             # 56.2 % of the 32 mm test flag = 17.98 mm
+        _fields(cfg)["qr_code"].update(x=0.0, w=43.0, h=86.0)
+        _fields(cfg)["product"].update(x=43.8, w=56.2)
+    version = (await _save(client, h, shop_product_box))["version"]
+    await make_ready(client, h)
+    refs = await nontag_refs(client, h)
+
+    async def item(category: str) -> int:
+        cat = (await client.post("/api/product-categories", headers=h, json={
+            "name": category, "product_type_id": refs["product_type_id"]})).json()["id"]
+        sub = (await client.post("/api/product-subcategories", headers=h, json={
+            "name": "Fit test", "category_id": cat, "product_type_id": refs["product_type_id"]})).json()["id"]
+        r = await client.post("/api/inventory", headers=h, json={
+            **refs, "category_id": cat, "subcategory_id": sub, "name": "Fit test", "gross_wt": "2", "pcs": 1})
+        assert r.status_code == 201, r.text
+        return r.json()["id"]
+
+    fits = [await item(n) for n in ("RINGS", "STONE PENDANTS", "AGARBATHI STANDS")]         # 5, 14 and 16 characters
+    for name, needed in (("HANUMAN PENDANTS", 19.287), ("SILVER PHOTO FRAME", 19.405), ("MANGALSUTRA CHAINS", 20.545)):
+        wide, before = await item(name), await _counts()
+        for batch in ([wide], [fits[0], wide]):
+            r = await _post(client, h, batch, version)
+            assert r.status_code == 422 and r.json()["code"] == "label_content_overflow", r.text
+            [failure] = r.json()["details"]["failures"]
+            assert (failure["product_id"], failure["field"]) == (wide, "product")
+            assert failure["needed_mm"] == pytest.approx(needed, abs=0.002) and failure["available_mm"] < 18
+        assert await _counts() == before                                    # nothing recorded
+    r = await _post(client, h, fits, version)
+    assert r.status_code == 201, r.text
+    assert [x["values"]["product"] for x in r.json()["labels"]] == ["RINGS", "STONE PENDANTS", "AGARBATHI STANDS"]
