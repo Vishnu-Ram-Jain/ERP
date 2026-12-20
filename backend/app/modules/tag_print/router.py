@@ -12,6 +12,7 @@ for every label), the history ``tag_print_log:read``. Admin holds all. The Bill 
 * ``PUT  /tag-print/config``                 Save Settings: ``{base_version, config}`` -> new version
 * ``GET  /tag-print/config/defaults``        Restore Defaults preview: the approved template with
                                                 the saved Shop Code and physical settings; NOT saved
+* ``POST /tag-print/config/positions``       the numbered positions an unsaved configuration would have
 * ``GET  /tag-print/config/versions``        saved versions, newest first
 * ``GET  /tag-print/config/versions/{v}``    one saved version, exactly as stored
 
@@ -22,6 +23,12 @@ key only to retry it; 201 = accepted now, 200 = replay of the stored result, ``r
 * ``GET  /tag-print/candidates``             advisory: printable or not, print or reprint
 * ``POST /tag-print/requests``               print and/or reprint inventory labels
 * ``POST /tag-print/requests/test``          one TEST ONLY label (no inventory item)
+* ``GET  /tag-print/requests/status``        whether the caller's request with this key was recorded
+* ``GET  /tag-print/requests/unresolved``    every request whose outcome is not known, of every user
+* ``POST /tag-print/requests/{id}/handover`` recorded before the print dialog opens: once per request, ever
+* ``POST /tag-print/requests/{id}/resume``   the labels of the caller's request that never opened the dialog
+* ``POST /tag-print/requests/{id}/outcome``  what came out, label by label: one final record. In a pilot, a label
+                                                that did not come out ends the acceptance
 * ``GET  /tag-print/requests``, ``/{id}``     accepted requests (history)
 * ``GET  /tag-print/log``                    one row per inventory label requested (history)
 
@@ -47,7 +54,10 @@ P5 physical readiness gate (P0 V2 design sections 14.3 and 15; increment 1):
 * ``POST /tag-print/physical/acceptances/{id}/verification``  the 20-label pilot inspection: the owner only
 * ``GET  /tag-print/physical/history``       every P0 and P6 record (manage or log:read)
 
-``POST /requests`` and ``/requests/test`` (and their replays) also need the untrusted
+"The owner" means the named owner with the owner passphrase in ``X-Tag-Owner-Passphrase`` (``owner.py``); saving
+a layout choice as ``owner_approved`` needs it too. Being an Admin is not enough.
+
+``POST /requests``, ``/requests/test`` (and their replays), ``/handover`` and ``/resume`` also need the untrusted
 compatibility headers ``X-Tag-Renderer-Version`` and ``X-Tag-Print-Env``; the request body and its
 fingerprint are unchanged.
 """
@@ -63,7 +73,8 @@ from app.auth.deps import get_current_user, require_permission
 from app.common.list_query import MAX_PAGE_SIZE
 from app.core.database import get_session
 from app.core.exceptions import NotFoundError, PermissionDeniedError
-from app.modules.tag_print import catalog, geometry, p6, p6_rules, physical, printing, renderer, service, slots
+from app.modules.tag_print import catalog, geometry, outcomes, p6, p6_rules, physical, printing, renderer, service, slots
+from app.modules.tag_print.owner import OwnerProof, owner_proof
 from app.rbac.models import User
 
 router = APIRouter(prefix="/tag-print", tags=["tag-print"])
@@ -136,6 +147,11 @@ class TagPrintConfigIn(BaseModel):
     config: dict
 
 
+class PositionsIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    config: dict
+
+
 class RestoredDefaultsOut(BaseModel):
     base_version: int
     persisted: bool = False
@@ -204,9 +220,15 @@ async def get_config(session: AsyncSession = Depends(get_session), _: User = Dep
 
 @router.put("/config", response_model=TagPrintConfigOut)
 async def save_config(body: TagPrintConfigIn, session: AsyncSession = Depends(get_session),
-                      user: User = Depends(CAN_MANAGE)):
-    await service.save(session, body.config, base_version=body.base_version, actor=user.id)
+                      user: User = Depends(CAN_MANAGE), proof: OwnerProof | None = Depends(owner_proof)):
+    await service.save(session, body.config, base_version=body.base_version, actor=user.id, proof=proof)
     return await _out(session)
+
+
+@router.post("/config/positions")
+async def draft_positions(body: PositionsIn, _: User = Depends(CAN_MANAGE)):
+    """Saves nothing: lets the margins form move the fields with their positions before saving."""
+    return slots.out(geometry.derive(catalog.validate(body.config).physical))
 
 
 @router.get("/config/defaults", response_model=RestoredDefaultsOut)
@@ -339,6 +361,26 @@ class RequestDetailOut(BaseModel):
     test_only: bool
     layout: dict
     labels: list[RequestLabelOut]
+    state: Literal["not_opened", "awaiting_outcome", "closed"]
+    handed_over_at: dt.datetime | None
+    outcome: dict | None
+
+
+class HandoverIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    page_token: str = Field(max_length=64)
+
+
+class LabelResultIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    position: int
+    result: Literal["printed", "not_printed", "unknown"]
+
+
+class OutcomeIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    results: list[LabelResultIn] = Field(min_length=1, max_length=200)
+    reason: str | None = Field(default=None, max_length=1000)
 
 
 class LogRowOut(BaseModel):
@@ -445,6 +487,39 @@ async def list_requests(page: int = Query(1, ge=1), page_size: int = Query(50, g
     return RequestPageOut(items=items, total=total, page=page, page_size=page_size)
 
 
+@router.get("/requests/status")
+async def get_request_status(idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+                             session: AsyncSession = Depends(get_session), user: User = Depends(CAN_PRINT_OR_REPRINT)):
+    return await printing.request_status(session, user, idempotency_key)
+
+
+@router.get("/requests/unresolved")
+async def get_unresolved(session: AsyncSession = Depends(get_session), user: User = Depends(CAN_PRINT_OR_REPRINT)):
+    return await outcomes.unresolved_out(session, user)
+
+
+@router.post("/requests/{request_id}/handover")
+async def post_handover(request_id: int, body: HandoverIn,
+                        renderer_version: str | None = Header(default=None, alias=renderer.HEADER),
+                        print_env: str | None = Header(default=None, alias=physical.ENV_HEADER),
+                        session: AsyncSession = Depends(get_session), user: User = Depends(CAN_PRINT_OR_REPRINT)):
+    return await printing.handover(session, user, request_id, body.page_token, _signals(renderer_version, print_env))
+
+
+@router.post("/requests/{request_id}/resume", response_model=PrintRequestOut)
+async def post_resume(request_id: int, renderer_version: str | None = Header(default=None, alias=renderer.HEADER),
+                      print_env: str | None = Header(default=None, alias=physical.ENV_HEADER),
+                      session: AsyncSession = Depends(get_session), user: User = Depends(CAN_PRINT_OR_REPRINT)):
+    return await printing.resume(session, user, request_id, _signals(renderer_version, print_env))
+
+
+@router.post("/requests/{request_id}/outcome", status_code=201)
+async def post_outcome(request_id: int, body: OutcomeIn, session: AsyncSession = Depends(get_session),
+                       user: User = Depends(CAN_PRINT_OR_REPRINT)):
+    return await outcomes.report(session, user, request_id, results=[r.model_dump() for r in body.results],
+                                 reason=body.reason)
+
+
 @router.get("/requests/{request_id}", response_model=RequestDetailOut)
 async def get_request(request_id: int, session: AsyncSession = Depends(get_session),
                       _: User = Depends(CAN_READ_LOG)):
@@ -519,9 +594,9 @@ class RevokeIn(BaseModel):
 
 
 @router.get("/physical/readiness")
-async def get_readiness(session: AsyncSession = Depends(get_session), _: User = Depends(CAN_READ_READINESS)):
+async def get_readiness(session: AsyncSession = Depends(get_session), user: User = Depends(CAN_READ_READINESS)):
     """Advisory: the state the gate would decide now. Every print request decides again under the guard."""
-    return await physical.readiness_out(session)
+    return await physical.readiness_out(session, user)
 
 
 @router.post("/physical/confirmations", status_code=201)
@@ -660,8 +735,8 @@ class VerificationIn(BaseModel):
 
 @router.post("/physical/owner-risk-acceptances", status_code=201)
 async def post_owner_risk(body: RiskIn, session: AsyncSession = Depends(get_session),
-                          user: User = Depends(CAN_ACCEPT)):
-    return await p6.record_risk(session, user, **body.model_dump())
+                          user: User = Depends(CAN_ACCEPT), proof: OwnerProof | None = Depends(owner_proof)):
+    return await p6.record_risk(session, user, proof, **body.model_dump())
 
 
 @router.post("/physical/owner-risk-acceptances/{risk_id}/revoke", status_code=201)
@@ -672,8 +747,8 @@ async def revoke_owner_risk(risk_id: int, body: RevokeIn, session: AsyncSession 
 
 @router.post("/physical/acceptances", status_code=201)
 async def post_acceptance(body: AcceptanceIn, response: Response, session: AsyncSession = Depends(get_session),
-                          user: User = Depends(CAN_ACCEPT)):
-    result, created = await p6.accept(session, user, **body.model_dump(mode="json"))
+                          user: User = Depends(CAN_ACCEPT), proof: OwnerProof | None = Depends(owner_proof)):
+    result, created = await p6.accept(session, user, proof, **body.model_dump(mode="json"))
     if not created:
         response.status_code = 200
     return result
@@ -685,10 +760,16 @@ async def revoke_acceptance(acceptance_id: int, body: RevokeIn, session: AsyncSe
     return await p6.revoke_acceptance(session, user, acceptance_id, body.reason)
 
 
+@router.get("/physical/acceptances/{acceptance_id}/pilot-labels")
+async def get_pilot_labels(acceptance_id: int, session: AsyncSession = Depends(get_session),
+                           _: User = Depends(CAN_READ_PHYSICAL_HISTORY)):
+    return await p6.pilot_labels_out(session, acceptance_id)
+
+
 @router.post("/physical/acceptances/{acceptance_id}/verification", status_code=201)
 async def post_verification(acceptance_id: int, body: VerificationIn, session: AsyncSession = Depends(get_session),
-                            user: User = Depends(CAN_ACCEPT)):
-    return await p6.record_verification(session, user, acceptance_id, root_cause=body.root_cause,
+                            user: User = Depends(CAN_ACCEPT), proof: OwnerProof | None = Depends(owner_proof)):
+    return await p6.record_verification(session, user, proof, acceptance_id, root_cause=body.root_cause,
                                         results=[x.model_dump() for x in body.results])
 
 

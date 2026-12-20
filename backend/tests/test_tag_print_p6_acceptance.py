@@ -23,12 +23,12 @@ from app.modules.tag_print.physical_models import (
 )
 from app.modules.tag_print.physical_schema import PRINTER_MODEL
 from app.rbac.models import User
-from tests._tag_physical import readiness, synthetic_metrics
+from tests._tag_physical import OWNER, name_the_owner, readiness, synthetic_metrics
 from tests.test_purchase_transaction_type import _h
 from tests.test_tag_print_config import _save
 from tests.test_tag_print_p6_runs import WHEN, Bench, _bench
 from tests.test_tag_print_physical_gate import _generation
-from tests.test_tag_print_requests import URL, _key, _ok, _post, _post_test, _weight
+from tests.test_tag_print_requests import URL, _key, _ok, _post, _post_test, _weight, settle
 from tests.test_tagging_hardening import _employee
 
 pytestmark = pytest.mark.asyncio
@@ -42,6 +42,11 @@ _serials = itertools.count(1)
 def _synthetic_font_metrics():
     with synthetic_metrics():
         yield
+
+
+@pytest.fixture(autouse=True)
+def _owner(monkeypatch):
+    name_the_owner(monkeypatch)
 
 
 @pytest.fixture(autouse=True)
@@ -64,7 +69,7 @@ class Desk:
     """The whole P6 procedure, one call per recorded step."""
 
     def __init__(self, bench: Bench):
-        self.b, self.client, self.h = bench, bench.client, bench.h
+        self.b, self.client, self.h = bench, bench.client, {**bench.h, **OWNER}
 
     async def run(self, items=None) -> int:
         serial = self.b.cfg.physical.printer.printer_serial
@@ -167,7 +172,8 @@ async def test_real_printing_needs_every_step_in_order(client, admin_token):
     assert (acc["status"], acc["scope"], acc["risk_acceptance_ids"]) == ("active", "limited", [o8, o9])
     assert acc["limitation"]["limited_items"] == ["PT6", "PT13"]
     assert "unresolved" in acc["spec_discrepancies"][0]["manufacturer"]
-    assert acc["pilot"] == {"acceptance_id": acc["id"], "limit": 20, "requested": 0, "remaining": 20, "status": "open"}
+    assert acc["pilot"] == {"acceptance_id": acc["id"], "limit": 20, "requested": 0, "remaining": 20, "status": "open",
+                            "unresolved_requests": []}
     again = await d.accept(run_id, [o8, o9])                          # already active: nothing new is recorded
     assert again.status_code == 200 and again.json()["id"] == acc["id"]
 
@@ -182,6 +188,7 @@ async def test_real_printing_needs_every_step_in_order(client, admin_token):
         audit = {a.action: a.after for a in (await s.execute(select(AuditLog).where(AuditLog.action.in_(
             ("tag_print_owner_risk.accept", "tag_print_physical.accept"))).order_by(AuditLog.id))).scalars()}
     assert audit["tag_print_owner_risk.accept"]["approver"]["is_superuser"] is True
+    assert audit["tag_print_owner_risk.accept"]["approver"]["verified_by"] == "owner_passphrase"
     assert audit["tag_print_owner_risk.accept"]["rationale"] == RATIONALE
     assert audit["tag_print_physical.accept"]["id"] == acc["id"]
 
@@ -246,6 +253,7 @@ async def test_a_manufacturer_answer_replaces_o8_and_only_the_owner_can_record_i
     assert (await _refused(d.accept(run_id, [o8, o9], manufacturer_clarification=answer),
                            "owner_risk_acceptance_required", 422))["not_usable"] == [o8]      # no misleading reference
     acc = await _ok(await d.accept(run_id, [o9], manufacturer_clarification=answer))
+    assert acc["spec_discrepancies"][0]["clarification_recorded_by"]["verified_by"] == "owner_passphrase"
     assert acc["spec_discrepancies"][0]["clarification"] == answer and acc["scope"] == "limited"
 
 
@@ -293,14 +301,15 @@ async def test_only_20_labels_until_all_have_passed_the_inspection(client, admin
     ids = await _weight(client, d.h, 21)
     key = _key()
     await _ok(await d.print(ids[:15], key=key))
-    details = await _refused(d.print(ids[:10]), "pilot_verification_pending", 409)
-    assert (details["requested"], details["remaining"]) == (15, 5)
     replay = await _ok(await d.print(ids[:15], key=key), 200)                    # the same labels again: none used
     assert replay["replayed"] and replay["pilot"] is True
+    details = await _refused(d.print(ids[:10]), "pilot_verification_pending", 409)
+    assert (details["requested"], details["remaining"]) == (15, 5)
     assert (await readiness(client, d.h))["pilot"]["remaining"] == 5
     assert (await _refused(d.verify(acc["id"], await d.inspection(acc["id"])), "pilot_inspection_invalid",
                            422))["printed"] == 15                                # 15 good labels are not a pilot
     await _ok(await d.print([*ids[15:19], ids[0]]))                              # a reprint uses a pilot label too
+    await settle()
 
     ready = await readiness(client, d.h)
     assert ready["pilot"]["status"] == "awaiting_inspection" and ready["real_print_allowed"] is False
@@ -313,6 +322,13 @@ async def test_only_20_labels_until_all_have_passed_the_inspection(client, admin
 
     results = await d.inspection(acc["id"])
     assert len(results) == 20
+    listed = (await client.get(f"{PHYSICAL}/acceptances/{acc['id']}/pilot-labels", headers=d.h)).json()
+    assert [(x["request_id"], x["product_id"], x["tag_number"]) for x in listed["labels"]] == [
+        (x["request_id"], x["product_id"], x["measurements"]["scanned_text"]) for x in results]
+    assert all(len(x["measure_widths"]) == 2 and "predicted" not in str(x) for x in listed["labels"])
+    # What the form sends: only the two named widths.
+    for x, label in zip(results, listed["labels"]):
+        x["measurements"]["widths"] = [w for w in x["measurements"]["widths"] if w["field"] in label["measure_widths"]]
     assert len((await _refused(d.verify(acc["id"], results[:19]), "pilot_inspection_invalid", 422))["not_inspected"]) == 1
     await _refused(d.verify(acc["id"], [*results[:19], results[0]]), "pilot_inspection_invalid", 422)
     wrong = copy.deepcopy(results)
@@ -334,7 +350,8 @@ async def test_two_prints_at_once_never_exceed_the_limit(client, admin_token):
     await d.accepted()
     ids = await _weight(client, d.h, 20)
     await _ok(await d.print(ids[:18]))
-    answers = await asyncio.gather(*(d.print([ids[18], ids[19]]) for _ in range(4)))
+    await settle()
+    answers = await asyncio.gather(*(d.print([ids[18], ids[19]], settled=False) for _ in range(4)))
     assert sorted(r.status_code for r in answers) == [201, 409, 409, 409], [r.text for r in answers]
     assert {r.json()["code"] for r in answers if r.status_code == 409} == {"pilot_verification_pending"}
     assert (await readiness(client, d.h))["pilot"]["requested"] == 20
@@ -365,7 +382,8 @@ async def test_one_failed_label_ends_the_acceptance_and_needs_new_tests_and_a_ne
 
     # The old run, and a copy of it on the same old test labels, are spent.
     for old in (run_id, await d.run()):
-        assert (await _refused(d.accept(old, [o8, o9]), "acceptance_run_not_passed", 422))["pilot_failed"] is True
+        assert await _refused(d.accept(old, [o8, o9]), "acceptance_run_not_passed", 422) == {
+            "run_used" if old == run_id else "printed_before_end": True}
         await _refused(d.risk("O-9", old), "acceptance_run_not_passed", 422)
     d.b.ids = [(await _ok(await _post_test(client, d.h, d.b.version)))["request_id"] for _ in range(5)]
     new_run = await d.run()
@@ -376,17 +394,16 @@ async def test_one_failed_label_ends_the_acceptance_and_needs_new_tests_and_a_ne
     await _refused(d.print([a, b], key=key), "tag_print_physical_unaccepted", 409)
 
 
-async def test_revoking_and_accepting_again_never_resets_the_count_without_the_owner(client, admin_token):
+async def test_withdrawing_and_accepting_again_never_gives_another_20_labels(client, admin_token):
     d = await _desk(client, admin_token)
     run_id = await d.run()
     o8, o9 = await d.risks(run_id, "O-8", "O-9")
     _uid, acceptor = await _employee(client, d.h, ["tag_print_physical:accept"])
     first = await _ok(await d.accept(run_id, [o8, o9], headers=acceptor))
     await _ok(await d.revoke("acceptances", first["id"], headers=acceptor))
-    assert (await _refused(d.accept(run_id, [o8, o9], headers=acceptor), "owner_risk_acceptance_required",
-                           422))["missing"] == ["O-9"]                           # an O-9 record serves one acceptance
-    [fresh] = await d.risks(run_id, "O-9")                                       # the owner decides again
-    await _ok(await d.accept(run_id, [o8, fresh], headers=acceptor))
+    for headers in (acceptor, d.h):                                              # not even for the owner
+        assert await _refused(d.accept(run_id, [o8, o9], headers=headers), "acceptance_run_not_passed", 422) == {"run_used": True}
+    await _refused(d.risk("O-9", run_id), "acceptance_run_not_passed", 422)
 
 
 async def test_revoking_a_risk_record_stops_real_printing(client, admin_token):
@@ -449,9 +466,12 @@ async def test_every_p6_write_takes_the_guard_first(client, admin_token):
             out = await _ok(await call)
         finally:
             event.remove(engine.sync_engine, "before_cursor_execute", record)
-        first = next(s for s in seen if "tag_print" in s or "audit_logs" in s)
-        assert first.startswith("UPDATE tag_print_physical_guard SET state_generation=(tag_print_physical_guard."
-                                "state_generation +"), first
+        seen[:] = [s for s in seen if "tag_print" in s or "audit_logs" in s]
+        bump = next(i for i, s in enumerate(seen) if s.startswith(
+            "UPDATE tag_print_physical_guard SET state_generation=(tag_print_physical_guard.state_generation +"))
+        # Before it, only the owner check: the guard again, and the count of wrong passphrases.
+        assert [s.split()[0] for s in seen[:bump]] in ([], ["UPDATE", "SELECT"]), seen[:bump]
+        assert bump == 0 or (seen[0].startswith("UPDATE tag_print_physical_guard") and "FROM audit_logs" in seen[1])
         return out
     o8, o9 = (await guarded(d.risk("O-8", run_id)))["id"], (await guarded(d.risk("O-9", run_id)))["id"]
     acc = await guarded(d.accept(run_id, [o8, o9]))

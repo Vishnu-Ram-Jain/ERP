@@ -1,7 +1,8 @@
 # Tag Printing: current status
 
-**As of 2026-12-20.** Code: branch `feature/tag_printing_submodule`, commit `c96e27b` plus the owner risk records, P6
-acceptance and pilot limit (§7, A5 to A7).
+**As of 2026-12-20.** Code: branch `feature/tag_printing_submodule`, commit `bb544d2` plus the owner's identity check,
+the settings and approval screens, the recovery of interrupted prints (§7: B2 to B5, E2), and print outcomes with the
+stricter pilot rules (§7: A9). These are in the local checkpoint that contains this page. They need migration `c4f7a2e9d6b1` (§1).
 
 This page is the authoritative record of where Tag Printing stands. Where it disagrees with
 [TAG_PRINTING_HANDOFF.md](TAG_PRINTING_HANDOFF.md) (written 2026-12-18) or with a status line in [design/](design/), this
@@ -12,7 +13,11 @@ lists what has since been superseded. If this page disagrees with the code, the 
 
 - Numbering, configuration, label rendering, print requests, print history (backend) and TEST ONLY printing are built.
 - **Real inventory tags cannot be printed.** The server refuses them until a P6 physical acceptance is recorded. That can now
-  be recorded (API only), but only with every approval and all evidence in §7, and none of it exists yet.
+  be recorded on screen (Settings, Tag Print Approval), but only with every approval and all evidence in §7, and none of it
+  exists yet.
+- **The scratch database is at `c4f7a2e9d6b1`** since 2026-12-20 (approved by the owner). It was backed up first, to `backups/`
+  beside it and to `D:\Silvix-Backups\`; every existing record was compared before and after and is unchanged. No other lasting database has it.
+- Owner decisions need the owner's own passphrase (§7). **It is not set up on any server yet**, so they are all refused.
 - One correctly placed TEST ONLY label has been printed. That proves communication and basic position only. It is not
   calibration, not P6, and not production readiness.
 - Nothing is merged. The shop's application and database do not contain Tag Printing.
@@ -38,8 +43,8 @@ Phases were renumbered by Design v5. Use the "Phase" column; the first plan (202
 | Area | Status | Notes |
 |---|---|---|
 | Tag Number and Luhn | Done | Used by Receipt Tagging and Non-Tag Entry; a typed Tag Number is refused; old numbers are unchanged |
-| Configuration | Partial | Versioned and audited. Printer offsets and version history have no screen |
-| Numbered, draggable layout editor | Partial | Works. The M27 margins can be approved through the API only |
+| Configuration | Partial | Versioned and audited. Margins and printer settings have screens; version history has none |
+| Numbered, draggable layout editor | Done (software) | The M27 margins are changed and approved on the Settings page; the fields move with their positions |
 | QR and field mapping | Done (software) | Payload is the stored Tag Number exactly. Readability on a printed tag is unproven |
 | Preview | Partial | Known overflow: Product "DEMO Silver Anklets" needs 18.2 mm, its box is 18.0 mm |
 | Print CSS fix | Done in code | The page's screen padding and height no longer shift labels or add a blank label (§5) |
@@ -47,9 +52,12 @@ Phases were renumbered by Design v5. Use the "Phase" column; the first plan (202
 | Print Tag / Reprint | Built, **blocked** | Waits for P6 |
 | Print buttons | Done | Inventory list (one or many), Asset Detail, Receipt Tagging, Non-Tag Entry |
 | Print history | Partial | Append-only in the backend; no screen |
-| Readiness gate and P0 | Done | P0 confirm and revoke are API only |
-| P6 recording | Partial | Test runs, risk records, acceptance, revocation and pilot inspection work through the API (`p6.py`, `p6_rules.py`). No screens |
-| 20-label pilot limit (O-9) | Done (software) | Enforced by the print gate; the preview and settings pages show the pilot notice |
+| Readiness gate and P0 | Done | P0 is confirmed and withdrawn on the Tag Print Approval page |
+| P6 recording | Done (software) | Tag Print Approval page: test run, owner decisions, acceptance, pilot inspection, withdrawals (`p6.py`, `p6_rules.py`) |
+| Owner's identity | Done (software) | Named owner plus owner passphrase (`owner.py`); the owner still has to set it up |
+| Recovery of an interrupted print | Done (software) | After a lost answer, a reload, or from another computer; nothing is recorded or counted twice (E2) |
+| Print outcomes | Done (software) | One print window per request; what came out must be reported before the next print (A9) |
+| 20-label pilot limit (O-9) | Done (software) | Enforced by the print gate and by the database itself |
 
 ## 4. Superseded decisions
 
@@ -109,6 +117,7 @@ before the fix and 1 after; three labels took 5 before and 3 after.
 
 | Ref | Decision | Needed before |
 |---|---|---|
+| – | Set up the owner's identity on the server (§7) | Any owner decision |
 | M27 | Approve or change the candidate margins (left and right 1.5, top and bottom 1.2 mm) and the 3.0 mm no-print band | P6 |
 | – | Product overflow: smaller font, wider rows or shorter names | P6 |
 | – | Staff print method: the manual Windows steps in §5, or another way | P6 |
@@ -123,7 +132,7 @@ Because P4-X1 is not authorised, the full P6 route is unavailable and O-9 is the
 
 ## 7. Remaining-work checklist
 
-Assessed against the code and the design documents on 2026-12-20 (`c96e27b`, plus A5 to A7). "Built, blocked" means the code exists but
+Assessed against the code and the design documents on 2026-12-20 (`bb544d2`, plus B2 to B5, E2 and A9). "Built, blocked" means the code exists but
 P6 must be accepted before it can be used.
 
 | ID | Item | Status | What is missing |
@@ -132,17 +141,18 @@ P6 must be accepted before it can be used.
 | A1 | Tag Number counter, configuration versions, print requests and log | DONE | – |
 | A2 | Readiness gate, P0 confirm and revoke | DONE | – |
 | A3 | P6 tables and their database protections | DONE | – |
-| A4 | P6 test-run recording, outcome worked out by the server | DONE | API only; the screen is B5. No real run is recorded |
-| A5 | Owner risk records (O-8, O-9) | DONE | API only; the screen is B5. None is recorded |
-| A6 | P6 acceptance and revoke | DONE | API only; the screen is B5. None is recorded |
-| A7 | 20-label pilot limit and inspection record | DONE | API only; the inspection screen is B5 |
+| A4 | P6 test-run recording, outcome worked out by the server | DONE | No real run is recorded |
+| A5 | Owner risk records (O-8, O-9) | DONE | None is recorded. The owner's identity must be set up first |
+| A6 | P6 acceptance and revoke | DONE | None is recorded |
+| A7 | 20-label pilot limit and inspection record | DONE | – |
+| A9 | Print outcomes: one print window per request, then a report of what came out | DONE | – |
 | A8 | Printer-limit resolutions | NOT STARTED | Not needed for the current stock (105.8 and 66 mm are within the limits) |
 | **B** | **Configuration and layout editor** | | |
 | B1 | Settings page; numbered, draggable positions | DONE | – |
-| B2 | Margin approval (M27) | PARTIALLY DONE | API only |
-| B3 | Printer offsets, model, serial, firmware, minimum sizes | PARTIALLY DONE | Stored by the API; no screen to change them |
-| B4 | P0 confirm and revoke screen | PARTIALLY DONE | API only; status is shown |
-| B5 | P6 screens: test run, risk records, acceptance, pilot | NOT STARTED | The API is ready |
+| B2 | Margin approval (M27) | DONE | The owner has not approved the margins (§6) |
+| B3 | Printer offsets, model, serial, firmware, minimum sizes | DONE | The real serial, firmware and minimum sizes are not entered |
+| B4 | P0 confirm and revoke screen | DONE | – |
+| B5 | P6 screens: test run, risk records, acceptance, pilot | DONE | – |
 | B6 | Configuration version history screen | PARTIALLY DONE | API only |
 | **C** | **QR and label renderer** | | |
 | C1 | QR payload, field mapping, MRP, bundled font, server fit check | DONE | Software only; printed readability is H4 to H6 |
@@ -152,14 +162,14 @@ P6 must be accepted before it can be used.
 | D1 | Receipt Tagging and Non-Tag Entry: new numbers, print offer after saving | DONE | Real printing from it is E1 |
 | **E** | **Inventory printing** | | |
 | E1 | Print Tag, bulk print (up to 200), reprint with reason | BLOCKED | Built; waits for P6 |
-| E2 | Recovery after a lost answer or a page reload | PARTIALLY DONE | **Mandatory blocker to the pilot (H6).** A retry on the same page reuses the key. After a reload it does not, and the message says "Nothing was printed" although the request may be recorded. During the pilot that retry is a new request, so it uses up more of the 20 labels |
+| E2 | Recovery after a lost answer, a reload, or on another computer | DONE | Was a mandatory blocker to the pilot (H6). Covered by tests and a browser check (below) |
 | E3 | Print method for staff | PARTIALLY DONE | Manual Windows steps (§5) |
 | **F** | **History and audit** | | |
 | F1 | Append-only requests, label log and audit | DONE | – |
 | F2 | Print history screen | NOT STARTED | API exists |
-| F3 | Physical history | PARTIALLY DONE | Every P0 and P6 record is returned by the API. No screen |
+| F3 | Physical history | PARTIALLY DONE | The Approval page lists every record and withdrawal. The stored measurements and evidence cannot be opened in full on screen |
 | **G** | **Permissions and idempotency** | | |
-| G1 | Server permission checks; one record per request key | DONE | `tag_print_physical:accept` covers every P6 record; risk records and the pilot result also need the owner |
+| G1 | Server permission checks; one record per request key | DONE | `tag_print_physical:accept` covers every P6 record; owner decisions also need the owner passphrase |
 | G2 | Preview address kept through login | NOT STARTED | The login page drops it |
 | G3 | Check of the screens as a non-Admin user | NOT STARTED | – |
 | **H** | **Physical validation** | | |
@@ -168,7 +178,7 @@ P6 must be accepted before it can be used.
 | H3 | Printer tests PT1 to PT13 | BLOCKED | Needs B3, C2, C3, H2 and a fixed layout |
 | H4 | Scanner tests S1 to S9, including printed labels | BLOCKED | Needs labels from H3 |
 | H5 | P6 acceptance | BLOCKED | Needs the owner decisions in §6, B2, B3, H3, H4 |
-| H6 | First 20 real tags (pilot) | BLOCKED | Needs H5. **Must not start until E2 is fixed and tested** (owner, 2026-12-20) |
+| H6 | First 20 real tags (pilot) | BLOCKED | Needs H5 and an HTTPS address, or the server computer, for the owner's decisions. E2, which had to be fixed first (owner, 2026-12-20), is done |
 | **I** | **Production readiness** | | |
 | I1 | CI including PostgreSQL; Chrome | NOT STARTED | CI needs a pull request without merge conflicts |
 | I2 | Full regression and end-to-end QA | NOT STARTED | At the final checkpoint |
@@ -192,25 +202,85 @@ P6 must be accepted before it can be used.
 2. All five margins approved by the owner. Printer model, serial, firmware, media detection and print method saved. The same
    printer serial and a scanner serial in the run.
 3. Evidence W1 to W9, self-test, sensor waveform, and media and ribbon.
-4. O-8 (or TVS-E's written answer) and O-9, each recorded by the owner with a written reason. "Owner" means the only active
-   Admin account. Adding O-8 and O-9 to the program accepts no risk by itself.
+4. O-8 (or TVS-E's written answer) and O-9, each recorded by the owner with a written reason and the owner
+   passphrase (below). Adding O-8 and O-9 to the program accepts no risk by itself.
 5. The acceptance, with its exact acknowledgement texts.
+
+**The owner's identity** (owner, 2026-12-20: being the only active Admin is not enough proof):
+
+- These need the owner: O-8 and O-9, TVS-E's clarification in place of O-8, approving the margins, and the pilot result.
+- The server accepts them only from the one user named in `backend/.env`, who must still be the only active Admin, and only
+  with the owner passphrase typed for that decision. It is not the login password.
+- To set it up, the owner, alone at the server, runs `python -m app.modules.tag_print.owner_setup` in `backend`, puts the two
+  lines it prints into `backend/.env`, and restarts the API. Only a hash is kept; nobody else should know the passphrase.
+- Until then every owner decision is refused. No screen, role or permission can set or change it.
+- Wrong entries are audited; five within 15 minutes lock it for that time. Each record notes which passphrase setup was used.
+- Not covered by the passphrase: confirming P0, recording a test run, and the final P6 acceptance step. These need their own
+  permission, and an acceptance still needs the owner's O-8 (or TVS-E's clarification) and, when limited, O-9.
+- The passphrase is accepted only over HTTPS, or on the server computer itself (localhost). Over plain HTTP the page does not
+  ask for it, and the server refuses it without checking it. **The shop has no HTTPS address for the ERP yet**, so until then
+  the owner records decisions on the server computer.
+- It is never written to a log, an audit row, an answer, a stored record or the browser's storage (tested). Only an Argon2id
+  hash is accepted as the setting.
+- Limit: someone who can edit the server's files can replace the setup. The records would show that it changed.
+- Withdrawing a decision needs only the sole Admin, because it can only stop printing.
+
+**Print outcomes (A9; owner, 2026-12-20).** A web page cannot see the printer, so a person says what came out:
+
+1. *Requested*: the request is recorded and counted. Its print window has not opened.
+2. *Handed over*: recorded just before the print window opens, **once per request, ever**. After that its labels are never sent
+   again, with or without the key.
+3. *Closed*: someone reports each label as came out, did not come out, or not known. Anything but "came out" needs a reason.
+   The report is final, audited and protected by the database.
+
+- Until a request is closed, its tags cannot be requested again: by any user, on any computer, also in a larger batch.
+- Who can report: the person who printed, or someone who may reprint. A request whose window never opened can only be closed
+  as not printed.
+- A missing label is printed with a new request. It is recorded as a reprint and needs that permission.
+- TEST ONLY: after a test label is handed over, the next one waits for its report. It never blocks real tags.
+- Limit: the server relies on the report. Someone who reports a label as missing when it came out causes a duplicate, but it
+  is now recorded, with a name and a reason.
+
+**Recovery (E2).** The browser keeps each request and its key before sending it, and asks the server after a reload. From the
+moment the server has the request, the server's own list of open requests is used, so it is the same after a reload, in another
+session and on another computer. The person who made it can continue it there if its print window never opened. If the list
+cannot be loaded, printing waits.
 
 **The pilot:**
 
-- Every real label requested counts, reprints included. A request that would pass 20 is refused whole. Sending the same
-  request again (replay) does not count.
+- Every real label requested counts, reprints and misprints included. A request that would pass 20 is refused whole, also when
+  several arrive at once. The database refuses the 21st label too.
+- One pilot request at a time: the next one waits until the outcome of the last is reported.
+- **A pilot label that did not come out, or is not known, ends the pilot** (owner, 2026-12-20: no second attempt). So does
+  closing a pilot request that never opened its print window. One cancelled print window is enough.
 - After 20, real printing stops until the owner records the inspection of all 20: scan, position, readability and the two
-  widest texts. A pass is refused if the numbers do not support it.
+  widest texts. A pass is refused if the numbers do not support it, or while an outcome is open.
 - All pass: the limit ends and the acceptance stays *limited*. Any label fails: the acceptance ends in the same step and no
   label of that pilot may be released. A failure can be recorded before 20 are printed.
-- One O-9 record serves one acceptance. After a failed pilot, new TEST ONLY labels and a new full run are needed. So the count
-  cannot be reset without the owner.
-- The database itself blocks an acceptance without a passed run or O-9. The count of 20 is enforced by the server program
-  only, not by a database trigger.
+- **However a pilot ended** (failed, withdrawn, or an owner decision withdrawn), a new one needs new TEST ONLY labels printed
+  after that, a new full run and a new O-9 from the owner. A test run supports one acceptance, ever; the database enforces
+  that too. This replaces the earlier behaviour, where a withdrawn acceptance could be repeated on the same run.
+- An ended acceptance never becomes active again, also when the layout is changed back. Its labels stay listed as used.
+- Changing the layout and back without ending the acceptance keeps the same pilot and its count.
 
-**Order of work** (owner, 2026-12-20: complete screens, not only the API): B2 and B3 → E2 → B4 and B5 → browser check of the
-new notices and screens → C3 → F2, F3, G2, G3 → E3 → H3 to H6 → I1 to I5.
+**Order of work** (owner, 2026-12-20: complete screens, not only the API): ~~B2 and B3 → E2 → B4 and B5 → browser
+check~~ (done) → C3 → F2, F3, G2, G3 → E3 → H3 to H6 → I1 to I5.
+
+**Browser check, 2026-12-20** (disposable database, invented data, printing switched off): the whole path from P0 to a passed
+pilot; refusals for a wrong passphrase, a wrong measurement, a wrong scan and the 21st label; E2 with a lost answer (15 pilot
+labels requested, reloaded, sent again: still 15 counted); ending an acceptance by changing a margin; the screens before the
+owner's identity is set up. It ran in the app's built-in browser presented to the server as Chrome, **not in Chrome or Edge
+itself**. It is not physical evidence: no label was printed and nothing was written to the scratch database.
+
+**Second browser check, 2026-12-20** (a new disposable database, same conditions): the print window opens only after the
+handover is recorded, and once, also when the handover's answer is lost; an open pilot request holds back another tag after
+leaving the page; a request whose window never opened is continued from another page; a pilot label reported as missing ends
+the pilot and lists its void labels; the PT12 resend is refused; the passphrase field is blocked on a page marked insecure.
+
+**Tests on this working copy, 2026-12-20:** backend Tag Printing tests 392 passed and 3
+skipped (PostgreSQL only) of 395; the other migration tests and customer tests that share their setup 36 passed; frontend Tag
+Printing tests 74 passed; type-check and production build clean. Not run: the full backend and frontend suites, PostgreSQL (its SQL was
+only checked as text), CI, and real Chrome or Edge.
 
 ## 8. Branch and merge direction
 
@@ -225,7 +295,7 @@ Owner decision, 2026-12-20:
 To settle before the final merge:
 
 - `master` has moved on (Purchase Return, owner feedback, Old Silver Process), so it must be merged into this branch at the
-  end. Six files conflict today, and there will be two migration heads: `b8e3d1f5a2c7` and the one on `master`. The scratch
+  end. Six files conflict today, and there will be two migration heads: `c4f7a2e9d6b1` and the one on `master`. The scratch
   database must be kept, so the workflow's rule calls for an empty merge revision, not a re-pointed migration.
 - **P6 and the database.** P0 and P6 records belong to the database they are made in, and the 20 pilot labels need real
   inventory. The shop's database has neither this code nor those records, so a formal P6 there is only possible after the
@@ -241,4 +311,4 @@ To settle before the final merge:
 | [P4 design](design/Tag_Printing_P4_Design.md) | Implemented |
 | [P5 design](design/Tag_Printing_P5_Design.md) | Implemented in part; see §3 and §4 |
 | [P0 V2 hardware design, r11](design/Tag_Printing_P0_Hardware_Assessment_v2.md) | In force for the gate and P6; see §4. The scanner's serial number was removed from two lines of this copy; nothing else was edited |
-| [Physical gate and migration proposal](design/Tag_Printing_P5_Gate_Migration_Proposal.md) | Increment 1 implemented; increment 2 (P6 recording) implemented, API only |
+| [Physical gate and migration proposal](design/Tag_Printing_P5_Gate_Migration_Proposal.md) | Increment 1 implemented; increment 2 (P6 recording) implemented, with screens |

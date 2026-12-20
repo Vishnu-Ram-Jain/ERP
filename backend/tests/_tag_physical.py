@@ -17,13 +17,26 @@ import copy
 import json
 
 from app.core.database import AsyncSessionLocal
-from app.modules.tag_print import physical, renderer
+from app.core.config import settings
+from app.core.security import hash_password
+from app.modules.tag_print import owner, physical, renderer
 from app.modules.tag_print.physical_models import TagPrintPhysicalAcceptance, TagPrintPhysicalTestRun
 
 URL = "/api/tag-print"
 ENV = json.dumps({"brands": [{"brand": "Google Chrome", "version": "131.0.6778.86"}], "mobile": False,
                   "platform": "Windows", "platformVersion": "15.0.0"})
 PRINT_HEADERS = {renderer.HEADER: str(renderer.LABEL_RENDERER_VERSION), physical.ENV_HEADER: ENV}
+
+
+OWNER_PASSPHRASE = "invented owner passphrase"                # test value; the real one is known to the owner only
+OWNER = {owner.HEADER: OWNER_PASSPHRASE}
+_OWNER_HASH = hash_password(OWNER_PASSPHRASE)
+
+
+def name_the_owner(monkeypatch) -> None:
+    """The seeded Admin is the named owner, as ``owner_setup`` would configure it in the server's ``.env``."""
+    monkeypatch.setattr(settings, "tag_print_owner_username", settings.seed_admin_username)
+    monkeypatch.setattr(settings, "tag_print_owner_passphrase_hash", _OWNER_HASH)
 
 
 def m(value, *, status="measured", instrument="digital_calliper", **method):

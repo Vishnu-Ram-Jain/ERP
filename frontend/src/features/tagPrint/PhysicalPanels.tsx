@@ -6,7 +6,7 @@
 import { Alert, Card, Descriptions, Space, Tag, Typography } from "antd";
 import { LIMITED_NOTICE, PILOT_NOTICE } from "./printFlow";
 import {
-  GEOMETRY_MEASUREMENT_KEYS, LAYOUT_KEYS, type GeometryMeasurementKey, type LayoutInput, type LayoutKey, type Measurement,
+  GEOMETRY_MEASUREMENT_KEYS, type GeometryMeasurementKey, type LayoutInput, type LayoutKey, type Measurement,
   type Physical, type PhysicalV1, type ReadinessOut, type ReadinessState,
 } from "./types";
 
@@ -36,7 +36,7 @@ export const LAYOUT_LABELS: Record<LayoutKey, string> = {
 
 const STATUS_COLOR: Record<Measurement["status"], string> = { measured: "green", estimated: "gold", unconfirmed: "red" };
 
-function measurementText(m: Measurement | null) {
+export function measurementText(m: Measurement | null) {
   if (m === null) return <Typography.Text type="secondary">Not measured</Typography.Text>;
   const value = m.value_range_mm ? `${m.value_range_mm[0]}–${m.value_range_mm[1]} mm` : `${m.value_mm} mm`;
   return (
@@ -62,19 +62,15 @@ export function approvalOf(v: LayoutInput | null): "candidate" | "owner_approved
 }
 
 /**
- * The physical settings, LOCKED in the Tag Print Configuration (P5 layout editor): the tag stock and
- * its provenance, the unidentified line and its keep-out band, the safe margins and the printer. They
- * are shown, never edited here; the server refuses any change to a recorded owner baseline.
+ * The tag stock and its provenance, LOCKED: shown, never edited; the server refuses any change to a
+ * recorded owner baseline. The margins and the printer have their own forms (`SettingsCards.tsx`).
  */
 export function PhysicalLocked({ physical, legacy }: { physical: Physical; legacy: PhysicalV1 | null }) {
   const g = physical.geometry;
-  const pr = physical.printer;
-  const candidates = LAYOUT_KEYS.filter((k) => approvalOf(physical.layout[k]) === "candidate");
   return (
-    <Card size="small" title={<Space>Physical tag settings <Tag color="default">Locked</Tag></Space>} style={{ marginBottom: 12 }}>
+    <Card size="small" title={<Space>Tag stock <Tag color="default">Locked</Tag></Space>} style={{ marginBottom: 12 }}>
       <Alert type="info" showIcon style={{ marginBottom: 8 }}
-        message="The tag stock, the line and its keep-out band, the safe margins and the printer cannot be changed in the Tag Print Configuration."
-        description="Only the fields on the tag can be arranged here: which field is in which numbered position, its placement within the position, whether it is shown, its caption and its font settings." />
+        message="The tag's physical dimensions cannot be changed." />
       {legacy && (
         <Alert type="warning" showIcon style={{ marginBottom: 8 }}
           message="The latest saved version uses the old settings format (schema 1)."
@@ -98,33 +94,6 @@ export function PhysicalLocked({ physical, legacy }: { physical: Physical; legac
             ? "Unidentified line: its physical nature is not assumed; protected by the keep-out band"
             : g.split_kind ?? <Typography.Text type="secondary">Not set</Typography.Text> },
         ]} />
-      <Descriptions size="small" column={1} bordered style={{ marginTop: 8 }}
-        title={<Space size={6} style={{ fontSize: 13 }}>Layout choices (M27){candidates.length ? <Tag color="gold">Candidate values: awaiting the owner's approval</Tag> : null}</Space>}
-        items={LAYOUT_KEYS.map((k) => {
-          const v = physical.layout[k];
-          return {
-            key: k, label: LAYOUT_LABELS[k],
-            children: v === null ? <Typography.Text type="secondary">Not chosen</Typography.Text> : (
-              <div>
-                <Space size={6} wrap>
-                  <span>{v.value_mm} mm</span>
-                  {approvalOf(v) === "owner_approved"
-                    ? <Tag color="green">Owner approved</Tag>
-                    : <Tag color="gold" data-candidate={k}>Candidate</Tag>}
-                </Space>
-                <div><Typography.Text type="secondary" style={{ fontSize: 12 }}>{v.rationale}</Typography.Text></div>
-              </div>
-            ),
-          };
-        })} />
-      <Descriptions size="small" column={{ xs: 1, sm: 2 }} bordered style={{ marginTop: 8 }}
-        title={<span style={{ fontSize: 13 }}>Printer page</span>}
-        items={[
-          { key: "page_basis", label: "Page basis", children: pr.page_basis ?? "not set (renderer default: the tag; verified at P6)" },
-          { key: "rotation", label: "Print rotation", children: pr.print_rotation_deg === null ? "not set (0 deg)" : `${pr.print_rotation_deg} deg` },
-          { key: "offset_x_mm", label: "Printer offset X", children: `${pr.offset_x_mm} mm` },
-          { key: "offset_y_mm", label: "Printer offset Y", children: `${pr.offset_y_mm} mm` },
-        ]} />
     </Card>
   );
 }
@@ -142,7 +111,9 @@ export function ReadinessPanel({ readiness, loading, error }: { readiness?: Read
       {readiness && (
         <Space direction="vertical" size={6} style={{ width: "100%" }}>
           <Space wrap>
-            <Tag color={STATE_VIEW[readiness.state].color}>{STATE_VIEW[readiness.state].text}</Tag>
+            {readiness.state === "REAL_PRINT_ALLOWED" && !readiness.real_print_allowed
+              ? <Tag color="orange">Real labels paused</Tag>
+              : <Tag color={STATE_VIEW[readiness.state].color}>{STATE_VIEW[readiness.state].text}</Tag>}
             <Typography.Text type="secondary">Version {readiness.config_version}</Typography.Text>
             {readiness.confirmation
               ? <Tag color="green">Measurements confirmed (P0)</Tag>

@@ -205,7 +205,7 @@ test("Print is offered only when the server's state, every item, the shape and t
 
 test("a limited acceptance: pilot labels are announced, counted and never exceeded", () => {
   const pilot = (requested: number, status: PilotOut["status"] = "open"): PilotOut =>
-    ({ acceptance_id: 1, limit: 20, requested, remaining: 20 - requested, status });
+    ({ acceptance_id: 1, limit: 20, requested, remaining: 20 - requested, status, unresolved_requests: [] });
   const page = (p: PilotOut | null) => prepared({}, { pilot: p, acceptance_scope: "limited" });
   assert.equal(printReadiness(page(pilot(18)), OK).allowed, true);              // 2 selected, 2 left
   const over = printReadiness(page(pilot(19)), OK);

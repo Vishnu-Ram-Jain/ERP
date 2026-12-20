@@ -49,6 +49,7 @@ const PendingPaymentsPage = page(() => import("@/features/sales/PendingPaymentsP
 const SalePrintPage = page(() => import("@/features/sales/SalePrintPage"), "SalePrintPage");
 const BillPrintSettingsPage = page(() => import("@/features/sales/BillPrintSettingsPage"), "BillPrintSettingsPage");
 const TagPrintPreviewPage = page(() => import("@/features/tagPrint/TagPrintPreviewPage"), "TagPrintPreviewPage");
+const TagPrintApprovalPage = page(() => import("@/features/tagPrint/TagPrintApprovalPage"), "TagPrintApprovalPage");
 const TagPrintConfigPage = page(() => import("@/features/tagPrint/TagPrintConfigPage"), "TagPrintConfigPage");
 
 export default function App() {
@@ -95,6 +96,7 @@ export default function App() {
           <Route path="/sales/:id" element={<SaleViewPage />} />
           <Route path="/settings/bill-print" element={<BillPrintSettingsPage />} />
           <Route path="/settings/tag-print" element={<TagPrintConfigPage />} />
+          <Route path="/settings/tag-print-approval" element={<TagPrintApprovalPage />} />
 
           {/* Products / Meta Data */}
           <Route path="/products/meta/product-type" element={<ProductTypePage />} />

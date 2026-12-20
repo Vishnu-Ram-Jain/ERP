@@ -13,7 +13,7 @@ from app.audit.models import AuditLog
 from app.core.database import AsyncSessionLocal
 from app.modules.tag_print import catalog, labels, p6_rules, renderer
 from app.modules.tag_print.physical_models import TagPrintPhysicalAcceptance, TagPrintPhysicalTestRun
-from tests._tag_physical import confirm_p0, readiness, synthetic_metrics
+from tests._tag_physical import OWNER, confirm_p0, readiness, synthetic_metrics
 from tests.test_purchase_transaction_type import _h
 from tests.test_tag_print_config import _get, _save
 from tests.test_tag_print_physical_gate import _generation, _prepare
@@ -107,7 +107,7 @@ async def _bench(client, admin_token, *, requests=5, setup=None) -> Bench:
     await _prepare(client, h, confirm=False)
     version = await _printer(client, h, min_legible_pt=5, min_qr_module_dots=2)
     if setup is not None:
-        version = (await _save(client, h, setup))["version"]
+        version = (await _save(client, {**h, **OWNER}, setup))["version"]
     await confirm_p0(client, h)
     ids = [(await _ok(await _post_test(client, h, version)))["request_id"] for _ in range(requests)]
     cfg = catalog.parse((await _get(client, h))["config"])
@@ -157,7 +157,7 @@ async def test_the_best_possible_run_is_limited_and_never_allows_real_printing(c
                                                         AuditLog.entity_id == run["id"]))).scalar_one()
     assert audit.after["outcome"] == "passed_limited" and audit.after["results"]["PT13"] == "PARTIAL"
     history = (await client.get(f"{URL}/physical/history", headers=b.h)).json()
-    assert history["test_runs"][0] == run
+    assert history["test_runs"][0] == {**run, "spent": False}        # it can still support an acceptance
 
 
 async def test_server_statistics_are_stored(client, admin_token):

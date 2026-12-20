@@ -173,6 +173,7 @@ export const NAV: NavModule[] = [
       items: [
         { path: "/settings/bill-print", label: "Bill Print Configuration", perms: ["print_settings:manage"] },
         { path: "/settings/tag-print", label: "Tag Print Configuration", perms: ["tag_print_settings:manage"] },
+        { path: "/settings/tag-print-approval", label: "Tag Print Approval", perms: ["tag_print_physical:confirm", "tag_print_physical:accept"], requires: ["tag_print_settings:manage"] },
       ],
     }],
   },

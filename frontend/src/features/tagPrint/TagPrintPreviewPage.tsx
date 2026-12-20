@@ -17,32 +17,50 @@
  *   the print dialog opened ONCE. A refusal prints nothing.
  * - If the configuration changed after the preview was prepared, the server refuses the stale
  *   version and the page asks for a refresh.
+ * - The request and its key are kept in this browser BEFORE they are sent (`sentRequest.ts`). After a
+ *   reload or a lost answer the server is asked what became of it, and a retry sends the same one.
+ * - The dialog opens only after the server recorded the handover, once per request, ever. The page cannot
+ *   see the printer: somebody then says what came out, and until then nothing more is printed for those
+ *   tags, on any computer (`OpenRequests.tsx`).
  */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
+import { flushSync } from "react-dom";
 import { useQuery } from "@tanstack/react-query";
 import axios from "axios";
 import { Alert, Button, Descriptions, Input, Radio, Space, Spin, Switch, Table, Tag, Typography } from "antd";
 import { CloseOutlined, PrinterOutlined, ReloadOutlined } from "@ant-design/icons";
 import { api, errorMessage } from "@/core/api";
+import { useAuth } from "@/core/auth";
+import { apiError, fetchRequestStatus, printHeaders, recordHandover, resumeRequest, useOpenRequests, type OutcomeAnswer } from "./api";
+import { EarlierRequest } from "./EarlierRequest";
 import { ensureLabelFonts, type FontStatus } from "./labelFonts.ts";
 import { fmtMm } from "./labelGeometry.ts";
 import { labelFrame, PhysicalLabel } from "./PhysicalLabel.tsx";
 import { PositionsOverlay } from "./LayoutEditor.tsx";
+import { OutcomePanel } from "./OutcomePanel";
+import { inTheWay } from "./openRequests.ts";
 import {
-  actionCounts, CLIENT_RENDERER_VERSION, ENV_HEADER, LIMITED_NOTICE, newIdempotencyKey, openPilot, parseSelection,
-  PILOT_NOTICE, previewCaption, printEnvHeader, printReadiness, RENDERER_HEADER, snapshotStale, type LatestSaved,
+  actionCounts, LIMITED_NOTICE, newIdempotencyKey, openPilot, parseSelection, PILOT_NOTICE, previewCaption, printReadiness,
+  snapshotStale, type LatestSaved,
 } from "./printFlow.ts";
 import type { PrintPreviewOut } from "./printTypes.ts";
 import { reasonText } from "./previewValues.ts";
+import { answerKnown, canForgetRetry, earlierRequest, forgetSent, readSent, rememberSent, type SentRequest } from "./sentRequest.ts";
 import type { PrintRequestOut } from "./types.ts";
 
 type Phase =
   | { at: "idle" }
   | { at: "sending" }
-  | { at: "refused"; code: string | null; message: string; stale: boolean; retryable: boolean }
-  | { at: "printing"; result: PrintRequestOut }
-  | { at: "done"; result: PrintRequestOut };
+  | { at: "refused"; code: string | null; message: string; stale: boolean }
+  /** `lost`: the labels are drawn, but the server's answer to the handover did not arrive: the dialog has not opened. */
+  | { at: "printing"; result: PrintRequestOut; token: string; lost?: boolean }
+  /** The dialog was opened. What came out is asked through the open requests. */
+  | { at: "done"; result: PrintRequestOut }
+  | { at: "reported"; allPrinted: boolean; answer: OutcomeAnswer };
+
+/** The labels are in the page, with the verified fonts, after two frames. */
+const drawn = () => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done())));
 
 async function fetchPrepared(kind: "labels" | "test", ids: number[]): Promise<PrintPreviewOut> {
   if (kind === "test") return (await api.get<PrintPreviewOut>("/tag-print/print-preview/test")).data;
@@ -75,8 +93,10 @@ export function TagPrintPreviewPage() {
   const [showPositions, setShowPositions] = useState(false);
   const [reason, setReason] = useState("");
   const [phase, setPhase] = useState<Phase>({ at: "idle" });
-  const key = useRef<string>(newIdempotencyKey());
-  const printedOnce = useRef(false);
+  const { user } = useAuth();
+  const userId = user!.id;
+  const [earlier, setEarlier] = useState<SentRequest | null>(() => earlierRequest(readSent(localStorage, userId), sel.kind, sel.ids));
+  const open = useOpenRequests();
   // Set synchronously on the first click: a second click delivered before React re-renders
   // (the phase state is still "idle" in its closure) must not send a second request.
   const inFlight = useRef(false);
@@ -97,15 +117,8 @@ export function TagPrintPreviewPage() {
   const printFrame = useMemo(() => (result && "geometry" in result.layout.physical
     ? labelFrame(result.layout.physical, p?.renderer.page.default_basis) : null), [result, p]);
 
-  useEffect(() => {
-    if (phase.at !== "printing" || printedOnce.current) return;
-    printedOnce.current = true;
-    // Two frames: the print root is in the DOM with the verified fonts before the dialog opens.
-    requestAnimationFrame(() => requestAnimationFrame(() => {
-      window.print();
-      setPhase({ at: "done", result: phase.result });
-    }));
-  }, [phase]);
+  const busy = phase.at === "sending" || (phase.at === "printing" && !phase.lost);
+  const finished = phase.at === "done" || phase.at === "reported" || phase.at === "printing";
 
   function close() {
     window.close();
@@ -114,45 +127,107 @@ export function TagPrintPreviewPage() {
   }
 
   async function refresh() {
-    key.current = newIdempotencyKey();
-    printedOnce.current = false;
     inFlight.current = false;
     setPhase({ at: "idle" });
-    await Promise.all([prepared.refetch(), latest.refetch()]);
+    await Promise.all([prepared.refetch(), latest.refetch(), open.refetch()]);
   }
 
+  /** The unanswered request in the way of a new one: another tab may have sent it after this page was opened. */
+  const unanswered = () => earlierRequest(readSent(localStorage, userId), sel.kind, sel.ids);
+
   async function print() {
-    if (!p || inFlight.current || phase.at === "sending" || phase.at === "printing" || phase.at === "done") return;
+    if (!p || inFlight.current || busy || finished) return;
+    const before = unanswered();
+    if (before) { setEarlier(before); return; }
+    const sent: SentRequest = {
+      key: newIdempotencyKey(), kind: p.kind, ids: p.kind === "test" ? [] : sel.ids, config_version: p.config_version,
+      reason: p.kind === "test" ? null : reason.trim() || null, sent_at: new Date().toISOString(),
+    };
+    if (!rememberSent(localStorage, userId, sent)) {
+      setPhase({ at: "refused", code: null, stale: false,
+        message: "This browser cannot keep the print request, so it was not sent: a retry could be recorded twice. Free some browser storage, then try again." });
+      return;
+    }
+    await send(sent, false);
+  }
+
+  /** Sends exactly the kept request. `again`: it was sent before, so the server may already have recorded it. */
+  async function send(sent: SentRequest, again: boolean) {
+    if (inFlight.current) return;
     inFlight.current = true;
     setPhase({ at: "sending" });
-    const headers = {
-      "Idempotency-Key": key.current,
-      [RENDERER_HEADER]: String(CLIENT_RENDERER_VERSION),
-      [ENV_HEADER]: printEnvHeader(navigator as never),
-    };
+    const headers = { "Idempotency-Key": sent.key, ...printHeaders() };
     try {
-      const res = p.kind === "test"
-        ? await api.post<PrintRequestOut>("/tag-print/requests/test", { config_version: p.config_version }, { headers })
+      const res = sent.kind === "test"
+        ? await api.post<PrintRequestOut>("/tag-print/requests/test", { config_version: sent.config_version }, { headers })
         : await api.post<PrintRequestOut>("/tag-print/requests", {
-          config_version: p.config_version, product_ids: sel.ids, reason: reason.trim() || null,
+          config_version: sent.config_version, product_ids: sent.ids, reason: sent.reason,
         }, { headers });
       const out = res.data;
-      if (out.config_version !== p.config_version || out.labels.length !== (p.kind === "test" ? 1 : sel.ids.length)) {
-        inFlight.current = false;
-        setPhase({ at: "refused", code: null, stale: true, retryable: false,
+      forgetSent(localStorage, userId, sent.key);             // from now on the server's list holds it
+      inFlight.current = false;
+      setEarlier(null);
+      if (out.config_version !== sent.config_version || out.labels.length !== (sent.kind === "test" ? 1 : sent.ids.length)) {
+        open.refetch();
+        setPhase({ at: "refused", code: null, stale: true,
           message: "The server's answer does not match this preview. Nothing is printed: refresh the preview." });
         return;
       }
-      setPhase({ at: "printing", result: out });
+      await openDialog(out, crypto.randomUUID());
     } catch (err) {
       const code = axios.isAxiosError(err) ? (err.response?.data as { code?: string } | undefined)?.code ?? null : null;
       const status = axios.isAxiosError(err) ? err.response?.status : undefined;
-      // No answer or a busy/locked database: the same key may be sent again safely.
-      const retryable = status === undefined || status === 503 || code === "tag_print_busy";
-      if (!retryable) key.current = newIdempotencyKey();
+      const message = errorMessage(err, "The print request was refused.");
+      let settled = answerKnown(status, code);
+      // A refused retry may still be recorded, or be recorded in a moment by the first attempt: ask first.
+      if (settled && again) settled = canForgetRetry(sent, await fetchRequestStatus(sent.key).catch(() => null));
       inFlight.current = false;
-      setPhase({ at: "refused", code, message: errorMessage(err, "The print request was refused."),
-        stale: code === "config_version_stale" || code === "renderer_version_mismatch", retryable });
+      if (settled) {
+        forgetSent(localStorage, userId, sent.key);
+        setEarlier(null);
+      } else {
+        setEarlier(sent);
+      }
+      setPhase(answerKnown(status, code)
+        ? { at: "refused", code, message, stale: code === "config_version_stale" || code === "renderer_version_mismatch" }
+        : { at: "idle" });
+      open.refetch();
+    }
+  }
+
+  /** The handover is recorded first; only then the dialog opens. `token` belongs to this one dialog: if only the
+   *  answer was lost, the same token may ask again, because this page knows the dialog has not opened. */
+  async function openDialog(out: PrintRequestOut, token: string) {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    flushSync(() => setPhase({ at: "printing", result: out, token }));
+    await drawn();
+    try {
+      await recordHandover(out.request_id, token);
+    } catch (err) {
+      const { status, body } = apiError(err);
+      inFlight.current = false;
+      setPhase(answerKnown(status ?? undefined, body.code ?? null) && body.code !== "database_busy"
+        ? { at: "refused", code: body.code ?? null, message: errorMessage(err, "The print window was not opened."), stale: false }
+        : { at: "printing", result: out, token, lost: true });
+      open.refetch();
+      return;
+    }
+    window.print();
+    inFlight.current = false;
+    setPhase({ at: "done", result: out });
+    open.refetch();
+  }
+
+  /** The user's own request that never opened its dialog, also from another page or computer. */
+  async function resume(id: number) {
+    if (inFlight.current || busy) return;
+    setPhase({ at: "sending" });
+    try {
+      await openDialog(await resumeRequest(id), crypto.randomUUID());
+    } catch (err) {
+      setPhase({ at: "refused", code: apiError(err).body.code ?? null, message: errorMessage(err, "The server did not answer."), stale: false });
+      open.refetch();
     }
   }
 
@@ -174,8 +249,8 @@ export function TagPrintPreviewPage() {
   const physicallyValidated = p.readiness.real_print_allowed || !!p.readiness.acceptance_scope;
   const pilot = openPilot(p);
   const rep = p.representative;
-  const busy = phase.at === "sending" || phase.at === "printing";
-  const finished = phase.at === "done";
+  // Not while this page is on its way to the dialog: its own request is then in the list too.
+  const blocking = busy || finished && phase.at !== "done" ? [] : inTheWay(open.data ?? [], p.kind, sel.ids, pilot !== null);
   const pageCss = printFrame
     ? `@page { size: ${printFrame.page.pageW}mm ${printFrame.page.pageH}mm; margin: 0; }`
     : "@page { margin: 0; }";
@@ -197,7 +272,7 @@ export function TagPrintPreviewPage() {
       <div className="no-print">
         <Space style={{ marginBottom: 12, width: "100%", justifyContent: "center" }} wrap>
           <Button type="primary" icon={<PrinterOutlined />} onClick={print} loading={busy}
-            disabled={!ready.allowed || finished || Boolean(outdated) || (phase.at === "refused" && phase.stale)}>
+            disabled={!ready.allowed || finished || Boolean(earlier) || !open.data || blocking.length > 0 || Boolean(outdated) || (phase.at === "refused" && phase.stale)}>
             {p.kind === "test" ? "Print TEST ONLY label" : `Print ${p.selected_count} tag${p.selected_count === 1 ? "" : "s"}`}
           </Button>
           <Button icon={<CloseOutlined />} onClick={close}>Close</Button>
@@ -207,6 +282,51 @@ export function TagPrintPreviewPage() {
           <Typography.Title level={4} style={{ marginTop: 0 }}>
             Tag Print Preview {p.kind === "test" ? <Tag color="orange">TEST ONLY</Tag> : null}
           </Typography.Title>
+          {earlier ? (
+            <EarlierRequest key={earlier.key} sent={earlier} ids={sel.ids} ready={Boolean(fonts?.ready)} busy={busy}
+              onSend={(s) => send(s, true)}
+              onRecorded={(s) => { forgetSent(localStorage, userId, s.key); setEarlier(unanswered()); open.refetch(); }}
+              onDrop={(s) => { forgetSent(localStorage, userId, s.key); setEarlier(unanswered()); }} />
+          ) : null}
+          {open.isError ? (
+            <Alert type="warning" showIcon style={{ marginBottom: 12 }} message="Earlier print requests could not be checked"
+              description="Printing waits until the server says whether one of these tags is in a request whose result is not known."
+              action={<Button size="small" loading={open.isFetching} onClick={() => open.refetch()}>Check again</Button>} />
+          ) : null}
+          <OutcomePanel requests={blocking} busy={busy} ready={Boolean(fonts?.ready)} onOpen={(r) => resume(r.request_id)}
+            onReported={async (answer, allPrinted) => { await refresh(); setPhase({ at: "reported", allPrinted, answer }); }} />
+          {outdated ? (
+            <Alert type="warning" showIcon style={{ marginBottom: 12 }} message="This preview is out of date"
+              description={`${outdated} Refresh the preview before printing.`}
+              action={<Button size="small" icon={<ReloadOutlined />} onClick={refresh}>Refresh preview</Button>} />
+          ) : null}
+          {!ready.allowed && !finished ? (
+            <Alert type="info" showIcon style={{ marginBottom: 12 }} message="Printing is not available"
+              description={<ul style={{ margin: 0, paddingLeft: 18 }}>{ready.reasons.map((r) => <li key={r}>{r}</li>)}</ul>} />
+          ) : null}
+          {phase.at === "refused" ? (
+            <Alert type="error" showIcon style={{ marginBottom: 12 }} message="Nothing was printed" description={phase.message}
+              action={phase.stale ? <Button size="small" icon={<ReloadOutlined />} onClick={refresh}>Refresh preview</Button> : undefined} />
+          ) : null}
+          {result?.pilot ? <Alert type="warning" showIcon style={{ marginBottom: 12 }} message={PILOT_NOTICE}
+            description={`Keep these labels together in the pilot tray and write request #${result.request_id} on the slip.`} /> : null}
+          {phase.at === "printing" && phase.lost ? (
+            <Alert type="warning" showIcon style={{ marginBottom: 12 }} message="The print window has not opened"
+              description={`Request #${phase.result.request_id} is recorded, but the server's last answer did not arrive. Nothing was printed.`}
+              action={<Button size="small" type="primary" onClick={() => openDialog(phase.result, phase.token)}>Try again</Button>} />
+          ) : null}
+          {phase.at === "done" && open.data && !open.isFetching && !open.data.some((r) => r.request_id === phase.result.request_id) ? (
+            <Alert type="info" showIcon style={{ marginBottom: 12 }} message={`Request #${phase.result.request_id}: what came out is already recorded`}
+              action={<Button size="small" onClick={refresh}>New request</Button>} />
+          ) : null}
+          {phase.at === "reported" ? (
+            <Alert type={phase.answer.pilot_ended ? "error" : "success"} showIcon style={{ marginBottom: 12 }}
+              message={phase.answer.pilot_ended ? "The pilot has ended and real tags are stopped" : `Request #${phase.answer.request_id}: the result is recorded`}
+              description={phase.answer.pilot_ended
+                ? `Do not release any label of this pilot: ${phase.answer.void_labels.map((l) => l.tag_number).join(", ")}. A new pilot needs new TEST ONLY labels, a new test run and a new owner decision.`
+                : phase.allPrinted ? undefined : "To print a missing label, start a new request. It is recorded as a reprint."}
+              action={<Button size="small" onClick={refresh}>New request</Button>} />
+          ) : null}
           {!physicallyValidated ? (
             <Alert type="warning" showIcon style={{ marginBottom: 12 }}
               message="Visual preview only: not physically validated output"
@@ -300,27 +420,6 @@ export function TagPrintPreviewPage() {
               <Typography.Text>Reason for the reprint (optional, recorded with the request)</Typography.Text>
               <Input maxLength={200} value={reason} onChange={(e) => setReason(e.target.value)} disabled={busy || finished} />
             </div>
-          ) : null}
-
-          {outdated ? (
-            <Alert type="warning" showIcon style={{ marginBottom: 12 }} message="This preview is out of date"
-              description={`${outdated} Refresh the preview before printing.`}
-              action={<Button size="small" icon={<ReloadOutlined />} onClick={refresh}>Refresh preview</Button>} />
-          ) : null}
-          {!ready.allowed && !finished ? (
-            <Alert type="info" showIcon style={{ marginBottom: 12 }} message="Printing is not available"
-              description={<ul style={{ margin: 0, paddingLeft: 18 }}>{ready.reasons.map((r) => <li key={r}>{r}</li>)}</ul>} />
-          ) : null}
-          {phase.at === "refused" ? (
-            <Alert type="error" showIcon style={{ marginBottom: 12 }} message="Nothing was printed" description={phase.message}
-              action={phase.stale ? <Button size="small" icon={<ReloadOutlined />} onClick={refresh}>Refresh preview</Button> : undefined} />
-          ) : null}
-          {result?.pilot ? <Alert type="warning" showIcon style={{ marginBottom: 12 }} message={PILOT_NOTICE}
-            description={`Keep these labels together in the pilot tray and write request #${result.request_id} on the slip.`} /> : null}
-          {finished && result ? (
-            <Alert type="success" showIcon style={{ marginBottom: 12 }}
-              message={`Request #${result.request_id}${result.replayed ? " (already recorded: replayed)" : ""}: ${result.labels.length} label${result.labels.length === 1 ? "" : "s"} sent to the print dialog`}
-              description="The request is recorded. If the dialog was cancelled or the printer failed, print the tags again with Reprint." />
           ) : null}
 
           {p.kind === "labels" ? (

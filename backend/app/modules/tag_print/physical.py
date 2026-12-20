@@ -37,6 +37,7 @@ from app.modules.tag_print import catalog, fingerprints, geometry, p6_rules, ren
 from app.modules.tag_print.catalog import TagPrintConfigV2
 from app.modules.tag_print.geometry import Effective
 from app.modules.tag_print.models import KIND_LABELS, TagPrintConfigVersion, TagPrintRequest
+from app.modules.tag_print.outcome_models import TagPrintOutcome
 from app.modules.tag_print.physical_models import (
     BASIS_MEASURED, BASIS_OWNER, KIND_INITIAL, KIND_REPLACEMENT, TagPrintHardwareLimitResolution,
     TagPrintOwnerRiskAcceptance, TagPrintPhysicalAcceptance, TagPrintPhysicalConfirmation, TagPrintPhysicalGuard,
@@ -84,6 +85,10 @@ class PhysicalUnaccepted(ConflictError):
 
 class PilotVerificationPending(ConflictError):
     code = "pilot_verification_pending"
+
+
+class PrintOutcomeUnresolved(ConflictError):
+    code = "print_outcome_unresolved"
 
 
 class LayoutInvalid(ConflictError):
@@ -160,6 +165,10 @@ class OwnerAuthorityRequired(PermissionDeniedError):
 
 class OwnerAuthorityAmbiguous(PermissionDeniedError):
     code = "owner_authority_ambiguous"
+
+
+class OwnerVerificationRequired(PermissionDeniedError):
+    code = "owner_verification_required"
 
 
 NOT_CONFIGURED = ("Tag printing is not set up yet: save the tag's physical measurements in the Tag Print "
@@ -240,6 +249,7 @@ class Pilot:
     acceptance_id: int
     requested: int
     passed: bool
+    unresolved: list[int] = field(default_factory=list)   # its requests whose outcome nobody has reported yet
 
     @property
     def remaining(self) -> int:
@@ -251,7 +261,7 @@ class Pilot:
 
     def out(self) -> dict:
         return {"acceptance_id": self.acceptance_id, "limit": p6_rules.PILOT_LABELS, "requested": self.requested,
-                "remaining": self.remaining, "status": self.status}
+                "remaining": self.remaining, "status": self.status, "unresolved_requests": self.unresolved}
 
 
 @dataclass
@@ -280,7 +290,8 @@ class Readiness:
 
     @property
     def real_print_allowed(self) -> bool:
-        return self.state == REAL_PRINT_ALLOWED and (self.pilot is None or self.pilot.status != "awaiting_inspection")
+        return self.state == REAL_PRINT_ALLOWED and (
+            self.pilot is None or self.pilot.passed or (self.pilot.remaining > 0 and not self.pilot.unresolved))
 
     @property
     def blockers(self) -> list[dict]:
@@ -301,7 +312,15 @@ class Readiness:
             out.append({"code": PilotVerificationPending.code, "real_print_only": True,
                         "message": f"Limited acceptance: all {p6_rules.PILOT_LABELS} pilot labels are used. Real labels "
                                    "are refused until the owner has recorded their inspection."})
+        if self.pilot is not None and not self.pilot.passed and self.pilot.unresolved:
+            out.append({"code": PrintOutcomeUnresolved.code, "real_print_only": True,
+                        "requests": self.pilot.unresolved, "message": pilot_unresolved(self.pilot)})
         return out
+
+
+def pilot_unresolved(pilot: Pilot) -> str:
+    return ("It is not known yet what came out for pilot request "
+            + ", ".join(f"#{i}" for i in pilot.unresolved) + ". Report it before any other pilot label is printed.")
 
 
 async def _active_confirmation(session: AsyncSession, f1e: str) -> TagPrintPhysicalConfirmation | None:
@@ -317,33 +336,36 @@ async def _active_confirmation(session: AsyncSession, f1e: str) -> TagPrintPhysi
 
 
 async def _active_acceptance(session: AsyncSession, f2: str, lineage_id: int) -> TagPrintPhysicalAcceptance | None:
-    rows = (await session.execute(select(TagPrintPhysicalAcceptance).where(
+    """Only the NEWEST acceptance of this layout and lineage can be in force: ending it never brings an older one
+    back."""
+    a = (await session.execute(select(TagPrintPhysicalAcceptance).where(
         TagPrintPhysicalAcceptance.f2 == f2, TagPrintPhysicalAcceptance.lineage_id == lineage_id)
-        .order_by(TagPrintPhysicalAcceptance.id.desc()))).scalars().all()
-    if not rows:
+        .order_by(TagPrintPhysicalAcceptance.id.desc()).limit(1))).scalar_one_or_none()
+    if a is None:
         return None
     revoked = await _ids(session, TagPrintPhysicalRevocation.acceptance_id)
     revoked_risks = await _ids(session, TagPrintPhysicalRevocation.risk_acceptance_id)
     existing_risks = set((await session.execute(select(TagPrintOwnerRiskAcceptance.id))).scalars())
-    for a in rows:
-        refs = set(a.risk_acceptance_ids or [])
-        if a.id not in revoked and refs <= existing_risks and not refs & revoked_risks:
-            return a
-    return None
+    refs = set(a.risk_acceptance_ids or [])
+    return a if a.id not in revoked and refs <= existing_risks and not refs & revoked_risks else None
 
 
 async def pilot_of(session: AsyncSession, a: TagPrintPhysicalAcceptance) -> Pilot | None:
-    """Counted from the link rows on every check; a replay adds no row, so it uses no pilot label."""
+    """Counted from the append-only link rows on every check: a label stays used whatever became of it, and a
+    replay adds no row."""
     if a.scope != p6_rules.LIMITED:
         return None
-    used = (await session.execute(
-        select(func.coalesce(func.sum(TagPrintRequest.label_count), 0))
+    requests = (await session.execute(
+        select(TagPrintRequest.id, TagPrintRequest.label_count, TagPrintOutcome.request_id)
         .join(TagPrintRequestPhysical, TagPrintRequestPhysical.request_id == TagPrintRequest.id)
-        .where(TagPrintRequestPhysical.acceptance_id == a.id, TagPrintRequest.kind == KIND_LABELS))).scalar_one()
+        .outerjoin(TagPrintOutcome, TagPrintOutcome.request_id == TagPrintRequest.id)
+        .where(TagPrintRequestPhysical.acceptance_id == a.id, TagPrintRequest.kind == KIND_LABELS)
+        .order_by(TagPrintRequest.id))).all()
     passed = (await session.execute(select(TagPrintPostAcceptanceVerification.id).where(
         TagPrintPostAcceptanceVerification.acceptance_id == a.id,
         TagPrintPostAcceptanceVerification.outcome == "passed").limit(1))).first() is not None
-    return Pilot(acceptance_id=a.id, requested=int(used), passed=passed)
+    return Pilot(acceptance_id=a.id, requested=sum(n for _, n, _ in requests), passed=passed,
+                 unresolved=[i for i, _, reported in requests if reported is None])
 
 
 def provenance(cfg: TagPrintConfigV2) -> tuple[list[str], list[str]]:
@@ -450,6 +472,9 @@ async def gate(session: AsyncSession, *, config_version: int, real_labels: int, 
             f"Limited acceptance: only the first {p6_rules.PILOT_LABELS} real labels can be printed until the owner has "
             f"recorded their inspection. {left} {'label remains' if left == 1 else 'labels remain'}, and this request "
             f"needs {real_labels}." + NOTHING, details=r.pilot.out())
+    if real_labels and r.pilot is not None and not r.pilot.passed and r.pilot.unresolved:
+        raise PrintOutcomeUnresolved(pilot_unresolved(r.pilot) + NOTHING,
+                                     details={"request_ids": r.pilot.unresolved, "pilot": True})
     check_environment(env)                                                              # step 7 (O-4)
     if r.layout_issues:                                                                 # step 8
         raise LayoutInvalid("The saved tag layout cannot be printed: " + " ".join(i["message"] for i in r.layout_issues)
@@ -665,9 +690,9 @@ async def active_admin_count(session: AsyncSession) -> int:
         .where(Role.is_superuser.is_(True), User.is_active.is_(True), User.is_deleted.is_(False)))).scalar_one())
 
 
-async def require_owner_authority(session: AsyncSession, user: User) -> None:
-    """The designated owner is the ONLY active Admin. With no Admin role, or with several active
-    Admins (the owner's identity is ambiguous), these actions stay blocked."""
+async def require_sole_admin(session: AsyncSession, user: User) -> None:
+    """The ONLY active Admin: necessary for an owner decision, never sufficient. Enough by itself only to
+    withdraw a risk record, which can only stop printing."""
     if not user.is_superuser:
         raise OwnerAuthorityRequired("Only the shop owner (Admin) can record this decision.")
     n = await active_admin_count(session)
@@ -677,10 +702,19 @@ async def require_owner_authority(session: AsyncSession, user: User) -> None:
             "until exactly one active Admin remains.", details={"active_admins": n})
 
 
+async def require_owner_authority(session: AsyncSession, user: User, proof) -> None:
+    """The owner in person: the only active Admin AND this request's ``owner.OwnerProof`` (the named owner
+    typed the owner passphrase for it)."""
+    await require_sole_admin(session, user)
+    if proof is None or proof.user_id != user.id:
+        raise OwnerVerificationRequired("The owner passphrase is required for this decision. Nothing was recorded.")
+
+
 # ---------------------------------------------------------------------------------------------
 # Read-only views
 # ---------------------------------------------------------------------------------------------
-async def readiness_out(session: AsyncSession) -> dict:
+async def readiness_out(session: AsyncSession, user: User) -> dict:
+    from app.modules.tag_print import owner                                  # owner imports this module
     r = await evaluate(session)
     admins = await active_admin_count(session)
     return {
@@ -700,7 +734,8 @@ async def readiness_out(session: AsyncSession) -> dict:
                        "accepted_at": r.acceptance.accepted_at} if r.acceptance else None,
         "test_only_allowed": r.state in (TEST_ONLY_ALLOWED, REAL_PRINT_ALLOWED),
         "real_print_allowed": r.real_print_allowed, "pilot": r.pilot.out() if r.pilot else None,
-        "owner_authority": {"active_admins": admins, "unambiguous": admins == 1},
+        "owner_authority": {"active_admins": admins, "unambiguous": admins == 1,
+                            "identity_configured": owner.configured(), "you_are_owner": owner.is_owner(user)},
         "acknowledgements": ACKNOWLEDGEMENTS, "p6_acknowledgements": p6_rules.ACKNOWLEDGEMENTS,
         "owner_risk_decisions": p6_rules.OWNER_RISK_ACCEPTANCES,
     }

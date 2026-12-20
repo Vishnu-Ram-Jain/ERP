@@ -42,6 +42,11 @@ class Settings(BaseSettings):
     seed_admin_username: str = "admin"
     seed_admin_password: str = "admin123"
 
+    # Tag Printing: the owner's identity for owner decisions (app/modules/tag_print/owner.py). Blank = every
+    # owner decision is refused. The second value is an Argon2 hash, never the passphrase.
+    tag_print_owner_username: str = ""
+    tag_print_owner_passphrase_hash: str = ""
+
     @property
     def is_sqlite(self) -> bool:
         return self.database_url.startswith("sqlite")

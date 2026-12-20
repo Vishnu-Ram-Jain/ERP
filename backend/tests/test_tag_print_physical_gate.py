@@ -20,6 +20,7 @@ from app.audit.models import AuditLog
 from app.rbac.models import Role, User
 from app.modules.tag_print import catalog, physical, printing, renderer, service
 from app.modules.tag_print.models import TagPrintConfigVersion, TagPrintRequest
+from app.modules.tag_print.owner import OwnerProof
 from app.modules.tag_print.physical_models import (
     TagPrintPhysicalConfirmation, TagPrintPhysicalRevocation, TagPrintRequestPhysical,
 )
@@ -437,22 +438,27 @@ async def test_physical_permissions(client, admin_token):
     assert r.status_code == 201 and r.json()["confirmation"]["confirmed_by_user_id"] == uid, r.text
 
 
-async def test_owner_authority_needs_exactly_one_active_admin():
+async def test_owner_authority_needs_exactly_one_active_admin_and_the_owner_passphrase():
     async with AsyncSessionLocal() as s:
         admin = (await s.execute(select(User).where(User.username == settings.seed_admin_username))).scalar_one()
         assert await physical.active_admin_count(s) == 1
-        await physical.require_owner_authority(s, admin)                       # the designated owner
+        await physical.require_sole_admin(s, admin)
+        proof = OwnerProof(user_id=admin.id, key_id="test")
+        await physical.require_owner_authority(s, admin, proof)
+        for none in (None, OwnerProof(user_id=admin.id + 1, key_id="test")):   # the only Admin is not enough
+            with pytest.raises(physical.OwnerVerificationRequired):
+                await physical.require_owner_authority(s, admin, none)
         emp = (await s.execute(select(User).join(Role, Role.id == User.role_id)
                                .where(Role.is_superuser.is_(False)).limit(1))).scalar_one_or_none()
         if emp is not None:
             with pytest.raises(physical.OwnerAuthorityRequired):
-                await physical.require_owner_authority(s, emp)
+                await physical.require_owner_authority(s, emp, proof)
         s.add(User(username="second_admin_tmp", full_name="Second Admin", password_hash="x", role_id=admin.role_id,
                    is_active=True))
         await s.flush()                                                        # never committed
         assert await physical.active_admin_count(s) == 2
         with pytest.raises(physical.OwnerAuthorityAmbiguous) as exc:
-            await physical.require_owner_authority(s, admin)
+            await physical.require_owner_authority(s, admin, proof)
         assert exc.value.details == {"active_admins": 2}
         await s.rollback()
         assert await physical.active_admin_count(s) == 1
@@ -508,6 +514,7 @@ async def test_backstops_refuse_a_stale_or_revoked_link():
 async def test_readiness_reports_owner_authority_and_no_unvalidated_text_fit_claim(client, admin_token):
     h = _h(admin_token)
     ready = await readiness(client, h)
-    assert ready["owner_authority"] == {"active_admins": 1, "unambiguous": True}
+    assert ready["owner_authority"] == {"active_admins": 1, "unambiguous": True, "identity_configured": False,
+                                        "you_are_owner": False}                  # nobody is named by default
     assert ready["environment_status"]["version_change_policy"] == "O-10 open"
     assert ready["acknowledgements"] == {"measured": physical.ACK_MEASURED, "owner_baseline": physical.ACK_OWNER_BASELINE}

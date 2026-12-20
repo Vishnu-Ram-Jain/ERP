@@ -208,7 +208,10 @@ export interface PilotOut {
   limit: number;
   requested: number;
   remaining: number;
-  status: "open" | "awaiting_inspection" | "passed";
+  /** `ended`: the acceptance ended before the pilot passed; its labels stay used. */
+  status: "open" | "awaiting_inspection" | "passed" | "ended";
+  /** Its requests whose outcome nobody has reported: they hold up every other pilot label. */
+  unresolved_requests: number[];
 }
 
 /** `GET /tag-print/physical/readiness`: derived on the server, never stored or trusted from here. */
@@ -232,7 +235,10 @@ export interface ReadinessOut {
   test_only_allowed: boolean;
   real_print_allowed: boolean;
   pilot: PilotOut | null;
-  owner_authority: { active_admins: number; unambiguous: boolean };
+  owner_authority: { active_admins: number; unambiguous: boolean; identity_configured: boolean; you_are_owner: boolean };
+  acknowledgements: Record<"measured" | "owner_baseline", string>;
+  p6_acknowledgements: Record<"full" | "limited" | "layout", string>;
+  owner_risk_decisions: Record<"O-8" | "O-9", { title: string; discrepancy: string; acknowledgement: string }>;
 }
 
 export interface VersionSummary {

@@ -29,6 +29,10 @@ then the per-label content fit for the whole batch. The request row, its label r
 together. A replay re-checks the gate (section 16) and releases the stored response only if the
 physical state it relied on is still in force. Lock order: guard, purchases, items.
 
+The print dialog (``outcomes.py``): the page may open it only after ``handover`` recorded that, once per request,
+ever. From then on the request's labels are never released again, and its items cannot be requested again before a
+person has reported what came out.
+
 Concurrency guarantees: two requests for the same item are serialised by the item locks, so the
 second always sees the first's history (and is classified ``reprint``); the partial unique index
 "one ``print`` per item" and the unique request key are the database's own final guards. A unique
@@ -52,11 +56,12 @@ from app.modules.inventory import numbering
 from app.modules.inventory import service as inventory
 from app.modules.inventory.models import Product
 from app.modules.purchases.models import Purchase, PurchaseItem
-from app.modules.tag_print import catalog, labels, physical, renderer, service
+from app.modules.tag_print import catalog, labels, outcomes, physical, renderer, service
 from app.modules.tag_print.models import (
     ACTION_PRINT, ACTION_REPRINT, KIND_LABELS, KIND_TEST, MAX_LABELS, TagPrintConfigVersion, TagPrintLog,
     TagPrintRequest,
 )
+from app.modules.tag_print.outcome_models import TagPrintHandover
 from app.rbac.models import User
 
 PERM_PRINT = "tag_print:print"
@@ -67,6 +72,7 @@ ACTION_TEST = "test"
 REASON_MAX = 200
 MAX_ATTEMPTS = 3
 
+PAGE_TOKEN_RE = re.compile(r"^[A-Za-z0-9\-]{16,64}$")
 KEY_RE = re.compile(r"^[A-Za-z0-9_\-:.]{8,128}$")    # the project's Idempotency-Key format
 
 
@@ -76,6 +82,10 @@ StaleConfigVersion = physical.StaleConfigVersion
 
 class RequestKeyReused(ConflictError):
     code = "request_key_reused"
+
+
+class AlreadyHandedOver(ConflictError):
+    code = "print_already_handed_over"
 
 
 class LabelsNotPrintable(ValidationError):
@@ -196,6 +206,13 @@ async def _replay(session: AsyncSession, key: str, req_hash: str, user: Actor, s
         return None
     if rec.user_id != user.id or rec.request_hash != req_hash:
         raise RequestKeyReused(KEY_REUSED)
+    await _check_release(session, rec, user, sig)
+    await _refuse_handed_over(session, rec)
+    return {**rec.response, "replayed": True}
+
+
+async def _check_release(session: AsyncSession, rec: TagPrintRequest, user: Actor, sig: Signals) -> None:
+    """The caller's current permission for every label, then the physical state the request relied on."""
     needed = {PERM_PRINT} if rec.kind == KIND_TEST else {NEEDS[lb["action"]] for lb in rec.response["labels"]}
     missing = sorted(code for code in needed if not _has(user, code))
     if missing:
@@ -203,7 +220,79 @@ async def _replay(session: AsyncSession, key: str, req_hash: str, user: Actor, s
             "You no longer have permission to receive this print request again. Nothing was recorded.",
             details={"missing_permissions": missing})
     await physical.replay_check(session, rec, sig.renderer, sig.env)
-    return {**rec.response, "replayed": True}
+
+
+async def _refuse_handed_over(session: AsyncSession, rec: TagPrintRequest) -> None:
+    """The labels of a request leave the server for one print dialog only."""
+    state = outcomes.state(*await outcomes.records(session, rec.id))
+    if state != outcomes.NOT_OPENED:
+        raise AlreadyHandedOver(
+            f"Request #{rec.id} was already sent to the print dialog, so it is not sent again. "
+            + ("Report what came out of the printer." if state == outcomes.AWAITING else
+               "What came out is recorded: start a new request if another label is needed.")
+            + physical.NOTHING, details={"request_id": rec.id, "state": state})
+
+
+async def _own_request(session: AsyncSession, user: User, request_id: int) -> TagPrintRequest:
+    rec = await session.get(TagPrintRequest, request_id)
+    if rec is None:
+        raise NotFoundError(f"Print request {request_id} does not exist.")
+    if rec.user_id != user.id:
+        raise PermissionDeniedError("Only the person who made this print request can print it." + physical.NOTHING)
+    return rec
+
+
+async def resume(session: AsyncSession, user: User, request_id: int, sig: Signals) -> dict:
+    """The stored labels of the caller's own request that never opened the print dialog: from any page, browser or
+    computer, without its key. The same checks as a replay; nothing is written."""
+    try:
+        await physical.acquire_guard(session, bump=False)
+        rec = await _own_request(session, user, request_id)
+        await _check_release(session, rec, Actor.of(user), sig)
+        await _refuse_handed_over(session, rec)
+        return {**rec.response, "replayed": True}
+    finally:
+        await session.rollback()
+
+
+async def handover(session: AsyncSession, user: User, request_id: int, page_token: str, sig: Signals) -> dict:
+    """Records, BEFORE the page opens the print dialog, that it is about to. Once per request, ever; everything the
+    request relied on is checked again. The page that recorded it may ask again if the answer was lost."""
+    if not PAGE_TOKEN_RE.match(page_token):
+        msg = "page_token must be 16 to 64 letters, digits or '-'."
+        raise ValidationError(msg, details={"field_errors": {"page_token": msg}})
+    try:
+        await physical.acquire_guard(session, bump=False)
+        rec = await _own_request(session, user, request_id)
+        await _check_release(session, rec, Actor.of(user), sig)
+        done, outcome = await outcomes.records(session, rec.id)
+        if outcome is not None or (done is not None and done.page_token != page_token):
+            await _refuse_handed_over(session, rec)
+        if done is None:
+            done = TagPrintHandover(request_id=rec.id, page_token=page_token, handed_over_by_user_id=user.id,
+                                    handed_over_at=_now())
+            session.add(done)
+        out = {"request_id": rec.id, "state": outcomes.AWAITING, "handed_over_at": done.handed_over_at}
+        await session.commit()
+        return out
+    except Exception:
+        await session.rollback()
+        raise
+
+
+async def request_status(session: AsyncSession, user: User, key: str | None) -> dict:
+    """Read-only: what became of the caller's own earlier request with this key. A reloaded page asks this
+    instead of guessing. ``recorded: false`` may still change (the request may be on its way), so the page keeps
+    the key and sends the same one again: the key, not this answer, prevents a second request."""
+    rec = (await session.execute(select(TagPrintRequest).where(TagPrintRequest.request_key == check_key(key)))
+           ).scalar_one_or_none()
+    if rec is None:
+        return {"recorded": False}
+    if rec.user_id != user.id:
+        raise RequestKeyReused(KEY_REUSED)
+    return {"recorded": True, "request_id": rec.id, "kind": rec.kind, "requested_at": rec.requested_at,
+            "label_count": rec.label_count, "config_version": rec.config_version,
+            "state": outcomes.state(*await outcomes.records(session, rec.id))}
 
 
 async def _next_request_id(session: AsyncSession) -> int:
@@ -297,6 +386,7 @@ async def request_labels(session: AsyncSession, user: User, key: str | None, *, 
             raise LabelsNotPrintable(
                 "Cannot print: " + " ".join(r["reason"] for r in refused) + " Nothing was recorded.",
                 details={"labels": refused})
+        await outcomes.refuse_open_items(session, ids)
 
         printed_before = set((await session.execute(
             select(TagPrintLog.product_id).where(TagPrintLog.product_id.in_(ids)).distinct())).scalars())
@@ -354,6 +444,7 @@ async def request_test(session: AsyncSession, user: User, key: str | None, *,
         ready = await physical.gate(session, config_version=config_version, real_labels=0,
                                     renderer_token=sig.renderer, env=sig.env)
         row, cfg = ready.row, ready.cfg
+        await outcomes.refuse_open_test(session)
         clash = (await session.execute(select(Product.id).where(
             func.lower(func.trim(Product.tag_number)) == labels.TEST_LABEL_ID.lower()).limit(1))).first()
         if clash is not None:
@@ -525,6 +616,7 @@ async def get_request(session: AsyncSession, request_id: int) -> dict:
     if r is None:
         raise NotFoundError(f"Print request {request_id} does not exist.")
     names = await service.user_names(session, {r.user_id})
+    handed_over, outcome = await outcomes.records(session, r.id)
     if r.kind == KIND_TEST:
         items = [{**lb, "current_status": None} for lb in r.response["labels"]]
     else:
@@ -539,7 +631,8 @@ async def get_request(session: AsyncSession, request_id: int) -> dict:
     return {"request_id": r.id, "kind": r.kind, "requested_at": r.requested_at, "user_id": r.user_id,
             "user_name": names.get(r.user_id), "config_version": r.config_version, "config_sha256": r.config_sha256,
             "reason": r.reason, "label_count": r.label_count, "test_only": r.kind == KIND_TEST,
-            "layout": r.response["layout"], "labels": items}
+            "layout": r.response["layout"], "labels": items, "state": outcomes.state(handed_over, outcome),
+            "handed_over_at": handed_over.handed_over_at if handed_over else None, "outcome": outcomes.outcome_out(outcome)}
 
 
 async def list_log(session: AsyncSession, *, page: int, page_size: int, tag_number: str | None,

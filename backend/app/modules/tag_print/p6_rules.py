@@ -550,6 +550,12 @@ def open_items(checklist: list[dict]) -> list[dict]:
 # ---------------------------------------------------------------------------------------------
 # The pilot labels of a limited acceptance (20.5.1)
 # ---------------------------------------------------------------------------------------------
+def widest_fields(values: dict, cfg) -> list[str]:
+    """The two longest printed texts of a label: their printed widths must be measured."""
+    boxes = {k: getattr(cfg.template.fields, k) for k in values if k != "qr_code"}
+    return sorted(boxes, key=lambda k: -(predicted_width(boxes[k], values[k])[1] or 0))[:2]
+
+
 def check_pilot_label(row: dict, tag_number: str, values: dict, cfg) -> tuple[list[str], dict]:
     """One inspected real label. A ``pass`` is refused unless its measurements prove it; the server never turns it
     into a ``fail`` by itself, because a failed label ends the acceptance: the inspector must say so."""
@@ -564,7 +570,6 @@ def check_pilot_label(row: dict, tag_number: str, values: dict, cfg) -> tuple[li
     if "₹" in values.get("mrp", ""):
         m.true("rupee_rendered")
     boxes = {k: getattr(cfg.template.fields, k) for k in values if k != "qr_code"}
-    longest = sorted(boxes, key=lambda k: -(predicted_width(boxes[k], values[k])[1] or 0))[:2]
     checks = []
     for r in m.rows("widths"):
         key, measured = r.text("field"), r.number("measured_mm", low=0.1)
@@ -574,6 +579,6 @@ def check_pilot_label(row: dict, tag_number: str, values: dict, cfg) -> tuple[li
         elif key is not None and (compared := _compare_width(r, key, boxes[key], values[key], measured)) is not None:
             checks.append(compared)
     m.missing += [f"the printed width of '{key}' (one of its two longest texts) is not recorded"
-                  for key in longest if key not in {c["field"] for c in checks}]
+                  for key in widest_fields(values, cfg) if key not in {c["field"] for c in checks}]
     m.done()
     return [p + "." for p in m.missing + m.failed], {"widths": checks}

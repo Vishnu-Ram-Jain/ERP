@@ -22,15 +22,17 @@ from decimal import Decimal
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import event, func, select, text
+from sqlalchemy import event, func, or_, select, text
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
 from app.core.database import AsyncSessionLocal, engine
 from app.core.exceptions import is_lock_timeout
 from app.modules.inventory import service as inv
 from app.modules.sales import service as sales_service
-from app.modules.tag_print import catalog, labels, printing
+from app.modules.tag_print import catalog, labels, outcomes, physical, printing
 from app.modules.tag_print.models import TagPrintLog, TagPrintRequest
+from app.modules.tag_print.outcome_models import TagPrintHandover, TagPrintOutcome
+from app.modules.tag_print.physical_models import TagPrintPhysicalAcceptance, TagPrintRequestPhysical
 from tests._nontag import nontag_refs
 from tests.test_purchase_transaction_type import _ctx, _h
 from tests.test_sales import bill, cancel, customer, piece_piece, saved, weight_pieces
@@ -89,11 +91,51 @@ async def _default_template(client, h, shop="SMJ") -> int:
     return version
 
 
-def _post(client, h, ids, version, *, key=None, reason=None):
+async def settle(*, products=None, keep_key=None) -> None:
+    """Throw-away test database only: every open request "came out", written directly, as if a person had reported it.
+    ``products``: only the requests that hold one of them, and every open pilot request. A request whose acceptance
+    ended before its dialog opened is closed as not printed: the database refuses a handover for it."""
+    limited = select(TagPrintPhysicalAcceptance.id).where(TagPrintPhysicalAcceptance.scope == "limited")
+
+    def open_requests():
+        q = outcomes._open()
+        if products is not None:
+            q = q.where(or_(TagPrintRequestPhysical.acceptance_id.in_(limited), TagPrintRequest.id.in_(
+                select(TagPrintLog.request_id).where(TagPrintLog.product_id.in_(products)))))
+        return q.where(TagPrintRequest.request_key != keep_key) if keep_key is not None else q
+    async with AsyncSessionLocal() as s:
+        if not (await s.execute(open_requests())).scalars().all():
+            return
+        await s.rollback()
+        await physical.acquire_guard(s, bump=False)          # callers may run at the same time
+        for rec in (await s.execute(open_requests())).scalars().all():
+            rid, n, at = rec.id, rec.label_count, rec.requested_at
+            opened = await s.get(TagPrintHandover, rid) is not None
+            if not opened:
+                try:
+                    async with s.begin_nested():
+                        s.add(TagPrintHandover(request_id=rid, page_token="test-fixture-token", handed_over_by_user_id=1,
+                                               handed_over_at=at))
+                    opened = True
+                except IntegrityError:
+                    pass
+            s.add(TagPrintOutcome(request_id=rid, dialog_opened=opened, results=[{"test_fixture": True}],
+                                  printed_count=n if opened else 0, not_printed_count=0 if opened else n, unknown_count=0,
+                                  reason=None if opened else "Closed by the test fixture",
+                                  reported_by_user_id=1, reporter_snapshot={"test_fixture": True}, reported_at=at))
+            await s.flush()
+        await s.commit()
+
+
+async def _post(client, h, ids, version, *, key=None, reason=None, settled=True):
+    """``settled``: the earlier requests for these items, and every open pilot request, were reported as printed
+    first (``test_tag_print_outcomes.py`` tests what happens when they were not)."""
+    if settled:
+        await settle(products=ids, keep_key=key)
     body = {"config_version": version, "product_ids": ids}
     if reason is not None:
         body["reason"] = reason
-    return client.post(f"{URL}/requests", headers={**h, **PRINT_HEADERS, "Idempotency-Key": key or _key()}, json=body)
+    return await client.post(f"{URL}/requests", headers={**h, **PRINT_HEADERS, "Idempotency-Key": key or _key()}, json=body)
 
 
 def _post_test(client, h, version, *, key=None):
@@ -859,14 +901,17 @@ async def test_purchase_cancellation_and_print_are_serialised(client, admin_toke
     assert (await _product(w)).status == "reversed"
 
 
-async def test_two_first_prints_racing_give_one_print_and_one_reprint(client, admin_token, print_gate):
+async def test_two_first_prints_racing_record_one_print_until_its_outcome_is_known(client, admin_token, print_gate):
     h = _h(admin_token)
     version = await _configure(client, h)
     [w] = await _weight(client, h)
     ra, rb, b_early = await print_gate.race(_post(client, h, [w], version), _post(client, h, [w], version))
     assert not b_early
-    assert ra.json()["labels"][0]["action"] == "print" and rb.json()["labels"][0]["action"] == "reprint"
-    assert [a for a, _ in await _log_rows(w)] == ["print", "reprint"]
+    assert ra.json()["labels"][0]["action"] == "print"
+    assert (rb.status_code, rb.json()["code"]) == (409, "print_outcome_unresolved"), rb.text
+    assert [a for a, _ in await _log_rows(w)] == ["print"]
+    again = await _ok(await _post(client, h, [w], version))                    # reported: a new, deliberate request
+    assert again["labels"][0]["action"] == "reprint" and [a for a, _ in await _log_rows(w)] == ["print", "reprint"]
 
 
 async def test_a_racing_first_print_without_reprint_permission_is_refused(client, admin_token, print_gate):
@@ -877,8 +922,9 @@ async def test_a_racing_first_print_without_reprint_permission_is_refused(client
     before = await _counts()
     ra, rb, b_early = await print_gate.race(_post(client, h, [w], version), _post(client, print_only, [w], version))
     assert not b_early
-    assert ra.status_code == 201 and rb.status_code == 403, rb.text
-    assert rb.json()["details"]["labels"][0]["action"] == "reprint"
+    assert ra.status_code == 201 and rb.status_code == 409, rb.text
+    r = await _post(client, print_only, [w], version)                          # the outcome is known now
+    assert r.status_code == 403 and r.json()["details"]["labels"][0]["action"] == "reprint"
     assert await _counts() == (before[0] + 1, before[1] + 1)
 
 
@@ -991,8 +1037,8 @@ async def test_printing_changes_nothing_else_and_writes_no_general_audit_entry(c
     snap = await _snapshot()
     k = _key()
     await _ok(await _post(client, h, [a, b], version, key=k))                  # print
-    await _ok(await _post(client, h, [a], version))                            # reprint
     await _ok(await _post(client, h, [a, b], version, key=k), status=200)      # replay
+    await _ok(await _post(client, h, [a], version))                            # reprint
     await _ok(await _post_test(client, h, version))                            # test label
     assert (await _post(client, h, [a], version - 1)).status_code == 409       # refused
     assert await _snapshot() == snap      # items, purchases, sales, counter, versions, Bill Print, audit_logs
@@ -1234,3 +1280,30 @@ async def test_an_item_created_after_the_first_read_is_locked_before_its_check(c
     assert created == [future]
     assert calls == [("Product", a), ("Product", future)]
     assert [(lb["product_id"], lb["action"]) for lb in body["labels"]] == [(a, "print"), (future, "print")]
+
+
+@pytest.mark.asyncio
+async def test_a_reloaded_page_can_ask_what_became_of_its_request(client, admin_token):
+    """E2: read-only, the caller's own requests only; a retry with the same key then replays."""
+    h = _h(admin_token)
+    version = await _configure(client, h)
+    [w] = await _weight(client, h)
+    _uid, eh = await _employee(client, h, [PRINT])
+    k = _key()
+
+    async def ask(headers, key=k):
+        return await client.get(f"{URL}/requests/status", headers={**headers, "Idempotency-Key": key})
+    assert (await ask(eh)).json() == {"recorded": False}
+    done = await _ok(await _post(client, eh, [w], version, key=k))
+    counts = await _counts()
+    r = await ask(eh)
+    assert r.status_code == 200 and {f: r.json()[f] for f in ("recorded", "request_id", "kind", "label_count", "config_version")} == {
+        "recorded": True, "request_id": done["request_id"], "kind": "labels", "label_count": 1, "config_version": version}
+    other = await ask(h)                                                        # not even to the Admin
+    assert other.status_code == 409 and other.json()["code"] == "request_key_reused" and not other.json()["details"]
+    assert (await client.get(f"{URL}/requests/status", headers=eh)).status_code == 422                      # no key
+    _uid, nobody = await _employee(client, h, ["tag_print_log:read"])
+    assert (await ask(nobody)).status_code == 403
+    replay = await _post(client, eh, [w], version, key=k)
+    assert replay.status_code == 200 and replay.json()["request_id"] == done["request_id"]
+    assert await _counts() == counts

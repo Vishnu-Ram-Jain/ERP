@@ -15,19 +15,21 @@ import { FieldEditor } from "./FieldEditor";
 import { LayoutEditor, LayoutLegend, type EditorView } from "./LayoutEditor";
 import { assignToPosition, defaultsInPositions, fillPosition, labelIssues, occupants, positionErrors } from "./layoutPositions";
 import { approvalOf, PhysicalLocked, ReadinessPanel } from "./PhysicalPanels";
+import { MarginsCard, PrinterCard } from "./SettingsCards";
 import { labelFrame, qrModules } from "./PhysicalLabel";
 import { ensureLabelFonts, type FontStatus } from "./labelFonts";
 import { previewUrl } from "./printFlow";
 import type { RendererManifest } from "./printTypes";
 import { itemLabel, reasonText, sampleLabel, SAMPLE_BADGE } from "./previewValues";
 import { TagLabel } from "./TagLabel";
-import { FIELD_KEYS, LAYOUT_KEYS, type FieldKey, type PreviewOut, type QrField, type TagPrintConfig } from "./types";
+import { FIELD_KEYS, LAYOUT_KEYS, type FieldKey, type PreviewOut, type QrField, type TagPrintConfig, type TagPrintConfigOut } from "./types";
 
 const EMPTY_ERRORS: MappedErrors = { byField: {}, general: [] };
 const PLACEMENT_BLOCKERS = new Set(["text_box_too_small", "qr_module_too_small", "qr_not_square", "fields_overlap", "box_in_keepout", "position_invalid"]);
 
 /** /settings/tag-print: the Tag Print Configuration (tag_print_settings:manage), with the numbered
- *  field-position editor. The physical settings are locked here (shown, never edited). */
+ *  field-position editor, the margins (owner approval) and the printer settings. The tag's
+ *  physical dimensions are locked (shown, never edited). */
 export function TagPrintConfigPage() {
   const { can } = useAuth();
   const allowed = can("tag_print_settings:manage");
@@ -110,6 +112,10 @@ export function TagPrintConfigPage() {
   const candidates = LAYOUT_KEYS.filter((k) => editor.physical.layout[k] !== null && approvalOf(editor.physical.layout[k]) === "candidate");
   const editorReady = Boolean(frame?.derived && manifest && positions?.slots);
 
+  // The margins and printer forms save the latest saved version with their own change only.
+  const formsLocked = canSave ? "Save or discard the layout changes first." : null;
+  const savedElsewhere = (out: TagPrintConfigOut) => { setEditor(clone(out.config)); setServerErrors(EMPTY_ERRORS); };
+
   function assign(k: FieldKey, n: number) {
     const r = assignToPosition(editor!, k, n, positions, labels);
     if (r.error !== null) { message.error(r.error); return; }
@@ -180,7 +186,7 @@ export function TagPrintConfigPage() {
       content: (
         <div>
           <p>This resets, in the editor: which fields are shown, which numbered position each field is in and its placement, captions, fonts, styling, alignment and rotation (the Design v5 defaults).</p>
-          <p>This keeps: the Shop Code text and every physical setting (the tag stock, the line and its keep-out band, the margins and the printer).</p>
+          <p>This keeps: the Shop Code text and every physical setting (the tag stock, the margins and the printer).</p>
           <p>Nothing is saved until you click Save Settings. Discard Changes undoes this.</p>
         </div>
       ),
@@ -361,6 +367,8 @@ export function TagPrintConfigPage() {
         <Col xs={24} xl={11}>
           <ReadinessPanel readiness={readiness.data} loading={readiness.isLoading}
             error={readiness.isError ? errorMessage(readiness.error) : null} />
+          <MarginsCard data={data} readiness={readiness.data} locked={formsLocked} onSaved={savedElsewhere} />
+          <PrinterCard data={data} readiness={readiness.data} locked={formsLocked} onSaved={savedElsewhere} />
           <PhysicalLocked physical={editor.physical} legacy={data.legacy_physical_v1} />
         </Col>
       </Row>

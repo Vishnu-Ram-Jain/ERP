@@ -3,13 +3,15 @@ append-only, audited action:
 
 1. a **test run** that passed on the current layout (``record_test_run``);
 2. the **owner risk records** it needs (``record_risk``): O-9 for a limited run, O-8 while the printer manual's
-   dimension b is not clarified. Only the owner (the single active Admin) can record them;
+   dimension b is not clarified. Only the owner in person can record them (``owner.py``);
 3. the **acceptance** (``accept``), with the evidence: the only record that allows real printing;
 4. under a limited acceptance, the **pilot**: ``physical.gate`` refuses real labels beyond the first 20 until the
    owner has recorded their inspection (``record_verification``). One failed label ends the acceptance.
 
-An O-9 record serves ONE acceptance, and the test labels of a failed pilot's layout must be printed again, so
-revoking and accepting anew never yields 20 more labels without a new decision of the owner.
+**A new pilot needs a new validation and a new decision of the owner.** However an acceptance ended (failed pilot, a
+label that did not come out, withdrawal, a withdrawn risk record), another one needs a full run on TEST ONLY labels
+printed AFTER that end. A run supports one acceptance (the database enforces it too) and an O-9 record serves one. The
+used labels of every ended pilot stay counted in its history.
 
 A run records what was tested on paper. The server reads the run's TEST ONLY requests and takes the
 fingerprints, the layout and the configuration from THEIR link rows, checks every recorded number
@@ -19,13 +21,14 @@ fingerprints, the layout and the configuration from THEIR link rows, checks ever
 """
 import datetime as dt
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit.service import record_audit
 from app.core.exceptions import ConflictError, NotFoundError, ValidationError
 from app.modules.tag_print import catalog, fingerprints, p6_rules, physical, service
 from app.modules.tag_print.models import KIND_TEST, TagPrintLog, TagPrintRequest
+from app.modules.tag_print.owner import OwnerProof
 from app.modules.tag_print.physical_models import (
     RUN_FULL, RUN_SPOT, TagPrintOwnerRiskAcceptance, TagPrintPhysicalAcceptance, TagPrintPhysicalRevocation,
     TagPrintPhysicalTestRun, TagPrintPostAcceptanceVerification, TagPrintRequestPhysical,
@@ -209,8 +212,38 @@ async def _current(session: AsyncSession, config_version: int, f2: str) -> physi
     return r
 
 
+async def _last_end(session: AsyncSession) -> int | None:
+    """The guard generation at which the latest acceptance ended, whatever its layout: revoked (a withdrawal, a failed
+    pilot or a label that did not come out) or a risk record it relied on was withdrawn."""
+    used = {i for ids in (await session.execute(select(TagPrintPhysicalAcceptance.risk_acceptance_ids))).scalars()
+            for i in ids or []}
+    rows = (await session.execute(select(
+        TagPrintPhysicalRevocation.acceptance_id, TagPrintPhysicalRevocation.risk_acceptance_id,
+        TagPrintPhysicalRevocation.guard_generation))).all()
+    return max((g for acceptance, risk, g in rows if acceptance is not None or risk in used), default=None)
+
+
+async def _spent(session: AsyncSession, runs: list[TagPrintPhysicalTestRun]) -> dict[int, str]:
+    """The runs that are no fresh validation any more, and why."""
+    used = set((await session.execute(select(TagPrintPhysicalAcceptance.test_run_id))).scalars())
+    ended_at = await _last_end(session)
+    wanted = {i for r in runs for i in r.test_request_ids}
+    printed_at = dict((await session.execute(select(
+        TagPrintRequestPhysical.request_id, TagPrintRequestPhysical.guard_generation)
+        .where(TagPrintRequestPhysical.request_id.in_(wanted)))).tuples().all())
+
+    def why(run: TagPrintPhysicalTestRun) -> str | None:
+        if run.id in used:
+            return "run_used"
+        if ended_at is not None and any(printed_at.get(i, -1) < ended_at for i in run.test_request_ids or [0]):
+            return "printed_before_end"
+        return None
+    return {r.id: w for r in runs if (w := why(r)) is not None}
+
+
 async def _passed_run(session: AsyncSession, run_id: int, r: physical.Readiness) -> TagPrintPhysicalTestRun:
-    """A full run that passed on the current layout and lineage, with no failed pilot since its labels."""
+    """A full run that passed on the current layout and lineage, never used for an acceptance, with test labels
+    printed after every earlier acceptance ended."""
     run = await session.get(TagPrintPhysicalTestRun, run_id)
     if run is None:
         raise NotFoundError(f"Test run {run_id} does not exist.")
@@ -221,25 +254,20 @@ async def _passed_run(session: AsyncSession, run_id: int, r: physical.Readiness)
     if run.kind != RUN_FULL or run.outcome not in ("passed_full", "passed_limited"):
         raise RunNotPassed(f"Test run {run.id} cannot support an acceptance: it is {run.kind}, {run.outcome}."
                            + physical.NOTHING, details={"kind": run.kind, "outcome": run.outcome})
-    failed_at = (await session.execute(
-        select(func.max(TagPrintPostAcceptanceVerification.guard_generation))
-        .join(TagPrintPhysicalAcceptance,
-              TagPrintPhysicalAcceptance.id == TagPrintPostAcceptanceVerification.acceptance_id)
-        .where(TagPrintPostAcceptanceVerification.outcome == "failed", TagPrintPhysicalAcceptance.f2 == run.f2)
-    )).scalar_one()
-    if failed_at is not None:
-        oldest = (await session.execute(select(func.min(TagPrintRequestPhysical.guard_generation)).where(
-            TagPrintRequestPhysical.request_id.in_(run.test_request_ids)))).scalar_one_or_none()
-        if oldest is None or oldest < failed_at:
-            raise RunNotPassed("A pilot failed with this layout after these test labels were printed. A new full run "
-                               "with new TEST ONLY labels is needed." + physical.NOTHING,
-                               details={"pilot_failed": True})
+    why = (await _spent(session, [run])).get(run.id)
+    if why == "run_used":
+        raise RunNotPassed(f"Test run {run.id} already supported an acceptance. A new acceptance needs a new full run with "
+                           "new TEST ONLY labels." + physical.NOTHING, details={why: True})
+    if why is not None:
+        raise RunNotPassed("An acceptance ended after these test labels were printed. A new full run with new TEST "
+                           "ONLY labels is needed." + physical.NOTHING, details={why: True})
     return run
 
 
-def _identity(user: User) -> dict:
-    return {"user_id": user.id, "username": user.username, "full_name": user.full_name, "role_name": user.role.name,
-            "is_superuser": user.is_superuser}
+def _identity(user: User, proof: OwnerProof | None = None) -> dict:
+    out = {"user_id": user.id, "username": user.username, "full_name": user.full_name, "role_name": user.role.name,
+           "is_superuser": user.is_superuser}
+    return out if proof is None else {**out, "verified_by": "owner_passphrase", "owner_key_id": proof.key_id}
 
 
 def _rationale(raw: str | None, field: str) -> str:
@@ -282,11 +310,11 @@ async def _usable_risks(session: AsyncSession, decision_ref: str, scope: dict) -
     return {x.id for x in rows if x.scope == scope and x.id not in spent}
 
 
-async def record_risk(session: AsyncSession, user: User, *, decision_ref: str, config_version: int, f2: str,
+async def record_risk(session: AsyncSession, user: User, proof: OwnerProof | None, *, decision_ref: str, config_version: int, f2: str,
                       test_run_id: int, rationale: str, acknowledgement: str) -> dict:
     try:
         generation = await physical.acquire_guard(session, bump=True)
-        await physical.require_owner_authority(session, user)
+        await physical.require_owner_authority(session, user, proof)
         decision = p6_rules.OWNER_RISK_ACCEPTANCES.get(decision_ref)
         if decision is None:
             raise OwnerDecisionNotApproved(f"Decision {decision_ref} is not approved for use in the application.")
@@ -310,7 +338,7 @@ async def record_risk(session: AsyncSession, user: User, *, decision_ref: str, c
             decision_ref=decision_ref, scope=scope, discrepancy=discrepancy,
             evidence={"test_run_id": run.id, "items": items}, rationale=_rationale(rationale, "rationale"),
             acknowledgement=_acknowledged(acknowledgement, decision["acknowledgement"], "acknowledgement"),
-            approved_by_user_id=user.id, approver_snapshot=_identity(user), approved_at=physical._now(),
+            approved_by_user_id=user.id, approver_snapshot=_identity(user, proof), approved_at=physical._now(),
             guard_generation=generation)
         session.add(risk)
         await session.flush()
@@ -352,7 +380,7 @@ async def revoke_risk(session: AsyncSession, user: User, risk_id: int, reason: s
     reason = physical._reason(reason)
     try:
         generation = await physical.acquire_guard(session, bump=True)
-        await physical.require_owner_authority(session, user)
+        await physical.require_sole_admin(session, user)
         risk = await session.get(TagPrintOwnerRiskAcceptance, risk_id)
         if risk is None:
             raise NotFoundError(f"Owner risk record {risk_id} does not exist.")
@@ -399,7 +427,7 @@ async def _check_risks(session: AsyncSession, r: physical.Readiness, run: TagPri
             details={"needed": needed, "missing": missing, "not_usable": sorted(left)})
 
 
-async def accept(session: AsyncSession, user: User, *, config_version: int, f2: str, test_run_id: int, evidence: dict,
+async def accept(session: AsyncSession, user: User, proof: OwnerProof | None, *, config_version: int, f2: str, test_run_id: int, evidence: dict,
                  manufacturer_clarification: dict | None, acknowledgement: str, layout_acknowledgement: str,
                  risk_acceptance_ids: list[int]) -> tuple[dict, bool]:
     """P6. Returns (acceptance, created); created is False when one is already active for this layout."""
@@ -412,7 +440,7 @@ async def accept(session: AsyncSession, user: User, *, config_version: int, f2: 
             return out, False
         run = await _passed_run(session, test_run_id, r)
         if manufacturer_clarification is not None:            # stands in for O-8, so it needs the same authority
-            await physical.require_owner_authority(session, user)
+            await physical.require_owner_authority(session, user, proof)
         missing = _missing_evidence(r, run, evidence)
         if missing:
             raise EvidenceIncomplete("The acceptance cannot be recorded: " + "; ".join(missing) + "."
@@ -442,7 +470,8 @@ async def accept(session: AsyncSession, user: User, *, config_version: int, f2: 
                 "id": "U10", "operational": "operationally compatible on this unit",
                 "manufacturer": "clarified by TVS-E" if manufacturer_clarification else
                                 "manufacturer specification discrepancy unresolved; owner risk accepted (O-8)",
-                "clarification": manufacturer_clarification, "test_run_id": run.id}],
+                "clarification": manufacturer_clarification, "test_run_id": run.id,
+                "clarification_recorded_by": _identity(user, proof) if manufacturer_clarification else None}],
             evidence=evidence, acknowledgement=ack, layout_acknowledgement=layout_ack, accepted_by_user_id=user.id,
             accepted_at=physical._now(), guard_generation=generation)
         session.add(a)
@@ -459,8 +488,11 @@ async def accept(session: AsyncSession, user: User, *, config_version: int, f2: 
 
 def acceptance_out(a: TagPrintPhysicalAcceptance, status: str, pilot: physical.Pilot | None) -> dict:
     """``status``: active, revoked, risk_revoked or not_current (another layout or confirmation is saved now)."""
+    if pilot is not None:
+        pilot = pilot.out() | ({"status": "ended", "remaining": 0}
+                               if status in ("revoked", "risk_revoked") and not pilot.passed else {})
     return {"id": a.id, "status": status, "scope": a.scope, "limitation": a.limitation,
-            "pilot": pilot.out() if pilot else None, "confirmation_id": a.confirmation_id, "lineage_id": a.lineage_id,
+            "pilot": pilot, "confirmation_id": a.confirmation_id, "lineage_id": a.lineage_id,
             "test_run_id": a.test_run_id, "config_version": a.config_version,
             "accepted_config_version": a.accepted_config_version, "f2": a.f2, "renderer_version": a.renderer_version,
             "environment": a.environment, "printer_settings": a.accepted_printer_settings,
@@ -509,6 +541,21 @@ async def _pilot_labels(session: AsyncSession, acceptance_id: int) -> dict[tuple
     return {(log.request_id, log.product_id): (log, version) for log, version in rows}
 
 
+async def pilot_labels_out(session: AsyncSession, acceptance_id: int) -> dict:
+    """What the inspection form needs, read-only. The server's predicted widths are not sent: the inspector
+    measures first, and the server compares."""
+    a = await _acceptance(session, acceptance_id)
+    pilot, configs, out = await physical.pilot_of(session, a), {}, []
+    for log, version in (await _pilot_labels(session, a.id)).values() if pilot else ():
+        if version not in configs:
+            configs[version] = catalog.parse((await service.get_version(session, version)).config)
+        values = log.printed_values["values"]
+        out.append({"request_id": log.request_id, "product_id": log.product_id, "tag_number": log.tag_number,
+                    "values": values, "measure_widths": p6_rules.widest_fields(values, configs[version]),
+                    "rupee": "₹" in values.get("mrp", "")})
+    return {"acceptance_id": a.id, "pilot": pilot.out() if pilot else None, "labels": out}
+
+
 async def _inspected(session: AsyncSession, results: list[dict], printed: dict) -> list[dict]:
     """The inspected labels with what the server derived; refused when a pass is not proven."""
     now, configs, stored, refused = physical._now(), {}, [], {}
@@ -531,13 +578,13 @@ async def _inspected(session: AsyncSession, results: list[dict], printed: dict) 
     return stored
 
 
-async def record_verification(session: AsyncSession, user: User, acceptance_id: int, *, results: list[dict],
+async def record_verification(session: AsyncSession, user: User, proof: OwnerProof | None, acceptance_id: int, *, results: list[dict],
                               root_cause: str | None) -> dict:
     """The owner's record of the pilot. All 20 labels pass: the limit ends, the acceptance stays limited. Any label
     fails: the acceptance is revoked in the same transaction (a failure may be recorded before 20 are printed)."""
     try:
         generation = await physical.acquire_guard(session, bump=True)
-        await physical.require_owner_authority(session, user)
+        await physical.require_owner_authority(session, user, proof)
         a = await _acceptance(session, acceptance_id)
         pilot = await physical.pilot_of(session, a)
         if pilot is None:
@@ -555,6 +602,9 @@ async def record_verification(session: AsyncSession, user: User, acceptance_id: 
         stored = await _inspected(session, results, printed)
         failed = [x["tag_number"] for x in stored if x["result"] == "fail"]
         missing = [log.tag_number for k, (log, _) in printed.items() if k not in given]
+        if not failed and pilot.unresolved:                  # a failure may be recorded at any time
+            raise physical.PrintOutcomeUnresolved(physical.pilot_unresolved(pilot) + physical.NOTHING,
+                                                  details={"request_ids": pilot.unresolved, "pilot": True})
         if not failed and (len(printed) < p6_rules.PILOT_LABELS or missing):
             raise PilotInspectionInvalid(
                 f"The pilot passes only when all {p6_rules.PILOT_LABELS} labels are printed and inspected. Printed: "
@@ -563,7 +613,7 @@ async def record_verification(session: AsyncSession, user: User, acceptance_id: 
         v = TagPrintPostAcceptanceVerification(
             acceptance_id=a.id, results=stored, outcome="failed" if failed else "passed",
             root_cause=_rationale(root_cause, "root_cause") if failed else None, recorded_by_user_id=user.id,
-            recorder_snapshot=_identity(user), recorded_at=physical._now(), guard_generation=generation)
+            recorder_snapshot=_identity(user, proof), recorded_at=physical._now(), guard_generation=generation)
         session.add(v)
         await session.flush()
         # 20.5.1: no label of a failed pilot is released, inspected or not.
@@ -603,8 +653,10 @@ async def history_out(session: AsyncSession) -> dict:
             return "risk_revoked"
         return "active" if current.acceptance is not None and current.acceptance.id == a.id else "not_current"
 
+    runs = await newest(TagPrintPhysicalTestRun)
+    spent = await _spent(session, runs)
     return {**await physical.history_out(session),
-            "test_runs": [run_out(x, current) for x in await newest(TagPrintPhysicalTestRun)],
+            "test_runs": [{**run_out(x, current), "spent": x.id in spent} for x in runs],
             "owner_risk_acceptances": [{**risk_out(x), "status": "revoked" if x.id in revoked_risks else "recorded"}
                                        for x in await newest(TagPrintOwnerRiskAcceptance)],
             "acceptances": [acceptance_out(x, status(x), await physical.pilot_of(session, x))

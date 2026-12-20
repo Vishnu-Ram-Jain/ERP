@@ -75,9 +75,9 @@ class LayoutApprovalOwnerOnly(ValidationError):
 
 
 async def check_layout_approval(session: AsyncSession, previous: dict | None, cfg: catalog.TagPrintConfigV2,
-                                actor: int) -> None:
+                                actor: int, proof) -> list[str]:
     """A layout choice saved as ``owner_approved`` that is new or changed (value, rationale or
-    approval) needs the designated owner (``physical.require_owner_authority``)."""
+    approval) needs the owner in person (``physical.require_owner_authority``). Returns those choices."""
     from app.modules.tag_print import physical
     from app.modules.tag_print.physical_schema import PhysicalV2
     before = {}
@@ -92,14 +92,15 @@ async def check_layout_approval(session: AsyncSession, previous: dict | None, cf
                 and _core(old) == _core(choice.model_dump(mode="json") | {"approval": "owner_approved"})):
             changed.append(key)
     if not changed:
-        return
+        return []
     user = await session.get(User, actor)
     try:
-        await physical.require_owner_authority(session, user)
-    except (physical.OwnerAuthorityRequired, physical.OwnerAuthorityAmbiguous) as exc:
+        await physical.require_owner_authority(session, user, proof)
+    except (physical.OwnerAuthorityRequired, physical.OwnerAuthorityAmbiguous, physical.OwnerVerificationRequired) as exc:
         msg = (f"Only the shop owner can approve layout choices ({', '.join(changed)}): {exc} "
                "Save them as candidates instead. Nothing was saved.")
         raise LayoutApprovalOwnerOnly(msg, details={"field_errors": {f"physical.layout.{k}": msg for k in changed}}) from exc
+    return changed
 
 
 @dataclass
@@ -184,7 +185,8 @@ def stamp(cfg: catalog.TagPrintConfigV2, previous: dict | None, actor: int, now:
             setattr(obj, f"{kind}_at", old.get(f"{kind}_at") if same else now)
 
 
-async def save(session: AsyncSession, raw_config, *, base_version: int, actor: int) -> TagPrintConfigVersion:
+async def save(session: AsyncSession, raw_config, *, base_version: int, actor: int,
+               proof=None) -> TagPrintConfigVersion:
     """Validate and store a new version; commits. 422 on invalid settings (nothing saved),
     409 ``config_version_conflict`` when ``base_version`` is not the latest version."""
     from app.modules.tag_print import geometry, physical      # physical imports this module
@@ -197,7 +199,7 @@ async def save(session: AsyncSession, raw_config, *, base_version: int, actor: i
         if base_version != current_version:
             raise ConfigVersionConflict(CONFLICT_MESSAGE, details={"current_version": current_version})
         check_geometry_lock(as_v2(previous), cfg)
-        await check_layout_approval(session, as_v2(previous), cfg, actor)
+        approved = await check_layout_approval(session, as_v2(previous), cfg, actor, proof)
         eff = await physical.effective_limits(session, cfg.physical.printer)
         errors, _ = geometry.save_check(cfg.physical, eff, cfg.template)
         if errors:
@@ -226,7 +228,8 @@ async def save(session: AsyncSession, raw_config, *, base_version: int, actor: i
         session, actor_user_id=actor, action=AUDIT_ACTION, entity_type=ENTITY, entity_id=row.version,
         before=None if previous is None else {"version": previous.version, "config": previous.config,
                                               "config_sha256": previous.config_sha256},
-        after={"version": row.version, "config": stored, "config_sha256": row.config_sha256})
+        after={"version": row.version, "config": stored, "config_sha256": row.config_sha256,
+               **({"owner_approved": approved, "owner_key_id": proof.key_id} if approved else {})})
     after = await physical.evaluate(session)
     lost = [what for what, was, now in (("p0", before.confirmation, after.confirmation),
                                         ("p6", before.acceptance, after.acceptance)) if was is not None and now is None]

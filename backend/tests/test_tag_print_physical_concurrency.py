@@ -230,8 +230,8 @@ async def test_the_guard_is_the_first_statement_of_every_gated_transaction(clien
     lock = "UPDATE tag_print_physical_guard SET state_generation=tag_print_physical_guard.state_generation WHERE"
     bump = "UPDATE tag_print_physical_guard SET state_generation=(tag_print_physical_guard.state_generation +"
     k = _key()
-    assert (await first(_post(client, h, [a], version, key=k))).startswith(lock)
-    assert (await first(_post(client, h, [a], version, key=k))).startswith(lock)           # the replay
+    assert (await first(_post(client, h, [a], version, key=k, settled=False))).startswith(lock)
+    assert (await first(_post(client, h, [a], version, key=k, settled=False))).startswith(lock)    # the replay
     assert (await first(_post_test(client, h, version))).startswith(lock)
     cur = (await client.get("/api/tag-print/config", headers=h)).json()
     cfg = cur["config"]
