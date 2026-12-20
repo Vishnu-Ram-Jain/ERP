@@ -28,6 +28,10 @@ permission**. Code: `reports/daybook.py`, `outstanding.py`, `stock.py`, `details
 | Reports → Inventory | Shop Metal Stock Report | `shop_metal:read` |
 
 The Expenses menu has Expenses, Expense Category and Expense Subcategory (the configuration page's two tabs).
+
+Default categories (owner 2026-12-20, `app/seed.py` `EXPENSE_CATEGORIES`): Establishment, Employee Expenses, Marketing,
+Operational Expenses, Maintenance, Professional Fees, IT Expenses, Bank Charges, Miscellaneous, each with its
+subcategories. The seed adds only names that are missing (any case) and never changes or reactivates existing ones.
 The six new permissions are Admin-only by default (`python -m app.seed` adds them).
 
 ## 2. Expense rules (backend `expenses/service.py`, mirrored in `expenseRules.ts`)
@@ -35,7 +39,8 @@ The six new permissions are Admin-only by default (`python -m app.seed` adds the
 - An expense is an operating cost: **positive and fully paid** when entered. Payments: 1–6 rows, modes Cash, UPI,
   Debit Card, Credit Card, Bank Transfer, Cheque, each mode once, each > 0, an optional reference; their sum equals the
   amount **exactly** (2 dp, ROUND_HALF_UP). No dues, no GST / ITC (pending the auditor); the supplier bill no is kept.
-- Category required and active; subcategory optional, must belong to the category and be active. An expense keeps an
+- Category required and active; subcategory **required** (owner 2026-12-20, ERP-DEV-091; older expenses without one
+  must get one when edited), must belong to the category and be active. An expense keeps an
   inactive category / subcategory it already uses. Categories and subcategories are deactivated, never deleted; a
   subcategory in use cannot move to another category. Names are unique (any case; subcategories within a category).
 - Expense date: not after the shop's business date. Number `EXP` + FY + `-` + 5 digits (e.g. `EXP2627-00001`),
@@ -147,6 +152,44 @@ filters) and Print. Totals always cover every matching row, not the page. Charts
 - Day Book has no opening / closing cash (no cash-in-hand balance exists); Day Book money includes exchange payouts and
   payouts returned, which the dashboard's Payments by mode leaves out.
 - Outstanding and stock are current-position reports; GST reports remain excluded (ERP-DEV-080).
+- **Owner's review 2026-12-20 (ERP-DEV-091)**, no schema change:
+  - **Printed reports**: every Print and PDF carries the shop header (name, address, GSTIN of Bill Print
+    Configuration, `GET /reports/shop-header`, any signed-in user), the title, the period or filters and the print
+    time (`core/printDocument.ts`, `core/printWindow.ts`). **PDF** = the same document saved from the browser's print
+    dialog ("Save as PDF"; owner's choice, no PDF library). Every Excel download (report sections, paged tables,
+    Expenses, Rate History) has a PDF beside it.
+  - Stock: the Purity group has a **Product type** column (two types can share 92.5); Known / Recorded value read
+    **Purchase value**; a piece retagged from old silver shows **Exchange** for its dealer (Inventory, Asset details,
+    Stock report and its Dealer group; the piece keeps no dealer). A returned shop piece (own-product exchange) goes
+    back to stock as the same piece and keeps its own dealer.
+  - Old Silver Register receipts: Cost → **Exchange value**, Pending → **Tag pending**, Allocated → **Tagged value**,
+    Remaining → **Untagged value**.
+  - Purchase Report: Purchase value / Gross value → **Purchase Value with MC** (the figure is unchanged).
+  - Customer Outstanding: with "Customers with credit", the second tab is **Credit details**: the open (not reversed)
+    credit entries of the customers holding credit (exchange credit, kept on cancel / edit, Customer Balance used)
+    (`GET /reports/customer-outstanding/credits`, `sale:read`).
+  - Expenses list: **Date Entered** (first) and **Expense Date** columns; a gear menu (View, Edit, Cancel) on each row.
+  - **Sorting on every table** (owner's second review, same day): a header click sorts any column, both ways,
+    empty cells last. Every server-paged table sorts **on the server** (owner's implementation review, same day):
+    lists, report detail tables, the dealer Transactions tab, Expenses, Shop Metal Stock and the Old Silver lists.
+    The server filters, sorts, then pages, with a unique tie-break, so pages and Download All cover every row once in
+    order (`common/list_query`; standard in ARCHITECTURE §6). Purchase Value, Markup, Purchase MC and Exchange value
+    sort only for `sale:view_cost`. Totals, running balances (dealer ledger, Shop Metal) and stored balances are
+    computed apart from the sort. Exception: Purchase report "Outstanding value / metal" (from the Dealer Transaction
+    outstanding service) reads the matching purchases to sort (backlog ERP-DEV-092).
+    Small tables and report summaries that hold all their rows sort in place (`components/SortableTable.tsx`).
+    Data-entry grids and the Ledger Account statement keep the document's order.
+  - **Row actions = a gear** at the far left of each row (the first column, kept in view) (header: a gear in place of "Action"; `components/RowActions`)
+    on every list, Expenses, the product masters, expense categories and the Old Silver lists.
+  - Retagged old silver shows **Exchange** as its dealer; Purchase report label **Purchase Value with MC**.
+  - Menu: Rates (Silver Rate) and HR (Employee Details) moved under **Settings**; routes and permissions unchanged.
+  - **Dealer Ledger Account** (point 7, Reports → Purchase and Dealer, `dealer:read`; owner's example: a vendor's
+    statement): one dealer, one financial year (1 April to 31 March; the current one to today), opening balance
+    brought forward from earlier years, every ledger entry with To (Debit) / By (Credit), Vch Type (Purchase,
+    Receipt / Payment for Dealer Transactions, Sales, Purchase Return) and Vch No., column totals, the closing balance
+    on the side that balances the account, grand totals; metal (pure g) in its own columns when the dealer has any.
+    Same entries and posting dates as Dealer Details → Transactions (`reports/statement.py` over `dealers/history.py`;
+    information rows left out). Print, PDF and Excel; each Dealer Ledger row links to it.
 - **Dealer Outstanding, bill credit** (ERP-DEV-090, owner 2026-12-19): credit a dealer sale bill left the dealer
   (money kept on a cancelled bill, an exchange excess kept as credit) is an open item ("Credit from bill …", column
   **Bill credit**), so Unexplained is 0 for every dealer
