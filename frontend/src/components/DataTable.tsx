@@ -1,14 +1,17 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { App, Badge, Button, Checkbox, Dropdown, Input, Space, Table, Tooltip } from "antd";
 import type { ColumnsType } from "antd/es/table";
-import { escapeHtml } from "@/core/html";
+import { alignOf, formatCell, type PrintKind } from "@/core/printDocument";
+import { openPrintWindow } from "@/core/printWindow";
 import { errorMessage } from "@/core/api";
 import type { CellKind } from "@/core/xlsx";
+import { ACTION_COLUMN_WIDTH, ActionHeader } from "@/components/RowActions";
 import { currentHeaderHeight } from "@/components/navigation/layoutMetrics";
 import {
   DownloadOutlined,
   DownOutlined,
   FileExcelOutlined,
+  FilePdfOutlined,
   FilterOutlined,
   PrinterOutlined,
   ReloadOutlined,
@@ -78,6 +81,8 @@ interface Props<T> {
   /** Optional filter controls; when provided a "Filters" button reveals them. */
   filterContent?: ReactNode;
   exportName?: string;
+  /** Printed under the title on Print / PDF (the period or filters of a report). */
+  printSubtitle?: string;
   /** Paged mode (the four list screens): page sizes offered; the first is the default. */
   pageSizes?: readonly number[];
   excel?: ExcelExport<T>;
@@ -87,6 +92,13 @@ interface Props<T> {
   onHiddenColumnsChange?: (hidden: string[]) => void;
   /** Shown when there are no rows (default: a message that depends on the filters). */
   emptyText?: ReactNode;
+}
+
+/** Every column sorts on a header click (owner 2026-12-20) except S.No, Action and those marked
+ *  ``sorter: false``. The server filters, sorts and pages (lists,
+ *  reports and ledgers alike), so the page and every export follow the sort. */
+export function isSortable<T>(c: DataColumn<T>): boolean {
+  return c.sorter !== false && c.key !== "sno" && c.key !== "action";
 }
 
 function cellText<T>(col: DataColumn<T>, row: T, index: number): string {
@@ -126,6 +138,7 @@ export function DataTable<T extends object>({
   rightToolbar,
   filterContent,
   exportName = "export",
+  printSubtitle,
   pageSizes,
   excel,
   filterPanel,
@@ -219,15 +232,18 @@ export function DataTable<T extends object>({
   // Paged mode: S.No and other index-based cells count from the first row of the page.
   const offset = paged ? (query.page - 1) * query.pageSize : 0;
 
-  const antColumns: ColumnsType<T> = visibleColumns.map((c) => ({
+  // The row actions (gear) sit first, at the far left and kept in view (owner 2026-12-20).
+  const ordered = [...visibleColumns.filter((c) => c.key === "action"), ...visibleColumns.filter((c) => c.key !== "action")];
+  const antColumns: ColumnsType<T> = ordered.map((c) => ({
     key: c.key,
-    title: c.title,
+    title: c.key === "action" ? <ActionHeader /> : c.title,
     dataIndex: c.dataIndex,
-    width: c.width ?? estimateColWidth(c.title),
-    align: c.align,
-    sorter: c.sorter ? true : undefined,
+    width: c.key === "action" ? Math.max(ACTION_COLUMN_WIDTH, c.width ?? 0) : c.width ?? estimateColWidth(c.title),
+    align: c.key === "action" ? ("center" as const) : c.align,
+    fixed: c.key === "action" ? ("left" as const) : undefined,
+    sorter: isSortable(c) ? true : undefined,
     sortOrder:
-      c.sorter && query.sortBy === c.key
+      isSortable(c) && query.sortBy === c.key
         ? query.sortDir === "asc"
           ? ("ascend" as const)
           : ("descend" as const)
@@ -286,6 +302,12 @@ export function DataTable<T extends object>({
         <Button icon={<FileExcelOutlined />} loading={exporting === "All"} disabled={exporting !== null || loading}
           onClick={() => download("All")}>Download All</Button>
       </Tooltip>
+      <Dropdown trigger={["click"]} disabled={exporting !== null || loading} menu={{ items: [
+        { key: "page", label: "PDF of this page", onClick: () => void pdf("Page") },
+        { key: "all", label: "PDF of all rows", onClick: () => void pdf("All") },
+      ] }}>
+        <Button icon={<FilePdfOutlined />}>PDF <DownOutlined style={{ fontSize: 10 }} /></Button>
+      </Dropdown>
       <Button icon={<PrinterOutlined />} onClick={printTable}>Print</Button>
     </Space>
   );
@@ -306,27 +328,48 @@ export function DataTable<T extends object>({
     URL.revokeObjectURL(url);
   }
 
-  function printTable() {
+  /** Print / PDF (owner 2026-12-20): the visible columns in the shared document layout with the shop header.
+   *  Values are formatted like the Excel cells (money 2 dp, weights 3 dp, dates dd-mm-yyyy). */
+  function printDoc(list: T[], start: number) {
     const cols = visibleColumns.filter((c) => c.key !== "action");
-    const head = cols.map((c) => `<th>${escapeHtml(c.title)}</th>`).join("");
-    const body = rows
-      .map(
-        (row, i) =>
-          `<tr>${cols.map((c) => `<td>${escapeHtml(cellText(c, row, i))}</td>`).join("")}</tr>`,
-      )
-      .join("");
-    const w = window.open("", "_blank");
-    if (!w) return;
-    w.document.write(
-      `<html><head><title>${escapeHtml(exportName)}</title>
-      <style>body{font-family:Arial;padding:16px}table{border-collapse:collapse;width:100%}
-      th,td{border:1px solid #ccc;padding:6px 8px;font-size:12px;text-align:left}
-      th{background:#f0fdfa}</style></head>
-      <body><h3>${escapeHtml(exportName)}</h3><table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></body></html>`,
-    );
-    w.document.close();
-    w.focus();
-    w.print();
+    const kindOf = (c: DataColumn<T>): PrintKind => c.excel?.kind ?? (c.key === "sno" ? "int" : "text");
+    return {
+      title: exportName,
+      subtitle: printSubtitle,
+      columns: cols.map((c) => ({ title: c.title, align: c.align ?? alignOf(kindOf(c)) })),
+      rows: list.map((row, i) => cols.map((c) => (c.excel?.value
+        ? formatCell(kindOf(c), c.excel.value(row)) : cellText(c, row, start + i)))),
+    };
+  }
+
+  function printTable() {
+    void openPrintWindow("print").show(printDoc(rows, offset));
+  }
+
+  async function pdf(type: "Page" | "All") {
+    const win = openPrintWindow("pdf");
+    if (!win.window) {
+      message.error("Allow pop-ups for this site to save the PDF.");
+      return;
+    }
+    if (type === "Page" || !excel) {
+      await win.show(printDoc(rows, offset));
+      return;
+    }
+    const key = "pdf-download";
+    setExporting("All");
+    try {
+      message.loading({ key, content: "Preparing the PDF…", duration: 0 });
+      const list = await excel.fetchAll((loaded, all) =>
+        message.loading({ key, content: `Reading ${loaded.toLocaleString("en-IN")} of ${all.toLocaleString("en-IN")} records…`, duration: 0 }));
+      await win.show(printDoc(list, 0));
+      message.success({ key, content: "Choose “Save as PDF” in the print dialog." });
+    } catch (e) {
+      win.close();
+      message.error({ key, content: `The PDF could not be prepared: ${errorMessage(e)}`, duration: 6 });
+    } finally {
+      setExporting(null);
+    }
   }
 
   const columnChooser = (
@@ -436,6 +479,7 @@ export function DataTable<T extends object>({
               menu={{
                 items: [
                   { key: "print", icon: <PrinterOutlined />, label: "Print", onClick: printTable },
+                  { key: "pdf", icon: <FilePdfOutlined />, label: "Save as PDF", onClick: () => void pdf("Page") },
                   { key: "csv", icon: <DownloadOutlined />, label: "Export CSV (Excel)", onClick: exportCsv },
                 ],
               }}

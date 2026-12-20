@@ -46,7 +46,7 @@ from sqlalchemy.orm import aliased, selectinload
 from app.audit.models import AuditLog
 from app.audit.service import record_audit
 from app.common.dates import business_today
-from app.common.list_query import ListParams, apply_list_query, ilike, paginate
+from app.common.list_query import ListParams, apply_list_query, ilike, paginate, user_name_of
 from app.common.locking import lock_row
 from app.common.money import money
 from app.common.references import raise_field_errors
@@ -1152,7 +1152,12 @@ async def list_returns(session: AsyncSession, params: ListParams, panel: ReturnF
                "method": R.method, "short_code": d.short_code, "contact_number": d.contact_number,
                "settle_amount": R.settle_amount, "settle_metal": R.settle_metal},
         params, search_fields=["return_no", "dealer", "short_code", "contact_number"],
-        default_sort=R.return_date.desc(), tiebreak=R.id)
+        default_sort=R.return_date.desc(), tiebreak=R.id, model=R,
+        # Sort-only keys (owner 2026-12-20): money columns sort by value; Purchase ID(s) by the first one.
+        sorts={"due": R.due_value, "ledger": R.ledger_value, "created_by_name": user_name_of(R.created_by),
+               "receipt_nos": (select(func.min(Purchase.receipt_no)).select_from(I)
+                               .join(Purchase, Purchase.id == I.purchase_id)
+                               .where(I.return_id == R.id, I.version == R.version).correlate(R).scalar_subquery())})
     result = await paginate(session, stmt, params.page, params.page_size)
     rets = list(result.items)
     names = await _names(session, {r.created_by for r in rets})

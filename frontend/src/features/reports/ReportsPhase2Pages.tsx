@@ -5,7 +5,8 @@
  */
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { Alert, Col, Row, Segmented, Table, Tabs, Tag, Typography } from "antd";
+import { Alert, Col, Row, Segmented, Tabs, Tag, Typography } from "antd";
+import { Table } from "@/components/SortableTable";
 import { useAuth } from "@/core/auth";
 import { SummaryStrip } from "@/components/SummaryStrip";
 import { balanceColor, balanceText } from "@/features/dealers/balance";
@@ -17,7 +18,7 @@ import {
   type CustomerOutstanding, type CustomerOutstandingRow, type DayBook, type DayBookRow, type DealerOutstandingItem,
   type DealerOutstandingReport, type DealerOutstandingRow, type EmployeeSalesReport, type EmployeeSalesRow,
   type ExchangeRegisterRow, type MetalMovementRow, type MetalReport, type OldSilverRegister, type BatchRow,
-  type OutstandingBill, type ReportParams, type StockAgeRow, type StockGroupRow, type StockPiece, type StockReport,
+  type CreditMovement, type CreditMovements, type OutstandingBill, type ReportParams, type StockAgeRow, type StockGroupRow, type StockPiece, type StockReport,
   fetchReport, useReport,
 } from "./api";
 import {
@@ -116,7 +117,22 @@ export function CustomerOutstandingPage() {
   const [bucket, setBucket] = useState<string | undefined>();
   const billsPaged = usePaged();
   const billParams: ReportParams = { bucket, ...billsPaged.params };
-  const bills = useReport<{ total: number; items: OutstandingBill[] }>("customer-outstanding/bills", billParams);
+  const bills = useReport<{ total: number; items: OutstandingBill[] }>("customer-outstanding/bills", billParams, only !== "credit");
+  // Customers with credit owe nothing: the second tab shows where their credit came from (owner 2026-12-20).
+  const creditsPaged = usePaged();
+  const creditParams: ReportParams = { ...creditsPaged.params };
+  const credits = useReport<CreditMovements>("customer-outstanding/credits", creditParams, only === "credit");
+  const creditCols = [
+    dateCol<CreditMovement>("date", "Date", (m) => m.date, fmtDate, { alwaysVisible: true }),
+    { ...textCol<CreditMovement>("cust", "Customer", (m) => m.customer),
+      render: (m: CreditMovement) => <Link to={`/customers/${m.customer_id}`}>{m.customer}</Link> },
+    textCol<CreditMovement>("mob", "Mobile", (m) => m.mobile, { defaultHidden: true }),
+    { ...textCol<CreditMovement>("no", "Bill No", (m) => m.bill_no),
+      render: (m: CreditMovement) => (m.sale_id ? <Link to={`/sales/${m.sale_id}`}>{m.bill_no}</Link> : m.bill_no || "—") },
+    textCol<CreditMovement>("src", "Source", (m) => m.source),
+    moneyCol<CreditMovement>("cr", "Credit added", (m) => m.credit, fmtMoney),
+    moneyCol<CreditMovement>("used", "Credit used", (m) => m.used, fmtMoney),
+  ];
   const cols = [
     { ...textCol<CustomerOutstandingRow>("name", "Customer", (r) => r.name), alwaysVisible: true,
       render: (r: CustomerOutstandingRow) => <Link to={`/customers/${r.customer_id}`}>{r.name}</Link> },
@@ -172,7 +188,16 @@ export function CustomerOutstandingPage() {
               return { items: r.rows, total: r.total };
             }} />
         ) },
-        { key: "bills", label: `Bills due (${bills.data?.total ?? 0})`, children: (
+        only === "credit" ? { key: "credits", label: `Credit details (${credits.data?.total ?? 0})`, children: (
+          <>
+            <SummaryStrip items={[{ label: "Credit added", value: fmtMoney(credits.data?.credit ?? 0), tone: "emerald" },
+              { label: "Credit used", value: fmtMoney(credits.data?.used ?? 0) }]} />
+            <PagedTable<CreditMovement> name="Customer credit details" rowKey="entry_id" columns={creditCols} rows={credits.data?.items ?? []}
+              total={credits.data?.total ?? 0} loading={credits.isFetching} paged={creditsPaged} idOf={(m) => m.entry_id}
+              searchPlaceholder="Search customer, mobile…"
+              fetchPage={(page, size) => fetchReport("customer-outstanding/credits", { ...creditParams, page, page_size: size })} />
+          </>
+        ) } : { key: "bills", label: `Bills due (${bills.data?.total ?? 0})`, children: (
           <PagedTable<OutstandingBill> name="Outstanding bills" rowKey="sale_id" columns={billCols} rows={bills.data?.items ?? []} total={bills.data?.total ?? 0}
             loading={bills.isFetching} paged={billsPaged} idOf={(b) => b.sale_id} searchPlaceholder="Search bill no, customer, mobile…"
             toolbar={<Pick placeholder="All ageing" value={bucket} onChange={(v) => { setBucket(v as string | undefined); billsPaged.reset(); }}
@@ -314,7 +339,7 @@ export function StockReportPage({ ageing = false }: { ageing?: boolean }) {
     { title: "Age", dataIndex: "bucket" }, { title: "Pieces", align: "right" as const, dataIndex: "pieces" },
     { title: "Gross Wt", align: "right" as const, render: (_: unknown, a: StockAgeRow) => g(a.gross_wt) },
     { title: "Pure Wt", align: "right" as const, render: (_: unknown, a: StockAgeRow) => g(a.pure_wt) },
-    ...(cost ? [{ title: "Known value", align: "right" as const, render: (_: unknown, a: StockAgeRow) => fmtMoney(a.known_value ?? "0") }] : []),
+    ...(cost ? [{ title: "Purchase value", align: "right" as const, render: (_: unknown, a: StockAgeRow) => fmtMoney(a.known_value ?? "0") }] : []),
     { title: "% of pieces", align: "right" as const, render: (_: unknown, a: StockAgeRow) => `${a.pct} %` },
   ];
   const ageExport = [{ key: "b", title: "Age", kind: "text" as const, value: (a: StockAgeRow) => a.bucket },
@@ -322,7 +347,7 @@ export function StockReportPage({ ageing = false }: { ageing?: boolean }) {
     { key: "p", title: "Pieces", kind: "int" as const, value: (a: StockAgeRow) => a.pieces },
     { key: "gw", title: "Gross Wt (g)", kind: "weight" as const, value: (a: StockAgeRow) => a.gross_wt },
     { key: "pw", title: "Pure Wt (g)", kind: "weight" as const, value: (a: StockAgeRow) => a.pure_wt },
-    ...(cost ? [{ key: "v", title: "Known value", kind: "money" as const, value: (a: StockAgeRow) => a.known_value }] : []),
+    ...(cost ? [{ key: "v", title: "Purchase value", kind: "money" as const, value: (a: StockAgeRow) => a.known_value }] : []),
     { key: "pc", title: "% of pieces", kind: "number" as const, value: (a: StockAgeRow) => a.pct }];
   const pieces = (
     <PagedTable<StockPiece> name="Stock pieces" rowKey="id" columns={cols} rows={data?.rows ?? []} total={data?.total ?? 0}
@@ -355,7 +380,7 @@ export function StockReportPage({ ageing = false }: { ageing?: boolean }) {
         { label: "Gross Wt", value: g(sm?.gross_wt) }, { label: "Net Wt", value: g(sm?.net_wt) },
         { label: "Pure Wt", value: g(sm?.pure_wt), tone: "gold" },
         ...(cost ? [
-          { label: `Recorded value (${sm?.known_value_pieces ?? 0} pcs)`, value: fmtMoney(sm?.known_value ?? "0"), tone: "emerald" as const },
+          { label: `Purchase value (${sm?.known_value_pieces ?? 0} pcs)`, value: fmtMoney(sm?.known_value ?? "0"), tone: "emerald" as const },
           { label: "Cost unknown", value: `${sm?.unknown_cost_pieces ?? 0} pcs` },
           { label: "Expected markup", value: fmtMoney(sm?.expected_markup ?? "0") },
           { label: `Metal value at ${sm ? fmtDate(sm.rate_date) : ""} rate`, value: sm?.metal_value == null ? "No rate entered" : fmtMoney(sm.metal_value) },
@@ -377,17 +402,19 @@ export function StockReportPage({ ageing = false }: { ageing?: boolean }) {
             <Segmented value={group} onChange={(v) => setGroup(String(v))} options={Object.entries(GROUP_LABELS).map(([value, label]) => ({ value, label }))} />
             <Row gutter={12}>
               <Col xs={24} lg={10}><Bars<StockGroupRow> title={`Pure Wt by ${GROUP_LABELS[group].toLowerCase()}`} rows={data?.groups[group] ?? []}
-                label={(r) => r.label} value={(r) => r.pure_wt} format={(v) => g(String(v))} /></Col>
+                label={(r) => (r.product_type ? `${r.label} · ${r.product_type}` : r.label)} value={(r) => r.pure_wt} format={(v) => g(String(v))} /></Col>
               <Col xs={24} lg={14}>
                 <Section<StockGroupRow> title={`By ${GROUP_LABELS[group].toLowerCase()}`} name={`Stock by ${group}`} rowKey="key" rows={data?.groups[group] ?? []}
-                  columns={[{ title: GROUP_LABELS[group], dataIndex: "label" }, { title: "Pieces", align: "right", dataIndex: "pieces" },
+                  columns={[{ title: GROUP_LABELS[group], dataIndex: "label" },
+                    ...(group === "purity" ? [{ title: "Product type", dataIndex: "product_type" }] : []), { title: "Pieces", align: "right", dataIndex: "pieces" },
                     { title: "Gross Wt", align: "right", render: (_, r) => g(r.gross_wt) }, { title: "Pure Wt", align: "right", render: (_, r) => g(r.pure_wt) },
-                    ...(cost ? [{ title: "Recorded value", align: "right" as const, render: (_: unknown, r: StockGroupRow) => fmtMoney(r.known_value ?? "0") },
+                    ...(cost ? [{ title: "Purchase value", align: "right" as const, render: (_: unknown, r: StockGroupRow) => fmtMoney(r.known_value ?? "0") },
                       { title: "Cost unknown", align: "right" as const, dataIndex: "unknown_cost_pieces" }] : [])]}
-                  exportColumns={[{ key: "l", title: GROUP_LABELS[group], kind: "text", value: (r) => r.label }, { key: "p", title: "Pieces", kind: "int", value: (r) => r.pieces },
+                  exportColumns={[{ key: "l", title: GROUP_LABELS[group], kind: "text", value: (r) => r.label },
+                    ...(group === "purity" ? [{ key: "t", title: "Product type", kind: "text" as const, value: (r: StockGroupRow) => r.product_type }] : []), { key: "p", title: "Pieces", kind: "int", value: (r) => r.pieces },
                     { key: "gw", title: "Gross Wt (g)", kind: "weight", value: (r) => r.gross_wt }, { key: "nw", title: "Net Wt (g)", kind: "weight", value: (r) => r.net_wt },
                     { key: "pw", title: "Pure Wt (g)", kind: "weight", value: (r) => r.pure_wt },
-                    ...(cost ? [{ key: "v", title: "Recorded value", kind: "money" as const, value: (r: StockGroupRow) => r.known_value },
+                    ...(cost ? [{ key: "v", title: "Purchase value", kind: "money" as const, value: (r: StockGroupRow) => r.known_value },
                       { key: "u", title: "Cost unknown (pcs)", kind: "int" as const, value: (r: StockGroupRow) => r.unknown_cost_pieces }] : [])]} />
               </Col>
             </Row>
@@ -451,10 +478,10 @@ export function OldSilverRegisterPage() {
     { title: "Pure Wt", align: "right" as const, render: (_: unknown, b: BatchRow) => g(b.pure_wt) },
     ...(kind === "receipt" ? [
       { title: "Tagged", align: "right" as const, render: (_: unknown, b: BatchRow) => `${b.tagged_pieces} pcs · ${g(b.tagged_wt)}` },
-      { title: "Pending", align: "right" as const, render: (_: unknown, b: BatchRow) => g(b.pending_wt) },
-      ...(cost ? [{ title: "Cost", align: "right" as const, render: (_: unknown, b: BatchRow) => fmtMoney(b.value ?? "0") },
-        { title: "Allocated", align: "right" as const, render: (_: unknown, b: BatchRow) => fmtMoney(b.allocated_cost ?? "0") },
-        { title: "Remaining", align: "right" as const, render: (_: unknown, b: BatchRow) => fmtMoney(b.remaining_cost ?? "0") }] : []),
+      { title: "Tag pending", align: "right" as const, render: (_: unknown, b: BatchRow) => g(b.pending_wt) },
+      ...(cost ? [{ title: "Exchange value", align: "right" as const, render: (_: unknown, b: BatchRow) => fmtMoney(b.value ?? "0") },
+        { title: "Tagged value", align: "right" as const, render: (_: unknown, b: BatchRow) => fmtMoney(b.allocated_cost ?? "0") },
+        { title: "Untagged value", align: "right" as const, render: (_: unknown, b: BatchRow) => fmtMoney(b.remaining_cost ?? "0") }] : []),
     ] : [
       { title: "Melting %", align: "right" as const, render: (_: unknown, b: BatchRow) => b.melting_pct ?? "—" },
       { title: "Recovered pure", align: "right" as const, render: (_: unknown, b: BatchRow) => g(b.recovered_pure_wt) },
@@ -467,7 +494,7 @@ export function OldSilverRegisterPage() {
     { key: "i", title: "Items", kind: "int" as const, value: (b: BatchRow) => b.items }, { key: "gw", title: "Gross Wt (g)", kind: "weight" as const, value: (b: BatchRow) => b.gross_wt },
     { key: "pw", title: "Pure Wt (g)", kind: "weight" as const, value: (b: BatchRow) => b.pure_wt },
     { key: "tw", title: "Tagged Wt (g)", kind: "weight" as const, value: (b: BatchRow) => b.tagged_wt },
-    { key: "pe", title: "Pending Wt (g)", kind: "weight" as const, value: (b: BatchRow) => b.pending_wt },
+    { key: "pe", title: "Tag pending (g)", kind: "weight" as const, value: (b: BatchRow) => b.pending_wt },
     { key: "rp", title: "Recovered pure (g)", kind: "weight" as const, value: (b: BatchRow) => b.recovered_pure_wt },
     { key: "l", title: "Loss (g)", kind: "weight" as const, value: (b: BatchRow) => b.loss_wt }];
   const up = (k: string) => (v: string | number | undefined) => { setF({ ...f, [k]: v as string | undefined }); paged.reset(); };
@@ -523,7 +550,8 @@ export function ShopMetalReportPage() {
   const [range, setRange, ok] = useRange();
   const [source, setSource] = useState<string | undefined>();
   const paged = usePaged();
-  const params: ReportParams = { ...range, source, page: paged.params.page, page_size: paged.params.page_size };
+  const params: ReportParams = { ...range, source, page: paged.params.page, page_size: paged.params.page_size,
+    sort_by: paged.params.sort_by, sort_dir: paged.params.sort_dir };
   const { data, isFetching, error } = useReport<MetalReport>("shop-metal", params, ok);
   const cols = [
     dateCol<MetalMovementRow>("date", "Date", (m) => m.date, fmtDate, { alwaysVisible: true }),

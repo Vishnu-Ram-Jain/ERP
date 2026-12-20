@@ -1,7 +1,9 @@
 import { useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { App, Button, Card, Form, Input, Modal, Select, Space, Switch, Table, Tabs, Tag, Typography } from "antd";
-import { PlusOutlined } from "@ant-design/icons";
+import { App, Button, Card, Form, Input, Modal, Select, Space, Switch, Tabs, Tag, Typography } from "antd";
+import { Table } from "@/components/SortableTable";
+import { ACTION_COLUMN_WIDTH, ActionHeader, RowActions } from "@/components/RowActions";
+import { EditOutlined, PlusOutlined } from "@ant-design/icons";
 import type { ColumnsType } from "antd/es/table";
 import { errorMessage } from "@/core/api";
 import { useAuth } from "@/core/auth";
@@ -40,7 +42,8 @@ function CategoriesTab() {
     { title: "Category", dataIndex: "name" },
     { title: "Description", dataIndex: "description" },
     { title: "Status", width: 110, render: (_, r) => <ActiveTag on={r.is_active} /> },
-    ...(manage ? [{ title: "Action", width: 90, render: (_: unknown, r: Category) => <Button size="small" onClick={() => setEditing(r)}>Edit</Button> }] : []),
+    ...(manage ? [{ title: <ActionHeader />, key: "action", width: ACTION_COLUMN_WIDTH, align: "center" as const, fixed: "left" as const,
+      render: (_: unknown, r: Category) => <RowActions items={[{ key: "edit", icon: <EditOutlined />, label: "Edit category", onClick: () => setEditing(r) }]} /> }] : []),
   ];
   return (
     <Space direction="vertical" style={{ width: "100%" }}>
@@ -96,7 +99,8 @@ function SubcategoriesTab() {
     { title: "Subcategory", dataIndex: "name" },
     { title: "Description", dataIndex: "description" },
     { title: "Status", width: 110, render: (_, r) => <ActiveTag on={r.is_active} /> },
-    ...(manage ? [{ title: "Action", width: 90, render: (_: unknown, r: Subcategory) => <Button size="small" onClick={() => setEditing(r)}>Edit</Button> }] : []),
+    ...(manage ? [{ title: <ActionHeader />, key: "action", width: ACTION_COLUMN_WIDTH, align: "center" as const, fixed: "left" as const,
+      render: (_: unknown, r: Subcategory) => <RowActions items={[{ key: "edit", icon: <EditOutlined />, label: "Edit subcategory", onClick: () => setEditing(r) }]} /> }] : []),
   ];
   return (
     <Space direction="vertical" style={{ width: "100%" }}>

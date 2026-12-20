@@ -56,6 +56,7 @@ const ExpenseConfigPage = page(() => import("@/features/expenses/ExpenseConfigPa
 const SalesReportPage = page(() => import("@/features/reports/ReportsPages"), "SalesReportPage");
 const PurchaseReportPage = page(() => import("@/features/reports/ReportsPages"), "PurchaseReportPage");
 const DealerLedgerReportPage = page(() => import("@/features/reports/ReportsPages"), "DealerLedgerReportPage");
+const DealerLedgerAccountPage = page(() => import("@/features/reports/DealerLedgerAccountPage"), "DealerLedgerAccountPage");
 const ExpenseReportPage = page(() => import("@/features/reports/ReportsPages"), "ExpenseReportPage");
 const ProfitLossPage = page(() => import("@/features/reports/ReportsPages"), "ProfitLossPage");
 const DayBookPage = page(() => import("@/features/reports/ReportsPhase2Pages"), "DayBookPage");
@@ -124,6 +125,7 @@ export default function App() {
           <Route path="/reports/sales" element={<SalesReportPage />} />
           <Route path="/reports/purchases" element={<PurchaseReportPage />} />
           <Route path="/reports/dealer-ledger" element={<DealerLedgerReportPage />} />
+          <Route path="/reports/dealer-ledger-account" element={<DealerLedgerAccountPage />} />
           <Route path="/reports/expenses" element={<ExpenseReportPage />} />
           <Route path="/reports/profit-loss" element={<ProfitLossPage />} />
           <Route path="/reports/day-book" element={<DayBookPage />} />

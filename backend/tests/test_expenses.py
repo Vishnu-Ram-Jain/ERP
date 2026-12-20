@@ -20,11 +20,18 @@ def _k() -> str:
     return f"exp-{uuid.uuid4().hex}"
 
 
+# Subcategory is mandatory (owner 2026-12-20): every category made here gets a default subcategory, which
+# body() uses when a test does not name one.
+_DEFAULT_SUB: dict[int, int] = {}
+
+
 async def category(client, h, name=None, **kw):
     r = await client.post("/api/expense-categories", headers=h,
                           json={"name": name or f"Cat {uuid.uuid4().hex[:8]}", **kw})
     assert r.status_code == 201, r.text
-    return r.json()["id"]
+    cid = r.json()["id"]
+    _DEFAULT_SUB[cid] = await subcategory(client, h, cid, "General")
+    return cid
 
 
 async def subcategory(client, h, cid, name=None, **kw):
@@ -35,6 +42,7 @@ async def subcategory(client, h, cid, name=None, **kw):
 
 
 def body(cid, sid=None, amount="1000.00", payments=None, **kw):
+    sid = sid if sid is not None else _DEFAULT_SUB.get(cid)
     return {"expense_date": TODAY.isoformat(), "category_id": cid, "subcategory_id": sid, "amount": amount,
             "paid_to": "Landlord", "description": "December rent", "bill_no": "R-12",
             "payments": payments or [{"mode": "Cash", "amount": amount}], **kw}
@@ -106,6 +114,8 @@ async def test_category_rules(client, admin_token):
     sid_off = await subcategory(client, h, cid, is_active=False)
     r = await add(client, h, body(cid, sid_off))
     assert r.status_code == 422 and "inactive" in r.text
+    r = await add(client, h, {**body(cid), "subcategory_id": None})                 # subcategory is mandatory
+    assert r.status_code == 422 and r.json()["details"]["fields"]["subcategory_id"] == "Choose a subcategory."
     r = await add(client, h, {**body(cid), "extra": 1})                              # unknown fields refused
     assert r.status_code == 422
 
@@ -250,3 +260,26 @@ async def test_permissions(client, admin_token):
     assert r.status_code == 403
     assert (await client.get(f"/api/expenses/{e['id']}/attachment", headers=none)).status_code == 403
     assert D((await client.get(f"/api/expenses/{e['id']}", headers=reader)).json()["amount"]) == D("10")
+
+
+@pytest.mark.asyncio
+async def test_default_categories_seeded_once(client, admin_token):
+    """The default categories and subcategories (owner 2026-12-20) are seeded, and re-seeding adds no duplicates."""
+    from app.seed import EXPENSE_CATEGORIES, seed
+    h = _h(admin_token)
+
+    async def listed():
+        cats = {c["name"]: c["id"] for c in (await client.get("/api/expense-categories", headers=h)).json()}
+        subs = [(s["category"]["id"], s["name"]) for s in (await client.get("/api/expense-subcategories", headers=h)).json()]
+        return cats, subs
+
+    await seed()
+    cats, subs = await listed()
+    for name, sub_names in EXPENSE_CATEGORIES:
+        assert name in cats
+        assert sorted(n for cid, n in subs if cid == cats[name]) == sorted(sub_names)
+    assert len(EXPENSE_CATEGORIES) == 9
+    assert ("Establishment", ["Rent", "Electricity", "Water", "Internet"]) in EXPENSE_CATEGORIES
+    await seed()                                                    # idempotent: nothing added twice
+    again, again_subs = await listed()
+    assert again == cats and sorted(again_subs) == sorted(subs)

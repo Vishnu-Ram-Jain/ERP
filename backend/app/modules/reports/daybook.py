@@ -30,7 +30,7 @@ from decimal import Decimal
 from sqlalchemy import String, and_, case, cast, func, literal, or_, select, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.common.list_query import ilike
+from app.common.list_query import SortParams, ilike, order_for
 from app.common.money import money
 from app.modules.dealer_transactions.models import ACTIVE as DT_ACTIVE
 from app.modules.dealer_transactions.models import MONEY as DT_MONEY
@@ -156,7 +156,7 @@ def _union(p: Period, sources: list[str]):
 
 async def day_book(session: AsyncSession, p: Period, codes: set[str], *, source: str | None = None,
                    mode: str | None = None, search: str | None = None, direction: str | None = None,
-                   page: int = 1, page_size: int = 50) -> DayBook:
+                   page: int = 1, page_size: int = 50, sort: SortParams | None = None) -> DayBook:
     """Totals cover every row matching the filters (not only the page)."""
     visible = allowed_sources(codes)
     sources = [s for s in visible if not source or s == source]
@@ -186,7 +186,12 @@ async def day_book(session: AsyncSession, p: Period, codes: set[str], *, source:
         .where(*where).group_by(u.c.source))).all()}
     rows = (await session.execute(
         select(u, User.full_name, User.username).outerjoin(User, User.id == u.c.user_id).where(*where)
-        .order_by(u.c.day, u.c.created_at, u.c.key).limit(page_size).offset((page - 1) * page_size))).all()
+        .order_by(*order_for(sort, {
+            "day": u.c.day, "src": case({k: v[0] for k, v in SOURCES.items()}, value=u.c.source),
+            "type": u.c.txn_type, "doc": u.c.doc_no, "party": u.c.party, "mode": u.c.mode, "ref": u.c.reference,
+            "in": func.nullif(u.c.money_in, 0), "out": func.nullif(u.c.money_out, 0),
+            "user": func.coalesce(func.nullif(User.full_name, ""), User.username), "status": u.c.status,
+        }, [u.c.day, u.c.created_at], [u.c.key])).limit(page_size).offset((page - 1) * page_size))).all()
     mode_map = {m: (g, pd, c) for m, g, pd, c in modes}
     order = [*MONEY_MODES, *sorted(set(mode_map) - set(MONEY_MODES))]
     return DayBook(

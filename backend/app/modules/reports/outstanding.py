@@ -28,11 +28,15 @@ from decimal import Decimal
 
 from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from app.common.dates import business_today
-from app.common.list_query import ilike
+from app.common.list_query import Reversed, SortParams, ilike, name_of, order_for, sort_items
 from app.common.money import money
-from app.modules.customers.ledger import CustomerLedgerEntry
+from app.modules.customers.ledger import (
+    OP_CANCEL_CREDIT, OP_CREDIT_USED, OP_EDIT_CREDIT, OP_EXCHANGE_CREDIT, OPERATION_LABELS, SOURCE_SALE,
+    CustomerLedgerEntry,
+)
 from app.modules.customers.models import Customer
 from app.modules.dealer_transactions import service as dt_service
 from app.modules.dealers import ledger as dealer_ledger
@@ -40,7 +44,7 @@ from app.modules.dealers.history import posting_date
 from app.modules.dealers.models import Dealer
 from app.modules.purchases.models import Purchase
 from app.modules.reports.schemas import (
-    AgeingBucket, CustomerOutstanding, CustomerOutstandingRow, DealerOutstandingItem, DealerOutstandingReport,
+    AgeingBucket, CreditMovement, CreditMovements, CustomerOutstanding, CustomerOutstandingRow, DealerOutstandingItem, DealerOutstandingReport,
     DealerOutstandingRow, OutstandingBill,
 )
 from app.modules.sales.models import ACTIVE as SALE_ACTIVE
@@ -82,9 +86,75 @@ def _due_bills():
 
 
 async def customer_outstanding(session: AsyncSession, *, search: str | None = None, only: str | None = None,
-                               page: int = 1, page_size: int = 50) -> CustomerOutstanding:
+                               page: int = 1, page_size: int = 50, sort: SortParams | None = None
+                               ) -> CustomerOutstanding:
     """``only``: "receivable" (customers who owe) or "credit" (customers the shop owes)."""
     today = business_today()
+    rows = await _customer_rows(session, today)
+    if search and search.strip():
+        q = search.strip().lower()
+        rows = [r for r in rows if q in r.name.lower() or q in r.mobile or q in r.code.lower()]
+    if only == "receivable":
+        rows = [r for r in rows if r.receivable > 0]
+    elif only == "credit":
+        rows = [r for r in rows if r.credit > 0]
+    rows.sort(key=lambda r: (-r.receivable, -r.credit, r.name, r.customer_id))
+    # Each customer's balances need the whole ledger, so this list is built in Python: sorted here, then paged.
+    rows = sort_items(rows, sort, {
+        "name": lambda r: r.name, "code": lambda r: r.code, "mobile": lambda r: r.mobile, "bills": lambda r: r.bills,
+        "rec": lambda r: r.receivable, "cr": lambda r: r.credit, "net": lambda r: r.net_balance,
+        "oldest": lambda r: r.oldest_bill_date, "due": lambda r: r.earliest_due_date, "od": lambda r: r.overdue,
+        "days": lambda r: r.days_overdue, "last": lambda r: r.last_payment_date, "mm": lambda r: int(r.mismatch)})
+    ages = await _customer_ageing(session, today, [r.customer_id for r in rows])
+    return CustomerOutstanding(
+        as_of=today, customers=len(rows), customers_owing=sum(1 for r in rows if r.receivable > 0),
+        receivable=money(sum((r.receivable for r in rows), _ZERO)),
+        credit=money(sum((r.credit for r in rows), _ZERO)), bills=sum(r.bills for r in rows),
+        overdue=money(sum((r.overdue for r in rows), _ZERO)), overdue_bills=sum(r.overdue_bills for r in rows),
+        ageing=ages, mismatches=sum(1 for r in rows if r.mismatch), total=len(rows),
+        rows=rows[(page - 1) * page_size: page * page_size])
+
+
+# The ledger operations that make or spend a customer's credit (a bill's own due and its collections are the
+# receivable side, shown in Bills due).
+CREDIT_OPS = (OP_EXCHANGE_CREDIT, OP_CANCEL_CREDIT, OP_EDIT_CREDIT, OP_CREDIT_USED)
+
+
+async def credit_movements(session: AsyncSession, *, customer_id: int | None = None, search: str | None = None,
+                           page: int = 1, page_size: int = 50, sort: SortParams | None = None) -> CreditMovements:
+    """Where the credit of the customers who hold credit now came from and where it was spent: their open
+    (not reversed) credit entries, oldest first. Read-only."""
+    holders = [r for r in await _customer_rows(session, business_today()) if r.credit > 0]
+    if customer_id:
+        holders = [r for r in holders if r.customer_id == customer_id]
+    if search and search.strip():
+        q = search.strip().lower()
+        holders = [r for r in holders if q in r.name.lower() or q in r.mobile or q in r.code.lower()]
+    names = {r.customer_id: r for r in holders}
+    L, R = CustomerLedgerEntry, aliased(CustomerLedgerEntry)
+    where = [L.customer_id.in_(list(names) or [0]), L.operation.in_(CREDIT_OPS), L.reverses_id.is_(None),
+             ~select(R.id).where(R.reverses_id == L.id).exists()]
+    total, cr, used = (await session.execute(select(
+        func.count(L.id), func.coalesce(func.sum(case((L.amount > 0, L.amount), else_=0)), 0),
+        func.coalesce(func.sum(case((L.amount < 0, -L.amount), else_=0)), 0)).where(*where))).one()
+    sorts = {
+        "date": L.entry_date, "cust": name_of(Customer, "name", L.customer_id),
+        "mob": name_of(Customer, "mobile", L.customer_id), "no": L.source_ref,
+        "src": case({op: OPERATION_LABELS.get(op, op) for op in CREDIT_OPS}, value=L.operation, else_=L.operation),
+        "cr": case((L.amount > 0, L.amount)), "used": case((L.amount < 0, -L.amount))}
+    entries = (await session.execute(select(L).where(*where).order_by(*order_for(sort, sorts, [L.entry_date], [L.id]))
+                                     .limit(page_size).offset((page - 1) * page_size))).scalars()
+    items = [CreditMovement(
+        entry_id=e.id, date=e.entry_date, customer_id=e.customer_id, customer=names[e.customer_id].name,
+        mobile=names[e.customer_id].mobile, sale_id=e.source_id if e.source_type == SOURCE_SALE else None,
+        bill_no=e.source_ref or "", source=OPERATION_LABELS.get(e.operation, e.operation),
+        credit=money(e.amount) if e.amount > 0 else money(0), used=money(-e.amount) if e.amount < 0 else money(0))
+        for e in entries]
+    return CreditMovements(total=int(total), credit=money(cr), used=money(used), items=items)
+
+
+async def _customer_rows(session: AsyncSession, today: dt.date) -> list[CustomerOutstandingRow]:
+    """Every customer with a balance or a bill due: what they owe and the credit the shop holds."""
     L = CustomerLedgerEntry
     balances = {cid: money(v) for cid, v in (await session.execute(
         select(L.customer_id, func.sum(L.amount)).group_by(L.customer_id))).all()}
@@ -120,22 +190,7 @@ async def customer_outstanding(session: AsyncSession, *, search: str | None = No
             overdue=money(b[5] if b else 0), overdue_bills=int(b[6]) if b else 0,
             days_overdue=days if b and b[5] else 0, last_payment_date=last_paid.get(cid),
             mismatch=credit < 0))
-    if search and search.strip():
-        q = search.strip().lower()
-        rows = [r for r in rows if q in r.name.lower() or q in r.mobile or q in r.code.lower()]
-    if only == "receivable":
-        rows = [r for r in rows if r.receivable > 0]
-    elif only == "credit":
-        rows = [r for r in rows if r.credit > 0]
-    rows.sort(key=lambda r: (-r.receivable, -r.credit, r.name))
-    ages = await _customer_ageing(session, today, [r.customer_id for r in rows])
-    return CustomerOutstanding(
-        as_of=today, customers=len(rows), customers_owing=sum(1 for r in rows if r.receivable > 0),
-        receivable=money(sum((r.receivable for r in rows), _ZERO)),
-        credit=money(sum((r.credit for r in rows), _ZERO)), bills=sum(r.bills for r in rows),
-        overdue=money(sum((r.overdue for r in rows), _ZERO)), overdue_bills=sum(r.overdue_bills for r in rows),
-        ageing=ages, mismatches=sum(1 for r in rows if r.mismatch), total=len(rows),
-        rows=rows[(page - 1) * page_size: page * page_size])
+    return rows
 
 
 async def _customer_ageing(session: AsyncSession, today: dt.date, ids: list[int]) -> list[AgeingBucket]:
@@ -150,8 +205,8 @@ async def _customer_ageing(session: AsyncSession, today: dt.date, ids: list[int]
 
 
 async def outstanding_bills(session: AsyncSession, *, customer_id: int | None = None, bucket: str | None = None,
-                            search: str | None = None, page: int = 1, page_size: int = 50
-                            ) -> tuple[list[OutstandingBill], int]:
+                            search: str | None = None, page: int = 1, page_size: int = 50,
+                            sort: SortParams | None = None) -> tuple[list[OutstandingBill], int]:
     today = business_today()
     where = [_due_bills()]
     if customer_id:
@@ -164,7 +219,11 @@ async def outstanding_bills(session: AsyncSession, *, customer_id: int | None = 
     rows = (await session.execute(
         select(Sale.id, Sale.bill_no, Sale.bill_date, Sale.due_date, Sale.customer_id, Sale.party_name,
                Sale.party_mobile, Sale.net_payable, Sale.amount_paid, Sale.credit_used, Sale.amount_due)
-        .where(*where).order_by(Sale.due_date.is_(None), Sale.due_date, Sale.bill_date, Sale.id)
+        .where(*where).order_by(*order_for(sort, {
+            "date": Sale.bill_date, "no": Sale.bill_no, "cust": Sale.party_name, "mob": Sale.party_mobile,
+            "np": Sale.net_payable, "paid": Sale.amount_paid, "cu": Sale.credit_used, "due": Sale.amount_due,
+            "dd": Sale.due_date, "bucket": Reversed(Sale.due_date), "days": Reversed(Sale.due_date),
+        }, [Sale.due_date.is_(None), Sale.due_date, Sale.bill_date], [Sale.id]))
         .limit(page_size).offset((page - 1) * page_size))).all()
     out = []
     for sid, no, bd, due, cid, name, mob, npay, paid, cu, amt in rows:

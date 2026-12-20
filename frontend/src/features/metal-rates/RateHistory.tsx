@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
-import { App, Button, Card, Select, Space, Table, Typography } from "antd";
-import { DownloadOutlined, ReloadOutlined, SearchOutlined } from "@ant-design/icons";
+import { App, Button, Card, Select, Space, Typography } from "antd";
+import { Table } from "@/components/SortableTable";
+import { DownloadOutlined, FilePdfOutlined, ReloadOutlined, SearchOutlined } from "@ant-design/icons";
+import { exportDoc } from "@/core/printDocument";
+import { openPrintWindow } from "@/core/printWindow";
 import dayjs from "dayjs";
 import { errorMessage } from "@/core/api";
 import { dateRangeError } from "@/core/listFilters";
@@ -71,7 +74,13 @@ export function RateHistory() {
     <Card
       style={{ marginTop: 16 }}
       title="Rate History"
-      extra={<Button icon={<DownloadOutlined />} onClick={download} disabled={isFetching}>Download Excel</Button>}
+      extra={<Space>
+        <Button icon={<DownloadOutlined />} onClick={download} disabled={isFetching}>Download Excel</Button>
+        <Button icon={<FilePdfOutlined />} disabled={isFetching || rows.length === 0} onClick={() => {
+          const label = options.find((o) => o.value === applied.purity_id)?.label ?? "Rate";
+          void openPrintWindow("pdf").show(exportDoc(`Rate History ${label}`, undefined, HISTORY_EXPORT_COLUMNS, rows));
+        }}>PDF</Button>
+      </Space>}
     >
       <form onSubmit={(e) => { e.preventDefault(); search(); }}>
         <FilterGrid>

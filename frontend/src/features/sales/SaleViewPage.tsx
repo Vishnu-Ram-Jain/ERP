@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import {
-  Alert, App, Button, Card, Checkbox, Col, DatePicker, Descriptions, Empty, Input, InputNumber, Modal, Radio, Row, Select, Space, Table, Tag, Timeline, Typography,
+  Alert, App, Button, Card, Checkbox, Col, DatePicker, Descriptions, Empty, Input, InputNumber, Modal, Radio, Row, Select, Space, Tag, Timeline, Typography,
 } from "antd";
+import { Table } from "@/components/SortableTable";
 import { ArrowLeftOutlined, CarOutlined, CloseCircleOutlined, EditOutlined, PrinterOutlined, WalletOutlined } from "@ant-design/icons";
 import dayjs from "dayjs";
 import { useAuth } from "@/core/auth";

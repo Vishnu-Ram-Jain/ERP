@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.audit.models import AuditLog
 from app.audit.service import record_audit
 from app.common.dates import business_today
-from app.common.list_query import ilike
+from app.common.list_query import SortParams, ilike, name_of, order_for, user_name_of
 from app.common.locking import lock_row
 from app.common.money import money
 from app.core.exceptions import ConflictError, NotFoundError, ValidationError
@@ -132,7 +132,9 @@ async def _check(session: AsyncSession, body: ExpenseIn, current: Expense | None
         errors["category_id"] = "Choose an expense category."
     elif not cat.is_active and not kept_cat:
         errors["category_id"] = f"The category {cat.name!r} is inactive."
-    if body.subcategory_id is not None:
+    if body.subcategory_id is None:
+        errors["subcategory_id"] = "Choose a subcategory."         # mandatory (owner 2026-12-20)
+    else:
         sub = (await session.execute(select(ExpenseSubcategory).where(
             ExpenseSubcategory.id == body.subcategory_id, ExpenseSubcategory.is_deleted.is_(False)))
         ).unique().scalar_one_or_none()
@@ -335,7 +337,8 @@ def _current_join():
 async def list_expenses(session: AsyncSession, *, date_from: dt.date | None = None, date_to: dt.date | None = None,
                         category_id: int | None = None, subcategory_id: int | None = None,
                         mode: str | None = None, status: str | None = None, search: str | None = None,
-                        page: int = 1, page_size: int = 50, sort_dir: str = "desc") -> ExpenseList:
+                        page: int = 1, page_size: int = 50, sort_dir: str = "desc",
+                        sort_by: str | None = None) -> ExpenseList:
     if date_from and date_to and date_from > date_to:
         raise ValidationError("From date must be on or before To date.", details={"field": "date_from"})
     where = _filters(date_from, date_to, category_id, subcategory_id, status, search)
@@ -343,8 +346,19 @@ async def list_expenses(session: AsyncSession, *, date_from: dt.date | None = No
         where.append(Expense.id.in_(select(ExpensePayment.expense_id).join(Expense, _current_join())
                                     .where(ExpensePayment.mode == mode)))
     total = (await session.execute(select(func.count(Expense.id)).where(*where))).scalar_one()
-    order = (Expense.expense_date.desc(), Expense.id.desc()) if sort_dir == "desc" else \
-        (Expense.expense_date.asc(), Expense.id.asc())
+    if sort_by:
+        first_mode = (select(func.min(ExpensePayment.mode)).join(Expense, _current_join()).correlate_except(ExpensePayment)
+                      .where(ExpensePayment.expense_id == Expense.id).scalar_subquery())
+        order = order_for(SortParams(sort_by=sort_by, sort_dir=sort_dir), {
+            "created_at": Expense.created_at, "expense_date": Expense.expense_date, "expense_no": Expense.expense_no,
+            "category": func.coalesce(name_of(ExpenseCategory, "name", Expense.category_id), "") + " / "
+            + func.coalesce(name_of(ExpenseSubcategory, "name", Expense.subcategory_id), ""),
+            "paid_to": Expense.paid_to, "description": Expense.description, "bill_no": Expense.bill_no,
+            "modes": first_mode, "amount": Expense.amount, "status": Expense.status,
+            "created_by_name": user_name_of(Expense.created_by)}, [Expense.expense_date.desc(), Expense.id.desc()], [Expense.id])
+    else:
+        order = (Expense.expense_date.desc(), Expense.id.desc()) if sort_dir == "desc" else \
+            (Expense.expense_date.asc(), Expense.id.asc())
     rows = list((await session.execute(select(Expense).where(*where).order_by(*order)
                                        .limit(page_size).offset((page - 1) * page_size))).unique().scalars())
     ids = [r.id for r in rows]

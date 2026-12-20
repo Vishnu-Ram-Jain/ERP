@@ -48,7 +48,7 @@ from sqlalchemy.orm import aliased
 from app.audit.models import AuditLog
 from app.audit.service import record_audit
 from app.common.dates import business_today
-from app.common.list_query import ListParams, apply_list_query, ilike, paginate
+from app.common.list_query import ListParams, apply_list_query, ilike, paginate, user_name_of
 from app.common.locking import lock_row
 from app.common.money import money
 from app.common.references import raise_field_errors
@@ -928,6 +928,22 @@ class TxnFilters:
         return out
 
 
+def _list_sorts() -> dict:
+    """Sort-only keys of the Dealer Transactions list (owner 2026-12-20): the current version's totals,
+    as the rows show them (settled amounts unsigned)."""
+    def total(expr, model, *extra):
+        return (select(func.coalesce(func.sum(expr), 0))
+                .where(model.transaction_id == T.id, model.version == T.version, *extra)
+                .correlate(T).scalar_subquery())
+    return {
+        "money_total": total(X.amount, X, X.kind == MONEY),
+        "metal_total": total(X.pure_wt, X, X.kind == METAL),
+        "value_settled": total(A.value_by_money + A.value_by_metal, A),
+        "metal_settled": total(A.metal_by_metal + A.metal_by_money, A),
+        "created_by_name": user_name_of(T.created_by),
+    }
+
+
 async def list_transactions(session: AsyncSession, params: ListParams, panel: TxnFilters):
     d = aliased(Dealer)
     stmt = (select(T).join(d, T.dealer_id == d.id)
@@ -936,7 +952,7 @@ async def list_transactions(session: AsyncSession, params: ListParams, panel: Tx
         stmt, {"txn_no": T.txn_no, "txn_date": T.txn_date, "dealer": d.name, "direction": T.direction,
                "status": T.status, "short_code": d.short_code, "contact_number": d.contact_number},
         params, search_fields=["txn_no", "dealer", "short_code", "contact_number"],
-        default_sort=T.txn_date.desc(), tiebreak=T.id)
+        default_sort=T.txn_date.desc(), tiebreak=T.id, sorts=_list_sorts(), model=T)
     result = await paginate(session, stmt, params.page, params.page_size)
     txns = list(result.items)
     allocations, exchanges = [], []

@@ -94,6 +94,12 @@ export interface OutstandingBill {
   sale_id: number; bill_no: string; bill_date: string; due_date: string | null; customer_id: number | null; customer: string;
   mobile: string; net_payable: string; paid: string; credit_used: string; due: string; bucket: string; days_overdue: number; age_days: number;
 }
+/** One open movement of a customer's credit: where it came from or where it was used (owner 2026-12-20). */
+export interface CreditMovement {
+  entry_id: number; date: string; customer_id: number; customer: string; mobile: string; sale_id: number | null;
+  bill_no: string; source: string; credit: string; used: string;
+}
+export interface CreditMovements { total: number; credit: string; used: string; items: CreditMovement[] }
 export interface DealerOutstandingItem {
   target: string; ref: string; date: string | null; due_date: string | null; purchase_id: number | null; sale_id: number | null;
   purchase_return_id: number | null; original_value: string; original_metal: string; settled_value: string; settled_metal: string;
@@ -110,7 +116,7 @@ export interface DealerOutstandingReport {
   as_of: string; dealers: number; money_payable: string; money_receivable: string; metal_payable: string;
   metal_receivable: string; net_money: string; net_metal: string; rows: DealerOutstandingRow[];
 }
-export interface StockGroupRow { key: string; label: string; pieces: number; gross_wt: string; net_wt: string; pure_wt: string; known_value: string | null; unknown_cost_pieces: number }
+export interface StockGroupRow { key: string; label: string; product_type: string; pieces: number; gross_wt: string; net_wt: string; pure_wt: string; known_value: string | null; unknown_cost_pieces: number }
 export interface StockAgeRow { category: string; bucket: string; pieces: number; gross_wt: string; pure_wt: string; known_value: string | null; pct: string }
 export interface StockPiece {
   id: number; tag_number: string; name: string; source: string; source_label: string; purchase_id: number | null; receipt_no: string;
@@ -191,11 +197,11 @@ export interface EmployeeSalesRow {
 export interface EmployeeSalesReport { period: Period; rows: EmployeeSalesRow[]; totals: EmployeeSalesRow; can_view_cost: boolean; incomplete_bills: number }
 
 export type ReportName = "sales" | "purchases" | "dealer-ledger" | "expenses" | "profit-loss" | "day-book" |
-  "customer-outstanding" | "customer-outstanding/bills" | "dealer-outstanding" | "stock" | "old-silver" | "shop-metal" |
-  "employee-sales" | "sales/bills" | "purchases/rows" | "purchases/returns";
+  "customer-outstanding" | "customer-outstanding/bills" | "customer-outstanding/credits" | "dealer-outstanding" | "stock" | "old-silver" | "shop-metal" |
+  "employee-sales" | "sales/bills" | "purchases/rows" | "purchases/returns" | "dealer-ledger/statement";
 
 /** Reports of the current position: no period. */
-const CURRENT: ReportName[] = ["customer-outstanding", "customer-outstanding/bills", "dealer-outstanding", "stock"];
+const CURRENT: ReportName[] = ["customer-outstanding", "customer-outstanding/bills", "customer-outstanding/credits", "dealer-outstanding", "stock"];
 
 export type ReportParams = Record<string, string | number | boolean | undefined | null>;
 

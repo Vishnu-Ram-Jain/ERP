@@ -63,6 +63,31 @@ async def financials(session: AsyncSession, customer_ids: list[int]) -> dict[int
     return out
 
 
+def sort_expressions(customer_id) -> dict:
+    """The same figures as ``financials`` as correlated sub-queries, so the Customer List can sort by
+    them (owner 2026-12-20). Same rules: active bills; payments other than Customer Balance; the ledger."""
+    from app.modules.sales.models import ACTIVE, K_PAID_BACK, K_PAYMENT, K_PAYOUT, K_REFUND, Sale, SalePayment
+    from app.modules.sales.service import CUSTOMER_BALANCE
+
+    bills = (Sale.customer_id == customer_id, Sale.status == ACTIVE, Sale.is_deleted.is_(False))
+    signed = case((SalePayment.kind == K_PAYMENT, SalePayment.amount),
+                  (SalePayment.kind == K_PAID_BACK, SalePayment.amount),
+                  (SalePayment.kind.in_([K_REFUND, K_PAYOUT]), -SalePayment.amount), else_=0)
+    balance = (select(func.coalesce(func.sum(CustomerLedgerEntry.amount), 0))
+               .where(CustomerLedgerEntry.customer_id == customer_id).scalar_subquery())
+    return {
+        "no_of_sales": select(func.count()).select_from(Sale).where(*bills).scalar_subquery(),
+        "sales_value": select(func.coalesce(func.sum(Sale.bill_total), 0)).where(*bills).scalar_subquery(),
+        "last_purchase_date": select(func.max(Sale.bill_date)).where(*bills).scalar_subquery(),
+        "txn_value": (select(func.coalesce(func.sum(signed), 0)).select_from(Sale)
+                      .join(SalePayment, SalePayment.sale_id == Sale.id)
+                      .where(Sale.customer_id == customer_id, Sale.is_deleted.is_(False),
+                             SalePayment.mode != CUSTOMER_BALANCE).scalar_subquery()),
+        "credit_value": case((balance > 0, balance), else_=0),
+        "debit_value": case((balance < 0, -balance), else_=0),
+    }
+
+
 async def apply(session: AsyncSession, rows: list) -> list:
     """Set the live financials on customer rows / details (pydantic models with an ``id``)."""
     values = await financials(session, [r.id for r in rows])

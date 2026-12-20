@@ -4,16 +4,19 @@
  * library: adding one needs approval) and the paged detail table (DataTable: column chooser,
  * page sizes 50-2000, Download Page / All with the same filters, print).
  */
-import { type ReactNode, useState } from "react";
-import { Alert, App, Button, Card, DatePicker, Segmented, Space, Table, Tooltip, Typography } from "antd";
-import { DownloadOutlined, PrinterOutlined, ReloadOutlined } from "@ant-design/icons";
+import { type ReactNode, createContext, useContext, useEffect, useState } from "react";
+import { Alert, App, Button, Card, DatePicker, Segmented, Space, Tooltip, Typography } from "antd";
+import { DownloadOutlined, FilePdfOutlined, PrinterOutlined, ReloadOutlined } from "@ant-design/icons";
 import type { ColumnsType } from "antd/es/table";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import dayjs from "dayjs";
 import { errorMessage } from "@/core/api";
 import { type ExportColumn, exportFileName, fetchAllRows, saveFile, workbookBytes } from "@/core/listExport";
 import { PAGE_SIZES } from "@/core/listState";
+import { exportDoc, printedAt } from "@/core/printDocument";
+import { loadShopHeader, openPrintWindow } from "@/core/printWindow";
 import { type DataColumn, DataTable, type QueryState } from "@/components/DataTable";
+import { Table } from "@/components/SortableTable";
 import { BRAND } from "@/theme";
 import { PRESETS, PRESET_LABELS, type PresetKey, type Range, barPct, periodError, presetOf, seriesMax } from "./reportRules";
 
@@ -26,13 +29,32 @@ export function useRange(preset: PresetKey = "thisMonth"): [Range, (r: Range) =>
   return [range, setRange, !periodError(range, today())];
 }
 
-/** Refresh re-reads every report on the page; Print prints the page as shown. */
+/** The report a section or table belongs to: its title and period, for printed documents (owner 2026-12-20). */
+interface ReportInfo { title: string; subtitle: string; setSubtitle: (s: string) => void }
+const ReportContext = createContext<ReportInfo | null>(null);
+const fmtDay = (d: string) => dayjs(d).format("DD-MM-YYYY");
+
+/** Print the page as shown, with the shop header; PDF is the same, saved from the print dialog under the
+ *  report's name ("Save as PDF"). */
+function printPage(name?: string) {
+  const before = document.title;
+  if (name) document.title = name;
+  window.addEventListener("afterprint", () => { document.title = before; }, { once: true });
+  window.print();
+}
+
+/** Refresh re-reads every report on the page; Print and PDF print the page as shown, with the shop header. */
 export function PageActions() {
   const qc = useQueryClient();
+  const info = useContext(ReportContext);
+  const name = info ? [info.title, info.subtitle].filter(Boolean).join(" ") : undefined;
   return (
     <Space className="no-print">
       <Tooltip title="Refresh"><Button size="small" icon={<ReloadOutlined />} onClick={() => qc.invalidateQueries({ queryKey: ["report"] })} /></Tooltip>
-      <Tooltip title="Print"><Button size="small" icon={<PrinterOutlined />} onClick={() => window.print()} /></Tooltip>
+      <Tooltip title="Print"><Button size="small" icon={<PrinterOutlined />} onClick={() => printPage()} /></Tooltip>
+      <Tooltip title="Save as PDF (choose “Save as PDF” in the print dialog)">
+        <Button size="small" icon={<FilePdfOutlined />} onClick={() => printPage(name)} />
+      </Tooltip>
     </Space>
   );
 }
@@ -43,6 +65,9 @@ export function PeriodBar({ range, onChange, children, onReset }: {
   const t = today();
   const err = periodError(range, t);
   const current = presetOf(range, t);
+  const setSubtitle = useContext(ReportContext)?.setSubtitle;
+  useEffect(() => { setSubtitle?.(`Period ${fmtDay(range.date_from)} to ${fmtDay(range.date_to)}`); },
+    [setSubtitle, range.date_from, range.date_to]);
   return (
     <Space direction="vertical" style={{ width: "100%", marginBottom: 8 }}>
       <Space wrap>
@@ -60,6 +85,16 @@ export function PeriodBar({ range, onChange, children, onReset }: {
       </Space>
       {err && <Alert type="error" showIcon message={err} />}
     </Space>
+  );
+}
+
+/** A summary table as a printed document / PDF, with the same columns and values as its Excel download. */
+export function PdfButton<T>({ name, columns, rows }: { name: string; columns: ExportColumn<T>[]; rows: T[] }) {
+  const info = useContext(ReportContext);
+  return (
+    <Button size="small" icon={<FilePdfOutlined />} disabled={!rows.length} className="no-print" onClick={() => {
+      void openPrintWindow("pdf").show(exportDoc(info ? `${info.title} · ${name}` : name, info?.subtitle, columns, rows));
+    }}>PDF</Button>
   );
 }
 
@@ -83,7 +118,8 @@ export function Section<T extends object>({ title, note, name, rows, columns, ex
 }) {
   return (
     <Card size="small" title={title} style={{ marginTop: 12 }}
-      extra={<Space>{extra}<ExcelButton name={name} columns={exportColumns} rows={rows} range={range} /></Space>}>
+      extra={<Space>{extra}<ExcelButton name={name} columns={exportColumns} rows={rows} range={range} />
+        <PdfButton name={name} columns={exportColumns} rows={rows} /></Space>}>
       {note && <Typography.Paragraph type="secondary" style={{ marginTop: -4 }}>{note}</Typography.Paragraph>}
       <Table<T> size="small" rowKey={rowKey} columns={columns} dataSource={rows} pagination={rows.length > 50 ? { pageSize: 50 } : false}
         summary={summary} scroll={{ x: true }} />
@@ -91,14 +127,37 @@ export function Section<T extends object>({ title, note, name, rows, columns, ex
   );
 }
 
-export function ReportCard({ title, children, error, note }: { title: string; children: ReactNode; error?: unknown; note?: ReactNode }) {
+/** Printed above the report (Print / PDF of the page): the shop header, the title, the period and the time. */
+function PrintHeader({ title, subtitle }: { title: string; subtitle: string }) {
+  const { data: shop } = useQuery({ queryKey: ["shop-header"], queryFn: loadShopHeader, staleTime: 10 * 60_000 });
   return (
-    <Card>
-      <Typography.Title level={4} style={{ marginTop: 0 }}>{title}</Typography.Title>
+    <div className="print-only report-print-header">
+      <div className="rph-top">
+        <div>
+          <div className="rph-shop">{shop?.name?.trim() || "Silvix"}</div>
+          {shop?.address?.trim() && <div className="rph-addr">{shop.address.trim()}</div>}
+          {shop?.gstin?.trim() && <div className="rph-addr">GSTIN: <b>{shop.gstin.trim()}</b></div>}
+        </div>
+        <div className="rph-meta">Printed {printedAt()}</div>
+      </div>
+      <div className="rph-title">{title}</div>
+      {subtitle && <div className="rph-sub">{subtitle}</div>}
+    </div>
+  );
+}
+
+export function ReportCard({ title, children, error, note }: { title: string; children: ReactNode; error?: unknown; note?: ReactNode }) {
+  const [subtitle, setSubtitle] = useState("");
+  return (
+    <ReportContext.Provider value={{ title, subtitle, setSubtitle }}>
+    <Card className="report-card">
+      <PrintHeader title={title} subtitle={subtitle} />
+      <Typography.Title level={4} style={{ marginTop: 0 }} className="no-print">{title}</Typography.Title>
       {note && <Typography.Paragraph type="secondary" style={{ marginTop: -8 }}>{note}</Typography.Paragraph>}
       {children}
       {error ? <Alert style={{ marginTop: 12 }} type="error" showIcon message={errorMessage(error, "Could not load the report.")} /> : null}
     </Card>
+    </ReportContext.Provider>
   );
 }
 
@@ -130,7 +189,9 @@ export function Bars<T>({ title, rows, label, value, format }: {
 // ------------------------------------------------------------------ paged detail tables
 export interface Paged {
   query: QueryState; setQuery: (q: QueryState) => void; search: string; setSearch: (s: string) => void;
-  params: { page: number; page_size: number; search?: string }; reset: () => void;
+  /** The page, search and header sort for the request: the server filters, sorts, then pages. */
+  params: { page: number; page_size: number; search?: string; sort_by?: string; sort_dir?: "asc" | "desc" };
+  reset: () => void;
 }
 
 export function usePaged(): Paged {
@@ -139,24 +200,32 @@ export function usePaged(): Paged {
   return {
     query, setQuery, search,
     setSearch: (s) => { setSearchState(s); setQuery({ ...query, page: 1 }); },
-    params: { page: query.page, page_size: query.pageSize, search: search || undefined },
+    params: { page: query.page, page_size: query.pageSize, search: search || undefined,
+              ...(query.sortBy ? { sort_by: query.sortBy, sort_dir: query.sortDir ?? "asc" } : {}) },
     reset: () => { setSearchState(""); setQuery({ page: 1, pageSize: query.pageSize }); },
   };
 }
 
+/**
+ * A report's detail table. The server filters, sorts (the header click, ``paged.params``) and pages; Download
+ * Page is the page shown, Download All / PDF of all rows read every page of the same sorted request.
+ */
 export function PagedTable<T extends object>({ name, rowKey, columns, rows, total, loading, paged, fetchPage, idOf,
   searchPlaceholder, toolbar }: {
   name: string; rowKey: string; columns: DataColumn<T>[]; rows: T[]; total: number; loading?: boolean; paged: Paged;
   fetchPage: (page: number, pageSize: number) => Promise<{ items: T[]; total: number }>; idOf: (r: T) => string | number;
   searchPlaceholder?: string; toolbar?: ReactNode;
 }) {
+  const info = useContext(ReportContext);
   return (
     <DataTable<T> rowKey={rowKey} columns={columns} data={rows} loading={loading} total={total} query={paged.query}
       onQueryChange={paged.setQuery} search={paged.search} onSearchChange={paged.setSearch}
-      searchPlaceholder={searchPlaceholder ?? "Search…"} exportName={name} pageSizes={PAGE_SIZES} leftToolbar={toolbar}
+      searchPlaceholder={searchPlaceholder ?? "Search…"} exportName={info ? `${info.title} · ${name}` : name}
+      printSubtitle={info?.subtitle} pageSizes={PAGE_SIZES} leftToolbar={toolbar}
       excel={{ module: name, fetchAll: (onProgress) => fetchAllRows(fetchPage, idOf, { onProgress }) }} />
   );
 }
+
 
 /** Money / weight / count column helpers for DataTable. */
 export function moneyCol<T>(key: string, title: string, get: (r: T) => string | null | undefined, fmt: (v: string) => ReactNode,

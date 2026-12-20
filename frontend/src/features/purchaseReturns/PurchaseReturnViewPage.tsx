@@ -1,5 +1,6 @@
 import { useNavigate, useParams } from "react-router-dom";
-import { Alert, App, Button, Card, Descriptions, Empty, Space, Table, Tag, Timeline, Typography } from "antd";
+import { Alert, App, Button, Card, Descriptions, Empty, Space, Tag, Timeline, Typography } from "antd";
+import { Table } from "@/components/SortableTable";
 import { CloseCircleOutlined, EditOutlined, PrinterOutlined, UnorderedListOutlined } from "@ant-design/icons";
 import dayjs from "dayjs";
 import { useAuth } from "@/core/auth";

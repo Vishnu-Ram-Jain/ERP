@@ -29,10 +29,10 @@ Employee Sales
 import datetime as dt
 from decimal import Decimal
 
-from sqlalchemy import and_, case, func, or_, select
+from sqlalchemy import and_, case, func, literal, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.common.list_query import ilike
+from app.common.list_query import SortParams, ilike, order_for
 from app.common.money import money
 from app.modules.inventory.models import Product
 from app.modules.metal_stock.models import ShopMetalMovement as M
@@ -59,7 +59,7 @@ def _w(v) -> Decimal:
 # ================================================================= Old Silver Register
 async def old_silver_register(session: AsyncSession, p: Period, *, cost: bool, kind: str | None = None,
                               status: str | None = None, search: str | None = None, page: int = 1,
-                              page_size: int = 50) -> OldSilverRegister:
+                              page_size: int = 50, sort: SortParams | None = None) -> OldSilverRegister:
     """``kind``: "own" or "other"; ``status``: an exchange item status."""
     X, L, B = OldSilverItem, OldSilverBatchLine, OldSilverBatch
     base = [Sale.is_deleted.is_(False), Sale.status == SALE_ACTIVE, Sale.bill_date >= p.date_from,
@@ -85,7 +85,13 @@ async def old_silver_register(session: AsyncSession, p: Period, *, cost: bool, k
         .outerjoin(L, and_(L.old_silver_item_id == X.id, L.is_active.is_(True)))
         .outerjoin(B, and_(L.batch_id == B.id, B.status != CANCELLED))
         .outerjoin(Product, X.product_id == Product.id)
-        .where(*where).order_by(Sale.bill_date, Sale.id, X.line_no).limit(page_size).offset((page - 1) * page_size)
+        .where(*where).order_by(*order_for(sort, {
+            "date": Sale.bill_date, "bill": Sale.bill_no, "cust": Sale.party_name,
+            "kind": case((X.own_product.is_(True), literal("Our product")), else_=literal("Other old silver")),
+            "tag": Product.tag_number, "cat": X.category_name, "gw": X.gross_wt, "lw": X.less_wt, "nw": X.net_wt,
+            "pur": X.purity_pct, "pw": X.pure_wt, "val": X.value if cost else None,
+            "st": case(PROCESS_LABEL, value=X.status, else_=X.status), "ref": B.batch_no,
+        }, [Sale.bill_date, Sale.id, X.line_no], [X.id])).limit(page_size).offset((page - 1) * page_size)
     )).all()
     items = [ExchangeRegisterRow(
         id=x.id, sale_id=x.sale_id, bill_no=no, bill_date=bd, customer=party, own_product=x.own_product,
@@ -168,7 +174,7 @@ SOURCE_LABELS = {"opening": "Opening stock", "adjustment": "Adjustment", "meltin
 
 
 async def metal_report(session: AsyncSession, p: Period, *, source: str | None = None, page: int = 1,
-                       page_size: int = 50) -> MetalReport:
+                       page_size: int = 50, sort: SortParams | None = None) -> MetalReport:
     c = func.coalesce
     bf = _w((await session.execute(select(c(func.sum(M.pure_wt), 0)).where(M.movement_date < p.date_from))).scalar_one())
     period = [M.movement_date >= p.date_from, M.movement_date <= p.date_to]
@@ -185,7 +191,14 @@ async def metal_report(session: AsyncSession, p: Period, *, source: str | None =
     total = (await session.execute(select(func.count()).select_from(inner).where(*where))).scalar_one()
     rows = (await session.execute(
         select(inner, User.full_name, User.username).outerjoin(User, User.id == inner.c.created_by).where(*where)
-        .order_by(inner.c.movement_date, inner.c.id).limit(page_size).offset((page - 1) * page_size))).all()
+        .order_by(*order_for(sort, {   # the running balance is computed in posting order above, never re-sorted
+            "date": inner.c.movement_date, "src": inner.c.source_type,
+            "mv": case(SOURCE_LABELS, value=inner.c.source_type, else_=inner.c.source_type),
+            "ref": inner.c.reference, "gw": inner.c.gross_wt, "pur": inner.c.purity_pct,
+            "in": case((inner.c.pure_wt > 0, inner.c.pure_wt)), "out": case((inner.c.pure_wt < 0, -inner.c.pure_wt)),
+            "run": inner.c.running, "user": func.coalesce(func.nullif(User.full_name, ""), User.username),
+            "rem": inner.c.reason,
+        }, [inner.c.movement_date], [inner.c.id])).limit(page_size).offset((page - 1) * page_size))).all()
     items = [MetalMovementRow(
         id=r.id, date=r.movement_date, source=r.source_type,
         movement=("Reversal: " if r.reverses_id else "") + SOURCE_LABELS.get(r.source_type, r.source_type),

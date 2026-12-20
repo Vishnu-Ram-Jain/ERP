@@ -1,5 +1,6 @@
 import { Link } from "react-router-dom";
-import { Empty, Table, Typography } from "antd";
+import { Empty, Typography } from "antd";
+import { Table } from "@/components/SortableTable";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "@/core/api";
 import { useBalanceHistory, type BalanceEntry, type PagedSales, type SaleRow } from "./api";

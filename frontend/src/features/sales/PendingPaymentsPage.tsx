@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { App, Button, Dropdown, Segmented, Select, Space, Tag, Typography } from "antd";
-import { EyeOutlined, MoreOutlined, WalletOutlined } from "@ant-design/icons";
+import { App, Segmented, Select, Space, Tag, Typography } from "antd";
+import { RowActions } from "@/components/RowActions";
+import { EyeOutlined, WalletOutlined } from "@ant-design/icons";
 import dayjs from "dayjs";
 import { DataTable, type DataColumn } from "@/components/DataTable";
 import { DateFilter, FilterField, FilterGrid, TextFilter } from "@/components/FilterFields";
@@ -61,7 +62,7 @@ export function PendingPaymentsPage() {
           { key: "view", icon: <EyeOutlined />, label: "View Bill", onClick: () => navigate(`/sales/${row.id}`) },
           ...(canCollect ? [{ key: "collect", icon: <WalletOutlined />, label: "Collect Payment", onClick: () => setCollectId(row.id) }] : []),
         ];
-        return <Dropdown menu={{ items }} trigger={["click"]}><Button size="small" type="primary" ghost icon={<MoreOutlined />} /></Dropdown>;
+        return <RowActions items={items} />;
       },
     },
     { key: "bill_date", title: "Bill Date", sorter: true, render: (r) => fmtDate(r.bill_date), exportValue: (r) => fmtDate(r.bill_date), excel: { kind: "date", value: (r) => r.bill_date } },

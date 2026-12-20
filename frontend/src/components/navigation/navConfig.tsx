@@ -4,12 +4,10 @@ import {
   BarChartOutlined,
   DashboardOutlined,
   FileTextOutlined,
-  GoldOutlined,
   IdcardOutlined,
   SettingOutlined,
   ShopOutlined,
   ShoppingCartOutlined,
-  TeamOutlined,
 } from "@ant-design/icons";
 
 /**
@@ -62,12 +60,6 @@ const META_READ = ["product_meta:read"];
 
 export const NAV: NavModule[] = [
   { key: "dashboard", label: "Dashboard", icon: <DashboardOutlined />, path: "/" },
-  {
-    key: "rates",
-    label: "Rates",
-    icon: <GoldOutlined />,
-    groups: [{ items: [{ path: "/metal-rates", label: "Silver Rate", perms: RATE_READ }] }],
-  },
   {
     key: "products",
     label: "Products",
@@ -204,6 +196,7 @@ export const NAV: NavModule[] = [
         items: [
           { path: "/reports/purchases", label: "Purchase Report", perms: ["purchase:read"] },
           { path: "/reports/dealer-ledger", label: "Dealer Ledger", perms: ["dealer:read"] },
+          { path: "/reports/dealer-ledger-account", label: "Dealer Ledger Account", perms: ["dealer:read"] },
           { path: "/reports/dealer-outstanding", label: "Dealer Outstanding", perms: ["dealer:read"] },
         ],
       },
@@ -219,19 +212,18 @@ export const NAV: NavModule[] = [
     ],
   },
   {
-    key: "hr",
-    label: "HR",
-    icon: <TeamOutlined />,
-    groups: [{ items: [{ path: "/employees", label: "Employee Details", perms: ["employee:read"] }] }],
-  },
-  {
     key: "settings",
     label: "Settings",
     icon: <SettingOutlined />,
-    groups: [{ items: [
-      { path: "/settings/bill-print", label: "Bill Print Configuration", perms: ["print_settings:manage"] },
-      { path: "/settings/return-print", label: "Return Note Print Configuration", perms: ["print_settings:manage"] },
-    ] }],
+    // Rates and HR sit under Settings (owner 2026-12-20); their pages and permissions are unchanged.
+    groups: [
+      { title: "Rates", items: [{ path: "/metal-rates", label: "Silver Rate", perms: RATE_READ }] },
+      { title: "HR", items: [{ path: "/employees", label: "Employee Details", perms: ["employee:read"] }] },
+      { title: "Print", items: [
+        { path: "/settings/bill-print", label: "Bill Print Configuration", perms: ["print_settings:manage"] },
+        { path: "/settings/return-print", label: "Return Note Print Configuration", perms: ["print_settings:manage"] },
+      ] },
+    ],
   },
 ];
 

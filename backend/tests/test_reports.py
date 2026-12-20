@@ -5,11 +5,12 @@ purchase report with returns kept apart (and hidden without purchase_return:read
 ledger agreeing with Dealer Details -> Transactions, the expense report, and Profit & Loss with
 unknown and reacquired (ERP-DEV-077) costs never taken as 0, exchange not double counted,
 expenses subtracted, and every report's permission."""
+import datetime as dt
 from decimal import Decimal as D
 
 from app.common.dates import business_today
 from tests.test_dealer_ledger import _dealer
-from tests.test_expenses import added, body, category, subcategory
+from tests.test_expenses import _DEFAULT_SUB, added, body, category, subcategory
 from tests.test_inventory_edit import _user
 from tests.test_purchase_transaction_type import _ctx, _h
 from tests.test_sales import _set, bill, cancel, customer, piece_piece, saved, weight_pieces
@@ -80,6 +81,44 @@ async def test_dealer_ledger_report_matches_dealer_details(client, admin_token):
     assert D(total["closing_value"]) == sum(D(r["closing_value"]) for r in rep["items"])
 
 
+async def test_dealer_ledger_account_statement(client, admin_token):
+    """Point 7 (owner 2026-12-20): the Ledger Account for a financial year, brought forward to closing."""
+    from app.modules.reports.statement import fy_bounds
+    from tests.test_dealer_transactions import _save, cash, opening
+    h = _h(admin_token)
+    did = await _dealer(client, h, credit_value="1500.50", debit_metal="2.125")
+    await _save(client, h, did, [opening(value_by_money="500")], payments=[cash("500")])
+    start, end = fy_bounds(business_today())
+    assert (start.month, start.day, end.month, end.day) == (4, 1, 3, 31) and start <= business_today() <= end
+    st = await get(client, h, "dealer-ledger/statement", dealer_id=did, date_from=start.isoformat(),
+                   date_to=business_today().isoformat())
+    assert (st["opening_value"], st["opening_metal"]) == ("1500.50", "-2.125")        # brought forward
+    assert [(x["side"], x["vch_type"], x["debit_value"], x["credit_value"]) for x in st["lines"]] == [
+        ("To", "Payment", "500.00", "0.00")]
+    assert (st["closing_value"], st["closing_metal"]) == ("1000.50", "-2.125")
+    # Totals include the opening; the closing balance goes on the side that balances the account.
+    assert (st["total_debit_value"], st["total_credit_value"], st["closing_value_side"]) == ("500.00", "1500.50", "To")
+    assert st["grand_total_value"] == "1500.50" and st["has_metal"] is True
+    assert (st["total_debit_metal"], st["total_credit_metal"], st["closing_metal_side"]) == ("2.125", "0.000", "By")
+    assert D(st["total_credit_value"]) - D(st["total_debit_value"]) == D(st["closing_value"])
+    # It matches the dealer's own ledger for the same period.
+    one = (await client.get(f"/api/dealers/{did}/ledger", headers=h,
+                            params={"date_from": start.isoformat(), "date_to": business_today().isoformat()})).json()
+    assert (D(st["opening_value"]), D(st["closing_value"])) == (D(str(one["brought_forward_value"])),
+                                                                 D(str(one["closing_value"])))
+    # A later period starts from this one's closing.
+    nxt = await get(client, h, "dealer-ledger/statement", dealer_id=did, date_from=(end + dt.timedelta(days=1)).isoformat(),
+                    date_to=(end + dt.timedelta(days=2)).isoformat())
+    assert (nxt["opening_value"], nxt["lines"], nxt["closing_value"]) == ("1000.50", [], "1000.50")
+    r = await client.get("/api/reports/dealer-ledger/statement", headers=h,
+                         params={"dealer_id": did, "date_from": "2026-04-02", "date_to": "2026-04-01"})
+    assert r.status_code == 422
+    none = await _user(client, h, [])
+    r = await client.get("/api/reports/dealer-ledger/statement", headers=none,
+                         params={"dealer_id": did, "date_from": start.isoformat(), "date_to": end.isoformat()})
+    assert r.status_code == 403
+
+
 async def test_expense_report(client, admin_token):
     h = _h(admin_token)
     cid = await category(client, h)
@@ -92,7 +131,7 @@ async def test_expense_report(client, admin_token):
     assert (rep["count"], rep["amount"]) == (2, "500.25")
     rows = [(r["subcategory_id"], r["count"], r["amount"]) for r in rep["by_category"]]
     assert rows[0] == (None, 2, "500.25") and rep["by_category"][0]["subcategory"] == ""   # category total first
-    assert sorted(rows[1:], key=str) == sorted([(None, 1, "100.25"), (sid, 1, "400.00")], key=str)
+    assert sorted(rows[1:], key=str) == sorted([(_DEFAULT_SUB[cid], 1, "100.25"), (sid, 1, "400.00")], key=str)
     assert rep["by_mode"] == [{"mode": "Cash", "amount": "400.00"}, {"mode": "UPI", "amount": "100.25"}]
     assert rep["by_month"] == [{"month": TODAY[:7], "count": 2, "amount": "500.25"}]
 

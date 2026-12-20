@@ -29,7 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit.service import record_audit
 from app.common.dates import business_today
-from app.common.list_query import ilike
+from app.common.list_query import SortParams, ilike, order_for
 from app.common.locking import lock_row
 from app.common.money import money
 from app.common.references import Ref, validate_references
@@ -122,7 +122,8 @@ def _item_filters(date_from, date_to, search):
 
 
 async def exchange_items(session: AsyncSession, *, status: str | None, date_from: dt.date | None,
-                         date_to: dt.date | None, search: str | None, page: int, page_size: int) -> ExchangeList:
+                         date_to: dt.date | None, search: str | None, page: int, page_size: int,
+                         sort: SortParams | None = None, cost: bool = False) -> ExchangeList:
     where = _item_filters(date_from, date_to, search)
     totals: dict[str, ExchangeTotals] = {k: ExchangeTotals() for k in PROCESS_STATUS.values()}
     for st, n, g, p, v in (await session.execute(
@@ -140,7 +141,12 @@ async def exchange_items(session: AsyncSession, *, status: str | None, date_from
         .join(Sale, OldSilverItem.sale_id == Sale.id)
         .outerjoin(L, and_(L.old_silver_item_id == OldSilverItem.id, L.is_active.is_(True)))
         .outerjoin(B, L.batch_id == B.id)
-        .where(*where).order_by(Sale.bill_date, Sale.id, OldSilverItem.line_no)
+        .where(*where).order_by(*order_for(sort, {
+            "bill_date": Sale.bill_date, "bill_no": Sale.bill_no, "party_name": Sale.party_name,
+            "category": OldSilverItem.category_name, "gross_wt": OldSilverItem.gross_wt,
+            "purity_pct": OldSilverItem.purity_pct, "pure_wt": OldSilverItem.pure_wt,
+            "value": OldSilverItem.value if cost else None, "status": OldSilverItem.status, "process": B.batch_no,
+        }, [Sale.bill_date, Sale.id, OldSilverItem.line_no], [OldSilverItem.id]))
         .offset((page - 1) * page_size).limit(page_size))).all()
     items = [ExchangeItemOut(
         id=x.id, sale_id=x.sale_id, bill_no=bill_no, bill_date=bill_date, party_name=party, line_no=x.line_no,
@@ -646,7 +652,7 @@ async def detail(session: AsyncSession, batch_id: int, *, can_cost: bool) -> Bat
 
 async def list_batches(session: AsyncSession, *, kind: str | None, status: str | None, date_from: dt.date | None,
                        date_to: dt.date | None, search: str | None, page: int, page_size: int,
-                       can_cost: bool) -> tuple[list[BatchOut], int]:
+                       can_cost: bool, sort: SortParams | None = None) -> tuple[list[BatchOut], int]:
     where = []
     if kind:
         where.append(B.kind == kind)
@@ -659,7 +665,13 @@ async def list_batches(session: AsyncSession, *, kind: str | None, status: str |
     if search and search.strip():
         where.append(ilike(B.batch_no, search.strip()))
     total = (await session.execute(select(func.count(B.id)).where(*where))).scalar()
-    rows = list((await session.execute(select(B).where(*where).order_by(B.batch_date.desc(), B.id.desc())
+    tagged = (select(func.count(Product.id)).join(L, Product.old_silver_line_id == L.id)
+              .where(L.batch_id == B.id, Product.is_deleted.is_(False)).correlate(B).scalar_subquery())
+    order = order_for(sort, {
+        "batch_date": B.batch_date, "batch_no": B.batch_no, "item_count": B.item_count, "gross_wt": B.gross_wt,
+        "pure_wt": B.pure_wt, "recovered_pure_wt": B.recovered_pure_wt, "melting_pct": B.melting_pct,
+        "loss_wt": B.loss_wt, "tagged_count": tagged, "status": B.status}, [B.batch_date.desc(), B.id.desc()], [B.id])
+    rows = list((await session.execute(select(B).where(*where).order_by(*order)
                                        .offset((page - 1) * page_size).limit(page_size))).scalars())
     counts = dict((await session.execute(
         select(L.batch_id, func.count(Product.id)).join(Product, Product.old_silver_line_id == L.id)

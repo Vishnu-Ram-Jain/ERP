@@ -393,6 +393,34 @@ class OutstandingBills(BaseModel):
     items: list[OutstandingBill]
 
 
+class ShopHeader(BaseModel):
+    """The shop's name, address and GSTIN for printed reports (from Bill Print Configuration)."""
+    name: str
+    address: str
+    gstin: str
+
+
+class CreditMovement(BaseModel):
+    """One open movement of a customer's credit (owner 2026-12-20): where it came from or where it was used."""
+    entry_id: int
+    date: dt.date
+    customer_id: int
+    customer: str
+    mobile: str
+    sale_id: int | None
+    bill_no: str
+    source: str                      # "Exchange credit", "Kept as credit (bill cancelled)", "Customer Balance used"…
+    credit: Decimal                  # added to the credit
+    used: Decimal                    # taken from it
+
+
+class CreditMovements(BaseModel):
+    total: int
+    credit: Decimal                  # Σ credit of every matching movement (all pages)
+    used: Decimal
+    items: list[CreditMovement]
+
+
 class DealerOutstandingItem(BaseModel):
     target: str                      # opening | purchase | sale | purchase_return
     ref: str
@@ -472,6 +500,7 @@ class StockSummaryOut(BaseModel):
 class StockGroupRow(BaseModel):
     key: str
     label: str
+    product_type: str = ""          # Purity rows only: a purity belongs to one product type (owner 2026-12-20)
     pieces: int
     gross_wt: Decimal
     net_wt: Decimal

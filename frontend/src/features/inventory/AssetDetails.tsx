@@ -1,11 +1,12 @@
 import type { ReactNode } from "react";
-import { Card, Descriptions, Empty, Table, Tag, Typography } from "antd";
+import { Card, Descriptions, Empty, Tag, Typography } from "antd";
+import { Table } from "@/components/SortableTable";
 import { Link } from "react-router-dom";
 import dayjs from "dayjs";
 import { BRAND } from "@/theme";
 import { escapeHtml } from "@/core/html";
 import type { Product } from "./api";
-import { purchaseRateDisplay, purchaseRateText } from "./assetDisplay";
+import { dealerLabel, purchaseRateDisplay, purchaseRateText } from "./assetDisplay";
 import { purchaseVsSale } from "./assetCompare";
 import { useAuth } from "@/core/auth";
 import { salePriceText } from "./purchaseValue";
@@ -113,7 +114,7 @@ export function AssetDetails({ p }: { p: Product }) {
 
       <Group title="Purchase Information">
         {desc([
-          item("Dealer", txt(p.dealer?.name)),
+          item("Dealer", txt(dealerLabel(p))),
           item("Purchase / Order No", txt(p.purchase_order_number)),
           item("Purchase Date", d(p.purchase_date)),
           item("Purchase Line", p.purchase_line_no ? `Line ${p.purchase_line_no}` : "—"),
@@ -256,7 +257,7 @@ export function printAsset(p: Product, showCost = false) {
     <div class="sub">Purchase ID ${esc(p.receipt_number || "—")} · Inward ${d(p.inward_date)}${p.added_by_name ? " · by " + esc(p.added_by_name) : ""}</div>
     ${section("Identification", row("Tag Number", p.tag_number) + row("Status", statusLabel(p.status)) + row("Purchase ID", p.receipt_number || "—") + row("Inventory ID", p.id) + row("Inward Date", d(p.inward_date)) + row("Created By", p.added_by_name || "—"))}
     ${p.status === "voided" ? section("Void Information", row("Voided By", p.voided_by_name || "—") + row("Voided On", dtm(p.voided_at)) + row("Reason", p.void_reason || "—")) : ""}
-    ${section("Purchase Information", row("Dealer", p.dealer?.name || "—") + row("Purchase / Order No", p.purchase_order_number || "—") + row("Product Type", p.product_type?.label || "—") + row("Category", p.category?.name || "—") + row("Subcategory", p.subcategory?.name || "—"))}
+    ${section("Purchase Information", row("Dealer", dealerLabel(p) || "—") + row("Purchase / Order No", p.purchase_order_number || "—") + row("Product Type", p.product_type?.label || "—") + row("Category", p.category?.name || "—") + row("Subcategory", p.subcategory?.name || "—"))}
     ${section("Location & Quality", row("Floor", p.floor?.label || "—") + row("Section", p.section?.label || "—") + row("Transaction Type", txnLabel(p.transaction_type)) + row("Purity", p.purity?.label || "—") + row("HUID", p.huid || "—") + row("RFID", p.rfid_tag_number || "—"))}
     ${section("Weight", row("Pieces", p.pcs) + row("Gross Wt", pieceWt(p, p.gross_wt)) + row("Less Wt", pieceWt(p, p.less_wt)) + row("Net Wt", pieceWt(p, p.net_wt)) + row("Pure Wt", pieceWt(p, p.pure_wt)))}
     <h3>Purchase vs Sale</h3><table><tr><td class="k"></td><td><b>Purchase</b></td><td><b>Sale</b></td></tr>${purchaseVsSale(p, showCost).map((r) => `<tr><td class="k">${esc(r.field)}</td><td>${esc(r.purchase)}</td><td>${esc(r.sale)}</td></tr>`).join("")}</table>

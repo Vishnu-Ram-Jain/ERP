@@ -27,12 +27,12 @@ not reset); the date it came back to stock is shown beside it. A piece without a
 import datetime as dt
 from decimal import ROUND_HALF_UP, Decimal
 
-from sqlalchemy import and_, case, exists, func, literal, or_, select
+from sqlalchemy import String, and_, case, exists, func, literal, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from app.common.dates import business_today
-from app.common.list_query import ilike
+from app.common.list_query import Reversed, SortParams, ilike, name_of, order_for
 from app.common.money import money
 from app.modules.dealers.models import Dealer
 from app.modules.inventory.models import Product
@@ -61,6 +61,11 @@ SOURCE_LABELS = {"purchase": "Dealer purchase", "non_tag": "Non-Tag Entry", "old
 AGE_BUCKETS = (("0-30 days", 0, 30), ("31-60 days", 31, 60), ("61-90 days", 61, 90), ("91-180 days", 91, 180),
                ("181-365 days", 181, 365), ("Over 365 days", 366, None))
 UNKNOWN_AGE = "Unknown age"
+# Shown in place of a dealer on a piece retagged from old silver (owner 2026-12-20; mirrored in the
+# frontend's inventory/assetDisplay.ts). The piece itself keeps no dealer.
+EXCHANGE = "Exchange"
+EXCHANGE_KEY = "exchange"
+
 GROUPS = ("product_type", "category", "subcategory", "section", "purity", "dealer", "source")
 
 
@@ -126,7 +131,7 @@ def _known_cost():
 
 
 async def stock_report(session: AsyncSession, codes: set[str], filters: dict, *, page: int = 1,
-                       page_size: int = 50) -> StockReport:
+                       page_size: int = 50, sort: SortParams | None = None) -> StockReport:
     today = business_today()
     cost = can_view_cost(codes)
     where = _where(today, filters)
@@ -159,7 +164,7 @@ async def stock_report(session: AsyncSession, codes: set[str], filters: dict, *,
         no_purity_pieces=no_purity, rate_date=today, expected_markup=money(markup) if cost else None)
     groups = {g: await _group(session, where, g, cost) for g in GROUPS}
     ageing, ageing_by_category = await _ageing(session, where, today, cost, int(n))
-    pieces, total = await _pieces(session, where, today, cost, page, page_size)
+    pieces, total = await _pieces(session, where, today, cost, page, page_size, sort)
     return StockReport(as_of=today, can_view_cost=cost, summary=summary, groups=groups, ageing=ageing,
                        ageing_by_category=ageing_by_category, components=await components(session),
                        rows=pieces, total=total)
@@ -180,17 +185,30 @@ async def _group(session: AsyncSession, where, group: str, cost: bool) -> list[S
             "dealer": (Dealer, Product.dealer_id, Dealer.name),
         }[group]
         key, label, j = fk, name, (model, fk == model.id)
-    stmt = select(key, label, func.count(Product.id), c(s(Product.gross_wt), 0), c(s(Product.net_wt), 0),
+    pt = aliased(ProductType)
+    if group == "dealer":
+        # Retagged old silver has no dealer: its own row, apart from Non-Tag entries without one.
+        key = case((and_(Product.dealer_id.is_(None), Product.old_silver_line_id.is_not(None)), literal(EXCHANGE_KEY)),
+                   else_=func.cast(Product.dealer_id, String))
+    # A purity belongs to one product type, and types can share a value (92.5 for Silver and for Silver
+    # Articles): purity rows carry the type in their own column so the rows are told apart (owner 2026-12-20).
+    ptype = func.coalesce(pt.name, "") if group == "purity" else literal("")
+    stmt = select(key, label, ptype, func.count(Product.id), c(s(Product.gross_wt), 0), c(s(Product.net_wt), 0),
                   c(s(Product.pure_wt), 0), c(s(case((known, Product.purchase_value), else_=0)), 0),
                   c(s(case((known, 0), else_=1)), 0)).select_from(Product)
     if j:
         stmt = stmt.outerjoin(*j)
-    rows = (await session.execute(stmt.where(*where).group_by(key, label).order_by(label))).all()
+    if group == "purity":
+        stmt = stmt.outerjoin(pt, Purity.product_type_id == pt.id)
+    rows = (await session.execute(stmt.where(*where).group_by(key, label, ptype).order_by(label, ptype))).all()
     out = []
-    for k, lab, n, g, nt, p, kv, unk in rows:
+    for k, lab, typ, n, g, nt, p, kv, unk in rows:
         if group == "source":
             lab = SOURCE_LABELS.get(k, k)
-        out.append(StockGroupRow(key=str(k) if k is not None else "", label=lab or "Not set", pieces=int(n),
+        elif group == "dealer" and k == EXCHANGE_KEY:
+            lab = EXCHANGE
+        out.append(StockGroupRow(key=str(k) if k is not None else "", label=lab or "Not set", product_type=typ or "",
+                                 pieces=int(n),
                                  gross_wt=_w(g), net_wt=_w(nt), pure_wt=_w(p), known_value=money(kv) if cost else None,
                                  unknown_cost_pieces=int(unk)))
     return out
@@ -230,7 +248,8 @@ async def _ageing(session: AsyncSession, where, today: dt.date, cost: bool, tota
     return out(overall, total), flat
 
 
-async def _pieces(session: AsyncSession, where, today: dt.date, cost: bool, page: int, page_size: int):
+async def _pieces(session: AsyncSession, where, today: dt.date, cost: bool, page: int, page_size: int,
+                  sort: SortParams | None = None):
     total = (await session.execute(select(func.count(Product.id)).where(*where))).scalar_one()
     BackSale = aliased(Sale)
     back_date = (select(func.max(BackSale.bill_date)).select_from(OldSilverItem)
@@ -243,7 +262,8 @@ async def _pieces(session: AsyncSession, where, today: dt.date, cost: bool, page
         .outerjoin(Purchase, PurchaseItem.purchase_id == Purchase.id)
         .outerjoin(OldSilverBatchLine, Product.old_silver_line_id == OldSilverBatchLine.id)
         .outerjoin(OldSilverBatch, OldSilverBatchLine.batch_id == OldSilverBatch.id)
-        .where(*where).order_by(Product.inward_date.is_(None), Product.inward_date, Product.id)
+        .where(*where).order_by(*order_for(sort, _piece_sorts(back_date, cost),
+                                           [Product.inward_date.is_(None), Product.inward_date], [Product.id]))
         .limit(page_size).offset((page - 1) * page_size))).unique().all()
     out = []
     for p, src, pid, rno, bid, bno, back in rows:
@@ -251,7 +271,7 @@ async def _pieces(session: AsyncSession, where, today: dt.date, cost: bool, page
         out.append(StockPiece(
             id=p.id, tag_number=p.tag_number, name=p.name, source=src, source_label=SOURCE_LABELS[src],
             purchase_id=pid, receipt_no=rno or p.receipt_number or "", batch_id=bid, batch_no=bno or "",
-            dealer=p.dealer.name if p.dealer else "", inward_date=p.inward_date, returned_to_stock=back,
+            dealer=p.dealer.name if p.dealer else (EXCHANGE if p.old_silver_line_id else ""), inward_date=p.inward_date, returned_to_stock=back,
             product_type=p.product_type.name if p.product_type else "",
             category=p.category.name if p.category else "", subcategory=p.subcategory.name if p.subcategory else "",
             section=p.section.name if p.section else "", purity=p.purity.label if p.purity else "",
@@ -263,6 +283,26 @@ async def _pieces(session: AsyncSession, where, today: dt.date, cost: bool, page
             sale_value=money(p.sale_price) if p.sale_price is not None else None, status=p.status,
             age_days=age, age_bucket=age_bucket(age)))
     return out, int(total)
+
+
+def _piece_sorts(back_date, cost: bool) -> dict:
+    """Stock pieces: screen column key -> sort expression (cost columns only with sale:view_cost)."""
+    age = Reversed(Product.inward_date)              # older inward date = more days in stock
+    return {
+        "tag": Product.tag_number, "name": Product.name,
+        "src": case(SOURCE_LABELS, value=_source_expr()),
+        "ref": func.coalesce(func.nullif(Purchase.receipt_no, ""), func.nullif(Product.receipt_number, ""),
+                             OldSilverBatch.batch_no),
+        "dealer": func.coalesce(name_of(Dealer, "name", Product.dealer_id),
+                                case((Product.old_silver_line_id.is_not(None), literal(EXCHANGE)))),
+        "in": Product.inward_date, "back": back_date,
+        "pt": name_of(ProductType, "name", Product.product_type_id),
+        "cat": name_of(ProductCategory, "name", Product.category_id),
+        "sub": name_of(ProductSubcategory, "name", Product.subcategory_id),
+        "sec": name_of(ProductSection, "name", Product.section_id), "pur": name_of(Purity, "label", Product.purity_id),
+        "gw": Product.gross_wt, "nw": Product.net_wt, "pw": Product.pure_wt, "smc": Product.sale_mc,
+        "pmc": Product.mc if cost else None, "pv": case((_known_cost(), Product.purchase_value)) if cost else None,
+        "age": age, "bucket": age}
 
 
 async def components(session: AsyncSession) -> list[StockComponent]:

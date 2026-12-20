@@ -11,7 +11,7 @@ from decimal import Decimal
 from sqlalchemy import and_, case, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.common.list_query import ilike
+from app.common.list_query import SortParams, ilike, name_of, order_for, sort_items
 from app.common.money import money
 from app.modules.dealer_transactions import service as dt_service
 from app.modules.dealers.models import Dealer
@@ -83,8 +83,22 @@ def _item_sums():
             .where(SaleItem.is_active.is_(True)).group_by(SaleItem.sale_id).subquery("items"))
 
 
+def _sale_sorts(it, cost: bool) -> dict:
+    """Sales bills: screen column key -> sort expression (cost columns only with sale:view_cost)."""
+    return {
+        "date": Sale.bill_date, "no": Sale.bill_no, "party": Sale.party_name, "ptype": Sale.party_type,
+        "emp": func.coalesce(func.nullif(Sale.employee_name, ""), "Unassigned"),
+        "by": func.coalesce(func.nullif(User.full_name, ""), User.username), "items": func.coalesce(it.c.n_items, 0),
+        "gw": it.c.gross, "nw": it.c.net, "pw": it.c.pure, "sub": Sale.subtotal,
+        "disc": Sale.line_discount + Sale.bill_discount, "tax": Sale.taxable_value,
+        "gst": Sale.cgst + Sale.sgst + Sale.igst, "bt": Sale.bill_total, "ex": Sale.bill_total - Sale.net_payable,
+        "np": Sale.net_payable, "paid": Sale.amount_paid, "cu": Sale.credit_used, "due": Sale.amount_due,
+        "pay": Sale.payment_status, "del": Sale.delivery_status, "status": Sale.status,
+        "pv": Sale.purchase_value if cost else None, "mk": Sale.markup if cost else None}
+
+
 async def sale_bills(session: AsyncSession, date_from: dt.date, date_to: dt.date, f: dict, *, cost: bool,
-                     page: int = 1, page_size: int = 50) -> SaleBillRows:
+                     page: int = 1, page_size: int = 50, sort: SortParams | None = None) -> SaleBillRows:
     where = sale_filters(date_from, date_to, f)
     it = _item_sums()
     s, c = func.sum, func.coalesce
@@ -105,7 +119,8 @@ async def sale_bills(session: AsyncSession, date_from: dt.date, date_to: dt.date
     rows = (await session.execute(
         select(Sale, it.c.n_items, it.c.gross, it.c.net, it.c.pure, User.full_name, User.username)
         .outerjoin(it, it.c.sid == Sale.id).outerjoin(User, User.id == Sale.created_by).where(*where)
-        .order_by(Sale.bill_date, Sale.id).limit(page_size).offset((page - 1) * page_size))).unique().all()
+        .order_by(*order_for(sort, _sale_sorts(it, cost), [Sale.bill_date], [Sale.id]))
+        .limit(page_size).offset((page - 1) * page_size))).unique().all()
     items = [SaleBillRow(
         id=b.id, bill_no=b.bill_no, bill_date=b.bill_date, party_type=b.party_type, customer_id=b.customer_id,
         dealer_id=b.dealer_id, party_name=b.party_name, employee=b.employee_name or "Unassigned",
@@ -143,8 +158,12 @@ def purchase_filters(date_from: dt.date, date_to: dt.date, f: dict) -> list:
     return where
 
 
+# Outstanding value / metal come from the Dealer Transaction outstanding service (Python), not SQL.
+_OPEN_SORTS = {"ov": 0, "om": 1}
+
+
 async def purchase_rows(session: AsyncSession, date_from: dt.date, date_to: dt.date, f: dict, *,
-                        page: int = 1, page_size: int = 50) -> PurchaseRows:
+                        page: int = 1, page_size: int = 50, sort: SortParams | None = None) -> PurchaseRows:
     where = purchase_filters(date_from, date_to, f)
     v2 = Purchase.calc_version == 2
     paid = (select(PurchasePayment.purchase_id.label("pid"), func.sum(PurchasePayment.amount).label("paid"))
@@ -162,16 +181,34 @@ async def purchase_rows(session: AsyncSession, date_from: dt.date, date_to: dt.d
                c(s(case((cash, Purchase.pay_amount), else_=0)), 0), c(s(case((cash, 0), else_=Purchase.pay_amount)), 0),
                c(s(case((cash, 1), else_=0)), 0), c(s(case((Purchase.calc_version.is_(None), 1), else_=0)), 0))
         .select_from(Purchase).outerjoin(paid, paid.c.pid == Purchase.id).where(*where))).one()
-    rows = (await session.execute(
+    base = (
         select(Purchase.id, Purchase.receipt_no, Purchase.transaction_date, Purchase.dealer_id, Dealer.name,
                Purchase.invoice_no, Purchase.business_model, Purchase.total_pcs, Purchase.gross_wt, Purchase.pure_wt,
                rates.c.lo, rates.c.hi, Purchase.mc_amt, Purchase.gross_value, Purchase.tax_amount,
                Purchase.pay_amount, paid.c.paid, Purchase.status, Purchase.calc_version, Purchase.product_type_id,
                Purchase.settle_pure_wt, Purchase.credit_date)
         .select_from(Purchase).outerjoin(Dealer, Purchase.dealer_id == Dealer.id)
-        .outerjoin(paid, paid.c.pid == Purchase.id).outerjoin(rates, rates.c.pid == Purchase.id).where(*where)
-        .order_by(Purchase.transaction_date, Purchase.id).limit(page_size).offset((page - 1) * page_size))).all()
-    open_items = await _open_on_purchases(session, rows)
+        .outerjoin(paid, paid.c.pid == Purchase.id).outerjoin(rates, rates.c.pid == Purchase.id).where(*where))
+    if sort and sort.sort_by in _OPEN_SORTS:
+        # Every matching purchase's open amount (one outstanding call per dealer), sorted, then the page.
+        everything = (await session.execute(base.order_by(Purchase.transaction_date, Purchase.id))).all()
+        open_all = await _open_on_purchases(session, everything)
+        i = _OPEN_SORTS[sort.sort_by]
+        ordered = sort_items(everything, sort, {sort.sort_by: lambda r: open_all[r[0]][i] if r[0] in open_all else None})
+        rows = ordered[(page - 1) * page_size: page * page_size]
+        open_items = {r[0]: open_all[r[0]] for r in rows if r[0] in open_all}
+    else:
+        sorts = {
+            "date": Purchase.transaction_date, "no": Purchase.receipt_no, "dealer": Dealer.name,
+            "inv": Purchase.invoice_no, "bm": Purchase.business_model,
+            "pt": name_of(ProductType, "name", Purchase.product_type_id), "pcs": Purchase.total_pcs,
+            "gw": Purchase.gross_wt, "pw": Purchase.pure_wt, "rate": rates.c.lo, "mc": Purchase.mc_amt,
+            "pv": case((v2, Purchase.gross_value)), "gst": Purchase.tax_amount, "np": Purchase.pay_amount,
+            "paid": func.coalesce(paid.c.paid, 0), "st": Purchase.status}
+        rows = (await session.execute(
+            base.order_by(*order_for(sort, sorts, [Purchase.transaction_date], [Purchase.id]))
+            .limit(page_size).offset((page - 1) * page_size))).all()
+        open_items = await _open_on_purchases(session, rows)
     types = dict((await session.execute(select(ProductType.id, ProductType.name))).all())
     items = []
     for r in rows:
@@ -209,7 +246,7 @@ async def _open_on_purchases(session: AsyncSession, rows) -> dict[int, tuple[Dec
 
 # ================================================================= Purchase Returns: rows
 async def return_rows(session: AsyncSession, date_from: dt.date, date_to: dt.date, f: dict, *,
-                      page: int = 1, page_size: int = 50) -> ReturnRows:
+                      page: int = 1, page_size: int = 50, sort: SortParams | None = None) -> ReturnRows:
     R = PurchaseReturn
     where = [R.is_deleted.is_(False), R.return_date >= date_from, R.return_date <= date_to]
     status = f.get("status", "active")
@@ -223,7 +260,18 @@ async def return_rows(session: AsyncSession, date_from: dt.date, date_to: dt.dat
     t = (await session.execute(select(
         func.count(R.id), c(s(R.total_pcs), 0), c(s(R.gross_wt), 0), c(s(R.pure_wt), 0), c(s(R.purchase_value), 0),
         c(s(R.settle_metal), 0), c(s(R.settle_amount), 0)).where(*where))).one()
-    rows = list((await session.execute(select(R).where(*where).order_by(R.return_date, R.id)
+    I = PurchaseReturnItem
+    line = (I.return_id == R.id, I.is_current.is_(True))
+    sorts = {
+        "date": R.return_date, "no": R.return_no, "dealer": name_of(Dealer, "name", R.dealer_id),
+        "ref": select(func.min(Purchase.receipt_no)).join(I, I.purchase_id == Purchase.id).where(*line)
+        .correlate(R).scalar_subquery(),
+        "tags": select(func.min(Product.tag_number)).join(I, I.product_id == Product.id).where(*line)
+        .correlate(R).scalar_subquery(),
+        "pcs": R.total_pcs, "gw": R.gross_wt, "pw": R.pure_wt, "pv": R.purchase_value, "m": R.method,
+        "mb": R.metal_basis, "ma": R.settle_metal, "va": R.settle_amount, "st": R.status}
+    rows = list((await session.execute(select(R).where(*where)
+                                       .order_by(*order_for(sort, sorts, [R.return_date], [R.id]))
                                        .limit(page_size).offset((page - 1) * page_size))).unique().scalars())
     refs: dict[int, list[str]] = {}
     tags: dict[int, list[str]] = {}

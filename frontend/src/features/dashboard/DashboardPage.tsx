@@ -6,8 +6,9 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import {
-  Alert, Button, Card, Col, DatePicker, Empty, Row, Segmented, Space, Statistic, Table, Tag, Typography,
+  Alert, Button, Card, Col, DatePicker, Empty, Row, Segmented, Space, Statistic, Tag, Typography,
 } from "antd";
+import { Table } from "@/components/SortableTable";
 import { ArrowRightOutlined, GoldOutlined, ReloadOutlined } from "@ant-design/icons";
 import dayjs from "dayjs";
 import { errorMessage } from "@/core/api";

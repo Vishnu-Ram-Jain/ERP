@@ -106,6 +106,35 @@ async def test_customer_outstanding_reconciles_with_ledger(client, admin_token):
     assert sum(d(a["value"]) for a in full["ageing"]) == d(full["receivable"])
 
 
+
+async def test_customer_credit_details_show_where_the_credit_came_from(client, admin_token):
+    """Customers with credit: the Credit details list (owner 2026-12-20) gives the open credit movements."""
+    h = _h(admin_token)
+    c = await _ctx(client, h)
+    cust = await customer(client, h)
+    pid = await piece_piece(client, h, c)
+    s = await saved(client, h, bill(cust, [pid], payments=[{"mode": "Cash", "amount": "300"}]))
+    r = await cancel(client, h, s["id"], items_returned=True, settlement="credit")
+    assert r.status_code == 200, r.text
+    row = next(x for x in (await get(client, h, "customer-outstanding", only="credit"))["rows"] if x["customer_id"] == cust)
+    cr = await get(client, h, "customer-outstanding/credits", customer_id=cust)
+    assert [(i["bill_no"], i["source"], i["credit"], i["used"]) for i in cr["items"]] == [
+        (s["bill_no"], "Kept as credit (bill cancelled)", "300.00", "0.00")]
+    assert (cr["total"], cr["credit"], cr["used"]) == (1, "300.00", "0.00")
+    assert d(cr["credit"]) - d(cr["used"]) == d(row["credit"])
+    # A customer who owes and holds no credit has no credit details.
+    _s, _ids, owing, _c = await unpaid_bill(client, h)
+    assert (await get(client, h, "customer-outstanding/credits", customer_id=owing))["total"] == 0
+
+
+async def test_shop_header_for_printed_reports(client, admin_token):
+    """Any signed-in user gets the shop name, address and GSTIN for printed reports, and nothing else."""
+    h = _h(admin_token)
+    none = await _user(client, h, [])
+    r = await client.get("/api/reports/shop-header", headers=none)
+    assert r.status_code == 200 and set(r.json()) == {"name", "address", "gstin"}
+    assert (await client.get("/api/reports/shop-header")).status_code == 401
+
 # ------------------------------------------------------------------ Dealer Outstanding
 async def test_dealer_outstanding_keeps_payable_and_receivable_apart(client, admin_token):
     h = _h(admin_token)
@@ -138,6 +167,10 @@ async def test_stock_report_matches_dashboard_and_hides_cost(client, admin_token
         dash["stock"]["pieces"], dash["stock"]["gross_wt"], dash["stock"]["pure_wt"])
     assert sum(a["pieces"] for a in rep["ageing"]) == rep["summary"]["pieces"]
     assert sum(g["pieces"] for g in rep["groups"]["source"]) == rep["summary"]["pieces"]
+    # A purity row carries its product type: two types can share a value such as 92.5 (owner 2026-12-20).
+    assert all(g["product_type"] for g in rep["groups"]["purity"] if g["key"])
+    assert len({(g["label"], g["product_type"]) for g in rep["groups"]["purity"]}) == len(rep["groups"]["purity"])
+    assert all(g["product_type"] == "" for g in rep["groups"]["category"])
     tag = (await client.get(f"/api/inventory/{pid}", headers=h)).json()["tag_number"]
     one = await get(client, h, "stock", search=tag)
     row = one["rows"][0]
@@ -227,7 +260,7 @@ async def test_phase2_permissions(client, admin_token):
     h = _h(admin_token)
     none = await _user(client, h, [])
     for name in ("sales/bills", "employee-sales", "purchases/rows", "purchases/returns", "dealer-outstanding",
-                 "customer-outstanding", "customer-outstanding/bills", "stock", "old-silver", "shop-metal",
-                 "day-book"):
+                 "customer-outstanding", "customer-outstanding/bills", "customer-outstanding/credits", "stock",
+                 "old-silver", "shop-metal", "day-book"):
         r = await client.get(f"/api/reports/{name}", headers=none, params=P)
         assert r.status_code == 403, name

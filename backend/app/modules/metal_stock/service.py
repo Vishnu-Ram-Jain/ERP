@@ -253,7 +253,9 @@ async def summary(session: AsyncSession) -> dict:
 
 
 async def movements(session: AsyncSession, *, date_from: dt.date | None, date_to: dt.date | None,
-                    source_type: str | None, page: int, page_size: int) -> tuple[list[M], int]:
+                    source_type: str | None, page: int, page_size: int, order: list | None = None
+                    ) -> tuple[list[M], int]:
+    """``order``: the ORDER BY (default newest first); the stored balance after each movement never changes."""
     where = []
     if date_from:
         where.append(M.movement_date >= date_from)
@@ -262,6 +264,6 @@ async def movements(session: AsyncSession, *, date_from: dt.date | None, date_to
     if source_type:
         where.append(M.source_type == source_type)
     total = (await session.execute(select(func.count()).select_from(M).where(*where))).scalar()
-    rows = list((await session.execute(select(M).where(*where).order_by(M.id.desc())
+    rows = list((await session.execute(select(M).where(*where).order_by(*(order or [M.id.desc()]))
                                        .offset((page - 1) * page_size).limit(page_size))).scalars())
     return rows, int(total or 0)

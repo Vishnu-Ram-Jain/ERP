@@ -252,7 +252,7 @@ const dealerCols = (first: string, link: boolean) => [
   { title: "Gross Wt", align: "right" as const, render: (_: unknown, x: DealerPurchaseRow) => g(x.gross_wt) },
   { title: "Net Wt", align: "right" as const, render: (_: unknown, x: DealerPurchaseRow) => g(x.net_wt) },
   { title: "Pure Wt", align: "right" as const, render: (_: unknown, x: DealerPurchaseRow) => g(x.pure_wt) },
-  { title: "Gross value", align: "right" as const, render: (_: unknown, x: DealerPurchaseRow) => fmtMoney(x.gross_value) },
+  { title: "Purchase Value with MC", align: "right" as const, render: (_: unknown, x: DealerPurchaseRow) => fmtMoney(x.gross_value) },
   { title: "MC", align: "right" as const, render: (_: unknown, x: DealerPurchaseRow) => fmtMoney(x.mc) },
   { title: "Tax", align: "right" as const, render: (_: unknown, x: DealerPurchaseRow) => fmtMoney(x.tax) },
   { title: "Net payable", align: "right" as const, render: (_: unknown, x: DealerPurchaseRow) => <b>{fmtMoney(x.net_payable)}</b> },
@@ -263,7 +263,7 @@ const dealerExport = (first: string) => [
   { key: "gw", title: "Gross Wt (g)", kind: "weight" as const, value: (x: DealerPurchaseRow) => x.gross_wt },
   { key: "nw", title: "Net Wt (g)", kind: "weight" as const, value: (x: DealerPurchaseRow) => x.net_wt },
   { key: "pw", title: "Pure Wt (g)", kind: "weight" as const, value: (x: DealerPurchaseRow) => x.pure_wt },
-  { key: "gv", title: "Gross value", kind: "money" as const, value: (x: DealerPurchaseRow) => x.gross_value },
+  { key: "gv", title: "Purchase Value with MC", kind: "money" as const, value: (x: DealerPurchaseRow) => x.gross_value },
   { key: "mc", title: "MC", kind: "money" as const, value: (x: DealerPurchaseRow) => x.mc },
   { key: "tx", title: "Tax", kind: "money" as const, value: (x: DealerPurchaseRow) => x.tax },
   { key: "np", title: "Net payable", kind: "money" as const, value: (x: DealerPurchaseRow) => x.net_payable },
@@ -300,7 +300,7 @@ export function PurchaseReportPage() {
     { key: "rate", title: "Rate (min-max)", align: "right" as const, render: (p: PurchaseRow) => (p.rate_from ? (p.rate_from === p.rate_to ? fmtMoney(p.rate_from) : `${fmtMoney(p.rate_from)} – ${fmtMoney(p.rate_to ?? "0")}`) : "—"),
       exportValue: (p: PurchaseRow) => (p.rate_from ? `${p.rate_from}-${p.rate_to}` : ""), defaultHidden: true },
     moneyCol<PurchaseRow>("mc", "MC", (p) => p.mc, fmtMoney),
-    moneyCol<PurchaseRow>("pv", "Purchase value", (p) => p.purchase_value, fmtMoney),
+    moneyCol<PurchaseRow>("pv", "Purchase Value with MC", (p) => p.purchase_value, fmtMoney),
     moneyCol<PurchaseRow>("gst", "GST", (p) => p.gst, fmtMoney),
     moneyCol<PurchaseRow>("np", "Net payable", (p) => p.net_payable, fmtMoney),
     moneyCol<PurchaseRow>("paid", "Paid at purchase", (p) => p.paid_at_purchase, fmtMoney),
@@ -338,7 +338,7 @@ export function PurchaseReportPage() {
         { label: "Pcs", value: fig?.pcs ?? 0 },
         { label: "Gross Wt", value: g(t?.gross_wt) },
         { label: "Pure Wt", value: g(t?.pure_wt), tone: "gold" },
-        { label: "Purchase value", value: fmtMoney(t?.gross_value ?? 0) },
+        { label: "Purchase Value with MC", value: fmtMoney(t?.gross_value ?? 0) },
         { label: "MC", value: fmtMoney(fig?.mc ?? 0) },
         { label: "GST", value: fmtMoney(fig?.gst ?? 0) },
         { label: "Net payable", value: fmtMoney(t?.net_payable ?? 0), tone: "emerald" },
@@ -346,7 +346,7 @@ export function PurchaseReportPage() {
         { label: "Credit", value: fmtMoney(fig?.credit ?? 0) },
       ]} />
       {!!t?.earlier_calculation && <Alert style={{ marginTop: 8 }} type="info" showIcon
-        message={`${t.earlier_calculation} purchase(s) use the earlier calculation: counted and weighed, but not in Purchase value.`} />}
+        message={`${t.earlier_calculation} purchase(s) use the earlier calculation: counted and weighed, but not in Purchase Value with MC.`} />}
       <Tabs items={[
         { key: "summary", label: "Summary", children: (
           <>
@@ -360,18 +360,18 @@ export function PurchaseReportPage() {
               <Col xs={24} lg={12}>
                 <Section<PurchaseGroup> title="Cash and Carry vs Credit" name="Purchases by model" range={range} rowKey="business_model" rows={data?.by_business_model ?? []}
                   columns={[{ title: "Business model", dataIndex: "business_model" }, { title: "Purchases", align: "right", dataIndex: "count" },
-                    { title: "Purchase value", align: "right", render: (_, x) => fmtMoney(x.gross_value) }, { title: "Net payable", align: "right", render: (_, x) => fmtMoney(x.net_payable) },
+                    { title: "Purchase Value with MC", align: "right", render: (_, x) => fmtMoney(x.gross_value) }, { title: "Net payable", align: "right", render: (_, x) => fmtMoney(x.net_payable) },
                     { title: "Pure Wt", align: "right", render: (_, x) => g(x.pure_wt) }]}
                   exportColumns={[{ key: "m", title: "Business model", kind: "text", value: (x) => x.business_model }, { key: "c", title: "Purchases", kind: "int", value: (x) => x.count },
-                    { key: "gv", title: "Purchase value", kind: "money", value: (x) => x.gross_value }, { key: "np", title: "Net payable", kind: "money", value: (x) => x.net_payable },
+                    { key: "gv", title: "Purchase Value with MC", kind: "money", value: (x) => x.gross_value }, { key: "np", title: "Net payable", kind: "money", value: (x) => x.net_payable },
                     { key: "pw", title: "Pure Wt (g)", kind: "weight", value: (x) => x.pure_wt }]} />
               </Col>
               <Col xs={24} lg={12}>
                 <Section<{ date: string; count: number; gross_value: string; net_payable: string }> title="By month" name="Purchases by month" range={range} rowKey="date" rows={data?.by_month ?? []}
                   columns={[{ title: "Month", render: (_, x) => monthLabel(x.date) }, { title: "Purchases", align: "right", dataIndex: "count" },
-                    { title: "Purchase value", align: "right", render: (_, x) => fmtMoney(x.gross_value) }, { title: "Net payable", align: "right", render: (_, x) => fmtMoney(x.net_payable) }]}
+                    { title: "Purchase Value with MC", align: "right", render: (_, x) => fmtMoney(x.gross_value) }, { title: "Net payable", align: "right", render: (_, x) => fmtMoney(x.net_payable) }]}
                   exportColumns={[{ key: "m", title: "Month", kind: "text", value: (x) => x.date.slice(0, 7) }, { key: "c", title: "Purchases", kind: "int", value: (x) => x.count },
-                    { key: "gv", title: "Purchase value", kind: "money", value: (x) => x.gross_value }, { key: "np", title: "Net payable", kind: "money", value: (x) => x.net_payable }]} />
+                    { key: "gv", title: "Purchase Value with MC", kind: "money", value: (x) => x.gross_value }, { key: "np", title: "Net payable", kind: "money", value: (x) => x.net_payable }]} />
               </Col>
             </Row>
             <Section<DealerPurchaseRow> title="By product type" name="Purchases by product type" range={range} rowKey={(x) => x.dealer_id ?? 0} rows={data?.by_product_type ?? []}
@@ -450,6 +450,7 @@ export function DealerLedgerReportPage() {
         columns={[
           { title: "Dealer", render: (_, x) => <Link to={`/dealers/${x.dealer_id}?tab=transactions`}>{x.dealer}</Link> },
           { title: "Code", dataIndex: "code" },
+          { title: "", render: (_, x) => <Link className="no-print" to={`/reports/dealer-ledger-account?dealer_id=${x.dealer_id}`}>Ledger Account</Link> },
           { title: "B/F value", align: "right", render: (_, x) => bal(x.brought_forward_value, "value") },
           { title: "Debit", align: "right", render: (_, x) => fmtMoney(x.debit_value) },
           { title: "Credit", align: "right", render: (_, x) => fmtMoney(x.credit_value) },
