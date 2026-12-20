@@ -16,6 +16,8 @@ import { labelFrame, PhysicalLabel, qrModules } from "../src/features/tagPrint/P
 import {
   actionCounts, openPilot, parseSelection, previewCaption, previewUrl, printEnvHeader, printReadiness, snapshotStale, CLIENT_RENDERER_VERSION,
 } from "../src/features/tagPrint/printFlow.ts";
+import { problemText, toleranceMm, widthProblems, type DrawnLabel } from "../src/features/tagPrint/widthCheck.ts";
+import { textWidthMm } from "../src/features/tagPrint/layoutPositions.ts";
 import type { ManifestFont, PrintPreviewOut } from "../src/features/tagPrint/printTypes.ts";
 import type { LabelValues, Measurement, Physical, PilotOut } from "../src/features/tagPrint/types.ts";
 import { defaultPhysical, defaultTemplate } from "./tagPrintFixtures.ts";
@@ -126,6 +128,47 @@ test("print mode draws only the label content at physical size, each value once"
   assert.doesNotMatch(html, /Arial|Helvetica|sans-serif/);                     // no generic fallback
   assert.match(html, /font-kerning:none/);
   assert.equal((html.match(/data-qr-modules="21"/g) ?? []).length, 1);
+});
+
+test("width check: the print window opens only when every text is drawn as wide as the font file says", () => {
+  const fonts = FONTS.map((f) => ({ ...f, advances: Object.fromEntries([..."ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 ."].map((c) => [c, 500])) }));
+  const t = defaultTemplate(), d = derive(measured())!, labels = [{ tag_number: "54644179", values: VALUES }];
+  const exact = (template = t): DrawnLabel => Object.fromEntries((["shop_code", "product", "pcs", "tag_number", "subproduct", "mrp", "gross_wt"] as const).map((k) => {
+    const f = template.fields[k], text = runText(f.caption, VALUES[k]!), w = textWidthMm(text, fonts[0], f.size_pt)!;
+    return [k, { text, across_mm: f.rotation % 180 ? 2 : w, down_mm: f.rotation % 180 ? w : 2, length_mm: w, lines: 1 }];
+  }));
+  const check = (change: (x: DrawnLabel) => void, template = t) => {
+    const x = exact(template);
+    change(x);
+    return widthProblems(template, d, fonts, labels, [x]).map((p) => `${p.field}: ${p.problem}`);
+  };
+  const widen = (k: "product" | "mrp", by: number) => (x: DrawnLabel) => { x[k]!.across_mm += by; x[k]!.length_mm += by; };
+  assert.deepEqual(check(() => {}), []);
+  near(toleranceMm(5), 0.1);                                                   // 0.1 mm, or 1 % when that is more
+  near(toleranceMm(20), 0.2);
+  assert.deepEqual(check(widen("product", 0.099)), []);
+  for (const by of [0.11, -0.11, NaN]) assert.equal(check(widen("product", by)).length, 1, String(by));
+  assert.deepEqual(check(widen("mrp", -0.5)), ["mrp: wrong width"]);
+  assert.deepEqual(check((x) => { x.mrp!.lines = 2; }), ["mrp: drawn on 2 lines"]);
+  assert.deepEqual(check((x) => { x.mrp!.length_mm += 0.2; }), ["mrp: measured differently in two ways"]);
+  assert.deepEqual(check((x) => { delete x.pcs; x.shop_code!.text = "SM"; }), ["shop_code: not drawn as expected", "pcs: not drawn as expected"]);
+  // A text set sideways is measured along its own direction, and compared with its own box
+  const turned = defaultTemplate();
+  Object.assign(turned.fields.product, { rotation: 90, y: 0, h: 100 });
+  assert.deepEqual(check(() => {}, turned), []);
+  const small = defaultTemplate();
+  small.fields.product.w = 1;
+  assert.deepEqual(check(() => {}, small), ["product: wider than its box"]);
+  // Nothing measured, no regions, or a font without its measurements: never treated as right
+  assert.equal(widthProblems(t, d, fonts, labels, []).length, 7);
+  assert.equal(widthProblems(t, null, fonts, labels, [exact()]).length, 7);
+  assert.equal(widthProblems(t, d, FONTS, labels, [exact()]).length, 7);
+  // Every label of a batch is checked, not only the one shown
+  const two = [...labels, { tag_number: "54644180", values: VALUES }], bad = exact();
+  widen("product", 0.5)(bad);
+  const [p, ...rest] = widthProblems(t, d, fonts, two, [exact(), bad]);
+  assert.equal(rest.length, 0);
+  assert.match(problemText(p), /^54644180, product: wrong width \(expected \d+\.\d\d mm, drawn \d+\.\d\d mm\)$/);
 });
 
 test("screen mode adds the stock guides and the zoom; without verified fonts no text is drawn", () => {

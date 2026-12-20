@@ -35,7 +35,7 @@ import { useAuth } from "@/core/auth";
 import { apiError, fetchRequestStatus, printHeaders, recordHandover, resumeRequest, useOpenRequests, type OutcomeAnswer } from "./api";
 import { EarlierRequest } from "./EarlierRequest";
 import { ensureLabelFonts, type FontStatus } from "./labelFonts.ts";
-import { fmtMm } from "./labelGeometry.ts";
+import { derive, fmtMm } from "./labelGeometry.ts";
 import { labelFrame, PhysicalLabel } from "./PhysicalLabel.tsx";
 import { PositionsOverlay } from "./LayoutEditor.tsx";
 import { OutcomePanel } from "./OutcomePanel";
@@ -48,11 +48,14 @@ import type { PrintPreviewOut } from "./printTypes.ts";
 import { reasonText } from "./previewValues.ts";
 import { answerKnown, canForgetRetry, earlierRequest, forgetSent, readSent, rememberSent, type SentRequest } from "./sentRequest.ts";
 import type { PrintRequestOut } from "./types.ts";
+import { measureDrawn, problemText, widthProblems } from "./widthCheck.ts";
 
 type Phase =
   | { at: "idle" }
   | { at: "sending" }
-  | { at: "refused"; code: string | null; message: string; stale: boolean }
+  | { at: "refused"; code: string | null; message: string; stale: boolean;
+      /** The browser drew a text differently from the font file: the texts concerned. */
+      mismatch?: string[] }
   /** `lost`: the labels are drawn, but the server's answer to the handover did not arrive: the dialog has not opened. */
   | { at: "printing"; result: PrintRequestOut; token: string; lost?: boolean }
   /** The dialog was opened. What came out is asked through the open requests. */
@@ -100,6 +103,7 @@ export function TagPrintPreviewPage() {
   // Set synchronously on the first click: a second click delivered before React re-renders
   // (the phase state is still "idle" in its closure) must not send a second request.
   const inFlight = useRef(false);
+  const printRoot = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     document.title = sel.kind === "test" ? "Tag Print Preview - TEST ONLY" : "Tag Print Preview";
@@ -195,13 +199,25 @@ export function TagPrintPreviewPage() {
     }
   }
 
-  /** The handover is recorded first; only then the dialog opens. `token` belongs to this one dialog: if only the
+  /** The drawn texts are measured first: on a mismatch the dialog stays closed and the request stays open, unprinted.
+   *  Then the handover is recorded; only then the dialog opens. `token` belongs to this one dialog: if only the
    *  answer was lost, the same token may ask again, because this page knows the dialog has not opened. */
   async function openDialog(out: PrintRequestOut, token: string) {
     if (inFlight.current) return;
     inFlight.current = true;
     flushSync(() => setPhase({ at: "printing", result: out, token }));
     await drawn();
+    const { template, physical } = out.layout;
+    const wrong = widthProblems(template, "geometry" in physical ? derive(physical) : null, p?.renderer.fonts ?? [],
+      out.labels, measureDrawn(printRoot.current));
+    if (wrong.length) {
+      inFlight.current = false;
+      setPhase({ at: "refused", code: "renderer_mismatch", stale: false,
+        message: `Request #${out.request_id} is recorded, but its print window was not opened: this browser does not draw the text as the label font requires. Find the cause before you open it again. To close the request, give this as the reason.`,
+        mismatch: wrong.map((w) => problemText(w)) });
+      open.refetch();
+      return;
+    }
     try {
       await recordHandover(out.request_id, token);
     } catch (err) {
@@ -305,7 +321,11 @@ export function TagPrintPreviewPage() {
               description={<ul style={{ margin: 0, paddingLeft: 18 }}>{ready.reasons.map((r) => <li key={r}>{r}</li>)}</ul>} />
           ) : null}
           {phase.at === "refused" ? (
-            <Alert type="error" showIcon style={{ marginBottom: 12 }} message="Nothing was printed" description={phase.message}
+            <Alert type="error" showIcon style={{ marginBottom: 12 }}
+              message={phase.mismatch ? "Renderer mismatch: nothing was sent to the printer" : "Nothing was printed"}
+              description={<>{phase.message}{phase.mismatch ? (
+                <ul style={{ margin: "4px 0 0", paddingLeft: 18 }}>{phase.mismatch.slice(0, 10).map((x) => <li key={x}>{x}</li>)}
+                  {phase.mismatch.length > 10 ? <li>and {phase.mismatch.length - 10} more</li> : null}</ul>) : null}</>}
               action={phase.stale ? <Button size="small" icon={<ReloadOutlined />} onClick={refresh}>Refresh preview</Button> : undefined} />
           ) : null}
           {result?.pilot ? <Alert type="warning" showIcon style={{ marginBottom: 12 }} message={PILOT_NOTICE}
@@ -436,7 +456,7 @@ export function TagPrintPreviewPage() {
       </div>
 
       {/* Print root: ONLY the accepted labels, one page each, drawn from each label's own values. */}
-      <div className="tp-print-root" aria-hidden="true">
+      <div className="tp-print-root" aria-hidden="true" ref={printRoot}>
         {result && printFrame ? result.labels.map((l) => (
           <div key={`${l.position}-${l.tag_number}`} className="tp-print-page"
             style={{ width: `${printFrame.page.pageW}mm`, height: `${printFrame.page.pageH}mm` }}>
