@@ -52,7 +52,11 @@ flowchart TB
 Domain packages: `branches`, `customers`, `dealers` (incl. `ledger.py`), `employees`, `geo` (pincode lookup and cache),
 `hsn_codes`, `inventory` (incl. `tagging.py`), `lookups`, `metal_rates`, `metal_standards`, `product_categories`,
 `product_labels`, `product_sections`, `product_specifications`, `product_subcategories`, `product_types`, `purchases`
-(incl. `pricing.py`, `lifecycle.py`), `taxes`.
+(incl. `pricing.py`, `lifecycle.py`), `taxes`, `tag_print` (Tag Print Configuration, Tag Printing P3: `catalog.py` field
+catalogue, approved default template, validation and warnings; immutable saved versions; independent of the Bill Print
+Configuration in `print_settings`. Tag Printing P4: `labels.py` label data and print eligibility, `printing.py` print,
+reprint and test-label requests with retry keys and the append-only print history. P4a: MRP from the Sale Rate
+(`products.sale_price`) and the read-only item preview, sharing `labels.item_values` / `build_label` with printing).
 
 ### 2.2 Layers inside a module
 
@@ -79,6 +83,9 @@ Every router is mounted under `/api` (`settings.api_prefix`):
 | `/employees`, `/customers`, `/dealers` | list/detail/create/update/delete (+ active toggle) | `<entity>:read/create/update/delete`, `employee.salary:read`, `employee.bank:read` |
 | `/purchases` | `GET ""` (list + page totals), `GET /{id}`, `GET /{id}/history`, `POST ""` (draft), `PUT /{id}` (draft edit), `POST /{id}/post`, `PUT /{id}/amend`, `POST /{id}/cancel`, `DELETE /{id}` (draft only), `POST/GET /{id}/image`, `GET /dealer/{dealer_id}/balance` | `purchase:read/create/update/delete/post/amend/cancel` |
 | `/inventory` | list, `GET /receipt/{receipt_no}`, `POST /tag` (needs `Idempotency-Key`), `GET /tag-requests/{key}`, `GET /asset/{tag_number}`, `GET /{id}`, `POST ""` (Non-Tag Entry), `DELETE /{id}?reason=` (void) | `inventory:*` |
+| `/tag-print` | `GET /config` (current saved configuration, version 0 = approved defaults never saved, plus defaults, field catalogue, warnings, provisional physical limits), `PUT /config` (Save Settings: `{base_version, config}` → new version; 409 `config_version_conflict`, 422 `field_errors`), `GET /config/defaults` (Restore Defaults preview, never saved), `GET /config/versions`, `GET /config/versions/{v}` | `tag_print_settings:manage` (versions also `tag_print_log:read`) |
+| `/tag-print` (P4) | `GET /layout`, `GET /candidates?product_ids=&tag_number=` (advisory), `POST /requests` (print and/or reprint, `{config_version, product_ids, reason}`; `product_ids` are inventory item ids, `products.id`, the id the sales and inventory APIs call `product_id`; needs `Idempotency-Key`; 201 accepted, 200 + `replayed: true` + `Idempotent-Replayed` on a retry; 409 `request_key_reused`, `config_version_stale`, `tag_print_not_configured`; 422 `labels_not_printable`; 403 per label), `POST /requests/test` (one TEST ONLY label), `GET /requests`, `GET /requests/{id}`, `GET /log` | `tag_print:print`, `tag_print:reprint` (checked per label), `tag_print_log:read` |
+| `/tag-print` (P4a) | `GET /preview?product_id=` or `?tag_number=` (exactly one; read-only; the Tag Number lookup includes soft-deleted items, a preview-only lookup that leaves Find the Asset unchanged; 422 `tag_number_ambiguous` when records differ only in letter case): `{product_id, tag_number, status, printable, reason, config_version, fields: {key: {value, reason}} for every catalogue field, label: {values, suppressed}}` with the current saved configuration; records nothing | **both** `tag_print_settings:manage` and `inventory:read` (a local ALL-permissions check, `require_all_permissions`; 403 lists `details.missing_permissions`) |
 | `/product-types`, `/product-categories`, `/product-subcategories`, `/product-specifications`, `/product-sections`, `/product-labels`, `/metal-standards`, `/hsn-codes`, `/taxes` | master data | `product_meta:read/manage` |
 | `/lookups`, `/geo`, `/branches` | dropdown master data, pincode lookup, branches | `lookup:manage`, `branch:read`, … |
 
@@ -121,6 +128,20 @@ sequenceDiagram
   ("Nothing was saved. Please try again"), with `Retry-After: 2`.
 - Concurrency tests: `test_purchase_concurrency.py`, `test_inventory_void_concurrency.py`, plus concurrent-request cases in
   `test_duplicate_invoice.py` and `test_gm_weight_limit.py`. PostgreSQL-only variants run only when `TEST_POSTGRES_URL` is set.
+- Tag Print Configuration (`tag_print`) takes no lock: each save inserts a new row `base_version + 1` into
+  `tag_print_config_versions` (unique `version`, check `base_version = version - 1`). Two saves from the same base: one wins,
+  the other gets 409 `config_version_conflict` (stale base, or the unique version on a race). Rows are append-only:
+  triggers refuse UPDATE/DELETE (SQLite) and UPDATE/DELETE/TRUNCATE (PostgreSQL). Tests: `test_tag_print_config.py`,
+  `test_tag_print_config_migration.py`.
+- Tag print requests (`tag_print/printing.py`, P4) lock **purchases (ascending id) → items (ascending id)** with `lock_row`
+  on `updated_at` (no value changes), then re-check the retry key, the configuration version, each item's stock status,
+  the print/reprint classification and the permissions **under those locks**, and insert `tag_print_requests` +
+  `tag_print_log` in the same transaction. Every stock-status change is an UPDATE of the item's row and sales, voids,
+  cancellations and tagging lock the purchase first, so none can commit between the print's check and its commit
+  (PostgreSQL: row locks; SQLite: the database write lock). Unique `request_key` and the partial unique index
+  `uq_tag_print_log_first_print` (one `print` per item) are the final guards; a unique violation rolls back and the
+  request is evaluated again. A refusal writes nothing and leaves the key unused. Tests: `test_tag_print_requests.py`
+  (gated races against sale, void, purchase cancellation and other prints), `test_tag_print_requests_migration.py`.
 
 ## 3. Authentication and authorization
 
@@ -190,8 +211,9 @@ Invoice Already Generated. Try Another") and `tag_weight_exceeded`.
   by authenticated endpoints. Images are re-encoded; anything not on the allow-list is rejected.
 - **Identifiers**: Employee `M{MM}{YY}emp{NNN}`, Customer `MCUST{000001}`, Dealer `MDLR{000001}` plus a manual short code
   (≥ 4 characters, unique), purchase Receipt No `M{FY}RMO{0001}` (Indian financial year, e.g. `2627`; issued at posting),
-  Tag Number `[Prefix]-[Purity]-[Serial]` (prefix = the subcategory's tag prefix or short code, else the first 4 letters of the
-  category; serial = the product id) or `[Prefix]-PC-[Serial]` for Piece assets (`inventory/service.build_tag_number`).
+  Tag Number: 8 digits = a 7-digit shop-wide serial (1000000-9999999, table `tag_number_counter`) + its Luhn check digit,
+  e.g. `10000008`, issued in the creating transaction after the purchase lock (`inventory/numbering.py`, 2026-12-16).
+  Tag Numbers issued before (`[Prefix]-[Purity]-[Serial]`, e.g. `SILV-925-000042`) are kept unchanged and still match exactly.
 
 ## 7. Known architectural limitations
 
@@ -200,3 +222,18 @@ Invoice Already Generated. Try Another") and `tag_weight_exceeded`.
   origin.
 - There is no CI pipeline and no Docker/deployment configuration in the repository.
 - Tagging-recovery state lives in the browser's `sessionStorage`. Unresolved operations end when the tab is closed.
+- The Tag Print Configuration's append-only triggers are tested live on SQLite only. On PostgreSQL they are verified
+  statically (the rendered migration SQL); the PostgreSQL-only TRUNCATE test runs only when `TEST_POSTGRES_URL` is set.
+  Triggers do not stop a database owner who deliberately disables them or drops the table.
+- Tag print locking (P4) is tested live on SQLite only (whole-database write lock). The PostgreSQL row-lock behaviour
+  follows from the same lock order and is covered by the same gated tests when `TEST_POSTGRES_URL` is set; it has not
+  been run against a live PostgreSQL server. Items with no purchase (Non-Tag Entry) are locked by item only, so a
+  multi-item print and a multi-item sale sharing two such items in opposite order can deadlock on PostgreSQL: PostgreSQL
+  aborts one with 503 `database_busy` and a retry with the same key is safe. Any database error other than a unique
+  violation rolls the whole request back before it is reported, so nothing is kept and the key stays unused; this is
+  tested offline (the real asyncpg error translation) and by injecting that PostgreSQL error into a real request on
+  SQLite, plus a live SQLite lock timeout, not against a live PostgreSQL server.
+- The tag-print gate (`tag_print_not_configured`) checks only that label width, height and flag split are saved; it
+  cannot tell whether they are the shop's confirmed P0 measurements (any values inside the provisional limits pass).
+  A server-side physical-layout confirmation must be designed and approved separately before real printing is enabled
+  in P5; the frontend must not bypass the backend's print restrictions.

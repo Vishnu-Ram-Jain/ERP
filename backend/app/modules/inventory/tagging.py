@@ -31,7 +31,6 @@ lost) gets the original result back and creates nothing. The same key with a
 different request is refused. Concurrent requests with one key are serialised by the
 purchase lock, and the unique index on the key is the final guard.
 """
-import datetime as dt
 import hashlib
 import json
 import re
@@ -49,7 +48,7 @@ from app.common.locking import lock_row
 from app.common.money import money
 from app.common.references import Ref, validate_references
 from app.core.exceptions import AppError, ConflictError, NotFoundError, ValidationError
-from app.modules.inventory import charges, costing
+from app.modules.inventory import charges, costing, numbering
 from app.modules.inventory.models import Product, TagRequestRecord
 from app.modules.inventory.schemas import (
     LabelRef,
@@ -62,7 +61,6 @@ from app.modules.inventory.schemas import (
     TagRequestStatus,
     TagResult,
 )
-from app.modules.inventory.service import build_tag_number
 from app.modules.lookups.models import LookupCategory, LookupItem
 from app.modules.metal_rates.models import Purity
 from app.modules.product_categories.models import ProductCategory
@@ -74,9 +72,6 @@ from app.modules.purchases.models import STATUS_POSTED, Purchase, PurchaseItem
 from app.modules.purchases.pricing import PIECE
 from app.modules.purchase_returns.models import UNTAGGED, PurchaseReturnItem
 from app.modules.purchase_returns.queries import returned_untagged
-
-# Purity segment of a piece-priced item's Tag Number (it has no purity).
-PIECE_TAG_CODE = "PC"
 
 _WT_Q = Decimal("0.001")
 _ZERO = Decimal("0")
@@ -584,13 +579,18 @@ async def _tag_items(
     session.add(record)
     await session.flush()
 
+    # The pieces' final Tag Numbers, from the shop-wide counter: locked AFTER the purchase (the
+    # lock order everywhere), issued in this transaction, so a rollback gives them back. A
+    # replay never gets here (it returns the recorded pieces above), so it issues no number.
+    tags = await numbering.allocate(session, count)
+
     # Product Type, Purity and Transaction Type always come from the purchase line. Category,
-    # Subcategory and Section are the piece's own (above, defaulting to the line's); the
-    # Tag Number is built from the piece's own Subcategory and never changes afterwards.
+    # Subcategory and Section are the piece's own (above, defaulting to the line's). The Tag
+    # Number never changes afterwards.
     if by_piece:
         cat, sub, sec = piece_classes[0]
         created = await _tag_piece_line(
-            session, req, purchase, line, cat, sub, sec, sub.name or cat.name or "Item", count,
+            session, req, purchase, line, cat, sub, sec, sub.name or cat.name or "Item", tags,
             actor_user_id, branch_id,
         )
         return await _finish(session, purchase, line, created, already, already_g, _ZERO,
@@ -602,7 +602,7 @@ async def _tag_items(
 
     created: list[Product] = []
     new_g = _ZERO
-    for item, (cat, sub, sec) in zip(req.items, piece_classes):
+    for item, (cat, sub, sec), tag in zip(req.items, piece_classes, tags, strict=True):
         name = sub.name or cat.name or "Item"
         # Weight Details are captured per piece. L.Wt is no longer part of the
         # workflow: net weight == gross weight.
@@ -621,7 +621,7 @@ async def _tag_items(
             ptype.name if ptype else None, pv, pc["wastage"], pc["wastage_type"])
         p = Product(
             branch_id=branch_id, created_by=actor_user_id, updated_by=actor_user_id,
-            tag_number=f"__pending__{req.purchase_item_id}_{len(created)}_{dt.datetime.now().timestamp()}",
+            tag_number=tag,
             receipt_number=purchase.receipt_no, purchase_item_id=line.id,
             transaction_type=line.transaction_type,  # inherited, never re-chosen
             inward_date=business_today(), name=name,
@@ -653,7 +653,6 @@ async def _tag_items(
         )
         session.add(p)
         await session.flush()  # assigns p.id
-        p.tag_number = build_tag_number(cat, sub, purity_row, p.id)
         created.append(p)
         new_g += _q(gross, _WT_Q)  # as stored, so the returned Pending G.Wt matches the DB
 
@@ -664,17 +663,17 @@ async def _tag_items(
 
 async def _tag_piece_line(
     session: AsyncSession, req: TagRequest, purchase: Purchase, line: PurchaseItem,
-    cat, sub, sec, name: str, count: int, actor_user_id: int, branch_id: int,
+    cat, sub, sec, name: str, tags: list[str], actor_user_id: int, branch_id: int,
 ) -> list[Product]:
     """One asset per physical piece of a Piece line. No weight, purity or gram-based
     figure: each piece carries the line's Piece Rate as its rate and value, so the
     pieces of a fully tagged line add up to the line's piece value (Qty x Piece Rate)."""
     rate = money(line.piece_rate)
     created: list[Product] = []
-    for i in range(count):
+    for tag in tags:
         p = Product(
             branch_id=branch_id, created_by=actor_user_id, updated_by=actor_user_id,
-            tag_number=f"__pending__{line.id}_{i}_{dt.datetime.now().timestamp()}",
+            tag_number=tag,
             receipt_number=purchase.receipt_no, purchase_item_id=line.id,
             transaction_type=PIECE, inward_date=business_today(), name=name,
             product_type_id=purchase.product_type_id, category_id=cat.id,
@@ -697,7 +696,6 @@ async def _tag_piece_line(
         )
         session.add(p)
         await session.flush()  # assigns p.id
-        p.tag_number = build_tag_number(cat, sub, None, p.id, purity_code=PIECE_TAG_CODE)
         created.append(p)
     return created
 

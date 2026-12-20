@@ -70,6 +70,17 @@ PERMISSION_CATALOG: list[tuple[str, str, str]] = [
     # Owner 2026-12-12: remove items, re-set the discount, Due Date and Remark of a saved bill
     ("sale:edit", "sales", "Edit sales bills: remove items, discount, due date, remark (reason required)"),
     ("print_settings:manage", "sales", "Change the Bill Print Configuration"),
+    # Tag Printing P3 (Design v5): independent of the Bill Print Configuration
+    ("tag_print_settings:manage", "tag_printing", "Change the Tag Print Configuration"),
+    # Tag Printing P4 (Design v5 section 5.4): print requests and their history
+    ("tag_print:print", "tag_printing", "Request the first print of an item's tag, and test labels"),
+    ("tag_print:reprint", "tag_printing", "Request a reprint of an item's tag"),
+    ("tag_print_log:read", "tag_printing", "View the tag print and reprint history"),
+    # Tag Printing P5 (P0 V2 design D5): physical readiness. Exactly two codes; no third (F-8).
+    ("tag_print_physical:confirm", "tag_printing",
+     "Confirm the measured physical tag layout (P0) and revoke that confirmation"),
+    ("tag_print_physical:accept", "tag_printing",
+     "Record P6 test runs, record or revoke the physical printing acceptance (P6) that enables real tag printing"),
     # Master data
     ("lookup:manage", "masterdata", "Add / edit dropdown master data"),
     # User & access management

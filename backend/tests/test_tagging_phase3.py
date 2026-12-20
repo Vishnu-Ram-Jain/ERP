@@ -15,6 +15,7 @@ from decimal import Decimal
 
 import pytest
 
+from app.modules.inventory.numbering import is_valid_tag_number
 from tests._idem import tag_headers
 from tests.test_purchase_transaction_type import _create, _ctx, _h, _post, _resubmit, gm_line, payload, piece_line
 
@@ -173,7 +174,9 @@ async def test_each_piece_can_have_its_own_classification(client, admin_token):
     first, second = [await _stored(x["id"]) for x in r.json()["created"]]
     assert (first.category_id, first.subcategory_id, first.section_id) == (c["cat"], c["sub"], c["section"])
     assert (second.category_id, second.subcategory_id, second.section_id) == (cat2, sub2, sec2)
-    assert first.tag_number.startswith("TTS-") and second.tag_number.startswith("PHZ-")
+    # The Tag Number does not depend on the classification: consecutive 8-digit numbers.
+    assert is_valid_tag_number(first.tag_number) and is_valid_tag_number(second.tag_number)
+    assert int(second.tag_number[:7]) == int(first.tag_number[:7]) + 1
     assert second.purchase_item_id == p["items"][0]["id"]                # still the same line
     # The purchase line keeps its own classification; counts reconcile against it.
     line = (await client.get(f"/api/purchases/{p['id']}", headers=h)).json()["items"][0]
@@ -216,7 +219,7 @@ async def test_a_piece_line_takes_one_classification_for_its_pieces(client, admi
     for x in r.json()["created"]:
         s = await _stored(x["id"])
         assert (s.category_id, s.subcategory_id, s.section_id) == (cat2, sub2, sec2)
-        assert s.tag_number.startswith("PHX-PC-")
+        assert is_valid_tag_number(s.tag_number)
 
 
 async def test_section_amendment_moves_only_pieces_still_in_the_old_section(client, admin_token):
@@ -300,7 +303,7 @@ async def test_multi_tag_of_a_piece_line_is_one_request_with_the_piece_rate(clie
     again = await _tag(client, h, body, key)
     assert [x["id"] for x in again.json()["created"]] == [x["id"] for x in first.json()["created"]]
     tags = [x["tag_number"] for x in first.json()["created"]]
-    assert len(set(tags)) == 3 and all(t.startswith("PHU-PC-") for t in tags)
+    assert len(set(tags)) == 3 and all(is_valid_tag_number(t) for t in tags)
     for x in first.json()["created"]:
         s = await _stored(x["id"])
         assert (s.pcs_rate, s.total_amount, s.gross_wt) == (Decimal("120.00"), Decimal("120.00"), Decimal("0.000"))

@@ -19,6 +19,7 @@ import {
   Typography,
 } from "antd";
 import { MinusCircleOutlined, PlusOutlined, SaveOutlined } from "@ant-design/icons";
+import { useAskToPrint } from "@/features/tagPrint/askToPrint";
 import dayjs from "dayjs";
 import { api, errorMessage } from "@/core/api";
 import { useAuth } from "@/core/auth";
@@ -70,6 +71,7 @@ function useLabelOptions() {
 export function InventoryFormPage({ editId }: { editId?: number } = {}) {
   const navigate = useNavigate();
   const { message } = App.useApp();
+  const askToPrint = useAskToPrint();
   const { can } = useAuth();
   const [form] = Form.useForm();
 
@@ -137,6 +139,7 @@ export function InventoryFormPage({ editId }: { editId?: number } = {}) {
       return;
     }
     message.success(`Product added — tag ${c.tag_number}`);
+    askToPrint([c], "/products/products/non-tag-entry");
     if (can("inventory:read")) {
       navigate(`/products/products/inventory`);
     } else {

@@ -74,7 +74,7 @@ async def test_inventory_uses_section_table(client, admin_token):
     sec = sections[0]
     prod = await client.post("/api/inventory", headers=h, json={
         **await nontag_refs(client, h),
-        "tag_number": "SECTEST01", "name": "Section Test",
+        "name": "Section Test",
         "gross_wt": "2", "less_wt": "0", "section_id": sec["id"],
     })
     assert prod.status_code == 201, prod.text
