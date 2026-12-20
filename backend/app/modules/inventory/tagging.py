@@ -70,6 +70,8 @@ from app.modules.product_types.models import ProductType
 from app.modules.dealers.models import Dealer
 from app.modules.purchases.models import STATUS_POSTED, Purchase, PurchaseItem
 from app.modules.purchases.pricing import PIECE
+from app.modules.purchase_returns.models import UNTAGGED, PurchaseReturnItem
+from app.modules.purchase_returns.queries import returned_untagged
 
 _WT_Q = Decimal("0.001")
 _ZERO = Decimal("0")
@@ -89,7 +91,8 @@ def check_weight_available(line: PurchaseItem, already_g: Decimal, items) -> Non
     """GM-012 (owner-confirmed): the cumulative tagged gross weight of a line may equal
     but never exceed its purchased Gross Wt — no tolerance. Weights are compared exactly
     as they are stored (3 decimals): each piece rounded like ``gross_wt`` is stored, the
-    already-tagged total (live assets; voided ones excluded) and the purchased weight.
+    already-used total (live assets, voided ones excluded, plus weight returned to the dealer
+    untagged) and the purchased weight.
     Called under the purchase lock, after the quantity check and before anything is
     written, so a refusal creates nothing and concurrent requests cannot together
     exceed the line."""
@@ -161,8 +164,10 @@ async def _get_purchase(
     return p
 
 
-def _line_status(it: PurchaseItem, tagged_qty: int, tagged_g: Decimal) -> ReceiptLine:
+def _line_status(it: PurchaseItem, tagged_qty: int, tagged_g: Decimal,
+                 returned: tuple[int, Decimal] = (0, _ZERO)) -> ReceiptLine:
     gross = Decimal(it.gross_wt or 0)
+    r_qty, r_g = returned
     return ReceiptLine(
         purchase_item_id=it.id,
         line_no=it.line_no,
@@ -178,8 +183,10 @@ def _line_status(it: PurchaseItem, tagged_qty: int, tagged_g: Decimal) -> Receip
         stone_cost=money(it.stone_cost),
         tagged_qty=tagged_qty,
         tagged_g_wt=_q(tagged_g, _WT_Q),
-        pending_qty=max(int(it.pcs or 0) - tagged_qty, 0),
-        pending_g_wt=_q(gross - tagged_g, _WT_Q),
+        pending_qty=max(int(it.pcs or 0) - tagged_qty - r_qty, 0),
+        pending_g_wt=_q(gross - tagged_g - r_g, _WT_Q),
+        returned_qty=r_qty,
+        returned_g_wt=_q(r_g, _WT_Q),
         category_id=it.category_id,
         subcategory_id=it.subcategory_id,
         section_id=it.section_id,
@@ -215,8 +222,15 @@ async def receipt_suggestions(session: AsyncSession, q: str, limit: int = SUGGES
         .group_by(Product.purchase_item_id)
         .subquery()
     )
+    # Purchase Return (2026-12-16): quantities returned untagged are no longer pending.
+    returned = (
+        select(PurchaseReturnItem.purchase_item_id.label("item_id"), func.sum(PurchaseReturnItem.qty).label("n"))
+        .where(PurchaseReturnItem.kind == UNTAGGED, PurchaseReturnItem.is_current.is_(True))
+        .group_by(PurchaseReturnItem.purchase_item_id)
+        .subquery()
+    )
     pcs = func.coalesce(PurchaseItem.pcs, 0)
-    done = func.coalesce(tagged.c.n, 0)
+    done = func.coalesce(tagged.c.n, 0) + func.coalesce(returned.c.n, 0)
     line_pending = case((pcs > done, pcs - done), else_=0)
     pending = func.sum(line_pending).label("pending")
     stmt = (
@@ -224,6 +238,7 @@ async def receipt_suggestions(session: AsyncSession, q: str, limit: int = SUGGES
                Purchase.transaction_date, pending)
         .join(PurchaseItem, (PurchaseItem.purchase_id == Purchase.id) & PurchaseItem.is_deleted.is_(False))
         .outerjoin(tagged, tagged.c.item_id == PurchaseItem.id)
+        .outerjoin(returned, returned.c.item_id == PurchaseItem.id)
         .outerjoin(Dealer, Dealer.id == Purchase.dealer_id)
         .where(
             Purchase.is_deleted.is_(False),
@@ -247,18 +262,22 @@ async def receipt_suggestions(session: AsyncSession, q: str, limit: int = SUGGES
 async def receipt_status(session: AsyncSession, receipt_no: str) -> ReceiptStatus:
     purchase = await _get_purchase(session, receipt_no)
     tagged = await tagged_totals(session, [it.id for it in purchase.active_items])
+    returned = await returned_untagged(session, [it.id for it in purchase.active_items])
     lines: list[ReceiptLine] = []
-    tot_qty = tag_qty = 0
-    tot_g = tag_g = _ZERO
+    tot_qty = tag_qty = ret_qty = 0
+    tot_g = tag_g = ret_g = _ZERO
     for it in purchase.active_items:
         cnt, g = tagged.get(it.id, (0, _ZERO))
-        line = _line_status(it, cnt, g)
+        r_qty, r_g = returned.get(it.id, (0, _ZERO))
+        line = _line_status(it, cnt, g, (r_qty, r_g))
         line.product_type_id = purchase.product_type_id
         lines.append(line)
         tot_qty += int(it.pcs or 0)
         tag_qty += cnt
+        ret_qty += r_qty
         tot_g += Decimal(it.gross_wt or 0)
         tag_g += g
+        ret_g += r_g
     return ReceiptStatus(
         receipt_no=purchase.receipt_no,
         purchase_id=purchase.id,
@@ -268,9 +287,10 @@ async def receipt_status(session: AsyncSession, receipt_no: str) -> ReceiptStatu
         product_type=LabelRef(id=purchase.product_type.id, label=purchase.product_type.label)
         if purchase.product_type else None,
         product_type_id=purchase.product_type_id,
-        total_qty=tot_qty, tagged_qty=tag_qty, pending_qty=max(tot_qty - tag_qty, 0),
+        total_qty=tot_qty, tagged_qty=tag_qty, pending_qty=max(tot_qty - tag_qty - ret_qty, 0),
         total_g_wt=_q(tot_g, _WT_Q), tagged_g_wt=_q(tag_g, _WT_Q),
-        pending_g_wt=_q(tot_g - tag_g, _WT_Q),
+        pending_g_wt=_q(tot_g - tag_g - ret_g, _WT_Q),
+        returned_qty=ret_qty, returned_g_wt=_q(ret_g, _WT_Q),
         lines=lines,
     )
 
@@ -526,6 +546,9 @@ async def _tag_items(
     # under the purchase lock, so repeated or concurrent requests can't over-tag).
     tagged = await tagged_totals(session, [line.id])
     already, already_g = tagged.get(line.id, (0, _ZERO))
+    # Purchase Return (2026-12-16): units returned untagged are used up too (counted once).
+    r_qty, r_g = (await returned_untagged(session, [line.id])).get(line.id, (0, _ZERO))
+    already, already_g = already + r_qty, already_g + r_g
     pending = int(line.pcs or 0) - already
     if count > pending:
         raise ConflictError(

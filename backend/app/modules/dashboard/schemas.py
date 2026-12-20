@@ -115,6 +115,23 @@ class SalesSummary(BaseModel):
     by_product: list[ProductRow]
 
 
+class ProcessRow(BaseModel):
+    """ERP-DEV-087: exchange old silver of the period by process status."""
+    status: str                    # awaiting / pending / processed
+    entries: int
+    gross_wt: Decimal
+    pure_wt: Decimal
+
+
+class ShopMetalSummary(BaseModel):
+    """ERP-DEV-087: the Shop Metal Stock (pure grams) and its movements dated in the period."""
+    balance: Decimal
+    melting_in: Decimal
+    dealer_received: Decimal
+    dealer_paid: Decimal
+    adjustments: Decimal           # opening + adjustments (signed)
+
+
 class ExchangeSummary(BaseModel):
     """Old silver taken in on ACTIVE bills dated in the period (ERP-DEV-058), from the saved
     exchange rows (never revalued). Rows of cancelled bills are left out."""
@@ -134,6 +151,31 @@ class ExchangeSummary(BaseModel):
     # value + own_product_value = applied + excess_credited + excess_paid_out.
     own_product_entries: int = 0
     own_product_value: Decimal = Decimal("0.00")
+    process: list[ProcessRow] = []     # ERP-DEV-087: Awaiting Processing / Processing Pending / Processed
+
+
+class ModeRow(BaseModel):
+    mode: str
+    received: Decimal              # money in
+    paid: Decimal                  # money out: refunds (sales) or paid to dealers
+    net: Decimal                   # received - paid
+
+
+class PaymentsByMode(BaseModel):
+    """Actual money by payment mode in the period (owner 2026-12-17, item 3), by the date the
+    money moved. Customer Balance, old silver exchange (its value and any excess paid out,
+    reported on the Exchange card) and metal are not money and are never counted.
+
+    * ``sales`` (sale:read): ``sale_payments`` on any bill by event date: received = payments,
+      paid = refunds. The total received + ``SalesSummary.dealer_txn_received`` equals
+      ``SalesSummary.received``, and the total paid equals ``SalesSummary.refunded``.
+    * ``dealer_transactions`` (dealer_transaction:read): the money rows of every active Dealer
+      Transaction (current version) by transaction date: received = Receive, paid = Pay. Money
+      received for dealer sale bills is counted here, not in ``sales``."""
+    sales: list[ModeRow] | None = None
+    sales_total: ModeRow | None = None
+    dealer_transactions: list[ModeRow] | None = None
+    dealer_transactions_total: ModeRow | None = None
 
 
 class DashboardSummary(BaseModel):
@@ -147,3 +189,5 @@ class DashboardSummary(BaseModel):
     rate_trend: RateTrend | None
     sales: SalesSummary | None = None          # sale:read
     exchange: ExchangeSummary | None = None    # sale:read
+    payments_by_mode: PaymentsByMode | None = None   # sale:read and / or dealer_transaction:read
+    shop_metal: ShopMetalSummary | None = None       # shop_metal:read (ERP-DEV-087)

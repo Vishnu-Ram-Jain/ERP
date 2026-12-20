@@ -49,6 +49,11 @@ class Product(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, Base):
     purchase_item_id: Mapped[int | None] = mapped_column(
         ForeignKey("purchase_items.id"), nullable=True, index=True
     )  # the purchase line this piece was tagged from
+    # ERP-DEV-087: the Old Silver Receipt line this piece was tagged from (exchange old silver
+    # retagged for sale; no purchase and no dealer). Set once at tagging, never changed.
+    old_silver_line_id: Mapped[int | None] = mapped_column(
+        ForeignKey("old_silver_batch_lines.id"), nullable=True, index=True
+    )
     # Pricing method inherited from that purchase line at tagging ("piece" / "gm") and
     # never changed afterwards. NULL: a direct (Non-Tag) entry or a piece tagged from a
     # legacy line. A "piece" asset has no weight or purity; its value is its piece rate.

@@ -4,16 +4,16 @@ A new Tag Number is exactly 8 digits: a 7-digit shop-wide serial (1000000-999999
 digit is never 0) followed by its standard Luhn check digit. Serial 1000000 is Tag Number
 10000008; capacity is 9,000,000 numbers. No prefix, purity or category is part of it.
 
-Receipt tagging and Non-Tag Entry both take their numbers from ``allocate``; nothing else
-creates Tag Numbers, and a client can never choose one. Printing never creates or changes a
-number.
+Receipt tagging, Non-Tag Entry and Old Silver Receipt tagging take their numbers from
+``allocate``; nothing else creates Tag Numbers, and a client can never choose one. Printing never
+creates or changes a number.
 
 Allocation (``allocate``) runs inside the caller's transaction, after the caller's other locks:
 
 1. Lock the counter row (``lock_row``: a real write lock on SQLite and PostgreSQL). Lock order
-   everywhere is: the purchase row (receipt tagging), THEN the counter. After taking the counter
-   a caller only writes rows of its own, already locked purchase and rows it inserts, so it never
-   waits for a transaction that is itself waiting for the counter: no deadlock cycle can form.
+   everywhere is: the purchase row (receipt tagging) or the Old Silver Receipt, THEN the
+   counter. After taking the counter a caller only writes rows of its own, already locked purchase
+   or receipt and rows it inserts, so it never waits for a transaction that is itself waiting for the counter: no deadlock cycle can form.
 2. Read ``next_value`` and build candidates from it. A candidate already used by any product
    (live, sold, reversed or voided; e.g. an all-digit number typed in the past) is skipped, never
    overwritten.

@@ -22,11 +22,15 @@ from pathlib import Path
 BACKEND = Path(__file__).resolve().parent.parent
 
 # The starting revisions the migration tests use, oldest first: each is an ancestor of the
-# next, so one file can be upgraded through them in turn (the build checks the revision
-# reached at every step). Add a revision here when a new migration test needs it.
-TEMPLATE_REVISIONS = ("e5c1a7d3f9b2", "f6d2b8e4a7c1", "c9e5a1f3d7b2", "d2f7b4a9c1e6", "b5d7f9a1c3e6",
-                      "c3e7a9d5f1b4", "d8e2f4a6b1c3", "b2df8b917e21",
-                     "e7c3a9f1b5d2", "a4d8c2e6f9b3", "b8e3d1f5a2c7")
+# next in its tuple, so one file can be upgraded through them in turn (the build checks the
+# revision reached at every step). Add a revision here when a new migration test needs it.
+# Purchase Return and Tag Printing were developed side by side after the last shared revision
+# (joined again by c7a4e1d9f3b8), so each of those tuples starts from that shared template.
+_SHARED = ("e5c1a7d3f9b2", "f6d2b8e4a7c1", "c9e5a1f3d7b2", "d2f7b4a9c1e6", "b5d7f9a1c3e6",
+           "c3e7a9d5f1b4", "d8e2f4a6b1c3")
+_BRANCHES = (("a9c4e6f8b2d5",),
+             ("b2df8b917e21", "e7c3a9f1b5d2", "a4d8c2e6f9b3", "b8e3d1f5a2c7"))
+TEMPLATE_REVISIONS = _SHARED + tuple(rev for branch in _BRANCHES for rev in branch)
 
 _BUILD = r"""
 import sqlite3, sys
@@ -36,6 +40,12 @@ from alembic.config import Config
 work, out_dir, *revisions = sys.argv[1:]
 cfg = Config("alembic.ini")
 for rev in revisions:
+    start, _, rev = rev.rpartition(">")
+    if start:                                 # a branch: go back to the shared template
+        src, dst = sqlite3.connect(f"{out_dir}/{start}.db"), sqlite3.connect(work)
+        src.backup(dst)
+        dst.close()
+        src.close()
     command.upgrade(cfg, rev)
     src = sqlite3.connect(work)
     reached = src.execute("SELECT version_num FROM alembic_version").fetchone()[0]
@@ -72,7 +82,8 @@ def _templates() -> Path:
         folder = Path(tempfile.mkdtemp(prefix="silvix_migration_templates_"))
         atexit.register(shutil.rmtree, folder, True)
         work = folder / "work.db"
-        r = subprocess.run([sys.executable, "-c", _BUILD, str(work), str(folder), *TEMPLATE_REVISIONS],
+        steps = [*_SHARED, *(f"{_SHARED[-1]}>{rev}" if rev == branch[0] else rev for branch in _BRANCHES for rev in branch)]
+        r = subprocess.run([sys.executable, "-c", _BUILD, str(work), str(folder), *steps],
                            cwd=BACKEND, env=_env(work), capture_output=True, text=True, timeout=300)
         assert r.returncode == 0, r.stderr[-3000:]
         _template_dir = folder

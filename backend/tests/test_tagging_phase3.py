@@ -324,3 +324,44 @@ async def test_tagging_keeps_its_two_mc_types(client, admin_token):
     assert r.status_code == 422, r.text
     st = (await client.get(f"/api/inventory/receipt/{p['receipt_no']}", headers=h)).json()
     assert st["tagged_qty"] == 0
+
+
+# --- Sale MC may be 0 when a Sale Value is set (owner 2026-12-17, item 6) -----------------
+
+async def test_sale_mc_may_be_zero_only_with_a_sale_value_and_is_never_negative(client, admin_token):
+    """A Sale Value > 0 is the piece's whole sale price, so its Sale MC may be 0 (tagging,
+    multi-tag, Non-Tag Entry and asset edit alike). Without a Sale Value the Sale MC stays
+    required and > 0; a negative Sale MC is always refused."""
+    from tests._nontag import nontag_refs
+    from tests.test_inventory_edit import _edit
+    h = _h(admin_token)
+    c = await _ctx(client, h)
+    p = await _posted(client, h, c, [gm_line(c, pcs=4, gross="40")])
+    # Tagging: 0 with a Sale Value (also through the earlier name piece_rate) and omitted.
+    for item in ({"gross_wt": "5", "sale_mc": "-1", "sale_price": "900"}, {"gross_wt": "5", "sale_mc": "0"},
+                 {"gross_wt": "5", "sale_mc": "0", "sale_price": "0"}):
+        r = await _tag(client, h, _body(p, [item]))
+        assert r.status_code == 422, (item, r.text)
+    r = await _tag(client, h, _body(p, [{"gross_wt": "5", "sale_mc": "0", "sale_price": "900"},
+                                        {"gross_wt": "5", "sale_price": "800"},
+                                        {"gross_wt": "5", "sale_mc": "0", "piece_rate": "700"}]))
+    assert r.status_code == 201, r.text
+    pieces = r.json()["created"]
+    for a, value in zip(pieces, ("900.00", "800.00", "700.00")):
+        s = await _stored(a["id"])
+        assert (s.sale_mc, s.net_sale_mc, s.sale_price) == (Decimal("0.00"), Decimal("0.00"), Decimal(value))
+    # Asset edit: clearing the Sale Value of a piece with Sale MC 0 is refused; a Sale MC fixes it.
+    pid = pieces[0]["id"]
+    r = await _edit(client, h, pid, sale_price="0")
+    assert r.status_code == 422 and "sale_mc" in r.json()["details"]["field_errors"], r.text
+    assert (await _edit(client, h, pid, sale_mc="-2")).status_code == 422
+    assert (await _edit(client, h, pid, sale_price="0", sale_mc="12")).status_code == 200
+    assert (await _edit(client, h, pid, sale_price="950", sale_mc="0")).status_code == 200
+    # Non-Tag Entry.
+    refs = await nontag_refs(client, h)
+    for body, status in (({"sale_mc": "0", "sale_price": "650"}, 201), ({"sale_mc": "0"}, 422),
+                         ({"sale_mc": "-1", "sale_price": "650"}, 422)):
+        r = await client.post("/api/inventory", headers=h, json={**refs, "gross_wt": "2", **body})
+        assert r.status_code == status, (body, r.text)
+        if status == 422:
+            assert "sale_mc" in r.json()["details"]["field_errors"], r.text

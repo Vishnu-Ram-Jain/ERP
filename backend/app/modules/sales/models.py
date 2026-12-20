@@ -85,6 +85,11 @@ OS_CANCELLED = "cancelled"
 # ERP-DEV-075: one of the shop's own pieces taken back in exchange and put back in stock
 # (the same asset and Tag Number); never unprocessed old silver.
 OS_RESTOCKED = "restocked"
+# ERP-DEV-087 Old Silver Process: in an active Melting entry or Old Silver Receipt (Processing
+# Pending), and processed (melting confirmed, or every receipt line tagged or closed). "received"
+# not in an active process is Awaiting Processing.
+OS_PROCESSING = "processing"
+OS_PROCESSED = "processed"
 # ERP-DEV-074: a sale line's share of a bill % / Final Amount discount (discount_type).
 DISC_BILL = "bill"
 
@@ -295,7 +300,7 @@ class SalePayment(PKMixin, Base):
 class OldSilverItem(PKMixin, Base):
     __tablename__ = "old_silver_items"
     __table_args__ = (
-        CheckConstraint("status IN ('received', 'cancelled', 'restocked')", name="status_valid"),
+        CheckConstraint("status IN ('received', 'cancelled', 'restocked', 'processing', 'processed')", name="status_valid"),
         CheckConstraint("gross_wt > 0 AND less_wt >= 0 AND net_wt > 0 AND rate_per_g > 0 AND value >= 0",
                         name="amounts_valid"),
         CheckConstraint("purity_pct > 0 AND purity_pct <= 100", name="purity_range"),

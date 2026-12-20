@@ -29,6 +29,7 @@ from app.modules.branches.models import Branch
 from app.modules.dealer_transactions import guards as dt_guards
 from app.modules.dealers import ledger
 from app.modules.dealers.models import Dealer
+from app.modules.purchase_returns import service as pr_service
 from app.modules.purchases import lifecycle, pricing, receipts
 from app.modules.inventory.models import Product
 from app.modules.inventory.service import STATUS_IN_STOCK, STATUS_REVERSED
@@ -719,6 +720,10 @@ async def amend_purchase(
     await dt_guards.guard_purchase_amendment(
         session, purchase, dealer_before=dealer_before, model_before=model_before,
         new_outstanding=ledger.outstanding_for(purchase))
+    # Purchase Return (owner 2026-12-16): lines with goods on an active return keep what
+    # the return is based on; the dealer and Business Model stay.
+    await pr_service.guard_purchase_amendment(session, purchase, changes, dealer_before=dealer_before,
+                                              model_before=model_before)
     changes += lifecycle.derived_changes(before, purchase)
     purchase.updated_by = actor_user_id
     reason = data.reason.strip()
@@ -812,6 +817,7 @@ async def cancel_purchase(
     purchase = await lifecycle.load(session, purchase_id, for_update=True)
     lifecycle.ensure_can(purchase, "cancel")
     await dt_guards.guard_purchase_cancel(session, purchase)   # ERP-DEV-034 (L)
+    await pr_service.guard_purchase_cancel(session, purchase)  # Purchase Return (2026-12-16)
 
     item_ids = [it.id for it in purchase.items]
     pieces = (

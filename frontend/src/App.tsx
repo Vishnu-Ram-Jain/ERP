@@ -48,6 +48,14 @@ const SoldItemsPage = page(() => import("@/features/sales/SoldItemsPage"), "Sold
 const PendingPaymentsPage = page(() => import("@/features/sales/PendingPaymentsPage"), "PendingPaymentsPage");
 const SalePrintPage = page(() => import("@/features/sales/SalePrintPage"), "SalePrintPage");
 const BillPrintSettingsPage = page(() => import("@/features/sales/BillPrintSettingsPage"), "BillPrintSettingsPage");
+const OldSilverProcessPage = page(() => import("@/features/oldSilver/OldSilverProcessPage"), "OldSilverProcessPage");
+const OldSilverReceiptPage = page(() => import("@/features/oldSilver/OldSilverReceiptPage"), "OldSilverReceiptPage");
+const ShopMetalStockPage = page(() => import("@/features/oldSilver/ShopMetalStockPage"), "ShopMetalStockPage");
+const PurchaseReturnListPage = page(() => import("@/features/purchaseReturns/PurchaseReturnListPage"), "PurchaseReturnListPage");
+const PurchaseReturnFormPage = page(() => import("@/features/purchaseReturns/PurchaseReturnFormPage"), "PurchaseReturnFormPage");
+const PurchaseReturnViewPage = page(() => import("@/features/purchaseReturns/PurchaseReturnViewPage"), "PurchaseReturnViewPage");
+const PurchaseReturnPrintPage = page(() => import("@/features/purchaseReturns/PurchaseReturnPrintPage"), "PurchaseReturnPrintPage");
+const ReturnPrintSettingsPage = page(() => import("@/features/purchaseReturns/ReturnPrintSettingsPage"), "ReturnPrintSettingsPage");
 const TagPrintPreviewPage = page(() => import("@/features/tagPrint/TagPrintPreviewPage"), "TagPrintPreviewPage");
 const TagPrintApprovalPage = page(() => import("@/features/tagPrint/TagPrintApprovalPage"), "TagPrintApprovalPage");
 const TagPrintConfigPage = page(() => import("@/features/tagPrint/TagPrintConfigPage"), "TagPrintConfigPage");
@@ -60,6 +68,8 @@ export default function App() {
       <Route element={<ProtectedRoute />}>
         {/* The printable invoice: no menu, sized for A4 / A5. */}
         <Route path="/sales/:id/print" element={<SalePrintPage />} />
+        <Route path="/purchase-returns/:id/print" element={<PurchaseReturnPrintPage />} />
+        <Route path="/purchase-returns/batches/:batchId/print" element={<PurchaseReturnPrintPage />} />
         {/* The Tag Print Preview (P5): the same pattern, sized to the physical tag. */}
         <Route path="/tag-print/preview" element={<TagPrintPreviewPage />} />
         <Route element={<AppLayout />}>
@@ -86,15 +96,22 @@ export default function App() {
           <Route path="/dealers-transaction/add" element={<DealerTransactionFormPage />} />
           <Route path="/dealers-transaction/:id" element={<DealerTransactionFormPage />} />
           <Route path="/dealers-transaction/:id/edit" element={<DealerTransactionFormPage />} />
+          <Route path="/purchase-returns" element={<PurchaseReturnListPage />} />
+          <Route path="/purchase-returns/add" element={<PurchaseReturnFormPage />} />
+          <Route path="/purchase-returns/:id" element={<PurchaseReturnViewPage />} />
+          <Route path="/purchase-returns/:id/edit" element={<PurchaseReturnFormPage />} />
 
           {/* Sales (Stages 3 and 4) */}
           <Route path="/sales" element={<SalesListPage />} />
           <Route path="/sales/add" element={<AddSalePage />} />
           <Route path="/sales/sold-items" element={<SoldItemsPage />} />
           <Route path="/sales/pending-payments" element={<PendingPaymentsPage />} />
-          <Route path="/sales/old-silver-process" element={<ComingSoonPage title="Old Silver Process" />} />
+          <Route path="/sales/old-silver-process" element={<OldSilverProcessPage />} />
+          <Route path="/sales/old-silver-process/receipts/:id" element={<OldSilverReceiptPage />} />
+          <Route path="/sales/shop-metal-stock" element={<ShopMetalStockPage />} />
           <Route path="/sales/:id" element={<SaleViewPage />} />
           <Route path="/settings/bill-print" element={<BillPrintSettingsPage />} />
+          <Route path="/settings/return-print" element={<ReturnPrintSettingsPage />} />
           <Route path="/settings/tag-print" element={<TagPrintConfigPage />} />
           <Route path="/settings/tag-print-approval" element={<TagPrintApprovalPage />} />
 

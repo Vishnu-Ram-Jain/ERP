@@ -152,8 +152,9 @@ async def non_tag_errors(session: AsyncSession, data) -> dict[str, str]:
         errors["less_wt"] = "Less Wt cannot be negative (Net Wt cannot be more than Gross Wt)."
     elif gross is not None and gross > 0 and less > gross:
         errors["less_wt"] = "Less Wt cannot be more than Gross Wt (Net Wt cannot be negative)."
-    if not (data.sale_mc and data.sale_mc > 0):
-        errors["sale_mc"] = "Sale MC is required and must be greater than 0."
+    mc_error = charges.sale_mc_error(data.sale_mc, getattr(data, "sale_price", None))
+    if mc_error:
+        errors["sale_mc"] = mc_error
     if getattr(data, "sale_mc_type", None) and data.sale_mc_type not in charges.SALE_MC_TYPES:
         errors["sale_mc_type"] = "Sale MC Type must be /gm, /pcs or %."
     if getattr(data, "sale_wastage_type", "%") not in charges.SALE_WASTAGE_TYPES:
@@ -411,6 +412,10 @@ STATUS_IN_STOCK = "in_stock"
 # Retired because its purchase was cancelled (goods reversed to the dealer). The row,
 # its Tag Number and its purchase_item_id link are kept for history; never reused.
 STATUS_REVERSED = "reversed"
+# Sent back to its dealer on an active Purchase Return (2026-12-16). The row keeps its Tag
+# Number, details and Purchase Value; it is out of stock, Sales and stock figures. Cancelling
+# the return (or removing the piece from it) brings the same row back to in_stock.
+STATUS_RETURNED = "returned"
 # Voided by a user (entered wrongly). Soft-deleted too, so it never counts as stock or
 # as Tagged on its purchase line; the Tag Number is retired and never reused.
 STATUS_VOIDED = "voided"
@@ -468,6 +473,13 @@ async def delete_product(
         from app.modules.purchases.models import Purchase
 
         await lock_row(session, Purchase, purchase_id)
+    from app.modules.old_silver import service as old_silver
+
+    receipt_id = await old_silver.batch_of_product(session, product_id)   # ERP-DEV-087: receipt -> piece
+    if receipt_id is not None:
+        from app.modules.old_silver.models import OldSilverBatch
+
+        await lock_row(session, OldSilverBatch, receipt_id)
     await lock_row(session, Product, product_id)
     product = await get_product(session, product_id, include_voided=True)
     if product.status != STATUS_IN_STOCK:
@@ -493,6 +505,10 @@ async def delete_product(
             await costing.recalc_line(session, line, actor=actor_user_id,
                                       action="purchase_value_recalc",
                                       context={"after_void_of": product.tag_number})
+    if product.old_silver_line_id is not None:
+        # Its line can be tagged again; the other pieces' share and the receipt's progress follow.
+        await old_silver.after_piece_change(session, product, actor=actor_user_id,
+                                            context={"after_void_of": product.tag_number})
     await record_audit(
         session, actor_user_id=actor_user_id, action="void",
         entity_type="product", entity_id=product.id,

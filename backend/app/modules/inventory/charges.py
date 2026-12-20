@@ -84,6 +84,24 @@ def wastage_grams(wastage, wastage_type: str, net) -> Decimal:
     return w3(n * w / _HUNDRED)
 
 
+def sale_mc_error(sale_mc, sale_value) -> str | None:
+    """Sale MC of a weight piece or direct entry (Phase 3 item 9; owner 2026-12-17, item 6).
+
+    Never negative. Required and > 0 when the piece is priced at sale (Sale Value 0), since
+    the Sale MC is part of that price; it may be 0 when a Sale Value > 0 is set, because that
+    value is the piece's whole sale price and the Sale MC is not used. Piece-line pieces
+    (Piece Rate) keep their own rule and are not checked here.
+    """
+    if sale_mc is None or Decimal(sale_mc) < 0:
+        return "Sale MC cannot be negative." if sale_mc is not None else SALE_MC_REQUIRED
+    if Decimal(sale_mc) == 0 and not (sale_value and Decimal(sale_value) > 0):
+        return SALE_MC_REQUIRED
+    return None
+
+
+SALE_MC_REQUIRED = "Sale MC is required and must be greater than 0 (it may be 0 only when a Sale Value is set)."
+
+
 def sale_mc_amount(sale_mc, sale_mc_type: str, net) -> Decimal:
     """The Sale MC amount known before the sale (internal ``net_sale_mc``). A % Sale MC is a
     share of the metal value at sale, unknown before it: 0."""

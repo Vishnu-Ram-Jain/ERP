@@ -140,6 +140,7 @@ export const NAV: NavModule[] = [
           { path: "/dealers-purchase", label: "Purchase", perms: ["purchase:read"] },
           { path: "/dealers-approved-list", label: "Dealer Approved List", soon: true },
           { path: "/dealers-transaction", label: "Dealer Transaction", perms: ["dealer_transaction:read", "dealer_transaction:create"] },
+          { path: "/purchase-returns", label: "Purchase Return", perms: ["purchase_return:read", "purchase_return:create"] },
         ],
       },
     ],
@@ -154,7 +155,8 @@ export const NAV: NavModule[] = [
           { path: "/sales", label: "Sales", perms: ["sale:read", "sale:create"] },
           { path: "/sales/sold-items", label: "Sold Items", perms: ["sale:read"] },
           { path: "/sales/pending-payments", label: "Pending Payments", perms: ["sale:read"] },
-          { path: "/sales/old-silver-process", label: "Old Silver Process", soon: true },
+          { path: "/sales/old-silver-process", label: "Old Silver Process", perms: ["old_silver:read", "old_silver:process"] },
+          { path: "/sales/shop-metal-stock", label: "Shop Metal Stock", perms: ["shop_metal:read", "shop_metal:adjust"] },
         ],
       },
     ],
@@ -172,6 +174,7 @@ export const NAV: NavModule[] = [
     groups: [{
       items: [
         { path: "/settings/bill-print", label: "Bill Print Configuration", perms: ["print_settings:manage"] },
+        { path: "/settings/return-print", label: "Return Note Print Configuration", perms: ["print_settings:manage"] },
         { path: "/settings/tag-print", label: "Tag Print Configuration", perms: ["tag_print_settings:manage"] },
         { path: "/settings/tag-print-approval", label: "Tag Print Approval", perms: ["tag_print_physical:confirm", "tag_print_physical:accept"], requires: ["tag_print_settings:manage"] },
       ],

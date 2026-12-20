@@ -16,8 +16,8 @@ lists what has since been superseded. If this page disagrees with the code, the 
   `false`) brings the whole P6 gate and its pilot back.
 - **P6 has not been done and nothing claims that it was.** No test run, owner risk record or acceptance exists. The owner's basis:
   TEST ONLY labels printed in the right place, and the QR code scanned from the PC screen and from the tag.
-- **The scratch database is at `c4f7a2e9d6b1`** since 2026-12-20 (approved by the owner). It was backed up first, to `backups/`
-  beside it and to `D:\Silvix-Backups\`; every existing record was compared before and after and is unchanged. No other lasting database has it.
+- **The scratch database is at `c7a4e1d9f3b8`** since 2026-12-21 (before: `c4f7a2e9d6b1`, 2026-12-20). It was backed up first each time;
+  every existing record was compared before and after and is unchanged. No other lasting database has the Tag Printing tables.
 - Owner decisions need the owner's own passphrase (§7). It is set up on the development server since 2026-12-20 (not on the
   shop's). The owner approved the five margins with it (configuration v10). O-8 and O-9 are not recorded.
 - Scratch configuration v12 (2026-12-21) adds the smallest text (6 pt) and QR square (3 dots), both the sizes in use. The printer's
@@ -46,14 +46,14 @@ Phases were renumbered by Design v5. Use the "Phase" column; the first plan (202
 
 | Area | Status | Notes |
 |---|---|---|
-| Tag Number and Luhn | Done | Used by Receipt Tagging and Non-Tag Entry; a typed Tag Number is refused; old numbers are unchanged |
+| Tag Number and Luhn | Done | Used by Receipt Tagging, Non-Tag Entry and, since 2026-12-21, Old Silver Receipt retagging; a typed Tag Number is refused; old numbers are unchanged |
 | Configuration | Partial | Versioned and audited. Margins and printer settings have screens; version history has none |
 | Numbered, draggable layout editor | Done (software) | The M27 margins are changed and approved on the Settings page; the fields move with their positions |
 | QR and field mapping | Done (software) | Payload is the stored Tag Number exactly. A printed TEST ONLY tag was read (§5); the 20-label test is not done |
 | Preview | Done (software) | Checked with 24 made-up items in real Edge (§5, "Name lengths") |
 | Print CSS fix | Done in code | The page's screen padding and height no longer shift labels or add a blank label (§5) |
 | TEST ONLY printing | Partial | Works through the Windows system print window only (§5) |
-| Print Tag / Reprint | Built, **blocked** | Waits for P6 |
+| Print Tag / Reprint | Done (software) | Allowed without P6 since 2026-12-21; no real tag has come out of the printer yet |
 | Print buttons | Done | Inventory list (one or many), Asset Detail, Receipt Tagging, Non-Tag Entry |
 | Print history | Partial | Append-only in the backend; no screen |
 | Readiness gate and P0 | Done | P0 is confirmed and withdrawn on the Tag Print Approval page |
@@ -176,7 +176,7 @@ printing (owner, 2026-12-21).
 | **B** | **Configuration and layout editor** | | |
 | B1 | Settings page; numbered, draggable positions | DONE | – |
 | B2 | Margin approval (M27) | DONE | Approved by the owner on 2026-12-20 as configuration v10: left and right 1.5, top and bottom 1.2, no-print band 3.0 mm. The printed layout is unchanged from the label in §5 |
-| B3 | Printer offsets, model, serial, firmware, minimum sizes | DONE | Configuration v11 (saved 2026-12-20) adds model, tag detection (gap), print method (thermal transfer) and rotation 0; layout, margins and offsets are those of v10. Serial, firmware and the minimum sizes are still empty |
+| B3 | Printer offsets, model, serial, firmware, minimum sizes | DONE | Configuration v11 (saved 2026-12-20) adds model, tag detection (gap), print method (thermal transfer) and rotation 0; layout, margins and offsets are those of v10. v12 (2026-12-21) adds the minimum sizes. Serial and firmware are left for the Admin |
 | B4 | P0 confirm and revoke screen | DONE | – |
 | B5 | P6 screens: test run, risk records, acceptance, pilot | DONE | – |
 | B6 | Configuration version history screen | PARTIALLY DONE | API only |
@@ -316,11 +316,17 @@ the handover; with the label font removed the window stays closed, no handover i
 made-up labels the only problems were the three names the server refuses; the largest difference between drawn and expected
 width was 0.02 mm. Nothing was printed and no request was recorded.
 
+**Merge with `master`, 2026-12-21:** both upgrade orders (Tag Printing first, or Purchase Return and Old Silver first) give the same
+tables, indexes and triggers; down to `d8e2f4a6b1c3` and up again works (SQLite, throw-away databases). Full frontend suite 325 passed;
+type-check and production build clean. The full backend suite and PostgreSQL run in CI on the pull request.
+
 ## 8. Branch and merge direction
 
 - 2026-12-20: Tag Printing goes from this branch to `master`, not through the integration branch, once the owner approves.
 - 2026-12-21: the owner approved it, with real printing enabled and without P6. `master` (Purchase Return, owner feedback, Old Silver
   Process) was merged into this branch. The merge revision `c7a4e1d9f3b8` joins the two migration heads and changes nothing itself.
+- Old Silver Receipt retagging still built the old Tag Number format. It now takes its numbers from the shop-wide 8-digit counter, as the
+  owner's rule of 2026-12-16 requires for every new piece.
 - The integration branch does not have Tag Printing yet. Merge `master` into it before new work starts there: its Expenses migration
   also follows `e7b3d9f1a5c8`, so one more merge revision is needed.
 

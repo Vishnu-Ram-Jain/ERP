@@ -14,10 +14,11 @@ import { errorMessage } from "@/core/api";
 import { useAuth } from "@/core/auth";
 import { SILVER_RATE_PATH } from "@/features/metal-rates/api";
 import { BRAND } from "@/theme";
+import { PROCESS_STATUS_LABEL } from "@/features/oldSilver/oldSilverRules";
 import { useDashboardSummary, type DashboardSummary, type ProductRow } from "./api";
 import {
   PERIOD_OPTIONS, periodRange, rateChange, rateStripText, trendEstimate, type Period, type RatePoint,
-  markupNote,
+  markupNote, paymentModeLines, type PaymentModeLine,
 } from "./dashboardRules";
 
 const INK_MUTED = "#64748b";
@@ -184,7 +185,8 @@ export function DashboardPage() {
     </Space>
   );
 
-  const nothing = data && !data.rates_today && !data.purchases && !data.stock && !data.rate_trend && !data.sales;
+  const nothing = data && !data.rates_today && !data.purchases && !data.stock && !data.rate_trend && !data.sales
+    && !data.shop_metal;
 
   return (
     <div>
@@ -243,10 +245,21 @@ export function DashboardPage() {
                       <Col xs={24}><Statistic title={`Our products taken back (${ex.own_product_entries}, back in stock)`}
                         value={inr(ex.own_product_value)} /></Col>)}
                   </Row>
+                  {ex.process && ex.process.length > 0 && (
+                    <Row gutter={[12, 12]} style={{ marginTop: 8 }}>
+                      {ex.process.map((p) => (
+                        <Col xs={8} key={p.status}>
+                          <Statistic title={PROCESS_STATUS_LABEL[p.status]} value={p.entries}
+                            suffix={<span style={{ fontSize: 12 }}> · {grams(p.gross_wt)}</span>} />
+                        </Col>
+                      ))}
+                    </Row>
+                  )}
                   <Typography.Paragraph type="secondary" style={{ fontSize: 12, margin: "10px 0 0" }}>
                     Saved exchange rows of active bills dated in the period, at the rates they were taken in. Total value (plus our
-                    products taken back) = applied to bills + excess (credited or paid out). Old silver stays Received; it is not
-                    sellable stock; our products taken back are back in stock and are not old silver.
+                    products taken back) = applied to bills + excess (credited or paid out). Old silver is not sellable stock until
+                    it is retagged (<Link to="/sales/old-silver-process">Old Silver Process</Link>); melted silver goes to the Shop
+                    Metal Stock. Our products taken back are back in stock and are not old silver.
                   </Typography.Paragraph>
                 </Card>
               </Col>
@@ -258,6 +271,67 @@ export function DashboardPage() {
               </Col>
             </Row>
           </>
+        );
+      })()}
+
+      {/* Shop Metal Stock (ERP-DEV-087): shown separately from the inventory stock. */}
+      {data?.shop_metal && (
+        <Card size="small" style={{ marginTop: 16 }} loading={isLoading} title="Shop Metal Stock (pure silver)"
+          extra={<Link to="/sales/shop-metal-stock">Movements</Link>}>
+          <Row gutter={[12, 12]}>
+            <Col xs={12} md={5}><Statistic title="Balance now" value={grams(data.shop_metal.balance)} /></Col>
+            <Col xs={12} md={5}><Statistic title="From melting" value={grams(data.shop_metal.melting_in)} /></Col>
+            <Col xs={12} md={5}><Statistic title="Received from dealers" value={grams(data.shop_metal.dealer_received)} /></Col>
+            <Col xs={12} md={5}><Statistic title="Paid to dealers" value={grams(data.shop_metal.dealer_paid)} /></Col>
+            <Col xs={12} md={4}><Statistic title="Opening / adjustments" value={grams(data.shop_metal.adjustments)} /></Col>
+          </Row>
+          <Typography.Paragraph type="secondary" style={{ fontSize: 12, margin: "10px 0 0" }}>
+            The balance is today's; the other figures are movements dated in the period (pure grams, 100 %).
+          </Typography.Paragraph>
+        </Card>
+      )}
+
+      {/* Payments by mode (owner 2026-12-17, item 3): actual money by the date it moved. */}
+      {data?.payments_by_mode && (() => {
+        const pm = data.payments_by_mode;
+        const lines = paymentModeLines(pm);
+        const money = (v: string | undefined) => (v === undefined ? "—" : inr(v));
+        const cols = [
+          { title: "Mode", dataIndex: "mode", key: "mode" },
+          ...(pm.sales ? [
+            { title: "Sales received", key: "sr", align: "right" as const, render: (l: PaymentModeLine) => money(l.sales?.received) },
+            { title: "Refunded", key: "sp", align: "right" as const, render: (l: PaymentModeLine) => money(l.sales?.paid) },
+            { title: "Sales net", key: "sn", align: "right" as const, render: (l: PaymentModeLine) => <b>{money(l.sales?.net)}</b> },
+          ] : []),
+          ...(pm.dealer_transactions ? [
+            { title: "Received from dealers", key: "dr", align: "right" as const, render: (l: PaymentModeLine) => money(l.dealer?.received) },
+            { title: "Paid to dealers", key: "dp", align: "right" as const, render: (l: PaymentModeLine) => money(l.dealer?.paid) },
+          ] : []),
+        ];
+        const total: PaymentModeLine = {
+          mode: "Total",
+          sales: pm.sales_total ? { received: pm.sales_total.received, paid: pm.sales_total.paid, net: pm.sales_total.net } : null,
+          dealer: pm.dealer_transactions_total ? { received: pm.dealer_transactions_total.received, paid: pm.dealer_transactions_total.paid, net: pm.dealer_transactions_total.net } : null,
+        };
+        return (
+          <Card size="small" style={{ marginTop: 16 }} loading={isLoading} title="Payments by mode">
+            <Table<PaymentModeLine> size="small" pagination={false} rowKey="mode" columns={cols} dataSource={lines}
+              summary={() => (
+                <Table.Summary.Row style={{ fontWeight: 600 }}>
+                  {cols.map((c, i) => (
+                    <Table.Summary.Cell key={c.key} index={i} align={i ? "right" : undefined}>
+                      {i === 0 ? "Total" : "render" in c && c.render ? c.render(total) : null}
+                    </Table.Summary.Cell>
+                  ))}
+                </Table.Summary.Row>
+              )} />
+            <Typography.Paragraph type="secondary" style={{ fontSize: 12, margin: "10px 0 0" }}>
+              Actual money by the date it moved. Sales: money received and refunded on any bill (the Sales card's
+              Payments received also includes money from dealers on dealer bills, shown here under Dealer Transactions).
+              Dealer Transactions: money received from and paid to dealers (active transactions). Customer Balance, old
+              silver exchange and metal are not money and are not counted.
+            </Typography.Paragraph>
+          </Card>
         );
       })()}
 

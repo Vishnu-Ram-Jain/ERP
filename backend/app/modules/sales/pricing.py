@@ -101,13 +101,13 @@ def price_line(p: PieceInput, silver_rate: Decimal | None) -> LinePrice:
     if p.transaction_type == PIECE:
         raise PricingError(f"{p.tag}: its Sale Piece Price is not set. Set it on the asset before selling it.")
     if p.purity is None or Decimal(p.purity) <= 0:
-        raise PricingError(f"{p.tag}: it has no purity, so its price cannot be calculated. Set a Sale Rate "
+        raise PricingError(f"{p.tag}: it has no purity, so its price cannot be calculated. Set a Sale Value "
                            "or the purity on the asset.")
     net = w3(p.net_wt)
     if net <= 0:
-        raise PricingError(f"{p.tag}: its Net Wt is 0, so its price cannot be calculated. Set a Sale Rate.")
+        raise PricingError(f"{p.tag}: its Net Wt is 0, so its price cannot be calculated. Set a Sale Value.")
     if silver_rate is None or Decimal(silver_rate) <= 0:
-        raise PricingError(f"{p.tag}: enter the Silver Rate; this piece is priced from it (its Sale Rate is 0).")
+        raise PricingError(f"{p.tag}: enter the Silver Rate; this piece is priced from it (its Sale Value is 0).")
     pts = pricing_purity(p.purity, p.wastage, p.wastage_type, p.purchase_wastage, p.purchase_wastage_type)
     rate = money(Decimal(silver_rate) * pts / _HUNDRED)
     wastage = Decimal(p.wastage or 0)

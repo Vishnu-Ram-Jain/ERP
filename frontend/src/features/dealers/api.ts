@@ -167,3 +167,77 @@ export async function suggestDealerContacts(q: string, signal: AbortSignal): Pro
   const { data } = await api.get<PagedDealers>("/dealers", { params: { contact_number: q, page_size: TYPE_AHEAD_LIMIT }, signal });
   return uniqueSuggestions(data.items.map((d) => ({ value: d.contact_number, label: suggestionLabel(d.contact_number, d.name) })));
 }
+
+// ------------------------------------------------------------------ Transactions tab (ledger history)
+export interface LedgerHistoryRow {
+  key: string;                    // "L<entry id>", or "P<purchase id>" for an information row
+  kind: "ledger" | "info";
+  id: number | null;              // ledger entry id; null for an information row
+  posting_date: string;
+  transaction_date: string | null;
+  source_type: string;
+  source_label: string;
+  source_id: number;
+  source_ref: string;
+  operation: string;
+  operation_label: string;
+  amendment_no: number | null;
+  reverses_id: number | null;
+  value: string;
+  metal: string;
+  running_value: string;
+  running_metal: string;
+  narration: string;
+  actor_name: string;
+  created_at: string;
+  // Information rows only (a purchase with no ledger posting): its Net Payable and the money paid.
+  info_amount?: string | null;
+  info_paid?: string | null;
+}
+
+export interface LedgerHistory {
+  dealer_id: number;
+  opening_value: string;
+  opening_metal: string;
+  brought_forward_value: string;
+  brought_forward_metal: string;
+  debit_value: string;
+  credit_value: string;
+  debit_metal: string;
+  credit_metal: string;
+  closing_value: string;
+  closing_metal: string;
+  current_value: string;
+  current_metal: string;
+  total: number;
+  page: number;
+  page_size: number;
+  items: LedgerHistoryRow[];
+}
+
+export interface LedgerHistoryFilters {
+  date_from: string;
+  date_to: string;
+  source_type: string | null;
+}
+
+export interface LedgerHistoryQuery {
+  page: number;
+  pageSize: number;
+  search: string;
+  filters: LedgerHistoryFilters;
+}
+
+export async function fetchLedgerHistory(dealerId: number, q: LedgerHistoryQuery): Promise<LedgerHistory> {
+  return (await api.get<LedgerHistory>(`/dealers/${dealerId}/ledger`, {
+    params: { page: q.page, page_size: q.pageSize, search: q.search || undefined, ...filterParams({ ...q.filters }) },
+  })).data;
+}
+
+export function useLedgerHistory(dealerId: number, q: LedgerHistoryQuery) {
+  return useQuery({
+    queryKey: ["dealer-ledger-history", dealerId, q],
+    queryFn: () => fetchLedgerHistory(dealerId, q),
+    placeholderData: keepPreviousData,
+  });
+}

@@ -73,7 +73,8 @@ flowchart LR
 | Customer → Customer Details | Customer master, `MCUST000001` codes, referrals | `modules/customers` | `features/customers` | Implemented. Sales-related figures are 0 until Sales exists |
 | Dealer → Dealer Details | Dealer master, `MDLR000001` codes, manual short code, opening Credit/Debit value and metal | `modules/dealers` | `features/dealers` | Implemented |
 | Dealer → Purchase | Purchase entry, posting, amendment, cancellation, settlement, dealer ledger | `modules/purchases`, `modules/dealers/ledger.py` | `features/purchases` | Implemented. Owner's manual test of the settlement round is **Pending** |
-| Dealer → Dealer Transaction | `/api/dealer-transactions` | `dealer_transaction:*` | `DealerTransactionListPage`, `DealerTransactionFormPage` | Implemented (ERP-DEV-034); Purchase Return not built |
+| Dealer → Dealer Transaction | `/api/dealer-transactions` | `dealer_transaction:*` | `DealerTransactionListPage`, `DealerTransactionFormPage` | Implemented (ERP-DEV-034); Receive settles Purchase Return notes |
+| Dealer → Purchase Return | `/api/purchase-returns` | `purchase_return:*` | `PurchaseReturnListPage`, `PurchaseReturnFormPage`, `PurchaseReturnViewPage`, `PurchaseReturnPrintPage` | Implemented on `feature/purchase-return` (ERP-DEV-085), awaiting owner review |
 | Dealer → Purchase Invoice / Dealer Approved List | — | — | `ComingSoonPage` | Future scope |
 | Products → Meta Data | Product Type, Product Rate, Metal Standards, Purity, Category, Subcategory, Section, HSN, Specifications | `modules/product_*`, `hsn_codes`, `metal_standards`, `taxes` | `features/products` | Implemented |
 | Products → Add / Inventory / Find the Asset / Non-Tag Entry | Receipt tagging, inventory editing and voiding | `modules/inventory` | `features/inventory` | Implemented |
@@ -98,10 +99,10 @@ component, lookups (generic dropdown master data), pincode lookup (`geo`), priva
 **Not yet implemented** (each needs owner requirements and approval before work starts):
 - Sales (and with it: sold status, profit, customer financial figures). There are fixed rules Sales must follow; see
   [BUSINESS_RULES.md §9](BUSINESS_RULES.md#9-inventory-and-tagging).
-- Purchase Return (Dealer Transaction), Purchase Invoice, Dealer Approved List.
+- Purchase Invoice, Dealer Approved List.
 - Product Import, Non Sale, Orders, Repairs, Section Transfers, inter-branch transfers.
 - Old-ERP data migration (including importing dealer opening balances).
-- Tag printing (an earlier request discussed a TVS LP 46 NEO printer; nothing is implemented).
+- Tag Printing is built (2026-12-21) and not yet released to the shop: [tag-printing/CURRENT_STATUS.md](tag-printing/CURRENT_STATUS.md).
 - Messaging (e.g. "Send Today Quote Notification"), weighing-scale integration.
 - Production deployment (PostgreSQL, HTTPS, backups). The code supports PostgreSQL, but no deployment files exist.
 
