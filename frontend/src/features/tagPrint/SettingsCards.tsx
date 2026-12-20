@@ -27,6 +27,7 @@ const NotSet = ({ children = "Not set" }: { children?: ReactNode }) => <Typograp
 
 /** Saving either form can end a recorded approval: said before it happens. */
 function consequence(r?: ReadinessOut): string {
+  if (r && !r.p6_required) return "Labels are printed with the new version from then on.";
   if (r?.acceptance) return "Printing is accepted (P6) for the current settings. Changing a value ends that acceptance: real tags stop until a new P6.";
   return "TEST ONLY labels must be printed again with the new version before they count for a P6 test run.";
 }

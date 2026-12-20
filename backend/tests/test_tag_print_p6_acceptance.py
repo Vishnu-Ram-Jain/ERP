@@ -31,7 +31,7 @@ from tests.test_tag_print_physical_gate import _generation
 from tests.test_tag_print_requests import URL, _key, _ok, _post, _post_test, _weight, settle
 from tests.test_tagging_hardening import _employee
 
-pytestmark = pytest.mark.asyncio
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("p6_required")]
 PHYSICAL = f"{URL}/physical"
 EVIDENCE = {k: {"reference": f"photo {k}"} for k in p6_rules.EVIDENCE_ITEMS}
 RATIONALE = "Invented test rationale of the owner"

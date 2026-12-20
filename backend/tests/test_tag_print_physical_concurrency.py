@@ -23,7 +23,7 @@ from tests.test_tag_print_requests import (
     IS_POSTGRES, URL, Gate, _configure, _counts, _key, _ok, _post, _post_test, _weight,
 )
 
-pytestmark = pytest.mark.asyncio
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("p6_required")]
 
 _UNIQUE = iter(range(1, 400))
 

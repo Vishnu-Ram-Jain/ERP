@@ -62,6 +62,10 @@ if (
 ):
     raise pytest.UsageError("The app is not configured with the test database; refusing to run.")
 
+# The tests start from the default Tag Printing settings, whatever the developer's backend/.env holds.
+settings.tag_print_owner_username = settings.tag_print_owner_passphrase_hash = ""
+settings.tag_print_require_p6 = False
+
 
 def pytest_report_header(config):
     if _PG_TARGET is not None:
@@ -84,6 +88,12 @@ async def _prepare_db():
     await _employee.ensure()
     yield
     await engine.dispose()
+
+
+@pytest.fixture
+def p6_required(monkeypatch):
+    """The whole P6 gate of Tag Printing. It is off by default (owner decision 2026-12-21)."""
+    monkeypatch.setattr(settings, "tag_print_require_p6", True)
 
 
 @pytest_asyncio.fixture

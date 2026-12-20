@@ -33,7 +33,7 @@ from tests.test_tag_print_requests import (
 )
 from tests.test_tagging_hardening import _employee
 
-pytestmark = pytest.mark.asyncio
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("p6_required")]
 WHY = "The paper ran out, invented for this test"
 
 

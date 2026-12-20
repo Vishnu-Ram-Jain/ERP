@@ -121,7 +121,7 @@ export function ReadinessPanel({ readiness, loading, error }: { readiness?: Read
             {readiness.acceptance
               ? <Tag color={readiness.acceptance.scope === "limited" ? "gold" : "green"}>
                   {readiness.acceptance.scope === "limited" ? LIMITED_NOTICE : "Printing accepted (P6)"}</Tag>
-              : <Tag>Printing not accepted (P6)</Tag>}
+              : <Tag>{readiness.p6_required ? "Printing not accepted (P6)" : "P6 not recorded (not required)"}</Tag>}
           </Space>
           {readiness.pilot?.status === "open" && (
             <Alert type="warning" showIcon style={{ fontSize: 12 }}

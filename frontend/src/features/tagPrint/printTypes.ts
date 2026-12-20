@@ -79,6 +79,7 @@ export interface PrintPreviewOut {
     layout_issues: { code: string; message: string; fields: string[] }[];
     test_only_allowed: boolean;
     real_print_allowed: boolean;
+    p6_required?: boolean;
     pilot?: PilotOut | null;
     acceptance_scope?: "full" | "limited" | null;
   };

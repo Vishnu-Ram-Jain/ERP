@@ -32,7 +32,7 @@ from tests.test_tag_print_config import _admin_id, _fields, _get, _put, _save
 from tests.test_tag_print_requests import URL, _configure, _counts, _key, _ok, _post, _post_test, _weight
 from tests.test_tagging_hardening import _employee
 
-pytestmark = pytest.mark.asyncio
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("p6_required")]
 
 
 @pytest.fixture(autouse=True)

@@ -233,6 +233,8 @@ export function TagPrintApprovalPage() {
       <Typography.Title level={3} style={{ marginTop: 0 }}>Tag Print Approval</Typography.Title>
       <Typography.Paragraph type="secondary">The steps before real inventory tags can be printed. The margins and the printer are set in <Link to="/settings/tag-print">Tag Print Configuration</Link>.</Typography.Paragraph>
       <ReadinessPanel readiness={r} loading={false} error={null} />
+      {!r.p6_required && <Alert type="info" showIcon style={{ marginBottom: 12 }} message="Real tags do not wait for the printer acceptance (P6)"
+        description="Owner decision of 21-12-2026. Step 1, the confirmed tag measurements, is still required. To carry out the formal P6 with its 20-label pilot, first set TAG_PRINT_REQUIRE_P6=true on the server: real tags then stop until P6 is accepted." />}
       {accept && !mayOwn && <Alert type="warning" showIcon style={{ marginBottom: 12 }} message="Owner decisions are not available" description={ownerBlocked(r.owner_authority)} />}
 
       <Card size="small" style={{ marginBottom: 12 }} title={title(1, "Confirm the tag measurements (P0)", r.confirmation !== null)}
@@ -276,7 +278,7 @@ export function TagPrintApprovalPage() {
       <Card size="small" style={{ marginBottom: 12 }} title={title(4, "Accept physical printing (P6)", active !== null)}
         extra={accept && !active ? <Button size="small" type="primary" disabled={!run} title={run ? undefined : "A full test run must pass first"} onClick={() => setOpen("accept")}>Prepare the acceptance</Button> : null}>
         {!active && <ul style={{ margin: "0 0 8px", paddingLeft: 18 }}>{acceptanceNeeds(r, h, cfg, false).map((n) => <li key={n}>{n}</li>)}</ul>}
-        <Table<AcceptanceOut> size="small" rowKey="id" pagination={false} dataSource={h.acceptances} locale={{ emptyText: "Nothing is accepted. Real tags cannot be printed." }} columns={[
+        <Table<AcceptanceOut> size="small" rowKey="id" pagination={false} dataSource={h.acceptances} locale={{ emptyText: r.p6_required ? "Nothing is accepted. Real tags cannot be printed." : "Nothing is accepted." }} columns={[
           { title: "#", dataIndex: "id", width: 60 }, { title: "Accepted", render: (_, a) => `${when(a.accepted_at)}, test run #${a.test_run_id}` },
           { title: "Scope", render: (_, a) => (a.scope === "limited" ? "Limited" : "Full") }, { title: "Status", render: (_, a) => <Tag color={ACCEPTANCE[a.status].color}>{ACCEPTANCE[a.status].text}</Tag> },
           { title: "", width: 100, render: (_, a) => (a.status === "active" && accept ? <Button size="small" danger onClick={() => setDialog(withdraw("Stop real printing", "Real tags stop at once. Printing them again needs new TEST ONLY labels, a new full test run, and the owner's decisions.", `acceptances/${a.id}/revoke`, "The acceptance is withdrawn. Real printing is stopped."))}>Withdraw</Button> : null) },

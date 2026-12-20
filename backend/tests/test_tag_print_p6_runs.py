@@ -20,7 +20,7 @@ from tests.test_tag_print_physical_gate import _generation, _prepare
 from tests.test_tag_print_requests import URL, _ok, _post, _post_test, _weight
 from tests.test_tagging_hardening import _employee
 
-pytestmark = pytest.mark.asyncio
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("p6_required")]
 RUNS = f"{URL}/physical/test-runs"
 ENVIRONMENT = {"browser": "Google Chrome", "browser_version": "131.0.6778.86", "os_name": "Windows 11",
                "os_build": "26300", "driver_name": "Test driver"}

@@ -9,8 +9,9 @@ nothing is stored as a flag):
   confirmation for its F1e, or the layout does not fit (missing or invalid layout choices,
   section 15.2 A). TEST ONLY and real printing are refused.
 * ``TEST_ONLY_ALLOWED`` - active P0 and a valid current layout. TEST ONLY labels are allowed; real
-  printing and reprinting are refused until P6.
-* ``REAL_PRINT_ALLOWED`` - additionally an unrevoked P6 acceptance whose F2 equals the current F2
+  printing and reprinting are refused until P6 (only when ``tag_print_require_p6`` is on).
+* ``REAL_PRINT_ALLOWED`` - by owner decision (2026-12-21) the same conditions as above are enough. With the
+  setting ``tag_print_require_p6`` switched on, additionally an unrevoked P6 acceptance whose F2 equals the current F2
   in the same confirmation lineage, with every referenced risk record active. Under a LIMITED
   acceptance only the first 20 real labels (the pilot, 20.5.1) can be requested until the owner has
   recorded their inspection.
@@ -32,6 +33,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit.service import record_audit
+from app.core.config import settings
 from app.core.exceptions import ConflictError, NotFoundError, PermissionDeniedError, ValidationError
 from app.modules.tag_print import catalog, fingerprints, geometry, p6_rules, renderer, service
 from app.modules.tag_print.catalog import TagPrintConfigV2
@@ -287,11 +289,12 @@ class Readiness:
     confirmation: TagPrintPhysicalConfirmation | None = None
     acceptance: TagPrintPhysicalAcceptance | None = None
     pilot: Pilot | None = None                    # only under a limited acceptance
+    p6_required: bool = field(default_factory=lambda: settings.tag_print_require_p6)
 
     @property
     def real_print_allowed(self) -> bool:
         return self.state == REAL_PRINT_ALLOWED and (
-            self.pilot is None or self.pilot.passed or (self.pilot.remaining > 0 and not self.pilot.unresolved))
+            not self.p6_required or self.pilot is None or self.pilot.passed or (self.pilot.remaining > 0 and not self.pilot.unresolved))
 
     @property
     def blockers(self) -> list[dict]:
@@ -304,6 +307,8 @@ class Readiness:
             out.append({"code": PhysicalUnconfirmed.code,
                         "message": "The tag measurements have not been confirmed (P0) for the saved version."})
         out += [{**i, "code": LayoutInvalid.code, "issue": i["code"]} for i in self.layout_issues]
+        if not self.p6_required:
+            return out
         if self.acceptance is None:
             out.append({"code": PhysicalUnaccepted.code, "real_print_only": True,
                         "message": "Real inventory labels are refused until the physical printing acceptance (P6) "
@@ -408,7 +413,7 @@ async def evaluate(session: AsyncSession) -> Readiness:
             r.pilot = await pilot_of(session, r.acceptance)
     if r.confirmation is None or r.layout_issues:
         r.state = BLOCKED
-    elif r.acceptance is None:
+    elif r.p6_required and r.acceptance is None:
         r.state = TEST_ONLY_ALLOWED
     else:
         r.state = REAL_PRINT_ALLOWED
@@ -461,18 +466,19 @@ async def gate(session: AsyncSession, *, config_version: int, real_labels: int, 
         raise PhysicalUnconfirmed(
             "The tag measurements of the saved configuration have not been confirmed (P0). TEST ONLY and real "
             "labels are refused until they are." + NOTHING, details={"state": r.state, "current_version": r.config_version})
-    if real_labels and r.acceptance is None:                                            # step 6
+    p6 = bool(real_labels) and r.p6_required
+    if p6 and r.acceptance is None:                                                     # step 6
         raise PhysicalUnaccepted(
             "Real inventory labels cannot be printed until the physical printing acceptance (P6) matches the saved "
             "configuration. TEST ONLY labels are allowed." + NOTHING,
             details={"state": r.state, "current_version": r.config_version})
-    if real_labels and r.pilot is not None and not r.pilot.passed and real_labels > r.pilot.remaining:
+    if p6 and r.pilot is not None and not r.pilot.passed and real_labels > r.pilot.remaining:
         left = r.pilot.remaining
         raise PilotVerificationPending(
             f"Limited acceptance: only the first {p6_rules.PILOT_LABELS} real labels can be printed until the owner has "
             f"recorded their inspection. {left} {'label remains' if left == 1 else 'labels remain'}, and this request "
             f"needs {real_labels}." + NOTHING, details=r.pilot.out())
-    if real_labels and r.pilot is not None and not r.pilot.passed and r.pilot.unresolved:
+    if p6 and r.pilot is not None and not r.pilot.passed and r.pilot.unresolved:
         raise PrintOutcomeUnresolved(pilot_unresolved(r.pilot) + NOTHING,
                                      details={"request_ids": r.pilot.unresolved, "pilot": True})
     check_environment(env)                                                              # step 7 (O-4)
@@ -499,7 +505,8 @@ def link_row(request_id: int, r: Readiness, generation: int) -> TagPrintRequestP
         request_id=request_id, f1v=r.f1v, f1e=r.f1e, f2=r.f2, config_version=r.config_version,
         layout_sha256=r.layout_sha256, renderer_version=renderer.LABEL_RENDERER_VERSION,
         confirmation_id=r.confirmation.id, lineage_id=r.confirmation.lineage_id,
-        acceptance_id=r.acceptance.id if r.acceptance is not None else None, environment_run_id=None,  # O-10
+        # Only what the request relied on: no acceptance while P6 is not required.
+        acceptance_id=r.acceptance.id if r.p6_required and r.acceptance is not None else None, environment_run_id=None,  # O-10
         guard_generation=generation)
 
 
@@ -525,7 +532,8 @@ async def replay_check(session: AsyncSession, rec: TagPrintRequest, renderer_tok
     if rec.kind == KIND_LABELS:                                                         # f
         # The very acceptance it was printed under: a newer one never revives an older request, whose
         # labels would not count in the newer acceptance's pilot.
-        if r.acceptance is None or r.acceptance.id != link.acceptance_id:
+        # Without one (P6 not required then), it can be sent again only while P6 is still not required.
+        if r.p6_required if link.acceptance_id is None else (r.acceptance is None or r.acceptance.id != link.acceptance_id):
             raise PhysicalUnaccepted("The physical printing acceptance this request relied on is no longer active. "
                                      "Nothing was sent again." + NOTHING, details={"request_id": rec.id})
     check_environment(env)                                                              # g
@@ -733,7 +741,8 @@ async def readiness_out(session: AsyncSession, user: User) -> dict:
         "acceptance": {"id": r.acceptance.id, "f2": r.acceptance.f2, "scope": r.acceptance.scope,
                        "accepted_at": r.acceptance.accepted_at} if r.acceptance else None,
         "test_only_allowed": r.state in (TEST_ONLY_ALLOWED, REAL_PRINT_ALLOWED),
-        "real_print_allowed": r.real_print_allowed, "pilot": r.pilot.out() if r.pilot else None,
+        "real_print_allowed": r.real_print_allowed, "p6_required": r.p6_required,
+        "pilot": r.pilot.out() if r.pilot and r.p6_required else None,
         "owner_authority": {"active_admins": admins, "unambiguous": admins == 1,
                             "identity_configured": owner.configured(), "you_are_owner": owner.is_owner(user)},
         "acknowledgements": ACKNOWLEDGEMENTS, "p6_acknowledgements": p6_rules.ACKNOWLEDGEMENTS,

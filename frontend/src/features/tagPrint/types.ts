@@ -234,6 +234,8 @@ export interface ReadinessOut {
   acceptance: { id: number; scope: string; accepted_at: string } | null;
   test_only_allowed: boolean;
   real_print_allowed: boolean;
+  /** False (owner decision 2026-12-21): real tags do not wait for the P6 acceptance. */
+  p6_required: boolean;
   pilot: PilotOut | null;
   owner_authority: { active_admins: number; unambiguous: boolean; identity_configured: boolean; you_are_owner: boolean };
   acknowledgements: Record<"measured" | "owner_baseline", string>;

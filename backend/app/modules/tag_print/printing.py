@@ -412,7 +412,7 @@ async def request_labels(session: AsyncSession, user: User, key: str | None, *, 
                     "user_id": user.id, "config_version": row.version, "config_sha256": row.config_sha256,
                     "reason": reason, "test_only": False, "marking": None, "layout": _layout(row), "labels": items,
                     "renderer_version": renderer.LABEL_RENDERER_VERSION,
-                    "pilot": ready.pilot is not None and not ready.pilot.passed}
+                    "pilot": ready.p6_required and ready.pilot is not None and not ready.pilot.passed}
         session.add(TagPrintRequest(
             id=request_id, request_key=key, request_hash=req_hash, kind=KIND_LABELS, config_version=row.version,
             config_sha256=row.config_sha256, user_id=user.id, requested_at=now, reason=reason,
@@ -672,7 +672,8 @@ def _readiness_brief(r: physical.Readiness) -> dict:
     return {"state": r.state, "configured": r.configured, "not_configured_reason": r.not_configured_reason,
             "missing_fields": r.missing, "blockers": r.blockers, "layout_issues": r.layout_issues,
             "test_only_allowed": r.state in (physical.TEST_ONLY_ALLOWED, physical.REAL_PRINT_ALLOWED),
-            "real_print_allowed": r.real_print_allowed, "pilot": r.pilot.out() if r.pilot else None,
+            "real_print_allowed": r.real_print_allowed, "p6_required": r.p6_required,
+            "pilot": r.pilot.out() if r.pilot and r.p6_required else None,
             "acceptance_scope": r.acceptance.scope if r.acceptance else None}
 
 
