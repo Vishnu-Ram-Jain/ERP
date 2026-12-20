@@ -193,7 +193,7 @@ async def _snapshot() -> dict[str, str]:
     out = {}
     async with AsyncSessionLocal() as s:
         for t in SNAPSHOT_TABLES:
-            rows = (await s.execute(text(f"SELECT * FROM {t} ORDER BY 1"))).all()
+            rows = (await s.execute(text(f"SELECT * FROM {t} ORDER BY id"))).all()
             out[t] = hashlib.sha256(repr([tuple(r) for r in rows]).encode()).hexdigest()
     return out
 

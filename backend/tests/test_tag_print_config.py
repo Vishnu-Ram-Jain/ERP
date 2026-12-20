@@ -204,7 +204,7 @@ async def test_postgresql_refuses_truncate(client, admin_token):
     rows = await _rows()
     async with AsyncSessionLocal() as s:
         with pytest.raises(Exception, match="append-only"):
-            await s.execute(text("TRUNCATE tag_print_config_versions"))
+            await s.execute(text("TRUNCATE tag_print_config_versions CASCADE"))
         await s.rollback()
     assert await _rows() == rows
 
