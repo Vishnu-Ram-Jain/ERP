@@ -46,6 +46,16 @@ from httpx import ASGITransport, AsyncClient  # noqa: E402
 
 from sqlalchemy.engine import make_url  # noqa: E402
 
+if _PG_TARGET is not None:
+    # Every test runs in its own event loop, and an asyncpg connection only works in the loop that
+    # opened it: never hand a pooled connection from one test to the next.
+    import functools
+
+    import sqlalchemy.ext.asyncio as _sa_asyncio
+    from sqlalchemy.pool import NullPool
+
+    _sa_asyncio.create_async_engine = functools.partial(_sa_asyncio.create_async_engine, poolclass=NullPool)
+
 from app.core.config import settings  # noqa: E402
 from app.core.database import Base, engine  # noqa: E402
 from app.main import app  # noqa: E402
