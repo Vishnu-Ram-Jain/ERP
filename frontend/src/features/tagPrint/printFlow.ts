@@ -35,6 +35,22 @@ export function previewUrl(kind: PreviewKind, ids: readonly number[] = [], from?
   return `${PREVIEW_PATH}?${q.toString()}`;
 }
 
+/** The question after tagging, with one print per group of at most ``MAX_LABELS`` tags (in tagging order). */
+export function printQuestion(ids: readonly number[]): { title: string; question: string; groups: { label: string; ids: number[] }[] } {
+  const n = ids.length;
+  const groups: { label: string; ids: number[] }[] = [];
+  for (let i = 0; i < n; i += MAX_LABELS) {
+    const part = ids.slice(i, i + MAX_LABELS);
+    groups.push({ ids: part, label: n > MAX_LABELS ? `Print tags ${i + 1} to ${i + part.length}` : n === 1 ? "Print tag" : `Print ${n} tags` });
+  }
+  return {
+    title: n === 1 ? "1 item is tagged" : `${n} items are tagged`,
+    question: (n === 1 ? "Do you want to print this tag?" : `Do you want to print these ${n} tags?`)
+      + (n > MAX_LABELS ? ` At most ${MAX_LABELS} tags print at once, so print them group by group.` : ""),
+    groups,
+  };
+}
+
 export function parseSelection(search: string): Selection {
   const q = new URLSearchParams(search);
   const from = q.get("from");

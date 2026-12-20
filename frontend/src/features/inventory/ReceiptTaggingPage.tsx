@@ -7,7 +7,7 @@ import {
 import {
   DeleteOutlined, DownOutlined, EyeOutlined, PlusOutlined, PrinterOutlined, RedoOutlined, SaveOutlined, SearchOutlined, TagsOutlined,
 } from "@ant-design/icons";
-import { openTagPrintPreview } from "@/features/tagPrint/openPreview";
+import { useAskToPrint } from "@/features/tagPrint/askToPrint";
 import dayjs from "dayjs";
 import { errorMessage } from "@/core/api";
 import { useAuth } from "@/core/auth";
@@ -573,7 +573,13 @@ export function ReceiptTaggingPage() {
   const { user, can } = useAuth();
   // Tag printing (P5): the pieces tagged by the last confirmed tagging, offered for printing in
   // the shared Tag Print Preview (a new tab: this page and its loaded purchase stay as they are).
-  const [lastTagged, setLastTagged] = useState<{ ids: number[]; tags: string[] } | null>(null);
+  const [lastTagged, setLastTagged] = useState<TagResult["created"] | null>(null);
+  const askToPrint = useAskToPrint();
+  /** New Tag Numbers exist now: ask at once whether to print them (the banner keeps the offer after "Not now"). */
+  const offerPrint = (created: TagResult["created"]) => {
+    setLastTagged(created);
+    askToPrint(created, "/products/products/inventory/add");
+  };
   const canTagPrint = can("tag_print:print", "tag_print:reprint");
   const tag = useTagItems();
   const [searchText, setSearchText] = useState("");
@@ -629,7 +635,7 @@ export function ReceiptTaggingPage() {
     });
     reloadPending();
     if (out.kind === "done") {
-      setLastTagged({ ids: out.result.created.map((c) => c.id), tags: out.result.created.map((c) => c.tag_number) });
+      offerPrint(out.result.created);
       message.success(`This tagging had been saved — nothing was tagged twice. Tags: ${out.result.created.map((c) => c.tag_number).join(", ")}`);
     } else if (out.kind === "not_recorded") {
       if (out.incompatibleAck) setIncompatibleAck(out.incompatibleAck);
@@ -671,7 +677,7 @@ export function ReceiptTaggingPage() {
     });
     reloadPending();
     if (out.kind === "done") {
-      setLastTagged({ ids: out.result.created.map((c) => c.id), tags: out.result.created.map((c) => c.tag_number) });
+      offerPrint(out.result.created);
       const tags = out.result.created.map((c) => c.tag_number).join(", ");
       message.success(out.result.replayed || out.fromConflict
         ? `This tagging had already been saved — nothing was tagged twice. Tags: ${tags}`
@@ -819,11 +825,11 @@ export function ReceiptTaggingPage() {
         </Row>
       </Card>
 
-      {canTagPrint && lastTagged && lastTagged.ids.length > 0 && (
+      {canTagPrint && lastTagged && lastTagged.length > 0 && (
         <Alert type="success" showIcon closable onClose={() => setLastTagged(null)} style={{ marginBottom: 14 }}
-          message={`Tagged ${lastTagged.ids.length} piece(s): ${lastTagged.tags.join(", ")}`}
+          message={`Tagged ${lastTagged.length} piece(s): ${lastTagged.map((c) => c.tag_number).join(", ")}`}
           action={<Button size="small" type="primary" icon={<PrinterOutlined />}
-            onClick={() => openTagPrintPreview(lastTagged.ids, "/products/products/inventory/add")}>Print Tags ({lastTagged.ids.length})</Button>} />
+            onClick={() => askToPrint(lastTagged, "/products/products/inventory/add")}>Print Tags ({lastTagged.length})</Button>} />
       )}
       {!OPS_STORE && <Alert type="error" showIcon style={{ marginBottom: 14 }} message={STORAGE_UNAVAILABLE} />}
       {unidentified && <Alert type="error" showIcon style={{ marginBottom: 14 }} message={UNIDENTIFIED_TEXT} />}

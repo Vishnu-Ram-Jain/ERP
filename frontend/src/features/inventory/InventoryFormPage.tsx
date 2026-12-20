@@ -18,8 +18,8 @@ import {
   Switch,
   Typography,
 } from "antd";
-import { MinusCircleOutlined, PlusOutlined, PrinterOutlined, SaveOutlined } from "@ant-design/icons";
-import { openTagPrintPreview } from "@/features/tagPrint/openPreview";
+import { MinusCircleOutlined, PlusOutlined, SaveOutlined } from "@ant-design/icons";
+import { useAskToPrint } from "@/features/tagPrint/askToPrint";
 import dayjs from "dayjs";
 import { api, errorMessage } from "@/core/api";
 import { useAuth } from "@/core/auth";
@@ -70,7 +70,8 @@ function useLabelOptions() {
  */
 export function InventoryFormPage({ editId }: { editId?: number } = {}) {
   const navigate = useNavigate();
-  const { message, notification } = App.useApp();
+  const { message } = App.useApp();
+  const askToPrint = useAskToPrint();
   const { can } = useAuth();
   const [form] = Form.useForm();
 
@@ -138,16 +139,7 @@ export function InventoryFormPage({ editId }: { editId?: number } = {}) {
       return;
     }
     message.success(`Product added — tag ${c.tag_number}`);
-    if (can("tag_print:print", "tag_print:reprint")) {
-      // P5: print the new tag in the shared Tag Print Preview (a new tab), on request only.
-      const created = c;
-      notification.success({
-        key: `tag-print-${created.id}`, duration: 15, message: `Tag ${created.tag_number} created`,
-        description: "Print its tag now, or later from the Inventory list.",
-        btn: <Button type="primary" size="small" icon={<PrinterOutlined />}
-          onClick={() => { notification.destroy(`tag-print-${created.id}`); openTagPrintPreview([created.id], "/products/products/non-tag-entry"); }}>Print Tag</Button>,
-      });
-    }
+    askToPrint([c], "/products/products/non-tag-entry");
     if (can("inventory:read")) {
       navigate(`/products/products/inventory`);
     } else {

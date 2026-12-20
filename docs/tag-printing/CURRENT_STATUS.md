@@ -54,7 +54,7 @@ Phases were renumbered by Design v5. Use the "Phase" column; the first plan (202
 | Print CSS fix | Done in code | The page's screen padding and height no longer shift labels or add a blank label (§5) |
 | TEST ONLY printing | Partial | Works through the Windows system print window only (§5) |
 | Print Tag / Reprint | Done (software) | Allowed without P6 since 2026-12-21; no real tag has come out of the printer yet |
-| Print buttons | Done | Inventory list (one or many), Asset Detail, Receipt Tagging, Non-Tag Entry |
+| Print buttons | Done | Inventory list (one or many), Asset Detail, and the popup after tagging (Receipt Tagging, Non-Tag Entry, Old Silver retagging) |
 | Print history | Partial | Append-only in the backend; no screen |
 | Readiness gate and P0 | Done | P0 is confirmed and withdrawn on the Tag Print Approval page |
 | P6 recording | Done (software) | Tag Print Approval page: test run, owner decisions, acceptance, pilot inspection, withdrawals (`p6.py`, `p6_rules.py`) |
@@ -185,7 +185,7 @@ printing (owner, 2026-12-21).
 | C2 | Product text overflow | DONE | Owner, 2026-12-20: layout unchanged, Product names at most 16 characters (§5). Names that do not fit are still refused |
 | C3 | Width evidence for PT6 and PT13, and the browser's drawn-width check | DONE | Predicted widths and the longest-text report are prepared (private evidence folder). Check before the print window (design §15.2 B5): `widthCheck.ts`. It computes the expected widths in the browser from the server's font measurements instead of receiving them, and shows a mismatch without storing it: the user gives it as the reason when closing the request, and counts it in PT13. Printed widths are H3 |
 | **D** | **Tagging integration** | | |
-| D1 | Receipt Tagging and Non-Tag Entry: new numbers, print offer after saving | DONE | Real printing from it is E1 |
+| D1 | Receipt Tagging, Non-Tag Entry and Old Silver retagging: new numbers, then a popup at once | DONE | Owner, 2026-12-21: "6 items are tagged. Do you want to print these 6 tags?" opens the preview with all of them; above 200, in groups of 200 (`askToPrint.tsx`). Users without a print permission are not asked |
 | **E** | **Inventory printing** | | |
 | E1 | Print Tag, bulk print (up to 200), reprint with reason | DONE | Allowed without P6 since 2026-12-21. Only TEST ONLY labels have come out of the printer so far |
 | E2 | Recovery after a lost answer, a reload, or on another computer | DONE | Was a mandatory blocker to the pilot (H6). Covered by tests and a browser check (below) |
@@ -317,7 +317,7 @@ made-up labels the only problems were the three names the server refuses; the la
 width was 0.02 mm. Nothing was printed and no request was recorded.
 
 **Merge with `master`, 2026-12-21:** both upgrade orders (Tag Printing first, or Purchase Return and Old Silver first) give the same
-tables, indexes and triggers; down to `d8e2f4a6b1c3` and up again works (SQLite, throw-away databases). Full frontend suite 325 passed;
+tables, indexes and triggers; down to `d8e2f4a6b1c3` and up again works (SQLite, throw-away databases). Full frontend suite 325 passed (326 with the popup after tagging);
 type-check and production build clean. The full backend suite and PostgreSQL run in CI on the pull request.
 
 ## 8. Branch and merge direction

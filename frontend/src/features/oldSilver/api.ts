@@ -177,7 +177,7 @@ export function useTagLine() {
   const done = useInvalidate();
   return useMutation({
     mutationFn: async ({ batchId, lineId, items, key }: { batchId: number; lineId: number; items: TagPieceIn[]; key: string }) =>
-      (await api.post(`/old-silver/receipts/${batchId}/lines/${lineId}/tag`, { items },
+      (await api.post<{ created: { id: number; tag_number: string }[] }>(`/old-silver/receipts/${batchId}/lines/${lineId}/tag`, { items },
         { headers: { "Idempotency-Key": key } })).data,
     onSuccess: done,
   });

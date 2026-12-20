@@ -14,7 +14,7 @@ import {
 } from "../src/features/tagPrint/labelGeometry.ts";
 import { labelFrame, PhysicalLabel, qrModules } from "../src/features/tagPrint/PhysicalLabel.tsx";
 import {
-  actionCounts, openPilot, parseSelection, previewCaption, previewUrl, printEnvHeader, printReadiness, snapshotStale, CLIENT_RENDERER_VERSION,
+  actionCounts, openPilot, parseSelection, previewCaption, previewUrl, printEnvHeader, printQuestion, printReadiness, snapshotStale, CLIENT_RENDERER_VERSION,
 } from "../src/features/tagPrint/printFlow.ts";
 import { problemText, toleranceMm, widthProblems, type DrawnLabel } from "../src/features/tagPrint/widthCheck.ts";
 import { textWidthMm } from "../src/features/tagPrint/layoutPositions.ts";
@@ -277,4 +277,18 @@ test("a preview of an older saved version or readiness state is flagged before P
   assert.equal(snapshotStale(p, { config_version: 4, state: "REAL_PRINT_ALLOWED" }), null);
   assert.match(snapshotStale(p, { config_version: 5, state: "REAL_PRINT_ALLOWED" })!, /now version 5; this preview shows version 4/);
   assert.match(snapshotStale(p, { config_version: 4, state: "BLOCKED" })!, /now BLOCKED/);
+});
+
+test("after tagging: one question for all the new tags, in groups the preview accepts", () => {
+  assert.deepEqual(printQuestion([7]), {
+    title: "1 item is tagged", question: "Do you want to print this tag?", groups: [{ ids: [7], label: "Print tag" }],
+  });
+  const six = printQuestion([9, 4, 5, 6, 7, 8]);
+  assert.equal(`${six.title}. ${six.question}`, "6 items are tagged. Do you want to print these 6 tags?");
+  assert.deepEqual(six.groups, [{ ids: [9, 4, 5, 6, 7, 8], label: "Print 6 tags" }]);
+  const ids = Array.from({ length: 450 }, (_, i) => i + 1);
+  const many = printQuestion(ids);
+  assert.deepEqual(many.groups.map((g) => g.label), ["Print tags 1 to 200", "Print tags 201 to 400", "Print tags 401 to 450"]);
+  assert.deepEqual(many.groups.flatMap((g) => g.ids), ids);
+  for (const g of many.groups) assert.equal(parseSelection(previewUrl("labels", g.ids).split("?")[1]).error, null);
 });
