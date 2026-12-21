@@ -2,12 +2,12 @@
 
 Owner approval 2026-12-21: plan revision 4, decisions A to H; phases 1 to 8 (rules, module, schema, migration, settings,
 generation, printing, cancelling and editing); then, after the owner's manual test of those, **phase 9** (coupons on new
-sales bills), **phase 10** (the coupon named on the saved bill and the invoice) and **phase 11** (permissions and audit).
-Phase 12 onwards (reports and search, release) needs a separate owner approval.
+sales bills), **phase 10** (the coupon named on the saved bill and the invoice), **phase 11** (permissions and audit) and
+**phase 12** (reports and search). Phase 13 onwards (full testing, release) needs a separate owner approval.
 
 Code: `backend/app/modules/coupons/`, `frontend/src/features/coupons/`. Migrations `a7e2c9f4b1d6`, `d4b8f1c6a3e9` (phase 9).
 Tests: `test_coupons.py` (format, design, lots, permissions), `test_coupons_printing.py` (printing, cancelling, editing),
-`test_coupons_redemption.py` (use on a bill), `test_coupons_schema.py`, `test_coupons_migration.py`, `couponRules.test.ts`.
+`test_coupons_redemption.py` (use on a bill), `test_coupons_reports.py` (finding, report, redemptions), `test_coupons_schema.py`, `test_coupons_migration.py`, `couponRules.test.ts`.
 
 ## 1. Rules
 
@@ -126,3 +126,22 @@ After a cancellation the coupon may work again, so only holders of `coupon:print
 cannot be loaded, the invoice says "Discount" and the page warns (not printed). The item table and Edit Bill still say
 "line discount" for each share, as agreed. Reports count the coupon with the other discounts; the Day Book shows only the
 money received.
+
+## 6. Reports and search (phase 12, read only)
+
+`reports.py`, `CouponReportPages.tsx`; three pages under Utility with the table, Excel, PDF and print of the Reports pages. The
+existing reports are unchanged.
+
+| Page | Address | Permission | Shows |
+|---|---|---|---|
+| Find Coupon | `GET /coupons/find` | any lot permission or `coupon_history:read` | The coupon with a typed code, or a lot's coupons; one coupon also with its whole history |
+| Coupon Report | `GET /coupons/report` | any lot permission | Per lot, or per day of generation |
+| Coupon Redemptions | `GET /coupons/redemptions` | `coupon_history:read` | Every use by the day it was used: bill, customer, who sold, who entered, any reversal |
+
+- **Find** needs the whole code (dashes, spaces and capitals do not matter) or the exact lot number. Part of a code finds
+  nothing: it would let someone who may not see codes work them out. Without `coupon_history:read` the bill, customer and
+  employee are not sent at all.
+- **Report**: the coupons of the lots **generated in the period, as they stand today**. A coupon has one status, so Unprinted +
+  Print Not Confirmed + Printed Not Used + Redeemed + Expired + Cancelled = Generated. Expired and Cancelled include coupons
+  that were never printed; Printed in All counts every confirmed print. Discount Given leaves out reversed uses.
+- Periods follow the Reports pages: at most 366 days, not after today. Totals cover every matching row, not only the page.
