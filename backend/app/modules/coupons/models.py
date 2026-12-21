@@ -1,6 +1,6 @@
 """Coupon Code tables (ERP-DEV-093, owner approval 2026-12-21; docs/COUPON_MODULE.md section 3).
 
-Six tables, none of which changes an existing one. Counts and the states Valid / Expired are always worked out from
+Seven tables, none of which changes an existing one. Counts and the states Valid / Expired are always worked out from
 the coupons, never stored. The triggers below let the database itself refuse what must never happen: deleting a row,
 changing a code, moving a printed coupon to other terms, changing a cancelled coupon or a recorded print answer.
 """
@@ -166,6 +166,39 @@ class CouponPrintItem(PKMixin, Base):
     result: Mapped[str | None] = mapped_column(String(12), nullable=True)
 
 
+class CouponRedemption(PKMixin, Base):
+    """One use of a coupon on a sales bill. Cancelling the bill fills the reversal once; the row stays for ever."""
+    __tablename__ = "coupon_redemptions"
+    __table_args__ = (
+        CheckConstraint("amount > 0", name="amount_positive"),
+        CheckConstraint("eligible_amount > amount", name="eligible_above_amount"),
+        CheckConstraint("(reversed_at IS NULL) = (reversed_by IS NULL) "
+                        "AND (reversed_at IS NULL) = (reversal_event_id IS NULL)", name="reversal_together"),
+        CheckConstraint("reversed_at IS NULL OR length(trim(reversal_reason)) > 0", name="reversal_reason_required"),
+        # One open use per coupon and one coupon per bill, whatever the concurrency.
+        Index("uq_coupon_redemptions_open_coupon", "coupon_id", unique=True, sqlite_where=text("reversed_at IS NULL"),
+              postgresql_where=text("reversed_at IS NULL")),
+        Index("uq_coupon_redemptions_open_sale", "sale_id", unique=True, sqlite_where=text("reversed_at IS NULL"),
+              postgresql_where=text("reversed_at IS NULL")),
+        Index("ix_coupon_redemptions_coupon_id", "coupon_id"),
+        Index("ix_coupon_redemptions_sale_id", "sale_id"),
+    )
+
+    coupon_id: Mapped[int] = mapped_column(ForeignKey("coupons.id"), nullable=False)
+    sale_id: Mapped[int] = mapped_column(ForeignKey("sales.id"), nullable=False)
+    amount: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
+    eligible_amount: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)       # the bill's Subtotal
+    customer_id: Mapped[int] = mapped_column(ForeignKey("customers.id"), nullable=False, index=True)
+    employee_id: Mapped[int | None] = mapped_column(ForeignKey("employees.id"), nullable=True)
+    redeemed_by: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False)
+    redeemed_at: Mapped[dt.datetime] = mapped_column(UTCDateTime(), server_default=func.now(), nullable=False,
+                                                     index=True)
+    reversed_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    reversed_at: Mapped[dt.datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    reversal_reason: Mapped[str] = mapped_column(String(500), nullable=False, default="", server_default="")
+    reversal_event_id: Mapped[int | None] = mapped_column(ForeignKey("sale_events.id"), nullable=True)
+
+
 # ---------------------------------------------------------------------------------------------
 # What the database itself refuses. The migration carries its own copy; a test compares the two.
 # ---------------------------------------------------------------------------------------------
@@ -197,9 +230,12 @@ REFUSED_UPDATES: tuple[tuple[str, str, str | None, str], ...] = (
      "A coupon print request cannot be changed"),
     ("coupon_print_items", "fixed", "OLD.result IS NOT NULL OR "
      + _changed("request_id", "position", "coupon_id", "printed_values"), "A printed coupon record cannot be changed"),
+    ("coupon_redemptions", "fixed", "OLD.reversed_at IS NOT NULL OR "
+     + _changed("coupon_id", "sale_id", "amount", "eligible_amount", "customer_id", "employee_id", "redeemed_by",
+                "redeemed_at"), "The record of a used coupon cannot be changed"),
 )
 TABLES = ("coupon_format_versions", "coupon_lots", "coupon_lot_terms", "coupons", "coupon_print_requests",
-          "coupon_print_items")
+          "coupon_print_items", "coupon_redemptions")
 
 
 def statements(dialect: str, table: str) -> list[str]:
@@ -228,7 +264,8 @@ def statements(dialect: str, table: str) -> list[str]:
     return out
 
 
-for _model in (CouponFormatVersion, CouponLot, CouponLotTerms, Coupon, CouponPrintRequest, CouponPrintItem):
+for _model in (CouponFormatVersion, CouponLot, CouponLotTerms, Coupon, CouponPrintRequest, CouponPrintItem,
+               CouponRedemption):
     for _dialect in ("sqlite", "postgresql"):
         for _stmt in statements(_dialect, _model.__tablename__):
             event.listen(_model.__table__, "after_create", DDL(_stmt).execute_if(dialect=_dialect))
