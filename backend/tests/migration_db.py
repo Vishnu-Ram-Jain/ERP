@@ -29,7 +29,7 @@ BACKEND = Path(__file__).resolve().parent.parent
 _SHARED = ("e5c1a7d3f9b2", "f6d2b8e4a7c1", "c9e5a1f3d7b2", "d2f7b4a9c1e6", "b5d7f9a1c3e6",
            "c3e7a9d5f1b4", "d8e2f4a6b1c3")
 _BRANCHES = (("a9c4e6f8b2d5", "e7b3d9f1a5c8", "c4f8a2e6d9b1"),
-             ("b2df8b917e21", "e7c3a9f1b5d2", "a4d8c2e6f9b3", "b8e3d1f5a2c7"))
+             ("b2df8b917e21", "e7c3a9f1b5d2", "a4d8c2e6f9b3", "b8e3d1f5a2c7", "f3c6a9d2e7b4"))
 TEMPLATE_REVISIONS = _SHARED + tuple(rev for branch in _BRANCHES for rev in branch)
 
 _BUILD = r"""
