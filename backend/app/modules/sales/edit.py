@@ -49,6 +49,7 @@ from app.common.locking import lock_row
 from app.common.money import money
 from app.common.references import raise_field_errors
 from app.core.exceptions import ConflictError, ValidationError
+from app.modules.coupons import hooks as coupon_hooks
 from app.modules.customers import ledger as cledger
 from app.modules.customers.models import Customer
 from app.modules.dealer_transactions import guards
@@ -190,6 +191,9 @@ async def additions(session: AsyncSession, sale: Sale, draft: SaleEditDraft) -> 
                     disc = pricing.line_discount(lp.sale_value, a.discount_type, a.discount_value)
                 except pricing.PricingError as e:
                     errors[f"add_lines.{n}.discount"] = f"{p.tag_number}: {e}"
+                if disc > 0 and await coupon_hooks.on_bill(session, sale):      # ERP-DEV-093
+                    errors[f"add_lines.{n}.discount"] = (f"{p.tag_number}: this bill has a coupon, so an added item "
+                                                         "cannot have its own discount. Enter 0.")
         elif a.discount_type is not None or a.discount_value is not None:
             errors[f"add_lines.{n}.discount"] = "This bill has no line discounts; the bill discount applies."
         out.append(Addition(product=p, lp=lp, hsn=code, line=a, discount=disc))

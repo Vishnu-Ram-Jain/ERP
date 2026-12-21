@@ -7,6 +7,7 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validat
 
 from app.common.money import Money
 from app.modules.coupons.models import DIGITS, MAX_LOT, MAX_PRINT, MIXED
+from app.modules.sales.schemas import SaleCreate
 
 MAX_AMOUNT = Decimal("999999999999.99")      # what Numeric(14, 2) holds
 
@@ -121,7 +122,8 @@ class Counts(BaseModel):
     remaining: int = 0              # not printed, not cancelled
     cancelled_unprinted: int = 0
     cancelled_printed: int = 0
-    valid: int = 0                  # printed, in date, not cancelled
+    redeemed: int = 0               # printed and in use on a bill
+    valid: int = 0                  # printed, in date, not used, not cancelled
 
 
 class TermsGroup(BaseModel):
@@ -288,3 +290,29 @@ class PrintRequestOut(PrintPreview):
     handed_over_at: dt.datetime | None
     outcome_by_name: str
     outcome_at: dt.datetime | None
+
+
+# ----------------------------------------------------------------- use on a bill
+class CouponCheck(_In):
+    """What Apply sends: the code and the bill as it stands on the screen. Saving checks everything again."""
+    code: str = Field(min_length=1, max_length=40)
+    bill_date: dt.date
+    party_type: Literal["customer", "dealer"]
+    b2b: bool = False
+    discount_mode: Literal["none", "line", "percent", "final"] = "none"
+    subtotal: Money
+
+
+class CouponOffer(BaseModel):
+    code: str
+    amount: Decimal
+    min_bill: Decimal | None
+    valid_from: dt.date
+    valid_until: dt.date
+    description: str
+
+
+class CouponBill(_In):
+    """A new bill as Sales takes it, without any discount, and the coupon."""
+    code: str = Field(min_length=1, max_length=40)
+    bill: SaleCreate

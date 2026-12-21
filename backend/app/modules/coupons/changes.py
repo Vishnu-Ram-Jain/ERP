@@ -7,7 +7,7 @@ from app.audit.service import record_audit
 from app.common.dates import business_today
 from app.core.exceptions import ConflictError, ValidationError
 from app.modules.coupons import printing
-from app.modules.coupons.lots import COUPON, LOT, check_terms, coupon_row, locked_lot, now, snapshot
+from app.modules.coupons.lots import COUPON, LOT, check_terms, coupon_row, locked_lot, now, snapshot, used_on
 from app.modules.coupons.models import PRINTED, UNPRINTED, Coupon, CouponLotTerms, CouponPrintItem
 from app.modules.coupons.schemas import TermsUpdate
 
@@ -49,6 +49,9 @@ async def cancel_printed(session: AsyncSession, coupon_id: int, reason: str, act
         if (await session.execute(select(CouponPrintItem.id).where(
                 CouponPrintItem.coupon_id == c.id, CouponPrintItem.result.is_(None)))).first():
             raise ConflictError("This coupon is in a reprint nobody has answered yet. Say what came out first.")
+        bill_no = (await used_on(session, [c.id])).get(c.id)
+        if bill_no:
+            raise ConflictError(f"This coupon was used on bill {bill_no}, so it cannot be cancelled.")
         c.cancelled_at = c.updated_at = now()
         c.cancelled_by = c.updated_by = actor
         c.cancel_reason = reason

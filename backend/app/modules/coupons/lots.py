@@ -6,7 +6,7 @@ import datetime as dt
 from collections import defaultdict
 from dataclasses import dataclass, field
 
-from sqlalchemy import case, func, insert, or_, select
+from sqlalchemy import and_, case, func, insert, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -21,12 +21,13 @@ from app.modules.branches.models import Branch
 from app.modules.coupons import codes
 from app.modules.coupons.models import (
     IN_PRINT, PRINT, PRINTED, REPRINT, UNPRINTED, Coupon, CouponLot, CouponLotTerms, CouponPrintItem,
-    CouponPrintRequest,
+    CouponPrintRequest, CouponRedemption,
 )
 from app.modules.coupons.schemas import (
     CodeFormat, Counts, CouponList, CouponOut, HistoryEntry, LotDetail, LotIn, LotList, LotOut, PrintBrief, TermsGroup,
     TermsIn, TermsVersion,
 )
+from app.modules.sales.models import Sale
 from app.modules.sales.service import IdempotencyConflictError, branch_id, check_key, request_hash, user_names
 
 LOT, COUPON = "coupon_lot", "coupon"          # audit entity types
@@ -148,6 +149,13 @@ async def locked_lot(session: AsyncSession, lot_id: int) -> CouponLot:
     return await lot_row(session, lot_id)
 
 
+async def used_on(session: AsyncSession, coupon_ids: list[int]) -> dict[int, str]:
+    """The bills these coupons are in use on: {coupon id: Bill No}. A use a cancelled bill gave back does not count."""
+    return dict((await session.execute(
+        select(CouponRedemption.coupon_id, Sale.bill_no).join(Sale, Sale.id == CouponRedemption.sale_id)
+        .where(CouponRedemption.coupon_id.in_(coupon_ids), CouponRedemption.reversed_at.is_(None)))).tuples().all())
+
+
 @dataclass
 class _Facts:
     counts: Counts = field(default_factory=Counts)
@@ -162,10 +170,13 @@ async def facts(session: AsyncSession, lot_ids: list[int], today: dt.date) -> di
         return out
     terms = {t.id: t for t in (await session.execute(select(CouponLotTerms).where(CouponLotTerms.lot_id.in_(lot_ids))
                                                      .order_by(CouponLotTerms.version.desc()))).scalars()}
-    gone = Coupon.cancelled_at.is_not(None)
-    rows = (await session.execute(select(Coupon.lot_id, Coupon.terms_id, Coupon.print_state, gone.label("gone"),
-                                         func.count().label("n")).where(Coupon.lot_id.in_(lot_ids))
-                                  .group_by(Coupon.lot_id, Coupon.terms_id, Coupon.print_state, gone))).all()
+    gone, used = Coupon.cancelled_at.is_not(None), CouponRedemption.id.is_not(None)
+    rows = (await session.execute(
+        select(Coupon.lot_id, Coupon.terms_id, Coupon.print_state, gone.label("gone"), used.label("used"),
+               func.count().label("n"))
+        .outerjoin(CouponRedemption, and_(CouponRedemption.coupon_id == Coupon.id, CouponRedemption.reversed_at.is_(None)))
+        .where(Coupon.lot_id.in_(lot_ids))
+        .group_by(Coupon.lot_id, Coupon.terms_id, Coupon.print_state, gone, used))).all()
     per_terms: dict[int, int] = defaultdict(int)
     alive: dict[int, bool] = defaultdict(bool)              # lots with a coupon that is not cancelled
     in_date: dict[int, bool] = defaultdict(bool)
@@ -183,7 +194,10 @@ async def facts(session: AsyncSession, lot_ids: list[int], today: dt.date) -> di
         in_date[r.lot_id] |= t.valid_until >= today
         if r.print_state == PRINTED:
             c.printed += r.n
-            c.valid += r.n if t.valid_from <= today <= t.valid_until else 0
+            if r.used:
+                c.redeemed += r.n
+            elif t.valid_from <= today <= t.valid_until:
+                c.valid += r.n
         elif r.print_state == IN_PRINT:
             c.waiting += r.n
         else:
@@ -284,8 +298,8 @@ async def detail(session: AsyncSession, lot_id: int) -> LotDetail:
             for p in prints])
 
 
-def coupon_status(c: Coupon, t: CouponLotTerms, today: dt.date) -> str:
-    return ("cancelled" if c.cancelled_at else "waiting" if c.print_state == IN_PRINT else
+def coupon_status(c: Coupon, t: CouponLotTerms, today: dt.date, used: bool) -> str:
+    return ("cancelled" if c.cancelled_at else "redeemed" if used else "waiting" if c.print_state == IN_PRINT else
             "expired" if t.valid_until < today else "unprinted" if c.print_state == UNPRINTED else
             "not_started" if t.valid_from > today else "valid")
 
@@ -301,20 +315,22 @@ async def list_coupons(session: AsyncSession, lot_id: int, *, state: str | None,
     total = (await session.execute(select(func.count(Coupon.id)).where(*where))).scalar_one()
     unanswered = select(CouponPrintItem.id).where(CouponPrintItem.coupon_id == Coupon.id,
                                                   CouponPrintItem.result.is_(None)).correlate(Coupon).exists()
+    in_use = select(CouponRedemption.id).where(CouponRedemption.coupon_id == Coupon.id,
+                                               CouponRedemption.reversed_at.is_(None)).correlate(Coupon).exists()
     order = order_for(sort, {
         # Sorting by code would give away the order of hidden codes.
         "serial": Coupon.serial, "code": Coupon.code if full_codes else None, "amount": CouponLotTerms.amount,
         "valid_until": CouponLotTerms.valid_until, "printed_at": Coupon.printed_at, "cancelled_at": Coupon.cancelled_at,
         "cancel_reason": Coupon.cancel_reason}, [], [Coupon.serial])
     rows = (await session.execute(
-        select(Coupon, CouponLotTerms, unanswered).join(CouponLotTerms, CouponLotTerms.id == Coupon.terms_id)
+        select(Coupon, CouponLotTerms, unanswered, in_use).join(CouponLotTerms, CouponLotTerms.id == Coupon.terms_id)
         .where(*where).order_by(*order).limit(page_size).offset((page - 1) * page_size))).all()
     today = business_today()
     return CouponList(total=total, page=page, page_size=page_size, items=[CouponOut(
         id=c.id, serial=c.serial, code=c.code if full_codes else codes.masked(c.code), amount=money(t.amount),
-        valid_from=t.valid_from, valid_until=t.valid_until, status=coupon_status(c, t, today), print_state=c.print_state,
+        valid_from=t.valid_from, valid_until=t.valid_until, status=coupon_status(c, t, today, used), print_state=c.print_state,
         waiting=waiting, printed_at=c.printed_at, cancelled_at=c.cancelled_at, cancel_reason=c.cancel_reason)
-        for c, t, waiting in rows])
+        for c, t, waiting, used in rows])
 
 
 async def coupon_row(session: AsyncSession, coupon_id: int) -> Coupon:
@@ -344,6 +360,13 @@ async def history(session: AsyncSession, coupon_id: int) -> list[HistoryEntry]:
         if r.outcome_at:
             seen.append((r.outcome_at, "Printed: confirmed" if result == PRINTED else "Did not print", r.outcome_by,
                          "" if result == PRINTED else r.outcome_note))
+    for u, bill_no, customer in (await session.execute(
+            select(CouponRedemption, Sale.bill_no, Sale.party_name).join(Sale, Sale.id == CouponRedemption.sale_id)
+            .where(CouponRedemption.coupon_id == c.id))).all():
+        seen.append((u.redeemed_at, f"Used on bill {bill_no}: ₹{money(u.amount):,} off ₹{money(u.eligible_amount):,}",
+                     u.redeemed_by, customer))
+        if u.reversed_at:
+            seen.append((u.reversed_at, f"Bill {bill_no} cancelled: the use was reversed", u.reversed_by, u.reversal_reason))
     if c.cancelled_at:
         seen.append((c.cancelled_at, "Cancelled", c.cancelled_by, c.cancel_reason))
     names = await user_names(session, {s[2] for s in seen})

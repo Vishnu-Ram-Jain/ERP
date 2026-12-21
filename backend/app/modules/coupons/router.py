@@ -9,11 +9,13 @@ from app.auth.deps import require_permission
 from app.common.list_query import MAX_PAGE_SIZE, SortParams
 from app.core.database import get_session
 from app.core.uploads import file_response
-from app.modules.coupons import changes, codes, lots, printing
+from app.modules.coupons import changes, codes, lots, printing, redemption
 from app.modules.coupons.schemas import (
-    CancelCoupon, CancelRemaining, CodeFormatOut, CodeFormatSave, CouponList, DesignOut, DesignSave, HandoverIn,
+    CancelCoupon, CancelRemaining, CodeFormatOut, CodeFormatSave, CouponBill, CouponCheck, CouponList, CouponOffer, DesignOut, DesignSave, HandoverIn,
     HistoryEntry, LotDetail, LotIn, LotList, NoteUpdate, OutcomeIn, PrintIn, PrintPreview, PrintRequestOut, TermsUpdate,
 )
+from app.modules.sales import service as sales
+from app.modules.sales.schemas import SaleDetail
 from app.rbac.models import User
 
 router = APIRouter(prefix="/coupons", tags=["coupons"])
@@ -26,6 +28,8 @@ PRINT = require_permission("coupon:print")
 EDIT = require_permission("coupon:edit")
 CANCEL = require_permission("coupon:cancel")
 CANCEL_PRINTED = require_permission("coupon:cancel_printed")
+REDEEM = require_permission("coupon:redeem")          # used together with BILL
+BILL = require_permission("sale:create")
 HISTORY = require_permission("coupon_history:read")
 FORMAT = require_permission("coupon_settings:manage")
 DESIGN = require_permission("print_settings:manage")
@@ -164,3 +168,20 @@ async def handover(request_id: int, body: HandoverIn, session: AsyncSession = Se
 async def outcome(request_id: int, body: OutcomeIn, session: AsyncSession = Session, user: User = Depends(PRINT)):
     await printing.outcome(session, request_id, body, user.id)
     return await printing.get(session, request_id)
+
+
+# ----------------------------------------------------------------- use on a bill
+@router.post("/check", response_model=CouponOffer, dependencies=[Depends(BILL)])
+async def check_coupon(body: CouponCheck, session: AsyncSession = Session, _: User = Depends(REDEEM)):
+    """Read-only: can this coupon be used on the bill on the screen?"""
+    return await redemption.check(session, body)
+
+
+@router.post("/bills", response_model=SaleDetail, status_code=201, dependencies=[Depends(BILL)])
+async def create_bill(body: CouponBill, response: Response, key: str | None = Key, session: AsyncSession = Session,
+                      user: User = Depends(REDEEM)):
+    """Save a new bill with a coupon, both or neither. Same ``Idempotency-Key`` rule and answer as ``POST /sales``."""
+    sale_id, replayed = await redemption.create_bill(session, body, user, idempotency_key=key)
+    if replayed:
+        response.headers["Idempotent-Replayed"] = "true"
+    return await sales.detail(session, sale_id, user)

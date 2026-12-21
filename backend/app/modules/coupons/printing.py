@@ -15,7 +15,7 @@ from app.common.dates import business_today, business_tz
 from app.common.locking import lock_row
 from app.common.money import money
 from app.core.exceptions import ConflictError, NotFoundError, ValidationError
-from app.modules.coupons.lots import LOT, NOT_OPENED, key_checked, locked_lot, lot_row, now, print_state, replay
+from app.modules.coupons.lots import LOT, NOT_OPENED, key_checked, locked_lot, lot_row, now, print_state, replay, used_on
 from app.modules.coupons.models import (
     IN_PRINT, NOT_PRINTED, PRINT, PRINTED, REPRINT, UNPRINTED, Coupon, CouponLot, CouponLotTerms, CouponPrintItem,
     CouponPrintRequest,
@@ -110,6 +110,8 @@ async def _chosen(session: AsyncSession, lot: CouponLot, body: PrintIn) -> tuple
         if (await session.execute(select(CouponPrintItem.id).where(
                 CouponPrintItem.coupon_id.in_(body.coupon_ids), CouponPrintItem.result.is_(None)).limit(1))).first():
             raise ConflictError("One of these coupons is in a print nobody has answered yet. Say what came out first.")
+        if await used_on(session, body.coupon_ids):
+            raise ConflictError("One of these coupons was already used on a bill, so it cannot be reprinted.")
     if any(t.valid_until < business_today() for _, t in rows):
         raise ValidationError("These coupons have expired. " + (
             "Change the expiry date first." if kind == PRINT else "An expired coupon cannot be reprinted."))
