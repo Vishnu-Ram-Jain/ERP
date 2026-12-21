@@ -8,7 +8,7 @@ import { newIdempotencyKey } from "@/features/inventory/api";
 import { fmtMoney } from "@/features/sales/SalesListPage";
 import { type CouponRow, type LotDetail, useCancelCoupon, useCancelRemaining, useCouponHistory, useEditTerms, useGenerate, useLot } from "./api";
 import {
-  MAX_LOT, MAX_PRINT, type TermsForm, checkPrintQuantity, checkQuantity, checkTerms, defaultPrint, reasonError, sheetsFor, termsBody,
+  MAX_LOT, MAX_PRINT, type TermsForm, checkPrintQuantity, checkQuantity, checkTerms, defaultPrint, reasonError, sheetsFor, termsBody, when,
 } from "./couponRules";
 import { openCouponPrint } from "./openCouponPrint";
 
@@ -253,19 +253,24 @@ export function CancelCouponDialog({ coupon, onClose }: { coupon: CouponRow; onC
   );
 }
 
-export function CouponHistoryDrawer({ coupon, onClose }: { coupon: CouponRow; onClose: () => void }) {
-  const { data, error } = useCouponHistory(coupon.id);
+/** Everything that happened to a coupon, oldest first (needs coupon_history:read). */
+export function CouponTimeline({ couponId }: { couponId: number }) {
+  const { data, error } = useCouponHistory(couponId);
+  if (error) return <Alert type="error" message={errorMessage(error)} />;
+  if (!data) return <Spin />;
   return (
-    <Drawer open width={420} title={`Coupon ${coupon.code}`} onClose={onClose}>
-      {error ? <Alert type="error" message={errorMessage(error)} /> : !data ? <Spin /> : (
-        <Timeline items={data.map((h) => ({ children: (
-          <>
-            <b>{h.what}</b>
-            <div><Typography.Text type="secondary">{dayjs(h.at).format("DD-MM-YYYY HH:mm")} · {h.by}</Typography.Text></div>
-            {h.note && <div>{h.note}</div>}
-          </>
-        ) }))} />
-      )}
-    </Drawer>
+    <Timeline items={data.map((h) => ({ children: (
+      <>
+        <b>{h.what}</b>
+        <div><Typography.Text type="secondary">{when(h.at)} · {h.by}</Typography.Text></div>
+        {h.note && <div>{h.note}</div>}
+      </>
+    ) }))} />
+  );
+}
+
+export function CouponHistoryDrawer({ coupon, onClose }: { coupon: { id: number; code: string }; onClose: () => void }) {
+  return (
+    <Drawer open width={420} title={`Coupon ${coupon.code}`} onClose={onClose}><CouponTimeline couponId={coupon.id} /></Drawer>
   );
 }

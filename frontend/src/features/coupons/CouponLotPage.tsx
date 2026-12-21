@@ -3,7 +3,6 @@ import { Link, useParams } from "react-router-dom";
 import { Alert, App, Button, Card, Descriptions, Input, Segmented, Space, Tabs, Tag, Typography } from "antd";
 import { PrinterOutlined } from "@ant-design/icons";
 import type { ColumnsType } from "antd/es/table";
-import dayjs from "dayjs";
 import { errorMessage } from "@/core/api";
 import { useAuth } from "@/core/auth";
 import { PAGE_SIZES } from "@/core/listState";
@@ -15,10 +14,9 @@ import { type CouponRow, type LotDetail, type PrintBrief, useCoupons, useEditNot
 import {
   CancelCouponDialog, CancelRemainingDialog, CouponHistoryDrawer, EditTermsDialog, PrintDialog, plural,
 } from "./CouponDialogs";
-import { COUPON_STATUS, LOT_STATUS, MAX_PRINT, PRINT_STATE } from "./couponRules";
+import { COUPON_STATUS, LOT_STATUS, MAX_PRINT, PRINT_STATE, when } from "./couponRules";
 import { openCouponPrint, openPrintRequest } from "./openCouponPrint";
 
-const when = (v: string | null) => (v ? dayjs(v).format("DD-MM-YYYY HH:mm") : "");
 const StatusTag = ({ of, value }: { of: Record<string, { label: string; color: string }>; value: string }) =>
   <Tag color={of[value]?.color}>{of[value]?.label ?? value}</Tag>;
 

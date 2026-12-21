@@ -218,7 +218,12 @@ export const NAV: NavModule[] = [
     label: "Utility",
     icon: <ToolOutlined />,
     // Small shop tools (owner 2026-12-21); later utilities are one more line here.
-    groups: [{ items: [{ path: "/utility/coupons", label: "Coupon Code", perms: COUPON_LOTS }] }],
+    groups: [{ items: [
+      { path: "/utility/coupons", label: "Coupon Code", perms: COUPON_LOTS },
+      { path: "/utility/coupons/find", label: "Find Coupon", perms: [...COUPON_LOTS, "coupon_history:read"] },
+      { path: "/utility/coupons/report", label: "Coupon Report", perms: COUPON_LOTS },
+      { path: "/utility/coupons/redemptions", label: "Coupon Redemptions", perms: ["coupon_history:read"] },
+    ] }],
   },
   {
     key: "settings",

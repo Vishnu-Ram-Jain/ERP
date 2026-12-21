@@ -157,6 +157,13 @@ export function couponShares(o: CouponOffer | null, mode: DiscountMode, values: 
 }
 
 // ------------------------------------------------------------------ words
+/** A moment in local time: "21-12-2026 19:29". */
+export function when(v: string | null | undefined): string {
+  const d = v ? new Date(v) : null;
+  if (!d || Number.isNaN(d.getTime())) return "";
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${p(d.getDate())}-${p(d.getMonth() + 1)}-${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
 export const LOT_STATUS: Record<string, { label: string; color: string }> = {
   unprinted: { label: "Not printed", color: "default" },
   partly_printed: { label: "Partly printed", color: "gold" },

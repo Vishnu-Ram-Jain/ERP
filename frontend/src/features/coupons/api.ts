@@ -59,7 +59,30 @@ export interface TermsBody {
   amount: string; min_bill: string | null; valid_from: string; valid_until: string; description: string;
 }
 
+/** One use of a coupon on a bill. */
+export interface Redemption {
+  id: number; coupon_id: number; lot_id: number; lot_no: string; serial: number; code: string; sale_id: number; bill_no: string;
+  customer: string; employee: string; amount: string; eligible_amount: string; redeemed_at: string; redeemed_by_name: string;
+  reversed_at: string | null; reversed_by_name: string; reversal_reason: string;
+}
+export interface FoundCoupon {
+  id: number; lot_id: number; lot_no: string; serial: number; code: string; amount: string; min_bill: string | null;
+  valid_from: string; valid_until: string; description: string; status: string; generated_at: string; generated_by_name: string;
+  printed_at: string | null; cancelled_at: string | null; cancel_reason: string; last_use: Redemption | null;
+}
+/** generated = unprinted + waiting + unused + redeemed + expired + cancelled. */
+export interface ReportFigures {
+  generated: number; unprinted: number; waiting: number; unused: number; redeemed: number; expired: number; cancelled: number;
+  printed: number; discount: string;
+}
+export interface ReportRow extends ReportFigures {
+  key: string; day: string; lots: number; lot_id: number | null; lot_no: string; description: string;
+}
+
 interface Page<T> { items: T[]; total: number; page: number; page_size: number }
+export type FoundList = Page<FoundCoupon> & { details_hidden: boolean };
+export type CouponReport = Page<ReportRow> & { lots: number; totals: ReportFigures };
+export type RedemptionList = Page<Redemption> & { used: number; reversed: number; discount: string };
 const KEY = "coupons";
 const withKey = (key: string) => ({ headers: { "Idempotency-Key": key } });
 /** Another person may print or cancel at any time, and the print page is another tab: read again on return. */
@@ -163,6 +186,22 @@ export function useCreateCouponBill() {
     onSuccess: () => { qc.invalidateQueries(); },
   });
 }
+
+// ------------------------------------------------------------------ finding and reports
+type CouponReportName = "find" | "report" | "redemptions";
+type CouponReportParams = Record<string, string | number | undefined>;
+export const couponReport = async <T>(name: CouponReportName, params: CouponReportParams): Promise<T> =>
+  (await api.get<T>(`/coupons/${name}`, { params: clean(params) })).data;
+
+/** Keyed under "report" as the Reports pages are, so their Refresh button reads it again. */
+export const useCouponReport = <T>(name: CouponReportName, params: CouponReportParams, enabled = true) => useQuery({
+  queryKey: ["report", KEY, name, params],
+  queryFn: () => couponReport<T>(name, params),
+  placeholderData: name === "find" ? undefined : keepPreviousData,
+  enabled,
+  retry: false,
+  ...live,
+});
 
 // ------------------------------------------------------------------ settings
 export const useFormat = (enabled = true) => useQuery({

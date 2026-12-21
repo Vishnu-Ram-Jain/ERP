@@ -77,6 +77,9 @@ const TagPrintApprovalPage = page(() => import("@/features/tagPrint/TagPrintAppr
 const TagPrintConfigPage = page(() => import("@/features/tagPrint/TagPrintConfigPage"), "TagPrintConfigPage");
 const CouponLotsPage = page(() => import("@/features/coupons/CouponLotsPage"), "CouponLotsPage");
 const CouponLotPage = page(() => import("@/features/coupons/CouponLotPage"), "CouponLotPage");
+const FindCouponPage = page(() => import("@/features/coupons/CouponReportPages"), "FindCouponPage");
+const CouponReportPage = page(() => import("@/features/coupons/CouponReportPages"), "CouponReportPage");
+const CouponRedemptionsPage = page(() => import("@/features/coupons/CouponReportPages"), "CouponRedemptionsPage");
 const CouponPrintPage = page(() => import("@/features/coupons/CouponPrintPage"), "CouponPrintPage");
 const CouponSettingsPage = page(() => import("@/features/coupons/CouponSettingsPage"), "CouponSettingsPage");
 
@@ -151,6 +154,9 @@ export default function App() {
           <Route path="/sales/:id" element={<SaleViewPage />} />
           <Route path="/utility/coupons" element={<CouponLotsPage />} />
           <Route path="/utility/coupons/lots/:id" element={<CouponLotPage />} />
+          <Route path="/utility/coupons/find" element={<FindCouponPage />} />
+          <Route path="/utility/coupons/report" element={<CouponReportPage />} />
+          <Route path="/utility/coupons/redemptions" element={<CouponRedemptionsPage />} />
           <Route path="/settings/coupon-code" element={<CouponSettingsPage />} />
           <Route path="/settings/bill-print" element={<BillPrintSettingsPage />} />
           <Route path="/settings/return-print" element={<ReturnPrintSettingsPage />} />

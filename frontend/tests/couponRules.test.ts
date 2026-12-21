@@ -4,7 +4,7 @@ import { test } from "node:test";
 import {
   buildCode, type CodeFormat, checkFormat, checkPrintQuantity, checkQuantity, checkTerms, combinations, couponLabel, type CouponOffer, couponProblem,
   couponShares, defaultPrint, exampleCode, outcomeBody,
-  sheets, sheetsFor, termsBody, type TermsForm,
+  sheets, sheetsFor, termsBody, type TermsForm, when,
 } from "../src/features/coupons/couponRules.ts";
 import { totals } from "../src/features/sales/saleRules.ts";
 
@@ -117,4 +117,9 @@ test("why an applied coupon stops fitting the bill", () => {
   assert.match(why({ subtotal: 180_000 }, { min_bill: "2000.00" })!, /at least ₹2,000\.00; this bill has ₹1,800\.00/);
   assert.equal(why({ subtotal: 200_000 }, { min_bill: "2000.00" }), null);
   assert.match(why({ oldSilverExcess: 1 })!, /₹0\.01 more than the bill after the coupon/);
+});
+
+test("a moment is shown in local time, and nothing for none", () => {
+  assert.equal(when(new Date(2026, 11, 1, 9, 5, 59).toISOString()), "01-12-2026 09:05");
+  for (const none of [null, undefined, "", "not a date"]) assert.equal(when(none), "");
 });
