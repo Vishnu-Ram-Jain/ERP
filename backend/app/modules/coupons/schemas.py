@@ -220,6 +220,97 @@ class HistoryEntry(BaseModel):
     note: str
 
 
+# ----------------------------------------------------------------- reports
+class RedemptionOut(BaseModel):
+    """One use of a coupon on a bill (needs ``coupon_history:read``)."""
+    id: int
+    coupon_id: int
+    lot_id: int
+    lot_no: str
+    serial: int
+    code: str                       # partly hidden without coupon:print
+    sale_id: int
+    bill_no: str
+    customer: str
+    employee: str                   # who made the sale
+    amount: Decimal
+    eligible_amount: Decimal
+    redeemed_at: dt.datetime
+    redeemed_by_name: str
+    reversed_at: dt.datetime | None
+    reversed_by_name: str
+    reversal_reason: str
+
+
+class RedemptionList(BaseModel):
+    items: list[RedemptionOut]
+    total: int
+    page: int
+    page_size: int
+    used: int                       # still in use on their bill
+    reversed: int                   # given back by a cancelled bill
+    discount: Decimal               # of those still in use
+
+
+class FoundCoupon(BaseModel):
+    id: int
+    lot_id: int
+    lot_no: str
+    serial: int
+    code: str                       # partly hidden without coupon:print
+    amount: Decimal
+    min_bill: Decimal | None
+    valid_from: dt.date
+    valid_until: dt.date
+    description: str
+    status: str
+    generated_at: dt.datetime
+    generated_by_name: str
+    printed_at: dt.datetime | None
+    cancelled_at: dt.datetime | None
+    cancel_reason: str
+    last_use: RedemptionOut | None  # its latest use; None without coupon_history:read
+
+
+class FoundList(BaseModel):
+    items: list[FoundCoupon]
+    total: int
+    page: int
+    page_size: int
+    details_hidden: bool            # bills and customers were left out
+
+
+class ReportFigures(BaseModel):
+    """generated = unprinted + waiting + unused + redeemed + expired + cancelled."""
+    generated: int = 0
+    unprinted: int = 0
+    waiting: int = 0                # in a print nobody has answered yet
+    unused: int = 0                 # printed and not used; in date, or not started yet
+    redeemed: int = 0
+    expired: int = 0                # printed or not
+    cancelled: int = 0              # printed or not
+    printed: int = 0                # confirmed as printed, whatever became of them
+    discount: Decimal = Decimal("0.00")     # given on bills that still use a coupon
+
+
+class ReportRow(ReportFigures):
+    key: str
+    day: dt.date
+    lots: int
+    lot_id: int | None = None       # a row of one lot
+    lot_no: str = ""
+    description: str = ""
+
+
+class CouponReport(BaseModel):
+    items: list[ReportRow]
+    total: int
+    page: int
+    page_size: int
+    lots: int
+    totals: ReportFigures           # of every matching lot
+
+
 # ----------------------------------------------------------------- printing
 class PrintIn(_In):
     """``quantity`` prints the next unprinted coupons; ``coupon_ids`` with a reason reprints chosen ones."""

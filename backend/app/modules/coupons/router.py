@@ -10,10 +10,11 @@ from app.auth.deps import require_permission
 from app.common.list_query import MAX_PAGE_SIZE, SortParams
 from app.core.database import get_session
 from app.core.uploads import file_response
-from app.modules.coupons import changes, codes, lots, printing, redemption
+from app.modules.coupons import changes, codes, lots, printing, redemption, reports
 from app.modules.coupons.schemas import (
-    CancelCoupon, CancelRemaining, CodeFormatOut, CodeFormatSave, CouponBill, CouponCheck, CouponList, CouponOffer, CouponOnBill, DesignOut, DesignSave,
-    HandoverIn, HistoryEntry, LotDetail, LotIn, LotList, NoteUpdate, OutcomeIn, PrintIn, PrintPreview, PrintRequestOut, TermsUpdate,
+    CancelCoupon, CancelRemaining, CodeFormatOut, CodeFormatSave, CouponBill, CouponCheck, CouponList, CouponOffer, CouponOnBill,
+    CouponReport, DesignOut, DesignSave, FoundList, HandoverIn, HistoryEntry, LotDetail, LotIn, LotList, NoteUpdate, OutcomeIn, PrintIn, PrintPreview, PrintRequestOut,
+    RedemptionList, TermsUpdate,
 )
 from app.modules.sales import service as sales
 from app.modules.sales.schemas import SaleDetail
@@ -22,8 +23,9 @@ from app.rbac.models import User
 router = APIRouter(prefix="/coupons", tags=["coupons"])
 
 # Whoever works with lots sees them.
-READ = require_permission("coupon:read", "coupon:generate", "coupon:print", "coupon:edit", "coupon:cancel",
-                          "coupon:cancel_printed")
+LOTS = ("coupon:read", "coupon:generate", "coupon:print", "coupon:edit", "coupon:cancel", "coupon:cancel_printed")
+READ = require_permission(*LOTS)
+FIND = require_permission(*LOTS, "coupon_history:read")
 GENERATE = require_permission("coupon:generate")
 PRINT = require_permission("coupon:print")
 EDIT = require_permission("coupon:edit")
@@ -40,9 +42,13 @@ Session = Depends(get_session)
 Key = Header(default=None, alias="Idempotency-Key")
 
 
-def _full_codes(user: User) -> bool:
+def _has(user: User, code: str) -> bool:
     mine = user.effective_permission_codes
-    return "*" in mine or "coupon:print" in mine
+    return "*" in mine or code in mine
+
+
+def _full_codes(user: User) -> bool:
+    return _has(user, "coupon:print")
 
 
 def sort_params(sort_by: str | None = Query(None, max_length=40),
@@ -174,6 +180,34 @@ async def handover(request_id: int, body: HandoverIn, session: AsyncSession = Se
 async def outcome(request_id: int, body: OutcomeIn, session: AsyncSession = Session, user: User = Depends(PRINT)):
     await printing.outcome(session, request_id, body, user.id)
     return await printing.get(session, request_id)
+
+
+# ----------------------------------------------------------------- finding and reports
+@router.get("/find", response_model=FoundList)
+async def find_coupons(search: str = Query(min_length=1, max_length=40), page: int = Query(1, ge=1),
+                       page_size: int = Query(50, ge=1, le=MAX_PAGE_SIZE), sort: SortParams = Depends(sort_params),
+                       session: AsyncSession = Session, user: User = Depends(FIND)):
+    """A whole coupon code or a lot number. Bills and customers only with ``coupon_history:read``."""
+    return await reports.find(session, search, full_codes=_full_codes(user), details=_has(user, "coupon_history:read"),
+                              page=page, page_size=page_size, sort=sort)
+
+
+@router.get("/report", response_model=CouponReport)
+async def coupon_report(date_from: dt.date, date_to: dt.date, by: Literal["lot", "day"] = "lot",
+                        search: str | None = Query(None, max_length=120), page: int = Query(1, ge=1),
+                        page_size: int = Query(50, ge=1, le=MAX_PAGE_SIZE), sort: SortParams = Depends(sort_params),
+                        session: AsyncSession = Session, _: User = Depends(READ)):
+    return await reports.report(session, date_from=date_from, date_to=date_to, by=by, search=search, page=page,
+                                page_size=page_size, sort=sort)
+
+
+@router.get("/redemptions", response_model=RedemptionList)
+async def list_redemptions(date_from: dt.date, date_to: dt.date, state: Literal["used", "reversed"] | None = None,
+                           search: str | None = Query(None, max_length=120), page: int = Query(1, ge=1),
+                           page_size: int = Query(50, ge=1, le=MAX_PAGE_SIZE), sort: SortParams = Depends(sort_params),
+                           session: AsyncSession = Session, user: User = Depends(HISTORY)):
+    return await reports.redemptions(session, date_from=date_from, date_to=date_to, state=state, search=search,
+                                     full_codes=_full_codes(user), page=page, page_size=page_size, sort=sort)
 
 
 # ----------------------------------------------------------------- use on a bill

@@ -306,13 +306,16 @@ async def test_every_address_needs_its_permission(client, admin_token):
         ("POST", f"/lots/{r}/print-preview", {"quantity": 1}, {"coupon:print"}),
         ("POST", f"/lots/{r}/print-requests", {"quantity": 1}, {"coupon:print"}),
         ("GET", "/print-requests/999999", None, {"coupon:print"}),
+        ("GET", "/find?search=CL001", None, lot_codes | {"coupon_history:read"}),
+        ("GET", f"/report?date_from={TODAY}&date_to={TODAY}", None, lot_codes),
+        ("GET", f"/redemptions?date_from={TODAY}&date_to={TODAY}", None, {"coupon_history:read"}),
         ("POST", "/print-requests/999999/handover", {"page_token": "a" * 16}, {"coupon:print"}),
         ("POST", "/print-requests/999999/outcome", {"result": "none"}, {"coupon:print"}),
     ]
     # No address is left out; those of a sales bill are tested in test_coupons_redemption.py.
     on_bills = {("POST", "/check"), ("POST", "/bills"), ("GET", "/by-bill/{sale_id}")}
     assert {(m, re.sub(r"\{\w+\}", "#", x.path.removeprefix("/coupons"))) for x in router.routes for m in x.methods} == {
-        (m, re.sub(r"\{\w+\}|\d+", "#", path)) for m, path in on_bills | {(m, path) for m, path, *_ in calls}}
+        (m, re.sub(r"\{\w+\}|\d+", "#", path.split("?")[0])) for m, path in on_bills | {(m, path) for m, path, *_ in calls}}
     every = lot_codes | {"coupon:redeem", "coupon_history:read", "coupon_settings:manage", "print_settings:manage"}
     nobody = await _user(client, h, ["sale:read", "sale:create"])
     for method, path, json_, allowed in calls:                                     # refused with every OTHER permission

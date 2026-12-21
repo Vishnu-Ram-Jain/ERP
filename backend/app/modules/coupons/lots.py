@@ -231,17 +231,27 @@ def _newest(column):
             .correlate(CouponLot).scalar_subquery())
 
 
+def lot_filters(search: str | None) -> list:
+    """Lots whose number, note or offer contains the text."""
+    if not search or not search.strip():
+        return []
+    return [or_(ilike(CouponLot.lot_no, search), ilike(CouponLot.note, search), CouponLot.id.in_(
+        select(CouponLotTerms.lot_id).where(ilike(CouponLotTerms.description, search))))]
+
+
+def on_days(column, date_from: dt.date | None, date_to: dt.date | None) -> list:
+    """The timestamp falls on these days. Days are the shop's, timestamps UTC."""
+    out = []
+    if date_from:
+        out.append(column >= dt.datetime.combine(date_from, dt.time.min, business_tz()))
+    if date_to:
+        out.append(column < dt.datetime.combine(date_to + dt.timedelta(days=1), dt.time.min, business_tz()))
+    return out
+
+
 async def list_lots(session: AsyncSession, *, search: str | None, date_from: dt.date | None, date_to: dt.date | None,
                     page: int, page_size: int, sort: SortParams) -> LotList:
-    where = []
-    if search and search.strip():
-        where.append(or_(ilike(CouponLot.lot_no, search), ilike(CouponLot.note, search), CouponLot.id.in_(
-            select(CouponLotTerms.lot_id).where(ilike(CouponLotTerms.description, search)))))
-    # Dates are the shop's, timestamps UTC.
-    if date_from:
-        where.append(CouponLot.created_at >= dt.datetime.combine(date_from, dt.time.min, business_tz()))
-    if date_to:
-        where.append(CouponLot.created_at < dt.datetime.combine(date_to + dt.timedelta(days=1), dt.time.min, business_tz()))
+    where = [*lot_filters(search), *on_days(CouponLot.created_at, date_from, date_to)]
     total = (await session.execute(select(func.count(CouponLot.id)).where(*where))).scalar_one()
     alive = Coupon.cancelled_at.is_(None)
     order = order_for(sort, {
@@ -362,11 +372,11 @@ async def history(session: AsyncSession, coupon_id: int) -> list[HistoryEntry]:
         if r.outcome_at:
             seen.append((r.outcome_at, "Printed: confirmed" if result == PRINTED else "Did not print", r.outcome_by,
                          "" if result == PRINTED else r.outcome_note))
-    for u, bill_no, customer in (await session.execute(
-            select(CouponRedemption, Sale.bill_no, Sale.party_name).join(Sale, Sale.id == CouponRedemption.sale_id)
+    for u, bill_no, customer, employee in (await session.execute(
+            select(CouponRedemption, Sale.bill_no, Sale.party_name, Sale.employee_name).join(Sale, Sale.id == CouponRedemption.sale_id)
             .where(CouponRedemption.coupon_id == c.id))).all():
         seen.append((u.redeemed_at, f"Used on bill {bill_no}: ₹{money(u.amount):,} off ₹{money(u.eligible_amount):,}",
-                     u.redeemed_by, customer))
+                     u.redeemed_by, f"{customer} · sold by {employee}" if employee else customer))
         if u.reversed_at:
             seen.append((u.reversed_at, f"Bill {bill_no} cancelled: the use was reversed", u.reversed_by, u.reversal_reason))
     if c.cancelled_at:
