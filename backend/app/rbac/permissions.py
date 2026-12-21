@@ -88,6 +88,15 @@ PERMISSION_CATALOG: list[tuple[str, str, str]] = [
      "Confirm the measured physical tag layout (P0) and revoke that confirmation"),
     ("tag_print_physical:accept", "tag_printing",
      "Record P6 test runs, record or revoke the physical printing acceptance (P6) that enables real tag printing"),
+    # Coupon Code (ERP-DEV-093, owner 2026-12-21; Admin only by default). "coupon:redeem" comes with phase 9.
+    ("coupon:read", "coupons", "View coupon lots and coupons (codes partly hidden)"),
+    ("coupon:generate", "coupons", "Generate coupon lots"),
+    ("coupon:print", "coupons", "Print and reprint coupons and confirm what came out (shows full codes)"),
+    ("coupon:edit", "coupons", "Change the terms of unprinted coupons and the office note (audited)"),
+    ("coupon:cancel", "coupons", "Cancel the remaining unprinted coupons of a lot (reason required)"),
+    ("coupon:cancel_printed", "coupons", "Cancel a printed coupon (reason required)"),
+    ("coupon_history:read", "coupons", "View the history of a coupon"),
+    ("coupon_settings:manage", "coupons", "Change the coupon code format"),
     # Master data
     ("lookup:manage", "masterdata", "Add / edit dropdown master data"),
     # User & access management
