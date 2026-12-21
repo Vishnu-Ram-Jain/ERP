@@ -2,9 +2,8 @@
 
 Owner approval 2026-12-21: plan revision 4, decisions A to H; phases 1 to 8 (rules, module, schema, migration, settings,
 generation, printing, cancelling and editing); then, after the owner's manual test of those, **phase 9** (coupons on new
-sales bills) and **phase 10** (the coupon named on the saved bill and the invoice). Phase 11 onwards (remaining permissions and
-audit, reports, release)
-needs a separate owner approval.
+sales bills), **phase 10** (the coupon named on the saved bill and the invoice) and **phase 11** (permissions and audit).
+Phase 12 onwards (reports and search, release) needs a separate owner approval.
 
 Code: `backend/app/modules/coupons/`, `frontend/src/features/coupons/`. Migrations `a7e2c9f4b1d6`, `d4b8f1c6a3e9` (phase 9).
 Tests: `test_coupons.py` (format, design, lots, permissions), `test_coupons_printing.py` (printing, cancelling, editing),
@@ -46,11 +45,12 @@ limit per customer.
 | `coupon:edit` | Change the terms of unprinted coupons, and the office note |
 | `coupon:cancel` | Cancel the remaining unprinted coupons |
 | `coupon:cancel_printed` | Cancel one printed coupon |
-| `coupon_history:read` | Who did what to a coupon (later: bills and customers) |
+| `coupon_history:read` | Who did what to a coupon, its bills and customers, and refused attempts |
 | `coupon_settings:manage` | Change the code format |
 | `coupon:redeem` | Use a coupon on a new sales bill (also needs `sale:create`) |
 
-The printed design needs the existing `print_settings:manage`.
+The printed design needs the existing `print_settings:manage`. Every address checks its permission on the server; a test fails
+if a new address is added without one. Employees get these one by one in the user access screen.
 
 ## 3. Tables (additive, no existing table changes)
 
@@ -84,7 +84,12 @@ when; a cancellation fills in its reversal once.
    paper cannot change. Refused while a print has no answer. The quantity and the codes never change.
 
 Lock order: branch (new lot number) or lot, then coupons. Print, edit and cancel all lock the lot first.
-Audit: every action writes `audit_logs`; full codes are never written there.
+Audit: every action writes `audit_logs` with the user and time; full codes are never written there (lot number and coupon
+number instead). **Refused codes** are recorded as `coupon.refused`, from Apply and from Save: an unknown code with only its
+last two characters, a coupon that cannot be used (used, cancelled, expired, not printed, outside its dates) with the reason,
+also shown in its History. A refusal because of the bill (amount, B2B, dealer, other discount, old silver) says nothing
+about the code and is not recorded. Attempts are not limited: guessing is impractical, at least a million combinations for
+each code issued.
 
 ## 5. Use on a sales bill (phases 9 and 10)
 
@@ -121,6 +126,3 @@ After a cancellation the coupon may work again, so only holders of `coupon:print
 cannot be loaded, the invoice says "Discount" and the page warns (not printed). The item table and Edit Bill still say
 "line discount" for each share, as agreed. Reports count the coupon with the other discounts; the Day Book shows only the
 money received.
-
-**Open for phase 11**: refused codes are
-not recorded or limited (guessing is impractical: at least a million combinations for each code issued).
