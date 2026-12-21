@@ -3,8 +3,7 @@
 Owner approval 2026-12-21: plan revision 4, decisions A to H; phases 1 to 8 (rules, module, schema, migration, settings,
 generation, printing, cancelling and editing); then, after the owner's manual test of those, **phase 9** (coupons on new
 sales bills), **phase 10** (the coupon named on the saved bill and the invoice), **phase 11** (permissions and audit),
-**phase 12** (reports and search) and **phase 13** (full testing: the local part is done, PostgreSQL waits for the GitHub
-checks). Phase 14 (the owner's trial, release) needs a separate owner approval.
+**phase 12** (reports and search) and **phase 13** (full testing, on SQLite and PostgreSQL; PR #35, not merged). Phase 14 (the owner's trial, release) needs a separate owner approval.
 
 Code: `backend/app/modules/coupons/`, `frontend/src/features/coupons/`. Migrations `a7e2c9f4b1d6`, `d4b8f1c6a3e9` (phase 9).
 Tests: `test_coupons.py` (format, design, lots, permissions), `test_coupons_printing.py` (printing, cancelling, editing),
