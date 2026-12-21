@@ -3,6 +3,7 @@
  * Amounts are in ₹ only. Dates are ISO text ("2026-12-21").
  */
 import { paise, reasonError } from "../expenses/expenseRules.ts";
+import { allocate, type DiscountMode, formatPaise } from "../sales/saleRules.ts";
 
 export const MAX_LOT = 1000;
 export const MAX_PRINT = 200;
@@ -113,6 +114,45 @@ export function outcomeBody(result: OutcomeBody["result"] | null, failed: readon
   return { result, not_printed: result === "some" ? [...failed].sort((a, b) => a - b) : [], note: result === "all" ? "" : text };
 }
 
+// ------------------------------------------------------------------ use on a bill (phase 9)
+/** A coupon the server accepted for the bill on the screen. */
+export interface CouponOffer {
+  code: string; amount: string; min_bill: string | null; valid_from: string; valid_until: string; description: string;
+}
+
+const rs = (p: number) => {
+  const [whole, dec] = formatPaise(p).split(".");
+  return `₹${Number(whole).toLocaleString("en-IN")}.${dec}`;
+};
+const dmy = (iso: string) => iso.split("-").reverse().join("-");
+
+/** Why the applied coupon no longer fits the bill, or null. Saving waits; the server checks everything again.
+ *  `subtotal` and `oldSilverExcess` (old silver above the bill after the coupon) are in paise. */
+export function couponProblem(o: CouponOffer, b: {
+  billDate: string; partyType: string; b2b: boolean; discountMode: DiscountMode; subtotal: number; oldSilverExcess: number;
+}): string | null {
+  const amount = paise(o.amount) ?? 0;
+  const min = paise(o.min_bill);
+  if (b.partyType !== "customer") return "Coupons are for retail customers, not for dealers. Remove the coupon.";
+  if (b.b2b) return "Coupons cannot be used on a B2B bill. Remove the coupon.";
+  if (b.discountMode !== "none") return "A coupon cannot be combined with another discount. Remove the discount or the coupon.";
+  if (b.billDate < o.valid_from || b.billDate > o.valid_until) {
+    return `The bill date is outside the coupon's dates, ${dmy(o.valid_from)} to ${dmy(o.valid_until)}.`;
+  }
+  if (b.subtotal <= amount) return `The coupon of ${rs(amount)} must be less than the Subtotal, ${rs(b.subtotal)}.`;
+  if (min !== null && b.subtotal < min) return `This coupon needs a Subtotal of at least ${rs(min)}; this bill has ${rs(b.subtotal)}.`;
+  if (b.oldSilverExcess > 0) {
+    return `The old silver is worth ${rs(b.oldSilverExcess)} more than the bill after the coupon. Remove the coupon; the customer keeps it.`;
+  }
+  return null;
+}
+
+/** Each item's share of the coupon, by Sale Value; null when the bill has none, or one that cannot count now. */
+export function couponShares(o: CouponOffer | null, mode: DiscountMode, values: readonly number[]): number[] | null {
+  const amount = o ? paise(o.amount) ?? 0 : 0;
+  return o && mode === "none" && amount < values.reduce((a, v) => a + v, 0) ? allocate(amount, values) : null;
+}
+
 // ------------------------------------------------------------------ words
 export const LOT_STATUS: Record<string, { label: string; color: string }> = {
   unprinted: { label: "Not printed", color: "default" },
@@ -127,6 +167,7 @@ export const COUPON_STATUS: Record<string, { label: string; color: string }> = {
   waiting: { label: "Print not confirmed", color: "orange" },
   valid: { label: "Valid", color: "green" },
   not_started: { label: "Not started", color: "blue" },
+  redeemed: { label: "Redeemed", color: "purple" },
   expired: { label: "Expired", color: "red" },
   cancelled: { label: "Cancelled", color: "red" },
 };

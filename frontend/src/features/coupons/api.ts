@@ -1,10 +1,12 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/core/api";
 import { clean } from "@/features/expenses/api";
-import type { CodeFormat, OutcomeBody } from "./couponRules";
+import type { SaleDetail } from "@/features/sales/api";
+import type { CodeFormat, CouponOffer, OutcomeBody } from "./couponRules";
 
 export interface Counts {
-  printed: number; waiting: number; remaining: number; cancelled_unprinted: number; cancelled_printed: number; valid: number;
+  printed: number; waiting: number; remaining: number; cancelled_unprinted: number; cancelled_printed: number;
+  redeemed: number; valid: number;
 }
 export interface Terms {
   version: number; amount: string; min_bill: string | null; valid_from: string; valid_until: string; description: string;
@@ -133,6 +135,27 @@ export const handover = async (id: number, pageToken: string) =>
   (await api.post<PrintRequest>(`/coupons/print-requests/${id}/handover`, { page_token: pageToken })).data;
 export const useOutcome = () => useChange(async (v: { id: number; body: OutcomeBody }) =>
   (await api.post<PrintRequest>(`/coupons/print-requests/${v.id}/outcome`, v.body)).data);
+
+// ------------------------------------------------------------------ use on a bill
+export interface CouponCheckBody {
+  code: string; bill_date: string; party_type: string; b2b: boolean; discount_mode: string; subtotal: string;
+}
+export const useCheckCoupon = () => useMutation({
+  mutationFn: async (body: CouponCheckBody) => (await api.post<CouponOffer>("/coupons/check", body)).data,
+});
+
+/** Saves a bill with its coupon, both or neither. `payload` is the body of POST /sales, without a discount. */
+export function useCreateCouponBill() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ code, payload, key }: { code: string; payload: Record<string, unknown>; key: string }) => {
+      const res = await api.post<SaleDetail>("/coupons/bills", { code, bill: payload }, withKey(key));
+      return { ...res.data, replayed: res.headers["idempotent-replayed"] === "true" };
+    },
+    // A bill changes sales, stock, balances, the dashboard and the coupon: whatever is open is read again.
+    onSuccess: () => { qc.invalidateQueries(); },
+  });
+}
 
 // ------------------------------------------------------------------ settings
 export const useFormat = (enabled = true) => useQuery({

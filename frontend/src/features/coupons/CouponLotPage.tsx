@@ -72,6 +72,7 @@ export function CouponLotPage() {
         ...(c.waiting ? [{ label: "Print not confirmed", value: c.waiting, tone: "gold" as const }] : []),
         { label: "Cancelled before printing", value: c.cancelled_unprinted }]} />
       <SummaryStrip title="Can be used" items={[{ label: "Valid today", value: c.valid, tone: "emerald" },
+        { label: "Redeemed", value: c.redeemed },
         { label: "Cancelled after printing", value: c.cancelled_printed }]} />
       <Tabs style={{ marginTop: 12 }} items={[
         { key: "coupons", label: "Coupons", children: <Coupons lot={lot} /> },
@@ -115,7 +116,7 @@ function Coupons({ lot }: { lot: LotDetail }) {
   const actions = (r: CouponRow) => [
     ...(can("coupon:print") && reprintable(r) ? [{ key: "reprint", label: "Reprint", onClick: () => openCouponPrint(lot.id, { couponIds: [r.id] }) }] : []),
     ...(can("coupon_history:read") ? [{ key: "history", label: "History", onClick: () => setHistory(r) }] : []),
-    ...(can("coupon:cancel_printed") && r.print_state === "printed" && !r.cancelled_at && !r.waiting
+    ...(can("coupon:cancel_printed") && r.print_state === "printed" && !r.cancelled_at && !r.waiting && r.status !== "redeemed"
       ? [{ key: "cancel", label: "Cancel coupon", danger: true, onClick: () => setCancelling(r) }] : []),
   ];
   const columns: ColumnsType<CouponRow> = [

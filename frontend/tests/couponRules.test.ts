@@ -2,9 +2,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  buildCode, type CodeFormat, checkFormat, checkPrintQuantity, checkQuantity, checkTerms, combinations, defaultPrint, exampleCode, outcomeBody,
+  buildCode, type CodeFormat, checkFormat, checkPrintQuantity, checkQuantity, checkTerms, combinations, type CouponOffer, couponProblem,
+  couponShares, defaultPrint, exampleCode, outcomeBody,
   sheets, sheetsFor, termsBody, type TermsForm,
 } from "../src/features/coupons/couponRules.ts";
+import { totals } from "../src/features/sales/saleRules.ts";
 
 const T = "2026-12-21";
 const FORMAT: CodeFormat = { prefix: "SLV", random_length: 8, charset: "mixed", separator: "-", group_size: 4 };
@@ -73,4 +75,42 @@ test("nothing is answered for the user about the printer", () => {
   assert.equal(typeof outcomeBody("some", [1], "jam", 40), "string");
   assert.equal(typeof outcomeBody("none", [], "", 40), "string");
   assert.deepEqual(outcomeBody("none", [], "No paper", 40), { result: "none", not_printed: [], note: "No paper" });
+});
+
+const OFFER: CouponOffer = { code: "SLV-7K4M-Q9XT", amount: "500.00", min_bill: null, valid_from: T, valid_until: "2027-01-31", description: "" };
+const RATES = { cgst: "1.5", sgst: "1.5", igst: "0" };
+
+test("5,000 less a coupon of 500 is 4,500 taxable, 135 GST and 4,635 to pay", () => {
+  const values = [300_000, 200_000];
+  const off = couponShares(OFFER, "none", values);
+  assert.deepEqual(off, [30_000, 20_000]);
+  const t = totals(values, off!, { mode: "line", rates: RATES });
+  assert.ok(t.ok);
+  assert.deepEqual([t.totals.subtotal, t.totals.lineDiscount, t.totals.taxable, t.totals.cgst, t.totals.sgst, t.totals.netPayable],
+    [500_000, 50_000, 450_000, 6_750, 6_750, 463_500]);
+});
+
+test("a coupon counts only below the Subtotal and without another discount", () => {
+  assert.equal(couponShares(null, "none", [500_000]), null);
+  for (const mode of ["line", "percent", "final"] as const) assert.equal(couponShares(OFFER, mode, [500_000]), null);
+  assert.equal(couponShares(OFFER, "none", []), null);
+  assert.equal(couponShares(OFFER, "none", [50_000]), null);
+  assert.deepEqual(couponShares(OFFER, "none", [50_001]), [50_000]);
+});
+
+test("why an applied coupon stops fitting the bill", () => {
+  const bill = { billDate: T, partyType: "customer", b2b: false, discountMode: "none" as const, subtotal: 500_000, oldSilverExcess: 0 };
+  const why = (b: object, o: Partial<CouponOffer> = {}) => couponProblem({ ...OFFER, ...o }, { ...bill, ...b });
+  assert.equal(why({}), null);
+  assert.match(why({ partyType: "dealer" })!, /not for dealers/);
+  assert.match(why({ b2b: true })!, /B2B/);
+  assert.match(why({ discountMode: "final" })!, /another discount/);
+  assert.match(why({ billDate: "2026-12-20" })!, /21-12-2026 to 31-01-2027/);
+  assert.equal(why({ billDate: "2027-01-31" }), null);
+  assert.match(why({ billDate: "2027-02-01" })!, /outside the coupon's dates/);
+  assert.match(why({ subtotal: 50_000 })!, /₹500\.00 must be less than the Subtotal, ₹500\.00/);
+  assert.equal(why({ subtotal: 50_001 }), null);
+  assert.match(why({ subtotal: 180_000 }, { min_bill: "2000.00" })!, /at least ₹2,000\.00; this bill has ₹1,800\.00/);
+  assert.equal(why({ subtotal: 200_000 }, { min_bill: "2000.00" }), null);
+  assert.match(why({ oldSilverExcess: 1 })!, /₹0\.01 more than the bill after the coupon/);
 });
