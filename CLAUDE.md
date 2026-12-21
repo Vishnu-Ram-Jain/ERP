@@ -28,7 +28,7 @@ ERP ("Zinger"). It is used by the shop Admin and employees only; there is no cus
 are grams. Built: auth and RBAC, employees, customers, dealers, product master data, daily silver rates, dealer purchases
 with settlement rules and a dealer ledger, receipt-based tagging, audited inventory editing, Dealer Transactions, Sales
 (bills, invoices, edit, cancellation, collections, exchange, customer ledger) and a dashboard. Purchase Return and the Dealer Details
-Transactions tab (dealer ledger history) were released to the integration branch on 2026-12-17 (PR #27). Old Silver Process, Melting and Shop Metal Stock (ERP-DEV-087) were released to the integration branch on 2026-12-17. Not built yet: the other "Coming soon" screens. Current status: [docs/PROJECT_STATUS.md](docs/PROJECT_STATUS.md);
+Transactions tab (dealer ledger history) were released to the integration branch on 2026-12-17 (PR #27). Old Silver Process, Melting and Shop Metal Stock (ERP-DEV-087) were released to the integration branch on 2026-12-17. Reporting and Expenses Phase 1 was released on 2026-12-19; Reporting Phase 2 (ERP-DEV-089–091) is in a pull request. Every paged table sorts on the server (ARCHITECTURE §6). Not built yet: the other "Coming soon" screens. Current status: [docs/PROJECT_STATUS.md](docs/PROJECT_STATUS.md);
 overview: [docs/PROJECT_OVERVIEW.md](docs/PROJECT_OVERVIEW.md).
 
 ## 3. Stack and layout
@@ -45,8 +45,8 @@ backend/app/core/        config, database, security (JWT), exceptions (error env
 backend/app/common/      money rounding, row locking, list-query engine, reference validation, UTC type
 backend/app/auth|rbac|audit/   login/refresh/me, roles+permissions, audit log
 backend/app/modules/<m>/ models.py · schemas.py · service.py · router.py  (purchases also: pricing.py, lifecycle.py)
-backend/alembic/versions/      migrations (single head: c4f8a2e6d9b1, Expenses and Reporting, on its branch; integration
-                               branch and the owner's database: e7b3d9f1a5c8 since 2026-12-17; master: d8e2f4a6b1c3)
+backend/alembic/versions/      migrations (single head: b6d2e8f4a1c7, dealer bill credit, on feature/reporting-phase2;
+                               integration branch and the owner's database: c4f8a2e6d9b1 since 2026-12-19; master: d8e2f4a6b1c3)
 frontend/src/core/       API client (JWT refresh), auth context, money helpers
 frontend/src/features/<m>/     pages + api.ts (TanStack Query hooks) + pure rule modules (unit-tested)
 ```

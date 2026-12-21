@@ -4,12 +4,10 @@ import {
   BarChartOutlined,
   DashboardOutlined,
   FileTextOutlined,
-  GoldOutlined,
   IdcardOutlined,
   SettingOutlined,
   ShopOutlined,
   ShoppingCartOutlined,
-  TeamOutlined,
 } from "@ant-design/icons";
 
 /**
@@ -62,12 +60,6 @@ const META_READ = ["product_meta:read"];
 
 export const NAV: NavModule[] = [
   { key: "dashboard", label: "Dashboard", icon: <DashboardOutlined />, path: "/" },
-  {
-    key: "rates",
-    label: "Rates",
-    icon: <GoldOutlined />,
-    groups: [{ items: [{ path: "/metal-rates", label: "Silver Rate", perms: RATE_READ }] }],
-  },
   {
     key: "products",
     label: "Products",
@@ -171,7 +163,8 @@ export const NAV: NavModule[] = [
       {
         items: [
           { path: "/expenses", label: "Expenses", perms: ["expense:read"] },
-          { path: "/expenses/categories", label: "Expense Categories", perms: ["expense:read", "expense:create", "expense:edit", "expense_meta:manage"] },
+          { path: "/expenses/categories", label: "Expense Category", perms: ["expense:read", "expense:create", "expense:edit", "expense_meta:manage"] },
+          { path: "/expenses/categories?tab=subcategories", label: "Expense Subcategory", perms: ["expense:read", "expense:create", "expense:edit", "expense_meta:manage"] },
         ],
       },
     ],
@@ -182,31 +175,55 @@ export const NAV: NavModule[] = [
     icon: <BarChartOutlined />,
     groups: [
       {
+        title: "Financial",
+        items: [
+          { path: "/reports/profit-loss", label: "Profit & Loss", perms: ["report:profit_loss"] },
+          // Day Book: each source needs its own read permission (owner 2026-12-19; no new permission).
+          { path: "/reports/day-book", label: "Day Book", perms: ["sale:read", "dealer_transaction:read", "purchase:read", "expense:read"] },
+          { path: "/reports/expenses", label: "Expense Report", perms: ["expense:read"] },
+        ],
+      },
+      {
+        title: "Sales",
         items: [
           { path: "/reports/sales", label: "Sales Report", perms: ["sale:read"] },
+          { path: "/reports/employee-sales", label: "Employee Sales", perms: ["sale:read"] },
+          { path: "/reports/customer-outstanding", label: "Customer Outstanding", perms: ["sale:read"] },
+        ],
+      },
+      {
+        title: "Purchase and Dealer",
+        items: [
           { path: "/reports/purchases", label: "Purchase Report", perms: ["purchase:read"] },
           { path: "/reports/dealer-ledger", label: "Dealer Ledger", perms: ["dealer:read"] },
-          { path: "/reports/expenses", label: "Expense Report", perms: ["expense:read"] },
-          { path: "/reports/profit-loss", label: "Profit & Loss", perms: ["report:profit_loss"] },
-          { path: "/reports/day-book", label: "Day Book", soon: true },
+          { path: "/reports/dealer-ledger-account", label: "Dealer Ledger Account", perms: ["dealer:read"] },
+          { path: "/reports/dealer-outstanding", label: "Dealer Outstanding", perms: ["dealer:read"] },
+        ],
+      },
+      {
+        title: "Inventory",
+        items: [
+          { path: "/reports/stock", label: "Stock Report", perms: ["inventory:read"] },
+          { path: "/reports/stock-ageing", label: "Stock Ageing", perms: ["inventory:read"] },
+          { path: "/reports/old-silver", label: "Old Silver Register", perms: ["old_silver:read"] },
+          { path: "/reports/shop-metal", label: "Shop Metal Stock Report", perms: ["shop_metal:read"] },
         ],
       },
     ],
   },
   {
-    key: "hr",
-    label: "HR",
-    icon: <TeamOutlined />,
-    groups: [{ items: [{ path: "/employees", label: "Employee Details", perms: ["employee:read"] }] }],
-  },
-  {
     key: "settings",
     label: "Settings",
     icon: <SettingOutlined />,
-    groups: [{ items: [
-      { path: "/settings/bill-print", label: "Bill Print Configuration", perms: ["print_settings:manage"] },
-      { path: "/settings/return-print", label: "Return Note Print Configuration", perms: ["print_settings:manage"] },
-    ] }],
+    // Rates and HR sit under Settings (owner 2026-12-20); their pages and permissions are unchanged.
+    groups: [
+      { title: "Rates", items: [{ path: "/metal-rates", label: "Silver Rate", perms: RATE_READ }] },
+      { title: "HR", items: [{ path: "/employees", label: "Employee Details", perms: ["employee:read"] }] },
+      { title: "Print", items: [
+        { path: "/settings/bill-print", label: "Bill Print Configuration", perms: ["print_settings:manage"] },
+        { path: "/settings/return-print", label: "Return Note Print Configuration", perms: ["print_settings:manage"] },
+      ] },
+    ],
   },
 ];
 

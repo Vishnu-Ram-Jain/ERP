@@ -24,6 +24,7 @@ from app.modules.dealer_transactions.models import (
     PURCHASE,
     PURCHASE_RETURN,
     SALE,
+    SALE_CREDIT,
     DealerTransaction,
     DealerTransactionAllocation,
 )
@@ -64,7 +65,7 @@ async def moves(session: AsyncSession, *where) -> dict[tuple[str, int | None], t
 
 
 def source_id(target: str, purchase_id, sale_id, return_id) -> int | None:
-    return {PURCHASE: purchase_id, SALE: sale_id, PURCHASE_RETURN: return_id}.get(target)
+    return {PURCHASE: purchase_id, SALE: sale_id, SALE_CREDIT: sale_id, PURCHASE_RETURN: return_id}.get(target)
 
 
 async def _txn_nos(session: AsyncSession, *where) -> list[str]:
@@ -159,18 +160,39 @@ async def sale_txn_nos(session: AsyncSession, sale_id: int) -> list[str]:
     return await _txn_nos(session, A.target == SALE, A.sale_id == sale_id)
 
 
+async def credit_txn_nos(session: AsyncSession, sale_id: int) -> list[str]:
+    """Active Dealer Transactions that pay out credit this bill left the dealer (owner 2026-12-19)."""
+    return await _txn_nos(session, A.target == SALE_CREDIT, A.sale_id == sale_id)
+
+
 async def sale_cancel_blocker(session: AsyncSession, sale) -> str | None:
-    """A dealer bill settled by an active Dealer Transaction cannot be cancelled: the
-    settlement must be edited or cancelled first (owner 2026-12-12)."""
+    """A dealer bill settled by an active Dealer Transaction, or whose credit one pays out,
+    cannot be cancelled: the settlement must be edited or cancelled first (owner 2026-12-12,
+    2026-12-19)."""
     nos = await sale_txn_nos(session, sale.id)
-    if not nos:
-        return None
-    return (f"Bill {sale.bill_no} is settled by Dealer Transaction {', '.join(nos)}. Edit or cancel those "
-            "settlements before cancelling the bill.")
+    if nos:
+        return (f"Bill {sale.bill_no} is settled by Dealer Transaction {', '.join(nos)}. Edit or cancel those "
+                "settlements before cancelling the bill.")
+    nos = await credit_txn_nos(session, sale.id)
+    if nos:
+        return (f"The credit bill {sale.bill_no} left the dealer is paid out by Dealer Transaction "
+                f"{', '.join(nos)}. Edit or cancel those settlements before cancelling the bill.")
+    return None
 
 
-async def sale_edit_blocker(session: AsyncSession, sale, new_net_payable: Decimal) -> str | None:
-    """A bill edit may not leave the Net Payable below what Dealer Transactions settle."""
+async def sale_edit_blocker(session: AsyncSession, sale, new_net_payable: Decimal,
+                            new_exchange_excess: Decimal | None = None) -> str | None:
+    """A bill edit may not leave the Net Payable below what Dealer Transactions settle, nor
+    change the bill's money (Net Payable, exchange excess) while a Dealer Transaction pays out
+    the credit the bill left the dealer."""
+    if sale.party_type == "dealer" and (
+            money(new_net_payable) != money(sale.net_payable)
+            or (new_exchange_excess is not None and money(new_exchange_excess) != money(sale.exchange_excess))):
+        nos = await credit_txn_nos(session, sale.id)
+        if nos:
+            return (f"The credit bill {sale.bill_no} left the dealer is paid out by Dealer Transaction "
+                    f"{', '.join(nos)}; this edit would change the bill's amounts. Edit or cancel those "
+                    "settlements first.")
     settled = money(sale.dealer_settled or 0)
     if settled <= 0 or money(new_net_payable) >= settled:
         return None

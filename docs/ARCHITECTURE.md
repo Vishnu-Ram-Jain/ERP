@@ -84,8 +84,9 @@ Every router is mounted under `/api` (`settings.api_prefix`):
 
 Interactive API documentation: `http://127.0.0.1:8000/docs` (FastAPI Swagger UI) while the backend runs.
 
-List endpoints share `common/list_query.ListParams` (`search`, `sort_by`, `sort_dir`, `page`, `page_size ≤ 200`), plus
-module filters (e.g. purchases: `f_receipt_no`, `f_invoice_no`, `f_dealer`, `f_status`).
+List endpoints share `common/list_query.ListParams` (`search`, `sort_by`, `sort_dir`, `page`, `page_size ≤ 2000`), plus
+module filters. `sort_by` resolves to the list's columns, then its sort-only `sorts` (None refuses a cost column), then
+any real column of its `model` (`tests/test_list_sorting.py` checks every screen column). Module filters, e.g. purchases: `f_receipt_no`, `f_invoice_no`, `f_dealer`, `f_status`.
 
 ### 2.4 Request flow (example: Save & Post a purchase)
 
@@ -146,7 +147,7 @@ sequenceDiagram
 | `src/App.tsx` | All routes (`/dealers-purchase`, `/dealers-purchase/add`, `/dealers-purchase/:id/edit`, `/products/products/add`, …) |
 | `src/theme.ts` | The "Dark Emerald Premium" design tokens and Ant Design theme |
 | `src/core/` | `api.ts` (axios + JWT refresh + `errorMessage`), `auth.tsx`, `queryClient.ts`, `money.ts` (`roundMoney`, `moneyInput`), `protectedFiles.ts` (authenticated file downloads), `html.ts` (escaping for print output) |
-| `src/components/` | `AppLayout` (shell), `navigation/*` (top mega menu, mobile drawer, menu search, `navConfig.tsx` as the single menu definition), `DataTable` (search, sort, column chooser, export, infinite scroll), `LookupSelect` (dropdown with "+ add"), `FailedDialog` / `failedDialogState`, `SummaryStrip`, `GoldButton`, `LiveRateWidget`, `ComingSoonPage` |
+| `src/components/` | `AppLayout` (shell), `navigation/*` (top mega menu, mobile drawer, menu search, `navConfig.tsx` as the single menu definition), `DataTable` (search, sort on every column, column chooser, export, infinite scroll; the "action" column first as a gear), `SortableTable` (antd Table with header sorting for fully loaded tables; `ServerPagedTable` for server-paged ones), `RowActions` (gear menu), `LookupSelect` (dropdown with "+ add"), `FailedDialog` / `failedDialogState`, `SummaryStrip`, `GoldButton`, `LiveRateWidget`, `ComingSoonPage` |
 | `src/features/<module>/` | Pages, `api.ts` (typed TanStack Query hooks per endpoint) and **pure rule modules** that mirror backend rules and are unit-tested: `purchases/purchaseRules.ts`, `inventory/tagOperations.ts`, `tagQuantity.ts`, `tagWeight.ts`, `nonTagValidation.ts`, `assetDisplay.ts` |
 
 Conventions:
@@ -192,6 +193,22 @@ Invoice Already Generated. Try Another") and `tag_weight_exceeded`.
   (≥ 4 characters, unique), purchase Receipt No `M{FY}RMO{0001}` (Indian financial year, e.g. `2627`; issued at posting),
   Tag Number `[Prefix]-[Purity]-[Serial]` (prefix = the subcategory's tag prefix or short code, else the first 4 letters of the
   category; serial = the product id) or `[Prefix]-PC-[Serial]` for Piece assets (`inventory/service.build_tag_number`).
+- **Table sorting and row actions (UI standard, owner 2026-12-20)**. Every table column sorts on a header click unless
+  sorting would change a document (data-entry grids, the Ledger Account statement: `sorter: false` or antd's own Table).
+  - A table whose rows the server pages (a list, a report's detail rows, a ledger, a long register) **sorts on the
+    server**: the request carries `sort_by` (the column's key) and `sort_dir`; the server filters, sorts, then pages.
+    Backend: `common/list_query` (`apply_list_query` for lists; `SortParams` + `order_for(sort, {key: expression},
+    default, tiebreak)` for reports; `sort_items` for a list built in Python, e.g. balances that need the whole ledger).
+    Empty values last both ways, text case-insensitive, a unique tie-break so pages never repeat or skip a row; a cost
+    column maps to None without `sale:view_cost`. Frontend: `DataTable` (+ `usePaged` in reports) or
+    `ServerPagedTable` with `sortParams(sort)`; never read every row to sort in the browser. Totals, running and
+    stored balances are computed apart from the sort. Download Page = the page shown; Download All and "PDF of all
+    rows" read every page of the same sorted request.
+  - A table that holds all its rows (settings lists, report summaries, a document's lines) uses
+    `components/SortableTable` `Table` (`core/tableSort.ts`: money, weights, Cr/Dr balances and dates compare by value).
+  - Add a column: give it a `key` the server's sort map knows, and add the key to `tests/test_list_sorting.py`.
+  - Row actions: one gear menu (`RowActions`, header `ActionHeader`), column key `"action"`, always the first column,
+    kept in view; the shared tables put it there. Do not add per-screen action buttons or another menu component.
 
 ## 7. Known architectural limitations
 

@@ -73,12 +73,12 @@ async def list_inventory(
     )
     filters = {"name": f_name, "tag_number": f_tag_number, "dealer": f_dealer}
     filters = {k: v for k, v in filters.items() if v}
+    codes = set(user.effective_permission_codes)
     rows, total, summary = await service.list_inventory(
         session, params, filters=filters, status=status, receipt_no=f_receipt_no,
         ids={"category_id": category_id, "subcategory_id": subcategory_id, "section_id": section_id,
-             "product_type_id": product_type_id},
+             "product_type_id": product_type_id}, cost=service.can_view_cost(codes),
     )
-    codes = set(user.effective_permission_codes)
     rows = [service.strip_cost(r, codes) for r in rows]
     return PagedInventory(items=rows, total=total, page=page, page_size=page_size, summary=summary)
 

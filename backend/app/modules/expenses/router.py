@@ -65,13 +65,14 @@ async def list_expenses(
     date_from: dt.date | None = None, date_to: dt.date | None = None,
     category_id: int | None = Query(None, ge=1), subcategory_id: int | None = Query(None, ge=1),
     mode: str | None = None, status: str | None = None, search: str | None = None,
-    sort_dir: str = Query("desc", pattern="^(asc|desc)$"),
+    sort_dir: str = Query("desc", pattern="^(asc|desc)$"), sort_by: str | None = Query(None, max_length=40),
     page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=MAX_PAGE_SIZE),
     session: AsyncSession = Depends(get_session), _: User = Depends(READ),
 ):
     return await service.list_expenses(
         session, date_from=date_from, date_to=date_to, category_id=category_id, subcategory_id=subcategory_id,
-        mode=mode, status=status, search=search, page=page, page_size=page_size, sort_dir=sort_dir)
+        mode=mode, status=status, search=search, page=page, page_size=page_size, sort_dir=sort_dir,
+        sort_by=sort_by)
 
 
 @router.get("/expenses/{expense_id}", response_model=ExpenseDetail)

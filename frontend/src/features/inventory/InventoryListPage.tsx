@@ -1,11 +1,11 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { App, Button, Dropdown, Input, Segmented, Select, Space, Switch, Tag, Typography } from "antd";
+import { App, Input, Segmented, Select, Space, Switch, Tag, Typography } from "antd";
+import { RowActions } from "@/components/RowActions";
 import {
   EditOutlined,
   DeleteOutlined,
   EyeOutlined,
-  MoreOutlined,
   PlusOutlined,
 } from "@ant-design/icons";
 import dayjs from "dayjs";
@@ -23,7 +23,7 @@ import {
   EMPTY_INVENTORY_FILTERS, fetchInventoryPage, suggestTagNumbers, useInventory, useDeleteProduct,
   type InventoryFilters, type Product,
 } from "./api";
-import { purchaseRateDisplay, purchaseRateText } from "./assetDisplay";
+import { dealerLabel, purchaseRateDisplay, purchaseRateText } from "./assetDisplay";
 import { saleMcText } from "./tagRows";
 import { canEditAsset } from "./assetEdit";
 import { purchaseValueText, salePriceText } from "./purchaseValue";
@@ -118,7 +118,7 @@ export function InventoryListPage() {
           ...(can("inventory:update") && canEditAsset(row) ? [{ key: "edit", icon: <EditOutlined />, label: "Edit", onClick: () => navigate(`/products/products/inventory/${row.id}/edit`) }] : []),
           ...(can("inventory:delete") ? [{ type: "divider" as const }, { key: "del", icon: <DeleteOutlined />, label: "Void Tag", danger: true, onClick: () => confirmDelete(row) }] : []),
         ];
-        return <Dropdown menu={{ items }} trigger={["click"]}><Button size="small" type="primary" ghost icon={<MoreOutlined />} /></Dropdown>;
+        return <RowActions items={items} />;
       },
     },
     { key: "inward_date", title: "Inward Date", sorter: true, render: (r) => d(r.inward_date), exportValue: (r) => d(r.inward_date), excel: { kind: "date", value: (r) => r.inward_date } },
@@ -145,7 +145,7 @@ export function InventoryListPage() {
     ...(can("sale:view_cost") ? [{ key: "purchase_value", title: "Purchase Value", align: "right" as const,
       render: (r: Product) => (r.purchase_value == null ? purchaseValueText(null) : inr(r.purchase_value)),
       exportValue: (r: Product) => r.purchase_value ?? purchaseValueText(null), excel: { kind: "money" as const } }] : []),
-    { key: "dealer", title: "Dealer", render: (r) => r.dealer?.name ?? "—", exportValue: (r) => r.dealer?.name ?? "" },
+    { key: "dealer", title: "Dealer", render: (r) => dealerLabel(r) || "—", exportValue: (r) => dealerLabel(r) },
     {
       // INV-015: Piece "₹X / piece"; gm and legacy "₹X / g (pure)" (the line's Rate/Grm);
       // a Non-Tag entry keeps its plain Purchase Rate. Same text as Asset Details.

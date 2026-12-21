@@ -22,7 +22,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.dates import business_tz
-from app.common.list_query import MAX_PAGE_SIZE
+from app.common.list_query import MAX_PAGE_SIZE, SortParams, sort_items
 from app.common.money import money
 from app.core.exceptions import ValidationError
 from app.modules.dealers import ledger
@@ -127,6 +127,10 @@ class LedgerHistoryParams(BaseModel):
     search: str | None = None
     page: int = Field(default=1, ge=1)
     page_size: int = Field(default=50, ge=1, le=MAX_PAGE_SIZE)
+    # Header sort (owner 2026-12-20). Only the order of the rows changes: running balances, brought
+    # forward, closing and totals are computed in posting order first and never from the sorted view.
+    sort_by: str | None = Field(default=None, max_length=40)
+    sort_dir: str = Field(default="asc", pattern="^(asc|desc)$")
 
 
 def _w3(v) -> Decimal:
@@ -167,6 +171,22 @@ async def _unposted_purchases(session: AsyncSession, dealer_id: int):
         .order_by(Purchase.id))).all()
 
 
+async def _sorted(session: AsyncSession, keys: list[str], light: dict, running: dict, sort: SortParams) -> list[str]:
+    """The matching entries in the order of a header sort; ``keys`` arrive in posting order (the tie-break)."""
+    from app.modules.sales.service import user_names  # shared actor-name lookup
+    names = await user_names(session, {light[k][8] for k in keys}) if sort.sort_by == "actor_name" else {}
+
+    def part(i: int, sign: int):
+        """Dr (sign -1) or Cr (+1) side of a value (i=5) or metal (i=6); the other side is empty."""
+        return lambda k: (light[k][i] * sign) if light[k][i] * sign > 0 else None
+    return sort_items(keys, sort, {
+        "posting_date": lambda k: light[k][0], "transaction_date": lambda k: light[k][1],
+        "type": lambda k: SOURCE_LABELS.get(light[k][2], light[k][2]), "doc": lambda k: light[k][3],
+        "entry": lambda k: light[k][4], "dr_value": part(5, -1), "cr_value": part(5, 1), "dr_metal": part(6, -1),
+        "cr_metal": part(6, 1), "running_value": lambda k: running[k][0], "running_metal": lambda k: running[k][1],
+        "narration": lambda k: light[k][7], "actor_name": lambda k: names.get(light[k][8], "")})
+
+
 async def history(session: AsyncSession, dealer_id: int, q: LedgerHistoryParams) -> LedgerHistory:
     from app.modules.sales.service import user_names  # shared actor-name lookup
 
@@ -181,8 +201,10 @@ async def history(session: AsyncSession, dealer_id: int, q: LedgerHistoryParams)
     # brought forward, closing and the filtered rows all come from it (the complete ledger).
     E = ledger.DealerLedgerEntry
     rows = (await session.execute(
-        select(E.id, E.value, E.metal, E.created_at, E.source_type, E.source_ref, E.narration)
+        select(E.id, E.value, E.metal, E.created_at, E.source_type, E.source_ref, E.narration, E.entry_date,
+               E.operation, E.created_by)
         .where(E.dealer_id == dealer_id).order_by(E.id))).all()
+    light: dict[str, tuple] = {}         # key -> (posting time, txn date, type, ref, entry, value, metal, narration, actor)
     infos = sorted(await _unposted_purchases(session, dealer_id),
                    key=lambda p: (_aware(p.posted_at or p.created_at), p.id))
     ov, om = ledger.opening_of(dealer)
@@ -213,6 +235,8 @@ async def history(session: AsyncSession, dealer_id: int, q: LedgerHistoryParams)
             if in_period(posting_date(p.posted_at or p.created_at)) and wanted("purchase", p.receipt_no or "", label):
                 matched.append(key)
             info_rows[key] = (p, label)
+            light[key] = (_aware(p.posted_at or p.created_at), p.transaction_date, "purchase", p.receipt_no or "",
+                          label, _ZERO, _ZERO, "No balance effect", p.posted_by)
 
     info_rows: dict[str, tuple] = {}
     for r in rows:
@@ -221,6 +245,9 @@ async def history(session: AsyncSession, dealer_id: int, q: LedgerHistoryParams)
         run_v, run_m = money(run_v + v), _w3(run_m + m)
         key = f"L{r.id}"
         running[key] = (run_v, run_m)
+        light[key] = (_aware(r.created_at), r.entry_date, r.source_type, r.source_ref or "",
+                      OPERATION_LABELS.get((r.source_type, r.operation), r.operation), v, m, r.narration or "",
+                      r.created_by)
         day = posting_date(r.created_at)
         if q.date_from and day < q.date_from:
             bf_v, bf_m = run_v, run_m
@@ -241,6 +268,8 @@ async def history(session: AsyncSession, dealer_id: int, q: LedgerHistoryParams)
     if q.date_from is None:
         bf_v, bf_m = ov, om
 
+    if q.sort_by:
+        matched = await _sorted(session, matched, light, running, SortParams(sort_by=q.sort_by, sort_dir=q.sort_dir))
     start = (q.page - 1) * q.page_size
     page_keys = matched[start:start + q.page_size]
     ledger_ids = [int(k[1:]) for k in page_keys if k[0] == "L"]

@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from app.audit.service import record_audit
-from app.common.list_query import ListParams, apply_list_query, ilike, paginate
+from app.common.list_query import ListParams, Reversed, apply_list_query, ilike, name_of, paginate, user_name_of
 from app.common.dates import business_today
 from app.common.locking import lock_row
 from app.common.money import money
@@ -291,6 +291,32 @@ async def get_by_tag(session: AsyncSession, tag_number: str) -> Product:
     return p
 
 
+def _list_sorts(cost: bool) -> dict:
+    """Sort-only keys of the Inventory List (owner 2026-12-20): linked names, Age (days) (inward date,
+    reversed) and Added By. Purchase Value sorts only for holders of sale:view_cost."""
+    from app.modules.lookups.models import LookupItem
+    from app.modules.metal_rates.models import Purity
+    from app.modules.product_categories.models import ProductCategory
+    from app.modules.product_sections.models import ProductSection
+    from app.modules.product_subcategories.models import ProductSubcategory
+    from app.modules.product_types.models import ProductType
+
+    lookup = {k: name_of(LookupItem, "label", getattr(Product, f"{k}_id"))
+              for k in ("floor", "weight_range", "inward_type", "order_type")}
+    return {
+        **lookup,
+        "stock_status": Product.status,
+        "age_days": Reversed(Product.inward_date),
+        "product_type": name_of(ProductType, "name", Product.product_type_id),
+        "category": name_of(ProductCategory, "name", Product.category_id),
+        "subcategory": name_of(ProductSubcategory, "name", Product.subcategory_id),
+        "purity": name_of(Purity, "label", Product.purity_id),
+        "section": name_of(ProductSection, "name", Product.section_id),
+        "added_by_name": user_name_of(Product.created_by),
+        **({} if cost else {"purchase_value": None}),
+    }
+
+
 async def list_inventory(
     session: AsyncSession,
     params: ListParams,
@@ -299,6 +325,7 @@ async def list_inventory(
     status: str | None = None,
     receipt_no: str | None = None,
     ids: dict[str, int | None] | None = None,
+    cost: bool = False,
 ):
     """Inventory List (ERP-DEV-012 filters: all given must match). ``status`` "all" (or
     empty) lists every status. ``receipt_no`` also finds pieces by their purchase's earlier
@@ -338,6 +365,7 @@ async def list_inventory(
         params,
         search_fields=["tag_number", "receipt_number", "name", "huid", "rfid_tag_number"],
         filters=filters,
+        sorts=_list_sorts(cost), model=Product,
         default_sort=Product.inward_date.desc(),
         tiebreak=Product.id,
     )

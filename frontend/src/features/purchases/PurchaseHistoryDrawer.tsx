@@ -1,4 +1,5 @@
-import { Drawer, Empty, Table, Tag, Typography } from "antd";
+import { Drawer, Empty, Tag, Typography } from "antd";
+import { Table } from "@/components/SortableTable";
 import dayjs from "dayjs";
 import { BRAND } from "@/theme";
 import { usePurchaseHistory, type ChangeLog } from "./api";

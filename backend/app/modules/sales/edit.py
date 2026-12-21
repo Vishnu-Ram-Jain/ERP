@@ -327,7 +327,7 @@ async def _blockers(session: AsyncSession, sale: Sale, p: Plan, entries: list, *
         for r in rows:
             if r.status != service.STATUS_SOLD:
                 out.append(f"{r.tag_number} is no longer sold ({r.status}); it cannot be taken off this bill.")
-    blocker = await guards.sale_edit_blocker(session, sale, p.t.net_payable)
+    blocker = await guards.sale_edit_blocker(session, sale, p.t.net_payable, p.t.exchange_excess)
     if blocker:
         out.append(blocker)
     if sale.party_type == CUSTOMER and sale.customer_id:
@@ -439,7 +439,7 @@ async def edit(session: AsyncSession, sale_id: int, body: SaleEdit, actor: User,
     added, add_rate = await additions(session, sale, body)
     p = plan(sale, body, added=added, excess_settlement=body.excess_settlement,
              excess_payout_mode=body.excess_payout_mode)
-    settled_blocker = await guards.sale_edit_blocker(session, sale, p.t.net_payable)
+    settled_blocker = await guards.sale_edit_blocker(session, sale, p.t.net_payable, p.t.exchange_excess)
     if settled_blocker:                       # Stage 5: before any confirmation is asked for
         raise ConflictError("Cannot edit this bill: " + settled_blocker, details={"blocked": [settled_blocker]})
     errors: dict[str, str] = {}

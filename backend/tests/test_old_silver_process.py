@@ -213,6 +213,11 @@ async def test_receipt_tagging_uses_exact_allocation_and_blocks_cancel_and_retur
     tag = second["line"]["pieces"][0]["tag_number"]
     piece = (await client.get(f"/api/inventory/{second['line']['pieces'][0]['id']}", headers=h)).json()
     assert piece["receipt_number"] == rc["batch_no"] and piece.get("dealer_id") is None
+    # The screens show "Exchange" in place of the dealer (owner 2026-12-20).
+    assert piece["dealer"] is None and piece["old_silver_line_id"] == line["id"]
+    stock = (await client.get("/api/reports/stock", headers=h, params={"search": tag})).json()
+    assert [r["dealer"] for r in stock["rows"]] == ["Exchange"]
+    assert [g["label"] for g in stock["groups"]["dealer"]] == ["Exchange"]
     # Never a Purchase Return.
     r = await client.get("/api/purchase-returns/piece", headers=h, params={"tag": tag})
     assert r.status_code == 422 and "exchange old silver" in r.json()["message"]

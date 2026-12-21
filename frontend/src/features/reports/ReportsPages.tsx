@@ -1,261 +1,456 @@
 import { type ReactNode, useState } from "react";
 import { Link } from "react-router-dom";
-import { Alert, App, Button, Card, Col, DatePicker, Row, Segmented, Select, Space, Table, Typography } from "antd";
-import { DownloadOutlined } from "@ant-design/icons";
-import type { ColumnsType } from "antd/es/table";
+import { Alert, Card, Col, Row, Segmented, Select, Tabs, Typography } from "antd";
 import dayjs from "dayjs";
-import { errorMessage } from "@/core/api";
 import { useAuth } from "@/core/auth";
 import { SummaryStrip } from "@/components/SummaryStrip";
-import { type ExportColumn, exportFileName, saveFile, workbookBytes } from "@/core/listExport";
-import type { ModeRow, ProductRow, PurchaseGroup } from "@/features/dashboard/api";
+import type { ModeRow, PurchaseGroup } from "@/features/dashboard/api";
 import { balanceColor, balanceText } from "@/features/dealers/balance";
+import { useEmployeeOptions } from "@/features/employees/api";
 import { useCategories, useSubcategories } from "@/features/expenses/api";
+import { useCategoryOptions, useProductTypeOptions, useSections, useSubcategoryOptions } from "@/features/products/api";
+import { useDealerOptions } from "@/features/purchases/api";
 import { fmtDate, fmtMoney } from "@/features/sales/SalesListPage";
 import {
   type DealerLedgerReport, type DealerLedgerRow, type DealerPurchaseRow, type DealerReturnRow, type EmployeeRow,
-  type ExpenseGroupRow, type ExpenseReport, type IncompleteBill, type IncompleteItem, type ProfitLoss, type PurchaseReport,
-  type RevenueRow, type SalesReport, useReport,
+  type ExpenseGroupRow, type ExpenseReport, type IncompleteBill, type IncompleteItem, type PLCategory, type PLMonth,
+  type ProfitLoss, type PurchaseItemGroup, type PurchaseReport, type PurchaseRow, type PurchaseRows, type ReportParams,
+  type ReturnRow, type ReturnRows, type RevenueRow, type SaleBillRow, type SaleBillRows, type SaleGroupRow,
+  type SalesReport, fetchReport, useReport,
 } from "./api";
-import { PRESETS, type Range, periodError } from "./reportRules";
+import {
+  Bars, PagedTable, PeriodBar, ReportCard, Section, dateCol, g, intCol, moneyCol, textCol, usePaged, useRange, weightCol,
+} from "./reportKit";
 
-const g = (v: string | null | undefined) => `${Number(v ?? 0).toLocaleString("en-IN", { minimumFractionDigits: 3, maximumFractionDigits: 3 })} g`;
+const pct = (v: string | null | undefined) => (v == null ? "—" : `${v} %`);
+const opt = (rows: { id: number; name?: string; label?: string }[] | undefined) =>
+  (rows ?? []).map((r) => ({ value: r.id, label: r.name ?? r.label ?? "" }));
+const monthLabel = (m: string) => dayjs(`${m.slice(0, 7)}-01`).format("MMM YYYY");
 
-// ------------------------------------------------------------------ shared pieces
-function useRange(): [Range, (r: Range) => void] {
-  return useState<Range>(PRESETS.thisMonth(dayjs().format("YYYY-MM-DD")));
-}
-
-function PeriodBar({ range, onChange, children }: { range: Range; onChange: (r: Range) => void; children?: ReactNode }) {
-  const today = dayjs().format("YYYY-MM-DD");
-  const err = periodError(range, today);
-  return (
-    <Space direction="vertical" style={{ width: "100%", marginBottom: 8 }}>
-      <Space wrap>
-        <DatePicker.RangePicker format="DD-MM-YYYY" allowClear={false} status={err ? "error" : undefined}
-          value={[dayjs(range.date_from), dayjs(range.date_to)]} disabledDate={(d) => d.isAfter(dayjs(), "day")}
-          onChange={(r) => r?.[0] && r?.[1] && onChange({ date_from: r[0].format("YYYY-MM-DD"), date_to: r[1].format("YYYY-MM-DD") })} />
-        <Segmented
-          options={[{ value: "today", label: "Today" }, { value: "thisMonth", label: "This month" },
-            { value: "lastMonth", label: "Last month" }, { value: "thisFy", label: "This FY" }]}
-          value={(Object.keys(PRESETS) as (keyof typeof PRESETS)[]).find((k) => {
-            const p = PRESETS[k](today);
-            return p.date_from === range.date_from && p.date_to === range.date_to;
-          }) ?? ""}
-          onChange={(k) => onChange(PRESETS[k as keyof typeof PRESETS](today))} />
-        {children}
-      </Space>
-      {err && <Alert type="error" showIcon message={err} />}
-    </Space>
-  );
-}
-
-function ExcelButton<T>({ name, columns, rows, range }: { name: string; columns: ExportColumn<T>[]; rows: T[]; range: Range }) {
-  const { message } = App.useApp();
-  return (
-    <Button size="small" icon={<DownloadOutlined />} disabled={!rows.length} onClick={() => {
-      try {
-        saveFile(workbookBytes(name.slice(0, 31), columns, rows), exportFileName(`${name} ${range.date_from} to ${range.date_to}`, "All"));
-      } catch (e) {
-        message.error(errorMessage(e, "Could not download."));
-      }
-    }}>Excel</Button>
-  );
-}
-
-function Section<T extends object>({ title, note, name, rows, columns, exportColumns, range, rowKey, summary }: {
-  title: string; note?: ReactNode; name: string; rows: T[]; columns: ColumnsType<T>; exportColumns: ExportColumn<T>[];
-  range: Range; rowKey: string | ((r: T) => string | number); summary?: () => ReactNode;
+/** A filter select: empty = all. */
+export function Pick({ placeholder, value, onChange, options, width = 170 }: {
+  placeholder: string; value: string | number | undefined; onChange: (v: string | number | undefined) => void;
+  options: { value: string | number; label: string }[]; width?: number;
 }) {
-  return (
-    <Card size="small" title={title} extra={<ExcelButton name={name} columns={exportColumns} rows={rows} range={range} />} style={{ marginTop: 12 }}>
-      {note && <Typography.Paragraph type="secondary" style={{ marginTop: -4 }}>{note}</Typography.Paragraph>}
-      <Table<T> size="small" rowKey={rowKey} columns={columns} dataSource={rows} pagination={rows.length > 50 ? { pageSize: 50 } : false}
-        summary={summary} scroll={{ x: true }} />
-    </Card>
-  );
+  return <Select allowClear showSearch optionFilterProp="label" placeholder={placeholder} style={{ width }} value={value}
+    options={options} onChange={(v) => onChange(v ?? undefined)} size="middle" />;
 }
 
-function ReportCard({ title, children, error }: { title: string; children: ReactNode; error?: unknown }) {
-  return (
-    <Card>
-      <Typography.Title level={4} style={{ marginTop: 0 }}>{title}</Typography.Title>
-      {children}
-      {error ? <Alert style={{ marginTop: 12 }} type="error" showIcon message={errorMessage(error, "Could not load the report.")} /> : null}
-    </Card>
-  );
-}
+const groupCols = (unit = "Items") => [
+  { title: "Name", dataIndex: "label" },
+  { title: "Bills", align: "right" as const, dataIndex: "bills" },
+  { title: unit, align: "right" as const, dataIndex: "items" },
+  { title: "Net Wt", align: "right" as const, render: (_: unknown, x: SaleGroupRow) => g(x.net_wt) },
+  { title: "Value", align: "right" as const, render: (_: unknown, x: SaleGroupRow) => fmtMoney(x.value) },
+];
+const groupExport = [
+  { key: "l", title: "Name", kind: "text" as const, value: (x: SaleGroupRow) => x.label },
+  { key: "b", title: "Bills", kind: "int" as const, value: (x: SaleGroupRow) => x.bills },
+  { key: "i", title: "Items", kind: "int" as const, value: (x: SaleGroupRow) => x.items },
+  { key: "w", title: "Net Wt (g)", kind: "weight" as const, value: (x: SaleGroupRow) => x.net_wt },
+  { key: "v", title: "Value", kind: "money" as const, value: (x: SaleGroupRow) => x.value },
+];
 
 // ------------------------------------------------------------------ Sales report
+type SaleFilters = Record<string, string | number | undefined>;
+
+export function SaleFilterFields({ f, set, withStatus = true }: { f: SaleFilters; set: (f: SaleFilters) => void; withStatus?: boolean }) {
+  const { data: emps } = useEmployeeOptions();
+  const { data: cats } = useCategoryOptions();
+  const { data: subs } = useSubcategoryOptions();
+  const { data: types } = useProductTypeOptions();
+  const { data: sections } = useSections();
+  const { data: dealers } = useDealerOptions();
+  const up = (k: string) => (v: string | number | undefined) => set({ ...f, [k]: v, ...(k === "category_id" ? { subcategory_id: undefined } : {}) });
+  return (
+    <>
+      <Pick placeholder="Customer / dealer" value={f.party_type} onChange={up("party_type")} width={150}
+        options={[{ value: "customer", label: "Customer sales" }, { value: "dealer", label: "Dealer sales" }]} />
+      {f.party_type === "dealer" && <Pick placeholder="All dealers" value={f.dealer_id} onChange={up("dealer_id")} options={opt(dealers)} />}
+      <Pick placeholder="All employees" value={f.employee_id} onChange={up("employee_id")}
+        options={opt((emps ?? []).map((e) => ({ id: e.id, name: e.name })))} />
+      <Pick placeholder="All product types" value={f.product_type_id} onChange={up("product_type_id")} options={opt(types)} />
+      <Pick placeholder="All categories" value={f.category_id} onChange={up("category_id")} options={opt(cats)} />
+      <Pick placeholder="All subcategories" value={f.subcategory_id} onChange={up("subcategory_id")}
+        options={opt((subs ?? []).filter((x) => !f.category_id || x.category?.id === f.category_id))} />
+      <Pick placeholder="All sections" value={f.section_id} onChange={up("section_id")} options={opt(sections)} />
+      <Pick placeholder="Payment status" value={f.payment_status} onChange={up("payment_status")} width={140}
+        options={[{ value: "paid", label: "Paid" }, { value: "partly_paid", label: "Partly paid" }, { value: "unpaid", label: "Unpaid" }]} />
+      <Pick placeholder="Delivery status" value={f.delivery_status} onChange={up("delivery_status")} width={150}
+        options={[{ value: "delivered", label: "Delivered" }, { value: "partly_delivered", label: "Partly delivered" },
+          { value: "not_delivered", label: "Not delivered" }]} />
+      {withStatus && <Pick placeholder="Active bills" value={f.status} onChange={up("status")} width={130}
+        options={[{ value: "active", label: "Active bills" }, { value: "cancelled", label: "Cancelled bills" }]} />}
+    </>
+  );
+}
+
 export function SalesReportPage() {
-  const [range, setRange] = useRange();
+  const [range, setRange, ok] = useRange();
   const [group, setGroup] = useState<"day" | "month">("day");
-  const ok = !periodError(range, dayjs().format("YYYY-MM-DD"));
-  const { data, isFetching, error } = useReport<SalesReport>("sales", { ...range, group }, ok);
+  const [f, setF] = useState<SaleFilters>({});
+  const { can } = useAuth();
+  const cost = can("sale:view_cost");
+  const { data, isFetching, error } = useReport<SalesReport>("sales", { ...range, group, ...f }, ok);
+  const paged = usePaged();
+  const billParams: ReportParams = { ...range, ...f, ...paged.params };
+  const bills = useReport<SaleBillRows>("sales/bills", billParams, ok);
   const r = data?.revenue;
-  const c = data?.collections_total;
+  const x = data?.extra;
+  const t = bills.data?.totals;
+  const billCols = [
+    dateCol<SaleBillRow>("date", "Bill Date", (b) => b.bill_date, fmtDate, { alwaysVisible: true }),
+    { ...textCol<SaleBillRow>("no", "Bill No", (b) => b.bill_no), render: (b: SaleBillRow) => <Link to={`/sales/${b.id}`}>{b.bill_no}</Link>, alwaysVisible: true },
+    textCol<SaleBillRow>("party", "Customer / dealer", (b) => b.party_name),
+    textCol<SaleBillRow>("ptype", "Type", (b) => (b.party_type === "dealer" ? "Dealer" : "Customer"), { defaultHidden: true }),
+    textCol<SaleBillRow>("emp", "Employee", (b) => b.employee || "Unassigned"),
+    textCol<SaleBillRow>("by", "Billed by", (b) => b.billed_by, { defaultHidden: true }),
+    intCol<SaleBillRow>("items", "Items", (b) => b.items),
+    weightCol<SaleBillRow>("gw", "Gross Wt", (b) => b.gross_wt, { defaultHidden: true }),
+    weightCol<SaleBillRow>("nw", "Net Wt", (b) => b.net_wt),
+    weightCol<SaleBillRow>("pw", "Pure Wt", (b) => b.pure_wt, { defaultHidden: true }),
+    moneyCol<SaleBillRow>("sub", "Gross sales", (b) => b.subtotal, fmtMoney, { defaultHidden: true }),
+    moneyCol<SaleBillRow>("disc", "Discount", (b) => b.discount, fmtMoney),
+    moneyCol<SaleBillRow>("tax", "Net sales (excl. GST)", (b) => b.taxable, fmtMoney),
+    moneyCol<SaleBillRow>("gst", "GST", (b) => b.gst, fmtMoney),
+    moneyCol<SaleBillRow>("bt", "Bill total", (b) => b.bill_total, fmtMoney),
+    moneyCol<SaleBillRow>("ex", "Exchange", (b) => b.exchange_applied, fmtMoney, { defaultHidden: true }),
+    moneyCol<SaleBillRow>("np", "Net payable", (b) => b.net_payable, fmtMoney),
+    moneyCol<SaleBillRow>("paid", "Paid", (b) => b.paid, fmtMoney),
+    moneyCol<SaleBillRow>("cu", "Customer Balance used", (b) => b.credit_used, fmtMoney, { defaultHidden: true }),
+    moneyCol<SaleBillRow>("due", "Due", (b) => b.due, fmtMoney),
+    textCol<SaleBillRow>("pay", "Payment", (b) => b.payment_status.replace("_", " ")),
+    textCol<SaleBillRow>("del", "Delivery", (b) => b.delivery_status.replace("_", " "), { defaultHidden: true }),
+    ...(cost ? [moneyCol<SaleBillRow>("pv", "Purchase value", (b) => b.purchase_value, fmtMoney),
+      moneyCol<SaleBillRow>("mk", "Markup", (b) => b.markup, fmtMoney)] : []),
+  ];
   return (
     <ReportCard title="Sales Report" error={error}>
-      <PeriodBar range={range} onChange={setRange}>
+      <PeriodBar range={range} onChange={setRange} onReset={() => setF({})}>
         <Segmented value={group} onChange={(v) => setGroup(v as "day" | "month")} options={[{ value: "day", label: "Daily" }, { value: "month", label: "Monthly" }]} />
       </PeriodBar>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}><SaleFilterFields f={f} set={setF} /></div>
       <SummaryStrip title="Revenue (by bill date)" items={[
         { label: "Bills", value: r?.bills ?? 0 },
+        { label: "Pieces sold", value: x?.pieces ?? 0 },
+        { label: "Gross sales", value: fmtMoney(r?.subtotal ?? 0) },
+        { label: "Discount", value: fmtMoney(r?.discount ?? 0) },
         { label: "Net sales (excl. GST)", value: fmtMoney(r?.taxable ?? 0), tone: "emerald" },
         { label: "GST", value: fmtMoney(r?.gst ?? 0) },
         { label: "Bill total", value: fmtMoney(r?.bill_total ?? 0) },
-        { label: "Discount", value: fmtMoney(r?.discount ?? 0) },
         { label: "Exchange applied", value: fmtMoney(r?.exchange_applied ?? 0) },
+        { label: "Customer Balance used", value: fmtMoney(x?.credit_used ?? 0) },
         { label: "Net payable", value: fmtMoney(r?.net_payable ?? 0), tone: "gold" },
       ]} />
-      <SummaryStrip title="Collections (by payment date)" items={[
-        { label: "Received", value: fmtMoney(c?.received ?? 0), tone: "emerald" },
-        { label: "Refunded", value: fmtMoney(c?.paid ?? 0) },
-        { label: "Net", value: fmtMoney(c?.net ?? 0) },
-        { label: "Outstanding on these bills", value: fmtMoney(data?.summary.outstanding ?? 0) },
+      <SummaryStrip title="Money and what is still open" items={[
+        { label: "Payments received", value: fmtMoney(x?.received ?? 0), tone: "emerald" },
+        { label: "Refunds", value: fmtMoney(x?.refunded ?? 0) },
+        { label: "Net payments", value: fmtMoney(x?.net_received ?? 0) },
+        { label: "Customer outstanding (these bills)", value: fmtMoney(x?.customer_outstanding ?? 0) },
+        { label: "Dealer sales outstanding (these bills)", value: fmtMoney(x?.dealer_outstanding ?? 0) },
+        { label: "Items pending delivery", value: x?.pending_delivery ?? 0 },
       ]} />
-      <Section<RevenueRow> title={group === "day" ? "Revenue by day" : "Revenue by month"} name="Sales by period" range={range} rowKey="period"
-        rows={data?.by_period ?? []}
-        columns={[
-          { title: group === "day" ? "Date" : "Month", render: (_, x) => (group === "day" ? fmtDate(x.period) : dayjs(`${x.period}-01`).format("MMM YYYY")) },
-          { title: "Bills", align: "right", dataIndex: "bills" },
-          { title: "Net sales (excl. GST)", align: "right", render: (_, x) => fmtMoney(x.taxable) },
-          { title: "GST", align: "right", render: (_, x) => fmtMoney(x.gst) },
-          { title: "Bill total", align: "right", render: (_, x) => fmtMoney(x.bill_total) },
-          { title: "Exchange applied", align: "right", render: (_, x) => fmtMoney(x.exchange_applied) },
-          { title: "Net payable", align: "right", render: (_, x) => fmtMoney(x.net_payable) },
-        ]}
-        exportColumns={[{ key: "p", title: group === "day" ? "Date" : "Month", kind: group === "day" ? "date" : "text", value: (x) => x.period },
-          { key: "b", title: "Bills", kind: "int", value: (x) => x.bills },
-          ...(["taxable", "gst", "bill_total", "exchange_applied", "net_payable"] as const).map((k) => ({
-            key: k, title: { taxable: "Net sales (excl. GST)", gst: "GST", bill_total: "Bill total", exchange_applied: "Exchange applied", net_payable: "Net payable" }[k],
-            kind: "money" as const, value: (x: RevenueRow) => x[k] }))]}
-      />
-      <Row gutter={12}>
-        <Col xs={24} lg={12}>
-          <Section<ProductRow> title="By category" name="Sales by category" range={range} rowKey="category" rows={data?.summary.by_product ?? []}
-            columns={[{ title: "Category", dataIndex: "category" }, { title: "Pieces", align: "right", dataIndex: "pieces" },
-              { title: "Net Wt", align: "right", render: (_, x) => g(x.net_wt) }, { title: "Sale value", align: "right", render: (_, x) => fmtMoney(x.value) }]}
-            exportColumns={[{ key: "c", title: "Category", kind: "text", value: (x) => x.category }, { key: "p", title: "Pieces", kind: "int", value: (x) => x.pieces },
-              { key: "w", title: "Net Wt (g)", kind: "weight", value: (x) => x.net_wt }, { key: "v", title: "Sale value", kind: "money", value: (x) => x.value }]} />
-        </Col>
-        <Col xs={24} lg={12}>
-          <Section<EmployeeRow> title="By employee" name="Sales by employee" range={range} rowKey="employee" rows={data?.by_employee ?? []}
-            columns={[{ title: "Employee", dataIndex: "employee" }, { title: "Bills", align: "right", dataIndex: "bills" },
-              { title: "Net sales", align: "right", render: (_, x) => fmtMoney(x.taxable) }, { title: "Bill total", align: "right", render: (_, x) => fmtMoney(x.bill_total) }]}
-            exportColumns={[{ key: "e", title: "Employee", kind: "text", value: (x) => x.employee }, { key: "b", title: "Bills", kind: "int", value: (x) => x.bills },
-              { key: "t", title: "Net sales", kind: "money", value: (x) => x.taxable }, { key: "bt", title: "Bill total", kind: "money", value: (x) => x.bill_total }]} />
-        </Col>
-      </Row>
-      <Section<ModeRow> title="Collections by payment mode" name="Sales collections" range={range} rowKey="mode" rows={data?.collections ?? []}
-        note="Money received and refunded in the period, by the date it moved, on any bill (also bills dated earlier). Customer Balance and exchange are not money and are not counted."
-        columns={[{ title: "Mode", dataIndex: "mode" }, { title: "Received", align: "right", render: (_, x) => fmtMoney(x.received) },
-          { title: "Refunded", align: "right", render: (_, x) => fmtMoney(x.paid) }, { title: "Net", align: "right", render: (_, x) => <b>{fmtMoney(x.net)}</b> }]}
-        exportColumns={[{ key: "m", title: "Mode", kind: "text", value: (x) => x.mode }, { key: "r", title: "Received", kind: "money", value: (x) => x.received },
-          { key: "p", title: "Refunded", kind: "money", value: (x) => x.paid }, { key: "n", title: "Net", kind: "money", value: (x) => x.net }]} />
+      <Typography.Paragraph type="secondary" style={{ marginTop: 8 }}>
+        Payments are by the date the money moved, on any bill (period only, not the filters). Outstanding is what is due now on the bills above.
+      </Typography.Paragraph>
+      <Tabs items={[
+        { key: "summary", label: "Summary", children: (
+          <>
+            <Row gutter={12}>
+              <Col xs={24} lg={12}>
+                <Bars<RevenueRow> title={group === "day" ? "Net sales by day" : "Net sales by month"} rows={data?.by_period ?? []}
+                  label={(p) => (group === "day" ? fmtDate(p.period) : monthLabel(p.period))} value={(p) => p.taxable} format={(v) => fmtMoney(String(v))} />
+              </Col>
+              <Col xs={24} lg={12}>
+                <Bars<SaleGroupRow> title="Sale value by category" rows={(data?.by_category ?? []).map((c) => ({ key: c.category, label: c.category, bills: 0, items: c.pieces, net_wt: c.net_wt, value: c.value }))}
+                  label={(c) => c.label} value={(c) => c.value} format={(v) => fmtMoney(String(v))} />
+              </Col>
+            </Row>
+            <Section<RevenueRow> title={group === "day" ? "By day" : "By month"} name="Sales by period" range={range} rowKey="period"
+              rows={data?.by_period ?? []}
+              columns={[
+                { title: group === "day" ? "Date" : "Month", render: (_, p) => (group === "day" ? fmtDate(p.period) : monthLabel(p.period)) },
+                { title: "Bills", align: "right", dataIndex: "bills" },
+                { title: "Net sales (excl. GST)", align: "right", render: (_, p) => fmtMoney(p.taxable) },
+                { title: "GST", align: "right", render: (_, p) => fmtMoney(p.gst) },
+                { title: "Bill total", align: "right", render: (_, p) => fmtMoney(p.bill_total) },
+                { title: "Exchange applied", align: "right", render: (_, p) => fmtMoney(p.exchange_applied) },
+                { title: "Net payable", align: "right", render: (_, p) => fmtMoney(p.net_payable) },
+              ]}
+              exportColumns={[{ key: "p", title: group === "day" ? "Date" : "Month", kind: group === "day" ? "date" : "text", value: (p) => p.period },
+                { key: "b", title: "Bills", kind: "int", value: (p) => p.bills },
+                ...(["taxable", "gst", "bill_total", "exchange_applied", "net_payable"] as const).map((k) => ({
+                  key: k, title: { taxable: "Net sales (excl. GST)", gst: "GST", bill_total: "Bill total", exchange_applied: "Exchange applied", net_payable: "Net payable" }[k],
+                  kind: "money" as const, value: (p: RevenueRow) => p[k] }))]} />
+            <Row gutter={12}>
+              {([["Customer vs dealer sales", data?.by_party_type], ["By product type", data?.by_product_type], ["By category", (data?.by_category ?? []).map((c) => ({ key: c.category, label: c.category, bills: 0, items: c.pieces, net_wt: c.net_wt, value: c.value }))],
+                ["By subcategory", data?.by_subcategory], ["By section", data?.by_section]] as [string, SaleGroupRow[] | undefined][]).map(([title, rows]) => (
+                <Col xs={24} lg={12} key={title}>
+                  <Section<SaleGroupRow> title={title} name={`Sales ${title}`} range={range} rowKey="key" rows={rows ?? []}
+                    note={title === "By category" ? undefined : "From the bills' items (line value after line discounts, before bill discounts, excluding GST)."}
+                    columns={title === "By category" ? groupCols("Pieces").filter((c) => c.title !== "Bills") : groupCols()} exportColumns={groupExport} />
+                </Col>
+              ))}
+              <Col xs={24} lg={12}>
+                <Section<EmployeeRow> title="By employee" name="Sales by employee" range={range} rowKey="employee" rows={data?.by_employee ?? []}
+                  extra={<Link to="/reports/employee-sales">Employee Sales report</Link>}
+                  columns={[{ title: "Employee", dataIndex: "employee" }, { title: "Bills", align: "right", dataIndex: "bills" },
+                    { title: "Net sales", align: "right", render: (_, e) => fmtMoney(e.taxable) }, { title: "Bill total", align: "right", render: (_, e) => fmtMoney(e.bill_total) }]}
+                  exportColumns={[{ key: "e", title: "Employee", kind: "text", value: (e) => e.employee }, { key: "b", title: "Bills", kind: "int", value: (e) => e.bills },
+                    { key: "t", title: "Net sales", kind: "money", value: (e) => e.taxable }, { key: "bt", title: "Bill total", kind: "money", value: (e) => e.bill_total }]} />
+              </Col>
+            </Row>
+            <Section<ModeRow> title="Payments by mode" name="Sales payments" range={range} rowKey="mode" rows={data?.collections ?? []}
+              note="Money received and refunded in the period, by the date it moved, on any bill. Customer Balance and exchange are not money and are not counted."
+              columns={[{ title: "Mode", dataIndex: "mode" }, { title: "Received", align: "right", render: (_, m) => fmtMoney(m.received) },
+                { title: "Refunded", align: "right", render: (_, m) => fmtMoney(m.paid) }, { title: "Net", align: "right", render: (_, m) => <b>{fmtMoney(m.net)}</b> }]}
+              exportColumns={[{ key: "m", title: "Mode", kind: "text", value: (m) => m.mode }, { key: "r", title: "Received", kind: "money", value: (m) => m.received },
+                { key: "p", title: "Refunded", kind: "money", value: (m) => m.paid }, { key: "n", title: "Net", kind: "money", value: (m) => m.net }]} />
+          </>
+        ) },
+        { key: "bills", label: `Bills (${bills.data?.total ?? 0})`, children: (
+          <>
+            {t && <SummaryStrip title="All matching bills" items={[
+              { label: "Bills", value: t.bills }, { label: "Items", value: t.items }, { label: "Net Wt", value: g(t.net_wt) },
+              { label: "Net sales", value: fmtMoney(t.taxable), tone: "emerald" }, { label: "GST", value: fmtMoney(t.gst) },
+              { label: "Net payable", value: fmtMoney(t.net_payable) }, { label: "Paid", value: fmtMoney(t.paid) },
+              { label: "Due", value: fmtMoney(t.due), tone: "gold" },
+              ...(cost && t.markup != null ? [{ label: "Markup", value: fmtMoney(t.markup) }] : []),
+            ]} />}
+            <PagedTable<SaleBillRow> name="Sales bills" rowKey="id" columns={billCols} rows={bills.data?.items ?? []} total={bills.data?.total ?? 0}
+              loading={bills.isFetching} paged={paged} idOf={(b) => b.id} searchPlaceholder="Search bill no, customer, mobile, tag…"
+              fetchPage={async (page, size) => fetchReport<SaleBillRows>("sales/bills", { ...billParams, page, page_size: size })} />
+          </>
+        ) },
+      ]} />
       {isFetching && !data && <Typography.Text type="secondary">Loading…</Typography.Text>}
     </ReportCard>
   );
 }
 
 // ------------------------------------------------------------------ Purchase report
+const itemGroupCols = [
+  { title: "Name", dataIndex: "label" }, { title: "Purchases", align: "right" as const, dataIndex: "purchases" },
+  { title: "Pcs", align: "right" as const, dataIndex: "pcs" },
+  { title: "Gross Wt", align: "right" as const, render: (_: unknown, x: PurchaseItemGroup) => g(x.gross_wt) },
+  { title: "Pure Wt", align: "right" as const, render: (_: unknown, x: PurchaseItemGroup) => g(x.pure_wt) },
+  { title: "MC", align: "right" as const, render: (_: unknown, x: PurchaseItemGroup) => fmtMoney(x.mc) },
+  { title: "Line value", align: "right" as const, render: (_: unknown, x: PurchaseItemGroup) => fmtMoney(x.sub_total) },
+];
+const itemGroupExport = [
+  { key: "l", title: "Name", kind: "text" as const, value: (x: PurchaseItemGroup) => x.label },
+  { key: "n", title: "Purchases", kind: "int" as const, value: (x: PurchaseItemGroup) => x.purchases },
+  { key: "p", title: "Pcs", kind: "int" as const, value: (x: PurchaseItemGroup) => x.pcs },
+  { key: "gw", title: "Gross Wt (g)", kind: "weight" as const, value: (x: PurchaseItemGroup) => x.gross_wt },
+  { key: "pw", title: "Pure Wt (g)", kind: "weight" as const, value: (x: PurchaseItemGroup) => x.pure_wt },
+  { key: "mc", title: "MC", kind: "money" as const, value: (x: PurchaseItemGroup) => x.mc },
+  { key: "st", title: "Line value", kind: "money" as const, value: (x: PurchaseItemGroup) => x.sub_total },
+];
+const dealerCols = (first: string, link: boolean) => [
+  { title: first, render: (_: unknown, x: DealerPurchaseRow) => (link && x.dealer_id ? <Link to={`/dealers/${x.dealer_id}`}>{x.dealer}</Link> : x.dealer) },
+  { title: "Purchases", align: "right" as const, dataIndex: "purchases" },
+  { title: "Gross Wt", align: "right" as const, render: (_: unknown, x: DealerPurchaseRow) => g(x.gross_wt) },
+  { title: "Net Wt", align: "right" as const, render: (_: unknown, x: DealerPurchaseRow) => g(x.net_wt) },
+  { title: "Pure Wt", align: "right" as const, render: (_: unknown, x: DealerPurchaseRow) => g(x.pure_wt) },
+  { title: "Purchase Value with MC", align: "right" as const, render: (_: unknown, x: DealerPurchaseRow) => fmtMoney(x.gross_value) },
+  { title: "MC", align: "right" as const, render: (_: unknown, x: DealerPurchaseRow) => fmtMoney(x.mc) },
+  { title: "Tax", align: "right" as const, render: (_: unknown, x: DealerPurchaseRow) => fmtMoney(x.tax) },
+  { title: "Net payable", align: "right" as const, render: (_: unknown, x: DealerPurchaseRow) => <b>{fmtMoney(x.net_payable)}</b> },
+];
+const dealerExport = (first: string) => [
+  { key: "d", title: first, kind: "text" as const, value: (x: DealerPurchaseRow) => x.dealer },
+  { key: "n", title: "Purchases", kind: "int" as const, value: (x: DealerPurchaseRow) => x.purchases },
+  { key: "gw", title: "Gross Wt (g)", kind: "weight" as const, value: (x: DealerPurchaseRow) => x.gross_wt },
+  { key: "nw", title: "Net Wt (g)", kind: "weight" as const, value: (x: DealerPurchaseRow) => x.net_wt },
+  { key: "pw", title: "Pure Wt (g)", kind: "weight" as const, value: (x: DealerPurchaseRow) => x.pure_wt },
+  { key: "gv", title: "Purchase Value with MC", kind: "money" as const, value: (x: DealerPurchaseRow) => x.gross_value },
+  { key: "mc", title: "MC", kind: "money" as const, value: (x: DealerPurchaseRow) => x.mc },
+  { key: "tx", title: "Tax", kind: "money" as const, value: (x: DealerPurchaseRow) => x.tax },
+  { key: "np", title: "Net payable", kind: "money" as const, value: (x: DealerPurchaseRow) => x.net_payable },
+];
+
 export function PurchaseReportPage() {
-  const [range, setRange] = useRange();
-  const ok = !periodError(range, dayjs().format("YYYY-MM-DD"));
-  const { data, error } = useReport<PurchaseReport>("purchases", { ...range }, ok);
+  const [range, setRange, ok] = useRange();
+  const [f, setF] = useState<Record<string, string | number | undefined>>({});
+  const { can } = useAuth();
+  const { data: dealers } = useDealerOptions();
+  const { data: types } = useProductTypeOptions();
+  const { data: cats } = useCategoryOptions();
+  const { data, error } = useReport<PurchaseReport>("purchases", { ...range, dealer_id: f.dealer_id }, ok);
+  const paged = usePaged();
+  const rowParams: ReportParams = { ...range, ...f, ...paged.params };
+  const rows = useReport<PurchaseRows>("purchases/rows", rowParams, ok);
+  const retPaged = usePaged();
+  const retParams: ReportParams = { ...range, dealer_id: f.dealer_id, ...retPaged.params };
+  const rets = useReport<ReturnRows>("purchases/returns", retParams, ok && can("purchase_return:read"));
   const t = data?.totals;
+  const fig = data?.figures;
   const ret = data?.returns;
+  const up = (k: string) => (v: string | number | undefined) => setF({ ...f, [k]: v });
+  const purchaseCols = [
+    dateCol<PurchaseRow>("date", "Date", (p) => p.date, fmtDate, { alwaysVisible: true }),
+    { ...textCol<PurchaseRow>("no", "Purchase ID", (p) => p.receipt_no), render: (p: PurchaseRow) => <Link to={`/dealers-purchase/${p.id}/edit`}>{p.receipt_no}</Link>, alwaysVisible: true },
+    textCol<PurchaseRow>("dealer", "Dealer", (p) => p.dealer),
+    textCol<PurchaseRow>("inv", "Invoice No", (p) => p.invoice_no),
+    textCol<PurchaseRow>("bm", "Business model", (p) => p.business_model),
+    textCol<PurchaseRow>("pt", "Product type", (p) => p.product_type, { defaultHidden: true }),
+    intCol<PurchaseRow>("pcs", "Pcs", (p) => p.pcs),
+    weightCol<PurchaseRow>("gw", "Gross Wt", (p) => p.gross_wt),
+    weightCol<PurchaseRow>("pw", "Pure Wt", (p) => p.pure_wt),
+    { key: "rate", title: "Rate (min-max)", align: "right" as const, render: (p: PurchaseRow) => (p.rate_from ? (p.rate_from === p.rate_to ? fmtMoney(p.rate_from) : `${fmtMoney(p.rate_from)} – ${fmtMoney(p.rate_to ?? "0")}`) : "—"),
+      exportValue: (p: PurchaseRow) => (p.rate_from ? `${p.rate_from}-${p.rate_to}` : ""), defaultHidden: true },
+    moneyCol<PurchaseRow>("mc", "MC", (p) => p.mc, fmtMoney),
+    moneyCol<PurchaseRow>("pv", "Purchase Value with MC", (p) => p.purchase_value, fmtMoney),
+    moneyCol<PurchaseRow>("gst", "GST", (p) => p.gst, fmtMoney),
+    moneyCol<PurchaseRow>("np", "Net payable", (p) => p.net_payable, fmtMoney),
+    moneyCol<PurchaseRow>("paid", "Paid at purchase", (p) => p.paid_at_purchase, fmtMoney),
+    moneyCol<PurchaseRow>("ov", "Outstanding value", (p) => p.outstanding_value, fmtMoney),
+    weightCol<PurchaseRow>("om", "Outstanding metal", (p) => p.outstanding_metal),
+    textCol<PurchaseRow>("st", "Status", (p) => (p.historical ? `${p.status} (earlier calculation)` : p.status)),
+  ];
+  const returnCols = [
+    dateCol<ReturnRow>("date", "Date", (x) => x.date, fmtDate, { alwaysVisible: true }),
+    { ...textCol<ReturnRow>("no", "Return No", (x) => x.return_no), render: (x: ReturnRow) => <Link to={`/purchase-returns/${x.id}`}>{x.return_no}</Link>, alwaysVisible: true },
+    textCol<ReturnRow>("dealer", "Dealer", (x) => x.dealer),
+    textCol<ReturnRow>("ref", "Purchase IDs", (x) => x.purchases),
+    textCol<ReturnRow>("tags", "Products / tags", (x) => x.products, { defaultHidden: true }),
+    intCol<ReturnRow>("pcs", "Pcs", (x) => x.pcs),
+    weightCol<ReturnRow>("gw", "Gross Wt", (x) => x.gross_wt),
+    weightCol<ReturnRow>("pw", "Pure Wt", (x) => x.pure_wt),
+    moneyCol<ReturnRow>("pv", "Purchase value", (x) => x.purchase_value, fmtMoney),
+    textCol<ReturnRow>("m", "Method", (x) => x.method),
+    textCol<ReturnRow>("mb", "Metal basis", (x) => x.metal_basis, { defaultHidden: true }),
+    weightCol<ReturnRow>("ma", "Metal adjustment", (x) => x.metal_adjustment),
+    moneyCol<ReturnRow>("va", "Value adjustment", (x) => x.value_adjustment, fmtMoney),
+    textCol<ReturnRow>("st", "Status", (x) => x.status),
+  ];
   return (
     <ReportCard title="Purchase Report" error={error}>
-      <PeriodBar range={range} onChange={setRange} />
+      <PeriodBar range={range} onChange={setRange} onReset={() => setF({})}>
+        <Pick placeholder="All dealers" value={f.dealer_id} onChange={up("dealer_id")} options={opt(dealers)} />
+        <Pick placeholder="All product types" value={f.product_type_id} onChange={up("product_type_id")} options={opt(types)} />
+        <Pick placeholder="All categories" value={f.category_id} onChange={up("category_id")} options={opt(cats)} />
+        <Pick placeholder="Business model" value={f.business_model} onChange={up("business_model")} width={150}
+          options={[{ value: "Cash and Carry", label: "Cash and Carry" }, { value: "Credit", label: "Credit" }]} />
+      </PeriodBar>
       <SummaryStrip title="Posted purchases (by transaction date)" items={[
         { label: "Purchases", value: t?.count ?? 0 },
-        { label: "Gross value", value: fmtMoney(t?.gross_value ?? 0) },
-        { label: "Net payable", value: fmtMoney(t?.net_payable ?? 0), tone: "emerald" },
+        { label: "Pcs", value: fig?.pcs ?? 0 },
         { label: "Gross Wt", value: g(t?.gross_wt) },
         { label: "Pure Wt", value: g(t?.pure_wt), tone: "gold" },
+        { label: "Purchase Value with MC", value: fmtMoney(t?.gross_value ?? 0) },
+        { label: "MC", value: fmtMoney(fig?.mc ?? 0) },
+        { label: "GST", value: fmtMoney(fig?.gst ?? 0) },
+        { label: "Net payable", value: fmtMoney(t?.net_payable ?? 0), tone: "emerald" },
+        { label: "Cash and Carry", value: fmtMoney(fig?.cash_and_carry ?? 0) },
+        { label: "Credit", value: fmtMoney(fig?.credit ?? 0) },
       ]} />
       {!!t?.earlier_calculation && <Alert style={{ marginTop: 8 }} type="info" showIcon
-        message={`${t.earlier_calculation} purchase(s) use the earlier calculation: counted and weighed, but not in Gross value.`} />}
-      <Section<DealerPurchaseRow> title="By dealer" name="Purchases by dealer" range={range} rowKey={(x) => x.dealer_id ?? 0} rows={data?.by_dealer ?? []}
-        columns={[
-          { title: "Dealer", render: (_, x) => (x.dealer_id ? <Link to={`/dealers/${x.dealer_id}`}>{x.dealer}</Link> : x.dealer) },
-          { title: "Purchases", align: "right", dataIndex: "purchases" },
-          { title: "Gross Wt", align: "right", render: (_, x) => g(x.gross_wt) },
-          { title: "Net Wt", align: "right", render: (_, x) => g(x.net_wt) },
-          { title: "Pure Wt", align: "right", render: (_, x) => g(x.pure_wt) },
-          { title: "Gross value", align: "right", render: (_, x) => fmtMoney(x.gross_value) },
-          { title: "MC", align: "right", render: (_, x) => fmtMoney(x.mc) },
-          { title: "Tax", align: "right", render: (_, x) => fmtMoney(x.tax) },
-          { title: "Net payable", align: "right", render: (_, x) => <b>{fmtMoney(x.net_payable)}</b> },
-        ]}
-        exportColumns={[{ key: "d", title: "Dealer", kind: "text", value: (x) => x.dealer }, { key: "n", title: "Purchases", kind: "int", value: (x) => x.purchases },
-          { key: "gw", title: "Gross Wt (g)", kind: "weight", value: (x) => x.gross_wt }, { key: "nw", title: "Net Wt (g)", kind: "weight", value: (x) => x.net_wt },
-          { key: "pw", title: "Pure Wt (g)", kind: "weight", value: (x) => x.pure_wt }, { key: "gv", title: "Gross value", kind: "money", value: (x) => x.gross_value },
-          { key: "mc", title: "MC", kind: "money", value: (x) => x.mc }, { key: "tx", title: "Tax", kind: "money", value: (x) => x.tax },
-          { key: "np", title: "Net payable", kind: "money", value: (x) => x.net_payable }]} />
-      <Section<PurchaseGroup> title="By business model" name="Purchases by model" range={range} rowKey="business_model" rows={data?.by_business_model ?? []}
-        columns={[{ title: "Business model", dataIndex: "business_model" }, { title: "Purchases", align: "right", dataIndex: "count" },
-          { title: "Gross value", align: "right", render: (_, x) => fmtMoney(x.gross_value) }, { title: "Net payable", align: "right", render: (_, x) => fmtMoney(x.net_payable) },
-          { title: "Gross Wt", align: "right", render: (_, x) => g(x.gross_wt) }, { title: "Pure Wt", align: "right", render: (_, x) => g(x.pure_wt) }]}
-        exportColumns={[{ key: "m", title: "Business model", kind: "text", value: (x) => x.business_model }, { key: "c", title: "Purchases", kind: "int", value: (x) => x.count },
-          { key: "gv", title: "Gross value", kind: "money", value: (x) => x.gross_value }, { key: "np", title: "Net payable", kind: "money", value: (x) => x.net_payable },
-          { key: "gw", title: "Gross Wt (g)", kind: "weight", value: (x) => x.gross_wt }, { key: "pw", title: "Pure Wt (g)", kind: "weight", value: (x) => x.pure_wt }]} />
-      {ret && (
-        <Section<DealerReturnRow> title="Purchase Returns (shown separately)" name="Purchase returns" range={range} rowKey="dealer_id" rows={ret.by_dealer}
-          note="Active return notes dated in the period. They are not subtracted from the purchases above; what the dealer owes for them is in the dealer ledger."
-          columns={[
-            { title: "Dealer", dataIndex: "dealer" }, { title: "Notes", align: "right", dataIndex: "notes" }, { title: "Pcs", align: "right", dataIndex: "pcs" },
-            { title: "Gross Wt", align: "right", render: (_, x) => g(x.gross_wt) }, { title: "Pure Wt", align: "right", render: (_, x) => g(x.pure_wt) },
-            { title: "Purchase value", align: "right", render: (_, x) => fmtMoney(x.purchase_value) },
-            { title: "Value returned", align: "right", render: (_, x) => fmtMoney(x.value_returned) },
-            { title: "Metal returned", align: "right", render: (_, x) => g(x.metal_returned) },
-          ]}
-          summary={() => (
-            <Table.Summary.Row>
-              <Table.Summary.Cell index={0}><b>Total</b></Table.Summary.Cell>
-              <Table.Summary.Cell index={1} align="right"><b>{ret.totals.notes}</b></Table.Summary.Cell>
-              <Table.Summary.Cell index={2} align="right"><b>{ret.totals.pcs}</b></Table.Summary.Cell>
-              <Table.Summary.Cell index={3} align="right"><b>{g(ret.totals.gross_wt)}</b></Table.Summary.Cell>
-              <Table.Summary.Cell index={4} align="right"><b>{g(ret.totals.pure_wt)}</b></Table.Summary.Cell>
-              <Table.Summary.Cell index={5} align="right"><b>{fmtMoney(ret.totals.purchase_value)}</b></Table.Summary.Cell>
-              <Table.Summary.Cell index={6} align="right"><b>{fmtMoney(ret.totals.value_returned)}</b></Table.Summary.Cell>
-              <Table.Summary.Cell index={7} align="right"><b>{g(ret.totals.metal_returned)}</b></Table.Summary.Cell>
-            </Table.Summary.Row>
-          )}
-          exportColumns={[{ key: "d", title: "Dealer", kind: "text", value: (x) => x.dealer }, { key: "n", title: "Notes", kind: "int", value: (x) => x.notes },
-            { key: "p", title: "Pcs", kind: "int", value: (x) => x.pcs }, { key: "gw", title: "Gross Wt (g)", kind: "weight", value: (x) => x.gross_wt },
-            { key: "pw", title: "Pure Wt (g)", kind: "weight", value: (x) => x.pure_wt }, { key: "pv", title: "Purchase value", kind: "money", value: (x) => x.purchase_value },
-            { key: "vr", title: "Value returned", kind: "money", value: (x) => x.value_returned }, { key: "mr", title: "Metal returned (g)", kind: "weight", value: (x) => x.metal_returned }]} />
-      )}
+        message={`${t.earlier_calculation} purchase(s) use the earlier calculation: counted and weighed, but not in Purchase Value with MC.`} />}
+      <Tabs items={[
+        { key: "summary", label: "Summary", children: (
+          <>
+            <Row gutter={12}>
+              <Col xs={24} lg={12}><Bars<DealerPurchaseRow> title="Net payable by dealer" rows={data?.by_dealer ?? []} label={(x) => x.dealer} value={(x) => x.net_payable} format={(v) => fmtMoney(String(v))} /></Col>
+              <Col xs={24} lg={12}><Bars<{ date: string; net_payable: string }> title="Net payable by month" rows={data?.by_month ?? []} label={(x) => monthLabel(x.date)} value={(x) => x.net_payable} format={(v) => fmtMoney(String(v))} /></Col>
+            </Row>
+            <Section<DealerPurchaseRow> title="By dealer" name="Purchases by dealer" range={range} rowKey={(x) => x.dealer_id ?? 0} rows={data?.by_dealer ?? []}
+              columns={dealerCols("Dealer", true)} exportColumns={dealerExport("Dealer")} />
+            <Row gutter={12}>
+              <Col xs={24} lg={12}>
+                <Section<PurchaseGroup> title="Cash and Carry vs Credit" name="Purchases by model" range={range} rowKey="business_model" rows={data?.by_business_model ?? []}
+                  columns={[{ title: "Business model", dataIndex: "business_model" }, { title: "Purchases", align: "right", dataIndex: "count" },
+                    { title: "Purchase Value with MC", align: "right", render: (_, x) => fmtMoney(x.gross_value) }, { title: "Net payable", align: "right", render: (_, x) => fmtMoney(x.net_payable) },
+                    { title: "Pure Wt", align: "right", render: (_, x) => g(x.pure_wt) }]}
+                  exportColumns={[{ key: "m", title: "Business model", kind: "text", value: (x) => x.business_model }, { key: "c", title: "Purchases", kind: "int", value: (x) => x.count },
+                    { key: "gv", title: "Purchase Value with MC", kind: "money", value: (x) => x.gross_value }, { key: "np", title: "Net payable", kind: "money", value: (x) => x.net_payable },
+                    { key: "pw", title: "Pure Wt (g)", kind: "weight", value: (x) => x.pure_wt }]} />
+              </Col>
+              <Col xs={24} lg={12}>
+                <Section<{ date: string; count: number; gross_value: string; net_payable: string }> title="By month" name="Purchases by month" range={range} rowKey="date" rows={data?.by_month ?? []}
+                  columns={[{ title: "Month", render: (_, x) => monthLabel(x.date) }, { title: "Purchases", align: "right", dataIndex: "count" },
+                    { title: "Purchase Value with MC", align: "right", render: (_, x) => fmtMoney(x.gross_value) }, { title: "Net payable", align: "right", render: (_, x) => fmtMoney(x.net_payable) }]}
+                  exportColumns={[{ key: "m", title: "Month", kind: "text", value: (x) => x.date.slice(0, 7) }, { key: "c", title: "Purchases", kind: "int", value: (x) => x.count },
+                    { key: "gv", title: "Purchase Value with MC", kind: "money", value: (x) => x.gross_value }, { key: "np", title: "Net payable", kind: "money", value: (x) => x.net_payable }]} />
+              </Col>
+            </Row>
+            <Section<DealerPurchaseRow> title="By product type" name="Purchases by product type" range={range} rowKey={(x) => x.dealer_id ?? 0} rows={data?.by_product_type ?? []}
+              columns={dealerCols("Product type", false)} exportColumns={dealerExport("Product type")} />
+            <Row gutter={12}>
+              <Col xs={24} lg={12}>
+                <Section<PurchaseItemGroup> title="By category" name="Purchases by category" range={range} rowKey="key" rows={data?.by_category ?? []}
+                  note="From the purchases' lines; Line value only for purchases with the current calculation." columns={itemGroupCols} exportColumns={itemGroupExport} />
+              </Col>
+              <Col xs={24} lg={12}>
+                <Section<PurchaseItemGroup> title="By subcategory" name="Purchases by subcategory" range={range} rowKey="key" rows={data?.by_subcategory ?? []}
+                  columns={itemGroupCols} exportColumns={itemGroupExport} />
+              </Col>
+            </Row>
+          </>
+        ) },
+        { key: "rows", label: `Purchases (${rows.data?.total ?? 0})`, children: (
+          <PagedTable<PurchaseRow> name="Purchases" rowKey="id" columns={purchaseCols} rows={rows.data?.items ?? []} total={rows.data?.total ?? 0}
+            loading={rows.isFetching} paged={paged} idOf={(p) => p.id} searchPlaceholder="Search Purchase ID, invoice, dealer…"
+            fetchPage={(page, size) => fetchReport<PurchaseRows>("purchases/rows", { ...rowParams, page, page_size: size })} />
+        ) },
+        ...(ret ? [{ key: "returns", label: `Purchase Returns (${rets.data?.total ?? 0})`, children: (
+          <>
+            <Typography.Paragraph type="secondary">Active return notes dated in the period, shown separately: they are not subtracted from the purchases. What the dealer owes for them is in the dealer ledger.</Typography.Paragraph>
+            <SummaryStrip items={[{ label: "Notes", value: rets.data?.count ?? 0 }, { label: "Pcs", value: rets.data?.pcs ?? 0 },
+              { label: "Gross Wt", value: g(rets.data?.gross_wt) }, { label: "Purchase value", value: fmtMoney(rets.data?.purchase_value ?? 0) },
+              { label: "Metal adjustment", value: g(rets.data?.metal_adjustment) }, { label: "Value adjustment", value: fmtMoney(rets.data?.value_adjustment ?? 0) }]} />
+            <PagedTable<ReturnRow> name="Purchase returns" rowKey="id" columns={returnCols} rows={rets.data?.items ?? []} total={rets.data?.total ?? 0}
+              loading={rets.isFetching} paged={retPaged} idOf={(x) => x.id} searchPlaceholder="Search return no, Purchase ID, tag…"
+              fetchPage={(page, size) => fetchReport<ReturnRows>("purchases/returns", { ...retParams, page, page_size: size })} />
+            <Section<DealerReturnRow> title="Returns by dealer" name="Purchase returns by dealer" range={range} rowKey="dealer_id" rows={ret.by_dealer}
+              columns={[
+                { title: "Dealer", dataIndex: "dealer" }, { title: "Notes", align: "right", dataIndex: "notes" }, { title: "Pcs", align: "right", dataIndex: "pcs" },
+                { title: "Gross Wt", align: "right", render: (_, x) => g(x.gross_wt) }, { title: "Pure Wt", align: "right", render: (_, x) => g(x.pure_wt) },
+                { title: "Purchase value", align: "right", render: (_, x) => fmtMoney(x.purchase_value) },
+                { title: "Value returned", align: "right", render: (_, x) => fmtMoney(x.value_returned) },
+                { title: "Metal returned", align: "right", render: (_, x) => g(x.metal_returned) },
+              ]}
+              exportColumns={[{ key: "d", title: "Dealer", kind: "text", value: (x) => x.dealer }, { key: "n", title: "Notes", kind: "int", value: (x) => x.notes },
+                { key: "p", title: "Pcs", kind: "int", value: (x) => x.pcs }, { key: "gw", title: "Gross Wt (g)", kind: "weight", value: (x) => x.gross_wt },
+                { key: "pw", title: "Pure Wt (g)", kind: "weight", value: (x) => x.pure_wt }, { key: "pv", title: "Purchase value", kind: "money", value: (x) => x.purchase_value },
+                { key: "vr", title: "Value returned", kind: "money", value: (x) => x.value_returned }, { key: "mr", title: "Metal returned (g)", kind: "weight", value: (x) => x.metal_returned }]} />
+          </>
+        ) }] : []),
+      ]} />
     </ReportCard>
   );
 }
 
 // ------------------------------------------------------------------ Dealer ledger
 export function DealerLedgerReportPage() {
-  const [range, setRange] = useRange();
-  const ok = !periodError(range, dayjs().format("YYYY-MM-DD"));
-  const { data, error } = useReport<DealerLedgerReport>("dealer-ledger", { ...range }, ok);
+  const [range, setRange, ok] = useRange();
+  const [dealer, setDealer] = useState<number | undefined>();
+  const { data: dealers } = useDealerOptions();
+  const { data, error } = useReport<DealerLedgerReport>("dealer-ledger", { ...range, dealer_id: dealer }, ok);
   const bal = (v: string, kind: "value" | "metal") => <span style={{ color: balanceColor(v) }}>{balanceText(v, kind)}</span>;
   const t = data?.totals;
   return (
     <ReportCard title="Dealer Ledger" error={error}>
-      <PeriodBar range={range} onChange={setRange} />
+      <PeriodBar range={range} onChange={setRange} onReset={() => setDealer(undefined)}>
+        <Pick placeholder="All dealers" value={dealer} onChange={(v) => setDealer(v as number | undefined)} options={opt(dealers)} width={220} />
+      </PeriodBar>
       <Typography.Paragraph type="secondary">
         Every dealer with a balance or entries, from the same ledger as Dealer Details → Transactions (posting date).
-        Cr = the shop owes the dealer; Dr = the dealer owes the shop. Open a dealer for the entries.
+        Cr = the shop owes the dealer; Dr = the dealer owes the shop. Open a dealer for its entries with running balances.
+        Current balance is today's (the whole ledger), whatever the period.
       </Typography.Paragraph>
       {t && <SummaryStrip title="All dealers" items={[
         { label: "Brought forward", value: <>{bal(t.brought_forward_value, "value")} · {bal(t.brought_forward_metal, "metal")}</> },
         { label: "Debit", value: <>{fmtMoney(t.debit_value)} · {g(t.debit_metal)}</> },
         { label: "Credit", value: <>{fmtMoney(t.credit_value)} · {g(t.credit_metal)}</> },
         { label: "Closing", value: <>{bal(t.closing_value, "value")} · {bal(t.closing_metal, "metal")}</>, tone: "emerald" },
+        { label: "Current balance", value: <>{bal(t.current_value, "value")} · {bal(t.current_metal, "metal")}</>, tone: "gold" },
       ]} />}
       <Section<DealerLedgerRow> title="Dealers" name="Dealer ledger" range={range} rowKey="dealer_id" rows={data?.items ?? []}
         columns={[
           { title: "Dealer", render: (_, x) => <Link to={`/dealers/${x.dealer_id}?tab=transactions`}>{x.dealer}</Link> },
           { title: "Code", dataIndex: "code" },
+          { title: "", render: (_, x) => <Link className="no-print" to={`/reports/dealer-ledger-account?dealer_id=${x.dealer_id}`}>Ledger Account</Link> },
           { title: "B/F value", align: "right", render: (_, x) => bal(x.brought_forward_value, "value") },
           { title: "Debit", align: "right", render: (_, x) => fmtMoney(x.debit_value) },
           { title: "Credit", align: "right", render: (_, x) => fmtMoney(x.credit_value) },
@@ -265,6 +460,8 @@ export function DealerLedgerReportPage() {
           { title: "Credit metal", align: "right", render: (_, x) => g(x.credit_metal) },
           { title: "Closing metal", align: "right", render: (_, x) => <b>{bal(x.closing_metal, "metal")}</b> },
           { title: "Entries", align: "right", dataIndex: "entries" },
+          { title: "Current value", align: "right", render: (_, x) => bal(x.current_value, "value") },
+          { title: "Current metal", align: "right", render: (_, x) => bal(x.current_metal, "metal") },
         ]}
         exportColumns={[{ key: "d", title: "Dealer", kind: "text", value: (x) => x.dealer }, { key: "c", title: "Code", kind: "text", value: (x) => x.code },
           { key: "bfv", title: "B/F value (+Cr / -Dr)", kind: "money", value: (x) => x.brought_forward_value },
@@ -273,23 +470,26 @@ export function DealerLedgerReportPage() {
           { key: "bfm", title: "B/F metal g (+Cr / -Dr)", kind: "weight", value: (x) => x.brought_forward_metal },
           { key: "dm", title: "Debit metal (g)", kind: "weight", value: (x) => x.debit_metal }, { key: "cm", title: "Credit metal (g)", kind: "weight", value: (x) => x.credit_metal },
           { key: "clm", title: "Closing metal g (+Cr / -Dr)", kind: "weight", value: (x) => x.closing_metal },
-          { key: "e", title: "Entries", kind: "int", value: (x) => x.entries }]} />
+          { key: "e", title: "Entries", kind: "int", value: (x) => x.entries },
+          { key: "cuv", title: "Current value (+Cr / -Dr)", kind: "money", value: (x) => x.current_value },
+          { key: "cum", title: "Current metal g (+Cr / -Dr)", kind: "weight", value: (x) => x.current_metal }]} />
     </ReportCard>
   );
 }
 
 // ------------------------------------------------------------------ Expense report
 export function ExpenseReportPage() {
-  const [range, setRange] = useRange();
+  const [range, setRange, ok] = useRange();
   const [category, setCategory] = useState<number | undefined>();
   const [sub, setSub] = useState<number | undefined>();
   const { data: cats } = useCategories();
   const { data: subs } = useSubcategories();
-  const ok = !periodError(range, dayjs().format("YYYY-MM-DD"));
+  const drill = (x: ExpenseGroupRow) => `/expenses?${new URLSearchParams({ ...range, category_id: String(x.category_id),
+    ...(x.subcategory_id ? { subcategory_id: String(x.subcategory_id) } : {}) })}`;
   const { data, error } = useReport<ExpenseReport>("expenses", { ...range, category_id: category, subcategory_id: sub }, ok);
   return (
     <ReportCard title="Expense Report" error={error}>
-      <PeriodBar range={range} onChange={setRange}>
+      <PeriodBar range={range} onChange={setRange} onReset={() => { setCategory(undefined); setSub(undefined); }}>
         <Select allowClear placeholder="All categories" style={{ width: 200 }} value={category} showSearch optionFilterProp="label"
           options={(cats ?? []).map((c) => ({ value: c.id, label: c.name }))} onChange={(v) => { setCategory(v); setSub(undefined); }} />
         <Select allowClear placeholder="All subcategories" style={{ width: 200 }} value={sub} showSearch optionFilterProp="label" disabled={!category}
@@ -306,10 +506,24 @@ export function ExpenseReportPage() {
           { title: "Category", render: (_, x) => (x.subcategory ? <span style={{ paddingLeft: 20 }}>{x.subcategory}</span> : <b>{x.category}</b>) },
           { title: "Expenses", align: "right", dataIndex: "count" },
           { title: "Amount", align: "right", render: (_, x) => (x.subcategory ? fmtMoney(x.amount) : <b>{fmtMoney(x.amount)}</b>) },
+          { title: "% of total", align: "right", render: (_, x) => `${x.pct} %` },
+          { title: "", render: (_, x) => <Link to={drill(x)}>Expenses</Link> },
         ]}
         exportColumns={[{ key: "c", title: "Category", kind: "text", value: (x) => x.category },
           { key: "s", title: "Subcategory", kind: "text", value: (x) => x.subcategory || "(category total)" },
-          { key: "n", title: "Expenses", kind: "int", value: (x) => x.count }, { key: "a", title: "Amount", kind: "money", value: (x) => x.amount }]} />
+          { key: "n", title: "Expenses", kind: "int", value: (x) => x.count }, { key: "a", title: "Amount", kind: "money", value: (x) => x.amount },
+          { key: "p", title: "% of total", kind: "number", value: (x) => x.pct }]} />
+      <Row gutter={12}>
+        <Col xs={24} lg={12}>
+          <Bars<ExpenseGroupRow> title="By category" rows={(data?.by_category ?? []).filter((x) => !x.subcategory)} label={(x) => x.category}
+            value={(x) => x.amount} format={(v) => fmtMoney(String(v))} />
+        </Col>
+        <Col xs={24} lg={12}>
+          <Section<{ mode: string; amount: string }> title="By Paid To" name="Expenses by paid to" range={range} rowKey="mode" rows={data?.by_paid_to ?? []}
+            columns={[{ title: "Paid To", dataIndex: "mode" }, { title: "Amount", align: "right", render: (_, x) => fmtMoney(x.amount) }]}
+            exportColumns={[{ key: "p", title: "Paid To", kind: "text", value: (x) => x.mode }, { key: "a", title: "Amount", kind: "money", value: (x) => x.amount }]} />
+        </Col>
+      </Row>
       <Section<{ month: string; count: number; amount: string }> title="By month" name="Expenses by month" range={range} rowKey="month" rows={data?.by_month ?? []}
         columns={[{ title: "Month", render: (_, x) => dayjs(`${x.month}-01`).format("MMM YYYY") }, { title: "Expenses", align: "right", dataIndex: "count" },
           { title: "Amount", align: "right", render: (_, x) => fmtMoney(x.amount) }]}
@@ -321,9 +535,8 @@ export function ExpenseReportPage() {
 
 // ------------------------------------------------------------------ Profit & Loss
 export function ProfitLossPage() {
-  const [range, setRange] = useRange();
+  const [range, setRange, ok] = useRange();
   const { can } = useAuth();
-  const ok = !periodError(range, dayjs().format("YYYY-MM-DD"));
   const { data: d, error } = useReport<ProfitLoss>("profit-loss", { ...range }, ok);
   const line = (label: ReactNode, value: ReactNode, opts: { bold?: boolean; indent?: boolean; muted?: boolean; key?: string } = {}) => (
     <Row key={opts.key} style={{ padding: "6px 0", borderBottom: "1px solid #EEE9DE" }}>
@@ -340,6 +553,8 @@ export function ProfitLossPage() {
         <Row gutter={24}>
           <Col xs={24} lg={13}>
             <Card size="small" title={`${fmtDate(d.period.date_from)} to ${fmtDate(d.period.date_to)}`}>
+              {line("Gross sales, excluding GST", fmtMoney(d.gross_sales))}
+              {line("Less: discounts", `− ${fmtMoney(d.discount)}`, { indent: true })}
               {line(`Net sales, excluding GST (${d.bills} bills)`, fmtMoney(d.net_sales), { bold: true })}
               {line("GST collected (not income)", fmtMoney(d.gst), { indent: true, muted: true })}
               {!d.is_complete && line(`Less: bills with unknown / unreliable cost (${d.incomplete_bills})`, `− ${fmtMoney(d.incomplete_net_sales)}`, { indent: true })}
@@ -348,8 +563,9 @@ export function ProfitLossPage() {
               {line(<>Gross profit{d.gross_margin_pct !== null ? ` (${d.gross_margin_pct} %)` : ""}</>, fmtMoney(d.gross_profit), { bold: true })}
               {line("Operating expenses", `− ${fmtMoney(d.expenses)}`)}
               {d.expenses_by_category.map((e) => line(e.category, fmtMoney(e.amount), { indent: true, muted: true, key: e.category }))}
-              {line(d.is_complete ? "Net profit" : "Net profit (known-cost bills only)",
+              {line(d.is_complete ? "Net operating profit" : "Net operating profit (known-cost bills only)",
                 <span style={{ color: Number(d.net_profit) < 0 ? "#cf1322" : "#047857" }}>{fmtMoney(d.net_profit)}</span>, { bold: true })}
+              {line("Operating margin", pct(d.operating_margin_pct), { indent: true, muted: true })}
               {!!d.own_product_takebacks && line(`Own products taken back in exchange (${d.own_product_takebacks}): stock, not income or loss`,
                 fmtMoney(d.own_product_takeback_value), { muted: true })}
             </Card>
@@ -360,6 +576,37 @@ export function ProfitLossPage() {
             </Card>
           </Col>
         </Row>
+      )}
+      {d && (
+        <>
+          <Bars<PLMonth> title="Gross profit by month (known-cost bills)" rows={d.by_month} label={(m) => monthLabel(m.month)}
+            value={(m) => m.gross_profit} format={(v) => fmtMoney(String(v))} />
+          <Section<PLMonth> title="Monthly trend" name="PL by month" range={range} rowKey="month" rows={d.by_month}
+            columns={[{ title: "Month", render: (_, m) => monthLabel(m.month) },
+              { title: "Net sales", align: "right", render: (_, m) => fmtMoney(m.net_sales) },
+              { title: "Known-cost sales", align: "right", render: (_, m) => fmtMoney(m.known_net_sales) },
+              { title: "Cost", align: "right", render: (_, m) => fmtMoney(m.known_cost) },
+              { title: "Gross profit", align: "right", render: (_, m) => fmtMoney(m.gross_profit) },
+              { title: "GP %", align: "right", render: (_, m) => pct(m.gross_margin_pct) },
+              { title: "Expenses", align: "right", render: (_, m) => fmtMoney(m.expenses) },
+              { title: "Net profit", align: "right", render: (_, m) => <b>{fmtMoney(m.net_profit)}</b> },
+              { title: "Margin %", align: "right", render: (_, m) => pct(m.operating_margin_pct) },
+              { title: "Bills left out", align: "right", dataIndex: "incomplete_bills" }]}
+            exportColumns={[{ key: "m", title: "Month", kind: "text", value: (m) => m.month },
+              { key: "ns", title: "Net sales", kind: "money", value: (m) => m.net_sales }, { key: "ks", title: "Known-cost sales", kind: "money", value: (m) => m.known_net_sales },
+              { key: "c", title: "Cost", kind: "money", value: (m) => m.known_cost }, { key: "gp", title: "Gross profit", kind: "money", value: (m) => m.gross_profit },
+              { key: "gm", title: "GP %", kind: "number", value: (m) => m.gross_margin_pct }, { key: "e", title: "Expenses", kind: "money", value: (m) => m.expenses },
+              { key: "np", title: "Net profit", kind: "money", value: (m) => m.net_profit }, { key: "om", title: "Margin %", kind: "number", value: (m) => m.operating_margin_pct },
+              { key: "ib", title: "Bills left out", kind: "int", value: (m) => m.incomplete_bills }]} />
+          <Section<PLCategory> title="Gross profit by category (known-cost bills)" name="PL by category" range={range} rowKey="category" rows={d.by_category}
+            note="Item line values less their recorded Purchase Value. Bill discounts are not spread over categories, so the total can differ from the gross profit above by those discounts."
+            columns={[{ title: "Category", dataIndex: "category" }, { title: "Items", align: "right", dataIndex: "items" },
+              { title: "Line value", align: "right", render: (_, c) => fmtMoney(c.value) }, { title: "Cost", align: "right", render: (_, c) => fmtMoney(c.cost) },
+              { title: "Gross profit", align: "right", render: (_, c) => <b>{fmtMoney(c.gross_profit)}</b> }, { title: "GP %", align: "right", render: (_, c) => pct(c.margin_pct) }]}
+            exportColumns={[{ key: "c", title: "Category", kind: "text", value: (c) => c.category }, { key: "i", title: "Items", kind: "int", value: (c) => c.items },
+              { key: "v", title: "Line value", kind: "money", value: (c) => c.value }, { key: "co", title: "Cost", kind: "money", value: (c) => c.cost },
+              { key: "gp", title: "Gross profit", kind: "money", value: (c) => c.gross_profit }, { key: "gm", title: "GP %", kind: "number", value: (c) => c.margin_pct }]} />
+        </>
       )}
       {d && d.incomplete.length > 0 && (
         <Section<IncompleteBill> title="Bills left out of the profit" name="PL incomplete cost" range={range} rowKey="sale_id" rows={d.incomplete}

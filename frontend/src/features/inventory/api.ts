@@ -61,6 +61,8 @@ export interface Product {
   order_type: LabelRef | null;
   product_label: NameRef | null;
   dealer: NameRef | null;
+  /** Set on a piece retagged from old silver (no dealer). */
+  old_silver_line_id?: number | null;
   purchase_order_number: string;
   is_stone_product: boolean;
   stone_pcs: number;

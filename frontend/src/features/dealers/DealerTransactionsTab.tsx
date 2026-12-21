@@ -46,7 +46,8 @@ export function DealerTransactionsTab({ dealerId, shortCode }: { dealerId: numbe
     filtersOpen: false,
   });
   const { query, setQuery } = list;
-  const q = { page: query.page, pageSize: query.pageSize, search: list.search, filters: list.filters };
+  const q = { page: query.page, pageSize: query.pageSize, search: list.search, filters: list.filters,
+              sortBy: query.sortBy, sortDir: query.sortDir };
   const { data, isFetching } = useLedgerHistory(dealerId, q);
   const [draft, setDraft] = useState<LedgerHistoryFilters>(list.filters);
   useEffect(() => { setDraft(list.filters); }, [list.filters]);
@@ -97,6 +98,8 @@ export function DealerTransactionsTab({ dealerId, shortCode }: { dealerId: numbe
     { key: "actor_name", title: "User", render: (r) => r.actor_name || "—", exportValue: (r) => r.actor_name },
   ];
 
+  // Header-click sorting (owner 2026-12-20) is done by the server after the running balances are worked
+  // out in posting order: each entry keeps its own balance whatever the order shown.
   return (
     <div>
       <Alert type="info" showIcon style={{ marginBottom: 12 }}

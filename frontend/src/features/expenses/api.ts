@@ -46,6 +46,8 @@ export interface ExpenseList { items: Expense[]; total: number; page: number; pa
 export interface ExpenseFilters {
   date_from?: string; date_to?: string; category_id?: number | ""; subcategory_id?: number | "";
   mode?: string; status?: string; search?: string;
+  /** Header sort, done by the server before paging (unsorted: newest expense date first). */
+  sort_by?: string; sort_dir?: "asc" | "desc";
 }
 
 export interface ExpenseBody {
@@ -74,10 +76,12 @@ export function useExpenses(f: ExpenseFilters, page: number, pageSize: number) {
   });
 }
 
+export const fetchExpense = async (id: number) => (await api.get<ExpenseDetail>(`/expenses/${id}`)).data;
+
 export function useExpense(id: number | null) {
   return useQuery({
     queryKey: ["expense", id],
-    queryFn: async () => (await api.get<ExpenseDetail>(`/expenses/${id}`)).data,
+    queryFn: () => fetchExpense(id!),
     enabled: !!id,
   });
 }

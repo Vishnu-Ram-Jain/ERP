@@ -226,11 +226,15 @@ export interface LedgerHistoryQuery {
   pageSize: number;
   search: string;
   filters: LedgerHistoryFilters;
+  /** Header sort: the server orders the entries; running balances stay those of posting order. */
+  sortBy?: string;
+  sortDir?: "asc" | "desc";
 }
 
 export async function fetchLedgerHistory(dealerId: number, q: LedgerHistoryQuery): Promise<LedgerHistory> {
   return (await api.get<LedgerHistory>(`/dealers/${dealerId}/ledger`, {
-    params: { page: q.page, page_size: q.pageSize, search: q.search || undefined, ...filterParams({ ...q.filters }) },
+    params: { page: q.page, page_size: q.pageSize, search: q.search || undefined, ...filterParams({ ...q.filters }),
+              ...(q.sortBy ? { sort_by: q.sortBy, sort_dir: q.sortDir ?? "asc" } : {}) },
   })).data;
 }
 

@@ -1,9 +1,13 @@
 import { useMemo, useRef, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import {
   Alert, App, Button, Card, Col, DatePicker, Descriptions, Drawer, Dropdown, Form, Input, InputNumber, Modal, Row, Select,
-  Space, Table, Tag, Timeline, Typography, Upload,
+  Space, Tag, Timeline, Typography, Upload,
 } from "antd";
-import { DeleteOutlined, DownloadOutlined, PaperClipOutlined, PlusOutlined } from "@ant-design/icons";
+import { ServerPagedTable, type SortState, Table, sortParams } from "@/components/SortableTable";
+import { ACTION_COLUMN_WIDTH, ActionHeader, RowActions } from "@/components/RowActions";
+import { DeleteOutlined, DownloadOutlined, FilePdfOutlined, PaperClipOutlined, PlusOutlined } from "@ant-design/icons";
+import { useQueryClient } from "@tanstack/react-query";
 import type { ColumnsType } from "antd/es/table";
 import dayjs, { type Dayjs } from "dayjs";
 import { errorMessage } from "@/core/api";
@@ -11,11 +15,14 @@ import { useAuth } from "@/core/auth";
 import { FilterField, FilterGrid } from "@/components/FilterFields";
 import { SummaryStrip } from "@/components/SummaryStrip";
 import { type ExportColumn, ExportError, exportFileName, fetchAllRows, saveFile, workbookBytes } from "@/core/listExport";
+import { exportDoc } from "@/core/printDocument";
+import { openPrintWindow } from "@/core/printWindow";
 import { downloadProtectedFile } from "@/core/protectedFiles";
+import { PAGE_SIZES } from "@/core/listState";
 import { newIdempotencyKey } from "@/features/inventory/api";
 import { fmtDate, fmtMoney } from "@/features/sales/SalesListPage";
 import {
-  type Expense, type ExpenseBody, type ExpenseDetail, type ExpenseFilters, fetchExpenses, receiptUrl, useCancelExpense,
+  type Expense, type ExpenseBody, type ExpenseDetail, type ExpenseFilters, fetchExpense, fetchExpenses, receiptUrl, useCancelExpense,
   useCategories, useCreateExpense, useExpense, useExpenses, useSubcategories, useUpdateExpense, useUploadReceipt,
 } from "./api";
 import { EXPENSE_MODES, MAX_PAYMENTS, type PaymentRow, checkExpense, fillFor, nextMode, reasonError } from "./expenseRules";
@@ -24,7 +31,8 @@ const today = () => dayjs().format("YYYY-MM-DD");
 const STATUS_COLOR: Record<string, string> = { active: "green", cancelled: "default" };
 
 const EXPORT: ExportColumn<Expense>[] = [
-  { key: "date", title: "Date", kind: "date", value: (r) => r.expense_date },
+  { key: "entered", title: "Date Entered", kind: "datetime", value: (r) => r.created_at },
+  { key: "date", title: "Expense Date", kind: "date", value: (r) => r.expense_date },
   { key: "no", title: "Expense No", kind: "text", value: (r) => r.expense_no },
   { key: "cat", title: "Category", kind: "text", value: (r) => r.category.name },
   { key: "sub", title: "Subcategory", kind: "text", value: (r) => r.subcategory?.name ?? "" },
@@ -42,16 +50,43 @@ const EXPORT: ExportColumn<Expense>[] = [
 export function ExpensesPage() {
   const { can } = useAuth();
   const { message } = App.useApp();
-  const [draft, setDraft] = useState<ExpenseFilters>({ status: "active" });
-  const [filters, setFilters] = useState<ExpenseFilters>({ status: "active" });
+  // The Expense Report drills down here with its period and category in the address.
+  const [params] = useSearchParams();
+  const initial = useMemo<ExpenseFilters>(() => {
+    const f: ExpenseFilters = { status: "active" };
+    for (const k of ["date_from", "date_to", "search", "mode"] as const) if (params.get(k)) f[k] = params.get(k)!;
+    for (const k of ["category_id", "subcategory_id"] as const) if (Number(params.get(k)) > 0) f[k] = Number(params.get(k));
+    return f;
+  }, [params]);
+  const [draft, setDraft] = useState<ExpenseFilters>(initial);
+  const [filters, setFilters] = useState<ExpenseFilters>(initial);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(50);
-  const { data, isFetching } = useExpenses(filters, page, pageSize);
+  const [sort, setSort] = useState<SortState | null>(null);
+  // The list, its Excel and its PDF ask the server for the same filtered, sorted rows.
+  const query: ExpenseFilters = { ...filters, ...sortParams(sort) };
+  const { data, isFetching } = useExpenses(query, page, pageSize);
   const { data: cats } = useCategories();
   const { data: subs } = useSubcategories();
   const [form, setForm] = useState<ExpenseDetail | "new" | null>(null);
   const [viewing, setViewing] = useState<number | null>(null);
+  const [cancelling, setCancelling] = useState<Expense | null>(null);
   const [exporting, setExporting] = useState(false);
+  const qc = useQueryClient();
+
+  // Row actions (owner 2026-12-20): View, Edit and Cancel from an Action menu on each expense.
+  async function editRow(r: Expense) {
+    try {
+      setForm(await qc.fetchQuery({ queryKey: ["expense", r.id], queryFn: () => fetchExpense(r.id) }));
+    } catch (e) {
+      message.error(errorMessage(e, "Could not open the expense."));
+    }
+  }
+  const rowActions = (r: Expense) => [
+    { key: "view", label: "View", onClick: () => setViewing(r.id) },
+    ...(r.status === "active" && can("expense:edit") ? [{ key: "edit", label: "Edit", onClick: () => editRow(r) }] : []),
+    ...(r.status === "active" && can("expense:cancel") ? [{ key: "cancel", label: "Cancel expense", danger: true, onClick: () => setCancelling(r) }] : []),
+  ];
 
   const subOptions = (subs ?? []).filter((s) => !draft.category_id || s.category.id === draft.category_id)
     .map((s) => ({ value: s.id, label: draft.category_id ? s.name : `${s.category.name} / ${s.name}` }));
@@ -63,11 +98,28 @@ export function ExpensesPage() {
     setPage(1);
   }
 
+  async function pdf(type: "Page" | "All") {
+    const win = openPrintWindow("pdf");
+    setExporting(true);
+    try {
+      const rows = type === "Page" ? data?.items ?? []
+        : await fetchAllRows((p, s) => fetchExpenses(query, p, s), (r) => r.id);
+      const period = filters.date_from || filters.date_to
+        ? `Expense date ${filters.date_from ? fmtDate(filters.date_from) : "…"} to ${filters.date_to ? fmtDate(filters.date_to) : "…"}` : undefined;
+      await win.show(exportDoc("Expenses", period, EXPORT, rows));
+    } catch (e) {
+      win.close();
+      message.error(e instanceof ExportError ? e.message : errorMessage(e, "Could not prepare the PDF."));
+    } finally {
+      setExporting(false);
+    }
+  }
+
   async function download(type: "Page" | "All") {
     setExporting(true);
     try {
       const rows = type === "Page" ? data?.items ?? []
-        : await fetchAllRows((p, s) => fetchExpenses(filters, p, s), (r) => r.id);
+        : await fetchAllRows((p, s) => fetchExpenses(query, p, s), (r) => r.id);
       saveFile(workbookBytes("Expenses", EXPORT, rows), exportFileName("Expenses", type));
     } catch (e) {
       message.error(e instanceof ExportError ? e.message : errorMessage(e, "Could not download."));
@@ -77,16 +129,21 @@ export function ExpensesPage() {
   }
 
   const columns: ColumnsType<Expense> = [
-    { title: "Date", width: 105, render: (_, r) => fmtDate(r.expense_date) },
-    { title: "Expense No", width: 140, render: (_, r) => <a onClick={() => setViewing(r.id)}>{r.expense_no}</a> },
-    { title: "Category", width: 200, render: (_, r) => [r.category.name, r.subcategory?.name].filter(Boolean).join(" / ") },
+    // Date Entered first (owner 2026-12-20): when the expense was recorded; Expense Date is the day it was incurred.
+    { title: "Date Entered", width: 140, dataIndex: "created_at", render: (_, r) => dayjs(r.created_at).format("DD-MM-YYYY HH:mm") },
+    { title: "Expense Date", width: 115, dataIndex: "expense_date", render: (_, r) => fmtDate(r.expense_date) },
+    { title: "Expense No", width: 140, dataIndex: "expense_no", render: (_, r) => <a onClick={() => setViewing(r.id)}>{r.expense_no}</a> },
+    { title: "Category", key: "category", width: 200, render: (_, r) => [r.category.name, r.subcategory?.name].filter(Boolean).join(" / ") },
     { title: "Paid To", width: 150, dataIndex: "paid_to" },
     { title: "Description", width: 220, dataIndex: "description", ellipsis: true },
     { title: "Bill No", dataIndex: "bill_no", width: 110 },
     { title: "Payment", dataIndex: "modes", width: 150 },
-    { title: "Amount", align: "right", width: 120, render: (_, r) => <b>{fmtMoney(r.amount)}</b> },
+    { title: "Amount", align: "right", width: 120, dataIndex: "amount", render: (_, r) => <b>{fmtMoney(r.amount)}</b> },
     { title: "", width: 34, render: (_, r) => (r.has_attachment ? <PaperClipOutlined title="Receipt attached" /> : null) },
-    { title: "Status", width: 100, render: (_, r) => <Tag color={STATUS_COLOR[r.status]}>{r.status === "active" ? "Active" : "Cancelled"}</Tag> },
+    { title: "Status", key: "status", width: 100, render: (_, r) => <Tag color={STATUS_COLOR[r.status]}>{r.status === "active" ? "Active" : "Cancelled"}</Tag> },
+    { title: "Entered By", width: 130, dataIndex: "created_by_name" },
+    { title: <ActionHeader />, key: "action", width: ACTION_COLUMN_WIDTH, align: "center", fixed: "left",
+      render: (_, r) => <RowActions items={rowActions(r)} /> },
   ];
   const t = data?.totals;
 
@@ -98,6 +155,10 @@ export function ExpensesPage() {
           <Dropdown menu={{ items: [{ key: "Page", label: "Download Page" }, { key: "All", label: "Download All" }],
             onClick: ({ key }) => download(key as "Page" | "All") }}>
             <Button icon={<DownloadOutlined />} loading={exporting}>Excel</Button>
+          </Dropdown>
+          <Dropdown menu={{ items: [{ key: "Page", label: "PDF of this page" }, { key: "All", label: "PDF of all rows" }],
+            onClick: ({ key }) => void pdf(key as "Page" | "All") }}>
+            <Button icon={<FilePdfOutlined />} loading={exporting}>PDF</Button>
           </Dropdown>
           {can("expense:create") && <Button type="primary" icon={<PlusOutlined />} onClick={() => setForm("new")}>Add Expense</Button>}
         </Space>
@@ -128,7 +189,7 @@ export function ExpensesPage() {
               options={[{ value: "active", label: "Active" }, { value: "cancelled", label: "Cancelled" }, { value: "", label: "All" }]} />
           </FilterField>
           <FilterField label="Search">
-            <Input allowClear placeholder="Expense No, Paid To, description, bill no" value={draft.search ?? ""}
+            <Input allowClear placeholder="Expense ID / No, Paid To, description, bill no" value={draft.search ?? ""}
               onChange={(e) => setDraft((d) => ({ ...d, search: e.target.value }))} />
           </FilterField>
         </FilterGrid>
@@ -143,21 +204,24 @@ export function ExpensesPage() {
         { label: "Amount", value: fmtMoney(t?.amount ?? "0"), tone: "emerald" },
         ...(t?.by_mode ?? []).map((m) => ({ label: m.mode, value: fmtMoney(m.amount) })),
       ]} />
-      <Table<Expense>
+      <ServerPagedTable<Expense>
         style={{ marginTop: 12 }}
         rowKey="id"
+        sort={sort} onSortChange={(s) => { setSort(s); setPage(1); }}
+        page={page} pageSize={pageSize} total={data?.total ?? 0}
+        onPageChange={(p, s) => { setPage(p); setPageSize(s); }} pageSizeOptions={PAGE_SIZES.map(String)}
+        showTotal={(n) => `${n} expense(s)`}
         size="small"
         loading={isFetching}
         columns={columns}
         dataSource={data?.items ?? []}
-        scroll={{ x: 1250 }}
+        scroll={{ x: 1450 }}
         onRow={(r) => ({ onDoubleClick: () => setViewing(r.id) })}
-        pagination={{ current: page, pageSize, total: data?.total ?? 0, showSizeChanger: true,
-          showTotal: (n) => `${n} expense(s)`, onChange: (p, s) => { setPage(p); setPageSize(s); } }}
       />
       {form && <ExpenseFormModal expense={form === "new" ? null : form} onClose={() => setForm(null)}
         onSaved={(id) => { setForm(null); setViewing(id); }} />}
       {viewing && <ExpenseDrawer id={viewing} onClose={() => setViewing(null)} onEdit={(e) => setForm(e)} />}
+      {cancelling && <CancelModal expense={cancelling} onClose={() => setCancelling(null)} />}
     </Card>
   );
 }
@@ -237,7 +301,7 @@ function ExpenseFormModal({ expense, onClose, onSaved }: {
       } : { expense_date: dayjs(), paid_to: "", bill_no: "", description: "" }}>
         <Row gutter={12}>
           <Col xs={24} sm={8}>
-            <Form.Item name="expense_date" label="Date" rules={[{ required: true, message: "Choose the date." }]}
+            <Form.Item name="expense_date" label="Expense Date" rules={[{ required: true, message: "Choose the date." }]}
               validateStatus={check.errors.expense_date ? "error" : undefined} help={check.errors.expense_date}>
               <DatePicker style={{ width: "100%" }} format="DD-MM-YYYY" disabledDate={(d) => d.isAfter(dayjs(), "day")} />
             </Form.Item>
@@ -248,8 +312,8 @@ function ExpenseFormModal({ expense, onClose, onSaved }: {
             </Form.Item>
           </Col>
           <Col xs={24} sm={8}>
-            <Form.Item name="subcategory_id" label="Subcategory">
-              <Select allowClear showSearch optionFilterProp="label" options={subOptions} disabled={!categoryId} />
+            <Form.Item name="subcategory_id" label="Subcategory" rules={[{ required: true, message: "Choose the subcategory." }]}>
+              <Select showSearch optionFilterProp="label" options={subOptions} disabled={!categoryId} />
             </Form.Item>
           </Col>
           <Col xs={24} sm={8}>
@@ -356,7 +420,7 @@ function ExpenseDrawer({ id, onClose, onEdit }: { id: number; onClose: () => voi
           {!active && <Alert type="warning" showIcon message={`Cancelled ${e.cancelled_at ? dayjs(e.cancelled_at).format("DD-MM-YYYY HH:mm") : ""}`}
             description={`Reason: ${e.cancel_reason}. A cancelled expense is kept as history and counts in no total.`} />}
           <Descriptions size="small" column={2} bordered>
-            <Descriptions.Item label="Date">{fmtDate(e.expense_date)}</Descriptions.Item>
+            <Descriptions.Item label="Expense Date">{fmtDate(e.expense_date)}</Descriptions.Item>
             <Descriptions.Item label="Amount"><b>{fmtMoney(e.amount)}</b></Descriptions.Item>
             <Descriptions.Item label="Category">{e.category.name}</Descriptions.Item>
             <Descriptions.Item label="Subcategory">{e.subcategory?.name ?? "—"}</Descriptions.Item>
@@ -408,7 +472,7 @@ function ExpenseDrawer({ id, onClose, onEdit }: { id: number; onClose: () => voi
 }
 
 const FIELD_LABEL: Record<string, string> = {
-  expense_date: "Date", category_id: "Category", subcategory_id: "Subcategory", amount: "Amount", paid_to: "Paid To",
+  expense_date: "Expense Date", category_id: "Category", subcategory_id: "Subcategory", amount: "Amount", paid_to: "Paid To",
   description: "Description", bill_no: "Bill No", payments: "Payment",
 };
 
@@ -424,7 +488,7 @@ function ChangeList({ before, after }: { before: Record<string, unknown>; after:
   );
 }
 
-function CancelModal({ expense, onClose }: { expense: ExpenseDetail; onClose: () => void }) {
+function CancelModal({ expense, onClose }: { expense: Pick<Expense, "id" | "version" | "expense_no" | "amount">; onClose: () => void }) {
   const { message } = App.useApp();
   const cancel = useCancelExpense();
   const [form] = Form.useForm<{ reason: string }>();

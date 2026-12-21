@@ -119,6 +119,9 @@ class ProductListRow(BaseModel):
     pcs: int
     pcs_rate: Decimal
     dealer: NameRef | None = None
+    # Set on a piece retagged from old silver (Old Silver Receipt): it has no dealer, and the screens show
+    # "Exchange" in place of one (owner 2026-12-20).
+    old_silver_line_id: int | None = None
     purchase_rate: Decimal
     gross_wt: Decimal
     less_wt: Decimal

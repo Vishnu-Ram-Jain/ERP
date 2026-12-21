@@ -1,12 +1,12 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { App, Button, Checkbox, Dropdown, Select, Tag, Typography } from "antd";
+import { App, Checkbox, Select, Tag, Typography } from "antd";
+import { RowActions } from "@/components/RowActions";
 import {
   DeleteOutlined,
   DollarOutlined,
   EditOutlined,
   EyeOutlined,
-  MoreOutlined,
   PlusOutlined,
   ShareAltOutlined,
 } from "@ant-design/icons";
@@ -107,9 +107,7 @@ export function CustomerListPage() {
             : []),
         ];
         return (
-          <Dropdown menu={{ items }} trigger={["click"]}>
-            <Button size="small" type="primary" ghost icon={<MoreOutlined />} />
-          </Dropdown>
+          <RowActions items={items} />
         );
       },
     },
@@ -120,7 +118,7 @@ export function CustomerListPage() {
     { key: "no_of_sales", title: "No of Sales", dataIndex: "no_of_sales", align: "right", excel: { kind: "int" } },
     { key: "sales_value", title: "Sales Value", align: "right", render: (r) => inr(r.sales_value), exportValue: (r) => String(r.sales_value), excel: { kind: "money" } },
     { key: "last_purchase_date", title: "Last Purchase", render: (r) => d(r.last_purchase_date), exportValue: (r) => d(r.last_purchase_date), excel: { kind: "date", value: (r) => r.last_purchase_date } },
-    { key: "last_visit_date", title: "Last Visit", render: (r) => d(r.last_visit_date), exportValue: (r) => d(r.last_visit_date), excel: { kind: "date", value: (r) => r.last_visit_date } },
+    { key: "last_visit_date", title: "Last Visit", sorter: false /* not recorded yet: always empty */, render: (r) => d(r.last_visit_date), exportValue: (r) => d(r.last_visit_date), excel: { kind: "date", value: (r) => r.last_visit_date } },
     { key: "txn_value", title: "Txn Value", align: "right", render: (r) => inr(r.txn_value), exportValue: (r) => String(r.txn_value), excel: { kind: "money" } },
     { key: "credit_value", title: "Credit Value", align: "right", render: (r) => inr(r.credit_value), exportValue: (r) => String(r.credit_value), excel: { kind: "money" } },
     { key: "debit_value", title: "Debit Value", align: "right", render: (r) => inr(r.debit_value), exportValue: (r) => String(r.debit_value), excel: { kind: "money" } },

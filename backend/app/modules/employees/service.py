@@ -82,6 +82,7 @@ async def list_employees(
         params,
         search_fields=["name", "code", "contact_number", "address"],
         filters=filters,
+        model=Employee,
         default_sort=Employee.name.asc(),
     )
     return await paginate(session, stmt, params.page, params.page_size)

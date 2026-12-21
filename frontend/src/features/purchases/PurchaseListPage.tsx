@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { App, Button, Dropdown, Segmented, Select, Space, Tag, Typography } from "antd";
+import { App, Segmented, Select, Space, Tag, Typography } from "antd";
+import { RowActions } from "@/components/RowActions";
 import {
-  CloseCircleOutlined, DeleteOutlined, EditOutlined, EyeOutlined, HistoryOutlined, LockOutlined,
-  MoreOutlined, PlusOutlined, SendOutlined,
+  CloseCircleOutlined, DeleteOutlined, EditOutlined, EyeOutlined, HistoryOutlined, LockOutlined, PlusOutlined, SendOutlined,
 } from "@ant-design/icons";
 import dayjs from "dayjs";
 import { DataTable, type DataColumn } from "@/components/DataTable";
@@ -124,7 +124,7 @@ export function PurchaseListPage() {
           ...(posted && can("purchase:cancel") ? [{ type: "divider" as const }, { key: "cancel", icon: <CloseCircleOutlined />, label: "Cancel Purchase", danger: true, onClick: () => confirmCancelPurchase({ modal, message }, cancel, row) }] : []),
           ...(draft && can("purchase:delete") ? [{ type: "divider" as const }, { key: "del", icon: <DeleteOutlined />, label: "Delete Draft", danger: true, onClick: () => confirmDelete(row) }] : []),
         ];
-        return <Dropdown menu={{ items }} trigger={["click"]}><Button size="small" type="primary" ghost icon={<MoreOutlined />} /></Dropdown>;
+        return <RowActions items={items} />;
       },
     },
     {

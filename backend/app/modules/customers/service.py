@@ -7,9 +7,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from app.audit.service import record_audit
-from app.common.list_query import ListParams, apply_list_query, paginate
+from app.common.list_query import ListParams, apply_list_query, name_of, paginate, user_name_of
 from app.common.dates import business_today
 from app.core.exceptions import ConflictError, NotFoundError
+from app.modules.customers import financials
 from app.modules.customers.code_gen import build_customer_code, next_customer_sequence
 from app.modules.customers.mobile import normalise_mobile
 from app.modules.customers.models import Customer
@@ -87,6 +88,11 @@ async def list_customers(
         params,
         search_fields=["name", "mobile", "email", "code"],
         filters=filters,
+        sorts={**financials.sort_expressions(Customer.id),
+               **{k: name_of(LookupItem, "label", getattr(Customer, f"{k}_id"))
+                  for k in ("crm_status", "enquiry_source", "referred_by", "religion")},
+               "created_by_name": user_name_of(Customer.created_by)},
+        model=Customer,
         default_sort=Customer.enroll_date.desc(),
         tiebreak=Customer.id,
     )

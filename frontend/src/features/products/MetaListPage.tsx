@@ -1,9 +1,10 @@
 import type { ReactNode } from "react";
-import { App, Button, Card, Dropdown, Table, Typography } from "antd";
+import { App, Card, Typography } from "antd";
+import { ACTION_COLUMN_WIDTH, ActionHeader, RowActions } from "@/components/RowActions";
+import { Table } from "@/components/SortableTable";
 import {
   DeleteOutlined,
   EditOutlined,
-  MoreOutlined,
   PlusOutlined,
 } from "@ant-design/icons";
 import type { ColumnsType } from "antd/es/table";
@@ -49,10 +50,11 @@ export function MetaListPage<T extends object>({
   const canManage = can("product_meta:manage");
 
   const actionColumn: ColumnsType<T>[number] = {
-    title: "Action",
+    title: <ActionHeader />,
     key: "action",
-    fixed: "right",
-    width: 90,
+    fixed: "left",
+    align: "center",
+    width: ACTION_COLUMN_WIDTH,
     render: (_v, row) => {
       const items = [
         onEdit && {
@@ -83,15 +85,13 @@ export function MetaListPage<T extends object>({
         },
       ].filter(Boolean);
       return (
-        <Dropdown menu={{ items: items as never }} trigger={["click"]}>
-          <Button size="small" type="primary" ghost icon={<MoreOutlined />} />
-        </Dropdown>
+        <RowActions items={items as never} />
       );
     },
   };
 
   const allColumns = (
-    canManage && (onEdit || onDelete) ? [...columns, actionColumn] : columns
+    canManage && (onEdit || onDelete) ? [actionColumn, ...columns] : columns
   ).map((c) => ({
     ...c,
     width: c.width ?? (typeof c.title === "string" ? estimateColWidth(c.title) : 120),

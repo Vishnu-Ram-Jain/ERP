@@ -6,8 +6,10 @@ import type { Direction } from "./settlementRules";
 
 /** A liability the dealer transaction can settle. Sale bills (Stage 5, ERP-DEV-042) are the
  * dealer's active sale bills with an amount due, and Purchase Return Notes what a return leaves
- * owed by the dealer: Debits settled only by a Receive. */
-export type Target = "opening" | "purchase" | "sale" | "purchase_return";
+ * owed by the dealer: Debits settled only by a Receive. A bill credit (``sale_credit``, owner
+ * 2026-12-19) is what a dealer sale bill left the dealer (money kept on a cancelled bill, an
+ * exchange excess kept as credit): a Credit settled only by a Pay. */
+export type Target = "opening" | "purchase" | "sale" | "purchase_return" | "sale_credit";
 
 export interface OutstandingRow {
   target: Target;

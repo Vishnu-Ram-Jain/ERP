@@ -11,6 +11,7 @@ from app.core.config import settings
 from app.core.database import AsyncSessionLocal
 from app.core.security import hash_password
 from app.modules.branches.models import Branch
+from app.modules.expenses.models import ExpenseCategory, ExpenseSubcategory
 from app.modules.lookups.models import LookupCategory, LookupItem
 from app.modules.metal_rates.models import Purity
 from app.modules.metal_standards.models import MetalStandard
@@ -83,6 +84,20 @@ TAXES: list[tuple[str, str, str]] = [
     ("IGST", "28", "Gift Articles_Others"), ("CGST", "1.5", "Sale"),
     ("IGST", "28", "Gift_Articles_Others"), ("SGST", "1.5", "Expense"),
     ("IGST", "18", "Accessories_Others"),
+]
+
+# Default expense categories and subcategories (owner 2026-12-20). Added only when missing (name, any case);
+# existing ones, including deactivated or deleted ones, are never changed.
+EXPENSE_CATEGORIES: list[tuple[str, list[str]]] = [
+    ("Establishment", ["Rent", "Electricity", "Water", "Internet"]),
+    ("Employee Expenses", ["Salary", "Incentive", "Staff Welfare"]),
+    ("Marketing", ["Advertising", "Social Media", "Printing"]),
+    ("Operational Expenses", ["Packaging", "Tagging", "Courier", "Stationery"]),
+    ("Maintenance", ["Equipment Repairs", "Shop Maintenance"]),
+    ("Professional Fees", ["Auditor", "Legal", "Consultancy"]),
+    ("IT Expenses", ["ERP", "Software Subscriptions", "Hosting"]),
+    ("Bank Charges", ["Transaction Charges", "Payment Gateway Charges"]),
+    ("Miscellaneous", ["Other Shop Expenses"]),
 ]
 
 # Product Sections (name, floor label). Floor resolved from the FLOOR lookup.
@@ -356,6 +371,24 @@ async def _seed_lookups(session) -> None:
     await session.flush()
 
 
+async def _seed_expense_categories(session) -> None:
+    cats = {c.name.casefold(): c for c in (await session.execute(select(ExpenseCategory))).scalars()}
+    subs = {(s.category_id, s.name.casefold())
+            for s in (await session.execute(select(ExpenseSubcategory))).scalars()}
+    for name, sub_names in EXPENSE_CATEGORIES:
+        cat = cats.get(name.casefold())
+        if cat is None:
+            cat = ExpenseCategory(name=name)
+            session.add(cat)
+            await session.flush()
+        elif cat.is_deleted or not cat.is_active:
+            continue
+        for sub in sub_names:
+            if (cat.id, sub.casefold()) not in subs:
+                session.add(ExpenseSubcategory(category_id=cat.id, name=sub))
+    await session.flush()
+
+
 async def seed() -> None:
     async with AsyncSessionLocal() as session:
         await _seed_permissions(session)
@@ -372,6 +405,7 @@ async def seed() -> None:
         await _seed_taxes(session)
         await _seed_sections(session)
         await _seed_hsn_codes(session, types)
+        await _seed_expense_categories(session)
         await session.commit()
     print("Seed complete.")
     print(

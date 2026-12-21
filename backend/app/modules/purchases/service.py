@@ -14,12 +14,12 @@ import dataclasses
 import datetime as dt
 from decimal import ROUND_HALF_EVEN, ROUND_HALF_UP, Decimal
 
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import case, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased, selectinload
 
 from app.audit.service import record_audit
-from app.common.list_query import ListParams, apply_list_query, ilike, paginate
+from app.common.list_query import ListParams, apply_list_query, ilike, name_of, paginate
 from app.common.locking import lock_row
 from app.common.money import money
 from app.core.config import settings
@@ -430,6 +430,36 @@ def _purchase_filter_clauses(f: PurchaseFilters | None, dealer_alias) -> list:
     return out
 
 
+def _list_sorts(dealer_alias) -> dict:
+    """Sort-only keys of the Purchase List columns that are not a purchase column (owner 2026-12-20):
+    a multi-line column sorts by its first value, as the list shows them in alphabetical order."""
+    from app.modules.lookups.models import LookupItem
+    from app.modules.product_categories.models import ProductCategory
+    from app.modules.product_sections.models import ProductSection
+    from app.modules.product_types.models import ProductType
+
+    def first(label, *joins):
+        q = select(func.min(label)).select_from(PurchaseItem)
+        for model, on in joins:
+            q = q.join(model, on)
+        return (q.where(PurchaseItem.purchase_id == Purchase.id, PurchaseItem.is_deleted.is_(False))
+                .correlate(Purchase).scalar_subquery())
+
+    line_rate = (select(func.max(PurchaseItem.rate_per_gram))
+                 .where(PurchaseItem.purchase_id == Purchase.id, PurchaseItem.is_deleted.is_(False),
+                        PurchaseItem.transaction_type != "piece")
+                 .correlate(Purchase).scalar_subquery())
+    floor = aliased(LookupItem)
+    return {
+        "contact": dealer_alias.contact_number,
+        "product_type": name_of(ProductType, "name", Purchase.product_type_id),
+        "metal_rate": case((Purchase.calc_version == 2, line_rate), else_=Purchase.current_rate),
+        "cat_sub": first(ProductCategory.name, (ProductCategory, ProductCategory.id == PurchaseItem.category_id)),
+        "floor_sec": first(floor.label, (ProductSection, ProductSection.id == PurchaseItem.section_id),
+                           (floor, floor.id == ProductSection.floor_id)),
+    }
+
+
 async def list_purchases(session: AsyncSession, params: ListParams, *, filters=None,
                          panel: PurchaseFilters | None = None):
     dealer_alias = aliased(Dealer)
@@ -455,6 +485,7 @@ async def list_purchases(session: AsyncSession, params: ListParams, *, filters=N
         # The search also finds a purchase by its earlier Receipt No (ERP-DEV-006).
         search_fields=["receipt_no", "original_receipt_no", "invoice_no"],
         filters=filters, default_sort=Purchase.transaction_date.desc(), tiebreak=Purchase.id,
+        sorts=_list_sorts(dealer_alias), model=Purchase,
     )
     result = await paginate(session, stmt, params.page, params.page_size)
     rows = [_to_list_row(p) for p in result.items]

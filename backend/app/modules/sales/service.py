@@ -23,14 +23,14 @@ import re
 from dataclasses import dataclass
 from decimal import Decimal
 
-from sqlalchemy import func, select, update
+from sqlalchemy import case, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit.service import record_audit
 from app.common import gstin as gstin_rules
 from app.common.dates import business_today
-from app.common.list_query import ListParams, apply_list_query, ilike, paginate
+from app.common.list_query import ListParams, apply_list_query, ilike, paginate, user_name_of
 from app.common.locking import lock_row
 from app.common.money import money
 from app.common.references import raise_field_errors
@@ -891,6 +891,19 @@ class SaleFilters:
         return out
 
 
+def _list_sorts(cost: bool) -> dict:
+    """Sort-only keys of the Sales List (owner 2026-12-20). Cost and markup sort only for holders of
+    sale:view_cost: the order would otherwise give them away."""
+    def items(*extra):
+        return (select(func.count()).select_from(SaleItem).where(SaleItem.sale_id == Sale.id, *extra)
+                .correlate(Sale).scalar_subquery())
+    return {
+        "items": case((Sale.status == ACTIVE, items(SaleItem.is_active.is_(True))), else_=items()),
+        "created_by_name": user_name_of(Sale.created_by),
+        **({} if cost else {"purchase_value": None, "markup": None}),
+    }
+
+
 async def list_sales(session: AsyncSession, params: ListParams, panel: SaleFilters, user: User):
     cost = can_view_cost(user)
     stmt = select(Sale).where(Sale.is_deleted.is_(False), *panel.clauses())
@@ -901,7 +914,7 @@ async def list_sales(session: AsyncSession, params: ListParams, panel: SaleFilte
                "status": Sale.status,
                "payment_status": Sale.payment_status, "delivery_status": Sale.delivery_status},
         params, search_fields=["bill_no", "party_name", "party_mobile"],
-        default_sort=Sale.bill_date.desc(), tiebreak=Sale.id)
+        default_sort=Sale.bill_date.desc(), tiebreak=Sale.id, sorts=_list_sorts(cost), model=Sale)
     result = await paginate(session, stmt, params.page, params.page_size)
     sales = list(result.items)
     counts = dict((await session.execute(

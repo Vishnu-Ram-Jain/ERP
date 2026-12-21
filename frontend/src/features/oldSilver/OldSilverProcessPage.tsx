@@ -1,6 +1,9 @@
 import { useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
-import { Alert, App, Button, Card, DatePicker, Form, Input, InputNumber, Modal, Segmented, Space, Table, Tabs, Tag, Typography } from "antd";
+import { Alert, App, Button, Card, DatePicker, Form, Input, InputNumber, Modal, Segmented, Space, Tabs, Tag, Typography } from "antd";
+import { ServerPagedTable, type SortState, Table, sortParams } from "@/components/SortableTable";
+import { ACTION_COLUMN_WIDTH, ActionHeader, RowActions } from "@/components/RowActions";
+import { CheckCircleOutlined, CloseCircleOutlined, EyeOutlined } from "@ant-design/icons";
 import type { ColumnsType } from "antd/es/table";
 import { errorMessage } from "@/core/api";
 import { useAuth } from "@/core/auth";
@@ -47,7 +50,8 @@ function ItemsTab() {
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(50);
   const [selected, setSelected] = useState<number[]>([]);
-  const { data, isFetching } = useExchangeItems(filters, page, pageSize);
+  const [sort, setSort] = useState<SortState | null>(null);
+  const { data, isFetching } = useExchangeItems({ ...filters, ...sortParams(sort) }, page, pageSize);
   const create = useCreateBatch();
   const keyRef = useRef<Record<string, string>>({});
 
@@ -69,16 +73,16 @@ function ItemsTab() {
 
   const totals = data?.totals;
   const columns: ColumnsType<ExchangeItem> = [
-    { title: "Bill Date", render: (_, r) => fmtDate(r.bill_date) },
-    { title: "Bill No", render: (_, r) => <Link to={`/sales/${r.sale_id}`}>{r.bill_no}</Link> },
+    { title: "Bill Date", key: "bill_date", render: (_, r) => fmtDate(r.bill_date) },
+    { title: "Bill No", key: "bill_no", render: (_, r) => <Link to={`/sales/${r.sale_id}`}>{r.bill_no}</Link> },
     { title: "Customer", dataIndex: "party_name" },
-    { title: "Category", render: (_, r) => [r.category_name, r.subcategory_name].filter(Boolean).join(" / ") || "—" },
-    { title: "Gross Wt", align: "right", render: (_, r) => g(r.gross_wt) },
+    { title: "Category", key: "category", render: (_, r) => [r.category_name, r.subcategory_name].filter(Boolean).join(" / ") || "—" },
+    { title: "Gross Wt", key: "gross_wt", align: "right", render: (_, r) => g(r.gross_wt) },
     { title: "Purity %", align: "right", dataIndex: "purity_pct" },
-    { title: "Pure Wt", align: "right", render: (_, r) => g(r.pure_wt) },
-    ...(data?.items.some((x) => x.value !== null) ? [{ title: "Value", align: "right" as const, render: (_: unknown, r: ExchangeItem) => fmtMoney(r.value) }] : []),
-    { title: "Status", render: (_, r) => <Tag color={STATUS_COLOR[r.process_status]}>{PROCESS_STATUS_LABEL[r.process_status]}</Tag> },
-    { title: "Process", render: (_, r) => (r.batch_no ? (r.batch_kind === "receipt"
+    { title: "Pure Wt", key: "pure_wt", align: "right", render: (_, r) => g(r.pure_wt) },
+    ...(data?.items.some((x) => x.value !== null) ? [{ title: "Value", key: "value", align: "right" as const, render: (_: unknown, r: ExchangeItem) => fmtMoney(r.value) }] : []),
+    { title: "Status", key: "status", render: (_, r) => <Tag color={STATUS_COLOR[r.process_status]}>{PROCESS_STATUS_LABEL[r.process_status]}</Tag> },
+    { title: "Process", key: "process", render: (_, r) => (r.batch_no ? (r.batch_kind === "receipt"
       ? <Link to={`/sales/old-silver-process/receipts/${r.batch_id}`}>{r.batch_no}</Link>
       : <Link to="/sales/old-silver-process?tab=melting">{r.batch_no}</Link>) : "—") },
   ];
@@ -112,10 +116,12 @@ function ItemsTab() {
           </Button>
         </Space>
       )}
-      <Table<ExchangeItem>
+      <ServerPagedTable<ExchangeItem>
         rowKey="id"
         size="small"
         loading={isFetching}
+        sort={sort} onSortChange={(s) => { setSort(s); setPage(1); }}
+        page={page} pageSize={pageSize} total={data?.total ?? 0} onPageChange={(p, s) => { setPage(p); setPageSize(s); }}
         columns={columns}
         dataSource={data?.items ?? []}
         rowSelection={canProcess ? {
@@ -123,8 +129,6 @@ function ItemsTab() {
           onChange: (keys) => setSelected(keys as number[]),
           getCheckboxProps: (r) => ({ disabled: r.process_status !== "awaiting" }),
         } : undefined}
-        pagination={{ current: page, pageSize, total: data?.total ?? 0, showSizeChanger: true,
-          onChange: (p, s) => { setPage(p); setPageSize(s); } }}
         summary={() => (filters.status && totals ? (
           <Table.Summary.Row>
             <Table.Summary.Cell index={0} colSpan={canProcess ? 5 : 4}><b>Total ({totals[filters.status].count})</b></Table.Summary.Cell>
@@ -144,51 +148,52 @@ function BatchesTab({ kind }: { kind: "melting" | "receipt" }) {
   const canProcess = can("old_silver:process");
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(50);
-  const { data, isFetching } = useBatches(kind, page, pageSize);
+  const [sort, setSort] = useState<SortState | null>(null);
+  const { data, isFetching } = useBatches(kind, page, pageSize, "", sortParams(sort));
   const [processing, setProcessing] = useState<Batch | null>(null);
   const [cancelling, setCancelling] = useState<Batch | null>(null);
 
   const columns: ColumnsType<Batch> = useMemo(() => [
-    { title: "Date", render: (_, r) => fmtDate(r.batch_date) },
-    { title: kind === "melting" ? "Melting No" : "Receipt No", render: (_, r) => (kind === "receipt"
+    { title: "Date", key: "batch_date", render: (_, r) => fmtDate(r.batch_date) },
+    { title: kind === "melting" ? "Melting No" : "Receipt No", key: "batch_no", render: (_, r) => (kind === "receipt"
       ? <Link to={`/sales/old-silver-process/receipts/${r.id}`}>{r.batch_no}</Link> : r.batch_no) },
     { title: "Items", align: "right", dataIndex: "item_count" },
-    { title: "Gross Wt", align: "right", render: (_, r) => g(r.gross_wt) },
-    { title: "Pure Wt (bills)", align: "right", render: (_, r) => g(r.pure_wt) },
+    { title: "Gross Wt", key: "gross_wt", align: "right", render: (_, r) => g(r.gross_wt) },
+    { title: "Pure Wt (bills)", key: "pure_wt", align: "right", render: (_, r) => g(r.pure_wt) },
     ...(kind === "melting" ? [
-      { title: "Recovered Pure", align: "right" as const, render: (_: unknown, r: Batch) => <b>{g(r.recovered_pure_wt)}</b> },
-      { title: "Melting %", align: "right" as const, render: (_: unknown, r: Batch) => r.melting_pct ?? "—" },
-      { title: "Loss", align: "right" as const, render: (_: unknown, r: Batch) => g(r.loss_wt) },
+      { title: "Recovered Pure", key: "recovered_pure_wt", align: "right" as const, render: (_: unknown, r: Batch) => <b>{g(r.recovered_pure_wt)}</b> },
+      { title: "Melting %", key: "melting_pct", align: "right" as const, render: (_: unknown, r: Batch) => r.melting_pct ?? "—" },
+      { title: "Loss", key: "loss_wt", align: "right" as const, render: (_: unknown, r: Batch) => g(r.loss_wt) },
     ] : [
       { title: "Tagged pieces", align: "right" as const, dataIndex: "tagged_count" },
     ]),
-    { title: "Status", render: (_, r) => <Tag color={BATCH_COLOR[r.status]}>{BATCH_STATUS_LABEL[r.status] ?? r.status}</Tag> },
+    { title: "Status", key: "status", render: (_, r) => <Tag color={BATCH_COLOR[r.status]}>{BATCH_STATUS_LABEL[r.status] ?? r.status}</Tag> },
     {
-      title: "Action",
+      title: <ActionHeader />, key: "action", width: ACTION_COLUMN_WIDTH, align: "center", fixed: "left",
       render: (_, r) => (
-        <Space size="small">
-          {kind === "receipt" && <Button size="small" onClick={() => navigate(`/sales/old-silver-process/receipts/${r.id}`)}>Open</Button>}
-          {canProcess && kind === "melting" && r.status === "pending" && (
-            <Button size="small" type="primary" onClick={() => setProcessing(r)}>Process</Button>
-          )}
-          {canProcess && r.status !== "cancelled" && (
-            <Button size="small" danger disabled={!r.can_cancel} title={r.cancel_blocker} onClick={() => setCancelling(r)}>Cancel</Button>
-          )}
-        </Space>
+        <RowActions items={[
+          ...(kind === "receipt" ? [{ key: "open", icon: <EyeOutlined />, label: "Open", onClick: () => navigate(`/sales/old-silver-process/receipts/${r.id}`) }] : []),
+          ...(canProcess && kind === "melting" && r.status === "pending"
+            ? [{ key: "process", icon: <CheckCircleOutlined />, label: "Process", onClick: () => setProcessing(r) }] : []),
+          ...(canProcess && r.status !== "cancelled" ? [{ type: "divider" as const }, {
+            key: "cancel", icon: <CloseCircleOutlined />, danger: true, disabled: !r.can_cancel,
+            label: r.can_cancel ? "Cancel" : <span title={r.cancel_blocker}>Cancel ({r.cancel_blocker})</span>,
+            onClick: () => setCancelling(r) }] : []),
+        ]} />
       ),
     },
   ], [kind, canProcess, navigate]);
 
   return (
     <>
-      <Table<Batch>
+      <ServerPagedTable<Batch>
         rowKey="id"
         size="small"
         loading={isFetching}
         columns={columns}
         dataSource={data?.items ?? []}
-        pagination={{ current: page, pageSize, total: data?.total ?? 0, showSizeChanger: true,
-          onChange: (p, s) => { setPage(p); setPageSize(s); } }}
+        sort={sort} onSortChange={(s) => { setSort(s); setPage(1); }}
+        page={page} pageSize={pageSize} total={data?.total ?? 0} onPageChange={(p, s) => { setPage(p); setPageSize(s); }}
       />
       {processing && <ProcessModal batch={processing} onClose={() => setProcessing(null)} />}
       {cancelling && <CancelModal batch={cancelling} onClose={() => setCancelling(null)} />}

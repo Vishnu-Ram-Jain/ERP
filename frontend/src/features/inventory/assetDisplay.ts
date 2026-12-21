@@ -50,3 +50,12 @@ export function purchaseRateText(p: PurchaseRateSource, formatNonTag: (v: string
   const d = purchaseRateDisplay(p);
   return d.unit ? `₹${twoDecimals(d.amount)} ${PURCHASE_RATE_UNIT_LABEL[d.unit]}` : formatNonTag(d.amount);
 }
+
+/** Shown in place of a dealer on a piece retagged from old silver taken in exchange (owner 2026-12-20);
+ *  the piece itself keeps no dealer. A returned shop piece (own-product exchange) goes back to stock as the
+ *  same piece and keeps its own dealer. Mirrors backend reports/stock.py. */
+export const EXCHANGE = "Exchange";
+
+export function dealerLabel(p: { dealer?: { name: string } | null; old_silver_line_id?: number | null }): string {
+  return p.dealer?.name || (p.old_silver_line_id ? EXCHANGE : "");
+}
