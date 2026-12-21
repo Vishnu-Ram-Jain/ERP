@@ -2,7 +2,8 @@
 
 Owner approval 2026-12-21: plan revision 4, decisions A to H; phases 1 to 8 (rules, module, schema, migration, settings,
 generation, printing, cancelling and editing); then, after the owner's manual test of those, **phase 9** (coupons on new
-sales bills). Phase 10 onwards (names on the saved bill and invoice, remaining permissions and audit, reports, release)
+sales bills) and **phase 10** (the coupon named on the saved bill and the invoice). Phase 11 onwards (remaining permissions and
+audit, reports, release)
 needs a separate owner approval.
 
 Code: `backend/app/modules/coupons/`, `frontend/src/features/coupons/`. Migrations `a7e2c9f4b1d6`, `d4b8f1c6a3e9` (phase 9).
@@ -16,7 +17,7 @@ Tests: `test_coupons.py` (format, design, lots, permissions), `test_coupons_prin
 | 1 | A coupon is a free promotional discount in ₹. It is not a sold voucher and has no weight / gram form | Owner |
 | 2 | On a bill it comes off **before GST**: 5,000 − 500 = 4,500 taxable, GST 3 % = 135, customer pays 4,635. Never a payment, never in the Day Book or payment totals | Accountant, confirmed by the owner 2026-12-21 (coupons only: ERP-DEV-050 and ERP-DEV-080 stay open) |
 | 3 | Cancelled coupons are kept as void records; nothing is deleted | Owner |
-| 4 | Entered in Sales → Payments, shown in Sales → Totals above the taxable value and on the invoice (invoice: phase 10) | Owner |
+| 4 | Entered in Sales → Payments, shown in Sales → Totals above the taxable value and on the invoice | Owner |
 | 5 | Usable only after a person confirms it was printed. A browser cannot prove that paper came out | Owner |
 | 6 | Refused when its amount is equal to or above the bill's Subtotal (before GST and old silver) | Owner |
 | 7 | One coupon per bill, never with another discount or Final Amount | Owner |
@@ -26,8 +27,7 @@ Tests: `test_coupons.py` (format, design, lots, permissions), `test_coupons_prin
 | 11 | A partial return does not restore it; the refund uses the discounted value; no claw-back below the minimum bill | Owner (E) |
 | 12 | Today **and** the bill date must be in the validity period | Owner (D) |
 
-**Existing Sales behaviour must not change.** Phase 9 touches only the Sales files of decision A (§5); decision B (the names
-on the saved bill and the invoice) is phase 10.
+**Existing Sales behaviour must not change.** Only the Sales files of decisions A and B are touched (§5).
 
 ### Accepted defaults (decision F)
 
@@ -86,7 +86,7 @@ when; a cancellation fills in its reversal once.
 Lock order: branch (new lot number) or lot, then coupons. Print, edit and cancel all lock the lot first.
 Audit: every action writes `audit_logs`; full codes are never written there.
 
-## 5. Use on a sales bill (phase 9)
+## 5. Use on a sales bill (phases 9 and 10)
 
 - **Entry**: Add Sale → Payments, the Coupon Code line. Apply asks `POST /api/coupons/check`; nothing is reserved. Totals
   shows "Less: Coupon". Typed payment amounts are never changed. Save waits while the coupon no longer fits the bill.
@@ -114,5 +114,13 @@ The Sales changes (decision A), all without effect on other bills:
 Bills whose discount mode is not "line" never read a coupon table; an ordinary line-discount bill costs one small read on
 cancellation, and on adding a discounted item.
 
-**Until phase 10** the saved bill and the invoice call the coupon a line discount. **Open for phase 11**: refused codes are
+Names (decision B, display only): "Less: Coupon SLV-…" replaces "Line discounts" on the new and the saved bill
+(`AddSalePage.tsx`, `SaleViewPage.tsx`) and "Less: Discount" on the invoice (`SalePrintPage.tsx`, `InvoiceDocument.tsx`). The
+code comes from `GET /api/coupons/by-bill/{sale_id}`, for whoever may see the bill, asked only for bills with line discounts.
+After a cancellation the coupon may work again, so only holders of `coupon:print` still see its whole code. If the code
+cannot be loaded, the invoice says "Discount" and the page warns (not printed). The item table and Edit Bill still say
+"line discount" for each share, as agreed. Reports count the coupon with the other discounts; the Day Book shows only the
+money received.
+
+**Open for phase 11**: refused codes are
 not recorded or limited (guessing is impractical: at least a million combinations for each code issued).
