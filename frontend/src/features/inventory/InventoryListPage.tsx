@@ -1,12 +1,13 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { App, Input, Segmented, Select, Space, Switch, Tag, Typography } from "antd";
+import { App, Button, Input, Segmented, Select, Space, Switch, Tag, Typography } from "antd";
 import { RowActions } from "@/components/RowActions";
 import {
   EditOutlined,
   DeleteOutlined,
   EyeOutlined,
   PlusOutlined,
+  PrinterOutlined,
 } from "@ant-design/icons";
 import dayjs from "dayjs";
 import { DataTable, type DataColumn } from "@/components/DataTable";
@@ -26,6 +27,7 @@ import {
 import { dealerLabel, purchaseRateDisplay, purchaseRateText } from "./assetDisplay";
 import { saleMcText } from "./tagRows";
 import { canEditAsset } from "./assetEdit";
+import { openTagPrintPreview } from "@/features/tagPrint/openPreview";
 import { purchaseValueText, salePriceText } from "./purchaseValue";
 
 /** A Non-Tag entry's Purchase Rate, formatted as this list always has. */
@@ -60,6 +62,10 @@ export function InventoryListPage() {
   const navigate = useNavigate();
   const { can } = useAuth();
   const { modal, message } = App.useApp();
+  // Tag printing (P5): the shared Tag Print Preview opens in a new tab, so this list keeps its
+  // filters, page and selection. The server classifies print vs reprint and checks every tag.
+  const canTagPrint = can("tag_print:print", "tag_print:reprint");
+  const [selectedIds, setSelectedIds] = useState<number[]>([]);
   // Filters, search, sort, page, page size and hidden columns survive opening an asset
   // and coming back (ERP-DEV-012/013).
   const list = useListState<InventoryFilters>("inventory", {
@@ -115,6 +121,7 @@ export function InventoryListPage() {
       render: (row) => {
         const items = [
           { key: "view", icon: <EyeOutlined />, label: "View Asset", onClick: () => navigate(`/products/products/inventory/${row.id}/view`) },
+          ...(canTagPrint && row.status === "in_stock" ? [{ key: "print_tag", icon: <PrinterOutlined />, label: "Print / Reprint Tag", onClick: () => openTagPrintPreview([row.id], "/products/products/inventory") }] : []),
           ...(can("inventory:update") && canEditAsset(row) ? [{ key: "edit", icon: <EditOutlined />, label: "Edit", onClick: () => navigate(`/products/products/inventory/${row.id}/edit`) }] : []),
           ...(can("inventory:delete") ? [{ type: "divider" as const }, { key: "del", icon: <DeleteOutlined />, label: "Void Tag", danger: true, onClick: () => confirmDelete(row) }] : []),
         ];
@@ -281,12 +288,26 @@ export function InventoryListPage() {
             <Switch size="small" checked={summaryOn} onChange={setSummaryOn} />
           </Space>
         }
+        rowSelection={canTagPrint ? {
+          selectedRowKeys: selectedIds,
+          preserveSelectedRowKeys: true,
+          onChange: (keys) => setSelectedIds(keys.map(Number)),
+          getCheckboxProps: (r: Product) => ({ disabled: r.status !== "in_stock", name: r.tag_number ?? undefined }),
+        } : undefined}
         rightToolbar={
-          can("inventory:create") && (
-            <GoldButton icon={<PlusOutlined />} onClick={() => navigate("/products/products/inventory/add")}>
-              Add Product
-            </GoldButton>
-          )
+          <Space>
+            {canTagPrint && selectedIds.length > 0 && (
+              <Button icon={<PrinterOutlined />} onClick={() => openTagPrintPreview(selectedIds, "/products/products/inventory")}>
+                Print Tags ({selectedIds.length})
+              </Button>
+            )}
+            {canTagPrint && selectedIds.length > 0 && <Button type="link" onClick={() => setSelectedIds([])}>Clear selection</Button>}
+            {can("inventory:create") && (
+              <GoldButton icon={<PlusOutlined />} onClick={() => navigate("/products/products/inventory/add")}>
+                Add Product
+              </GoldButton>
+            )}
+          </Space>
         }
       />
 

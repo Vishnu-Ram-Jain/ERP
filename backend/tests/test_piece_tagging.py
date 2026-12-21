@@ -11,6 +11,7 @@ from decimal import Decimal
 import pytest
 
 from app.modules.inventory import tagging
+from app.modules.inventory.numbering import is_valid_tag_number
 from tests.test_purchase_transaction_type import (
     _create, _ctx, _h, _post, _resubmit, gm_line, payload, piece_line,
 )
@@ -82,7 +83,9 @@ async def test_four_bangles_become_four_assets_and_the_purchase_stays_1000(clien
     created = t.json()["created"]
     tags = [x["tag_number"] for x in created]
     assert len(created) == 4 and len(set(tags)) == 4
-    assert all(tag.startswith("TTS-PC-") for tag in tags)
+    # 8-digit Tag Numbers from the shop-wide counter, consecutive within one request.
+    assert all(is_valid_tag_number(tag) for tag in tags)
+    assert [int(t[:7]) for t in tags] == list(range(int(tags[0][:7]), int(tags[0][:7]) + 4))
     assert all((x["transaction_type"], x["pcs_rate"]) == ("piece", "250.00") for x in created)
     assert (t.json()["line"]["tagged_qty"], t.json()["line"]["pending_qty"]) == (4, 0)
 
@@ -207,7 +210,7 @@ async def test_gm_line_keeps_the_weight_workflow(client, admin_token):
     assert body["warnings"] == []
     a = await _asset(client, h, body["created"][0]["tag_number"])
     assert (a["transaction_type"], a["gross_wt"], a["net_wt"], a["pure_wt"]) == ("gm", "4.000", "4.000", "3.700")
-    assert a["purity"] is not None and "-PC-" not in a["tag_number"]
+    assert a["purity"] is not None and is_valid_tag_number(a["tag_number"])
     assert (body["line"]["tagged_g_wt"], body["line"]["pending_g_wt"]) == ("10.000", "0.000")
 
 

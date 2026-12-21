@@ -46,6 +46,16 @@ from httpx import ASGITransport, AsyncClient  # noqa: E402
 
 from sqlalchemy.engine import make_url  # noqa: E402
 
+if _PG_TARGET is not None:
+    # Every test runs in its own event loop, and an asyncpg connection only works in the loop that
+    # opened it: never hand a pooled connection from one test to the next.
+    import functools
+
+    import sqlalchemy.ext.asyncio as _sa_asyncio
+    from sqlalchemy.pool import NullPool
+
+    _sa_asyncio.create_async_engine = functools.partial(_sa_asyncio.create_async_engine, poolclass=NullPool)
+
 from app.core.config import settings  # noqa: E402
 from app.core.database import Base, engine  # noqa: E402
 from app.main import app  # noqa: E402
@@ -61,6 +71,10 @@ if (
     or (_PG_TARGET is None and os.path.realpath(engine.url.database or "") == _BUSINESS_SQLITE)
 ):
     raise pytest.UsageError("The app is not configured with the test database; refusing to run.")
+
+# The tests start from the default Tag Printing settings, whatever the developer's backend/.env holds.
+settings.tag_print_owner_username = settings.tag_print_owner_passphrase_hash = ""
+settings.tag_print_require_p6 = False
 
 
 def pytest_report_header(config):
@@ -86,6 +100,12 @@ async def _prepare_db():
     await _metal_stock.ensure()
     yield
     await engine.dispose()
+
+
+@pytest.fixture
+def p6_required(monkeypatch):
+    """The whole P6 gate of Tag Printing. It is off by default (owner decision 2026-12-21)."""
+    monkeypatch.setattr(settings, "tag_print_require_p6", True)
 
 
 @pytest_asyncio.fixture

@@ -102,7 +102,7 @@ component, lookups (generic dropdown master data), pincode lookup (`geo`), priva
 - Purchase Invoice, Dealer Approved List.
 - Product Import, Non Sale, Orders, Repairs, Section Transfers, inter-branch transfers.
 - Old-ERP data migration (including importing dealer opening balances).
-- Tag printing (an earlier request discussed a TVS LP 46 NEO printer; nothing is implemented).
+- Tag Printing is built (2026-12-21) and not yet released to the shop: [tag-printing/CURRENT_STATUS.md](tag-printing/CURRENT_STATUS.md).
 - Messaging (e.g. "Send Today Quote Notification"), weighing-scale integration.
 - Production deployment (PostgreSQL, HTTPS, backups). The code supports PostgreSQL, but no deployment files exist.
 

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { App, Badge, Button, Checkbox, Dropdown, Input, Space, Table, Tooltip } from "antd";
+import type { TableProps } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { alignOf, formatCell, type PrintKind } from "@/core/printDocument";
 import { openPrintWindow } from "@/core/printWindow";
@@ -92,6 +93,8 @@ interface Props<T> {
   onHiddenColumnsChange?: (hidden: string[]) => void;
   /** Shown when there are no rows (default: a message that depends on the filters). */
   emptyText?: ReactNode;
+  /** Optional row checkboxes (antd `rowSelection`), e.g. to print tags for the selected rows. */
+  rowSelection?: TableProps<T>["rowSelection"];
 }
 
 /** Every column sorts on a header click (owner 2026-12-20) except S.No, Action and those marked
@@ -145,6 +148,7 @@ export function DataTable<T extends object>({
   hiddenColumns,
   onHiddenColumnsChange,
   emptyText,
+  rowSelection,
 }: Props<T>) {
   const paged = Boolean(pageSizes?.length);
   const { message } = App.useApp();
@@ -529,6 +533,7 @@ export function DataTable<T extends object>({
       <div ref={wrapRef}>
         <Table<T>
           rowKey={rowKey}
+          rowSelection={rowSelection}
           columns={antColumns}
           dataSource={rows}
           loading={paged ? loading : loading && query.page <= 1}

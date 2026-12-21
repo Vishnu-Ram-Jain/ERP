@@ -7,6 +7,7 @@ import { ACTION_COLUMN_WIDTH, ActionHeader, RowActions } from "@/components/RowA
 import { errorMessage } from "@/core/api";
 import { useAuth } from "@/core/auth";
 import { newIdempotencyKey } from "@/features/inventory/api";
+import { useAskToPrint } from "@/features/tagPrint/askToPrint";
 import { useCategoryOptions, useSections, useSubcategoryOptions } from "@/features/products/api";
 import { fmtDate, fmtMoney } from "@/features/sales/SalesListPage";
 import { type BatchLine, type TagPieceIn, useBatch, useCloseLine, useTagLine } from "./api";
@@ -102,6 +103,7 @@ interface Row { gross_wt: string; sale_mc: string; sale_price: string }
 
 function TagModal({ batchId, line, onClose }: { batchId: number; line: BatchLine; onClose: () => void }) {
   const { message } = App.useApp();
+  const askToPrint = useAskToPrint();
   const tag = useTagLine();
   const { data: cats } = useCategoryOptions();
   const { data: subs } = useSubcategoryOptions();
@@ -125,9 +127,10 @@ function TagModal({ batchId, line, onClose }: { batchId: number; line: BatchLine
       category_id: cat, subcategory_id: sub, section_id: section,
     }));
     try {
-      await tag.mutateAsync({ batchId, lineId: line.id, items, key: key.current });
+      const { created } = await tag.mutateAsync({ batchId, lineId: line.id, items, key: key.current });
       message.success(`${items.length} piece(s) tagged.`);
       onClose();
+      askToPrint(created, `/sales/old-silver-process/receipts/${batchId}`);
     } catch (e) {
       message.error(errorMessage(e, "Could not tag the pieces."));
     }

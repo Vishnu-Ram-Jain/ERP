@@ -16,6 +16,7 @@ from app.modules.lookups.models import LookupCategory, LookupItem
 from app.modules.metal_rates.models import Purity
 from app.modules.metal_standards.models import MetalStandard
 from app.modules.hsn_codes.models import HsnCode
+from app.modules.inventory.models import TAG_SERIAL_FIRST, TagNumberCounter
 from app.modules.product_categories.models import ProductCategory
 from app.modules.product_labels.models import ProductLabel
 from app.modules.product_sections.models import ProductSection
@@ -312,6 +313,15 @@ async def _seed_taxes(session) -> None:
     await session.flush()
 
 
+async def _seed_tag_number_counter(session) -> None:
+    """The single Tag Number counter row (migration b2df8b917e21 creates it on a migrated
+    database; a schema built from the models, as in the tests, gets it here). Never resets an
+    existing counter: an already-migrated or already-seeded database keeps its own value."""
+    if await session.get(TagNumberCounter, 1) is None:
+        session.add(TagNumberCounter(id=1, next_value=TAG_SERIAL_FIRST))
+        await session.flush()
+
+
 async def _seed_sections(session) -> None:
     if (await session.execute(select(ProductSection.id).limit(1))).first():
         return
@@ -405,6 +415,7 @@ async def seed() -> None:
         await _seed_taxes(session)
         await _seed_sections(session)
         await _seed_hsn_codes(session, types)
+        await _seed_tag_number_counter(session)
         await _seed_expense_categories(session)
         await session.commit()
     print("Seed complete.")

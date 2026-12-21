@@ -41,6 +41,7 @@ from app.modules.old_silver.router import router as old_silver_router
 from app.modules.expenses.router import router as expenses_router
 from app.modules.reports.router import router as reports_router
 from app.modules.print_settings.router import router as print_settings_router
+from app.modules.tag_print.router import router as tag_print_router
 from app.modules.sales.router import router as sales_router
 from app.modules.dashboard.router import router as dashboard_router
 from app.modules.taxes.router import router as taxes_router
@@ -101,4 +102,5 @@ app.include_router(shop_metal_router, prefix=settings.api_prefix)
 app.include_router(dealer_transactions_router, prefix=settings.api_prefix)
 app.include_router(sales_router, prefix=settings.api_prefix)
 app.include_router(print_settings_router, prefix=settings.api_prefix)
+app.include_router(tag_print_router, prefix=settings.api_prefix)
 app.include_router(dashboard_router, prefix=settings.api_prefix)

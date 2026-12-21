@@ -35,10 +35,9 @@ from app.common.money import money
 from app.common.references import Ref, validate_references
 from app.core.exceptions import AppError, ConflictError, NotFoundError, ValidationError
 from app.modules.branches.models import Branch
-from app.modules.inventory import charges, costing
+from app.modules.inventory import charges, costing, numbering
 from app.modules.inventory.models import Product
 from app.modules.inventory.schemas import TaggedItemOut
-from app.modules.inventory.service import build_tag_number
 from app.modules.inventory.tagging import _classification, validate_idempotency_key
 from app.modules.lookups.models import LookupCategory, LookupItem
 from app.modules.metal_rates.models import Purity
@@ -466,7 +465,7 @@ async def _purity(session: AsyncSession, product_type_id: int, pct: Decimal, whe
     match = next((r for r in rows if Decimal(r.value).quantize(_WT) == target), None)
     if match is None:
         raise ValidationError(f"{where}purity {target.normalize():f}% is not in the Purity master for this product type, "
-                              "so the piece can't get a valid Tag Number. Add it under Products → Meta Data → Purity.")
+                              "so the piece can't be tagged. Add it under Products → Meta Data → Purity.")
     return match
 
 
@@ -513,9 +512,11 @@ async def _tag(session: AsyncSession, batch_id: int, line_id: int, req: TagReq, 
     session.add(record)
     await session.flush()
 
+    # The shop-wide Tag Number counter, locked AFTER the receipt; a rollback gives the numbers back.
+    tags = await numbering.allocate(session, count)
     created: list[Product] = []
     today = business_today()
-    for item_in, (cat, sub, sec, purity_row) in zip(req.items, resolved):
+    for item_in, (cat, sub, sec, purity_row), tag in zip(req.items, resolved, tags):
         ptype = await session.get(ProductType, cat.product_type_id)
         pv = Decimal(purity_row.value)
         gross = w3(item_in.gross_wt)
@@ -526,7 +527,7 @@ async def _tag(session: AsyncSession, batch_id: int, line_id: int, req: TagReq, 
         sale_value = money(item_in.sale_price if item_in.sale_price is not None else item_in.piece_rate)
         p = Product(
             branch_id=branch_id, created_by=actor, updated_by=actor,
-            tag_number=f"__pending__os{ln.id}_{len(created)}_{dt.datetime.now().timestamp()}",
+            tag_number=tag,
             receipt_number=b.batch_no, purchase_item_id=None, old_silver_line_id=ln.id, transaction_type="gm",
             inward_date=today, name=sub.name or cat.name or "Item", product_type_id=cat.product_type_id,
             category_id=cat.id, subcategory_id=sub.id, purity_id=purity_row.id, section_id=sec.id,
@@ -547,7 +548,6 @@ async def _tag(session: AsyncSession, batch_id: int, line_id: int, req: TagReq, 
         )
         session.add(p)
         await session.flush()
-        p.tag_number = build_tag_number(cat, sub, purity_row, p.id)
         created.append(p)
     if ln.purity_id is None:
         ln.purity_id = resolved[0][3].id

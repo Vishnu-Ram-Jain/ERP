@@ -42,6 +42,15 @@ class Settings(BaseSettings):
     seed_admin_username: str = "admin"
     seed_admin_password: str = "admin123"
 
+    # Tag Printing: the owner's identity for owner decisions (app/modules/tag_print/owner.py). Blank = every
+    # owner decision is refused. The second value is an Argon2 hash, never the passphrase.
+    tag_print_owner_username: str = ""
+    tag_print_owner_passphrase_hash: str = ""
+    # Owner decision 2026-12-21: real inventory tags do not wait for the P6 printer acceptance. True brings back
+    # the whole P6 gate and its 20-label pilot (needed to carry out a formal P6). Confirmed tag measurements, a
+    # valid layout and text that fits are always required.
+    tag_print_require_p6: bool = False
+
     @property
     def is_sqlite(self) -> bool:
         return self.database_url.startswith("sqlite")

@@ -8,6 +8,7 @@ from decimal import Decimal
 
 from sqlalchemy import (
     Boolean,
+    CheckConstraint,
     Date,
     ForeignKey,
     Integer,
@@ -180,3 +181,31 @@ class TagRequestRecord(PKMixin, TimestampMixin, Base):
     request_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     # The TagResult returned for the original request (replayed verbatim).
     response: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+
+
+# Tag Numbers (owner-approved format, 2026-12-16): 8 digits = a 7-digit shop-wide serial plus
+# a Luhn check digit. The serial runs from 1000000 to 9999999; see inventory/numbering.py.
+TAG_SERIAL_FIRST = 1_000_000
+TAG_SERIAL_LAST = 9_999_999
+
+
+class TagNumberCounter(PKMixin, TimestampMixin, Base):
+    """The single shop-wide Tag Number counter (one row, id 1).
+
+    ``next_value`` is the next 7-digit serial to issue. It is read and advanced under its own
+    row lock in the SAME transaction that creates the pieces, so a rolled-back creation gives
+    its numbers back and two transactions never issue the same serial. It only ever moves
+    forward: numbers of voided pieces stay with them and are never issued again.
+    ``next_value`` = 10000000 means every serial has been issued.
+    """
+
+    __tablename__ = "tag_number_counter"
+    __table_args__ = (
+        CheckConstraint("id = 1", name="single_row"),
+        CheckConstraint(
+            f"next_value >= {TAG_SERIAL_FIRST} AND next_value <= {TAG_SERIAL_LAST + 1}",
+            name="next_value_range",
+        ),
+    )
+
+    next_value: Mapped[int] = mapped_column(Integer, nullable=False, default=TAG_SERIAL_FIRST)

@@ -18,6 +18,7 @@ from decimal import Decimal
 import pytest
 from sqlalchemy import text
 
+from app.modules.inventory.numbering import is_valid_tag_number
 from app.core.database import engine
 from app.modules.inventory.costing import allocate
 from tests.test_dealer_ledger import _dealer
@@ -210,7 +211,9 @@ async def test_receipt_tagging_uses_exact_allocation_and_blocks_cancel_and_retur
     assert values == allocate(value, D("10"), [D("3.333"), D("6.667")]) and sum(values) == value
     assert [i["process_status"] for i in await _items(client, h, [x])] == ["processed"]
     # The pieces have no purchase and no dealer; their receipt is the Old Silver Receipt.
-    tag = second["line"]["pieces"][0]["tag_number"]
+    tags = [p["tag_number"] for p in second["line"]["pieces"]]
+    assert len(set(tags)) == 2 and all(is_valid_tag_number(t) for t in tags)     # the shop-wide 8-digit counter
+    tag = tags[0]
     piece = (await client.get(f"/api/inventory/{second['line']['pieces'][0]['id']}", headers=h)).json()
     assert piece["receipt_number"] == rc["batch_no"] and piece.get("dealer_id") is None
     # The screens show "Exchange" in place of the dealer (owner 2026-12-20).

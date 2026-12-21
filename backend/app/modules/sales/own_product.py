@@ -30,6 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit.service import record_audit
 from app.common.money import money
+from app.modules.inventory import numbering
 from app.modules.inventory import service as inventory
 from app.modules.inventory.models import Product
 from app.modules.sales import pricing
@@ -68,7 +69,9 @@ async def find(session: AsyncSession, tag: str) -> tuple[Product | None, SaleIte
         return None, None, None, "Enter the Tag Number of the shop's piece."
     p = (await session.execute(select(Product).where(func.upper(Product.tag_number) == tag.upper())
                                .execution_options(populate_existing=True))).unique().scalar_one_or_none()
-    if p is None or p.is_deleted:
+    if p is None:
+        return None, None, None, numbering.lookup_miss_message(tag, f"No asset has the Tag Number {tag}.")
+    if p.is_deleted:
         return None, None, None, f"No asset has the Tag Number {tag}."
     if p.status == inventory.STATUS_IN_STOCK:
         return p, None, None, f"{p.tag_number} is in stock; only a piece that was sold can be taken back."
