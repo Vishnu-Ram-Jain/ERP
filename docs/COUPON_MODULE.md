@@ -5,7 +5,8 @@ schema, migration, settings, generation, printing, cancelling and editing). Phas
 invoice, reports) needs a separate owner approval. In phases 1 to 8 **no Sales file is touched**.
 
 Code: `backend/app/modules/coupons/`, `frontend/src/features/coupons/`. Migration `a7e2c9f4b1d6`.
-Tests: `test_coupons.py`, `test_coupons_migration.py`, `couponRules.test.ts`.
+Tests: `test_coupons.py` (format, design, lots, permissions), `test_coupons_printing.py` (printing, cancelling, editing), `test_coupons_schema.py`,
+`test_coupons_migration.py`, `couponRules.test.ts`.
 
 ## 1. Rules
 
