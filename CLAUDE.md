@@ -133,6 +133,7 @@ Workflow details: [docs/DEVELOPMENT_WORKFLOW.md](docs/DEVELOPMENT_WORKFLOW.md).
 | Old silver melting / retagging, Shop Metal Stock | [OLD_SILVER_PROCESS](docs/OLD_SILVER_PROCESS.md) |
 | Expenses, reports, Profit & Loss | [REPORTING_AND_EXPENSES](docs/REPORTING_AND_EXPENSES.md) |
 | Tag Printing | [tag-printing/CURRENT_STATUS](docs/tag-printing/CURRENT_STATUS.md) |
+| Coupon Code | [COUPON_MODULE](docs/COUPON_MODULE.md) |
 | Rates, purity | BUSINESS_RULES §10 |
 | Permissions, validation, auth | BUSINESS_RULES §11, [ARCHITECTURE](docs/ARCHITECTURE.md) |
 | Migration or schema | [DATABASE_AND_MIGRATIONS](docs/DATABASE_AND_MIGRATIONS.md) |
