@@ -72,10 +72,13 @@ async def rows(model, *where) -> list:
 
 
 async def everything() -> dict:
-    """How many rows the tables of a sale hold, and what is in stock: unchanged by anything refused."""
+    """How many rows the tables of a sale hold, and what is in stock: unchanged by anything refused. The record of the
+    refusal itself is the one thing that is added (test_refused_codes_are_recorded)."""
     async with AsyncSessionLocal() as s:
         out = {m.__tablename__: (await s.execute(select(func.count()).select_from(m))).scalar_one()
-               for m in (Sale, SaleItem, SalePayment, SaleEvent, CustomerLedgerEntry, CouponRedemption, AuditLog)}
+               for m in (Sale, SaleItem, SalePayment, SaleEvent, CustomerLedgerEntry, CouponRedemption)}
+        out["audit"] = (await s.execute(select(func.count()).select_from(AuditLog).where(
+            AuditLog.action != "coupon.refused"))).scalar_one()
         out["stock"] = sorted((await s.execute(select(Product.id).where(Product.status == "in_stock"))).scalars())
         return out
 
@@ -350,6 +353,89 @@ async def test_permissions(client, shop):
         assert (await redeem(client, h, shop.code, body)).status_code == (201 if allowed else 403)
 
 
+# ================================================================= what is recorded
+async def last_audit() -> int:
+    async with AsyncSessionLocal() as s:
+        return (await s.execute(select(func.max(AuditLog.id)))).scalar_one() or 0
+
+
+async def test_refused_codes_are_recorded(client, shop):
+    h = await _user(client, shop.h, ["coupon:redeem", "sale:create"])
+    me = (await client.get("/api/auth/me", headers=h)).json()["id"]
+    start, body = await last_audit(), bill(shop.customer, [shop.a, shop.b])
+
+    async def new() -> list[AuditLog]:
+        return await rows(AuditLog, AuditLog.id > start, AuditLog.action == "coupon.refused")
+    # A code nobody issued: who, when, why, and only its last two characters.
+    assert (await check(client, h, "slv 2222 2234")).status_code == 404
+    assert (await redeem(client, h, "SLV-2222-2234", body)).status_code == 404
+    one, two = await new()
+    assert one.after == two.after == {"code": "•" * 9 + "34", "reason": "No coupon has this code. Check the code and enter it again."}
+    assert (one.actor_user_id, one.entity_type, one.entity_id) == (me, "coupon", None) and one.created_at
+    # A coupon that exists but cannot be used is named by its lot and number.
+    unprinted = shop.coupons[2]
+    assert (await redeem(client, h, unprinted.code, body)).status_code == 409
+    log = (await new())[-1]
+    assert (log.entity_id, log.after) == (unprinted.id, {
+        "lot_no": shop.lot["lot_no"], "serial": 3, "reason": "This coupon was never confirmed as printed, so it cannot be used."})
+    # A bill the coupon does not fit, a refused payment and an accepted coupon are no refused codes.
+    assert (await check(client, h, shop.code, subtotal="400")).status_code == 422
+    assert (await redeem(client, h, shop.code, bill(shop.customer, [shop.a], b2b=True, buyer_gstin="36AABCU9603R1ZW"))).status_code == 422
+    assert (await redeem(client, h, shop.code, {**body, "payments": cash("9999")})).status_code == 422
+    assert (await check(client, h, shop.code)).status_code == 200
+    s = await redeem(client, h, shop.code, body)
+    assert s.status_code == 201 and len(await new()) == 3
+    # Used already: the attempt shows in the coupon's history, with the bill that used it.
+    assert (await check(client, h, shop.code)).status_code == 409
+    history = (await client.get(f"/api/coupons/{shop.coupons[0].id}/history", headers=shop.h)).json()
+    refused, = [x for x in history if x["what"] == "Refused on a bill"]
+    assert refused["note"] == f"This coupon was already used on bill {s.json()['bill_no']}. A coupon works once."
+    assert refused["by"] and refused["at"]
+
+
+async def test_every_action_is_recorded_without_the_code(client, shop):
+    """One coupon lot through everything a person can do to it: each action leaves its record, with who did it."""
+    h, start = shop.h, await last_audit()
+    me = (await client.get("/api/auth/me", headers=h)).json()["id"]
+    fmt = (await client.get("/api/coupons/format", headers=h)).json()
+    new = {k: fmt[k] for k in ("prefix", "random_length", "charset", "separator", "group_size")}
+    new["random_length"] = 9 if fmt["random_length"] != 9 else 10
+    if new["charset"] == "digits":
+        new["random_length"] = 11 if fmt["random_length"] != 11 else 12
+    r = await client.put("/api/coupons/format", headers=h, json={**new, "base_version": fmt["version"]})
+    assert r.status_code == 200, r.text
+    d = (await client.get("/api/coupons/design", headers=h)).json()
+    r = await client.put("/api/coupons/design", headers=h, json={"base_version": d["version"], "design": {
+        **d["design"], "terms": d["design"]["terms"] + "."}})
+    assert r.status_code == 200, r.text
+
+    lot = await cp.lot(client, h, 4)
+    await cp.printed(client, h, lot["id"], 2)                                     # request, handover, outcome
+    used_one, spoiled, *_ = await cp.stored(lot["id"])
+    s = await redeem(client, h, used_one.code, bill(shop.customer, [shop.a]))
+    assert s.status_code == 201, s.text
+    assert (await check(client, h, used_one.code)).status_code == 409
+    assert (await cancel(client, h, s.json()["id"], items_returned=True)).status_code == 200
+    terms = {k: v for k, v in cp.body(amount="600").items() if k != "quantity"}
+    for method, path, body in (
+            ("POST", f"/{spoiled.id}/cancel", {"reason": cp.REASON}),
+            ("PUT", f"/lots/{lot['id']}/note", {"note": "For the counter"}),
+            ("PUT", f"/lots/{lot['id']}/terms", {**terms, "base_version": 1, "expected_count": 2, "reason": cp.REASON}),
+            ("POST", f"/lots/{lot['id']}/cancel-remaining", {"expected_count": 2, "reason": cp.REASON})):
+        r = await client.request(method, f"/api/coupons{path}", headers=h, json=body)
+        assert r.status_code == 200, (path, r.text)
+
+    logs = await rows(AuditLog, AuditLog.id > start, AuditLog.action.like("coupon%"))
+    assert sorted(x.action for x in logs) == sorted([
+        "coupon_format.update", "coupon_design.update", "coupon_lot.generate", "coupon_print.request", "coupon_print.handover",
+        "coupon_print.outcome", "coupon.redeem", "coupon.refused", "coupon.use_reversed", "coupon.cancel", "coupon_lot.note",
+        "coupon_lot.terms", "coupon_lot.cancel_remaining"])
+    assert {x.actor_user_id for x in logs} == {me} and all(x.created_at for x in logs)
+    everything_said = " ".join(f"{x.before} {x.after}" for x in await rows(AuditLog, AuditLog.id > start))
+    for c in await cp.stored(lot["id"]):
+        assert c.code not in everything_said and c.code_key not in everything_said
+
+
 # ================================================================= once only
 async def test_two_employees_use_the_same_coupon_at_once(client, shop):
     codes = ["coupon:redeem", "sale:create", "sale:read"]
@@ -364,6 +450,8 @@ async def test_two_employees_use_the_same_coupon_at_once(client, shop):
     # The refused bill left nothing behind: its piece is still for sale, its customer owes nothing.
     piece, party = (shop.b, other) if won is a else (shop.a, shop.customer)
     assert await balance(client, shop.h, party) == 0
+    refused, = await cp.audit("coupon.refused", shop.coupons[0].id)               # the loser's attempt is on record
+    assert won.json()["bill_no"] in refused.after["reason"]
     assert (await save(client, shop.h, bill(party, [piece]))).status_code == 201
 
 

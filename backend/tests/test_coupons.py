@@ -11,8 +11,10 @@ from app.common.money import money
 from app.core.database import AsyncSessionLocal
 from app.modules.coupons import codes, lots
 from app.modules.coupons.models import Coupon, CouponFormatVersion, CouponLot, CouponLotTerms
+from app.modules.coupons.router import router
 from app.modules.coupons.schemas import CodeFormat
 from app.modules.print_settings.models import PrintSetting
+from app.rbac.models import Permission, Role
 from tests._coupons import (
     TODAY, UNTIL, URL, audit, body, count, counts, coupons, key, lot, post, printed, reload, stored,
 )
@@ -307,7 +309,11 @@ async def test_every_address_needs_its_permission(client, admin_token):
         ("POST", "/print-requests/999999/handover", {"page_token": "a" * 16}, {"coupon:print"}),
         ("POST", "/print-requests/999999/outcome", {"result": "none"}, {"coupon:print"}),
     ]
-    every = lot_codes | {"coupon_history:read", "coupon_settings:manage", "print_settings:manage"}
+    # No address is left out; those of a sales bill are tested in test_coupons_redemption.py.
+    on_bills = {("POST", "/check"), ("POST", "/bills"), ("GET", "/by-bill/{sale_id}")}
+    assert {(m, re.sub(r"\{\w+\}", "#", x.path.removeprefix("/coupons"))) for x in router.routes for m in x.methods} == {
+        (m, re.sub(r"\{\w+\}|\d+", "#", path)) for m, path in on_bills | {(m, path) for m, path, *_ in calls}}
+    every = lot_codes | {"coupon:redeem", "coupon_history:read", "coupon_settings:manage", "print_settings:manage"}
     nobody = await _user(client, h, ["sale:read", "sale:create"])
     for method, path, json_, allowed in calls:                                     # refused with every OTHER permission
         others = await _user(client, h, sorted(every - allowed))
@@ -316,6 +322,21 @@ async def test_every_address_needs_its_permission(client, admin_token):
             assert res.status_code == 403, (method, path, res.status_code)
         assert (await client.request(method, f"{URL}{path}", json=json_)).status_code == 401
     assert counts(await reload(client, h, r)) == (1, 0, 1, 0)                      # nothing got through
+
+
+async def test_nobody_but_the_admin_has_a_coupon_permission_at_first(client, admin_token):
+    """Decision H: nine permissions; employees get them one by one, by name, in the user access screen."""
+    h = _h(admin_token)
+    listed = {p["code"] for p in (await client.get("/api/rbac/permissions", headers=h)).json() if p["module"] == "coupons"}
+    assert listed == {f"coupon:{x}" for x in ("read", "generate", "print", "edit", "cancel", "cancel_printed", "redeem")} | {
+        "coupon_history:read", "coupon_settings:manage"}
+    async with AsyncSessionLocal() as s:
+        given = set((await s.execute(select(Permission.code).join(Role.permissions).where(Role.name == "Employee"))).scalars())
+    assert not listed & given
+    plain = await _user(client, h, [])
+    assert (await client.get(f"{URL}/lots", headers=plain)).status_code == 403
+    granted = await _user(client, h, ["coupon:read"])
+    assert (await client.get(f"{URL}/lots", headers=granted)).status_code == 200
 
 
 def test_amounts_are_rupees_only():

@@ -10,6 +10,7 @@ from sqlalchemy import and_, case, func, insert, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.audit.models import AuditLog
 from app.audit.service import record_audit
 from app.common.dates import business_today, business_tz
 from app.common.list_query import SortParams, ilike, order_for, user_name_of
@@ -31,6 +32,7 @@ from app.modules.sales.models import Sale
 from app.modules.sales.service import IdempotencyConflictError, branch_id, check_key, request_hash, user_names
 
 LOT, COUPON = "coupon_lot", "coupon"          # audit entity types
+REFUSED = "coupon.refused"                    # audit action: a code typed on a bill that could not be used
 MAX_KEY = 80
 NOT_OPENED, WAITING, CLOSED = "not_opened", "waiting", "closed"       # what became of a print request
 
@@ -369,6 +371,9 @@ async def history(session: AsyncSession, coupon_id: int) -> list[HistoryEntry]:
             seen.append((u.reversed_at, f"Bill {bill_no} cancelled: the use was reversed", u.reversed_by, u.reversal_reason))
     if c.cancelled_at:
         seen.append((c.cancelled_at, "Cancelled", c.cancelled_by, c.cancel_reason))
+    seen += [(a.created_at, "Refused on a bill", a.actor_user_id, a.after["reason"]) for a in (await session.execute(
+        select(AuditLog).where(AuditLog.action == REFUSED, AuditLog.entity_type == COUPON, AuditLog.entity_id == c.id)
+        .order_by(AuditLog.id))).scalars()]
     names = await user_names(session, {s[2] for s in seen})
     return [HistoryEntry(at=at, what=what, by=names.get(by, ""), note=note)
             for at, what, by, note in sorted(seen, key=lambda s: s[0])]

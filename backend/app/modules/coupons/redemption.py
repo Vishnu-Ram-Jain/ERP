@@ -8,7 +8,9 @@ Locks: the coupon's lot first (as print, edit and cancel do, so none of them can
 in their usual order. The database allows one open use per coupon as well.
 """
 import datetime as dt
+from collections.abc import Awaitable
 from decimal import Decimal
+from typing import TypeVar
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -20,7 +22,7 @@ from app.common.money import money
 from app.common.references import raise_field_errors
 from app.core.exceptions import ConflictError, NotFoundError, ValidationError
 from app.modules.coupons import codes
-from app.modules.coupons.lots import COUPON, locked_lot, now, used_on
+from app.modules.coupons.lots import COUPON, REFUSED, locked_lot, now, used_on
 from app.modules.coupons.models import PRINTED, Coupon, CouponLot, CouponLotTerms, CouponPrintItem, CouponRedemption
 from app.modules.coupons.schemas import CouponBill, CouponCheck, CouponOffer, CouponOnBill
 from app.modules.dealer_transactions.service import today_rate
@@ -32,8 +34,19 @@ from app.modules.sales.schemas import SaleCreate
 from app.rbac.models import User
 
 
+T = TypeVar("T")
+
+
 class _UsedMeanwhile(Exception):
     """The database refused a second open use of the coupon."""
+
+
+class _UnknownCode(NotFoundError):
+    """No coupon has the typed code."""
+
+
+class _Unusable(ConflictError):
+    """The coupon itself cannot be used, whatever the bill."""
 
 
 def _refuse(message: str) -> None:
@@ -41,7 +54,7 @@ def _refuse(message: str) -> None:
 
 
 def _already_used(bill_no: str) -> ConflictError:
-    return ConflictError(f"This coupon was already used on bill {bill_no}. A coupon works once.")
+    return _Unusable(f"This coupon was already used on bill {bill_no}. A coupon works once.")
 
 
 # ================================================================= rules
@@ -52,7 +65,7 @@ async def _find(session: AsyncSession, code: str) -> tuple[Coupon, CouponLotTerm
         .join(CouponLot, CouponLot.id == Coupon.lot_id).where(Coupon.code_key == key)
         .execution_options(populate_existing=True))).one_or_none() if key else None
     if row is None:
-        raise NotFoundError("No coupon has this code. Check the code and enter it again.")
+        raise _UnknownCode("No coupon has this code. Check the code and enter it again.")
     return tuple(row)
 
 
@@ -60,22 +73,22 @@ async def _check_coupon(session: AsyncSession, c: Coupon, t: CouponLotTerms, bil
     """Can this coupon be used today, on a bill of this date?"""
     today = business_today()
     if c.cancelled_at is not None:
-        raise ConflictError("This coupon was cancelled and cannot be used.")
+        raise _Unusable("This coupon was cancelled and cannot be used.")
     bill_no = (await used_on(session, [c.id])).get(c.id)
     if bill_no:
         raise _already_used(bill_no)
     if c.print_state != PRINTED:
-        raise ConflictError("This coupon was never confirmed as printed, so it cannot be used.")
+        raise _Unusable("This coupon was never confirmed as printed, so it cannot be used.")
     if (await session.execute(select(CouponPrintItem.id).where(
             CouponPrintItem.coupon_id == c.id, CouponPrintItem.result.is_(None)))).first():
-        raise ConflictError("This coupon is in a reprint nobody has answered yet. Say what came out of the printer first.")
+        raise _Unusable("This coupon is in a reprint nobody has answered yet. Say what came out of the printer first.")
     if today > t.valid_until:
-        raise ConflictError(f"This coupon expired on {t.valid_until:%d-%m-%Y}.")
+        raise _Unusable(f"This coupon expired on {t.valid_until:%d-%m-%Y}.")
     if today < t.valid_from:
-        raise ConflictError(f"This coupon is valid only from {t.valid_from:%d-%m-%Y}.")
+        raise _Unusable(f"This coupon is valid only from {t.valid_from:%d-%m-%Y}.")
     if not t.valid_from <= bill_date <= t.valid_until:
-        raise ConflictError(f"The bill date is outside the coupon's dates, {t.valid_from:%d-%m-%Y} to "
-                            f"{t.valid_until:%d-%m-%Y}.")
+        raise _Unusable(f"The bill date is outside the coupon's dates, {t.valid_from:%d-%m-%Y} to "
+                        f"{t.valid_until:%d-%m-%Y}.")
 
 
 def _check_bill(party_type: str, b2b: bool, discounted: bool) -> None:
@@ -95,8 +108,32 @@ def _check_subtotal(t: CouponLotTerms, subtotal: Decimal) -> None:
         _refuse(f"This coupon needs a Subtotal of at least {money(t.min_bill):,.2f}; this bill has {subtotal:,.2f}.")
 
 
-async def check(session: AsyncSession, body: CouponCheck) -> CouponOffer:
+async def _recorded(session: AsyncSession, code: str, actor: User, work: Awaitable[T]) -> T:
+    """Runs ``work``; a refusal because of the code or its coupon is recorded with the user and time, then passed on.
+    A refusal because of the bill (its amount, party or discount) says nothing about the code and is not recorded."""
+    actor_id = actor.id                      # read now: a rollback empties the loaded user
+    try:
+        return await work
+    except (_UnknownCode, _Unusable) as e:
+        await session.rollback()
+        key = codes.key_of(code)
+        found = (await session.execute(
+            select(Coupon.id, Coupon.serial, CouponLot.lot_no).join(CouponLot, CouponLot.id == Coupon.lot_id)
+            .where(Coupon.code_key == key))).first() if key else None
+        await record_audit(session, actor_user_id=actor_id, action=REFUSED, entity_type=COUPON,
+                           entity_id=found.id if found else None, after={
+                               **({"lot_no": found.lot_no, "serial": found.serial} if found else {"code": codes.masked(key)}),
+                               "reason": e.message})
+        await session.commit()
+        raise
+
+
+async def check(session: AsyncSession, body: CouponCheck, actor: User) -> CouponOffer:
     """The answer to Apply. Nothing is reserved: everything is checked again when the bill is saved."""
+    return await _recorded(session, body.code, actor, _check(session, body))
+
+
+async def _check(session: AsyncSession, body: CouponCheck) -> CouponOffer:
     _check_bill(body.party_type, body.b2b, body.discount_mode != D_NONE)
     c, t, _ = await _find(session, body.code)
     await _check_coupon(session, c, t, body.bill_date)
@@ -170,6 +207,11 @@ async def _saved_before(session: AsyncSession, c: Coupon, bill: SaleCreate, key:
 async def create_bill(session: AsyncSession, body: CouponBill, actor: User, *,
                       idempotency_key: str | None) -> tuple[int, bool]:
     """Save a new bill with a coupon once per idempotency key. Returns (sale id, replayed)."""
+    return await _recorded(session, body.code, actor, _create_bill(session, body, actor, idempotency_key=idempotency_key))
+
+
+async def _create_bill(session: AsyncSession, body: CouponBill, actor: User, *,
+                       idempotency_key: str | None) -> tuple[int, bool]:
     key, bill = sales.check_key(idempotency_key), body.bill
     _check_bill(bill.party_type, bill.b2b, bill.discount_mode != D_NONE or any(
         ln.discount_type is not None or ln.discount_value is not None for ln in bill.lines))

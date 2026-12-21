@@ -96,7 +96,7 @@ PERMISSION_CATALOG: list[tuple[str, str, str]] = [
     ("coupon:cancel", "coupons", "Cancel the remaining unprinted coupons of a lot (reason required)"),
     ("coupon:cancel_printed", "coupons", "Cancel a printed coupon (reason required)"),
     ("coupon:redeem", "coupons", "Use a coupon on a new sales bill (also needs sale:create)"),
-    ("coupon_history:read", "coupons", "View the history of a coupon"),
+    ("coupon_history:read", "coupons", "View the history of a coupon: its bills, customers and refused attempts"),
     ("coupon_settings:manage", "coupons", "Change the coupon code format"),
     # Master data
     ("lookup:manage", "masterdata", "Add / edit dropdown master data"),

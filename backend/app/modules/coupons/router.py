@@ -178,9 +178,9 @@ async def outcome(request_id: int, body: OutcomeIn, session: AsyncSession = Sess
 
 # ----------------------------------------------------------------- use on a bill
 @router.post("/check", response_model=CouponOffer, dependencies=[Depends(BILL)])
-async def check_coupon(body: CouponCheck, session: AsyncSession = Session, _: User = Depends(REDEEM)):
-    """Read-only: can this coupon be used on the bill on the screen?"""
-    return await redemption.check(session, body)
+async def check_coupon(body: CouponCheck, session: AsyncSession = Session, user: User = Depends(REDEEM)):
+    """Can this coupon be used on the bill on the screen? It changes nothing; a refused code is recorded."""
+    return await redemption.check(session, body, user)
 
 
 @router.get("/by-bill/{sale_id}", response_model=CouponOnBill | None)
