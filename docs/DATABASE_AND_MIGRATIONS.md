@@ -112,8 +112,17 @@ Earlier the same day it was migrated from `c9e5a1f3d7b2` to `b5d7f9a1c3e6`, on t
 c9e5a1f3d7b2 ──┬── a4c8e2f6b9d1 (purity, #9) ──────────────┬── f1a3c5e7b9d2 (merge) ──┬── b5d7f9a1c3e6 (merge, head)
                └── d2f7b4a9c1e6 (inventory cost, #10) ──┬──┘                          │
                                                       └── e3b9d5a7c2f4 (sales, #11) ──┘
-b5d7f9a1c3e6 ── c3e7a9d5f1b4 (dealer sale settlement) ── d8e2f4a6b1c3 (sales enhancements, head)
+b5d7f9a1c3e6 ── c3e7a9d5f1b4 (dealer sale settlement) ── d8e2f4a6b1c3 (sales enhancements)
+
+d8e2f4a6b1c3 ──┬── a9c4e6f8b2d5 (Purchase Return) ── e7b3d9f1a5c8 (Old Silver) ───────────────┬── c7a4e1d9f3b8 (merge)
+               └── b2df8b917e21 ── e7c3a9f1b5d2 ── a4d8c2e6f9b3 ── b8e3d1f5a2c7 ── c4f7a2e9d6b1 ┘   (Tag Printing)
+
+e7b3d9f1a5c8 ── c4f8a2e6d9b1 (Expenses, Reporting) ── b6d2e8f4a1c7 (dealer bill credit) ──┬── f3c6a9d2e7b4 (merge, head)
+c7a4e1d9f3b8 (Tag Printing merged) ───────────────────────────────────────────────────────┘
 ```
+
+Either side may be applied first. The owner's database is reported at `b6d2e8f4a1c7`, so `alembic upgrade head` adds the five Tag Printing
+migrations and the two merge revisions to it, and changes no existing row (tested on throw-away databases with made-up rows).
 
 Merge revisions were used instead of re-pointing `d2f7b4a9c1e6` because it could not be confirmed that no other
 developer database had applied it; no existing revision was changed. The migrations are independent (raw SQL,
@@ -153,6 +162,13 @@ separate tables and columns), so Alembic may run `a4c8e2f6b9d1` and `d2f7b4a9c1e
 | 27 | `d8e2f4a6b1c3` | **Sales enhancements** (ERP-DEV-067/068/070/075, owner 2026-12-12; applied to the owner's database 2026-12-12 after the release, backup `backend/backups/silvix-before-sales-enhancements-20261212-180105.db` (884,736 bytes, SHA-256 `f8ce3fb1c8ceda78a63e4ac02a8f4caaa63de24bb69d4e59f32d6d616b66f1cd`, integrity ok, restore-tested)). Additive (batch mode): `sales.employee_id` (nullable FK → `employees.id`, indexed) and `employee_name` (VARCHAR 120, default ''); `sale_items.silver_rate` (Numeric 12,2) and `pricing_purity` (Numeric 7,3), nullable, and `exchanged` (Boolean, default false); `uq_sale_items_active_product` recreated as `is_active = 1 AND exchanged = 0` (PG `is_active AND NOT exchanged`); `old_silver_items.own_product` (Boolean, default false), `product_id` (FK → `products.id`), `source_sale_item_id` (FK → `sale_items.id`), `source_value` (Numeric 14,2), indexes on both FKs; status check gains `restocked`; check `own_product_source` (own rows need all three, external rows none and never `restocked`); partial unique index `uq_old_silver_items_restocked_source` (`status = 'restocked'`). Existing rows unchanged (NULL / false / ''). **Downgrade is refused once any data saved under the new rules exists (own-product or `restocked` rows, exchanged lines, a bill with an Employee, a line with a saved Silver Rate or purity points, a bill-discount share); a downgrade would otherwise silently drop that history. Recovery from such a database = restore a backup taken before `d8e2f4a6b1c3`**; on a database with none of them it restores the previous schema |
 | 26 | `c3e7a9d5f1b4` | **Dealer sale settlement** (Sales Stage 5, ERP-DEV-042, owner 2026-12-12). Additive (batch mode): `sales.dealer_settled` (Numeric 14,2, NOT NULL, server default 0, check `dealer_settled >= 0`) and `dealer_transaction_allocations.sale_id` (nullable FK → `sales.id`, index `ix_dealer_transaction_allocations_sale_id`); the allocation checks are replaced: target `IN ('opening','purchase','sale')` and `target_matches_source` (opening: no source id; purchase: `purchase_id` only; sale: `sale_id` only). Existing rows unchanged (every existing allocation is opening or purchase with `sale_id` NULL; every bill starts at 0 settled). **Downgrade is refused** (`RuntimeError`) while any allocation has `target = 'sale'` or a `sale_id`: dropping them would lose settlements and leave dealer ledger entries without their link. Cancelling those transactions is not enough (their rows stay); a downgrade is only possible on a database that never settled a sale bill. Otherwise it restores the old checks and drops both columns |
 | 25 | `b5d7f9a1c3e6` | **Merge revision** (integration of PR #11, owner 2026-12-12). No schema or data change: `down_revision = (f1a3c5e7b9d2, e3b9d5a7c2f4)` joins the Sales core migration, which follows `d2f7b4a9c1e6`, with the merge `f1a3c5e7b9d2` into one head, for the same reason as 23 (existing revisions unchanged). Downgrade does nothing |
+| 32 | `b2df8b917e21` | **Tag Number counter** (Tag Printing, owner 2026-12-16; follows `d8e2f4a6b1c3`). Additive: the shop-wide counter of the 8-digit Tag Numbers; no existing number changes |
+| 33 | `e7c3a9f1b5d2` | **Tag Print Configuration versions** (Tag Printing P3). Additive, append-only |
+| 34 | `a4d8c2e6f9b3` | **Print requests and label log** (Tag Printing P4). Additive, append-only |
+| 35 | `b8e3d1f5a2c7` | **P0 / P6 records, guard row and request links** (Tag Printing P5). Additive: nine tables with protective triggers |
+| 36 | `c4f7a2e9d6b1` | **Print handovers and outcomes** (Tag Printing, owner 2026-12-20). Additive: two tables and two rules |
+| 37 | `c7a4e1d9f3b8` | **Merge revision** (owner 2026-12-21). No schema or data change: `down_revision = (e7b3d9f1a5c8, c4f7a2e9d6b1)` |
+| 38 | `f3c6a9d2e7b4` | **Merge revision** (owner 2026-12-21). No schema or data change: `down_revision = (b6d2e8f4a1c7, c7a4e1d9f3b8)` |
 
 Every model module must be imported in `backend/alembic/env.py`, or autogenerate will not see it (the ledger was added there).
 `env.py` uses `render_as_batch=True` (needed for SQLite ALTERs) and `compare_type=True`, and reads the URL from the app settings.

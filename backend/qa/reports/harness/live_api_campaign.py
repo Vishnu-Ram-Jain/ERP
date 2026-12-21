@@ -38,6 +38,17 @@ DB_PATH = os.path.join(BACKEND, "silvix.db")
 
 RUN = sys.argv[1]  # e.g. MANUAL-QA-AUTO-20261130-K7
 SFX = RUN.rsplit("-", 1)[-1].upper()  # short suffix used where names must be short
+
+
+def new_tag(t: str) -> bool:
+    """A Tag Number in the 2026-12-16 format: 8 digits, first not 0, last = Luhn check digit."""
+    if len(t) != 8 or not t.isascii() or not t.isdigit() or t[0] == "0":
+        return False
+    total = 0
+    for i, ch in enumerate(reversed(t)):
+        d = int(ch) * (2 if i % 2 else 1)
+        total += d - 9 if d > 9 else d
+    return total % 10 == 0
 TODAY = dt.date.today()
 STATE_FILE = os.path.join(EVID, f"live_state_{SFX}.json")
 RESULTS_FILE = os.path.join(EVID, f"live_api_results_{SFX}.json")
@@ -899,13 +910,12 @@ def section_piece_tagging(A, C, C2):
         ok = r.status_code == 201 and len(r.body["created"]) == 2 and r.body["line"]["pending_qty"] == 0 and r.body["line"]["tagged_qty"] == 4
         return ok, f"{short(r)}; created {[c['tag_number'] for c in r.body['created']]}; tagged {r.body['line']['tagged_qty']} pending {r.body['line']['pending_qty']}", f"key {k}"
 
-    @case("TAG-005", M, "Exactly 4 individual assets with unique Tag Numbers ([Sub]-PC-[Serial])", "after TAG-003/004",
-          "4 live products on the line; 4 distinct tags; each matches QB<run>-PC-NNNNNN")
+    @case("TAG-005", M, "Exactly 4 individual assets with unique Tag Numbers (8 digits + Luhn check digit)", "after TAG-003/004",
+          "4 live products on the line; 4 distinct tags; each a valid 8-digit Tag Number")
     def _():
         rows = qa("select tag_number from products where purchase_item_id=? and is_deleted=0", L)
         tags = [x[0] for x in rows]
-        import re
-        ok = len(tags) == 4 and len(set(tags)) == 4 and all(re.fullmatch(rf"QB{SFX}-PC-\d{{6}}", t) for t in tags)
+        ok = len(tags) == 4 and len(set(tags)) == 4 and all(new_tag(t) for t in tags)
         return ok, f"tags {tags}", f"DB products where purchase_item_id={L}"
 
     @case("TAG-006", M, "Every asset keeps Piece Rate 250, links to the row and receipt, has no weight/purity",
@@ -1063,12 +1073,11 @@ def section_gm_tagging(A, C):
     GA, GB, GC, GR = g["items"][0]["id"], g["items"][1]["id"], g["items"][2]["id"], g["receipt_no"]
 
     @case("GM-001", M, "Standard gm tagging: 2 pieces with different weights", f"gm line 3 pcs 30 g 92.5% ({GR})",
-          "201; 2 assets; net = gross; pure = gross x 0.925; purity master 92.5; tag QK<run>-925-NNNNNN; transaction_type gm")
+          "201; 2 assets; net = gross; pure = gross x 0.925; purity master 92.5; valid 8-digit tags; transaction_type gm")
     def _():
         r, k, _ = tag(C, GR, GA, items=[{"gross_wt": "10.000", "mc": "5", "mc_type": "/gm"}, {"gross_wt": "12.345"}])
-        import re
         rows = qa("select tag_number, gross_wt, net_wt, pure_wt, purity_id, transaction_type, net_mc from products where purchase_item_id=? order by id", GA)
-        ok = (r.status_code == 201 and len(rows) == 2 and all(re.fullmatch(rf"QK{SFX}-925-\d{{6}}", x[0]) for x in rows)
+        ok = (r.status_code == 201 and len(rows) == 2 and all(new_tag(x[0]) for x in rows)
               and D(rows[0][3]) == D("9.250") and D(rows[1][3]) == D("11.419") and rows[0][4] == 3 and rows[0][5] == "gm"
               and D(rows[0][6]) == D("50.00") and r.body["line"]["pending_qty"] == 1)
         return ok, f"{short(r)}; rows {[tuple(x) for x in rows]}; pending {r.body['line']['pending_qty']} pending_g {r.body['line']['pending_g_wt']}", f"key {k}"
@@ -1130,10 +1139,10 @@ def section_gm_tagging(A, C):
         return r.status_code == 422 and "at least one piece" in str(r.body), short(r), f"key {k}"
 
     @case("GM-009", M, "Mixed receipt: Piece row tagged by quantity in the same receipt", "row 3 Piece 2 @ 75",
-          "201; 2 piece assets (PC tags, rate 75); gm rows unaffected")
+          "201; 2 piece assets (valid 8-digit tags, rate 75); gm rows unaffected")
     def _():
         r, k, _ = tag(C, GR, GC, qty=2)
-        ok = r.status_code == 201 and all("-PC-" in c["tag_number"] and D(c["pcs_rate"]) == 75 for c in r.body["created"])
+        ok = r.status_code == 201 and all(new_tag(c["tag_number"]) and D(c["pcs_rate"]) == 75 for c in r.body["created"])
         return ok, f"{short(r)}; {[c['tag_number'] for c in r.body['created']]}", f"key {k}"
 
     @case("GM-010", M, "gm void releases its weight; retag within it", "gm line fully tagged (30.000 g)",

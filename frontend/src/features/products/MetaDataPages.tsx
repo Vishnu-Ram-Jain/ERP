@@ -310,7 +310,7 @@ export function SubcategoryPage() {
     { title: "Product Type", render: (_v, r) => r.product_type?.label ?? "—" },
     { title: "Min Discount", dataIndex: "min_discount" },
     { title: "Max Discount", dataIndex: "max_discount" },
-    { title: "Tag Prefix", dataIndex: "tag_prefix" },
+    { title: "Tag Prefix (legacy)", dataIndex: "tag_prefix" },
     { title: "Description", dataIndex: "description", render: (v) => v || "-" },
   ];
   return (

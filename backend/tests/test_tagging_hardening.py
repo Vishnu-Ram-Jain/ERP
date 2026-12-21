@@ -17,6 +17,7 @@ from sqlalchemy import text
 
 from app.core.database import engine
 from app.modules.inventory import tagging
+from app.modules.inventory.numbering import is_valid_tag_number
 from app.modules.purchases import lifecycle
 from tests._idem import new_key, tag_headers
 from tests._nontag import nontag_refs
@@ -439,7 +440,7 @@ async def test_legacy_line_is_tagged_by_weight_and_keeps_an_empty_type(client, a
     assert t.status_code == 201, t.text
     a = await _asset(client, h, t.json()["created"][0]["tag_number"])
     assert a["transaction_type"] is None and a["gross_wt"] == "3.000" and a["purity"] is not None
-    assert "-PC-" not in a["tag_number"]
+    assert is_valid_tag_number(a["tag_number"])
     legacy = (await client.get(f"/api/purchases/{p['id']}", headers=h)).json()
     r = await _amend(client, h, legacy, remark="unrelated")
     assert r.status_code == 200, r.text

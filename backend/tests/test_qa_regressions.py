@@ -7,6 +7,7 @@ import uuid
 
 import pytest
 
+from app.modules.inventory.numbering import is_valid_tag_number
 from tests._required import dealer_required
 from tests._idem import tag_headers
 from tests._nontag import nontag_refs
@@ -88,7 +89,7 @@ async def test_tagging_classification_comes_from_purchase_line(client, admin_tok
         assert (prod.category_id, prod.subcategory_id) == (c["cat_a"], c["sub_a"])
         assert prod.product_type_id == c["types"]["Silver"]
         assert prod.section_id == (c["sections"][0] if c["sections"] else None)
-        assert prod.purity_id != p70 and prod.tag_number.startswith("RGA-925-")
+        assert prod.purity_id != p70 and is_valid_tag_number(prod.tag_number)
 
 
 async def test_tagging_rejects_line_purity_missing_from_master(client, admin_token):
@@ -232,8 +233,13 @@ async def test_voided_tag_is_traceable_read_only_and_never_reused(client, admin_
     retag = (await client.post("/api/inventory/tag", headers=tag_headers(h), json=_tag_body(
         p, [{"gross_wt": "5", "sale_mc": "10"}]))).json()["created"][0]
     assert retag["tag_number"] != tag
+    # A direct entry cannot choose a Tag Number at all (the counter issues every number).
     dup = await client.post("/api/inventory", headers=h, json={**await nontag_refs(client, h), "name": "Reuse", "gross_wt": "1", "tag_number": tag})
-    assert dup.status_code == 409
+    assert dup.status_code == 422 and "tag_number" in dup.json()["details"]["field_errors"], dup.text
+    fresh = await client.post("/api/inventory", headers=h, json={**await nontag_refs(client, h), "name": "Reuse", "gross_wt": "1"})
+    assert fresh.status_code == 201 and fresh.json()["tag_number"] not in (tag, retag["tag_number"]), fresh.text
+    kept = (await client.get(f"/api/inventory/asset/{tag}", headers=h)).json()
+    assert (kept["id"], kept["tag_number"], kept["status"]) == (victim["id"], tag, "voided")
 
     # A voided piece does not block cancelling the purchase, and stays voided after it.
     r = await client.post(f"/api/purchases/{p['id']}/cancel", headers=h, json={"reason": "Dealer took goods back"})

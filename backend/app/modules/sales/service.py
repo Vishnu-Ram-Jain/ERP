@@ -43,6 +43,7 @@ from app.modules.dealer_transactions.service import today_rate
 from app.modules.dealers import ledger as dledger
 from app.modules.dealers.models import Dealer
 from app.modules.hsn_codes.models import HsnCode
+from app.modules.inventory import numbering
 from app.modules.inventory import service as inventory
 from app.modules.inventory.models import Product
 from app.modules.print_settings import service as print_settings
@@ -258,7 +259,8 @@ async def _active_bill_of(session: AsyncSession, product_id: int) -> str | None:
 async def not_sellable_reason(session: AsyncSession, p: Product | None, tag: str = "") -> str | None:
     """Why a piece cannot be sold, or None when it can."""
     if p is None:
-        return f"No asset has the Tag Number {tag}."
+        # After the exact lookup: an 8-digit number with a wrong check digit was probably mistyped.
+        return numbering.lookup_miss_message(tag, f"No asset has the Tag Number {tag}.")
     if p.status == inventory.STATUS_VOIDED:
         return f"{p.tag_number} was voided and cannot be sold."
     if p.status == inventory.STATUS_REVERSED:

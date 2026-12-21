@@ -1,6 +1,5 @@
 """Inventory (product item) business logic."""
 import datetime as dt
-import re
 from decimal import Decimal
 
 from sqlalchemy import func, or_, select
@@ -16,7 +15,7 @@ from app.common.references import Ref, raise_field_errors, reference_errors
 from app.core.exceptions import ConflictError, NotFoundError, ValidationError
 from app.modules.dealers.models import Dealer
 from app.modules.lookups.models import LookupCategory, LookupItem
-from app.modules.inventory import charges
+from app.modules.inventory import charges, numbering
 from app.modules.inventory.models import Product
 from app.modules.inventory.schemas import (
     InventorySummary,
@@ -31,32 +30,6 @@ from app.modules.product_subcategories.models import ProductSubcategory
 from app.modules.product_types.models import ProductType
 from app.rbac.models import User
 
-
-def build_tag_number(cat, sub, purity_row, serial: int, *, purity_code: str | None = None) -> str:
-    """Configurable Tag Number: [Category]-[Purity]-[Serial]. Uniqueness is
-    guaranteed by the global serial (the product's own id) plus the DB unique
-    constraint on products.tag_number. ``purity_code`` replaces the purity segment
-    for pieces that have no purity (piece-priced items use "PC")."""
-    if sub and getattr(sub, "tag_prefix", ""):
-        prefix = re.sub(r"\W", "", sub.tag_prefix).upper()
-    elif sub and getattr(sub, "short_code", ""):
-        prefix = re.sub(r"\W", "", sub.short_code).upper()
-    elif cat:
-        prefix = (re.sub(r"\W", "", cat.name)[:4] or "ITM").upper()
-    else:
-        prefix = "ITM"
-    if purity_code:
-        pcode = purity_code
-    else:
-        pcode = re.sub(r"\W", "", purity_row.label) if (purity_row and purity_row.label) else "NA"
-    return f"{prefix}-{pcode}-{serial:06d}"
-
-
-async def _auto_tag(session: AsyncSession, product: Product) -> str:
-    cat = await session.get(ProductCategory, product.category_id) if product.category_id else None
-    sub = await session.get(ProductSubcategory, product.subcategory_id) if product.subcategory_id else None
-    pur = await session.get(Purity, product.purity_id) if product.purity_id else None
-    return build_tag_number(cat, sub, pur, product.id)
 
 _SCALAR = [
     "tag_number", "rfid_tag_number", "huid", "receipt_number", "inward_date", "name",
@@ -287,7 +260,13 @@ async def get_by_tag(session: AsyncSession, tag_number: str) -> Product:
         )
     ).scalar_one_or_none()
     if p is None:
-        raise NotFoundError(f"No inventory item found for Tag '{tag_number}'")
+        not_found = f"No inventory item found for Tag '{tag_number}'"
+        # Only when NO record carries the number (not even a hidden one) is an 8-digit number
+        # with a wrong check digit reported as probably mistyped. Historical Tag Numbers are
+        # never checked against the new format.
+        hidden = (await session.execute(select(Product.id).where(
+            func.lower(Product.tag_number) == tag_number.strip().lower()).limit(1))).first()
+        raise NotFoundError(not_found if hidden else numbering.lookup_miss_message(tag_number, not_found))
     return p
 
 
@@ -408,16 +387,6 @@ async def get_product(
     return p
 
 
-async def _check_tag_unique(session, tag: str, exclude_id: int | None = None) -> None:
-    stmt = select(Product.id).where(
-        func.lower(Product.tag_number) == tag.lower()  # voided tags are never reused
-    )
-    if exclude_id is not None:
-        stmt = stmt.where(Product.id != exclude_id)
-    if (await session.execute(stmt)).scalar_one_or_none() is not None:
-        raise ConflictError(f"Tag number '{tag}' is already in use")
-
-
 async def create_product(
     session: AsyncSession, data: ProductCreate, actor_user_id: int, branch_id: int
 ) -> Product:
@@ -429,17 +398,21 @@ async def create_product(
             "Purchase ID cannot be entered on a direct entry. Items received on a "
             "purchase must be tagged from that purchase (Products → Add)."
         )
+    if (data.tag_number or "").strip():
+        # The Tag Number always comes from the shop-wide counter (inventory/numbering.py).
+        raise ValidationError(
+            "Tag Number cannot be entered: it is generated automatically when the item is saved.",
+            details={"field_errors": {"tag_number": "Tag Number is generated automatically; leave it out."}},
+        )
     await validate_non_tag_entry(session, data)
     # H/M is no longer entered on any new asset (owner 2026-12-12, decision G; direct entry
     # made consistent with tagging on 2026-12-12): values an earlier client sends are
     # ignored and the piece stores 0. Existing assets keep their stored H/M.
     data = data.model_copy(update={"hm_charge": Decimal("0"), "hm_tax_pct": Decimal("0")})
-    tag = (data.tag_number or "").strip()
-    if tag:
-        await _check_tag_unique(session, tag)
     computed = await _compute(session, data)
     scalars = {f: getattr(data, f) for f in _SCALAR}
-    scalars["tag_number"] = tag or f"__pending__{dt.datetime.now().timestamp()}"
+    # Issued last, after every check, in this transaction (a failure gives the number back).
+    (scalars["tag_number"],) = await numbering.allocate(session, 1)
     if not (scalars.get("name") or "").strip():
         scalars["name"] = "Item"  # name is optional in the UI; a placeholder keeps the row valid
     product = Product(
@@ -454,8 +427,6 @@ async def create_product(
     )
     session.add(product)
     await session.flush()
-    if not tag:
-        product.tag_number = await _auto_tag(session, product)
     await record_audit(
         session, actor_user_id=actor_user_id, action="create",
         entity_type="product", entity_id=product.id,
