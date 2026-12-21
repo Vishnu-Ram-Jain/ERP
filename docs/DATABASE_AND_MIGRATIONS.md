@@ -117,7 +117,7 @@ b5d7f9a1c3e6 ── c3e7a9d5f1b4 (dealer sale settlement) ── d8e2f4a6b1c3 (s
 d8e2f4a6b1c3 ──┬── a9c4e6f8b2d5 (Purchase Return) ── e7b3d9f1a5c8 (Old Silver) ───────────────┬── c7a4e1d9f3b8 (merge)
                └── b2df8b917e21 ── e7c3a9f1b5d2 ── a4d8c2e6f9b3 ── b8e3d1f5a2c7 ── c4f7a2e9d6b1 ┘   (Tag Printing)
 
-e7b3d9f1a5c8 ── c4f8a2e6d9b1 (Expenses, Reporting) ── b6d2e8f4a1c7 (dealer bill credit) ──┬── f3c6a9d2e7b4 (merge) ── a7e2c9f4b1d6 (Coupon Code, head)
+e7b3d9f1a5c8 ── c4f8a2e6d9b1 (Expenses, Reporting) ── b6d2e8f4a1c7 (dealer bill credit) ──┬── f3c6a9d2e7b4 (merge) ── a7e2c9f4b1d6 (Coupon Code) ── d4b8f1c6a3e9 (coupon use, head)
 c7a4e1d9f3b8 (Tag Printing merged) ───────────────────────────────────────────────────────┘
 ```
 
@@ -170,6 +170,7 @@ separate tables and columns), so Alembic may run `a4c8e2f6b9d1` and `d2f7b4a9c1e
 | 37 | `c7a4e1d9f3b8` | **Merge revision** (owner 2026-12-21). No schema or data change: `down_revision = (e7b3d9f1a5c8, c4f7a2e9d6b1)` |
 | 38 | `f3c6a9d2e7b4` | **Merge revision** (owner 2026-12-21). No schema or data change: `down_revision = (b6d2e8f4a1c7, c7a4e1d9f3b8)` |
 | 39 | `a7e2c9f4b1d6` | **Coupon Code** (ERP-DEV-093, additive). Six new tables: `coupon_format_versions`, `coupon_lots`, `coupon_lot_terms`, `coupons`, `coupon_print_requests`, `coupon_print_items`, with triggers that refuse deleting rows or changing issued codes, saved terms and recorded answers. No existing table changes. The downgrade is refused once a code format or a lot exists. Applied to test databases only |
+| 40 | `d4b8f1c6a3e9` | **Coupon use on sales bills** (ERP-DEV-093 phase 9, additive). One new table, `coupon_redemptions`: one open use per coupon and per bill (partial unique indexes); triggers refuse deleting a use or changing anything but its one reversal. No existing table changes. The downgrade is refused once a coupon was used. Applied to test databases only |
 
 Every model module must be imported in `backend/alembic/env.py`, or autogenerate will not see it (the ledger was added there).
 `env.py` uses `render_as_batch=True` (needed for SQLite ALTERs) and `compare_type=True`, and reads the URL from the app settings.
