@@ -22,7 +22,7 @@ from app.core.exceptions import ConflictError, NotFoundError, ValidationError
 from app.modules.coupons import codes
 from app.modules.coupons.lots import COUPON, locked_lot, now, used_on
 from app.modules.coupons.models import PRINTED, Coupon, CouponLot, CouponLotTerms, CouponPrintItem, CouponRedemption
-from app.modules.coupons.schemas import CouponBill, CouponCheck, CouponOffer
+from app.modules.coupons.schemas import CouponBill, CouponCheck, CouponOffer, CouponOnBill
 from app.modules.dealer_transactions.service import today_rate
 from app.modules.inventory.models import Product
 from app.modules.sales import pricing
@@ -103,6 +103,17 @@ async def check(session: AsyncSession, body: CouponCheck) -> CouponOffer:
     _check_subtotal(t, body.subtotal)
     return CouponOffer(code=c.code, amount=money(t.amount), min_bill=t.min_bill, valid_from=t.valid_from,
                        valid_until=t.valid_until, description=t.description)
+
+
+async def on_saved_bill(session: AsyncSession, sale_id: int, *, full_codes: bool) -> CouponOnBill | None:
+    """The coupon a bill was saved with, also after its cancellation. The code of a used coupon opens nothing, so whoever
+    may see the bill sees it; after a cancellation it may work again, so it is hidden as in the lists."""
+    row = (await session.execute(
+        select(Coupon.code, CouponRedemption.reversed_at).join(Coupon, Coupon.id == CouponRedemption.coupon_id)
+        .where(CouponRedemption.sale_id == sale_id).order_by(CouponRedemption.id.desc()))).first()
+    if row is None:
+        return None
+    return CouponOnBill(code=row.code if full_codes or row.reversed_at is None else codes.masked(row.code))
 
 
 # ================================================================= saving a bill with a coupon

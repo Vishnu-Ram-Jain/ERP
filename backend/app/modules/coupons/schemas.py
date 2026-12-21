@@ -312,6 +312,11 @@ class CouponOffer(BaseModel):
     description: str
 
 
+class CouponOnBill(BaseModel):
+    """What the saved bill and its invoice name the coupon."""
+    code: str
+
+
 class CouponBill(_In):
     """A new bill as Sales takes it, without any discount, and the coupon."""
     code: str = Field(min_length=1, max_length=40)

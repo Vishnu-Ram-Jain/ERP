@@ -1,4 +1,5 @@
-"""Coupon Code endpoints (ERP-DEV-093). Codes are sent whole only to holders of ``coupon:print``."""
+"""Coupon Code endpoints (ERP-DEV-093). Codes are sent whole only to holders of ``coupon:print``, except the code in use on
+a bill to whoever may see that bill."""
 import datetime as dt
 from typing import Literal
 
@@ -11,8 +12,8 @@ from app.core.database import get_session
 from app.core.uploads import file_response
 from app.modules.coupons import changes, codes, lots, printing, redemption
 from app.modules.coupons.schemas import (
-    CancelCoupon, CancelRemaining, CodeFormatOut, CodeFormatSave, CouponBill, CouponCheck, CouponList, CouponOffer, DesignOut, DesignSave, HandoverIn,
-    HistoryEntry, LotDetail, LotIn, LotList, NoteUpdate, OutcomeIn, PrintIn, PrintPreview, PrintRequestOut, TermsUpdate,
+    CancelCoupon, CancelRemaining, CodeFormatOut, CodeFormatSave, CouponBill, CouponCheck, CouponList, CouponOffer, CouponOnBill, DesignOut, DesignSave,
+    HandoverIn, HistoryEntry, LotDetail, LotIn, LotList, NoteUpdate, OutcomeIn, PrintIn, PrintPreview, PrintRequestOut, TermsUpdate,
 )
 from app.modules.sales import service as sales
 from app.modules.sales.schemas import SaleDetail
@@ -30,12 +31,18 @@ CANCEL = require_permission("coupon:cancel")
 CANCEL_PRINTED = require_permission("coupon:cancel_printed")
 REDEEM = require_permission("coupon:redeem")          # used together with BILL
 BILL = require_permission("sale:create")
+VIEW_BILL = require_permission("sale:read", "sale:create")          # as GET /sales/{id} and its invoice
 HISTORY = require_permission("coupon_history:read")
 FORMAT = require_permission("coupon_settings:manage")
 DESIGN = require_permission("print_settings:manage")
 READ_DESIGN = require_permission("print_settings:manage", "coupon:print")
 Session = Depends(get_session)
 Key = Header(default=None, alias="Idempotency-Key")
+
+
+def _full_codes(user: User) -> bool:
+    mine = user.effective_permission_codes
+    return "*" in mine or "coupon:print" in mine
 
 
 def sort_params(sort_by: str | None = Query(None, max_length=40),
@@ -100,8 +107,7 @@ async def list_coupons(lot_id: int, state: Literal["unprinted", "in_print", "pri
                        page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=MAX_PAGE_SIZE),
                        sort: SortParams = Depends(sort_params), session: AsyncSession = Session,
                        user: User = Depends(READ)):
-    mine = user.effective_permission_codes
-    return await lots.list_coupons(session, lot_id, state=state, full_codes="*" in mine or "coupon:print" in mine,
+    return await lots.list_coupons(session, lot_id, state=state, full_codes=_full_codes(user),
                                    page=page, page_size=page_size, sort=sort)
 
 
@@ -175,6 +181,12 @@ async def outcome(request_id: int, body: OutcomeIn, session: AsyncSession = Sess
 async def check_coupon(body: CouponCheck, session: AsyncSession = Session, _: User = Depends(REDEEM)):
     """Read-only: can this coupon be used on the bill on the screen?"""
     return await redemption.check(session, body)
+
+
+@router.get("/by-bill/{sale_id}", response_model=CouponOnBill | None)
+async def bill_coupon(sale_id: int, session: AsyncSession = Session, user: User = Depends(VIEW_BILL)):
+    """The coupon of a saved bill, or null. The bill's own figures already hold its amount."""
+    return await redemption.on_saved_bill(session, sale_id, full_codes=_full_codes(user))
 
 
 @router.post("/bills", response_model=SaleDetail, status_code=201, dependencies=[Depends(BILL)])

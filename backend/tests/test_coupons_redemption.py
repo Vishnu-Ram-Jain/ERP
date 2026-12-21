@@ -146,6 +146,91 @@ async def test_shares_add_up_to_the_paisa(client, shop):
     assert s["line_discount"] == "500.00" and sum(D(i["discount_amount"]) for i in s["items"]) == 500
 
 
+async def on_bill(client, h, sale_id):
+    r = await client.get(f"/api/coupons/by-bill/{sale_id}", headers=h)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+async def test_the_saved_bill_names_its_coupon(client, shop):
+    s = await used(client, shop)
+    seller, printer = await _user(client, shop.h, ["sale:read"]), await _user(client, shop.h, ["sale:create", "coupon:print"])
+    for h in (shop.h, seller, printer):
+        assert await on_bill(client, h, s["id"]) == {"code": shop.code}
+    nobody = await _user(client, shop.h, ["coupon:read", "coupon:redeem"])        # may not see the bill itself either
+    assert (await client.get(f"/api/coupons/by-bill/{s['id']}", headers=nobody)).status_code == 403
+    assert (await client.get(f"/api/coupons/by-bill/{s['id']}")).status_code == 401
+    # Taking an item back keeps the coupon on the bill, with the rest of its amount.
+    e = await edit(client, shop.h, s, remove_product_ids=[shop.b], items_returned=True)
+    assert e.status_code == 200 and e.json()["line_discount"] == "300.00"
+    assert await on_bill(client, seller, s["id"]) == {"code": shop.code}
+    # A cancelled bill still names it; the coupon may work again, so only its printers see the whole code.
+    assert (await cancel(client, shop.h, s["id"], items_returned=True)).status_code == 200
+    assert await on_bill(client, printer, s["id"]) == {"code": shop.code}
+    hidden = (await on_bill(client, seller, s["id"]))["code"]
+    assert hidden != shop.code and hidden.endswith(shop.code[-2:]) and "•" in hidden
+    # Bills without a coupon, with and without line discounts, and no bill at all.
+    line = {"product_id": shop.a, "discount_type": "amount", "discount_value": "100"}
+    for b in (bill(shop.customer, [], lines=[line], discount_mode="line"), bill(shop.customer, [shop.b])):
+        assert await on_bill(client, shop.h, (await saved(client, shop.h, b))["id"]) is None
+    assert await on_bill(client, shop.h, 999_999) is None
+
+
+REPORTS = ("reports/sales", "reports/profit-loss", "reports/day-book", "reports/customer-outstanding", "reports/employee-sales",
+           "dashboard/summary")
+
+
+async def figures(client, h) -> dict:
+    """Every figure of the reports a sale moves, added up by its place in the report."""
+    out: dict[str, D] = {}
+
+    def walk(path, v):
+        if isinstance(v, dict):
+            for k, x in v.items():
+                if k not in ("rows", "items", "id", "key") and not k.endswith(("_id", "_pct", "page")) and "average" not in k:
+                    walk(f"{path}.{k}", x)
+        elif isinstance(v, list):
+            for x in v:
+                walk(path, x)
+        elif not isinstance(v, bool):
+            try:
+                out[path] = out.get(path, D(0)) + D(str(v))
+            except ArithmeticError:
+                pass
+    day = cp.TODAY.isoformat()
+    for name in REPORTS:
+        r = await client.get(f"/api/{name}", headers=h, params={"date_from": day, "date_to": day})
+        assert r.status_code == 200, r.text
+        walk(name, r.json())
+    return out
+
+
+async def test_reports_count_the_coupon_as_a_discount(client, shop):
+    """A coupon bill moves every report exactly as the same bill with the same discounts typed in by hand."""
+    async def effect(make):
+        before = await figures(client, shop.h)
+        s = await make()
+        after = await figures(client, shop.h)
+        return s, {k: after[k] - before.get(k, D(0)) for k in after if after[k] != before.get(k, D(0))}
+
+    kw = {"payments": [{"mode": "Cash", "amount": "2000"}, {"mode": "UPI", "amount": "500"}], "exchange": silver("1000")}
+    twins = [await piece_piece(client, shop.h, shop.c, price=p, purchase_value=v) for p, v in (("3000", "2000"), ("2000", "1500"))]
+    other = await customer(client, shop.h, name="Twin")
+    s, coupon = await effect(lambda: used(client, shop, **kw))
+    _, typed = await effect(lambda: saved(client, shop.h, bill(other, [], discount_mode="line", lines=[
+        {"product_id": p, "discount_type": "amount", "discount_value": v} for p, v in zip(twins, ("300", "200"))], **kw)))
+    assert coupon == typed
+    assert coupon["reports/sales.revenue.discount"] == 500 and coupon["reports/sales.revenue.taxable"] == 4500
+    assert coupon["reports/sales.revenue.gst"] == 135 and coupon["reports/profit-loss.net_sales"] == 4500
+    assert coupon["reports/profit-loss.gross_profit"] == 1000                     # 4,500 less a cost of 3,500
+    assert coupon["reports/day-book.money_in"] == 2500                            # the money received, nothing else
+    assert (s["net_payable"], s["amount_due"]) == ("3635.00", "1135.00")
+    assert await balance(client, shop.h, shop.customer) == D("-1135.00") == await balance(client, shop.h, other)
+    book = (await client.get("/api/reports/day-book", headers=shop.h, params={
+        "date_from": cp.TODAY.isoformat(), "date_to": cp.TODAY.isoformat(), "search": s["bill_no"]})).json()
+    assert sorted((x["mode"], x["money_in"]) for x in book["rows"]) == [("Cash", "2000.00"), ("UPI", "500.00")]
+
+
 # ================================================================= refusals
 async def test_coupons_that_cannot_be_used(client, shop, monkeypatch):
     body = bill(shop.customer, [shop.a, shop.b])

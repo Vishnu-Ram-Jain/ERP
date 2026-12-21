@@ -144,6 +144,13 @@ export const useCheckCoupon = () => useMutation({
   mutationFn: async (body: CouponCheckBody) => (await api.post<CouponOffer>("/coupons/check", body)).data,
 });
 
+/** The coupon a saved bill was made with, or null. Asked only for a bill with line discounts, which is how one is stored. */
+export const useBillCoupon = (saleId: number | undefined, hasLineDiscount: boolean) => useQuery({
+  queryKey: [KEY, "bill", saleId],
+  queryFn: async () => (await api.get<{ code: string } | null>(`/coupons/by-bill/${saleId}`)).data,
+  enabled: Boolean(saleId) && hasLineDiscount,
+});
+
 /** Saves a bill with its coupon, both or neither. `payload` is the body of POST /sales, without a discount. */
 export function useCreateCouponBill() {
   const qc = useQueryClient();

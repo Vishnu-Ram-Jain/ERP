@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  buildCode, type CodeFormat, checkFormat, checkPrintQuantity, checkQuantity, checkTerms, combinations, type CouponOffer, couponProblem,
+  buildCode, type CodeFormat, checkFormat, checkPrintQuantity, checkQuantity, checkTerms, combinations, couponLabel, type CouponOffer, couponProblem,
   couponShares, defaultPrint, exampleCode, outcomeBody,
   sheets, sheetsFor, termsBody, type TermsForm,
 } from "../src/features/coupons/couponRules.ts";
@@ -88,6 +88,10 @@ test("5,000 less a coupon of 500 is 4,500 taxable, 135 GST and 4,635 to pay", ()
   assert.ok(t.ok);
   assert.deepEqual([t.totals.subtotal, t.totals.lineDiscount, t.totals.taxable, t.totals.cgst, t.totals.sgst, t.totals.netPayable],
     [500_000, 50_000, 450_000, 6_750, 6_750, 463_500]);
+});
+
+test("the coupon is named the same on the new bill, the saved bill and the invoice", () => {
+  assert.equal(couponLabel(OFFER.code), "Less: Coupon SLV-7K4M-Q9XT");
 });
 
 test("a coupon counts only below the Subtotal and without another discount", () => {

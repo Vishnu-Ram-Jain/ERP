@@ -126,6 +126,9 @@ const rs = (p: number) => {
 };
 const dmy = (iso: string) => iso.split("-").reverse().join("-");
 
+/** The coupon's line in the totals of a new bill, a saved bill and its invoice. */
+export const couponLabel = (code: string) => `Less: Coupon ${code}`;
+
 /** Why the applied coupon no longer fits the bill, or null. Saving waits; the server checks everything again.
  *  `subtotal` and `oldSilverExcess` (old silver above the bill after the coupon) are in paise. */
 export function couponProblem(o: CouponOffer, b: {

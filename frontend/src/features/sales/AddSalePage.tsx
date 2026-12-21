@@ -13,7 +13,7 @@ import { fetchCustomersPage, useCreateCustomer, type Customer } from "@/features
 import { useDealerPicker } from "@/features/dealerTransactions/api";
 import { useCreateCouponBill } from "@/features/coupons/api";
 import { CouponEntry } from "@/features/coupons/CouponEntry";
-import { couponProblem, couponShares, type CouponOffer } from "@/features/coupons/couponRules";
+import { couponLabel, couponProblem, couponShares, type CouponOffer } from "@/features/coupons/couponRules";
 import { newIdempotencyKey } from "@/features/inventory/api";
 import { useCategoryOptions, useSubcategoryOptions } from "@/features/products/api";
 import { fetchOwnProduct, fetchSellable, useCreateSale, useCustomerBalance, useSaleContext, type OwnProduct, type SellablePiece } from "./api";
@@ -432,7 +432,7 @@ export function AddSalePage() {
               <table style={{ width: "100%", fontSize: 14 }}>
                 <tbody>
                   <TotalRow label="Subtotal" value={tot.subtotal} />
-                  {tot.lineDiscount > 0 && <TotalRow label={couponOff ? "Less: Coupon" : "Line discounts"} value={-tot.lineDiscount} />}
+                  {tot.lineDiscount > 0 && <TotalRow label={couponOff && coupon ? couponLabel(coupon.code) : "Line discounts"} value={-tot.lineDiscount} />}
                   {tot.billDiscount !== 0 && <TotalRow label={mode === "final" ? "Discount (to Final Amount)" : "Bill discount"} value={-tot.billDiscount} />}
                   <TotalRow label="Taxable value" value={tot.taxable} />
                   {supply === "intra" ? (<>

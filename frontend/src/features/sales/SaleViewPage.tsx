@@ -8,6 +8,8 @@ import { ArrowLeftOutlined, CarOutlined, CloseCircleOutlined, EditOutlined, Prin
 import dayjs from "dayjs";
 import { useAuth } from "@/core/auth";
 import { errorMessage } from "@/core/api";
+import { useBillCoupon } from "@/features/coupons/api";
+import { couponLabel } from "@/features/coupons/couponRules";
 import { newIdempotencyKey } from "@/features/inventory/api";
 import { fetchSellable, useCancelPreview, useCancelSale, useEditPreview, useEditSale, useSale, useSaleContext, type EditDraft, type SaleDetail, type SaleLine, type SellablePiece } from "./api";
 import { MONEY_MODES, PAYOUT_MODES, defaultDueDate, dueDateProblem, editRefundProblems, formatPaise, paise, type PaymentRow } from "./saleRules";
@@ -34,6 +36,7 @@ export function SaleViewPage() {
   const { can } = useAuth();
   const [params, setParams] = useSearchParams();
   const { data: s, isLoading } = useSale(saleId);
+  const { data: coupon } = useBillCoupon(saleId, Number(s?.line_discount) > 0);
   const [cancelOpen, setCancelOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
   const [collectOpen, setCollectOpen] = useState(false);
@@ -189,7 +192,7 @@ export function SaleViewPage() {
           <Card size="small" title="Totals">
             <Descriptions size="small" column={1} bordered>
               <Descriptions.Item label="Subtotal">₹{fmtMoney(s.subtotal)}</Descriptions.Item>
-              {Number(s.line_discount) > 0 && <Descriptions.Item label="Line discounts">− ₹{fmtMoney(s.line_discount)}</Descriptions.Item>}
+              {Number(s.line_discount) > 0 && <Descriptions.Item label={coupon ? couponLabel(coupon.code) : "Line discounts"}>− ₹{fmtMoney(s.line_discount)}</Descriptions.Item>}
               {Number(s.bill_discount) !== 0 && <Descriptions.Item label={s.discount_mode === "final" ? `Discount (Final Amount ₹${fmtMoney(s.final_amount)})` : `Bill discount${s.discount_pct ? ` ${s.discount_pct}%` : ""}`}>− ₹{fmtMoney(s.bill_discount)}</Descriptions.Item>}
               <Descriptions.Item label="Taxable value">₹{fmtMoney(s.taxable_value)}</Descriptions.Item>
               {s.supply === "inter"
