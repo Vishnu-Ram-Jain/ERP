@@ -24,7 +24,10 @@ lists what has since been superseded. If this page disagrees with the code, the 
   serial number and firmware are left empty for the Admin.
 - One correctly placed TEST ONLY label has been printed. That proves communication and basic position only. It is not
   calibration, not P6, and not production readiness.
-- The shop's application and database do not contain Tag Printing until the owner releases them (§8).
+- **Shop database (checked 2026-12-22):** the Tag Printing migrations are **applied** (2026-12-21, after a backup; now at
+  `a8d3f6c1e9b5` with Product Orders) and the screens are in the shop's application. **Configuration pending**: no tag print
+  configuration is saved there (0 versions), so Tag Print Configuration and Approval say tag printing is not set up yet.
+  **P6 printer acceptance pending** (optional since 2026-12-21). No tag has been printed from the shop's application.
 
 ## 2. Phases
 
