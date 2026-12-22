@@ -3,6 +3,7 @@ import { Navigate, Route, Routes } from "react-router-dom";
 import { AppLayout } from "@/components/AppLayout";
 import { ProtectedRoute } from "@/components/ProtectedRoute";
 import { LoginPage } from "@/features/auth/LoginPage";
+import { InvoiceRenderPage } from "@/features/whatsapp/InvoiceRenderPage";
 import { DashboardPage } from "@/features/dashboard/DashboardPage";
 import { ComingSoonPage } from "@/components/ComingSoonPage";
 import { PageLoading } from "@/components/PageLoading";
@@ -95,6 +96,8 @@ export default function App() {
     <Suspense fallback={<PageLoading />}>
     <Routes>
       <Route path="/login" element={<LoginPage />} />
+      {/* WhatsApp: printed to a PDF by the server (ticket only, no sign-in). */}
+      <Route path="/render/invoice" element={<InvoiceRenderPage />} />
       <Route element={<ProtectedRoute />}>
         {/* The printable invoice: no menu, sized for A4 / A5. */}
         <Route path="/sales/:id/print" element={<SalePrintPage />} />

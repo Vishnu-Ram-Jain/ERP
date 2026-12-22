@@ -1,16 +1,18 @@
-"""WhatsApp endpoints (``/api/whatsapp``). Phase 1: the integration status and Settings → WhatsApp Integration.
+"""WhatsApp endpoints (``/api/whatsapp``): the integration status, Settings → WhatsApp Integration, customers'
+WhatsApp numbers and the render call of the headless browser (ticket only, no sign-in).
 
 No endpoint returns a secret: the access token and the webhook secrets are reported only as set / not set.
 """
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Header, Request, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.deps import get_current_user, require_permission
 from app.core.database import get_session
-from app.modules.whatsapp import numbers
+from app.core.exceptions import NotFoundError
+from app.modules.whatsapp import numbers, render
 from app.modules.whatsapp import settings as wa_settings
 from app.modules.whatsapp.schemas import (
-    CustomerNumberIn, CustomerNumberOut, SettingsIn, SettingsOut, StatusOut, TestOut,
+    CustomerNumberIn, CustomerNumberOut, RenderOut, SettingsIn, SettingsOut, StatusOut, TestOut,
 )
 from app.rbac.models import User
 
@@ -59,3 +61,23 @@ async def change_customer_number(customer_id: int, body: CustomerNumberIn, sessi
     return await numbers.change(session, customer_id, action=body.action, number=body.number, source=body.source,
                                 expected_current_id=body.expected_current_id, actor=user.id,
                                 codes=user.effective_permission_codes)
+
+
+LOOPBACK = frozenset({"127.0.0.1", "::1", "localhost"})
+NO_STORE = {"Cache-Control": "no-store", "Pragma": "no-cache", "Referrer-Policy": "no-referrer",
+            "X-Robots-Tag": "noindex"}
+
+
+@router.post("/render", response_model=RenderOut)
+async def render_invoice(request: Request, response: Response, session: AsyncSession = Depends(get_session),
+                         ticket: str | None = Header(default=None, alias=render.HEADER)):
+    """The invoice for the headless browser: one ticket, one bill, once, within 60 seconds. No sign-in. Local callers
+    only, as an extra layer (behind the Vite proxy every caller looks local, so the ticket is the real control)."""
+    host = request.client.host if request.client else ""
+    if host not in LOOPBACK:
+        raise NotFoundError(render.NO_TICKET)
+    row = await render.consume(session, ticket)
+    await session.commit()                      # the ticket is spent even if the payload cannot be built
+    data = await render.payload(session, row)
+    response.headers.update(NO_STORE)
+    return data

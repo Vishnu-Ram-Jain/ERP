@@ -4,6 +4,9 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.modules.print_settings import catalog
+from app.modules.sales.schemas import InvoiceOut
+
 
 class ConfigItem(BaseModel):
     name: str
@@ -102,3 +105,12 @@ class CustomerNumberIn(BaseModel):
     number: str | None = Field(default=None, max_length=40)
     source: Literal["customer_created", "customer_profile"]
     expected_current_id: int | None = None
+
+
+class RenderOut(BaseModel):
+    """What the render page prints (ticket only): the bill's invoice as Print shows it to the requesting employee."""
+    invoice: InvoiceOut
+    settings: catalog.InvoiceSettings
+    settings_version: int
+    logo: str | None            # a data URI, so the page needs no other request
+    coupon: str | None
