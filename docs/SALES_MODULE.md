@@ -26,6 +26,8 @@ delivery are reserved for Stage 4), `sale_payments` (payments and refunds by mod
   first). A piece with no HSN cannot be sold.
 * A saved bill changes only through a **bill edit** (§5.1: take items off, re-set the discount, Due Date, Remark)
   or a cancellation (§5). Items are never added and the party never changes (cancel and rebill).
+* **Coupons** (ERP-DEV-094): a bill with a coupon is saved through `POST /api/coupons/bills`, which calls the same `create`
+  and stores the coupon as line discounts ([COUPON_MODULE](COUPON_MODULE.md) §5). Bills without one are unaffected.
 * Everything is written in one transaction under the locks purchases → branch → party, with an
   **Idempotency-Key** (same key + same body = the same bill, `Idempotent-Replayed: true`; same key + another body
   = 409 `idempotency_conflict`).

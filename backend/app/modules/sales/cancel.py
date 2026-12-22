@@ -36,6 +36,7 @@ from app.common.locking import lock_row
 from app.common.money import money
 from app.common.references import raise_field_errors
 from app.core.exceptions import ConflictError
+from app.modules.coupons import hooks as coupon_hooks
 from app.modules.customers import ledger as cledger
 from app.modules.customers.models import Customer
 from app.modules.dealer_transactions import guards
@@ -364,5 +365,6 @@ async def cancel(session: AsyncSession, sale_id: int, body: SaleCancel, actor: U
                        entity_id=sale.id, before=before,
                        after={"status": CANCELLED, "bill_no": sale.bill_no, "reason": body.reason,
                               **{k: v for k, v in event.details.items() if k != "previous"}})
+    await coupon_hooks.release(session, sale, event, body.reason, actor.id)     # ERP-DEV-094
     await session.commit()
     return sale.id, False
