@@ -74,24 +74,22 @@ flowchart LR
 | Dealer → Dealer Details | Dealer master, `MDLR000001` codes, manual short code, opening Credit/Debit value and metal | `modules/dealers` | `features/dealers` | Implemented |
 | Dealer → Purchase | Purchase entry, posting, amendment, cancellation, settlement, dealer ledger | `modules/purchases`, `modules/dealers/ledger.py` | `features/purchases` | Implemented. Owner's manual test of the settlement round is **Pending** |
 | Dealer → Dealer Transaction | `/api/dealer-transactions` | `dealer_transaction:*` | `DealerTransactionListPage`, `DealerTransactionFormPage` | Implemented (ERP-DEV-034); Receive settles Purchase Return notes |
-| Dealer → Purchase Return | `/api/purchase-returns` | `purchase_return:*` | `PurchaseReturnListPage`, `PurchaseReturnFormPage`, `PurchaseReturnViewPage`, `PurchaseReturnPrintPage` | Implemented on `feature/purchase-return` (ERP-DEV-085), awaiting owner review |
+| Dealer → Purchase Return | `/api/purchase-returns` | `purchase_return:*` | `PurchaseReturnListPage`, `PurchaseReturnFormPage`, `PurchaseReturnViewPage`, `PurchaseReturnPrintPage` | Implemented, in `master` (ERP-DEV-085, PR #27) |
 | Dealer → Purchase Invoice / Dealer Approved List | — | — | `ComingSoonPage` | Future scope |
 | Products → Meta Data | Product Type, Product Rate, Metal Standards, Purity, Category, Subcategory, Section, HSN, Specifications | `modules/product_*`, `hsn_codes`, `metal_standards`, `taxes` | `features/products` | Implemented |
 | Products → Add / Inventory / Find the Asset / Non-Tag Entry | Receipt tagging, inventory editing and voiding | `modules/inventory` | `features/inventory` | Implemented |
 | Products → Product Import, Non Sale, Repair Details; Settings → Stock → Section Transfer | — | — | `ComingSoonPage` | Future scope (Section Transfer: pending implementation). Non Sale Section Transfer removed (owner 2026-12-22) |
-| Sales → Product Orders | Customer orders, advances, order tagging, delivery | `modules/orders` | `features/orders` | Built on `feature/product-orders` ([PRODUCT_ORDERS.md](PRODUCT_ORDERS.md)) |
+| Sales → Product Orders | Customer orders, advances, order tagging, delivery | `modules/orders` | `features/orders` | Implemented, in `master` (ERP-DEV-093, PR #36 / #37; [PRODUCT_ORDERS.md](PRODUCT_ORDERS.md)) |
+| Utility → Coupon Code, Find Coupon, Coupon Report, Coupon Redemptions | Promotional ₹ coupons: lots, printing, use on sales bills, reports | `modules/coupons` | `features/coupons` | Implemented, in `master` (ERP-DEV-094, PR #35 / #41; [COUPON_MODULE.md](COUPON_MODULE.md)); printing on paper not yet validated |
 
 Shared foundations: JWT auth with refresh, RBAC, audit log, soft delete, a reusable list-query engine with the `DataTable`
 component, lookups (generic dropdown master data), pincode lookup (`geo`), private file uploads.
 
-## 5. Current development phase (2026-12-05)
+## 5. Current development phase
 
-- The **Purchase settlement rules and the dealer ledger** (owner decisions of 2026-12-03 and 2026-12-04) are implemented,
-  automatically tested and published on `feature/purchase-settlement-manual-qa` (`d949667`).
-- **Next step: manual testing** by the owner and a second developer (checklist in
-  [PURCHASE_MODULE.md §12](PURCHASE_MODULE.md#12-manual-testing-checklist)). After that come the remaining items of the
-  approved database-preparation milestone (dataset script, the deferred PUR-029 unique index, a one-time clean reset). See
-  [PROJECT_STATUS.md](PROJECT_STATUS.md).
+Development continues. `master` holds the latest integrated code (PR #41, 2026-12-22); there has been no production
+release or deployment, and the ERP is not production-ready. Where the code is, what is pending and what blocks a release:
+[PROJECT_STATUS.md](PROJECT_STATUS.md) §1, §4 and §5.
 
 ## 6. Scope
 

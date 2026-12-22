@@ -121,9 +121,9 @@ e7b3d9f1a5c8 ── c4f8a2e6d9b1 (Expenses, Reporting) ── b6d2e8f4a1c7 (deal
 c7a4e1d9f3b8 (Tag Printing merged) ───────────────────────────────────────────────────────┘
 ```
 
-On `feature/coupon-code` (not merged): `f3c6a9d2e7b4` ── `a7e2c9f4b1d6` (Coupon Code) ── `d4b8f1c6a3e9` (coupon use) ── `b3f9d1e7c5a2`, the merge revision that also follows `a8d3f6c1e9b5`.
+Coupon Code line (merged 2026-12-22, PR #35; in `master` by PR #41): `f3c6a9d2e7b4` ── `a7e2c9f4b1d6` (Coupon Code) ── `d4b8f1c6a3e9` (coupon use) ── `b3f9d1e7c5a2`, the merge revision that also follows `a8d3f6c1e9b5`.
 
-Either side may be applied first. The owner's database is at `a8d3f6c1e9b5` (Tag Printing applied 2026-12-21; Product Orders migrated 2026-12-22 after backup
+Either side may be applied first. The owner's database is at `a8d3f6c1e9b5`, **not upgraded** to the head `b3f9d1e7c5a2` (needs a verified backup and a separately approved upgrade; Tag Printing applied 2026-12-21; Product Orders migrated 2026-12-22 after backup
 `backend/backups/silvix-before-product-orders-20261222-133220.db`).
 
 Merge revisions were used instead of re-pointing `d2f7b4a9c1e6` because it could not be confirmed that no other
