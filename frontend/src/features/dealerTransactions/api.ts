@@ -119,14 +119,14 @@ export interface DealerTxnFilters {
   date_from: string;
   date_to: string;
   txn_no: string;
-  dealer_name: string;
+  dealer_id: number | null;   // the searchable Dealer filter (owner 2026-12-22)
   contact_number: string;
   direction: string;
   status: string;
 }
 
 export const EMPTY_TXN_FILTERS: DealerTxnFilters = {
-  date_from: "", date_to: "", txn_no: "", dealer_name: "", contact_number: "", direction: "", status: "",
+  date_from: "", date_to: "", txn_no: "", dealer_id: null, contact_number: "", direction: "", status: "",
 };
 
 export interface PagedDealerTxns {

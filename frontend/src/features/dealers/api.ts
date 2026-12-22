@@ -74,7 +74,7 @@ export interface PagedDealers {
 
 /** The Dealer List filter panel (ERP-DEV-012); every field given must match. */
 export interface DealerFilters {
-  name: string;
+  dealer_id: number | null;   // the searchable Dealer filter (owner 2026-12-22)
   contact_number: string;
   short_code: string;
   /** The dealer master has no City field: City matches District or Taluk. */
@@ -91,7 +91,7 @@ export interface DealerFilters {
 }
 
 export const EMPTY_DEALER_FILTERS: DealerFilters = {
-  name: "", contact_number: "", short_code: "", city: "", address: "", state: "", district: "",
+  dealer_id: null, contact_number: "", short_code: "", city: "", address: "", state: "", district: "",
   taluk: "", type_id: null, metal_type_id: null, date_from: "", date_to: "", status: "",
 };
 

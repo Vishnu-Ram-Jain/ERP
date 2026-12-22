@@ -7,7 +7,7 @@
  * Pure: unit-tested with Node's runner.
  */
 import { escapeHtml } from "../../core/html.ts";
-import { formatCell, type ShopHeader } from "../../core/printDocument.ts";
+import { formatCell, SHOP_HEAD_CSS, shopHeadHtml, type ShopHeader } from "../../core/printDocument.ts";
 
 export interface StatementLine {
   date: string; side: string; particulars: string; vch_type: string; vch_no: string; source_type: string;
@@ -88,7 +88,6 @@ const dmy = (d: string) => formatCell("date", d);
 /** The printable Ledger Account (Print and PDF): the shop as the header, the dealer, the period, the table. */
 export function statementHtml(st: DealerStatement, shop: ShopHeader | null, printedAt: string): string {
   const e = escapeHtml;
-  const name = shop?.name?.trim() || "Silvix";
   const metal = st.has_metal;
   const m = (v: string) => (v ? formatCell("money", v) : "");
   const w = (v: string) => (v ? formatCell("weight", v) : "");
@@ -105,8 +104,9 @@ export function statementHtml(st: DealerStatement, shop: ShopHeader | null, prin
 @page { size: A4 ${metal ? "landscape" : "portrait"}; margin: 12mm 10mm 14mm;
   @bottom-right { content: "Page " counter(page) " of " counter(pages); font: 9px Arial; color: #666; } }
 body { font-family: Arial, Helvetica, sans-serif; color: #111; margin: 0; padding: 12px; font-size: 11px; }
-.c { text-align: center; } .shop { font-size: 16px; font-weight: 700; } .party { font-size: 14px; font-weight: 700; margin-top: 10px; }
-.period { margin: 8px 0 4px; } .printed { text-align: right; font-size: 9.5px; color: #666; }
+${SHOP_HEAD_CSS}
+.c { text-align: center; } .party { font-size: 14px; font-weight: 700; margin-top: 10px; }
+.period { margin: 8px 0 4px; }
 table { border-collapse: collapse; width: 100%; } thead { display: table-header-group; } tr { page-break-inside: avoid; }
 th { border-top: 1px solid #000; border-bottom: 1px solid #000; padding: 4px 5px; font-size: 11px; text-align: left; }
 th.r, td.r { text-align: right; white-space: nowrap; } td { padding: 2px 5px; vertical-align: top; }
@@ -117,10 +117,9 @@ tr.grand td.r { border-top: 1px solid #000; border-bottom: 2px solid #000; font-
 .note { margin-top: 10px; font-size: 10px; color: #555; }
 * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 </style></head><body>
-<div class="c"><div class="shop">${e(name)}</div>${addr((shop?.address ?? "").split("\n"))}${shop?.gstin ? `<div>GSTIN: ${e(shop.gstin)}</div>` : ""}
-<div class="party">${e(st.dealer_name)}</div><div>Ledger Account</div>${addr(st.address_lines)}${st.gstin ? `<div>GSTIN: ${e(st.gstin)}</div>` : ""}
+${shopHeadHtml(shop, `Printed ${e(printedAt)}`)}
+<div class="c"><div class="party">${e(st.dealer_name)}</div><div>Ledger Account</div>${addr(st.address_lines)}${st.gstin ? `<div>GSTIN: ${e(st.gstin)}</div>` : ""}
 <div class="period">${e(dmy(st.date_from))} to ${e(dmy(st.date_to))}</div></div>
-<div class="printed">Printed ${e(printedAt)}</div>
 <table><thead><tr><th>Date</th><th></th><th>Particulars</th><th>Vch Type</th><th>Vch No.</th><th class="r">Debit (₹)</th><th class="r">Credit (₹)</th>${metal ? `<th class="r">Debit metal (g)</th><th class="r">Credit metal (g)</th>` : ""}</tr></thead>
 <tbody>${rows}</tbody></table>
 <div class="note">${e(closingText(st))} Debit = the dealer owes the shop; Credit = the shop owes the dealer.${metal ? " Metal is pure weight in grams, kept apart from the value." : ""}</div>

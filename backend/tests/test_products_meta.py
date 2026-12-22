@@ -141,3 +141,37 @@ async def test_subcategory_is_created_without_a_short_code(client, admin_token):
         "name": "Coin", "gross_wt": "1"})
     assert piece.status_code == 201, piece.text
     assert is_valid_tag_number(piece.json()["tag_number"])
+
+
+async def test_subcategory_edit_without_tag_prefix_keeps_it(client, admin_token):
+    """Owner 2026-12-22: Tag Prefix left the Subcategory screens; an edit that does not send
+    it keeps the stored (historical) value."""
+    h = await _h(admin_token)
+    types = {t["name"]: t["id"] for t in (await client.get("/api/product-types", headers=h)).json()}
+    cat = (await client.post("/api/product-categories", headers=h,
+                             json={"name": "TP Keep Cat", "product_type_id": types["Silver"]})).json()
+    sub = (await client.post("/api/product-subcategories", headers=h, json={
+        "name": "TP Keep Sub", "category_id": cat["id"], "product_type_id": types["Silver"],
+        "tag_prefix": "OLD"})).json()
+    r = await client.put(f"/api/product-subcategories/{sub['id']}", headers=h, json={
+        "name": "TP Keep Sub 2", "category_id": cat["id"], "product_type_id": types["Silver"]})
+    assert r.status_code == 200, r.text
+    assert (r.json()["name"], r.json()["tag_prefix"]) == ("TP Keep Sub 2", "OLD")
+
+
+async def test_section_and_category_edits_without_floor_keep_it(client, admin_token):
+    """Owner 2026-12-22: Floor left the screens; an edit that does not send it keeps the
+    stored floor (historical data and existing inventory relationships are unchanged)."""
+    h = await _h(admin_token)
+    floor = (await client.get("/api/lookups/floor", headers=h)).json()[0]["id"]
+    sec = (await client.post("/api/product-sections", headers=h, json={"name": "Floor Keep Sec", "floor_id": floor})).json()
+    r = await client.put(f"/api/product-sections/{sec['id']}", headers=h, json={"name": "Floor Keep Sec 2"})
+    assert r.status_code == 200, r.text
+    assert (r.json()["name"], r.json()["floor_id"]) == ("Floor Keep Sec 2", floor)
+    types = {t["name"]: t["id"] for t in (await client.get("/api/product-types", headers=h)).json()}
+    cat = (await client.post("/api/product-categories", headers=h, json={
+        "name": "Floor Keep Cat", "product_type_id": types["Silver"], "floor": "Ground"})).json()
+    r = await client.put(f"/api/product-categories/{cat['id']}", headers=h, json={
+        "name": "Floor Keep Cat 2", "product_type_id": types["Silver"]})
+    assert r.status_code == 200, r.text
+    assert (r.json()["name"], r.json()["floor"]) == ("Floor Keep Cat 2", "Ground")

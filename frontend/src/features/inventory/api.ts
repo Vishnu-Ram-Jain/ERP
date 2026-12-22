@@ -120,7 +120,7 @@ export interface Paged {
 export interface InventoryFilters {
   tag_number: string;
   receipt_no: string;          // the tag's receipt, or the purchase's earlier receipt number
-  dealer: string;
+  dealer_id: number | null;   // the searchable Dealer filter (owner 2026-12-22)
   category_id: number | null;
   subcategory_id: number | null;
   section_id: number | null;
@@ -130,7 +130,7 @@ export interface InventoryFilters {
 }
 
 export const EMPTY_INVENTORY_FILTERS: InventoryFilters = {
-  tag_number: "", receipt_no: "", dealer: "", category_id: null, subcategory_id: null,
+  tag_number: "", receipt_no: "", dealer_id: null, category_id: null, subcategory_id: null,
   section_id: null, product_type_id: null, status: "in_stock",
 };
 
@@ -151,7 +151,7 @@ export async function fetchInventoryPage(q: InventoryQuery): Promise<Paged> {
     page_size: q.pageSize,
     status: f.status,
     ...filterParams({
-      f_tag_number: f.tag_number, f_receipt_no: f.receipt_no, f_dealer: f.dealer,
+      f_tag_number: f.tag_number, f_receipt_no: f.receipt_no, dealer_id: f.dealer_id,
       category_id: f.category_id, subcategory_id: f.subcategory_id, section_id: f.section_id,
       product_type_id: f.product_type_id,
     }),

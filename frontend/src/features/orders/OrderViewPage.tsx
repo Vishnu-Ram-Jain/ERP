@@ -1,9 +1,10 @@
 /** /products/orders/:id: the order, its pieces, money and history, with its next step. ?start=1, ?advance=1 and
  *  ?cancel=1 open those dialogs. The status changes only when the server saves an operation. */
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { BackButton } from "@/components/BackButton";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { Alert, App, Button, Card, Col, Descriptions, Empty, Image, Input, Modal, Radio, Row, Select, Space, Tag, Timeline, Tooltip, Typography } from "antd";
-import { ArrowLeftOutlined, ArrowRightOutlined, CloseCircleOutlined, EditOutlined, PrinterOutlined, WalletOutlined } from "@ant-design/icons";
+import { ArrowRightOutlined, CloseCircleOutlined, EditOutlined, PrinterOutlined, WalletOutlined } from "@ant-design/icons";
 import dayjs from "dayjs";
 import { Table } from "@/components/SortableTable";
 import { errorMessage } from "@/core/api";
@@ -65,7 +66,7 @@ export function OrderViewPage() {
           </Typography.Title>
         </div>
         <Space wrap>
-          <Button icon={<ArrowLeftOutlined />} onClick={() => navigate("/products/orders")}>Back</Button>
+          <BackButton fallback="/products/orders" />
           <Button icon={<PrinterOutlined />} onClick={() => window.open(`/products/orders/${o.id}/print`, "_blank")}>Print Receipt</Button>
           {edit && <Button icon={<WalletOutlined />} onClick={() => setDialog({ kind: "advance" })}>Add Advance</Button>}
           {edit && <Button icon={<EditOutlined />} onClick={() => navigate(`/products/orders/${o.id}/edit`)}>Edit</Button>}

@@ -50,7 +50,7 @@ export function NewCustomerModal({ open, onClose, onCreated }: { open: boolean; 
       <Form form={form} layout="vertical">
         <Form.Item name="name" label="Name" rules={[{ required: true, whitespace: true }]}><Input /></Form.Item>
         <Form.Item name="mobile" label="Mobile" rules={[{ required: true, pattern: /^\+?[0-9 ]{10,15}$/, message: "Enter a 10-digit mobile number" }]}><Input /></Form.Item>
-        <Form.Item name="pincode" label="Pincode" rules={[{ required: true, pattern: /^\d{6}$/, message: "Enter a 6-digit pincode" }]}><Input /></Form.Item>
+        <Form.Item name="pincode" label="Pincode" rules={[{ pattern: /^\d{6}$/, message: "Enter a 6-digit pincode" }]}><Input placeholder="Optional" /></Form.Item>
         <Form.Item name="address" label="Address"><Input.TextArea rows={2} /></Form.Item>
         <Form.Item name="gstin" label="GSTIN" rules={[{ validator: (_r, v: string) => (!v || isValidGstin(v) ? Promise.resolve() : Promise.reject(new Error("Enter a valid 15-character GSTIN"))) }]}>
           <Input maxLength={15} placeholder="Optional" />

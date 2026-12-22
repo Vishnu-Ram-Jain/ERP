@@ -61,6 +61,7 @@ async def list_purchases(
     date_to: dt.date | None = None,
     receipt_no: str | None = None,
     dealer_name: str | None = None,
+    dealer_id: int | None = Query(None, ge=1),   # the searchable Dealer filter (owner 2026-12-22)
     short_code: str | None = None,
     contact_number: str | None = None,
     product_type_id: int | None = Query(None, ge=1),
@@ -80,7 +81,7 @@ async def list_purchases(
     )
     panel = service.PurchaseFilters(
         date_from=date_from, date_to=date_to, receipt_no=receipt_no or f_receipt_no,
-        dealer_name=dealer_name or f_dealer, short_code=short_code, contact_number=contact_number,
+        dealer_name=dealer_name or f_dealer, dealer_id=dealer_id, short_code=short_code, contact_number=contact_number,
         product_type_id=product_type_id, invoice_no=invoice_no or f_invoice_no, status=status or f_status,
     )
     rows, total, summary = await service.list_purchases(session, params, panel=panel)

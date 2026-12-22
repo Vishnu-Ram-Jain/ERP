@@ -64,6 +64,7 @@ async def list_inventory(
     subcategory_id: int | None = Query(None, ge=1),
     section_id: int | None = Query(None, ge=1),
     product_type_id: int | None = Query(None, ge=1),
+    dealer_id: int | None = Query(None, ge=1),   # the searchable Dealer filter (owner 2026-12-22)
     session: AsyncSession = Depends(get_session),
     user: User = Depends(CAN_READ),
 ):
@@ -77,7 +78,7 @@ async def list_inventory(
     rows, total, summary = await service.list_inventory(
         session, params, filters=filters, status=status, receipt_no=f_receipt_no,
         ids={"category_id": category_id, "subcategory_id": subcategory_id, "section_id": section_id,
-             "product_type_id": product_type_id}, cost=service.can_view_cost(codes),
+             "product_type_id": product_type_id, "dealer_id": dealer_id}, cost=service.can_view_cost(codes),
     )
     rows = [service.strip_cost(r, codes) for r in rows]
     return PagedInventory(items=rows, total=total, page=page, page_size=page_size, summary=summary)

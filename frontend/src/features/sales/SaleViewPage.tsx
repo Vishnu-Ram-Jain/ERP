@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
-import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { BackButton } from "@/components/BackButton";
+import { Link, useParams, useSearchParams } from "react-router-dom";
 import {
   Alert, App, Button, Card, Checkbox, Col, DatePicker, Descriptions, Empty, Input, InputNumber, Modal, Radio, Row, Select, Space, Tag, Timeline, Typography,
 } from "antd";
 import { Table } from "@/components/SortableTable";
-import { ArrowLeftOutlined, CarOutlined, CloseCircleOutlined, EditOutlined, PrinterOutlined, WalletOutlined } from "@ant-design/icons";
+import { CarOutlined, CloseCircleOutlined, EditOutlined, PrinterOutlined, WalletOutlined } from "@ant-design/icons";
 import dayjs from "dayjs";
 import { useAuth } from "@/core/auth";
 import { errorMessage } from "@/core/api";
@@ -32,7 +33,6 @@ const when = (v: string | null) => (v ? dayjs(v).format("DD-MM-YYYY HH:mm") : "â
 export function SaleViewPage() {
   const { id } = useParams();
   const saleId = Number(id);
-  const navigate = useNavigate();
   const { can } = useAuth();
   const [params, setParams] = useSearchParams();
   const { data: s, isLoading } = useSale(saleId);
@@ -77,7 +77,7 @@ export function SaleViewPage() {
           </Typography.Title>
         </div>
         <Space>
-          <Button icon={<ArrowLeftOutlined />} onClick={() => navigate("/sales")}>Back</Button>
+          <BackButton fallback="/sales" />
           <Button icon={<PrinterOutlined />} onClick={() => window.open(`/sales/${s.id}/print`, "_blank")}>Print</Button>
           {canCollect && <Button type="primary" icon={<WalletOutlined />} onClick={() => setCollectOpen(true)}>Collect Payment</Button>}
           {canDeliver && <Button icon={<CarOutlined />} onClick={() => setDeliverOpen(true)}>Mark Delivered</Button>}

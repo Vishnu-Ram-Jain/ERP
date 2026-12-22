@@ -12,7 +12,6 @@ import {
 } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { errorMessage } from "@/core/api";
-import { useLookup, LOOKUP } from "@/features/lookups/api";
 import { MetaListPage } from "./MetaListPage";
 import {
   useCreateCategory,
@@ -247,7 +246,6 @@ export function CategoryPage() {
     { title: "Name", dataIndex: "name" },
     { title: "Product Type", render: (_v, r) => r.product_type?.label ?? "—" },
     { title: "Section", dataIndex: "section", render: (v) => v || "-" },
-    { title: "Floor", dataIndex: "floor", render: (v) => v || "-" },
     { title: "Description", dataIndex: "description", render: (v) => v || "-" },
   ];
 
@@ -286,7 +284,6 @@ export function CategoryPage() {
           </Form.Item>
           <Form.Item name="name" label="Name" rules={[{ required: true }]}><Input /></Form.Item>
           <Form.Item name="section" label="Section"><Input /></Form.Item>
-          <Form.Item name="floor" label="Floor"><Input /></Form.Item>
           <Form.Item name="description" label="Description"><Input.TextArea rows={2} /></Form.Item>
           <Form.Item name="visibility_mode" label="Visibility Mode">
             <Select options={[{ value: "WEB", label: "WEB" }, { value: "POS", label: "POS" }, { value: "BOTH", label: "BOTH" }]} />
@@ -310,7 +307,6 @@ export function SubcategoryPage() {
     { title: "Product Type", render: (_v, r) => r.product_type?.label ?? "—" },
     { title: "Min Discount", dataIndex: "min_discount" },
     { title: "Max Discount", dataIndex: "max_discount" },
-    { title: "Tag Prefix (legacy)", dataIndex: "tag_prefix" },
     { title: "Description", dataIndex: "description", render: (v) => v || "-" },
   ];
   return (
@@ -401,7 +397,6 @@ export function SectionPage() {
   const create = useCreateMeta("/product-sections", "product-sections");
   const update = useUpdateMeta("/product-sections", "product-sections");
   const del = useDeleteMeta("/product-sections", "product-sections");
-  const { data: floors } = useLookup(LOOKUP.floor);
   const { message } = App.useApp();
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<any>(null);
@@ -410,13 +405,12 @@ export function SectionPage() {
   const columns: ColumnsType<any> = [
     sno(),
     { title: "Section Name", dataIndex: "name" },
-    { title: "Floor Name", render: (_v, r) => r.floor?.label ?? "—" },
   ];
 
   function openAdd() { setEditing(null); form.resetFields(); setOpen(true); }
   function openEdit(row: any) {
     setEditing(row);
-    form.setFieldsValue({ name: row.name, floor_id: row.floor?.id ?? null });
+    form.setFieldsValue({ name: row.name });
     setOpen(true);
   }
   async function onOk() {
@@ -439,10 +433,6 @@ export function SectionPage() {
       <Modal title={editing ? "Edit Section" : "Add Section"} open={open}
         onCancel={() => setOpen(false)} onOk={onOk} confirmLoading={create.isPending || update.isPending} okText="Save">
         <Form form={form} layout="vertical">
-          <Form.Item name="floor_id" label="Floor" rules={[{ required: true }]}>
-            <Select showSearch optionFilterProp="label" placeholder="Select floor"
-              options={(floors ?? []).map((f) => ({ value: f.id, label: f.label }))} />
-          </Form.Item>
           <Form.Item name="name" label="Section Name" rules={[{ required: true }]}><Input /></Form.Item>
         </Form>
       </Modal>

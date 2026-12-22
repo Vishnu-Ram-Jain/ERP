@@ -370,7 +370,8 @@ export interface SoldItemFilters {
   date_to: string;
   bill_no: string;
   party_type: string;
-  party_name: string;
+  /** The searchable Customer / Dealer filter: "customer:<id>" or "dealer:<id>" (owner 2026-12-22). */
+  party: string;
   tag_number: string;
   category_id: string;
   subcategory_id: string;
@@ -379,17 +380,20 @@ export interface SoldItemFilters {
 }
 
 export const EMPTY_SOLD_ITEM_FILTERS: SoldItemFilters = {
-  date_from: "", date_to: "", bill_no: "", party_type: "", party_name: "", tag_number: "", category_id: "",
+  date_from: "", date_to: "", bill_no: "", party_type: "", party: "", tag_number: "", category_id: "",
   subcategory_id: "", payment_status: "", delivery: "",
 };
 
 export type SoldItemQuery = ListQuery & { search: string; filters: SoldItemFilters };
 
 export async function fetchSoldItemsPage(q: SoldItemQuery): Promise<PagedSoldItems> {
+  const { party, ...rest } = q.filters;
+  const m = /^(customer|dealer):(\d+)$/.exec(party ?? "");
   return (await api.get<PagedSoldItems>("/sales/items", {
     params: {
       page: q.page, page_size: q.pageSize, sort_by: q.sortBy, sort_dir: q.sortDir,
-      search: q.search || undefined, ...filterParams({ ...q.filters }),
+      search: q.search || undefined, ...filterParams({ ...rest }),
+      ...(m ? { [m[1] === "customer" ? "customer_id" : "dealer_id"]: Number(m[2]) } : {}),
     },
   })).data;
 }

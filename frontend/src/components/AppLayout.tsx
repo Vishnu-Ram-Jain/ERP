@@ -1,5 +1,6 @@
 import { Suspense, useEffect, useMemo, useState } from "react";
-import { Outlet, useLocation, useNavigate } from "react-router-dom";
+import { Outlet, useLocation, useNavigate, useNavigationType } from "react-router-dom";
+import { navHistory } from "@/core/navHistory";
 import {
   Avatar,
   Button,
@@ -71,6 +72,11 @@ function Brand({ onDark = false }: { onDark?: boolean }) {
 export function AppLayout() {
   const navigate = useNavigate();
   const location = useLocation();
+  const navType = useNavigationType();
+  // Feeds the shared Back button (core/navHistory.ts).
+  useEffect(() => {
+    navHistory.record({ key: location.key, path: location.pathname + location.search }, navType);
+  }, [location.key, location.pathname, location.search, navType]);
   const { user, logout, can } = useAuth();
   const screens = Grid.useBreakpoint();
   // useBreakpoint is empty on the very first render; fall back to the window width.

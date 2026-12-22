@@ -4,7 +4,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { alignOf, exportDoc, formatCell, printedAt, reportHtml } from "../src/core/printDocument.ts";
+import { alignOf, exportDoc, formatCell, printedAt, reportHtml, shopHeadHtml } from "../src/core/printDocument.ts";
 
 const SHOP = { name: "Silver House", address: "Manikonda\nHyderabad", gstin: "36ABCDE1234F1Z5" };
 
@@ -39,4 +39,14 @@ test("without print settings the shop name falls back and the document still pri
   const html = reportHtml({ title: "Stock", columns: [{ title: "Tag" }], rows: [] }, null, "x");
   assert.ok(html.includes(">Silvix<") && html.includes("No records."));
   assert.ok(!html.includes("GSTIN"));
+});
+
+test("the shop header carries the invoice logo and only ever an image data: URL (owner 2026-12-22)", () => {
+  const logo = "data:image/png;base64,iVBORw0KGgo=";
+  const html = reportHtml({ title: "Stock", columns: [{ title: "Tag" }], rows: [] }, { ...SHOP, logo }, "x");
+  assert.ok(html.includes(`<img src="${logo}"`) && html.includes('class="sh-name">Silver House<'));
+  const bad = reportHtml({ title: "Stock", columns: [{ title: "Tag" }], rows: [] },
+    { ...SHOP, logo: 'javascript:alert(1)" onerror="x' }, "x");
+  assert.ok(!bad.includes("<img") && !bad.includes("javascript:"));
+  assert.ok(shopHeadHtml(null).includes(">Silvix<"));
 });

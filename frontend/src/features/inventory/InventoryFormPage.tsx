@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { useGoBack } from "@/components/BackButton";
 import { useNavigate, useParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -70,6 +71,7 @@ function useLabelOptions() {
  */
 export function InventoryFormPage({ editId }: { editId?: number } = {}) {
   const navigate = useNavigate();
+  const goBack = useGoBack("/products/products/inventory");
   const { message } = App.useApp();
   const askToPrint = useAskToPrint();
   const { can } = useAuth();
@@ -155,7 +157,7 @@ export function InventoryFormPage({ editId }: { editId?: number } = {}) {
     try {
       const saved = await update.mutateAsync({ ...changes, reason: String(values.reason ?? "").trim() });
       message.success(`Tag ${saved.tag_number} updated`);
-      navigate(-1); // back to the list (its filters and page are kept) or the asset
+      goBack(); // back to the list (its filters and page are kept) or the asset
     } catch (e) {
       const fe = serverFieldErrors(e);
       if (Object.keys(fe).length) form.setFields(Object.entries(fe).filter(([name]) => name !== "tag_number").map(([name, msg]) => ({ name, errors: [msg] })));
@@ -166,7 +168,7 @@ export function InventoryFormPage({ editId }: { editId?: number } = {}) {
   const mcTypeOpts = (editing ? mcTypesFor(kind) : ["/gm", "%", "/pcs"]).map((v) => ({ value: v, label: v }));
   const wstTypeOpts = (editing && kind !== "direct" ? ["%", "/gm", "/pcs"] : ["%", "/gm"]).map((v) => ({ value: v, label: v }));
   const saving = editing ? update.isPending : create.isPending;
-  const backTo = () => (editing ? navigate(-1) : navigate("/products/products/inventory"));
+  const backTo = goBack;
 
   if (editing && (assetLoading || !asset)) {
     return <Card loading={assetLoading}>{!assetLoading && <Typography.Text type="secondary">Inventory item not found.</Typography.Text>}</Card>;
@@ -205,7 +207,6 @@ export function InventoryFormPage({ editId }: { editId?: number } = {}) {
               onChange={(v) => { const cur = form.getFieldValue("subcategory_id"); const s = subs?.find((x) => x.id === cur); if (cur && s?.category && s.category.id !== v) form.setFieldValue("subcategory_id", undefined); }} /></Form.Item></Col>
             <Col xs={24} md={6}><Form.Item name="subcategory_id" label="Subcategory" rules={req("Subcategory")}><Select allowClear showSearch optionFilterProp="label" options={subOptions} /></Form.Item></Col>
             <Col xs={24} md={6}><Form.Item name="purity_id" label="Purity" rules={rulesOf("purity_id", req("Purity"))}><Select disabled={dis("purity_id")} allowClear showSearch optionFilterProp="label" options={opt(purities)} /></Form.Item></Col>
-            <Col xs={24} md={6}><Form.Item name="floor_id" label="Floor"><LookupSelect category={LOOKUP.floor} placeholder="Floor" /></Form.Item></Col>
             <Col xs={24} md={6}><Form.Item name="section_id" label="Section" rules={req("Section")}><Select allowClear showSearch optionFilterProp="label" options={opt(sections)} placeholder="Section" /></Form.Item></Col>
             <Col xs={24} md={6}><Form.Item name="weight_range_id" label="Weight Range"><LookupSelect category={LOOKUP.weightRange} placeholder="Weight range" /></Form.Item></Col>
             <Col xs={24} md={6}><Form.Item name="inward_type_id" label="Inward Type"><LookupSelect category={LOOKUP.inwardType} placeholder="Inward type" /></Form.Item></Col>

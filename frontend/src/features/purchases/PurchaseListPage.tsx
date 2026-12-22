@@ -23,6 +23,7 @@ import {
 } from "./api";
 import { confirmCancelPurchase } from "./cancelPurchase";
 import { PurchaseHistoryDrawer } from "./PurchaseHistoryDrawer";
+import { DealerFilterSelect } from "@/components/EntityFilterSelect";
 
 const wt = (v: string) => Number(v).toFixed(3);
 const money = (v: string) => Number(v).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -150,7 +151,7 @@ export function PurchaseListPage() {
     // historical purchase's Current Rate; N/A when the purchase has none (Piece lines only).
     { key: "metal_rate", title: "Metal Rate", align: "right", render: (r) => (r.metal_rate != null ? money(r.metal_rate) : NA), exportValue: (r) => r.metal_rate ?? "", excel: { kind: "money", value: (r) => r.metal_rate } },
     { key: "cat_sub", title: "Category / Sub Category", width: 200, render: (r) => two(r.category_display, r.subcategory_display), exportValue: (r) => `${r.category_display} / ${r.subcategory_display}` },
-    { key: "floor_sec", title: "Floor / Section", width: 180, render: (r) => two(r.floor_display, r.section_display), exportValue: (r) => `${r.floor_display} / ${r.section_display}` },
+    { key: "floor_sec", title: "Section", width: 160, render: (r) => r.section_display || "—", exportValue: (r) => r.section_display },
     { key: "received_type", title: "Received Type", dataIndex: "received_type" },
     { key: "gross_wt", title: "Gross Wt", align: "right", render: (r) => wt(r.gross_wt), exportValue: (r) => r.gross_wt, excel: { kind: "weight" } },
     { key: "net_wt", title: "Net Wt", align: "right", render: (r) => wt(r.net_wt), exportValue: (r) => r.net_wt, excel: { kind: "weight" } },
@@ -210,7 +211,7 @@ export function PurchaseListPage() {
               <FilterField label="From Date"><DateFilter value={draft.date_from} onChange={(v) => set("date_from", v)} status={rangeError ? "error" : undefined} /></FilterField>
               <FilterField label="To Date"><DateFilter value={draft.date_to} onChange={(v) => set("date_to", v)} status={rangeError ? "error" : undefined} /></FilterField>
               <FilterField label="Purchase ID"><TypeAheadInput value={draft.receipt_no} onChange={(v) => set("receipt_no", v)} placeholder="Current or earlier Purchase ID" queryKey={["purchase-id"]} fetchSuggestions={suggestPurchaseIds} /></FilterField>
-              <FilterField label="Dealer Name"><TextFilter value={draft.dealer_name} onChange={(v) => set("dealer_name", v)} /></FilterField>
+              <FilterField label="Dealer"><DealerFilterSelect value={draft.dealer_id} onChange={(v) => set("dealer_id", v)} /></FilterField>
               <FilterField label="Short Code"><TextFilter value={draft.short_code} onChange={(v) => set("short_code", v)} /></FilterField>
               <FilterField label="Contact Number"><TypeAheadInput value={draft.contact_number} onChange={(v) => set("contact_number", v)} queryKey={["dealer-contact"]} fetchSuggestions={suggestDealerContacts} /></FilterField>
               <FilterField label="Product Type">

@@ -52,7 +52,12 @@ export function loadListState<F>(store: KeyValueStore | null, key: string, initi
       sortDir: q.sortDir === "asc" || q.sortDir === "desc" ? q.sortDir : initial.query.sortDir,
     },
     search: typeof s.search === "string" ? s.search : initial.search,
-    filters: s.filters && typeof s.filters === "object" ? { ...initial.filters, ...s.filters } : initial.filters,
+    // Only the screen's current filter fields: a field a screen no longer has (e.g. a name
+    // filter replaced by a searchable id filter) is dropped, never sent or counted.
+    filters: s.filters && typeof s.filters === "object"
+      ? Object.fromEntries(Object.entries(initial.filters as object).map(([k, v]) =>
+        [k, k in (s.filters as object) ? (s.filters as Record<string, unknown>)[k] : v])) as F
+      : initial.filters,
     hidden: Array.isArray(s.hidden) ? s.hidden.filter((x): x is string => typeof x === "string") : initial.hidden,
     filtersOpen: typeof s.filtersOpen === "boolean" ? s.filtersOpen : initial.filtersOpen,
   };

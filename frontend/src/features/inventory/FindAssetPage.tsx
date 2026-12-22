@@ -6,7 +6,7 @@ import { useAuth } from "@/core/auth";
 import { useAssetByTag } from "./api";
 import { AssetDetails, printAsset } from "./AssetDetails";
 
-/** Products → Find the Asset: locate a tagged inventory item by its Tag Number. */
+/** Find the Asset (no longer in the Products menu since 2026-12-22; the route stays): locate a tagged inventory item by its Tag Number. */
 export function FindAssetPage() {
   const { can } = useAuth();
   const [input, setInput] = useState("");

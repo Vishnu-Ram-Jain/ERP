@@ -54,7 +54,7 @@ export function OrderReceiptPage() {
           <tbody>{r.items.map((i) => (
             <tr key={i.line_no}>
               <td style={td}>{i.line_no}</td>
-              <td style={td}><b>{i.description || i.category}</b>{i.description && <div style={{ color: "#555" }}>{i.category}</div>}{i.instructions && <div style={{ fontSize: 10.5 }}>Note: {i.instructions}</div>}</td>
+              <td style={td}><b>{i.category || i.description}</b>{i.category && i.description && !i.category.split(" / ").includes(i.description) && <div style={{ color: "#555" }}>{i.description}</div>}{i.instructions && <div style={{ fontSize: 10.5 }}>Note: {i.instructions}</div>}</td>
               <td style={td}>{i.purity || "—"}</td><td style={td}>{i.size || "—"}</td><td style={right}>{i.qty}</td>
               <td style={right}>{i.approx_wt ? `${Number(i.approx_wt).toFixed(3)} g` : "—"}</td><td style={right}>{fmtMoney(i.estimate)}</td>
             </tr>))}</tbody>

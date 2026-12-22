@@ -1,4 +1,5 @@
 import { useNavigate, useParams } from "react-router-dom";
+import { BackButton } from "@/components/BackButton";
 import {
   Avatar,
   Button,
@@ -15,7 +16,6 @@ import {
   message,
 } from "antd";
 import {
-  ArrowLeftOutlined,
   DeleteOutlined,
   EditOutlined,
   FileOutlined,
@@ -205,9 +205,7 @@ export function EmployeeProfilePage() {
   return (
     <div>
       <Space style={{ marginBottom: 16 }}>
-        <Button icon={<ArrowLeftOutlined />} onClick={() => navigate("/employees")}>
-          Back
-        </Button>
+        <BackButton fallback="/employees" />
       </Space>
 
       <Card style={{ marginBottom: 16 }}>
