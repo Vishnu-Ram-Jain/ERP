@@ -140,6 +140,7 @@ export function AssetDetails({ p }: { p: Product }) {
           item("Purity", p.purity ? <Tag color="green">{p.purity.label}</Tag> : byPiece ? "Not applicable (priced per piece)" : "—"),
           item("HUID", txt(p.huid)),
           item("RFID Tag", txt(p.rfid_tag_number)),
+          item("Tray Number", txt(p.tray_no)),
           item("Inward Type", txt(p.inward_type?.label)),
           item("Weight Range", txt(p.weight_range?.label)),
           item("Product Label", txt(p.product_label?.name)),
@@ -260,7 +261,7 @@ export function printAsset(p: Product, showCost = false) {
     ${section("Identification", row("Tag Number", p.tag_number) + row("Status", statusLabel(p.status)) + row("Purchase ID", p.receipt_number || "—") + row("Inventory ID", p.id) + row("Inward Date", d(p.inward_date)) + row("Created By", p.added_by_name || "—"))}
     ${p.status === "voided" ? section("Void Information", row("Voided By", p.voided_by_name || "—") + row("Voided On", dtm(p.voided_at)) + row("Reason", p.void_reason || "—")) : ""}
     ${section("Purchase Information", row("Dealer", dealerLabel(p) || "—") + row("Purchase / Order No", p.purchase_order_number || "—") + row("Product Type", p.product_type?.label || "—") + row("Category", p.category?.name || "—") + row("Subcategory", p.subcategory?.name || "—"))}
-    ${section("Location & Quality", row("Section", p.section?.label || "—") + row("Transaction Type", txnLabel(p.transaction_type)) + row("Purity", p.purity?.label || "—") + row("HUID", p.huid || "—") + row("RFID", p.rfid_tag_number || "—"))}
+    ${section("Location & Quality", row("Section", p.section?.label || "—") + row("Transaction Type", txnLabel(p.transaction_type)) + row("Purity", p.purity?.label || "—") + row("HUID", p.huid || "—") + row("RFID", p.rfid_tag_number || "—") + row("Tray Number", p.tray_no || "—"))}
     ${section("Weight", row("Pieces", p.pcs) + row("Gross Wt", pieceWt(p, p.gross_wt)) + row("Less Wt", pieceWt(p, p.less_wt)) + row("Net Wt", pieceWt(p, p.net_wt)) + row("Pure Wt", pieceWt(p, p.pure_wt)))}
     <h3>Purchase vs Sale</h3><table><tr><td class="k"></td><td><b>Purchase</b></td><td><b>Sale</b></td></tr>${purchaseVsSale(p, showCost).map((r) => `<tr><td class="k">${esc(r.field)}</td><td>${esc(r.purchase)}</td><td>${esc(r.sale)}</td></tr>`).join("")}</table>
   </body></html>`;

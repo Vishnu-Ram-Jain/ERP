@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import {
-  Alert, App, Button, Card, Col, Dropdown, Empty, InputNumber, Modal, Row,
+  Alert, App, Button, Card, Col, Dropdown, Empty, Input, InputNumber, Modal, Row,
   Select, Space, Table, Tag, Tooltip, Typography,
 } from "antd";
 import {
@@ -24,7 +24,7 @@ import {
 } from "./tagOperations";
 import { PendingTagAlerts, PieceClassSelect, describeOp, num, tagModalFooter, wt } from "./tagModalParts";
 import { checkTagQuantity } from "./tagQuantity";
-import { checkMultiTag, classProblem, saleMcProblem, type PieceClass } from "./tagRows";
+import { checkMultiTag, classProblem, saleMcProblem, trayProblem, type PieceClass } from "./tagRows";
 import { TypeAheadInput } from "@/components/TypeAheadInput";
 import { fetchOrderTagStatus, sendOrderTag, suggestOrders, useInvalidateOrders, useOrderByNumber } from "@/features/orders/api";
 import { isOldSilverReceiptNo, isOrderNo, itemText, looksLikeOrderNo } from "@/features/orders/orderRules";
@@ -130,6 +130,8 @@ interface ItemRow extends PieceClass {
   saleWstType: string;
   /** Sale Rate (Sales Stage 2): 0 = priced at sale; > 0 = the piece's full sale value. */
   saleRate: number;
+  /** Tray Number (owner 2026-12-22): optional, letters and digits; never printed on the tag. */
+  tray_no: string;
 }
 
 function TagModal({ line, mode, status, pendingOp, running, onRun, onAcknowledge, onCheckStatus, incompatibleAck, onAcknowledgeIncompatible, onClose }: {
@@ -196,11 +198,13 @@ function TagModal({ line, mode, status, pendingOp, running, onRun, onAcknowledge
     saleWst: sw.wastage,
     saleWstType: sw.type,
     saleRate: 0,
+    tray_no: "",
     ...lineClass(l),
     };
   };
   // Piece line: one classification for the pieces tagged now. Multi-tag: the common row.
   const [pieceClass, setPieceClass] = useState<PieceClass>(() => lineClass(line));
+  const [pieceTray, setPieceTray] = useState("");
   const [multiRow, setMultiRow] = useState<ItemRow>(() => newRow(line));
   const [multiCount, setMultiCount] = useState<number | null>(null);
   const [multiWeight, setMultiWeight] = useState<number | null>(null);
@@ -257,13 +261,13 @@ function TagModal({ line, mode, status, pendingOp, running, onRun, onAcknowledge
       // tagging operation and no request.
       const check = checkTagQuantity(qty, pending);
       if (!check.ok) { message.error(check.message); return; }
-      const problem = classProblem(pieceClass, subs);
+      const problem = classProblem(pieceClass, subs) ?? trayProblem(pieceTray);
       if (problem) { message.error(problem); return; }
       if (!(num(salePiecePrice) > 0)) { message.error("Enter the Sale Piece Price (greater than 0)."); return; }
       if (await onRun({
         receipt_no: status.receipt_no, purchase_item_id: line.purchase_item_id,
         inward_type_id: inwardTypeId, quantity: check.quantity, ...pieceClass,
-        sale_price: String(salePiecePrice),
+        sale_price: String(salePiecePrice), tray_no: pieceTray.trim(),
       })) onClose();
       return;
     }
@@ -273,7 +277,7 @@ function TagModal({ line, mode, status, pendingOp, running, onRun, onAcknowledge
     const pieces: ItemRow[] = [];
     if (mode === "multi") {
       if (!multiCheck.ok) { message.error(multiCheck.message, 8); return; }
-      const problem = saleMcProblem(multiRow.saleMc, multiRow.saleRate) ?? classProblem(multiRow, subs);
+      const problem = saleMcProblem(multiRow.saleMc, multiRow.saleRate) ?? classProblem(multiRow, subs) ?? trayProblem(multiRow.tray_no);
       if (problem) { message.error(problem); return; }
       multiCheck.weights.forEach(() => pieces.push({ ...multiRow, gross_wt: multiWeight as number }));
     } else {
@@ -281,7 +285,7 @@ function TagModal({ line, mode, status, pendingOp, running, onRun, onAcknowledge
       if (rows.some((r) => num(r.gross_wt) <= 0)) { message.error("Each piece needs a Gross Weight > 0."); return; }
       const where = (i: number) => (rows.length > 1 ? `Piece ${i + 1}: ` : "");
       const problem = rows
-        .map((r, i) => saleMcProblem(r.saleMc, r.saleRate, where(i)) ?? classProblem(r, subs, where(i)))
+        .map((r, i) => saleMcProblem(r.saleMc, r.saleRate, where(i)) ?? classProblem(r, subs, where(i)) ?? trayProblem(r.tray_no, where(i)))
         .find((x) => x !== null);
       if (problem) { message.error(problem); return; }
       pieces.push(...rows);
@@ -299,6 +303,7 @@ function TagModal({ line, mode, status, pendingOp, running, onRun, onAcknowledge
         sale_wastage: String(r.saleWst), sale_wastage_type: r.saleWstType,
         sale_price: String(r.saleRate),
         category_id: r.category_id, subcategory_id: r.subcategory_id, section_id: r.section_id,
+        tray_no: r.tray_no.trim(),
       })),
     });
     if (done) onClose();
@@ -327,6 +332,9 @@ function TagModal({ line, mode, status, pendingOp, running, onRun, onAcknowledge
     { title: "Category *", width: 150, render: (_v: unknown, r: ItemRow) => classPicker(r, (c) => setCell(r.key, c), "category_id") },
     { title: "Subcategory *", width: 150, render: (_v: unknown, r: ItemRow) => classPicker(r, (c) => setCell(r.key, c), "subcategory_id") },
     { title: "Section *", width: 140, render: (_v: unknown, r: ItemRow) => classPicker(r, (c) => setCell(r.key, c), "section_id", 130) },
+    { title: <Tooltip title="Optional: letters and digits with single hyphens, e.g. 007, T01 or RING-01. Not printed on the tag.">Tray No</Tooltip>, width: 96, render: (_v: unknown, r: ItemRow) => (
+      <Input style={{ width: 88 }} maxLength={30} value={r.tray_no} status={trayProblem(r.tray_no) ? "error" : undefined} aria-label="Tray Number"
+        onChange={(e) => setCell(r.key, { tray_no: e.target.value })} />) },
     { title: "G.Wt *", width: 96, render: (_v: unknown, r: ItemRow) => nInput(r, "gross_wt", 88, 0.001) },
     // Purchase: taken from the purchase line, calculated from the weight; never typed.
     { title: <Tooltip title="From the purchase line, calculated from the weight. Not editable.">Purchase</Tooltip>, children: [
@@ -424,6 +432,8 @@ function TagModal({ line, mode, status, pendingOp, running, onRun, onAcknowledge
                 <Col xs={24} md={8}>{lbl("Category *")}{classPicker(pieceClass, setPieceClass, "category_id", "100%")}</Col>
                 <Col xs={24} md={8}>{lbl("Subcategory *")}{classPicker(pieceClass, setPieceClass, "subcategory_id", "100%")}</Col>
                 <Col xs={24} md={8}>{lbl("Section *")}{classPicker(pieceClass, setPieceClass, "section_id", "100%")}</Col>
+                <Col xs={12} md={6}>{lbl("Tray No (optional)")}<Input maxLength={30} value={pieceTray} placeholder="e.g. T01" aria-label="Tray Number"
+                  status={trayProblem(pieceTray) ? "error" : undefined} onChange={(e) => setPieceTray(e.target.value)} /></Col>
               </Row>
               <Typography.Paragraph type="secondary" style={{ fontSize: 12, margin: "10px 0 0" }}>
                 This line was bought per piece, so no weight or purity is needed. Each piece becomes its own
@@ -458,6 +468,8 @@ function TagModal({ line, mode, status, pendingOp, running, onRun, onAcknowledge
                 <Col xs={12} md={4}>{lbl("Weight per Piece (g) *")}
                   <InputNumber min={0} step={0.001} style={{ width: "100%" }} value={multiWeight}
                     onChange={(v) => setMultiWeight(typeof v === "number" && Number.isFinite(v) ? v : null)} /></Col>
+                <Col xs={12} md={4}>{lbl("Tray No (optional)")}<Input maxLength={30} value={multiRow.tray_no} placeholder="e.g. T01" aria-label="Tray Number"
+                  status={trayProblem(multiRow.tray_no) ? "error" : undefined} onChange={(e) => setMultiRow((m) => ({ ...m, tray_no: e.target.value }))} /></Col>
               </Row>
               <Typography.Text strong style={{ display: "block", margin: "12px 0 6px", fontSize: 12, color: "#64748b" }}>
                 Purchase (per piece, from the purchase line; not editable)</Typography.Text>

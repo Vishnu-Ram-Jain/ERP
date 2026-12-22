@@ -44,6 +44,9 @@ class Product(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, Base):
         String(60), unique=True, nullable=False, index=True
     )
     rfid_tag_number: Mapped[str] = mapped_column(String(60), default="")
+    # Tray Number (owner 2026-12-22, item 11): where the piece is kept. Optional, free text, shared by
+    # many pieces; never part of the Tag Number and never printed on the tag.
+    tray_no: Mapped[str] = mapped_column(String(30), default="", server_default="")
     huid: Mapped[str] = mapped_column(String(30), default="")
     receipt_number: Mapped[str] = mapped_column(String(60), default="", index=True)  # purchase Receipt No
     purchase_item_id: Mapped[int | None] = mapped_column(

@@ -185,6 +185,7 @@ export function InventoryListPage() {
     { key: "inward_type", title: "Inward Type", render: (r) => r.inward_type?.label ?? "—", exportValue: (r) => r.inward_type?.label ?? "" },
     { key: "section", title: "Section", render: (r) => r.section?.label ?? "—", exportValue: (r) => r.section?.label ?? "" },
     { key: "weight_range", title: "Weight Range", render: (r) => r.weight_range?.label ?? "—", exportValue: (r) => r.weight_range?.label ?? "" },
+    { key: "tray_no", title: "Tray No", sorter: true, render: (r) => r.tray_no || "—", exportValue: (r) => r.tray_no ?? "" },
     { key: "rfid_tag_number", title: "RFID Tag", dataIndex: "rfid_tag_number" },
     { key: "huid", title: "HUID", dataIndex: "huid" },
     { key: "added_by_name", title: "Added By", dataIndex: "added_by_name" },
@@ -240,6 +241,7 @@ export function InventoryListPage() {
             <FilterGrid>
               <FilterField label="Tag No"><TypeAheadInput value={draft.tag_number} onChange={(v) => set("tag_number", v)} queryKey={["tag-number", draft.status]} fetchSuggestions={(q, signal) => suggestTagNumbers(q, draft.status, signal)} /></FilterField>
               <FilterField label="Purchase ID"><TextFilter value={draft.receipt_no} onChange={(v) => set("receipt_no", v)} placeholder="Current or earlier number" /></FilterField>
+              <FilterField label="Tray No"><TextFilter value={draft.tray_no} onChange={(v) => set("tray_no", v)} placeholder="e.g. T01" /></FilterField>
               <FilterField label="Dealer"><DealerFilterSelect value={draft.dealer_id} onChange={(v) => set("dealer_id", v)} /></FilterField>
               <FilterField label="Category">
                 <Select allowClear showSearch optionFilterProp="label" placeholder="All" style={{ width: "100%" }}

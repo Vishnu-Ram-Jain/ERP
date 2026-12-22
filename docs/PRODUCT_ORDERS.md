@@ -19,13 +19,17 @@ Only a successful server operation changes the status. Releasing a piece, undoin
 Ready order back to In Progress; lowering a quantity can make it Ready. A missing permission disables the action with the
 reason, and the server refuses as well. Order No: `O` + financial year + 5 digits (`O2627-00001`).
 
-## 2. Advances (not income, no GST)
+## 2. Advances (not income; no separate GST collected)
 
 - An advance above ₹0 is required when the order is created; more advances can follow. Each prints an **Order Receipt**
   (`<order no>/<n>`, A4) marked **"Not a tax invoice"**, showing the estimate, the amount received, the total advance and the
   estimated balance. It shows no GST, cost, dealer, maker or Purchase Value.
-- **No GST is charged on an advance.** GST is charged only on the final invoice, on its full value (owner requirement,
-  pending the accountant's confirmation: ERP-DEV-050 / 080).
+- **The amount entered is the amount collected**: no separate GST amount is added to an advance. At final billing GST is
+  calculated on the full invoice value at the applicable rate, then the advance is deducted from the invoice total (never
+  from the taxable value). This is the owner's final decision for New and Repair orders alike and needs no accountant
+  confirmation to operate. The statutory accounting of advances (liability, reporting period, adjustments, no double
+  taxation) belongs to the GST module (ERP-DEV-096), which uses the stored details; receipts do not describe an advance
+  as GST-exempt.
 - An advance is a Day Book receipt (source "Order advances") on the day it is received. It is never revenue and never a
   customer ledger entry while the order is open. "Advances held" (Dashboard) is the total of the open orders' advances.
 

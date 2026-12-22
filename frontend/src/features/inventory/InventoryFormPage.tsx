@@ -39,7 +39,7 @@ import {
 } from "./assetEdit";
 import { SALE_RATE_HELP } from "./purchaseValue";
 import { grossWtError, lessWtError, serverFieldErrors } from "./nonTagValidation";
-import { saleMcProblem } from "./tagRows";
+import { saleMcProblem, TRAY_NO, TRAY_NO_HINT } from "./tagRows";
 import { SALE_MC_TYPES, SALE_WASTAGE_TYPES } from "./pieceCharges";
 import { PurityInput } from "@/components/PurityInput";
 import { NewEntryPriceCard } from "./NonTagPriceCard";
@@ -224,6 +224,8 @@ export function InventoryFormPage({ editId }: { editId?: number } = {}) {
             <Col xs={24} md={6}><Form.Item name="order_type_id" label="Order Type"><LookupSelect category={LOOKUP.orderType} placeholder="Order type" /></Form.Item></Col>
             <Col xs={24} md={6}><Form.Item name="purchase_order_number" label="Purchase / Order Number"><Input disabled={dis("purchase_order_number")} /></Form.Item></Col>
             <Col xs={24} md={6}><Form.Item name="rfid_tag_number" label="RFID Tag Number"><Input /></Form.Item></Col>
+            <Col xs={24} md={6}><Form.Item name="tray_no" label="Tray Number" normalize={(v: string) => v.trim()}
+              rules={[{ pattern: TRAY_NO, message: TRAY_NO_HINT }]}><Input placeholder="Optional, e.g. T01" maxLength={30} /></Form.Item></Col>
             <Col xs={24} md={6}><Form.Item name="huid" label="HUID"><Input /></Form.Item></Col>
             <Col xs={24} md={6}><Form.Item name="product_label_id" label="Product Label"><Select allowClear showSearch optionFilterProp="label" options={opt(labels)} /></Form.Item></Col>
             <Col xs={24} md={6}><Form.Item name="product_video" label="Product Video"><Input placeholder="YouTube shortcode" /></Form.Item></Col>

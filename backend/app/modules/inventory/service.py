@@ -32,7 +32,7 @@ from app.rbac.models import User
 
 
 _SCALAR = [
-    "tag_number", "rfid_tag_number", "huid", "receipt_number", "inward_date", "name",
+    "tag_number", "rfid_tag_number", "tray_no", "huid", "receipt_number", "inward_date", "name",
     "product_type_id", "category_id", "subcategory_id", "purity_id", "floor_id",
     "section_id", "weight_range_id", "inward_type_id", "order_type_id",
     "product_label_id", "dealer_id", "purchase_order_number", "pcs", "pcs_rate",
@@ -370,6 +370,7 @@ async def list_inventory(
         "inward_date": Product.inward_date,
         "huid": Product.huid,
         "rfid_tag_number": Product.rfid_tag_number,
+        "tray_no": Product.tray_no,
         "dealer": dealer_alias.name,
         "total_amount": Product.total_amount,
         "net_wt": Product.net_wt,

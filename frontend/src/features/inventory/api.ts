@@ -18,6 +18,8 @@ export interface Product {
   /** null: direct (Non-Tag) entry, or tagged from a legacy purchase line. */
   transaction_type?: AssetTransactionType | null;
   rfid_tag_number: string;
+  /** Tray Number (owner 2026-12-22): where the piece is kept; "" when not given. Never on the tag. */
+  tray_no?: string;
   huid: string;
   receipt_number: string;
   inward_date: string | null;
@@ -121,6 +123,7 @@ export interface InventoryFilters {
   tag_number: string;
   receipt_no: string;          // the tag's receipt, or the purchase's earlier receipt number
   dealer_id: number | null;   // the searchable Dealer filter (owner 2026-12-22)
+  tray_no: string;            // Tray Number (contains)
   category_id: number | null;
   subcategory_id: number | null;
   section_id: number | null;
@@ -130,7 +133,7 @@ export interface InventoryFilters {
 }
 
 export const EMPTY_INVENTORY_FILTERS: InventoryFilters = {
-  tag_number: "", receipt_no: "", dealer_id: null, category_id: null, subcategory_id: null,
+  tag_number: "", receipt_no: "", dealer_id: null, tray_no: "", category_id: null, subcategory_id: null,
   section_id: null, product_type_id: null, status: "in_stock",
 };
 
@@ -151,7 +154,7 @@ export async function fetchInventoryPage(q: InventoryQuery): Promise<Paged> {
     page_size: q.pageSize,
     status: f.status,
     ...filterParams({
-      f_tag_number: f.tag_number, f_receipt_no: f.receipt_no, dealer_id: f.dealer_id,
+      f_tag_number: f.tag_number, f_receipt_no: f.receipt_no, dealer_id: f.dealer_id, f_tray_no: f.tray_no,
       category_id: f.category_id, subcategory_id: f.subcategory_id, section_id: f.section_id,
       product_type_id: f.product_type_id,
     }),

@@ -63,7 +63,7 @@ const IDS = ["product_type_id", "category_id", "subcategory_id", "purity_id", "s
 // H/M Charge and H/M Tax are no longer entered or edited (owner 2026-12-12, decision G).
 const NUMBERS = ["pcs", "pcs_rate", "purchase_rate", "sale_price", "gross_wt", "less_wt", "net_mc", "mc", "sale_mc", "wastage",
   "sale_wastage", "total_amount", "stone_pcs", "stone_wt", "stone_cost"] as const;
-const TEXTS = ["name", "purchase_order_number", "rfid_tag_number", "huid", "product_video", "mc_type", "wastage_type",
+const TEXTS = ["name", "purchase_order_number", "rfid_tag_number", "tray_no", "huid", "product_video", "mc_type", "wastage_type",
   "sale_mc_type", "sale_wastage_type"] as const;
 const FLAGS = ["allow_ecatalogue", "is_stone_product"] as const;
 const LISTS = ["specifications", "additional_charges"] as const;
@@ -153,7 +153,7 @@ const ACTION_LABELS: Record<string, string> = {
 };
 
 const FIELD_LABELS: Record<string, string> = {
-  name: "Product Name", huid: "HUID", rfid_tag_number: "RFID Tag Number", product_type_id: "Product Type",
+  name: "Product Name", huid: "HUID", rfid_tag_number: "RFID Tag Number", tray_no: "Tray Number", product_type_id: "Product Type",
   category_id: "Category", subcategory_id: "Subcategory", section_id: "Section", purity_id: "Purity",
   floor_id: "Floor", weight_range_id: "Weight Range", inward_type_id: "Inward Type", order_type_id: "Order Type",
   product_label_id: "Product Label", purchase_order_number: "Purchase / Order Number", pcs: "Pcs",
