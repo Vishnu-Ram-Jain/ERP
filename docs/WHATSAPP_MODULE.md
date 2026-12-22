@@ -1,6 +1,6 @@
 # WhatsApp invoice sending
 
-Status (2026-12-22): **phase 1 of 8 built** on `feature/whatsapp-integration` (not merged, not released). Plan and the
+Status (2026-12-23): **phases 1–2 of 8 built** on `feature/whatsapp-integration` (not merged, not released). Plan and the
 owner's decisions D1–D16: [proposals/WHATSAPP_INTEGRATION.md](proposals/WHATSAPP_INTEGRATION.md) (revision 3). Owner
 setup: [WHATSAPP_SETUP.md](WHATSAPP_SETUP.md).
 
@@ -69,24 +69,42 @@ from Meta. It sends no message.
 | `GET /status` → `{active, delivery_status}` | signed in | 1 |
 | `GET /settings`, `PUT /settings` (`base_version`; 409 if stale; audited) | `whatsapp_settings:manage` | 1 |
 | `POST /settings/test` (audited; sends nothing) | `whatsapp_settings:manage` | 1 |
-| Numbers, render, send / retry / resend, history, webhook | see the plan §8 | 2–5 |
+| `GET /customers/{id}/number` → current, suggestion (registered mobile, only when nothing is on record), history | `customer:read`; numbers masked without `customer:update` | 2 |
+| `POST /customers/{id}/number` `{action: set · no_whatsapp · remove, number, source: customer_created · customer_profile, expected_current_id}` (409 if stale; audited, numbers masked) | `customer:update`; `customer:create` alone records only a customer's first entry | 2 |
+| Render, send / retry / resend, history, webhook | see the plan §8 | 3–5 |
 
-## 8. Code
+## 8. Customers' WhatsApp numbers (phase 2)
 
-`backend/app/modules/whatsapp/`: `models.py`, `phone.py` (E.164 rules; India 10 digits starting 6–9 → `+91`, other
+- **Asked at creation** (Add Customer and the New Customer dialog of Add Sale and Product Orders), always, also
+  before the Meta setup is finished (owner 2026-12-23): Same as mobile (default; refused, with the reason, when the mobile is not a 10-digit
+  Indian mobile) · Another number · No WhatsApp · Not given now. It is **not** part of the customer payload: after
+  the customer is created a second request saves it (`customer_created`). If that fails the customer still exists
+  and the screen says so.
+- **Customer profile → WhatsApp tab** (always shown): the current number with who saved it,
+  when and where; Change / No WhatsApp / Remove (`customer:update`); the full history. With nothing on record it says
+  the registered mobile will be suggested and is not saved as a WhatsApp number.
+- No lock on the customer row (it would change the master's timestamp): a stale screen is refused by the conditional
+  end of the current row and by the one-current-row index.
+
+## 9. Code
+
+`backend/app/modules/whatsapp/`: `models.py`, `numbers.py` (phase 2), `phone.py` (E.164 rules; India 10 digits starting 6–9 → `+91`, other
 countries only with `+`), `client.py` (Graph API via `httpx`), `settings.py`, `schemas.py`, `router.py`. Frontend:
-`frontend/src/features/whatsapp/` (`api.ts`, `phoneRules.ts` mirroring `phone.py`, `WhatsAppSettingsPage.tsx`);
-menu Settings → Messaging → WhatsApp Integration.
+`frontend/src/features/whatsapp/` (`api.ts`, `phoneRules.ts` mirroring `phone.py`, `numberRules.ts`,
+`WhatsAppSettingsPage.tsx`, `WhatsAppCapture.tsx`, `CustomerWhatsAppTab.tsx`); menu Settings → Messaging → WhatsApp
+Integration. Customer screens touched (additive): `CustomerPicker.tsx` (New Customer dialog), `CustomerFormPage.tsx`
+(create only), `CustomerProfilePage.tsx` (tab).
 
-## 9. Tests
+## 10. Tests
 
-`tests/test_whatsapp_phone.py`, `tests/test_whatsapp_settings.py` (also on PostgreSQL in CI; Meta is replaced by
-`httpx.MockTransport`), `tests/test_whatsapp_migration.py`; `frontend/tests/whatsappPhoneRules.test.ts`. No test
+`tests/test_whatsapp_phone.py`, `tests/test_whatsapp_settings.py`, `tests/test_whatsapp_numbers.py` (both also on
+PostgreSQL in CI; Meta is replaced by `httpx.MockTransport`), `tests/test_whatsapp_migration.py`;
+`frontend/tests/whatsappPhoneRules.test.ts`, `frontend/tests/whatsappNumberRules.test.ts`. No test
 calls Meta or sends a message.
 
-## 10. Remaining phases
+## 11. Remaining phases
 
-2 customer numbers · 3 PDF rendering (Playwright install needs the owner's go-ahead) · 4 sending pipeline · 4b webhook
+3 PDF rendering (Playwright install needs the owner's go-ahead) · 4 sending pipeline · 4b webhook
 endpoint (built, switched off) · 5 employee screens · 6 checkpoint · 7 pull request · 8 live trial (separate approval;
 own phones only). Real customer messages, production credentials, the shop database migration and a production
 release each need separate approval.
