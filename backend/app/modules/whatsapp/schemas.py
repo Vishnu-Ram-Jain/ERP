@@ -1,7 +1,8 @@
 """Request and response models of the WhatsApp endpoints. No model carries a secret value."""
 import datetime as dt
+from typing import Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class ConfigItem(BaseModel):
@@ -61,3 +62,43 @@ class StatusOut(BaseModel):
     """For every signed-in user: whether to show WhatsApp actions at all. No ids, no configuration detail."""
     active: bool
     delivery_status: bool
+
+
+class NumberRow(BaseModel):
+    id: int
+    number: str | None = None            # E.164; None when masked or for a "No WhatsApp" row
+    display: str
+    no_whatsapp: bool
+    source: str
+    is_current: bool
+    set_by_name: str
+    set_at: dt.datetime
+    source_sale_id: int | None = None
+    ended_by_name: str = ""
+    ended_at: dt.datetime | None = None
+    end_reason: str = ""
+
+
+class Suggestion(BaseModel):
+    number: str | None = None
+    display: str
+    source: Literal["registered_mobile"]
+
+
+class CustomerNumberOut(BaseModel):
+    customer_id: int
+    customer_name: str
+    current: NumberRow | None = None
+    suggestion: Suggestion | None = None
+    history: list[NumberRow]
+    can_change: bool
+    can_record_first: bool
+
+
+class CustomerNumberIn(BaseModel):
+    """``send_dialog`` is not accepted here: a number saved while sending is recorded by the send itself."""
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["set", "no_whatsapp", "remove"]
+    number: str | None = Field(default=None, max_length=40)
+    source: Literal["customer_created", "customer_profile"]
+    expected_current_id: int | None = None

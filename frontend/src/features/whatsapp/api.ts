@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/core/api";
+import type { NumberBody } from "./numberRules";
 
 const KEY = "whatsapp";
 
@@ -42,5 +43,36 @@ export const useTestWhatsApp = () => {
   return useMutation({
     mutationFn: async () => (await api.post<TestResult>("/whatsapp/settings/test")).data,
     onSuccess: () => qc.invalidateQueries({ queryKey: [KEY, "settings"] }),
+  });
+};
+
+// ------------------------------------------------------------------ customers' WhatsApp numbers (phase 2)
+export interface NumberRow {
+  id: number; number: string | null; display: string; no_whatsapp: boolean; source: string; is_current: boolean;
+  set_by_name: string; set_at: string; source_sale_id: number | null; ended_by_name: string; ended_at: string | null;
+  end_reason: string;
+}
+export interface CustomerNumber {
+  customer_id: number; customer_name: string; current: NumberRow | null;
+  suggestion: { number: string | null; display: string; source: "registered_mobile" } | null;
+  history: NumberRow[]; can_change: boolean; can_record_first: boolean;
+}
+
+const numberKey = (customerId: number) => [KEY, "customer-number", customerId];
+
+export const useCustomerNumber = (customerId: number, enabled = true) => useQuery({
+  queryKey: numberKey(customerId), enabled: enabled && customerId > 0,
+  queryFn: async () => (await api.get<CustomerNumber>(`/whatsapp/customers/${customerId}/number`)).data,
+});
+
+export const saveCustomerNumber = async (customerId: number, body: NumberBody) =>
+  (await api.post<CustomerNumber>(`/whatsapp/customers/${customerId}/number`, body)).data;
+
+export const useChangeCustomerNumber = (customerId: number) => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: NumberBody) => saveCustomerNumber(customerId, body),
+    onSuccess: (data) => qc.setQueryData(numberKey(customerId), data),
+    onError: () => qc.invalidateQueries({ queryKey: numberKey(customerId) }),
   });
 };
