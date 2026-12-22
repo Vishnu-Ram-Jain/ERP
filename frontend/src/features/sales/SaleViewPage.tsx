@@ -110,7 +110,16 @@ export function SaleViewPage() {
         </Descriptions>
       </Card>
 
-      <Card size="small" title="Items" style={{ marginBottom: 12 }}>
+      {s.repair_charge != null && (
+        <Card size="small" title="Repair" style={{ marginBottom: 12 }}>
+          <Descriptions size="small" column={{ xs: 1, md: 2 }}>
+            <Descriptions.Item label="Repair charges">{s.repair_summary || "—"}</Descriptions.Item>
+            <Descriptions.Item label="Amount Charged (taxable)">₹{fmtMoney(s.repair_charge)}</Descriptions.Item>
+          </Descriptions>
+          <div style={{ fontSize: 12, color: "#64748b" }}>The customer's own item was repaired: no stock piece is on this bill.</div>
+        </Card>
+      )}
+      {s.repair_charge == null && <Card size="small" title="Items" style={{ marginBottom: 12 }}>
         <Table<SaleLine> rowKey="id" size="small" pagination={false} dataSource={s.items} scroll={{ x: true }}
           columns={[
             { title: "#", dataIndex: "line_no", width: 40 },
@@ -132,7 +141,7 @@ export function SaleViewPage() {
             ] : []),
             { title: "Delivered", render: (_v, l) => (!cancelled && !l.is_active ? <Tag color="default">Removed (back in stock)</Tag> : l.delivered ? <Tag color="green">Yes {l.delivered_at ? fmtDate(l.delivered_at) : ""}</Tag> : <Tag>No</Tag>) },
           ]} />
-      </Card>
+      </Card>}
 
       <Row gutter={12}>
         <Col xs={24} lg={14}>

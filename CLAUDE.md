@@ -45,8 +45,9 @@ backend/app/core/        config, database, security (JWT), exceptions (error env
 backend/app/common/      money rounding, row locking, list-query engine, reference validation, UTC type
 backend/app/auth|rbac|audit/   login/refresh/me, roles+permissions, audit log
 backend/app/modules/<m>/ models.py · schemas.py · service.py · router.py  (purchases also: pricing.py, lifecycle.py)
-backend/alembic/versions/      migrations (single head: b3f9d1e7c5a2 on the integration branch and master, joining
-                               Product Orders a8d3f6c1e9b5 and Coupon Code d4b8f1c6a3e9, 2026-12-22; the owner's
+backend/alembic/versions/      migrations (single head: c4e7a1d9b2f6, Repair orders and Tray Number, 2026-12-22, after
+                               b3f9d1e7c5a2, the merge on the integration branch and master that joins
+                               Product Orders a8d3f6c1e9b5 and Coupon Code d4b8f1c6a3e9; the owner's
                                database: a8d3f6c1e9b5, not upgraded to the head)
 frontend/src/core/       API client (JWT refresh), auth context, money helpers
 frontend/src/features/<m>/     pages + api.ts (TanStack Query hooks) + pure rule modules (unit-tested)

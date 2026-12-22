@@ -243,6 +243,14 @@ No permission was added in Stages 4–5.
   ₹160.00/g" (fixed-price items have none); each line keeps its own saved rate and purity points (`invoiceRates`). **Save message** (071): "The pieces are marked sold. A saved
   bill can be edited or cancelled from the Sales list."
 
+## 7.2 Repair bills (ERP-DEV-095, owner 2026-12-22)
+
+A bill for a Repair order ([PRODUCT_ORDERS.md §11](PRODUCT_ORDERS.md)) stores `sales.repair_charge` (Amount Charged) and no
+lines: taxable = the charge, GST 18 % (tax purposes `Repair` / `Repair_Others`), totals through the same `pricing.totals`.
+No discount, exchange or coupon. Purchase value 0, markup = taxable. The order's advance is applied after GST, as on any
+order bill (`billing.settle`): it never reduces the taxable value; an excess is refunded or kept as Customer Credit. The invoice prints one service row. Edit and
+cancellation follow §5–§5.1 unchanged.
+
 ## 8. Not built
 
 Old Silver Process (melting, retagging, Shop Metal Stock): [OLD_SILVER_PROCESS.md](OLD_SILVER_PROCESS.md).

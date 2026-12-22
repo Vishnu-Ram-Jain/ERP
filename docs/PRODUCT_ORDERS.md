@@ -114,3 +114,28 @@ invoice") prints from the History entry.
 Migration `a8d3f6c1e9b5` (after `f3c6a9d2e7b4`), additive: seven `product_order*` tables, `products.order_item_id`,
 `sales.order_id`, `sales.order_advance` (0 on existing bills), `sale_items.order_price`. The downgrade is refused once any
 order exists ([DATABASE_AND_MIGRATIONS.md](DATABASE_AND_MIGRATIONS.md)).
+
+## 11. Repair orders (ERP-DEV-095, owner 2026-12-22)
+
+- **Order Type** New or Repair, chosen when the order is created and never changed; existing orders are New. Lists,
+  Customer Details → Orders and the Dashboard show the type; the list filters by it (`?order_type=repair`).
+- Statuses: Ordered → In Progress (Start Processing) → Delivered, or Cancelled before delivery. A repair is **never
+  tagged**: no piece, reservation, Ready status or stock movement (the server refuses tagging).
+- In Progress, the Workflow Action is **Bill Repair**: Sales opens in Repair mode with only **Amount Charged** (> 0). It is
+  the bill's taxable value; GST is **18 %** from the tax master (purpose `Repair` CGST 9 + SGST 9, `Repair_Others` IGST 18).
+  Example: ₹1,000 + ₹90 + ₹90 = ₹1,180; with an advance of ₹300 the customer pays ₹880. No items, old-silver exchange,
+  discount or coupon. Normal invoice number and invoice (one service row "Repair charges: <items>"); payments, credit,
+  Pending Payments, bill edit (no discount) and cancellation as for any bill.
+- **Advances** (owner's final review 2026-12-22): exactly as for a New order (§2): above ₹0 at creation, more advances,
+  split modes and references, the **Repair Order Receipt**, history, application to the bill (the excess refunded or
+  kept as Customer Credit), cancellation refunds. The advance never reduces the taxable value: ₹1,000 + ₹180 = ₹1,180,
+  advance ₹300, ₹880 payable. No separate GST is collected on the advance (§2). **For the GST module (ERP-DEV-096)**: the
+  ERP keeps for each repair (service) advance the date, customer, Order ID, receipt number, amount, mode and reference,
+  names it apart from goods advances ("Repair advance" / "Repair advance refund" in the Day Book; the Product Orders
+  list filtered by Repair) and keeps its later application, refund or credit in the order history, so the tax
+  liability, its period and later adjustments can be accounted without double taxation.
+- **Reports**: revenue = Amount Charged excluding GST, **no cost of goods** (markup = taxable), so P&L gross profit rises by
+  the charge; Sales report bill rows show a Repair charge column; every category-type breakdown (Sales report category,
+  subcategory, product type and section, Dashboard products sold, P&L by category) has a **"Repair Services"** row, so
+  the groups reconcile with revenue. Employee Sales and Customer / Dealer split are bill-based and include repairs. Dashboard → Orders: the New-order cards count New orders only; "Repairs open" and "Repairs in
+  progress" open the filtered list. No order or bill is counted twice.

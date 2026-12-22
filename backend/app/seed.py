@@ -85,6 +85,8 @@ TAXES: list[tuple[str, str, str]] = [
     ("IGST", "28", "Gift Articles_Others"), ("CGST", "1.5", "Sale"),
     ("IGST", "28", "Gift_Articles_Others"), ("SGST", "1.5", "Expense"),
     ("IGST", "18", "Accessories_Others"),
+    # Repair charges, 18 % (owner 2026-12-22; an existing database gets them from migration c4e7a1d9b2f6).
+    ("CGST", "9", "Repair"), ("SGST", "9", "Repair"), ("IGST", "18", "Repair_Others"),
 ]
 
 # Default expense categories and subcategories (owner 2026-12-20). Added only when missing (name, any case);

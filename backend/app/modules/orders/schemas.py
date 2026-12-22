@@ -42,6 +42,9 @@ class OrderBase(_In):
 
 class OrderCreate(OrderBase):
     customer_id: int = Field(ge=1)
+    # New: tagged and delivered with its pieces. Repair: the customer's own item, billed for the repair charge
+    # (owner 2026-12-22). It never changes after the order is saved.
+    order_type: Literal["new", "repair"] = "new"
     payments: list[PaymentIn] = Field(default_factory=list, max_length=10)      # the advance (required, > 0)
 
 
@@ -225,6 +228,7 @@ class OrderRow(BaseModel):
     order_date: dt.date
     delivery_date: dt.date
     status: str
+    order_type: str = "new"
     customer_id: int
     customer_name: str
     customer_mobile: str
@@ -292,6 +296,10 @@ class OrderDashboard(BaseModel):
     advances_held: Decimal
     rows: list[OrderRow]
     total_open: int
+    # The cards above count New orders only; open Repair orders are counted here (owner 2026-12-22).
+    new_open: int = 0
+    repairs: int = 0
+    repairs_in_progress: int = 0
 
 
 class OrderSuggestion(BaseModel):
@@ -316,6 +324,7 @@ class OrderReceiptItem(BaseModel):
 class OrderReceipt(BaseModel):
     """The printed Order Receipt: not a tax invoice, no GST, no cost."""
     order_no: str
+    order_type: str = "new"             # "repair": an advance for a repair service (owner 2026-12-22)
     receipt_no: str
     receipt_date: dt.date
     order_date: dt.date
@@ -364,6 +373,8 @@ class DeliveryContext(BaseModel):
     order_id: int
     order_no: str
     status: str
+    order_type: str = "new"             # a Repair bill has no lines: only the Amount Charged
+    summary: str = ""
     blocked: str = ""                   # why it cannot be delivered now
     customer_id: int
     customer_name: str

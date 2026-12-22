@@ -168,6 +168,9 @@ class Sale(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, Base):
     # is in the Day Book, on the day it was paid.
     order_id: Mapped[int | None] = mapped_column(ForeignKey("product_orders.id"), nullable=True, unique=True)
     order_advance: Mapped[Decimal] = mapped_column(_MONEY, nullable=False, default=_ZERO, server_default="0")
+    # A Repair order's bill (owner 2026-12-22, item 7): the Amount Charged, the taxable value before
+    # GST. NULL on every other bill. A repair bill has no sale items (no stock piece is sold).
+    repair_charge: Mapped[Decimal | None] = mapped_column(_MONEY, nullable=True)
     amount_due: Mapped[Decimal] = mapped_column(_MONEY, nullable=False, default=_ZERO)
     # Stage 5 (ERP-DEV-042): what active Dealer Transaction allocations settle on a dealer bill.
     # A maintained aggregate of those allocations, written only by the Dealer Transaction

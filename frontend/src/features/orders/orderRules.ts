@@ -3,10 +3,16 @@
  * (backend app/modules/orders and sales/pricing.order_totals). Money in paise.
  */
 import {
-  allocate, divRound, formatPaise, milli, paise, type PaymentRow, type Rates, type Totals,
+  allocate, divRound, formatPaise, milli, paise, totals, type PaymentRow, type Rates, type Totals, type TotalsResult,
 } from "../sales/saleRules.ts";
 
 export type OrderStatus = "ordered" | "in_progress" | "ready" | "delivered" | "cancelled";
+/** New: tagged and delivered with its pieces. Repair: the customer's own item, billed for the repair charge. */
+export type OrderType = "new" | "repair";
+export const ORDER_TYPE: Record<OrderType, { label: string; color: string }> = {
+  new: { label: "New", color: "geekblue" },
+  repair: { label: "Repair", color: "purple" },
+};
 
 export const ORDER_STATUS: Record<OrderStatus, { label: string; color: string }> = {
   ordered: { label: "Ordered", color: "blue" },
@@ -27,7 +33,7 @@ export type WorkflowKey = "start" | "tag" | "deliver" | "bill" | "view";
 export interface WorkflowAction { key: WorkflowKey; label: string; /** Why it cannot be done now ("" = it can). */ blocked: string }
 
 /** The one next step of an order. It only opens a screen: the status changes when the server saves. */
-export function workflowAction(o: { status: OrderStatus; tagged: number; sale_id: number | null },
+export function workflowAction(o: { status: OrderStatus; tagged: number; sale_id: number | null; order_type?: OrderType },
   can: (code: string) => boolean): WorkflowAction {
   const need = (codes: string[]) => {
     const missing = codes.filter((c) => !can(c));
@@ -35,7 +41,8 @@ export function workflowAction(o: { status: OrderStatus; tagged: number; sale_id
   };
   switch (o.status) {
     case "ordered": return { key: "start", label: "Start Processing", blocked: need(["order:update"]) };
-    case "in_progress": return {
+    // A Repair is never tagged: In Progress opens the repair bill (Add Sale in Repair mode).
+    case "in_progress": return o.order_type === "repair" ? { key: "deliver", label: "Bill Repair", blocked: need(["sale:create"]) } : {
       key: "tag", label: o.tagged > 0 ? "Continue Tagging" : "Tag Product",
       blocked: need(["order:update", "inventory:create"]),
     };
@@ -95,6 +102,14 @@ export function orderTotals(prices: readonly string[], rates: Rates, exchange = 
       netPayable: Math.max(net, 0), exchangeExcess: Math.max(-net, 0),
     },
   };
+}
+
+/** A Repair order's bill (owner 2026-12-22): the Amount Charged is the taxable value; GST (the "Repair" rows,
+ *  18 %) is added on top. No discount, no exchange. Mirror of backend sales/service (repair bill). */
+export function repairTotals(charge: string, rates: Rates): TotalsResult {
+  const c = paise(charge);
+  if (!(c > 0)) return { ok: false, error: "Enter the Amount Charged for the repair (before GST, greater than 0)." };
+  return totals([c], [0], { mode: "none", rates });
 }
 
 /** How the advance held settles a bill: what the bill uses, and what is left to refund or keep as credit. */

@@ -15,7 +15,7 @@ import { newIdempotencyKey } from "@/features/inventory/api";
 import { paise, type PaymentRow } from "@/features/sales/saleRules";
 import { fmtDate, fmtMoney } from "@/features/sales/SalesListPage";
 import { useOrder, useOrderWrite, type Acquisition, type OrderDetail, type OrderItem, type OrderPiece } from "./api";
-import { cleanRows, MoneyRows, OrderStatusTag, useOrderWorkflow } from "./OrderParts";
+import { cleanRows, MoneyRows, OrderStatusTag, OrderTypeTag, useOrderWorkflow } from "./OrderParts";
 import { dueText, moneyRowProblems } from "./orderRules";
 
 const when = (v: string | null) => (v ? dayjs(v).format("DD-MM-YYYY HH:mm") : "—");
@@ -61,7 +61,7 @@ export function OrderViewPage() {
         <div>
           <Typography.Text type="secondary">Sales / Product Orders</Typography.Text>
           <Typography.Title level={4} style={{ margin: "4px 0 0" }}>
-            Order {o.order_no} <OrderStatusTag status={o.status} /> {o.status === "in_progress" && <Tag>{o.tagged}/{o.qty} tagged</Tag>}
+            Order {o.order_no} <OrderTypeTag type={o.order_type} /> <OrderStatusTag status={o.status} /> {o.status === "in_progress" && o.order_type !== "repair" && <Tag>{o.tagged}/{o.qty} tagged</Tag>}
             {o.bill?.status === "cancelled" && <Tag color="red">Bill cancelled</Tag>}
           </Typography.Title>
         </div>
@@ -189,7 +189,7 @@ function ItemCard({ item: i, order, editable, onRelease }: { item: OrderItem; or
     i.size && `Size ${i.size}`, i.approx_wt && `about ${Number(i.approx_wt).toFixed(3)} g each`, i.transaction_type === "piece" && "Sold by the piece"].filter(Boolean);
   return (
     <Card size="small" style={{ marginBottom: 12, opacity: i.is_active ? 1 : 0.6 }} title={<>{i.line_no}. {i.label} {!i.is_active && <Tag>Taken off the order</Tag>}</>}
-      extra={<span>Tagged <b>{i.reserved_qty}/{i.qty}</b> · Estimate {rs(i.estimate)}</span>}>
+      extra={<span>{order.order_type !== "repair" && <>Tagged <b>{i.reserved_qty}/{i.qty}</b> · </>}Estimate {rs(i.estimate)}</span>}>
       <div style={{ color: "#64748b" }}>{facts.join(" · ")}</div>
       {i.instructions && <div>Instructions: {i.instructions}</div>}
       {i.pieces.length > 0 && (

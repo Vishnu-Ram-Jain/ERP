@@ -39,6 +39,11 @@ READY = "ready"
 DELIVERED = "delivered"
 CANCELLED = "cancelled"
 OPEN_STATUSES = (ORDERED, IN_PROGRESS, READY)
+# Order Type (owner 2026-12-22, item 7): a New order is tagged and delivered with its pieces; a
+# Repair goes Ordered -> In Progress -> Delivered, billed for its repair charge with no stock piece.
+NEW = "new"
+REPAIR = "repair"
+ORDER_TYPES = (NEW, REPAIR)
 
 K_ADVANCE = "advance"
 K_REFUND = "refund"
@@ -74,6 +79,7 @@ class ProductOrder(PKMixin, TimestampMixin, AuditMixin, Base):
     delivery_date: Mapped[dt.date] = mapped_column(Date, nullable=False, index=True)
     branch_id: Mapped[int] = mapped_column(ForeignKey("branches.id"), nullable=False)
     status: Mapped[str] = mapped_column(String(12), nullable=False, default=ORDERED, index=True)
+    order_type: Mapped[str] = mapped_column(String(10), nullable=False, default=NEW, server_default=NEW, index=True)
     # Copies taken when the order was placed (the receipt and the list show them).
     customer_id: Mapped[int] = mapped_column(ForeignKey("customers.id"), nullable=False, index=True)
     customer_name: Mapped[str] = mapped_column(String(200), nullable=False)

@@ -1,4 +1,5 @@
-/** /products/orders/add and /products/orders/:id/edit. A new order needs an advance; an edit never touches money. */
+/** /products/orders/add and /products/orders/:id/edit. Every order, New or Repair, needs an advance above ₹0 (owner's
+ *  final review 2026-12-22). An edit never touches money, and the Order Type never changes. */
 import { useEffect, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { Alert, App, Button, Card, Col, DatePicker, Input, InputNumber, Row, Segmented, Select, Space, Tooltip, Typography, Upload } from "antd";
@@ -15,7 +16,7 @@ import { formatPaise, paise, type PaymentRow } from "@/features/sales/saleRules"
 import { fmtMoney } from "@/features/sales/SalesListPage";
 import { uploadOrderPhoto, useInvalidateOrders, useOrder, useOrderWrite, type OrderItem } from "./api";
 import { cleanRows, MoneyRows } from "./OrderParts";
-import { moneyRowProblems, rowsTotal } from "./orderRules";
+import { moneyRowProblems, ORDER_TYPE, rowsTotal, type OrderType } from "./orderRules";
 import { PurityInput } from "@/components/PurityInput";
 
 interface ItemDraft {
@@ -47,6 +48,9 @@ export function OrderFormPage() {
   const [payments, setPayments] = useState<PaymentRow[]>([{ mode: "Cash", amount: "", reference: "" }]);
   const [photo, setPhoto] = useState<File | null>(null);
   const [tried, setTried] = useState(false);
+  const [newType, setNewType] = useState<OrderType>("new");
+  const orderType: OrderType = orderId ? order?.order_type ?? "new" : newType;
+  const isRepair = orderType === "repair";
   const keyRef = useRef(newIdempotencyKey());
   const write = useOrderWrite();
   const refresh = useInvalidateOrders();
@@ -99,7 +103,7 @@ export function OrderFormPage() {
         approx_wt: i.transaction_type === "gm" && i.approx_wt ? i.approx_wt : null, estimate: i.estimate, instructions: i.instructions,
       })),
       ...(orderId ? { maker_dealer_id: order?.maker_dealer_id ?? null, maker_name: order?.maker_name ?? "", progress_note: order?.progress_note ?? "" }
-        : { customer_id: customer!.id, payments: cleanRows(payments) }),
+        : { customer_id: customer!.id, order_type: orderType, payments: cleanRows(payments) }),
     };
     try {
       const o = await write.mutateAsync({ path: orderId ? `/${orderId}` : "", body, key: keyRef.current, method: orderId ? "put" : "post" });
@@ -123,10 +127,18 @@ export function OrderFormPage() {
     <div>
       <div style={{ marginBottom: 12 }}>
         <Typography.Text type="secondary">Sales / Product Orders / {orderId ? "Edit" : "New"}</Typography.Text>
-        <Typography.Title level={4} style={{ margin: "4px 0 0" }}>{orderId ? `Edit Order ${order?.order_no ?? ""}` : "New Product Order"}</Typography.Title>
+        <Typography.Title level={4} style={{ margin: "4px 0 0" }}>{orderId ? `Edit Order ${order?.order_no ?? ""}` : isRepair ? "New Repair Order" : "New Product Order"}</Typography.Title>
       </div>
       <Card size="small" style={{ marginBottom: 12 }} loading={Boolean(orderId) && !order}>
         <Row gutter={[16, 12]}>
+          <Col xs={24}>
+            <L>Order Type</L>
+            {orderId ? <b>{ORDER_TYPE[orderType].label}</b> : (
+              <Segmented value={newType} onChange={(v) => setNewType(v as OrderType)}
+                options={[{ value: "new", label: "New (made for the customer)" }, { value: "repair", label: "Repair (customer's own item)" }]} />
+            )}
+            {isRepair && <div style={{ fontSize: 12, color: "#64748b", marginTop: 4 }}>A repair is never tagged and adds nothing to stock. When the work is done, Bill Repair records the Amount Charged with 18% GST.</div>}
+          </Col>
           <Col xs={24} lg={8}>
             <L>Customer *</L>
             {orderId ? <b>{order?.customer_name} · {order?.customer_mobile}</b> : (
@@ -191,7 +203,8 @@ export function OrderFormPage() {
             <Card size="small" title="Advance received *" style={{ marginBottom: 12 }}>
               <MoneyRows rows={payments} onChange={setPayments} problems={tried ? payProblems : []} />
               <Typography.Paragraph type="secondary" style={{ fontSize: 12, margin: "8px 0 0" }}>
-                Any amount above ₹0. No GST is charged on the advance; GST is charged once, on the final invoice at delivery.
+                {isRepair ? "Any amount above ₹0, recorded as an advance for a repair service. The amount entered is the amount collected; at billing, GST is calculated on the full repair charge and the advance is deducted after it."
+                  : "Any amount above ₹0. The amount entered is the amount collected; at billing, GST is calculated on the full invoice and the advance is deducted after it."}
               </Typography.Paragraph>
             </Card>
           )}
@@ -200,11 +213,12 @@ export function OrderFormPage() {
         <Col xs={24} lg={10}>
           <Card size="small" title="Summary">
             <table style={{ width: "100%" }}><tbody>
-              <tr><td>Estimated price</td><td style={{ textAlign: "right" }}>₹{fmtMoney(formatPaise(estimate))}</td></tr>
+              <tr><td>{isRepair ? "Estimated charge" : "Estimated price"}</td><td style={{ textAlign: "right" }}>₹{fmtMoney(formatPaise(estimate))}</td></tr>
               <tr><td>{orderId ? "Advance held" : "Advance now"}</td><td style={{ textAlign: "right" }}>₹{orderId ? fmtMoney(order?.advance_held) : fmtMoney(formatPaise(advance))}</td></tr>
               <tr style={{ fontWeight: 700 }}><td>Balance (estimate)</td><td style={{ textAlign: "right" }}>₹{fmtMoney(formatPaise(Math.max(estimate - (orderId ? paise(order?.advance_held ?? "0") : advance), 0)))}</td></tr>
             </tbody></table>
-            <Alert type="info" showIcon style={{ margin: "10px 0" }} message="The estimate is a guide. The final price, including GST, is entered at delivery." />
+            <Alert type="info" showIcon style={{ margin: "10px 0" }} message={isRepair ? "The estimate is a guide. The Amount Charged is entered on the repair bill; 18% GST is added to it."
+              : "The estimate is a guide. The final price, including GST, is entered at delivery."} />
             <Space wrap>
               <Button onClick={() => navigate(orderId ? `/products/orders/${orderId}` : "/products/orders")}>Cancel</Button>
               <Button type="primary" icon={<SaveOutlined />} loading={write.isPending} onClick={() => save(false)}>Save Order</Button>

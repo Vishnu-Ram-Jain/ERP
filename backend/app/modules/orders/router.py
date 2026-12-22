@@ -46,12 +46,14 @@ async def list_orders(
     due: str | None = Query(None, pattern="^(overdue|today|soon)$"),
     customer_id: int | None = Query(None, ge=1), employee_id: int | None = Query(None, ge=1),
     date_from: dt.date | None = None, date_to: dt.date | None = None,
+    order_type: str | None = Query(None, pattern="^(new|repair)$"),
     page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=MAX_PAGE_SIZE),
     session: AsyncSession = Depends(get_session), _: User = Depends(READ),
 ):
     params = ListParams(search=search, sort_by=sort_by, sort_dir=sort_dir, page=page, page_size=page_size)
     rows, total, summary = await service.list_orders(session, params, status=status, due=due, customer_id=customer_id,
-                                                     employee_id=employee_id, date_from=date_from, date_to=date_to)
+                                                     employee_id=employee_id, date_from=date_from, date_to=date_to,
+                                                     order_type=order_type)
     return PagedOrders(items=rows, total=total, page=page, page_size=page_size, summary=summary)
 
 

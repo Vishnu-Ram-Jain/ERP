@@ -26,7 +26,7 @@ from app.core.exceptions import ConflictError
 from app.modules.customers import ledger as cledger
 from app.modules.orders import reservations as res
 from app.modules.orders.models import (
-    CONSUMED, DELIVERED, K_ADVANCE, K_REFUND, READY, ProductOrder, ProductOrderEvent, ProductOrderPayment,
+    CONSUMED, DELIVERED, IN_PROGRESS, K_ADVANCE, K_REFUND, READY, REPAIR, ProductOrder, ProductOrderEvent, ProductOrderPayment,
     ProductOrderPiece,
 )
 
@@ -45,6 +45,11 @@ class Delivery:
     excess: Decimal = _ZERO
     settlement: str = ""
     refunds: list = field(default_factory=list)
+    repair_charge: Decimal | None = None       # a Repair order: the Amount Charged (taxable), no pieces
+
+    @property
+    def is_repair(self) -> bool:
+        return self.repair_charge is not None
 
 
 def refund_errors(refunds, total: Decimal, modes) -> dict[str, str]:
@@ -72,18 +77,21 @@ async def prepare(session: AsyncSession, body, party_type: str, party_id: int, d
     if body.order_id is None:
         if any(ln.order_price is not None for ln in body.lines) or body.advance_excess or body.advance_refunds:
             errors["order_id"] = "Order prices and advances are used only when a Product Order is delivered."
+        if body.repair_charge is not None:
+            errors["repair_charge"] = "An Amount Charged is entered only on the bill of a Repair order."
         return None
     order = await res.load(session, body.order_id)
+    if order.order_type == REPAIR:
+        return await _prepare_repair(session, order, body, party_type, party_id, day, errors)
+    if body.repair_charge is not None:
+        errors["repair_charge"] = f"{order.order_no} is not a Repair order: its pieces carry the prices."
     if order.status != READY:
         why = {"delivered": "is already delivered", "cancelled": "is cancelled"}.get(
             order.status, "is not Ready to Deliver: some of its pieces are not tagged yet")
         raise ConflictError(f"Product Order {order.order_no} {why}. Nothing was saved.")
     if party_type != "customer" or party_id != order.customer_id:
         errors["customer_id"] = f"This bill delivers {order.order_no}: its customer is {order.customer_name}."
-    last_paid = (await session.execute(
-        select(func.max(ProductOrderEvent.event_date))
-        .join(ProductOrderPayment, ProductOrderPayment.event_id == ProductOrderEvent.id)
-        .where(ProductOrderPayment.order_id == order.id))).scalar_one_or_none() or order.order_date
+    last_paid = await _last_advance_day(session, order)
     if day < last_paid:
         errors["bill_date"] = f"The bill date cannot be before the order's last advance ({last_paid:%d-%m-%Y})."
     if body.discount_mode != "none" or body.discount_pct is not None or body.final_amount is not None or any(
@@ -99,6 +107,39 @@ async def prepare(session: AsyncSession, body, party_type: str, party_id: int, d
         if ln.order_price is None or ln.order_price <= 0:
             errors[f"lines.{i}.order_price"] = "Enter the final price of each piece (including GST, greater than 0)."
     return Delivery(order=order, pieces=pieces, prices=[money(ln.order_price or 0) for ln in body.lines])
+
+
+async def _last_advance_day(session: AsyncSession, order: ProductOrder) -> dt.date:
+    return (await session.execute(
+        select(func.max(ProductOrderEvent.event_date))
+        .join(ProductOrderPayment, ProductOrderPayment.event_id == ProductOrderEvent.id)
+        .where(ProductOrderPayment.order_id == order.id))).scalar_one_or_none() or order.order_date
+
+
+async def _prepare_repair(session: AsyncSession, order: ProductOrder, body, party_type: str, party_id: int,
+                          day: dt.date, errors: dict[str, str]) -> Delivery:
+    """A Repair order's bill (owner 2026-12-22): no piece, no exchange, no discount; one Amount Charged,
+    the taxable value, with GST added (the Tax Master's "Repair" rows)."""
+    if order.status != IN_PROGRESS:
+        why = {"delivered": "is already delivered", "cancelled": "is cancelled"}.get(
+            order.status, "is not started yet: use Start Processing first")
+        raise ConflictError(f"Repair order {order.order_no} {why}. Nothing was saved.")
+    if party_type != "customer" or party_id != order.customer_id:
+        errors["customer_id"] = f"This bill delivers {order.order_no}: its customer is {order.customer_name}."
+    last_paid = await _last_advance_day(session, order)
+    if day < last_paid:
+        errors["bill_date"] = f"The bill date cannot be before the order's last advance ({last_paid:%d-%m-%Y})."
+    if body.lines:
+        errors["lines"] = (f"{order.order_no} is a Repair order: the customer's own item is repaired, so no stock "
+                           "piece is billed on it. Bill goods separately.")
+    if body.exchange:
+        errors["exchange"] = "Old silver exchange is not taken on a repair bill. Bill it separately."
+    if body.discount_mode != "none" or body.discount_pct is not None or body.final_amount is not None:
+        errors["discount_mode"] = "A repair bill has no discount: enter the Amount Charged agreed with the customer."
+    if body.repair_charge is None or body.repair_charge <= 0:
+        errors["repair_charge"] = "Enter the Amount Charged for the repair (before GST, greater than 0)."
+    return Delivery(order=order, pieces=[], prices=[],
+                    repair_charge=money(body.repair_charge) if body.repair_charge else _ZERO)
 
 
 def settle(d: Delivery, net_payable: Decimal, body, errors: dict[str, str], modes) -> None:
@@ -144,9 +185,11 @@ async def complete(session: AsyncSession, d: Delivery, sale, actor: int) -> None
         o.advance_refunded = money(Decimal(o.advance_refunded) + d.excess)
     elif d.settlement == CREDIT:
         o.advance_credited = money(Decimal(o.advance_credited) + d.excess)
-    await res.end(session, o, d.pieces, CONSUMED, actor)
+    if d.pieces:
+        await res.end(session, o, d.pieces, CONSUMED, actor)
     ev = await res.add_event(session, o, "delivered", actor, day=sale.bill_date, details={
         "sale_id": sale.id, "bill_no": sale.bill_no, "advance_applied": str(d.applied),
+        **({"repair_charge": str(d.repair_charge)} if d.is_repair else {}),
         "advance_excess": str(d.excess), "settlement": d.settlement,
         "refunds": [{"mode": r.mode, "amount": str(r.amount)} for r in d.refunds]})
     for r in d.refunds:

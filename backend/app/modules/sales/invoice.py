@@ -55,4 +55,5 @@ async def build(session: AsyncSession, sale_id: int) -> InvoiceOut:
         exchange_excess=s.exchange_excess, amount_paid=s.amount_paid, credit_used=s.credit_used,
         amount_due=s.amount_due, due_date=s.due_date, excess_settlement=s.excess_settlement,
         excess_payout_mode=s.excess_payout_mode, payment_status=s.payment_status, delivery_status=s.delivery_status,
-        order_no=(await service.order_nos(session, [s.order_id])).get(s.order_id, ""), order_advance=s.order_advance)
+        order_no=(await service.order_nos(session, [s.order_id])).get(s.order_id, ""), order_advance=s.order_advance,
+        repair_charge=s.repair_charge, repair_summary=await service.repair_summary(session, s))

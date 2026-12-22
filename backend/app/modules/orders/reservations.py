@@ -20,7 +20,7 @@ from app.common.locking import lock_row
 from app.core.exceptions import ConflictError, NotFoundError
 from app.modules.inventory.models import Product
 from app.modules.orders.models import (
-    CONSUMED, IN_PROGRESS, READY, RELEASED, RESERVED, SRC_PURCHASE, ProductOrder, ProductOrderEvent, ProductOrderItem,
+    CONSUMED, IN_PROGRESS, READY, RELEASED, REPAIR, RESERVED, SRC_PURCHASE, ProductOrder, ProductOrderEvent, ProductOrderItem,
     ProductOrderPiece,
 )
 
@@ -115,6 +115,9 @@ async def order_of_item(session: AsyncSession, item_id: int) -> int:
 
 async def check_taggable(session: AsyncSession, order: ProductOrder, item_id: int, count: int) -> ProductOrderItem:
     """The order item that ``count`` more pieces are for (under the order's lock)."""
+    if order.order_type == REPAIR:
+        raise ConflictError(f"{order.order_no} is a Repair order: the customer's own item is repaired, so nothing is "
+                            "tagged or reserved for it. Nothing was tagged or reserved.")
     if order.status != IN_PROGRESS:
         why = {"ordered": "is not started yet; use Start Processing first", "ready": "already has every piece it needs",
                "delivered": "is already delivered", "cancelled": "is cancelled"}[order.status]
@@ -166,8 +169,9 @@ async def end(session: AsyncSession, order: ProductOrder, pieces: list[ProductOr
 
 
 async def refresh_status(session: AsyncSession, order: ProductOrder) -> bool:
-    """In Progress <-> Ready to Deliver, from the pieces reserved now. True when it changed."""
-    if order.status not in (IN_PROGRESS, READY):
+    """In Progress <-> Ready to Deliver, from the pieces reserved now. True when it changed. A Repair
+    order has no pieces: it stays In Progress until its bill is saved."""
+    if order.status not in (IN_PROGRESS, READY) or order.order_type == REPAIR:
         return False
     have = await reserved_counts(session, order.id)
     ready = bool(order.active_items) and all(have.get(i.id, 0) >= i.qty for i in order.active_items)

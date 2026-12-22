@@ -195,6 +195,9 @@ export interface SaleDetail {
   order_id?: number | null;
   order_no?: string;
   order_advance?: string;
+  /** A Repair order's bill: the Amount Charged (taxable), and what was repaired. It has no lines. */
+  repair_charge?: string | null;
+  repair_summary?: string;
 }
 
 /** An active Dealer Transaction allocation settling a dealer bill (Stage 5). */
@@ -238,6 +241,9 @@ export interface SaleRow {
   order_id?: number | null;
   order_no?: string;
   order_advance?: string;
+  /** A Repair order's bill: the Amount Charged (taxable), and what was repaired. It has no lines. */
+  repair_charge?: string | null;
+  repair_summary?: string;
 }
 
 export interface PagedSales {
@@ -657,6 +663,9 @@ export interface Invoice {
   delivery_status: string;
   order_no?: string;
   order_advance?: string;
+  /** A Repair order's bill: the Amount Charged (taxable), and what was repaired. It has no lines. */
+  repair_charge?: string | null;
+  repair_summary?: string;
 }
 
 export interface PrintableInvoice { invoice: Invoice; settings: PrintSettings; settings_version: number; has_logo: boolean }
@@ -720,6 +729,8 @@ export function useLogoUrl(hasLogo: boolean, version: number, docType: string = 
 export interface SupplyTaxes { cgst: string; sgst: string; igst: string; labels: string[]; error: string }
 export interface SaleContext {
   bill_date: string; silver_rate: string | null; intra: SupplyTaxes; inter: SupplyTaxes;
+  /** A Repair order's bill: the Tax Master's "Repair" / "Repair_Others" rows (18 %). */
+  repair_intra?: SupplyTaxes | null; repair_inter?: SupplyTaxes | null;
   /** ERP-DEV-067: active employees. */
   employees?: { id: number; code: string; name: string }[];
 }

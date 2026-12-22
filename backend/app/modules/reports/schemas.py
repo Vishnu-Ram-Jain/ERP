@@ -593,6 +593,7 @@ class SaleBillTotals(BaseModel):
     net_payable: Decimal
     paid: Decimal
     order_advance: Decimal = Decimal("0")    # Product Order advances applied (received earlier)
+    repair_charge: Decimal = Decimal("0")    # Repair bills' Amount Charged (in taxable; owner 2026-12-22)
     credit_used: Decimal
     due: Decimal
     purchase_value: Decimal | None       # sale:view_cost only
@@ -622,6 +623,7 @@ class SaleBillRow(BaseModel):
     net_payable: Decimal
     paid: Decimal
     order_advance: Decimal = Decimal("0")
+    repair_charge: Decimal | None = None     # set on a Repair order bill only
     credit_used: Decimal
     due: Decimal
     delivery_status: str
