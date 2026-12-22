@@ -8,6 +8,7 @@ import {
   SettingOutlined,
   ShopOutlined,
   ShoppingCartOutlined,
+  ToolOutlined,
 } from "@ant-design/icons";
 
 /**
@@ -57,6 +58,7 @@ export interface NavModule {
 
 const RATE_READ = ["metal_rate:read", "metal_rate:manage"];
 const META_READ = ["product_meta:read"];
+const COUPON_LOTS = ["coupon:read", "coupon:generate", "coupon:print", "coupon:edit", "coupon:cancel", "coupon:cancel_printed"];
 
 export const NAV: NavModule[] = [
   { key: "dashboard", label: "Dashboard", icon: <DashboardOutlined />, path: "/" },
@@ -210,6 +212,18 @@ export const NAV: NavModule[] = [
     ],
   },
   {
+    key: "utility",
+    label: "Utility",
+    icon: <ToolOutlined />,
+    // Small shop tools (owner 2026-12-21); later utilities are one more line here.
+    groups: [{ items: [
+      { path: "/utility/coupons", label: "Coupon Code", perms: COUPON_LOTS },
+      { path: "/utility/coupons/find", label: "Find Coupon", perms: [...COUPON_LOTS, "coupon_history:read"] },
+      { path: "/utility/coupons/report", label: "Coupon Report", perms: COUPON_LOTS },
+      { path: "/utility/coupons/redemptions", label: "Coupon Redemptions", perms: ["coupon_history:read"] },
+    ] }],
+  },
+  {
     key: "settings",
     label: "Settings",
     icon: <SettingOutlined />,
@@ -227,6 +241,7 @@ export const NAV: NavModule[] = [
         { path: "/settings/return-print", label: "Return Note Print Configuration", perms: ["print_settings:manage"] },
         { path: "/settings/tag-print", label: "Tag Print Configuration", perms: ["tag_print_settings:manage"] },
         { path: "/settings/tag-print-approval", label: "Tag Print Approval", perms: ["tag_print_physical:confirm", "tag_print_physical:accept"], requires: ["tag_print_settings:manage"] },
+        { path: "/settings/coupon-code", label: "Coupon Code Configuration", perms: ["coupon_settings:manage", "print_settings:manage"] },
       ] },
     ],
   },

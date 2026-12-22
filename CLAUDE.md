@@ -45,8 +45,9 @@ backend/app/core/        config, database, security (JWT), exceptions (error env
 backend/app/common/      money rounding, row locking, list-query engine, reference validation, UTC type
 backend/app/auth|rbac|audit/   login/refresh/me, roles+permissions, audit log
 backend/app/modules/<m>/ models.py · schemas.py · service.py · router.py  (purchases also: pricing.py, lifecycle.py)
-backend/alembic/versions/      migrations (single head: a8d3f6c1e9b5, Product Orders, 2026-12-22, on the integration
-                               branch and master; the owner's database: a8d3f6c1e9b5, migrated 2026-12-22)
+backend/alembic/versions/      migrations (single head: b3f9d1e7c5a2 on feature/coupon-code, joining Product Orders
+                               a8d3f6c1e9b5 and Coupon Code d4b8f1c6a3e9, 2026-12-22; integration branch and master:
+                               a8d3f6c1e9b5; the owner's database: a8d3f6c1e9b5, migrated 2026-12-22)
 frontend/src/core/       API client (JWT refresh), auth context, money helpers
 frontend/src/features/<m>/     pages + api.ts (TanStack Query hooks) + pure rule modules (unit-tested)
 ```
@@ -134,6 +135,7 @@ Workflow details: [docs/DEVELOPMENT_WORKFLOW.md](docs/DEVELOPMENT_WORKFLOW.md).
 | Expenses, reports, Profit & Loss | [REPORTING_AND_EXPENSES](docs/REPORTING_AND_EXPENSES.md) |
 | Product Orders (advances, order tagging, delivery) | [PRODUCT_ORDERS](docs/PRODUCT_ORDERS.md), SALES_MODULE |
 | Tag Printing | [tag-printing/CURRENT_STATUS](docs/tag-printing/CURRENT_STATUS.md) |
+| Coupon Code | [COUPON_MODULE](docs/COUPON_MODULE.md) |
 | Rates, purity | BUSINESS_RULES §10 |
 | Permissions, validation, auth | BUSINESS_RULES §11, [ARCHITECTURE](docs/ARCHITECTURE.md) |
 | Migration or schema | [DATABASE_AND_MIGRATIONS](docs/DATABASE_AND_MIGRATIONS.md) |

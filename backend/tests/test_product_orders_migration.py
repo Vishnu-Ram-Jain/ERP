@@ -72,4 +72,10 @@ async def test_upgrade_is_additive_and_downgrade_guarded():
             assert _columns(con, t) == cols and con.execute(f"SELECT * FROM {t}").fetchall() == rows
         con.close()
         alembic(db, "upgrade", "head")
-        assert THIS in alembic(db, "heads").stdout
+        # One head, and the database reaches it with these tables. Since 2026-12-22 the head is the merge revision
+        # b3f9d1e7c5a2, which joins this migration and the Coupon Code ones (owner).
+        head, = alembic(db, "heads").stdout.split("\n")[0].split()[:1]
+        assert alembic(db, "heads").stdout.count("(head)") == 1 and head in alembic(db, "current").stdout
+        con = sqlite3.connect(db)
+        assert TABLES <= _tables(con)
+        con.close()

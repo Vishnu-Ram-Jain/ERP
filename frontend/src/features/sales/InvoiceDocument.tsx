@@ -1,5 +1,6 @@
 import type { CSSProperties } from "react";
 import dayjs from "dayjs";
+import { couponLabel } from "../coupons/couponRules";
 import type { Invoice, PrintSettings } from "./api";
 import { amountInWords, invoiceRates, paise } from "./saleRules";
 
@@ -31,8 +32,10 @@ const CELL: Record<string, (l: Line) => string> = {
 };
 const NUMERIC = new Set(["gross_wt", "net_wt", "rate", "wastage", "sale_mc", "sale_value", "discount", "amount", "purity"]);
 
-export function InvoiceDocument({ invoice: inv, settings, logoUrl, preview = false }: {
+export function InvoiceDocument({ invoice: inv, settings, logoUrl, preview = false, coupon }: {
   invoice: Invoice; settings: PrintSettings; logoUrl?: string | null; preview?: boolean;
+  /** The code of the bill's coupon: it names the discount line (ERP-DEV-094). */
+  coupon?: string;
 }) {
   const g = settings.general;
   const sec = settings.sections;
@@ -146,7 +149,7 @@ export function InvoiceDocument({ invoice: inv, settings, logoUrl, preview = fal
         <table style={{ borderCollapse: "collapse" }}>
           <tbody>
             {tot("Subtotal", inv.subtotal)}
-            {Number(inv.line_discount) > 0 && tot("Less: Discount", inv.line_discount)}
+            {Number(inv.line_discount) > 0 && tot(coupon ? couponLabel(coupon) : "Less: Discount", inv.line_discount)}
             {Number(inv.bill_discount) !== 0 && tot("Less: Discount", inv.bill_discount)}
             {tot("Taxable Value", inv.taxable_value)}
             {intra ? <>{tot(`CGST @ ${Number(inv.cgst_rate)}%`, inv.cgst)}{tot(`SGST @ ${Number(inv.sgst_rate)}%`, inv.sgst)}</> : tot(`IGST @ ${Number(inv.igst_rate)}%`, inv.igst)}

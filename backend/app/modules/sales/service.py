@@ -20,6 +20,7 @@ import datetime as dt
 import hashlib
 import json
 import re
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from decimal import Decimal
 
@@ -381,15 +382,17 @@ async def _replay(session: AsyncSession, key: str, req_hash: str, actor: int) ->
     return sale.id
 
 
-async def create(session: AsyncSession, body: SaleCreate, actor: User, *, idempotency_key: str | None) -> tuple[int, bool]:
-    """Save a new bill once per idempotency key. Returns (id, replayed)."""
+async def create(session: AsyncSession, body: SaleCreate, actor: User, *, idempotency_key: str | None,
+                 before_commit: Callable[[Sale], Awaitable[None]] | None = None) -> tuple[int, bool]:
+    """Save a new bill once per idempotency key. Returns (id, replayed). ``before_commit`` runs inside the same
+    transaction, just before it is committed; if it raises, nothing is saved (ERP-DEV-094: coupons)."""
     key = check_key(idempotency_key)
     req_hash = request_hash(body)
     done = await _replay(session, key, req_hash, actor.id)
     if done is not None:
         return done, True
     try:
-        return await _create(session, body, actor, key, req_hash), False
+        return await _create(session, body, actor, key, req_hash, before_commit), False
     except _Replayed as r:
         await session.rollback()
         await session.refresh(actor)     # a rollback expires the user; the answer still reads its rights
@@ -424,7 +427,8 @@ async def lock_for_sale(session: AsyncSession, product_ids: list[int], party_typ
     await lock_row(session, Customer if party_type == CUSTOMER else Dealer, party_id, "updated_at")
 
 
-async def _create(session: AsyncSession, body: SaleCreate, actor: User, key: str, req_hash: str) -> int:
+async def _create(session: AsyncSession, body: SaleCreate, actor: User, key: str, req_hash: str,
+                  before_commit: Callable[[Sale], Awaitable[None]] | None = None) -> int:
     errors: dict[str, str] = {}
     day = body.bill_date or business_today()
     if day > business_today():
@@ -775,6 +779,8 @@ async def _create(session: AsyncSession, body: SaleCreate, actor: User, key: str
                               "amount_paid": str(paid), "credit_used": str(credit),
                               "amount_due": str(sale.amount_due), "tags": [p.tag_number for p, *_ in priced],
                               "ledger_entries": entries.get("ids", [])})
+    if before_commit is not None:
+        await before_commit(sale)
     await session.commit()
     return sale.id
 

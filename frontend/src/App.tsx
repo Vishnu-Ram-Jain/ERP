@@ -81,6 +81,13 @@ const ReturnPrintSettingsPage = page(() => import("@/features/purchaseReturns/Re
 const TagPrintPreviewPage = page(() => import("@/features/tagPrint/TagPrintPreviewPage"), "TagPrintPreviewPage");
 const TagPrintApprovalPage = page(() => import("@/features/tagPrint/TagPrintApprovalPage"), "TagPrintApprovalPage");
 const TagPrintConfigPage = page(() => import("@/features/tagPrint/TagPrintConfigPage"), "TagPrintConfigPage");
+const CouponLotsPage = page(() => import("@/features/coupons/CouponLotsPage"), "CouponLotsPage");
+const CouponLotPage = page(() => import("@/features/coupons/CouponLotPage"), "CouponLotPage");
+const FindCouponPage = page(() => import("@/features/coupons/CouponReportPages"), "FindCouponPage");
+const CouponReportPage = page(() => import("@/features/coupons/CouponReportPages"), "CouponReportPage");
+const CouponRedemptionsPage = page(() => import("@/features/coupons/CouponReportPages"), "CouponRedemptionsPage");
+const CouponPrintPage = page(() => import("@/features/coupons/CouponPrintPage"), "CouponPrintPage");
+const CouponSettingsPage = page(() => import("@/features/coupons/CouponSettingsPage"), "CouponSettingsPage");
 
 export default function App() {
   return (
@@ -97,6 +104,9 @@ export default function App() {
         <Route path="/purchase-returns/batches/:batchId/print" element={<PurchaseReturnPrintPage />} />
         {/* The Tag Print Preview (P5): the same pattern, sized to the physical tag. */}
         <Route path="/tag-print/preview" element={<TagPrintPreviewPage />} />
+        {/* Coupons: a preview of the next ones, then the saved print request. */}
+        <Route path="/utility/coupons/lots/:lotId/print" element={<CouponPrintPage />} />
+        <Route path="/utility/coupons/print/:requestId" element={<CouponPrintPage />} />
         <Route element={<AppLayout />}>
           <Route path="/" element={<DashboardPage />} />
           <Route path="/metal-rates" element={<RateEntryPage />} />
@@ -151,6 +161,12 @@ export default function App() {
           <Route path="/reports/shop-metal" element={<ShopMetalReportPage />} />
           <Route path="/reports/employee-sales" element={<EmployeeSalesPage />} />
           <Route path="/sales/:id" element={<SaleViewPage />} />
+          <Route path="/utility/coupons" element={<CouponLotsPage />} />
+          <Route path="/utility/coupons/lots/:id" element={<CouponLotPage />} />
+          <Route path="/utility/coupons/find" element={<FindCouponPage />} />
+          <Route path="/utility/coupons/report" element={<CouponReportPage />} />
+          <Route path="/utility/coupons/redemptions" element={<CouponRedemptionsPage />} />
+          <Route path="/settings/coupon-code" element={<CouponSettingsPage />} />
           <Route path="/settings/bill-print" element={<BillPrintSettingsPage />} />
           <Route path="/settings/return-print" element={<ReturnPrintSettingsPage />} />
           <Route path="/settings/tag-print" element={<TagPrintConfigPage />} />

@@ -10,6 +10,9 @@ import { useAuth } from "@/core/auth";
 import { errorMessage } from "@/core/api";
 import { CustomerPicker, NewCustomerModal, type Party } from "@/features/customers/CustomerPicker";
 import { useDealerPicker } from "@/features/dealerTransactions/api";
+import { useCreateCouponBill } from "@/features/coupons/api";
+import { CouponEntry } from "@/features/coupons/CouponEntry";
+import { couponLabel, couponProblem, couponShares, type CouponOffer } from "@/features/coupons/couponRules";
 import { newIdempotencyKey } from "@/features/inventory/api";
 import { useOrderDelivery, type DeliveryLine } from "@/features/orders/api";
 import { cleanRows, MoneyRows } from "@/features/orders/OrderParts";
@@ -77,8 +80,12 @@ export function AddSalePage() {
   const [excessSettlement, setExcessSettlement] = useState<"credit" | "cash">("credit");
   const [payoutMode, setPayoutMode] = useState<string>("Cash");
   const [newCustomerOpen, setNewCustomerOpen] = useState(false);
+  // ERP-DEV-094: a coupon comes off the goods before GST, shared over the lines; it is never a payment.
+  const [coupon, setCoupon] = useState<CouponOffer | null>(null);
   const keyRef = useRef(newIdempotencyKey());
   const create = useCreateSale();
+  const createWithCoupon = useCreateCouponBill();
+  const saving = create.isPending || createWithCoupon.isPending;
   const ctx = useSaleContext(billDate);
   const dealers = useDealerPicker();
   const categories = useCategoryOptions();
@@ -119,11 +126,17 @@ export function AddSalePage() {
   const discounts = (orderId ? [] : lines).map((l, i) => (mode === "line" ? lineDiscount(values[i], l.discount_type, l.discount_value) : { ok: true as const, amount: 0 }));
   const exRows = exchange.map((r) => (r.own ? ownExchangeRow(r.own.source_value, r.own.net_wt, r.purity_pct) : exchangeRow(r)));
   const exchangeTotal = exRows.reduce((s, r) => s + (r.ok ? r.value : 0), 0);
+  // ERP-DEV-094: never on a Product Order bill, which takes no discounts (owner 2026-12-22).
+  const couponOff = orderId ? null : couponShares(coupon, mode, values);
   const ot = orderId ? orderTotals(lines.map((l) => prices[l.piece.product_id] ?? ""), rates, exchangeTotal) : null;
-  const t = ot ?? totals(values, discounts.map((d) => (d.ok ? d.amount : 0)), { mode, rates, discountPct, finalAmount, exchange: exchangeTotal });
+  const t = ot ?? totals(values, couponOff ?? discounts.map((d) => (d.ok ? d.amount : 0)), { mode: couponOff ? "line" : mode, rates, discountPct, finalAmount, exchange: exchangeTotal });
   const tot = t.ok ? t.totals : null;
+  const couponIssue = coupon && lines.length ? couponProblem(coupon, {
+    billDate, partyType, b2b, discountMode: mode, subtotal: values.reduce((a, v) => a + v, 0), oldSilverExcess: tot?.exchangeExcess ?? 0,
+    orderBill: Boolean(orderId),
+  }) : null;
   // ERP-DEV-074: a Bill % / Final Amount discount is shared over the lines by Sale Value.
-  const shares = tot && (mode === "percent" || mode === "final") ? allocate(tot.billDiscount, values) : values.map(() => 0);
+  const shares = tot && (mode === "percent" || mode === "final") ? allocate(tot.billDiscount, values) : couponOff ?? values.map(() => 0);
   const lineOff = (i: number) => (mode === "line" ? (discounts[i].ok ? discounts[i].amount : 0) : shares[i]);
   // An order's advance settles the bill first; the payments below are for the rest.
   const advance = order && tot ? splitAdvance(paise(order.advance_held), tot.netPayable) : { applied: 0, excess: 0 };
@@ -193,6 +206,7 @@ export function AddSalePage() {
     const badEx = exRows.findIndex((r) => !r.ok);
     if (badEx >= 0) { const r = exRows[badEx]; return `Exchange row ${badEx + 1}: ${!r.ok ? r.error : ""}`; }
     if (!t.ok) return t.error;
+    if (couponIssue) return couponIssue;
     if (b2b && !isValidGstin(buyerGstin)) return "A B2B bill needs the buyer's valid 15-character GSTIN.";
     if (payProblems.length) return payProblems[0];
     if (advance.excess > 0) {
@@ -251,11 +265,12 @@ export function AddSalePage() {
       : null;
     modal.confirm({
       title: "Save this bill?",
-      content: <div><p>Bill Total {rs(tot!.billTotal)}, Net Payable {rs(tot!.netPayable)}{order && <>, advance used {rs(advance.applied)}</>}, paid {rs(payTotal)}.</p>{advance.excess > 0 && <p>The advance left over, {rs(advance.excess)}, is {advanceExcess === "refund" ? "refunded" : "kept as the customer's credit"}.</p>}<p>{confirmText}</p>{excessText && <p>{excessText}</p>}<p>The pieces are marked sold{order ? ` and order ${order.order_no} is Delivered` : ""}. A saved bill can be edited or cancelled from the Sales list.</p></div>,
+      content: <div><p>Bill Total {rs(tot!.billTotal)}, Net Payable {rs(tot!.netPayable)}{order && <>, advance used {rs(advance.applied)}</>}, paid {rs(payTotal)}.</p>{coupon && <p>Coupon {coupon.code} is used on this bill.</p>}{advance.excess > 0 && <p>The advance left over, {rs(advance.excess)}, is {advanceExcess === "refund" ? "refunded" : "kept as the customer's credit"}.</p>}<p>{confirmText}</p>{excessText && <p>{excessText}</p>}<p>The pieces are marked sold{order ? ` and order ${order.order_no} is Delivered` : ""}. A saved bill can be edited or cancelled from the Sales list.</p></div>,
       okText: print ? "Save & Print" : "Save Bill",
       onOk: async () => {
         try {
-          const r = await create.mutateAsync({ payload: payload(), key: keyRef.current });
+          const r = coupon ? await createWithCoupon.mutateAsync({ code: coupon.code, payload: payload(), key: keyRef.current })
+            : await create.mutateAsync({ payload: payload(), key: keyRef.current });
           message.success(`Bill ${r.bill_no} saved${r.replayed ? " (already saved earlier)" : ""}`);
           if (print) window.open(`/sales/${r.id}/print`, "_blank");
           navigate(`/sales/${r.id}`);
@@ -455,6 +470,10 @@ export function AddSalePage() {
           <Card size="small" title="Payments" style={{ marginBottom: 12 }}
             extra={<Button size="small" icon={<PlusOutlined />} disabled={!tot || toPay <= 0}
               onClick={() => setPayments((p) => [...p, { mode: modes.find((m) => !p.some((x) => x.mode === m)) ?? "", amount: tot ? formatPaise(Math.max(toPay - payTotal, 0)) : "", reference: "" }])}>Add Payment</Button>}>
+            {!orderId && can("coupon:redeem") && (partyType === "customer" || coupon) && (
+              <CouponEntry coupon={coupon} onChange={setCoupon} problem={couponIssue}
+                bill={{ bill_date: billDate, party_type: partyType, b2b, discount_mode: mode, subtotal: formatPaise(values.reduce((a, v) => a + v, 0)) }} />
+            )}
             {payments.length === 0 && <Typography.Text type="secondary">{order && tot && toPay <= 0 ? "The advance covers this bill." : `Nothing received yet: ${order ? "what the advance does not cover" : "the Net Payable"} stays due on the ${partyType}'s balance.`}</Typography.Text>}
             {payments.map((p, i) => (
               <Space key={i} style={{ display: "flex", marginBottom: 6 }} wrap>
@@ -477,7 +496,7 @@ export function AddSalePage() {
               <table style={{ width: "100%", fontSize: 14 }}>
                 <tbody>
                   <TotalRow label="Subtotal" value={tot.subtotal} />
-                  {tot.lineDiscount > 0 && <TotalRow label="Line discounts" value={-tot.lineDiscount} />}
+                  {tot.lineDiscount > 0 && <TotalRow label={couponOff && coupon ? couponLabel(coupon.code) : "Line discounts"} value={-tot.lineDiscount} />}
                   {tot.billDiscount !== 0 && <TotalRow label={mode === "final" ? "Discount (to Final Amount)" : "Bill discount"} value={-tot.billDiscount} />}
                   <TotalRow label="Taxable value" value={tot.taxable} />
                   {supply === "intra" ? (<>
@@ -525,8 +544,8 @@ export function AddSalePage() {
             {tot && <div style={{ marginTop: 8 }}>Payment: <Tag>{({ paid: "Paid", partly_paid: "Partly Paid", unpaid: "Unpaid" })[paymentStatus(tot.netPayable, advance.applied + payTotal)]}</Tag></div>}
             <Space style={{ marginTop: 16 }} wrap>
               <Button onClick={() => navigate(orderId ? `/products/orders/${orderId}` : "/sales")}>Cancel</Button>
-              <Button type="primary" icon={<SaveOutlined />} loading={create.isPending} disabled={Boolean(order?.blocked)} onClick={() => save(false)}>Save Bill</Button>
-              <Button icon={<PrinterOutlined />} loading={create.isPending} disabled={Boolean(order?.blocked)} onClick={() => save(true)}>Save & Print</Button>
+              <Button type="primary" icon={<SaveOutlined />} loading={saving} disabled={Boolean(order?.blocked)} onClick={() => save(false)}>Save Bill</Button>
+              <Button icon={<PrinterOutlined />} loading={saving} disabled={Boolean(order?.blocked)} onClick={() => save(true)}>Save & Print</Button>
             </Space>
           </Card>
         </Col>
