@@ -97,7 +97,7 @@ export function OrdersListPage() {
   return (
     <div>
       <div style={{ marginBottom: 12 }}>
-        <Typography.Text type="secondary">{window.location.pathname.startsWith("/reports") ? "Reports / Product Orders" : "Products / Product Orders"}</Typography.Text>
+        <Typography.Text type="secondary">{window.location.pathname.startsWith("/reports") ? "Reports / Product Orders" : "Sales / Product Orders"}</Typography.Text>
         <Typography.Title level={4} style={{ margin: "4px 0 0" }}>Product Orders</Typography.Title>
       </div>
       <DataTable<OrderRow>

@@ -399,6 +399,7 @@ class ShopHeader(BaseModel):
     name: str
     address: str
     gstin: str
+    has_logo: bool = False        # the invoice logo is uploaded and shown (GET /reports/shop-header/logo)
 
 
 class CreditMovement(BaseModel):

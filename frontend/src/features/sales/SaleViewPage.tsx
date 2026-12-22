@@ -12,7 +12,7 @@ import { newIdempotencyKey } from "@/features/inventory/api";
 import { fetchSellable, useCancelPreview, useCancelSale, useEditPreview, useEditSale, useSale, useSaleContext, type EditDraft, type SaleDetail, type SaleLine, type SellablePiece } from "./api";
 import { MONEY_MODES, PAYOUT_MODES, defaultDueDate, dueDateProblem, editRefundProblems, formatPaise, paise, type PaymentRow } from "./saleRules";
 import { DeliveryTag, fmtDate, fmtMoney, PaymentTag, StatusTag } from "./SalesListPage";
-import { CollectPaymentModal, DeliverModal } from "./CollectPaymentModal";
+import { CollectPaymentModal, DeliverModal, printCollectionReceipt } from "./CollectPaymentModal";
 
 const PAY_KIND: Record<string, [string, string]> = {
   payment: ["Payment", "green"], refund: ["Refund", "orange"],
@@ -159,6 +159,9 @@ export function SaleViewPage() {
                   { title: "Mode", dataIndex: "mode" },
                   { title: "Reference", render: (_v, p) => p.reference || "—" },
                   { title: "Amount", align: "right", render: (_v, p) => fmtMoney(p.amount) },
+                  { title: "", width: 120, render: (_v, p, i) => (p.kind === "payment" && p.event_kind === "collection"
+                    && s.payments.findIndex((x) => x.event_no === p.event_no) === i
+                    ? <Button size="small" type="link" icon={<PrinterOutlined />} onClick={() => printCollectionReceipt(s.id, p.event_no)}>Receipt</Button> : null) },
                 ]} />
             )}
           </Card>

@@ -8,7 +8,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.auth.deps import get_current_user, require_permission
 from app.common.list_query import MAX_PAGE_SIZE, SortParams
 from app.core.database import get_session
-from app.core.exceptions import ValidationError
+from app.core.exceptions import NotFoundError, ValidationError
+from app.core.uploads import file_response
 from app.modules.print_settings import service as print_settings
 from app.modules.reports import daybook, details, outstanding, registers, service, statement, stock
 from app.modules.reports.schemas import (
@@ -214,9 +215,20 @@ async def expenses(date_from: dt.date, date_to: dt.date, category_id: int | None
 async def shop_header(session: AsyncSession = Depends(get_session), _: User = Depends(get_current_user)):
     """The header of every printed report and list (owner 2026-12-20): the shop name, address and GSTIN of the
     Bill Print Configuration, as printed on every invoice. Any signed-in user; nothing else is returned."""
-    settings, _version, _logo = await print_settings.current(session)
+    settings, _version, has_logo = await print_settings.current(session)
     g = settings.general
-    return ShopHeader(name=g.company_name, address=g.address, gstin=g.gstin)
+    return ShopHeader(name=g.company_name, address=g.address, gstin=g.gstin, has_logo=bool(has_logo and g.show_logo))
+
+
+@router.get("/shop-header/logo")
+async def shop_logo(session: AsyncSession = Depends(get_session), _: User = Depends(get_current_user)):
+    """The logo printed on every invoice, for the shop's other printed documents (owner 2026-12-22): the image only,
+    and only while the Bill Print Configuration shows it. Any signed-in user; no other print setting is returned."""
+    settings, _version, has_logo = await print_settings.current(session)
+    r = await print_settings.row(session, print_settings.SALE_INVOICE) if has_logo and settings.general.show_logo else None
+    if r is None or not r.logo_path:
+        raise NotFoundError("No logo is shown on printed documents.")
+    return file_response(r.logo_path, download_name="logo", attachment=False)
 
 
 @router.get("/profit-loss", response_model=ProfitLoss)

@@ -4,8 +4,14 @@ import { DeleteOutlined, PlusOutlined } from "@ant-design/icons";
 import { errorMessage } from "@/core/api";
 import { newIdempotencyKey } from "@/features/inventory/api";
 import { useCollectPayment, useDeliver, useSale } from "./api";
+import { collections } from "./paymentReceipt";
 import { MONEY_MODES, collectionProblems, formatPaise, paise, type PaymentRow } from "./saleRules";
 import { fmtMoney } from "./SalesListPage";
+
+/** Open the Payment Receipt of one collection on a bill (A4, refers to the tax invoice; printing saves nothing). */
+export function printCollectionReceipt(saleId: number, eventNo: number) {
+  window.open(`/sales/${saleId}/receipt/${eventNo}`, "_blank");
+}
 
 const EMPTY_ROW: PaymentRow = { mode: "Cash", amount: "", reference: "" };
 
@@ -14,7 +20,7 @@ const EMPTY_ROW: PaymentRow = { mode: "Cash", amount: "", reference: "" };
 export function CollectPaymentModal({ saleId, open, onClose }: { saleId: number; open: boolean; onClose: () => void }) {
   const { data: s } = useSale(open ? saleId : undefined);
   const collect = useCollectPayment(saleId);
-  const { message } = App.useApp();
+  const { message, modal } = App.useApp();
   const [rows, setRows] = useState<PaymentRow[]>([EMPTY_ROW]);
   const [deliver, setDeliver] = useState<number[]>([]);
   const [remark, setRemark] = useState("");
@@ -33,12 +39,21 @@ export function CollectPaymentModal({ saleId, open, onClose }: { saleId: number;
   async function submit() {
     if (problems.length) return;
     try {
-      await collect.mutateAsync({
+      const saved = await collect.mutateAsync({
         key: keyRef.current,
         payload: { payments: rows.map((r) => ({ mode: r.mode, amount: r.amount, reference: r.reference })), deliver_product_ids: deliver, remark },
       });
       message.success(`Collected ${formatPaise(total)} on bill ${s?.bill_no}.`);
       onClose();
+      const latest = collections(saved)[0];
+      if (latest) {
+        modal.confirm({
+          title: "Payment saved",
+          content: `₹${fmtMoney(String(latest.total))} received on ${saved.bill_no}. Print the receipt for the customer?`,
+          okText: "Print receipt", cancelText: "Close",
+          onOk: () => printCollectionReceipt(saved.id, latest.eventNo),
+        });
+      }
     } catch (e) {
       message.error(errorMessage(e));
     }

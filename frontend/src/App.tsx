@@ -51,6 +51,8 @@ const SaleViewPage = page(() => import("@/features/sales/SaleViewPage"), "SaleVi
 const SoldItemsPage = page(() => import("@/features/sales/SoldItemsPage"), "SoldItemsPage");
 const PendingPaymentsPage = page(() => import("@/features/sales/PendingPaymentsPage"), "PendingPaymentsPage");
 const SalePrintPage = page(() => import("@/features/sales/SalePrintPage"), "SalePrintPage");
+const PaymentReceiptPage = page(() => import("@/features/sales/PaymentReceiptPage"), "PaymentReceiptPage");
+const DealerVoucherPage = page(() => import("@/features/dealerTransactions/DealerVoucherPage"), "DealerVoucherPage");
 const BillPrintSettingsPage = page(() => import("@/features/sales/BillPrintSettingsPage"), "BillPrintSettingsPage");
 const OldSilverProcessPage = page(() => import("@/features/oldSilver/OldSilverProcessPage"), "OldSilverProcessPage");
 const OldSilverReceiptPage = page(() => import("@/features/oldSilver/OldSilverReceiptPage"), "OldSilverReceiptPage");
@@ -88,6 +90,8 @@ export default function App() {
       <Route element={<ProtectedRoute />}>
         {/* The printable invoice: no menu, sized for A4 / A5. */}
         <Route path="/sales/:id/print" element={<SalePrintPage />} />
+        <Route path="/sales/:id/receipt/:event" element={<PaymentReceiptPage />} />
+        <Route path="/dealers-transaction/:id/print" element={<DealerVoucherPage />} />
         <Route path="/products/orders/:id/print" element={<OrderReceiptPage />} />
         <Route path="/purchase-returns/:id/print" element={<PurchaseReturnPrintPage />} />
         <Route path="/purchase-returns/batches/:batchId/print" element={<PurchaseReturnPrintPage />} />
@@ -185,7 +189,6 @@ export default function App() {
           <Route path="/products/orders/:id/edit" element={<OrderFormPage />} />
           <Route path="/products/repair" element={<ComingSoonPage title="Repair Details" />} />
           <Route path="/products/section-transfer" element={<ComingSoonPage title="Section Transfer" />} />
-          <Route path="/products/non-sale-section-transfer" element={<ComingSoonPage title="Non Sale Section Transfer" />} />
         </Route>
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />

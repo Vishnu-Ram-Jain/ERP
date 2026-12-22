@@ -11,6 +11,7 @@ export interface ShopHeader {
   name: string;
   address: string;
   gstin: string;
+  has_logo?: boolean;
 }
 
 export type PrintAlign = "left" | "right" | "center";

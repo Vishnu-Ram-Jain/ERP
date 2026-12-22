@@ -3,6 +3,7 @@ import { useEffect, type CSSProperties } from "react";
 import { useParams, useSearchParams } from "react-router-dom";
 import { Alert, Button, Space, Spin } from "antd";
 import { PrinterOutlined } from "@ant-design/icons";
+import { useShopBranding } from "@/components/receiptBranding";
 import { errorMessage } from "@/core/api";
 import { amountInWords, paise } from "@/features/sales/saleRules";
 import { fmtDate, fmtMoney } from "@/features/sales/SalesListPage";
@@ -15,9 +16,10 @@ export function OrderReceiptPage() {
   const { id } = useParams();
   const [params] = useSearchParams();
   const { data: r, error } = useOrderReceipt(Number(id), params.get("event"));
+  const brand = useShopBranding();
   useEffect(() => { if (r) document.title = `${r.kind === "cancellation" ? "Cancellation Receipt" : "Order Receipt"} ${r.receipt_no}`; }, [r]);
   if (error) return <Alert type="error" showIcon message={errorMessage(error, "Receipt not found")} style={{ margin: 24 }} />;
-  if (!r) return <div style={{ display: "grid", placeItems: "center", padding: 80 }}><Spin size="large" /></div>;
+  if (!r || brand.loading) return <div style={{ display: "grid", placeItems: "center", padding: 80 }}><Spin size="large" /></div>;
   const cancelled = r.kind === "cancellation";
   const line = (label: string, v: string, strong = false) => (
     <tr style={{ fontWeight: strong ? 700 : 400 }}><td style={{ padding: "2px 12px 2px 0", textAlign: "right" }}>{label}</td><td style={{ textAlign: "right", minWidth: 100 }}>₹{fmtMoney(v)}</td></tr>
@@ -31,7 +33,11 @@ export function OrderReceiptPage() {
       </Space>
       <div className="receipt" style={{ position: "relative", background: "#fff", width: "210mm", minHeight: "297mm", boxSizing: "border-box", margin: "0 auto", padding: "10mm", fontSize: 12.5, color: "#111", fontFamily: "Arial, Helvetica, sans-serif", boxShadow: "0 1px 6px rgba(0,0,0,0.18)" }}>
         <div style={{ display: "flex", justifyContent: "space-between", gap: 12, borderBottom: "2px solid #111", paddingBottom: 6 }}>
-          <div><div style={{ fontSize: 17, fontWeight: 700 }}>{r.seller.name || "—"}</div><div style={{ whiteSpace: "pre-line" }}>{r.seller.address}</div></div>
+          <div style={{ display: "flex", gap: 12, alignItems: "center" }}>
+            {brand.logoUrl && <img src={brand.logoUrl} alt="" style={{ maxHeight: 70, maxWidth: 140 }} />}
+            <div><div style={{ fontSize: 17, fontWeight: 700 }}>{r.seller.name || "—"}</div><div style={{ whiteSpace: "pre-line" }}>{r.seller.address}</div>
+              {r.seller.gstin && <div>GSTIN: <b>{r.seller.gstin}</b></div>}</div>
+          </div>
           <div style={{ textAlign: "right" }}>
             <div style={{ fontSize: 15, fontWeight: 700 }}>{cancelled ? "Order Cancellation Receipt" : "Order Receipt"}</div>
             <div style={{ fontWeight: 700 }}>Not a tax invoice</div>

@@ -273,6 +273,19 @@ transaction. Locks bill → customer; Idempotency-Key. A later cancel refunds or
 collections included; a bill edit re-posts the balance due before later collections, so the ledger stays equal to
 −(amount due).
 
+**Payment Receipt** (owner 2026-12-22) — `/sales/:id/receipt/:event` (`PaymentReceiptPage`, rules in
+`paymentReceipt.ts`), offered after Save Collection and from **Receipt** in the bill's payment list. A4, in the invoice's
+layout (seller copied on the bill, header text of the Bill Print Configuration, the shop logo). Not a tax invoice: it
+refers to Tax Invoice `<bill no>`. Receipt No `<bill no>/R<event no>`. Its money figures — modes, received, balance
+before and after, items delivered with it — are read from that collection's recorded event, so a reprint after later
+payments, an edit or a cancellation prints the same figures; later events are listed under "Since this receipt", and a
+cancelled bill prints the CANCELLED watermark. Not revised since the payment: one section with the bill's items (tag,
+item, purity, net weight, amount, delivered now) and totals. Revised since: **A. Receipt details at the time of
+payment** — the pieces and invoice total then, rebuilt from the edit events (each records the bill's figures before it
+and the pieces removed and added; removed lines stay on the bill inactive), without per-line amounts, which a revision
+can re-spread — and apart from it **B. Current invoice details** (today's lines, total and balance, "for reference
+only"). If a revision did not record its pieces, part A shows no old invoice rather than a guess. No cost is shown. Printing only reads (`GET /sales/{id}`, `/sales/{id}/invoice`); it writes nothing.
+
 **Dashboard (ERP-DEV-057 / 058)** — `dashboard/service.py`, `sale:read`. Bill figures: active bills dated in the
 period (outstanding and pending delivery as they stand now). **Payments received** = money that changed hands in
 the period by its own date: counter payments, collections and Dealer Transaction money on dealer bills (§10), less

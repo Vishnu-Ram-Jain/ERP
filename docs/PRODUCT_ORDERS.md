@@ -2,7 +2,7 @@
 
 A customer orders a product the shop does not have in stock, pays an advance, and the order is delivered on one sales bill
 once every piece is tagged. Owner-approved design 2026-12-21; code in `backend/app/modules/orders/` and
-`frontend/src/features/orders/`. Menu: **Products → Product Orders** (also **Reports → Product Orders**), the Dashboard
+`frontend/src/features/orders/`. Menu: **Sales → Product Orders** (also **Reports → Product Orders**), the Dashboard
 **Orders** tab and the Customer Details **Orders** tab.
 
 ## 1. Lifecycle

@@ -11,7 +11,7 @@ Migration `e7b3d9f1a5c8`. Tests: `test_old_silver_process.py`, `test_old_silver_
 |---|---|---|
 | Old Silver Process (Exchange Items, Melting, Old Silver Receipts) | `/sales/old-silver-process` | `old_silver:read`; actions `old_silver:process` |
 | Old Silver Receipt (tag pieces, close a line, cancel) | `/sales/old-silver-process/receipts/:id` | as above |
-| Shop Metal Stock (balance, movements) | `/sales/shop-metal-stock` | `shop_metal:read`; opening and adjustments `shop_metal:adjust` |
+| Shop Metal Stock (balance, movements; menu **Settings → Stock** since 2026-12-22) | `/sales/shop-metal-stock` | `shop_metal:read`; opening and adjustments `shop_metal:adjust` |
 | Dashboard: exchange process breakdown, Shop Metal Stock card | `/` | `sale:read`; card `shop_metal:read` |
 
 The four permissions are Admin-only by default. Values (exchange value, Purchase Value) are sent only with `sale:view_cost`.

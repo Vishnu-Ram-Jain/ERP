@@ -132,8 +132,26 @@ async def test_shop_header_for_printed_reports(client, admin_token):
     h = _h(admin_token)
     none = await _user(client, h, [])
     r = await client.get("/api/reports/shop-header", headers=none)
-    assert r.status_code == 200 and set(r.json()) == {"name", "address", "gstin"}
+    assert r.status_code == 200 and set(r.json()) == {"name", "address", "gstin", "has_logo"}
     assert (await client.get("/api/reports/shop-header")).status_code == 401
+    # The invoice logo, for receipts and vouchers: the image only, to any signed-in user, while it is shown.
+    assert (await client.get("/api/reports/shop-header/logo")).status_code == 401
+    logo = await client.get("/api/reports/shop-header/logo", headers=none)
+    assert logo.status_code == (200 if r.json()["has_logo"] else 404)
+    assert (await client.get("/api/print-settings/sale_invoice", headers=none)).status_code == 403   # settings stay closed
+    import io
+    from PIL import Image
+    buf = io.BytesIO(); Image.new("RGB", (4, 4), "white").save(buf, "PNG"); png = buf.getvalue()
+    had = r.json()["has_logo"]
+    up = await client.post("/api/print-settings/sale_invoice/logo", headers=h, files={"file": ("l.png", png, "image/png")})
+    assert up.status_code == 200, up.text
+    try:
+        assert (await client.get("/api/reports/shop-header", headers=none)).json()["has_logo"] is True
+        got = await client.get("/api/reports/shop-header/logo", headers=none)
+        assert got.status_code == 200 and got.headers["content-type"].startswith("image/")   # stored re-encoded
+    finally:
+        if not had:
+            assert (await client.delete("/api/print-settings/sale_invoice/logo", headers=h)).status_code == 200
 
 # ------------------------------------------------------------------ Dealer Outstanding
 async def test_dealer_outstanding_keeps_payable_and_receivable_apart(client, admin_token):
