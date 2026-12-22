@@ -23,8 +23,9 @@ Direction = Literal["pay", "receive"]
 class AllocationIn(BaseModel):
     """What this transaction settles on one row: the opening balance, one purchase, (Stage
     5, Receive only) one dealer sale bill or (Receive only) what one Purchase Return Note
-    leaves owed by the dealer."""
-    target: Literal["opening", "purchase", "sale", "purchase_return"]
+    leaves owed by the dealer or (Pay only) credit a dealer sale bill left the dealer
+    (``sale_credit``, with ``sale_id``)."""
+    target: Literal["opening", "purchase", "sale", "purchase_return", "sale_credit"]
     purchase_id: int | None = None
     sale_id: int | None = None
     purchase_return_id: int | None = None
@@ -75,7 +76,7 @@ class DealerTxnCancel(BaseModel):
 # ------------------------------------------------------------------ outstanding
 class OutstandingRow(BaseModel):
     """One liability of the dealer. Signed: + Credit (shop owes dealer), - Debit."""
-    target: Literal["opening", "purchase", "sale", "purchase_return"]
+    target: Literal["opening", "purchase", "sale", "purchase_return", "sale_credit"]
     purchase_id: int | None = None
     sale_id: int | None = None
     purchase_return_id: int | None = None

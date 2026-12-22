@@ -7,9 +7,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from app.audit.service import record_audit
-from app.common.list_query import ListParams, apply_list_query, paginate
+from app.common.list_query import ListParams, apply_list_query, name_of, paginate, user_name_of
 from app.common.dates import business_today
 from app.core.exceptions import ConflictError, NotFoundError
+from app.modules.customers import financials
 from app.modules.customers.code_gen import build_customer_code, next_customer_sequence
 from app.modules.customers.mobile import normalise_mobile
 from app.modules.customers.models import Customer
@@ -87,6 +88,11 @@ async def list_customers(
         params,
         search_fields=["name", "mobile", "email", "code"],
         filters=filters,
+        sorts={**financials.sort_expressions(Customer.id),
+               **{k: name_of(LookupItem, "label", getattr(Customer, f"{k}_id"))
+                  for k in ("crm_status", "enquiry_source", "referred_by", "religion")},
+               "created_by_name": user_name_of(Customer.created_by)},
+        model=Customer,
         default_sort=Customer.enroll_date.desc(),
         tiebreak=Customer.id,
     )
@@ -216,7 +222,11 @@ async def set_active(
 async def delete_customer(
     session: AsyncSession, customer_id: int, actor_user_id: int
 ) -> None:
+    from app.modules.orders.service import open_order_of_customer
+
     cust = await get_customer(session, customer_id)
+    if (order_no := await open_order_of_customer(session, customer_id)) is not None:
+        raise ConflictError(f"{cust.name} has an open Product Order ({order_no}). Deliver or cancel it first.")
     cust.is_deleted = True
     cust.deleted_at = dt.datetime.now(dt.timezone.utc)
     cust.updated_by = actor_user_id

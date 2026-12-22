@@ -1,7 +1,9 @@
 import { useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { Alert, App, Button, Card, Descriptions, Form, Input, InputNumber, Modal, Select, Space, Table, Tag, Typography } from "antd";
-import { DeleteOutlined, PlusOutlined } from "@ant-design/icons";
+import { Alert, App, Button, Card, Descriptions, Form, Input, InputNumber, Modal, Select, Space, Tag, Typography } from "antd";
+import { Table } from "@/components/SortableTable";
+import { DeleteOutlined, PlusOutlined, StopOutlined, TagsOutlined } from "@ant-design/icons";
+import { ACTION_COLUMN_WIDTH, ActionHeader, RowActions } from "@/components/RowActions";
 import { errorMessage } from "@/core/api";
 import { useAuth } from "@/core/auth";
 import { newIdempotencyKey } from "@/features/inventory/api";
@@ -79,12 +81,13 @@ export function OldSilverReceiptPage() {
           { title: "Pending", align: "right", render: (_, r) => g(r.pending_wt) },
           { title: "Status", render: (_, r) => (r.closed ? <Tag>Closed</Tag> : r.done ? <Tag color="green">Done</Tag> : <Tag color="blue">Pending</Tag>) },
           {
-            title: "Action",
+            title: <ActionHeader />, key: "action", width: ACTION_COLUMN_WIDTH, align: "center", fixed: "left",
             render: (_, r) => (canProcess && open && r.is_active && !r.closed ? (
-              <Space size="small">
-                {Number(r.pending_wt) > 0 && <Button size="small" type="primary" onClick={() => setTagging(r)}>Tag pieces</Button>}
-                {r.tagged_count > 0 && Number(r.pending_wt) > 0 && <Button size="small" onClick={() => setClosing(r)}>Close line</Button>}
-              </Space>
+              <RowActions items={[
+                ...(Number(r.pending_wt) > 0 ? [{ key: "tag", icon: <TagsOutlined />, label: "Tag pieces", onClick: () => setTagging(r) }] : []),
+                ...(r.tagged_count > 0 && Number(r.pending_wt) > 0
+                  ? [{ key: "close", icon: <StopOutlined />, label: "Close line", onClick: () => setClosing(r) }] : []),
+              ]} />
             ) : null),
           },
         ]}

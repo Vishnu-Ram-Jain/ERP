@@ -4,14 +4,16 @@
  * zeros. Nothing is invented. The only estimate is the rate trend line, labelled "Estimate".
  */
 import { useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import {
-  Alert, Button, Card, Col, DatePicker, Empty, Row, Segmented, Space, Statistic, Table, Tag, Typography,
+  Alert, Button, Card, Col, DatePicker, Empty, Row, Segmented, Space, Statistic, Tabs, Tag, Typography,
 } from "antd";
+import { Table } from "@/components/SortableTable";
 import { ArrowRightOutlined, GoldOutlined, ReloadOutlined } from "@ant-design/icons";
 import dayjs from "dayjs";
 import { errorMessage } from "@/core/api";
 import { useAuth } from "@/core/auth";
+import { OrderDashboardTab } from "@/features/orders/OrderDashboardTab";
 import { SILVER_RATE_PATH } from "@/features/metal-rates/api";
 import { BRAND } from "@/theme";
 import { PROCESS_STATUS_LABEL } from "@/features/oldSilver/oldSilverRules";
@@ -157,7 +159,9 @@ function ProductTable({ rows, unit }: { rows: ProductRow[]; unit: string }) {
 }
 
 export function DashboardPage() {
-  const { user } = useAuth();
+  const { user, can } = useAuth();
+  const [params, setParams] = useSearchParams();
+  const showOrders = can("order:read") && params.get("tab") === "orders";
   const today = dayjs().format("YYYY-MM-DD");
   const [period, setPeriod] = useState<Period>("today");
   const [custom, setCustom] = useState<[string | null, string | null]>([null, null]);
@@ -192,6 +196,9 @@ export function DashboardPage() {
     <div>
       {greeting}
       {data?.rates_today && <RateStrip rows={data.rates_today} />}
+      {can("order:read") && <Tabs activeKey={showOrders ? "orders" : "summary"} onChange={(k) => setParams(k === "orders" ? { tab: "orders" } : {}, { replace: true })}
+        items={[{ key: "summary", label: "Summary" }, { key: "orders", label: "Orders" }]} />}
+      {showOrders ? <OrderDashboardTab /> : <>
       {toolbar}
       {!range.ok && <Alert type="warning" showIcon message={range.message} style={{ marginBottom: 16 }} />}
       {error && <Alert type="error" showIcon message={errorMessage(error)} style={{ marginBottom: 16 }} />}
@@ -207,7 +214,8 @@ export function DashboardPage() {
             <Row gutter={[16, 16]}>
               <Col xs={24} lg={12}>
                 <Card size="small" title="Sales" loading={isLoading} style={{ height: "100%" }}
-                  extra={<Space size={12}><Link to="/sales">Bills</Link><Link to="/sales/sold-items">Sold Items</Link><Link to="/sales/pending-payments">Pending Payments</Link></Space>}>
+                  extra={<Space size={12}><Link to="/sales">Bills</Link><Link to="/sales/sold-items">Sold Items</Link><Link to="/sales/pending-payments">Pending Payments</Link>
+                    <ReportLink to="/reports/sales" label="Sales Report" perm="sale:read" /><ReportLink to="/reports/customer-outstanding" label="Outstanding" perm="sale:read" /></Space>}>
                   <Row gutter={[12, 12]}>
                     <Col xs={12} md={8}><Statistic title="Bills" value={sl.bills} /></Col>
                     <Col xs={12} md={8}><Statistic title="Items sold" value={sl.items} /></Col>
@@ -223,13 +231,14 @@ export function DashboardPage() {
                     Bills, items, values, outstanding and pending delivery: active bills dated in the period (outstanding and pending
                     delivery as they stand now). Total Sales Value is after discounts, with GST, before exchange.
                     Payments received: money received in the period on any bill ({inr(sl.received)}, of which {inr(sl.dealer_txn_received)} through
-                    Dealer Transactions on dealer bills) less refunds ({inr(sl.refunded)}), by payment date; GST paid is part of it. Customer
+                    Dealer Transactions on dealer bills{Number(sl.order_advances) > 0 && <>, and {inr(sl.order_advances)} in advances on Product Orders, which are not sales yet</>}) less refunds ({inr(sl.refunded)}), by payment date; GST paid is part of it. Customer
                     Balance, old silver and metal settlements are not money.
                   </Typography.Paragraph>
                 </Card>
               </Col>
               <Col xs={24} lg={12}>
-                <Card size="small" title="Exchange (old silver received)" loading={isLoading} style={{ height: "100%" }}>
+                <Card size="small" title="Exchange (old silver received)" loading={isLoading} style={{ height: "100%" }}
+                  extra={<ReportLink to="/reports/old-silver" label="Old Silver Register" perm="old_silver:read" />}>
                   <Row gutter={[12, 12]}>
                     <Col xs={12} md={8}><Statistic title="Bills with exchange" value={ex.bills} /></Col>
                     <Col xs={12} md={8}><Statistic title="Entries" value={ex.entries} /></Col>
@@ -277,7 +286,7 @@ export function DashboardPage() {
       {/* Shop Metal Stock (ERP-DEV-087): shown separately from the inventory stock. */}
       {data?.shop_metal && (
         <Card size="small" style={{ marginTop: 16 }} loading={isLoading} title="Shop Metal Stock (pure silver)"
-          extra={<Link to="/sales/shop-metal-stock">Movements</Link>}>
+          extra={<Space size={12}><Link to="/sales/shop-metal-stock">Movements</Link><ReportLink to="/reports/shop-metal" label="Report" perm="shop_metal:read" /></Space>}>
           <Row gutter={[12, 12]}>
             <Col xs={12} md={5}><Statistic title="Balance now" value={grams(data.shop_metal.balance)} /></Col>
             <Col xs={12} md={5}><Statistic title="From melting" value={grams(data.shop_metal.melting_in)} /></Col>
@@ -314,7 +323,8 @@ export function DashboardPage() {
           dealer: pm.dealer_transactions_total ? { received: pm.dealer_transactions_total.received, paid: pm.dealer_transactions_total.paid, net: pm.dealer_transactions_total.net } : null,
         };
         return (
-          <Card size="small" style={{ marginTop: 16 }} loading={isLoading} title="Payments by mode">
+          <Card size="small" style={{ marginTop: 16 }} loading={isLoading} title="Payments by mode"
+            extra={<ReportLink to="/reports/day-book" label="Day Book" perm={["sale:read", "dealer_transaction:read", "purchase:read", "expense:read"]} />}>
             <Table<PaymentModeLine> size="small" pagination={false} rowKey="mode" columns={cols} dataSource={lines}
               summary={() => (
                 <Table.Summary.Row style={{ fontWeight: 600 }}>
@@ -339,7 +349,8 @@ export function DashboardPage() {
         const p = data.purchases;
         return (
           <Card style={{ marginTop: 16 }} loading={isLoading} title="Purchases"
-            extra={<Typography.Text type="secondary">Posted purchases dated in the period</Typography.Text>}>
+            extra={<Space size={12}><Typography.Text type="secondary">Posted purchases dated in the period</Typography.Text>
+              <ReportLink to="/reports/purchases" label="Purchase Report" perm="purchase:read" /><ReportLink to="/reports/dealer-outstanding" label="Dealer Outstanding" perm="dealer:read" /></Space>}>
             <Row gutter={[16, 16]}>
               <Col xs={12} md={4}><Statistic title="Purchases" value={p.totals.count} /></Col>
               <Col xs={12} md={5}><Statistic title="Gross Value (before tax)" value={inr(p.totals.gross_value)} /></Col>
@@ -378,7 +389,8 @@ export function DashboardPage() {
         {data?.stock && (
           <Col xs={24} lg={data.markup ? 14 : 24}>
             <Card title="Stock" loading={isLoading} style={{ height: "100%" }}
-              extra={<Typography.Text type="secondary">In stock now</Typography.Text>}>
+              extra={<Space size={12}><Typography.Text type="secondary">In stock now</Typography.Text>
+                <ReportLink to="/reports/stock" label="Stock Report" perm="inventory:read" /><ReportLink to="/reports/stock-ageing" label="Ageing" perm="inventory:read" /></Space>}>
               <Row gutter={[16, 16]}>
                 <Col xs={12} md={6}><Statistic title="Pieces" value={data.stock.pieces} /></Col>
                 <Col xs={12} md={6}><Statistic title="Gross Wt" value={grams(data.stock.gross_wt)} /></Col>
@@ -434,6 +446,13 @@ export function DashboardPage() {
           </Card>
         );
       })()}
+      </>}
     </div>
   );
+}
+
+/** A link to a report, shown only to users who can open it (owner 2026-12-19). */
+function ReportLink({ to, label, perm }: { to: string; label: string; perm: string | string[] }) {
+  const { can } = useAuth();
+  return can(...(Array.isArray(perm) ? perm : [perm])) ? <Link to={to}>{label}</Link> : null;
 }

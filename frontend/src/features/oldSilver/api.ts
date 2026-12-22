@@ -93,28 +93,42 @@ export interface Batch {
 
 export interface BatchDetail extends Batch { lines: BatchLine[] }
 
-export interface ItemFilters { status?: ProcessStatus | ""; date_from?: string; date_to?: string; search?: string }
+/** ``sort_by`` / ``sort_dir``: the header sort, done by the server before paging. */
+type Sort = { sort_by?: string; sort_dir?: "asc" | "desc" };
+
+export interface ItemFilters extends Sort { status?: ProcessStatus | ""; date_from?: string; date_to?: string; search?: string }
 
 const clean = (o: Record<string, unknown>) =>
   Object.fromEntries(Object.entries(o).filter(([, v]) => v !== "" && v !== undefined && v !== null));
 
+export const fetchExchangeItems = async (f: ItemFilters, page: number, pageSize: number) =>
+  (await api.get<ExchangeList>("/old-silver/items", { params: clean({ ...f, page, page_size: pageSize }) })).data;
+
 export function useExchangeItems(f: ItemFilters, page: number, pageSize: number) {
   return useQuery({
     queryKey: ["old-silver-items", f, page, pageSize],
-    queryFn: async () =>
-      (await api.get<ExchangeList>("/old-silver/items", { params: clean({ ...f, page, page_size: pageSize }) })).data,
+    queryFn: () => fetchExchangeItems(f, page, pageSize),
     placeholderData: keepPreviousData,
   });
 }
 
-export function useBatches(kind: "melting" | "receipt", page: number, pageSize: number, status = "") {
+export const fetchBatches = async (kind: "melting" | "receipt", page: number, pageSize: number, status = "",
+  sort: Sort = {}) =>
+  (await api.get<{ items: Batch[]; total: number }>("/old-silver/batches",
+    { params: clean({ kind, status, page, page_size: pageSize, ...sort }) })).data;
+
+export function useBatches(kind: "melting" | "receipt", page: number, pageSize: number, status = "", sort: Sort = {}) {
   return useQuery({
-    queryKey: ["old-silver-batches", kind, status, page, pageSize],
-    queryFn: async () =>
-      (await api.get<{ items: Batch[]; total: number }>("/old-silver/batches",
-        { params: clean({ kind, status, page, page_size: pageSize }) })).data,
+    queryKey: ["old-silver-batches", kind, status, page, pageSize, sort],
+    queryFn: () => fetchBatches(kind, page, pageSize, status, sort),
     placeholderData: keepPreviousData,
   });
+}
+
+/** The Old Silver Receipt with exactly this ID, for the Tagging screen's search. */
+export async function findOldSilverReceipt(no: string): Promise<number | null> {
+  const { data } = await api.get<{ items: Batch[] }>("/old-silver/batches", { params: { kind: "receipt", search: no, page_size: 20 } });
+  return data.items.find((b) => b.batch_no.toUpperCase() === no.toUpperCase())?.id ?? null;
 }
 
 export function useBatch(id: number | null) {
@@ -220,13 +234,16 @@ export function useMetalSummary(enabled = true) {
   });
 }
 
-export function useMovements(params: { date_from?: string; date_to?: string; source_type?: string }, page: number,
+export const fetchMovements = async (params: { date_from?: string; date_to?: string; source_type?: string } & Sort, page: number,
+  pageSize: number) =>
+  (await api.get<{ items: Movement[]; total: number }>("/shop-metal/movements",
+    { params: clean({ ...params, page, page_size: pageSize }) })).data;
+
+export function useMovements(params: { date_from?: string; date_to?: string; source_type?: string } & Sort, page: number,
   pageSize: number) {
   return useQuery({
     queryKey: ["shop-metal", "movements", params, page, pageSize],
-    queryFn: async () =>
-      (await api.get<{ items: Movement[]; total: number }>("/shop-metal/movements",
-        { params: clean({ ...params, page, page_size: pageSize }) })).data,
+    queryFn: () => fetchMovements(params, page, pageSize),
     placeholderData: keepPreviousData,
   });
 }

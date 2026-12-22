@@ -17,6 +17,8 @@ type Ref = { id: number } | null | undefined;
  *  module has no dependency on the API client). */
 export interface EditableAsset {
   purchase_item_id?: number | null;
+  /** Acquired directly for a Product Order (its source): edited like a piece from a purchase. */
+  order_item_id?: number | null;
   transaction_type?: string | null;
   status: string;
   product_type: Ref; category: Ref; subcategory: Ref; purity: Ref; floor: Ref; section: Ref;
@@ -27,9 +29,10 @@ export interface EditableAsset {
 
 export type AssetKind = "direct" | "piece" | "weight";
 
-/** direct = Non-Tag Entry (no purchase); piece = Piece line; weight = gm / legacy line. */
-export function assetKind(p: Pick<EditableAsset, "purchase_item_id" | "transaction_type">): AssetKind {
-  if (p.purchase_item_id === null || p.purchase_item_id === undefined) return "direct";
+/** direct = Non-Tag Entry (no purchase); piece = Piece line; weight = gm / legacy line. A piece acquired
+ *  directly for a Product Order is edited like one from a purchase (backend editing.kind_of). */
+export function assetKind(p: Pick<EditableAsset, "purchase_item_id" | "order_item_id" | "transaction_type">): AssetKind {
+  if ((p.purchase_item_id === null || p.purchase_item_id === undefined) && !p.order_item_id) return "direct";
   return p.transaction_type === "piece" ? "piece" : "weight";
 }
 

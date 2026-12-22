@@ -132,9 +132,13 @@ _MONEY = {"pcs_rate", "purchase_rate", "net_mc", "sale_mc", "hm_charge", "total_
 def kind_of(product: Product) -> str:
     """``direct`` (no purchase), ``piece`` (Piece line), ``weight`` (gm / legacy line) or
     ``old_silver`` (retagged from an Old Silver Receipt, ERP-DEV-087: edited like a weight
-    piece; its weight and cost share are checked within its receipt line)."""
+    piece; its weight and cost share are checked within its receipt line), or ``order`` (acquired
+    directly for a Product Order: edited like a weight piece, with no line to check its weight
+    against; its Purchase Value is what was paid and never changes here)."""
     if getattr(product, "old_silver_line_id", None) is not None:
         return "old_silver"
+    if getattr(product, "order_item_id", None) is not None:
+        return "piece" if product.transaction_type == "piece" else "order"
     if product.purchase_item_id is None:
         return "direct"
     return "piece" if product.transaction_type == "piece" else "weight"
@@ -362,7 +366,7 @@ async def edit_product(session: AsyncSession, product_id: int, body: ProductEdit
             errors.setdefault(f, msg)
         for f, msg in (await reference_errors(session, _references(values))).items():
             errors.setdefault(f, msg)
-        if kind in ("weight", "old_silver"):
+        if kind in ("weight", "old_silver", "order"):
             if not values["purity_id"]:
                 errors.setdefault("purity_id", "Purity is required.")
             if not (values["gross_wt"] and values["gross_wt"] > 0):
@@ -377,9 +381,10 @@ async def edit_product(session: AsyncSession, product_id: int, body: ProductEdit
     raise_field_errors(errors, "Cannot save this edit: ")
 
     # Recalculate, with the rules the asset was created with.
-    if kind in ("weight", "old_silver"):
-        await _check_line_weight(session, product, _norm("gross_wt", product.gross_wt),
-                                 values["gross_wt"])
+    if kind in ("weight", "old_silver", "order"):
+        if kind != "order":
+            await _check_line_weight(session, product, _norm("gross_wt", product.gross_wt),
+                                     values["gross_wt"])
         net = values["gross_wt"] - (values["less_wt"] or _ZERO)
         pv = await service._purity_value(session, values["purity_id"])
         mc = money(values["mc"] or 0)

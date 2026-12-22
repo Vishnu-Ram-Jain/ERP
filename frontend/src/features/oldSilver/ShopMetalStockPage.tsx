@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { App, Button, Card, DatePicker, Form, Input, InputNumber, Modal, Radio, Select, Space, Statistic, Table, Typography } from "antd";
+import { App, Button, Card, DatePicker, Form, Input, InputNumber, Modal, Radio, Select, Space, Statistic, Typography } from "antd";
+import { ServerPagedTable, type SortState, sortParams } from "@/components/SortableTable";
 import { errorMessage } from "@/core/api";
 import { useAuth } from "@/core/auth";
 import { fmtDate } from "@/features/sales/SalesListPage";
@@ -16,7 +17,8 @@ export function ShopMetalStockPage() {
   const [range, setRange] = useState<{ date_from?: string; date_to?: string }>({});
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(50);
-  const { data, isFetching } = useMovements({ ...range, source_type: source }, page, pageSize);
+  const [sort, setSort] = useState<SortState | null>(null);
+  const { data, isFetching } = useMovements({ ...range, source_type: source, ...sortParams(sort) }, page, pageSize);
   const [entry, setEntry] = useState<"opening" | "adjustments" | null>(null);
 
   return (
@@ -41,17 +43,17 @@ export function ShopMetalStockPage() {
           setRange({ date_from: r?.[0]?.format("YYYY-MM-DD"), date_to: r?.[1]?.format("YYYY-MM-DD") }); setPage(1);
         }} />
       </Space>
-      <Table<Movement>
+      <ServerPagedTable<Movement>
         rowKey="id" size="small" loading={isFetching} dataSource={data?.items ?? []}
-        pagination={{ current: page, pageSize, total: data?.total ?? 0, showSizeChanger: true,
-          onChange: (p, sz) => { setPage(p); setPageSize(sz); } }}
+        sort={sort} onSortChange={(s) => { setSort(s); setPage(1); }} page={page} pageSize={pageSize} total={data?.total ?? 0}
+        onPageChange={(p, sz) => { setPage(p); setPageSize(sz); }}
         columns={[
-          { title: "Date", render: (_, m) => fmtDate(m.movement_date) },
-          { title: "Source", render: (_, m) => `${SOURCE_LABEL[m.source_type] ?? m.source_type}${m.reverses_id ? " (reversal)" : ""}` },
+          { title: "Date", key: "movement_date", render: (_, m) => fmtDate(m.movement_date) },
+          { title: "Source", key: "source", render: (_, m) => `${SOURCE_LABEL[m.source_type] ?? m.source_type}${m.reverses_id ? " (reversal)" : ""}` },
           { title: "Reference", dataIndex: "reference" },
-          { title: "Gross Wt", align: "right", render: (_, m) => (m.gross_wt ? `${m.gross_wt} g` : "—") },
-          { title: "Purity %", align: "right", render: (_, m) => m.purity_pct ?? "—" },
-          { title: "Pure (g)", align: "right", render: (_, m) => <b style={{ color: Number(m.pure_wt) < 0 ? "#cf1322" : "#389e0d" }}>{signedGrams(m.pure_wt)}</b> },
+          { title: "Gross Wt", key: "gross_wt", align: "right", render: (_, m) => (m.gross_wt ? `${m.gross_wt} g` : "—") },
+          { title: "Purity %", key: "purity_pct", align: "right", render: (_, m) => m.purity_pct ?? "—" },
+          { title: "Pure (g)", key: "pure_wt", align: "right", render: (_, m) => <b style={{ color: Number(m.pure_wt) < 0 ? "#cf1322" : "#389e0d" }}>{signedGrams(m.pure_wt)}</b> },
           { title: "Balance (g)", align: "right", dataIndex: "balance_after" },
           { title: "Reason", dataIndex: "reason" },
           { title: "By", dataIndex: "created_by_name" },

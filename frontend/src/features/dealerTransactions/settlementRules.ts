@@ -189,3 +189,28 @@ export function oldestFirst(direction: Direction, rows: OutstandingLike[], value
 /** The purchase of an Outstanding row, opened read-only in a new tab (owner 2026-12-17, item 5):
  *  the purchase page in view mode, even for users who may amend or cancel it. */
 export const purchaseViewLink = (purchaseId: number) => `/dealers-purchase/${purchaseId}/edit?view=1`;
+
+/** What identifies a liability: its target and the id of its source (owner 2026-12-19:
+ * ``sale_credit`` is the credit a dealer sale bill left the dealer, keyed by the bill). */
+export interface LiabilityIds {
+  target: string; purchase_id: number | null; sale_id?: number | null; purchase_return_id?: number | null;
+}
+
+/** A unique key per liability row (a bill can have both its amount due and its credit). */
+export function rowKey(r: LiabilityIds): string {
+  if (r.target === "opening") return "opening";
+  if (r.target === "sale") return `s${r.sale_id}`;
+  if (r.target === "sale_credit") return `c${r.sale_id}`;
+  if (r.target === "purchase_return") return `r${r.purchase_return_id}`;
+  return `p${r.purchase_id}`;
+}
+
+/** The source ids an allocation of this row sends (only the one its target uses). */
+export function allocationIds(r: LiabilityIds) {
+  return {
+    target: r.target,
+    purchase_id: r.target === "purchase" ? r.purchase_id : null,
+    sale_id: r.target === "sale" || r.target === "sale_credit" ? r.sale_id ?? null : null,
+    purchase_return_id: r.target === "purchase_return" ? r.purchase_return_id ?? null : null,
+  };
+}

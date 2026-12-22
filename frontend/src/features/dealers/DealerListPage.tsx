@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { App, Button, Dropdown, Select, Tag, Typography } from "antd";
-import { DeleteOutlined, EditOutlined, EyeOutlined, MoreOutlined, PlusOutlined } from "@ant-design/icons";
+import { App, Select, Tag, Typography } from "antd";
+import { RowActions } from "@/components/RowActions";
+import { DeleteOutlined, EditOutlined, EyeOutlined, PlusOutlined } from "@ant-design/icons";
 import dayjs from "dayjs";
 import { DataTable, type DataColumn } from "@/components/DataTable";
 import { DateFilter, FilterField, FilterGrid, TextFilter } from "@/components/FilterFields";
@@ -79,9 +80,7 @@ export function DealerListPage() {
           ...(can("dealer:delete") ? [{ type: "divider" as const }, { key: "del", icon: <DeleteOutlined />, label: "Delete", danger: true, onClick: () => confirmDelete(row) }] : []),
         ];
         return (
-          <Dropdown menu={{ items }} trigger={["click"]}>
-            <Button size="small" type="primary" ghost icon={<MoreOutlined />} />
-          </Dropdown>
+          <RowActions items={items} />
         );
       },
     },

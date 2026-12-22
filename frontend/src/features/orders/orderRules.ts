@@ -1,0 +1,128 @@
+/**
+ * Product Order rules of the screens (pure; unit-tested). The server decides everything again
+ * (backend app/modules/orders and sales/pricing.order_totals). Money in paise.
+ */
+import {
+  allocate, divRound, formatPaise, milli, paise, type PaymentRow, type Rates, type Totals,
+} from "../sales/saleRules.ts";
+
+export type OrderStatus = "ordered" | "in_progress" | "ready" | "delivered" | "cancelled";
+
+export const ORDER_STATUS: Record<OrderStatus, { label: string; color: string }> = {
+  ordered: { label: "Ordered", color: "blue" },
+  in_progress: { label: "In Progress", color: "gold" },
+  ready: { label: "Ready to Deliver", color: "green" },
+  delivered: { label: "Delivered", color: "default" },
+  cancelled: { label: "Cancelled", color: "red" },
+};
+
+/** An Order ID as typed (O2627-00001): tells it apart from a Purchase ID on the Tagging screen. */
+export const isOrderNo = (v: string | null | undefined) => /^O\d{4}-\d{5,}$/i.test((v ?? "").trim());
+/** The start of an Order ID, enough to search orders. */
+export const looksLikeOrderNo = (v: string) => /^O\d{0,4}(-\d*)?$/i.test(v.trim());
+/** An Old Silver Receipt ID (OS2627-0001). */
+export const isOldSilverReceiptNo = (v: string | null | undefined) => /^OS\d{4}-\d+$/i.test((v ?? "").trim());
+
+export type WorkflowKey = "start" | "tag" | "deliver" | "bill" | "view";
+export interface WorkflowAction { key: WorkflowKey; label: string; /** Why it cannot be done now ("" = it can). */ blocked: string }
+
+/** The one next step of an order. It only opens a screen: the status changes when the server saves. */
+export function workflowAction(o: { status: OrderStatus; tagged: number; sale_id: number | null },
+  can: (code: string) => boolean): WorkflowAction {
+  const need = (codes: string[]) => {
+    const missing = codes.filter((c) => !can(c));
+    return missing.length ? `You need the permission ${missing.join(" and ")}.` : "";
+  };
+  switch (o.status) {
+    case "ordered": return { key: "start", label: "Start Processing", blocked: need(["order:update"]) };
+    case "in_progress": return {
+      key: "tag", label: o.tagged > 0 ? "Continue Tagging" : "Tag Product",
+      blocked: need(["order:update", "inventory:create"]),
+    };
+    case "ready": return { key: "deliver", label: "Deliver Order", blocked: need(["sale:create"]) };
+    case "delivered": return { key: "bill", label: "View Sales Bill", blocked: o.sale_id ? need(["sale:read"]) : "No bill." };
+    default: return { key: "view", label: "View Order", blocked: "" };
+  }
+}
+
+/** "3 days late", "Today", "In 2 days"; "" when the order is closed. */
+export function dueText(days: number | null | undefined): string {
+  if (days == null) return "";
+  if (days < 0) return `${-days} day${days === -1 ? "" : "s"} late`;
+  return days === 0 ? "Today" : `In ${days} day${days === 1 ? "" : "s"}`;
+}
+
+/** Problems with money rows: one row per mode, amounts above 0 and, with ``exactly``, adding up to it. */
+export function moneyRowProblems(rows: readonly PaymentRow[], what: string, exactly?: number): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  let total = 0;
+  for (const r of rows) {
+    if (!r.mode) { out.push("Choose a payment mode for every row."); continue; }
+    if (seen.has(r.mode)) out.push(`${r.mode} is entered twice; enter each mode once.`);
+    seen.add(r.mode);
+    const amt = paise(r.amount);
+    if (!(amt > 0)) { out.push(`Enter an amount greater than 0 for ${r.mode}.`); continue; }
+    total += amt;
+  }
+  if (out.length) return out;
+  if (exactly === undefined) return total > 0 ? [] : [`Enter ${what} (greater than ₹0).`];
+  return total === exactly ? [] : [`${what} must add up to exactly ₹${formatPaise(exactly)}; it adds up to ₹${formatPaise(total)}.`];
+}
+
+export const rowsTotal = (rows: readonly PaymentRow[]) => rows.reduce((s, r) => s + (paise(r.amount) > 0 ? paise(r.amount) : 0), 0);
+
+export type OrderTotalsResult = { ok: true; totals: Totals; lines: number[] } | { ok: false; error: string };
+
+/**
+ * Mirror of backend pricing.order_totals. Each price includes GST; the bill total F is their sum. GST is
+ * worked back once on F (r / (100 + all rates)), the taxable value is what is left, and it is shared over
+ * the pieces by price (largest remainder), so everything adds up to F exactly.
+ */
+export function orderTotals(prices: readonly string[], rates: Rates, exchange = 0): OrderTotalsResult {
+  const p = prices.map((x) => paise(x));
+  if (!p.length) return { ok: false, error: "The order has no pieces to deliver." };
+  if (p.some((x) => !(x > 0))) return { ok: false, error: "Enter the final price of every piece (greater than 0, including GST)." };
+  const f = p.reduce((a, b) => a + b, 0);
+  const den = 100_000 + milli(rates.cgst) + milli(rates.sgst) + milli(rates.igst);
+  const [cgst, sgst, igst] = [rates.cgst, rates.sgst, rates.igst].map((r) => divRound(f * milli(r), den));
+  const taxable = f - cgst - sgst - igst;
+  const net = f - exchange;
+  return {
+    ok: true, lines: allocate(taxable, p),
+    totals: {
+      subtotal: taxable, lineDiscount: 0, billDiscount: 0, taxable, cgst, sgst, igst, billTotal: f, exchange,
+      netPayable: Math.max(net, 0), exchangeExcess: Math.max(-net, 0),
+    },
+  };
+}
+
+/** How the advance held settles a bill: what the bill uses, and what is left to refund or keep as credit. */
+export function splitAdvance(held: number, netPayable: number): { applied: number; excess: number } {
+  const applied = Math.min(held, netPayable);
+  return { applied, excess: held - applied };
+}
+
+/** The browser keeps an order tagging as a purchase one (same recovery): Order ID and order item in the
+ *  receipt and line fields. This is the body the server gets. */
+export function toOrderTagBody(payload: Record<string, unknown>): Record<string, unknown> {
+  const { receipt_no, purchase_item_id, ...rest } = payload;
+  return { ...rest, order_no: receipt_no, order_item_id: purchase_item_id };
+}
+
+/** An item in words: "Ring · 2 pcs · size 14". */
+export const itemText = (i: { label: string; qty: number; size: string }) =>
+  [i.label, `${i.qty} pc${i.qty === 1 ? "" : "s"}`, i.size && `size ${i.size}`].filter(Boolean).join(" · ");
+
+/** Delivery: each piece's final price starts at the Sale Value given at tagging (owner 2026-12-22), when it has one
+ *  above 0; a price already typed is kept. Pieces with no Sale Value stay empty to be entered. */
+export function startingPrices(lines: { product_id: number; sale_price: string | number | null }[],
+                               current: Record<number, string>): Record<number, string> {
+  const out = { ...current };
+  for (const l of lines) {
+    if (out[l.product_id]) continue;
+    const p = paise(l.sale_price ?? "");
+    if (p > 0) out[l.product_id] = formatPaise(p);
+  }
+  return out;
+}

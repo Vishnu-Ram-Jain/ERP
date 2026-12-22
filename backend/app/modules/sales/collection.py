@@ -36,7 +36,7 @@ from sqlalchemy.orm import selectinload
 
 from app.audit.service import record_audit
 from app.common.dates import business_today
-from app.common.list_query import ListParams, apply_list_query, ilike, paginate
+from app.common.list_query import ListParams, apply_list_query, ilike, paginate, user_name_of
 from app.common.locking import lock_row
 from app.common.money import money
 from app.common.references import raise_field_errors
@@ -240,7 +240,8 @@ async def collect(session: AsyncSession, sale_id: int, body: CollectIn, actor: U
     session.add(entry)
     await session.flush()
     sale.amount_paid = money(sale.amount_paid + total)
-    status = pricing.payment_status(sale.net_payable, sale.amount_paid, sale.credit_used)
+    status = pricing.payment_status(sale.net_payable, money(sale.amount_paid + (sale.order_advance or 0)),
+                                    sale.credit_used)
     sale.amount_due, sale.payment_status = status.amount_due, status.payment_status
     if sale.amount_due <= 0:
         sale.due_date = None          # nothing due: no Due Date (the event keeps the previous one)
@@ -316,7 +317,11 @@ async def sold_items(session: AsyncSession, params: ListParams, panel: SoldItemF
                "net_wt": SaleItem.net_wt, "sale_value": SaleItem.sale_value, "line_value": SaleItem.line_value,
                "payment_status": Sale.payment_status, "delivered": SaleItem.delivered},
         params, search_fields=["bill_no", "party_name", "tag_number"],
-        default_sort=Sale.bill_date.desc(), tiebreak=SaleItem.id)
+        default_sort=Sale.bill_date.desc(), tiebreak=SaleItem.id, model=SaleItem,
+        # Cost and markup sort only for holders of sale:view_cost (owner 2026-12-20).
+        sorts={"employee_name": Sale.employee_name, "party_mobile": Sale.party_mobile,
+               "delivered_by_name": user_name_of(SaleItem.delivered_by),
+               **({} if cost else {"purchase_value": None, "markup": None, "markup_pct": None})})
     result = await paginate(session, stmt, params.page, params.page_size)
     pairs = [(i, i.sale) for i in result.items]
     names = await service.user_names(session, {i.delivered_by for i, _ in pairs})

@@ -1,4 +1,5 @@
-import { Card, Table, Typography } from "antd";
+import { Card, Typography } from "antd";
+import { Table } from "@/components/SortableTable";
 import dayjs from "dayjs";
 import { BRAND } from "@/theme";
 import { useProductHistory } from "./api";

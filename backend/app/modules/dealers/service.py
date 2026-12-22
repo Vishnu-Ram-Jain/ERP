@@ -9,7 +9,7 @@ from app.audit.service import record_audit
 from app.common.locking import lock_row
 from app.common.dates import business_today
 from app.common.money import money
-from app.common.list_query import ListParams, apply_list_query, ilike, paginate
+from app.common.list_query import ListParams, apply_list_query, ilike, name_of, paginate
 from app.core.exceptions import ConflictError, NotFoundError, ValidationError
 from app.modules.dealer_transactions import guards as dt_guards
 from app.modules.dealers import ledger
@@ -45,6 +45,27 @@ async def _check_short_code_unique(
     if hit is not None:
         extra = " by a deleted dealer" if hit.is_deleted else ""
         raise ConflictError(f"Short code '{short_code}' is already in use{extra}")
+
+
+def _list_sorts() -> dict:
+    """Sort-only keys of the Dealer List (owner 2026-12-20): linked names, and the Current Balance as the
+    list shows it (master opening Credit - Debit + every ledger entry)."""
+    from app.modules.lookups.models import LookupItem
+    from app.modules.product_types.models import ProductType
+
+    E = ledger.DealerLedgerEntry
+
+    def entries(col):
+        return (select(func.coalesce(func.sum(col), 0)).where(E.dealer_id == Dealer.id)
+                .correlate(Dealer).scalar_subquery())
+    return {
+        "type": name_of(LookupItem, "label", Dealer.type_id),
+        "metal_type": name_of(ProductType, "name", Dealer.metal_type_id),
+        "bill_adjust_type": name_of(LookupItem, "label", Dealer.bill_adjust_type_id),
+        "id_proof": Dealer.id_proof_number,
+        "balance_value": Dealer.credit_value - Dealer.debit_value + entries(E.value),
+        "balance_metal": Dealer.credit_metal - Dealer.debit_metal + entries(E.metal),
+    }
 
 
 async def list_dealers(
@@ -93,6 +114,7 @@ async def list_dealers(
         params,
         search_fields=["name", "short_code", "unique_id", "contact_number"],
         filters=filters,
+        sorts=_list_sorts(), model=Dealer,
         default_sort=Dealer.enroll_date.desc(),
         tiebreak=Dealer.id,
     )

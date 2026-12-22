@@ -8,7 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.deps import require_permission
-from app.common.list_query import MAX_PAGE_SIZE
+from app.common.list_query import MAX_PAGE_SIZE, SortParams, order_for, user_name_of
 from app.core.database import get_session
 from app.modules.metal_stock import service as metal
 from app.modules.old_silver import service
@@ -59,11 +59,11 @@ def _hide_values(out: ExchangeList, user: User) -> ExchangeList:
 @router.get("/items", response_model=ExchangeList)
 async def items(status: ProcessStatus | None = None, date_from: dt.date | None = None, date_to: dt.date | None = None,
                 search: str | None = None, page: int = Query(1, ge=1),
-                page_size: int = Query(50, ge=1, le=MAX_PAGE_SIZE),
+                page_size: int = Query(50, ge=1, le=MAX_PAGE_SIZE), sort: SortParams = Depends(),
                 session: AsyncSession = Depends(get_session), user: User = Depends(CAN_READ)):
     """Exchange old silver of active bills (not the shop's own pieces), with its process status."""
     out = await service.exchange_items(session, status=status, date_from=date_from, date_to=date_to, search=search,
-                                       page=page, page_size=page_size)
+                                       page=page, page_size=page_size, sort=sort, cost=_cost(user))
     return _hide_values(out, user)
 
 
@@ -71,9 +71,11 @@ async def items(status: ProcessStatus | None = None, date_from: dt.date | None =
 async def batches(kind: Literal["melting", "receipt"] | None = None, status: str | None = None,
                   date_from: dt.date | None = None, date_to: dt.date | None = None, search: str | None = None,
                   page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=MAX_PAGE_SIZE),
+                  sort: SortParams = Depends(),
                   session: AsyncSession = Depends(get_session), user: User = Depends(CAN_READ)):
     rows, total = await service.list_batches(session, kind=kind, status=status, date_from=date_from, date_to=date_to,
-                                             search=search, page=page, page_size=page_size, can_cost=_cost(user))
+                                             search=search, page=page, page_size=page_size, can_cost=_cost(user),
+                                             sort=sort)
     return PagedBatches(items=rows, total=total, page=page, page_size=page_size)
 
 
@@ -151,9 +153,16 @@ async def metal_summary(session: AsyncSession = Depends(get_session), _: User = 
 async def movements(date_from: dt.date | None = None, date_to: dt.date | None = None,
                     source_type: Literal["opening", "adjustment", "melting", "dealer_transaction"] | None = None,
                     page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=MAX_PAGE_SIZE),
+                    sort: SortParams = Depends(),
                     session: AsyncSession = Depends(get_session), _: User = Depends(CAN_READ_METAL)):
+    M = metal.M
     rows, total = await metal.movements(session, date_from=date_from, date_to=date_to, source_type=source_type,
-                                        page=page, page_size=page_size)
+                                        page=page, page_size=page_size, order=order_for(sort, {
+                                            "movement_date": M.movement_date, "source": M.source_type,
+                                            "reference": M.reference, "gross_wt": M.gross_wt,
+                                            "purity_pct": M.purity_pct, "pure_wt": M.pure_wt,
+                                            "balance_after": M.balance_after, "reason": M.reason,
+                                            "created_by_name": user_name_of(M.created_by)}, [M.id.desc()], [M.id]))
     ids = {m.created_by for m in rows if m.created_by}
     names = dict((await session.execute(select(User.id, User.full_name).where(User.id.in_(ids)))).all()) if ids else {}
     items = [MovementOut.model_validate(m).model_copy(update={"created_by_name": names.get(m.created_by, "")})

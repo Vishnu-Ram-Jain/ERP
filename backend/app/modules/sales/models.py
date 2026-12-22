@@ -163,6 +163,11 @@ class Sale(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, Base):
     # Payment position of this bill (kept per bill; the ledger is not needed to know it).
     amount_paid: Mapped[Decimal] = mapped_column(_MONEY, nullable=False, default=_ZERO)   # actual money
     credit_used: Mapped[Decimal] = mapped_column(_MONEY, nullable=False, default=_ZERO)   # Customer Balance
+    # Product Orders (2026-12-21): the order this bill delivers (one bill per order) and the order
+    # advance applied to it. The advance is not a payment of this bill: its money was received, and
+    # is in the Day Book, on the day it was paid.
+    order_id: Mapped[int | None] = mapped_column(ForeignKey("product_orders.id"), nullable=True, unique=True)
+    order_advance: Mapped[Decimal] = mapped_column(_MONEY, nullable=False, default=_ZERO, server_default="0")
     amount_due: Mapped[Decimal] = mapped_column(_MONEY, nullable=False, default=_ZERO)
     # Stage 5 (ERP-DEV-042): what active Dealer Transaction allocations settle on a dealer bill.
     # A maintained aggregate of those allocations, written only by the Dealer Transaction
@@ -244,6 +249,8 @@ class SaleItem(PKMixin, Base):
     discount_input: Mapped[Decimal | None] = mapped_column(_MONEY, nullable=True)
     discount_amount: Mapped[Decimal] = mapped_column(_MONEY, nullable=False, default=_ZERO)
     line_value: Mapped[Decimal] = mapped_column(_MONEY, nullable=False)
+    # Product Orders: the final price entered for this piece, GST included (order bills only).
+    order_price: Mapped[Decimal | None] = mapped_column(_MONEY, nullable=True)
     # Cost (internal)
     purchase_value: Mapped[Decimal | None] = mapped_column(_MONEY, nullable=True)
     markup: Mapped[Decimal | None] = mapped_column(_MONEY, nullable=True)

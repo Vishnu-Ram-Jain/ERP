@@ -51,7 +51,7 @@ flowchart TB
 
 Domain packages: `branches`, `customers`, `dealers` (incl. `ledger.py`), `employees`, `geo` (pincode lookup and cache),
 `hsn_codes`, `inventory` (incl. `tagging.py`), `lookups`, `metal_rates`, `metal_standards`, `product_categories`,
-`product_labels`, `product_sections`, `product_specifications`, `product_subcategories`, `product_types`, `purchases`
+`orders` (Product Orders: `reservations.py` reservations and readiness, `tagging.py` order acquisitions and undo, `billing.py` advance on the delivery bill; [PRODUCT_ORDERS.md](PRODUCT_ORDERS.md)), `product_labels`, `product_sections`, `product_specifications`, `product_subcategories`, `product_types`, `purchases`
 (incl. `pricing.py`, `lifecycle.py`), `taxes`, `tag_print` (Tag Print Configuration, Tag Printing P3: `catalog.py` field
 catalogue, approved default template, validation and warnings; immutable saved versions; independent of the Bill Print
 Configuration in `print_settings`. Tag Printing P4: `labels.py` label data and print eligibility, `printing.py` print,
@@ -91,8 +91,9 @@ Every router is mounted under `/api` (`settings.api_prefix`):
 
 Interactive API documentation: `http://127.0.0.1:8000/docs` (FastAPI Swagger UI) while the backend runs.
 
-List endpoints share `common/list_query.ListParams` (`search`, `sort_by`, `sort_dir`, `page`, `page_size ≤ 200`), plus
-module filters (e.g. purchases: `f_receipt_no`, `f_invoice_no`, `f_dealer`, `f_status`).
+List endpoints share `common/list_query.ListParams` (`search`, `sort_by`, `sort_dir`, `page`, `page_size ≤ 2000`), plus
+module filters. `sort_by` resolves to the list's columns, then its sort-only `sorts` (None refuses a cost column), then
+any real column of its `model` (`tests/test_list_sorting.py` checks every screen column). Module filters, e.g. purchases: `f_receipt_no`, `f_invoice_no`, `f_dealer`, `f_status`.
 
 ### 2.4 Request flow (example: Save & Post a purchase)
 
@@ -122,7 +123,7 @@ sequenceDiagram
   back, so a refusal never leaves partial data.
 - `common/locking.lock_row(session, Model, id)` runs a no-op `UPDATE` as the first statement. That takes a real write lock on
   **both** SQLite (database write lock) and PostgreSQL (row lock); `SELECT … FOR UPDATE` alone does nothing on SQLite.
-- Lock order for purchases: **purchase → branch → dealer**. Tagging, voiding, amendment and cancellation of one purchase all
+- Lock order for purchases: **purchase → branch → dealer** (in full: purchase → sale bill → product order → branch → dealer or customer; the Tag Number counter last). Tagging, voiding, amendment and cancellation of one purchase all
   serialise on the purchase lock.
 - A lock wait that times out (SQLite "database is locked"; PostgreSQL 55P03/40P01/40001) returns **503 `database_busy`**
   ("Nothing was saved. Please try again"), with `Retry-After: 2`.
@@ -167,7 +168,7 @@ sequenceDiagram
 | `src/App.tsx` | All routes (`/dealers-purchase`, `/dealers-purchase/add`, `/dealers-purchase/:id/edit`, `/products/products/add`, …) |
 | `src/theme.ts` | The "Dark Emerald Premium" design tokens and Ant Design theme |
 | `src/core/` | `api.ts` (axios + JWT refresh + `errorMessage`), `auth.tsx`, `queryClient.ts`, `money.ts` (`roundMoney`, `moneyInput`), `protectedFiles.ts` (authenticated file downloads), `html.ts` (escaping for print output) |
-| `src/components/` | `AppLayout` (shell), `navigation/*` (top mega menu, mobile drawer, menu search, `navConfig.tsx` as the single menu definition), `DataTable` (search, sort, column chooser, export, infinite scroll), `LookupSelect` (dropdown with "+ add"), `FailedDialog` / `failedDialogState`, `SummaryStrip`, `GoldButton`, `LiveRateWidget`, `ComingSoonPage` |
+| `src/components/` | `AppLayout` (shell), `navigation/*` (top mega menu, mobile drawer, menu search, `navConfig.tsx` as the single menu definition), `DataTable` (search, sort on every column, column chooser, export, infinite scroll; the "action" column first as a gear), `SortableTable` (antd Table with header sorting for fully loaded tables; `ServerPagedTable` for server-paged ones), `RowActions` (gear menu), `LookupSelect` (dropdown with "+ add"), `FailedDialog` / `failedDialogState`, `SummaryStrip`, `GoldButton`, `LiveRateWidget`, `ComingSoonPage` |
 | `src/features/<module>/` | Pages, `api.ts` (typed TanStack Query hooks per endpoint) and **pure rule modules** that mirror backend rules and are unit-tested: `purchases/purchaseRules.ts`, `inventory/tagOperations.ts`, `tagQuantity.ts`, `tagWeight.ts`, `nonTagValidation.ts`, `assetDisplay.ts` |
 
 Conventions:
@@ -214,6 +215,22 @@ Invoice Already Generated. Try Another") and `tag_weight_exceeded`.
   Tag Number: 8 digits = a 7-digit shop-wide serial (1000000-9999999, table `tag_number_counter`) + its Luhn check digit,
   e.g. `10000008`, issued in the creating transaction after the purchase lock (`inventory/numbering.py`, 2026-12-16).
   Tag Numbers issued before (`[Prefix]-[Purity]-[Serial]`, e.g. `SILV-925-000042`) are kept unchanged and still match exactly.
+- **Table sorting and row actions (UI standard, owner 2026-12-20)**. Every table column sorts on a header click unless
+  sorting would change a document (data-entry grids, the Ledger Account statement: `sorter: false` or antd's own Table).
+  - A table whose rows the server pages (a list, a report's detail rows, a ledger, a long register) **sorts on the
+    server**: the request carries `sort_by` (the column's key) and `sort_dir`; the server filters, sorts, then pages.
+    Backend: `common/list_query` (`apply_list_query` for lists; `SortParams` + `order_for(sort, {key: expression},
+    default, tiebreak)` for reports; `sort_items` for a list built in Python, e.g. balances that need the whole ledger).
+    Empty values last both ways, text case-insensitive, a unique tie-break so pages never repeat or skip a row; a cost
+    column maps to None without `sale:view_cost`. Frontend: `DataTable` (+ `usePaged` in reports) or
+    `ServerPagedTable` with `sortParams(sort)`; never read every row to sort in the browser. Totals, running and
+    stored balances are computed apart from the sort. Download Page = the page shown; Download All and "PDF of all
+    rows" read every page of the same sorted request.
+  - A table that holds all its rows (settings lists, report summaries, a document's lines) uses
+    `components/SortableTable` `Table` (`core/tableSort.ts`: money, weights, Cr/Dr balances and dates compare by value).
+  - Add a column: give it a `key` the server's sort map knows, and add the key to `tests/test_list_sorting.py`.
+  - Row actions: one gear menu (`RowActions`, header `ActionHeader`), column key `"action"`, always the first column,
+    kept in view; the shared tables put it there. Do not add per-screen action buttons or another menu component.
 
 ## 7. Known architectural limitations
 

@@ -69,7 +69,20 @@ PERMISSION_CATALOG: list[tuple[str, str, str]] = [
     ("sale:cancel", "sales", "Cancel sales bills (reason required; also after delivery)"),
     # Owner 2026-12-12: remove items, re-set the discount, Due Date and Remark of a saved bill
     ("sale:edit", "sales", "Edit sales bills: remove items, discount, due date, remark (reason required)"),
+    # Product Orders (owner 2026-12-21; Admin only by default). Tagging an order also needs
+    # inventory:create, delivering it sale:create.
+    ("order:read", "orders", "View product orders and print their receipts"),
+    ("order:create", "orders", "Add product orders (with their advance)"),
+    ("order:update", "orders", "Work on product orders: progress, advances, tagging, reservations, edits"),
+    ("order:cancel", "orders", "Cancel product orders (reason required; the advance is refunded or kept as credit)"),
     ("print_settings:manage", "sales", "Change the Bill Print Configuration"),
+    # Expenses and Reports (owner 2026-12-18; Admin only by default)
+    ("expense:read", "reports", "View expenses and the Expense report"),
+    ("expense:create", "reports", "Add expenses (fully paid; receipt attachment)"),
+    ("expense:edit", "reports", "Edit expenses (reason required; audited)"),
+    ("expense:cancel", "reports", "Cancel expenses (reason required; audited)"),
+    ("expense_meta:manage", "reports", "Add / edit expense categories and subcategories"),
+    ("report:profit_loss", "reports", "View the Profit & Loss report (includes purchase cost)"),
     # Tag Printing P3 (Design v5): independent of the Bill Print Configuration
     ("tag_print_settings:manage", "tag_printing", "Change the Tag Print Configuration"),
     # Tag Printing P4 (Design v5 section 5.4): print requests and their history

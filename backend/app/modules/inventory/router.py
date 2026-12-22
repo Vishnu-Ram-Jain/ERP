@@ -7,7 +7,7 @@ from app.auth.deps import require_permission
 from app.common.list_query import MAX_PAGE_SIZE, ListParams
 from app.core.config import settings
 from app.core.database import get_session
-from app.core.exceptions import ValidationError
+from app.core.exceptions import PermissionDeniedError, ValidationError
 from app.modules.branches.models import Branch
 from app.modules.inventory import editing, service, tagging
 from app.modules.inventory.schemas import (
@@ -73,12 +73,12 @@ async def list_inventory(
     )
     filters = {"name": f_name, "tag_number": f_tag_number, "dealer": f_dealer}
     filters = {k: v for k, v in filters.items() if v}
+    codes = set(user.effective_permission_codes)
     rows, total, summary = await service.list_inventory(
         session, params, filters=filters, status=status, receipt_no=f_receipt_no,
         ids={"category_id": category_id, "subcategory_id": subcategory_id, "section_id": section_id,
-             "product_type_id": product_type_id},
+             "product_type_id": product_type_id}, cost=service.can_view_cost(codes),
     )
-    codes = set(user.effective_permission_codes)
     rows = [service.strip_cost(r, codes) for r in rows]
     return PagedInventory(items=rows, total=total, page=page, page_size=page_size, summary=summary)
 
@@ -118,6 +118,10 @@ async def tag_items(
     ``Idempotency-Key`` (required): one key per tagging operation, reused only to retry
     that same operation. A retry of a completed operation returns its original result
     (same status and body, header ``Idempotent-Replayed: true``) and tags nothing."""
+    if body.order_item_id is not None:
+        codes = user.effective_permission_codes
+        if "*" not in codes and "order:update" not in codes:
+            raise PermissionDeniedError("Tagging for a Product Order also needs the permission order:update.")
     branch_id = await _default_branch_id(session)
     result, replayed = await tagging.tag_items(
         session, body, user.id, branch_id, idempotency_key=idempotency_key,

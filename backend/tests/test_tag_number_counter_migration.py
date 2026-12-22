@@ -9,6 +9,7 @@ Alembic and the seed run in subprocesses against throw-away SQLite files of thei
 test database and never a developer or business database).
 """
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -85,10 +86,14 @@ async def test_counter_migration_seed_and_guarded_downgrade():
         assert con.execute("SELECT next_value FROM tag_number_counter").fetchall() == [(1000004,)]
         con.close()
 
-        # The seed on an already-migrated database adds no second row and never resets the counter.
-        _seed(db)
-        _seed(db)
-        con = sqlite3.connect(db)
+        # The seed on an already-migrated database adds no second row and never resets the counter. It
+        # belongs to the current schema, so it runs on a copy at the head.
+        head = Path(tmp) / "head.db"
+        shutil.copyfile(db, head)
+        _alembic(head, "upgrade", "head")
+        _seed(head)
+        _seed(head)
+        con = sqlite3.connect(head)
         assert con.execute("SELECT id, next_value FROM tag_number_counter").fetchall() == [(1, 1000004)]
         con.close()
 

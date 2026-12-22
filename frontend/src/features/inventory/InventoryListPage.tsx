@@ -1,11 +1,11 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { App, Button, Dropdown, Input, Segmented, Select, Space, Switch, Tag, Typography } from "antd";
+import { App, Button, Input, Segmented, Select, Space, Switch, Tag, Typography } from "antd";
+import { RowActions } from "@/components/RowActions";
 import {
   EditOutlined,
   DeleteOutlined,
   EyeOutlined,
-  MoreOutlined,
   PlusOutlined,
   PrinterOutlined,
 } from "@ant-design/icons";
@@ -24,7 +24,7 @@ import {
   EMPTY_INVENTORY_FILTERS, fetchInventoryPage, suggestTagNumbers, useInventory, useDeleteProduct,
   type InventoryFilters, type Product,
 } from "./api";
-import { purchaseRateDisplay, purchaseRateText } from "./assetDisplay";
+import { dealerLabel, purchaseRateDisplay, purchaseRateText } from "./assetDisplay";
 import { saleMcText } from "./tagRows";
 import { canEditAsset } from "./assetEdit";
 import { openTagPrintPreview } from "@/features/tagPrint/openPreview";
@@ -125,7 +125,7 @@ export function InventoryListPage() {
           ...(can("inventory:update") && canEditAsset(row) ? [{ key: "edit", icon: <EditOutlined />, label: "Edit", onClick: () => navigate(`/products/products/inventory/${row.id}/edit`) }] : []),
           ...(can("inventory:delete") ? [{ type: "divider" as const }, { key: "del", icon: <DeleteOutlined />, label: "Void Tag", danger: true, onClick: () => confirmDelete(row) }] : []),
         ];
-        return <Dropdown menu={{ items }} trigger={["click"]}><Button size="small" type="primary" ghost icon={<MoreOutlined />} /></Dropdown>;
+        return <RowActions items={items} />;
       },
     },
     { key: "inward_date", title: "Inward Date", sorter: true, render: (r) => d(r.inward_date), exportValue: (r) => d(r.inward_date), excel: { kind: "date", value: (r) => r.inward_date } },
@@ -139,7 +139,11 @@ export function InventoryListPage() {
       ),
     },
     { key: "stock_status", title: "Stock Status", defaultHidden: true, render: (r) => STOCK_STATUS[r.status] ?? r.status, exportValue: (r) => STOCK_STATUS[r.status] ?? r.status },
-    { key: "receipt_number", title: "Purchase ID", render: (r) => r.receipt_number || "—", exportValue: (r) => r.receipt_number },
+    { key: "receipt_number", title: "Purchase ID", render: (r) => (r.source_order && can("order:read") ? <Link to={`/products/orders/${r.source_order.id}`}>{r.receipt_number}</Link> : r.receipt_number || "—"), exportValue: (r) => r.receipt_number },
+    {
+      key: "linked_order", title: "Order", exportValue: (r) => r.linked_order?.order_no ?? "",
+      render: (r) => (r.linked_order ? <Space size={4}>{can("order:read") ? <Link to={`/products/orders/${r.linked_order.id}`}>{r.linked_order.order_no}</Link> : r.linked_order.order_no}{r.linked_order.reserved && <Tag color="gold">Reserved</Tag>}</Space> : "—"),
+    },
     { key: "transaction_type", title: "Txn Type", render: (r) => txn(r), exportValue: (r) => r.transaction_type ?? "" },
     { key: "age_days", title: "Age(D)", dataIndex: "age_days", width: 70, excel: { kind: "int" } },
     { key: "name", title: "Product Name", sorter: true, dataIndex: "name", width: 180 },
@@ -152,7 +156,7 @@ export function InventoryListPage() {
     ...(can("sale:view_cost") ? [{ key: "purchase_value", title: "Purchase Value", align: "right" as const,
       render: (r: Product) => (r.purchase_value == null ? purchaseValueText(null) : inr(r.purchase_value)),
       exportValue: (r: Product) => r.purchase_value ?? purchaseValueText(null), excel: { kind: "money" as const } }] : []),
-    { key: "dealer", title: "Dealer", render: (r) => r.dealer?.name ?? "—", exportValue: (r) => r.dealer?.name ?? "" },
+    { key: "dealer", title: "Dealer", render: (r) => dealerLabel(r) || "—", exportValue: (r) => dealerLabel(r) },
     {
       // INV-015: Piece "₹X / piece"; gm and legacy "₹X / g (pure)" (the line's Rate/Grm);
       // a Non-Tag entry keeps its plain Purchase Rate. Same text as Asset Details.

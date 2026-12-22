@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { App, Button, Dropdown, Space, Switch, Tag, Typography } from "antd";
+import { App, Space, Switch, Tag, Typography } from "antd";
+import { RowActions } from "@/components/RowActions";
 import {
   DeleteOutlined,
   EditOutlined,
@@ -9,7 +10,6 @@ import {
   PlusOutlined,
   StopOutlined,
   CheckCircleOutlined,
-  MoreOutlined,
 } from "@ant-design/icons";
 import dayjs from "dayjs";
 import { DataTable, type DataColumn, type QueryState } from "@/components/DataTable";
@@ -134,9 +134,7 @@ export function EmployeeListPage() {
             : []),
         ];
         return (
-          <Dropdown menu={{ items }} trigger={["click"]}>
-            <Button size="small" type="primary" ghost icon={<MoreOutlined />} />
-          </Dropdown>
+          <RowActions items={items} />
         );
       },
     },

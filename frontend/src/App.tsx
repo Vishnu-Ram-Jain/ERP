@@ -21,6 +21,10 @@ const CustomerProfilePage = page(() => import("@/features/customers/CustomerProf
 const DealerListPage = page(() => import("@/features/dealers/DealerListPage"), "DealerListPage");
 const DealerFormPage = page(() => import("@/features/dealers/DealerFormPage"), "DealerFormPage");
 const DealerProfilePage = page(() => import("@/features/dealers/DealerProfilePage"), "DealerProfilePage");
+const OrdersListPage = page(() => import("@/features/orders/OrdersListPage"), "OrdersListPage");
+const OrderFormPage = page(() => import("@/features/orders/OrderFormPage"), "OrderFormPage");
+const OrderViewPage = page(() => import("@/features/orders/OrderViewPage"), "OrderViewPage");
+const OrderReceiptPage = page(() => import("@/features/orders/OrderReceiptPage"), "OrderReceiptPage");
 const ProductTypePage = page(() => import("@/features/products/MetaDataPages"), "ProductTypePage");
 const MetalStandardsPage = page(() => import("@/features/products/MetaDataPages"), "MetalStandardsPage");
 const PurityPage = page(() => import("@/features/products/MetaDataPages"), "PurityPage");
@@ -47,10 +51,28 @@ const SaleViewPage = page(() => import("@/features/sales/SaleViewPage"), "SaleVi
 const SoldItemsPage = page(() => import("@/features/sales/SoldItemsPage"), "SoldItemsPage");
 const PendingPaymentsPage = page(() => import("@/features/sales/PendingPaymentsPage"), "PendingPaymentsPage");
 const SalePrintPage = page(() => import("@/features/sales/SalePrintPage"), "SalePrintPage");
+const PaymentReceiptPage = page(() => import("@/features/sales/PaymentReceiptPage"), "PaymentReceiptPage");
+const DealerVoucherPage = page(() => import("@/features/dealerTransactions/DealerVoucherPage"), "DealerVoucherPage");
 const BillPrintSettingsPage = page(() => import("@/features/sales/BillPrintSettingsPage"), "BillPrintSettingsPage");
 const OldSilverProcessPage = page(() => import("@/features/oldSilver/OldSilverProcessPage"), "OldSilverProcessPage");
 const OldSilverReceiptPage = page(() => import("@/features/oldSilver/OldSilverReceiptPage"), "OldSilverReceiptPage");
 const ShopMetalStockPage = page(() => import("@/features/oldSilver/ShopMetalStockPage"), "ShopMetalStockPage");
+const ExpensesPage = page(() => import("@/features/expenses/ExpensesPage"), "ExpensesPage");
+const ExpenseConfigPage = page(() => import("@/features/expenses/ExpenseConfigPage"), "ExpenseConfigPage");
+const SalesReportPage = page(() => import("@/features/reports/ReportsPages"), "SalesReportPage");
+const PurchaseReportPage = page(() => import("@/features/reports/ReportsPages"), "PurchaseReportPage");
+const DealerLedgerReportPage = page(() => import("@/features/reports/ReportsPages"), "DealerLedgerReportPage");
+const DealerLedgerAccountPage = page(() => import("@/features/reports/DealerLedgerAccountPage"), "DealerLedgerAccountPage");
+const ExpenseReportPage = page(() => import("@/features/reports/ReportsPages"), "ExpenseReportPage");
+const ProfitLossPage = page(() => import("@/features/reports/ReportsPages"), "ProfitLossPage");
+const DayBookPage = page(() => import("@/features/reports/ReportsPhase2Pages"), "DayBookPage");
+const CustomerOutstandingPage = page(() => import("@/features/reports/ReportsPhase2Pages"), "CustomerOutstandingPage");
+const DealerOutstandingPage = page(() => import("@/features/reports/ReportsPhase2Pages"), "DealerOutstandingPage");
+const StockReportPage = page(() => import("@/features/reports/ReportsPhase2Pages"), "StockReportPage");
+const StockAgeingPage = page(() => import("@/features/reports/ReportsPhase2Pages"), "StockAgeingPage");
+const OldSilverRegisterPage = page(() => import("@/features/reports/ReportsPhase2Pages"), "OldSilverRegisterPage");
+const ShopMetalReportPage = page(() => import("@/features/reports/ReportsPhase2Pages"), "ShopMetalReportPage");
+const EmployeeSalesPage = page(() => import("@/features/reports/ReportsPhase2Pages"), "EmployeeSalesPage");
 const PurchaseReturnListPage = page(() => import("@/features/purchaseReturns/PurchaseReturnListPage"), "PurchaseReturnListPage");
 const PurchaseReturnFormPage = page(() => import("@/features/purchaseReturns/PurchaseReturnFormPage"), "PurchaseReturnFormPage");
 const PurchaseReturnViewPage = page(() => import("@/features/purchaseReturns/PurchaseReturnViewPage"), "PurchaseReturnViewPage");
@@ -68,6 +90,9 @@ export default function App() {
       <Route element={<ProtectedRoute />}>
         {/* The printable invoice: no menu, sized for A4 / A5. */}
         <Route path="/sales/:id/print" element={<SalePrintPage />} />
+        <Route path="/sales/:id/receipt/:event" element={<PaymentReceiptPage />} />
+        <Route path="/dealers-transaction/:id/print" element={<DealerVoucherPage />} />
+        <Route path="/products/orders/:id/print" element={<OrderReceiptPage />} />
         <Route path="/purchase-returns/:id/print" element={<PurchaseReturnPrintPage />} />
         <Route path="/purchase-returns/batches/:batchId/print" element={<PurchaseReturnPrintPage />} />
         {/* The Tag Print Preview (P5): the same pattern, sized to the physical tag. */}
@@ -109,6 +134,22 @@ export default function App() {
           <Route path="/sales/old-silver-process" element={<OldSilverProcessPage />} />
           <Route path="/sales/old-silver-process/receipts/:id" element={<OldSilverReceiptPage />} />
           <Route path="/sales/shop-metal-stock" element={<ShopMetalStockPage />} />
+          <Route path="/expenses" element={<ExpensesPage />} />
+          <Route path="/expenses/categories" element={<ExpenseConfigPage />} />
+          <Route path="/reports/sales" element={<SalesReportPage />} />
+          <Route path="/reports/purchases" element={<PurchaseReportPage />} />
+          <Route path="/reports/dealer-ledger" element={<DealerLedgerReportPage />} />
+          <Route path="/reports/dealer-ledger-account" element={<DealerLedgerAccountPage />} />
+          <Route path="/reports/expenses" element={<ExpenseReportPage />} />
+          <Route path="/reports/profit-loss" element={<ProfitLossPage />} />
+          <Route path="/reports/day-book" element={<DayBookPage />} />
+          <Route path="/reports/customer-outstanding" element={<CustomerOutstandingPage />} />
+          <Route path="/reports/dealer-outstanding" element={<DealerOutstandingPage />} />
+          <Route path="/reports/stock" element={<StockReportPage />} />
+          <Route path="/reports/stock-ageing" element={<StockAgeingPage />} />
+          <Route path="/reports/old-silver" element={<OldSilverRegisterPage />} />
+          <Route path="/reports/shop-metal" element={<ShopMetalReportPage />} />
+          <Route path="/reports/employee-sales" element={<EmployeeSalesPage />} />
           <Route path="/sales/:id" element={<SaleViewPage />} />
           <Route path="/settings/bill-print" element={<BillPrintSettingsPage />} />
           <Route path="/settings/return-print" element={<ReturnPrintSettingsPage />} />
@@ -141,10 +182,13 @@ export default function App() {
           <Route path="/products/products/non-tag-entry" element={<InventoryFormPage />} />
           <Route path="/products/products/import" element={<ComingSoonPage title="Product Import" />} />
           <Route path="/products/non-sale" element={<ComingSoonPage title="Non Sale" />} />
-          <Route path="/products/orders" element={<ComingSoonPage title="Product Orders" />} />
+          <Route path="/products/orders" element={<OrdersListPage />} />
+          <Route path="/reports/product-orders" element={<OrdersListPage />} />
+          <Route path="/products/orders/add" element={<OrderFormPage />} />
+          <Route path="/products/orders/:id" element={<OrderViewPage />} />
+          <Route path="/products/orders/:id/edit" element={<OrderFormPage />} />
           <Route path="/products/repair" element={<ComingSoonPage title="Repair Details" />} />
           <Route path="/products/section-transfer" element={<ComingSoonPage title="Section Transfer" />} />
-          <Route path="/products/non-sale-section-transfer" element={<ComingSoonPage title="Non Sale Section Transfer" />} />
         </Route>
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />

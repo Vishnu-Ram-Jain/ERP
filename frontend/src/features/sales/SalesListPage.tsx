@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { App, Button, Dropdown, Segmented, Select, Space, Tag, Typography } from "antd";
-import { CloseCircleOutlined, EditOutlined, EyeOutlined, MoreOutlined, PlusOutlined, PrinterOutlined } from "@ant-design/icons";
+import { App, Segmented, Select, Space, Tag, Typography } from "antd";
+import { RowActions } from "@/components/RowActions";
+import { CloseCircleOutlined, EditOutlined, EyeOutlined, PlusOutlined, PrinterOutlined } from "@ant-design/icons";
 import dayjs from "dayjs";
 import { DataTable, type DataColumn } from "@/components/DataTable";
 import { DateFilter, FilterField, FilterGrid, TextFilter } from "@/components/FilterFields";
@@ -77,7 +78,7 @@ export function SalesListPage() {
           ...(row.status === "active" && can("sale:cancel")
             ? [{ type: "divider" as const }, { key: "cancel", icon: <CloseCircleOutlined />, label: "Cancel Bill", danger: true, onClick: () => navigate(`/sales/${row.id}?cancel=1`) }] : []),
         ];
-        return <Dropdown menu={{ items }} trigger={["click"]}><Button size="small" type="primary" ghost icon={<MoreOutlined />} /></Dropdown>;
+        return <RowActions items={items} />;
       },
     },
     { key: "status", title: "Status", width: 100, sorter: true, render: (r) => <StatusTag status={r.status} />, exportValue: (r) => (r.status === "active" ? "Active" : "Cancelled") },
@@ -89,6 +90,8 @@ export function SalesListPage() {
     { key: "bill_total", title: "Bill Total", align: "right", sorter: true, render: (r) => fmtMoney(r.bill_total), exportValue: (r) => r.bill_total, excel: { kind: "money" } },
     { key: "exchange_value", title: "Exchange", align: "right", render: (r) => fmtMoney(r.exchange_value), exportValue: (r) => r.exchange_value, excel: { kind: "money" } },
     { key: "net_payable", title: "Net Payable", align: "right", sorter: true, render: (r) => fmtMoney(r.net_payable), exportValue: (r) => r.net_payable, excel: { kind: "money" } },
+    { key: "order_no", title: "Order ID", defaultHidden: true, render: (r) => (r.order_id ? <Link to={`/products/orders/${r.order_id}`}>{r.order_no}</Link> : "—"), exportValue: (r) => r.order_no ?? "" },
+    { key: "order_advance", title: "Order Advance", align: "right", render: (r) => fmtMoney(r.order_advance ?? 0), exportValue: (r) => r.order_advance ?? "0.00", excel: { kind: "money" } },
     { key: "amount_paid", title: "Paid", align: "right", render: (r) => fmtMoney(r.amount_paid), exportValue: (r) => r.amount_paid, excel: { kind: "money" } },
     { key: "credit_used", title: "Credit Used", align: "right", render: (r) => fmtMoney(r.credit_used), exportValue: (r) => r.credit_used, excel: { kind: "money" } },
     { key: "amount_due", title: "Due", align: "right", sorter: true, render: (r) => fmtMoney(r.amount_due), exportValue: (r) => r.amount_due, excel: { kind: "money" } },

@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { App, Button, Dropdown, Input, Segmented, Select, Space, Tag, Typography } from "antd";
-import { CloseCircleOutlined, EditOutlined, EyeOutlined, MoreOutlined, PlusOutlined, RollbackOutlined } from "@ant-design/icons";
+import { App, Button, Input, Segmented, Select, Space, Tag, Typography } from "antd";
+import { RowActions } from "@/components/RowActions";
+import { CloseCircleOutlined, EditOutlined, EyeOutlined, PlusOutlined, PrinterOutlined, RollbackOutlined } from "@ant-design/icons";
 import dayjs from "dayjs";
 import { DataTable, type DataColumn } from "@/components/DataTable";
 import { DateFilter, FilterField, FilterGrid, TextFilter } from "@/components/FilterFields";
@@ -21,6 +22,11 @@ const wt = (v: string) => Number(v).toFixed(3);
 const money = (v: string) => Number(v).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const d = (v: string | null) => (v ? dayjs(v).format("DD-MM-YYYY") : "—");
 export const DIRECTION_LABEL: Record<string, string> = { pay: "Pay (to dealer)", receive: "Receive (from dealer)" };
+
+/** Open a Dealer Transaction's Payment Voucher / Receipt (A4; printing saves nothing). */
+export function printDealerTxn(t: { id: number } | number) {
+  window.open(`/dealers-transaction/${typeof t === "number" ? t : t.id}/print`, "_blank");
+}
 
 const SORT_OPTS = [
   { value: "txn_date", label: "Txn Date" },
@@ -94,12 +100,13 @@ export function DealerTransactionListPage() {
         const active = row.status === "active";
         const items = [
           { key: "view", icon: <EyeOutlined />, label: "View", onClick: () => navigate(`/dealers-transaction/${row.id}`) },
+          { key: "print", icon: <PrinterOutlined />, label: row.direction === "pay" ? "Print Payment Voucher" : "Print Receipt", onClick: () => printDealerTxn(row.id) },
           ...(active && can("dealer_transaction:update")
             ? [{ key: "edit", icon: <EditOutlined />, label: "Edit", onClick: () => navigate(`/dealers-transaction/${row.id}/edit`) }] : []),
           ...(active && can("dealer_transaction:cancel")
             ? [{ type: "divider" as const }, { key: "cancel", icon: <CloseCircleOutlined />, label: "Cancel Transaction", danger: true, onClick: () => confirmCancelTxn(app, cancel, row) }] : []),
         ];
-        return <Dropdown menu={{ items }} trigger={["click"]}><Button size="small" type="primary" ghost icon={<MoreOutlined />} /></Dropdown>;
+        return <RowActions items={items} />;
       },
     },
     {

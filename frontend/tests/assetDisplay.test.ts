@@ -5,7 +5,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { purchaseRateDisplay, purchaseRateText } from "../src/features/inventory/assetDisplay.ts";
+import { EXCHANGE, dealerLabel, purchaseRateDisplay, purchaseRateText } from "../src/features/inventory/assetDisplay.ts";
 
 test("a Piece asset shows its Piece Rate per piece", () => {
   const p = { transaction_type: "piece", purchase_item_id: 11, pcs_rate: "250.00", purchase_rate: "0.00" };
@@ -50,4 +50,11 @@ test("only the exact value 'piece' selects the per-piece rate", () => {
   for (const transaction_type of ["Piece", "PIECE", "pieces", "flat", "per piece"]) {
     assert.equal(purchaseRateDisplay({ transaction_type, purchase_item_id: 5, pcs_rate: "1.00", purchase_rate: "2.00" }).unit, "g_pure");
   }
+});
+
+test("a piece retagged from old silver shows Exchange in place of a dealer (owner 2026-12-20)", () => {
+  assert.equal(dealerLabel({ dealer: { name: "Kaldan" }, old_silver_line_id: null }), "Kaldan");
+  assert.equal(dealerLabel({ dealer: null, old_silver_line_id: 7 }), EXCHANGE);
+  assert.equal(EXCHANGE, "Exchange");
+  assert.equal(dealerLabel({ dealer: null, old_silver_line_id: null }), "");   // Non-Tag entry without a dealer
 });

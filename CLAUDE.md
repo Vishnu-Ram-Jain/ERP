@@ -28,7 +28,7 @@ ERP ("Zinger"). It is used by the shop Admin and employees only; there is no cus
 are grams. Built: auth and RBAC, employees, customers, dealers, product master data, daily silver rates, dealer purchases
 with settlement rules and a dealer ledger, receipt-based tagging, audited inventory editing, Dealer Transactions, Sales
 (bills, invoices, edit, cancellation, collections, exchange, customer ledger) and a dashboard. Purchase Return and the Dealer Details
-Transactions tab (dealer ledger history) were released to the integration branch on 2026-12-17 (PR #27). Old Silver Process, Melting and Shop Metal Stock (ERP-DEV-087) were released to the integration branch on 2026-12-17. Tag Printing (2026-12-21) is in the code but not released to the shop. Not built yet: the other "Coming soon" screens. Current status: [docs/PROJECT_STATUS.md](docs/PROJECT_STATUS.md);
+Transactions tab (dealer ledger history) were released to the integration branch on 2026-12-17 (PR #27). Old Silver Process, Melting and Shop Metal Stock (ERP-DEV-087) were released to the integration branch on 2026-12-17. Reporting and Expenses Phase 1 was released on 2026-12-19; Reporting Phase 2 (ERP-DEV-089–091) on 2026-12-21 (PR #32). Tag Printing (PR #33, 2026-12-21) is in the code but not released to the shop. Product Orders (ERP-DEV-093) are built on `feature/product-orders`, not yet committed or released. Every paged table sorts on the server (ARCHITECTURE §6). Not built yet: the other "Coming soon" screens. Current status: [docs/PROJECT_STATUS.md](docs/PROJECT_STATUS.md);
 overview: [docs/PROJECT_OVERVIEW.md](docs/PROJECT_OVERVIEW.md).
 
 ## 3. Stack and layout
@@ -45,8 +45,9 @@ backend/app/core/        config, database, security (JWT), exceptions (error env
 backend/app/common/      money rounding, row locking, list-query engine, reference validation, UTC type
 backend/app/auth|rbac|audit/   login/refresh/me, roles+permissions, audit log
 backend/app/modules/<m>/ models.py · schemas.py · service.py · router.py  (purchases also: pricing.py, lifecycle.py)
-backend/alembic/versions/      migrations (single head: c7a4e1d9f3b8, merge of Tag Printing, 2026-12-21; the owner's
-                               database: e7b3d9f1a5c8, Old Silver Process, since 2026-12-17)
+backend/alembic/versions/      migrations (single head: f3c6a9d2e7b4, joins Reporting and Tag Printing, 2026-12-21; on
+                               feature/product-orders: a8d3f6c1e9b5; the owner's
+                               database: f3c6a9d2e7b4, checked read-only 2026-12-22; master: c7a4e1d9f3b8)
 frontend/src/core/       API client (JWT refresh), auth context, money helpers
 frontend/src/features/<m>/     pages + api.ts (TanStack Query hooks) + pure rule modules (unit-tested)
 ```
@@ -80,7 +81,7 @@ Workflow details: [docs/DEVELOPMENT_WORKFLOW.md](docs/DEVELOPMENT_WORKFLOW.md).
   Debit (−) = the other party owes.
 - **Nothing business-related is deleted**: soft delete; posted purchases are amended or cancelled; purchase lines keep their
   ids; Tag Numbers, Purchase ID, purchase line and Dealer of a piece never change.
-- **Integrity controls stay**: row locks (`lock_row`, order purchase → sale bill → branch → dealer), `Idempotency-Key` on
+- **Integrity controls stay**: row locks (`lock_row`, order purchase → sale bill → product order → branch → dealer), `Idempotency-Key` on
   tagging, sales and settlements, atomic rollback, audit (`record_audit`, `purchase_change_logs`).
 - **Cost and markup** are sent only to holders of `sale:view_cost`, never printed on an invoice.
 - **Backend is authoritative.** Frontend rule modules mirror it; a rule change is made in both, with tests in both.
@@ -131,6 +132,8 @@ Workflow details: [docs/DEVELOPMENT_WORKFLOW.md](docs/DEVELOPMENT_WORKFLOW.md).
 | Inventory, tagging, costing | BUSINESS_RULES §9 (+ PURCHASE_MODULE §9 for purity correction) |
 | Sales, invoices, exchange, customer ledger | [SALES_MODULE](docs/SALES_MODULE.md) |
 | Old silver melting / retagging, Shop Metal Stock | [OLD_SILVER_PROCESS](docs/OLD_SILVER_PROCESS.md) |
+| Expenses, reports, Profit & Loss | [REPORTING_AND_EXPENSES](docs/REPORTING_AND_EXPENSES.md) |
+| Product Orders (advances, order tagging, delivery) | [PRODUCT_ORDERS](docs/PRODUCT_ORDERS.md), SALES_MODULE |
 | Tag Printing | [tag-printing/CURRENT_STATUS](docs/tag-printing/CURRENT_STATUS.md) |
 | Rates, purity | BUSINESS_RULES §10 |
 | Permissions, validation, auth | BUSINESS_RULES §11, [ARCHITECTURE](docs/ARCHITECTURE.md) |
@@ -168,7 +171,7 @@ The backend tests sign in as `admin` / `admin123`. If your `.env` sets another `
 - Refusals raise the typed errors in `app/core/exceptions.py`: 422 `validation_error`, 409 `conflict`, 403
   `permission_denied`, 404 `not_found`, 503 `database_busy`. The body is always `{code, message, details}`.
 - Every write that checks a quantity or balance first takes the row lock (`app/common/locking.lock_row`). The lock order is
-  purchase → sale bill → branch → dealer.
+  purchase → sale bill → product order → branch → dealer.
 - New or changed foreign-key ids are validated (`app/common/references.py`), giving a field-specific 422.
 - Important writes call `record_audit` (`app/audit/service.py`). Purchase amendments also write `purchase_change_logs`.
 - Line endings are mixed in this repo. Preserve each file's existing endings; check with `git ls-files --eol <file>`.

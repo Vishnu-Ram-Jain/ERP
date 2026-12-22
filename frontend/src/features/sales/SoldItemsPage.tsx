@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { App, Button, Checkbox, Dropdown, Modal, Segmented, Select, Space, Tag, Typography } from "antd";
-import { CarOutlined, EyeOutlined, MoreOutlined } from "@ant-design/icons";
+import { App, Button, Checkbox, Modal, Segmented, Select, Space, Tag, Typography } from "antd";
+import { RowActions } from "@/components/RowActions";
+import { CarOutlined, EyeOutlined } from "@ant-design/icons";
 import { DataTable, type DataColumn } from "@/components/DataTable";
 import { DateFilter, FilterField, FilterGrid, TextFilter } from "@/components/FilterFields";
 import { SummaryStrip } from "@/components/SummaryStrip";
@@ -90,7 +91,7 @@ export function SoldItemsPage() {
           <Space size={4}>
             {canDeliver && <Checkbox disabled={row.delivered} checked={selected.includes(row.sale_item_id)}
               onChange={(e) => setSelected((s) => (e.target.checked ? [...s, row.sale_item_id] : s.filter((x) => x !== row.sale_item_id)))} />}
-            <Dropdown menu={{ items }} trigger={["click"]}><Button size="small" type="primary" ghost icon={<MoreOutlined />} /></Dropdown>
+            <RowActions items={items} />
           </Space>
         );
       },

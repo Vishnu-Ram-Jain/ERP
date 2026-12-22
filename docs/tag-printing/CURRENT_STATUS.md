@@ -327,8 +327,9 @@ type-check and production build clean. The full backend suite and PostgreSQL run
   Process) was merged into this branch. The merge revision `c7a4e1d9f3b8` joins the two migration heads and changes nothing itself.
 - Old Silver Receipt retagging still built the old Tag Number format. It now takes its numbers from the shop-wide 8-digit counter, as the
   owner's rule of 2026-12-16 requires for every new piece.
-- The integration branch does not have Tag Printing yet. Merge `master` into it before new work starts there: its Expenses migration
-  also follows `e7b3d9f1a5c8`, so one more merge revision is needed.
+- 2026-12-21: `master` was merged into the integration branch, which has Expenses and Reporting. The merge revision `f3c6a9d2e7b4` joins
+  `b6d2e8f4a1c7` and `c7a4e1d9f3b8`. New work starts from there. Do not update the folder that runs the shop app to this code before
+  its database is migrated: tagging needs the new tables.
 
 **Releasing to the shop** (not done; needs the owner's approval, with a backup first):
 

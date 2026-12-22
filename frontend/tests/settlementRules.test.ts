@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   DEFAULT_METAL_PURITY, EMPTY_SETTLE, formatMg, formatPaise, mg, needed, newMetalRow, oldestFirst, paise, pureOf, purchaseViewLink,
-  rowProblem, settleable,
+  allocationIds, rowKey, rowProblem, settleable,
 } from "../src/features/dealerTransactions/settlementRules.ts";
 
 const opening = { key: "opening", ref: "Opening Balance", remaining_value: "1257.50", remaining_metal: "9.250" };
@@ -99,4 +99,17 @@ test("ERP-DEV-076: each row converts at its own Silver Rate (mirror of backend t
 
 test("an Outstanding Purchase ID opens the purchase read-only (owner 2026-12-17)", () => {
   assert.equal(purchaseViewLink(42), "/dealers-purchase/42/edit?view=1");
+});
+
+test("bill credit rows (owner 2026-12-19): their own key and the bill's id in the allocation", () => {
+  const due = { target: "sale", purchase_id: null, sale_id: 8, purchase_return_id: null };
+  const cr = { target: "sale_credit", purchase_id: null, sale_id: 8, purchase_return_id: null };
+  assert.equal(rowKey(due), "s8");
+  assert.equal(rowKey(cr), "c8");                 // a bill's amount due and its credit never collide
+  assert.deepEqual(allocationIds(cr), { target: "sale_credit", purchase_id: null, sale_id: 8, purchase_return_id: null });
+  assert.deepEqual(allocationIds({ target: "purchase", purchase_id: 3, sale_id: 9, purchase_return_id: 4 }),
+    { target: "purchase", purchase_id: 3, sale_id: null, purchase_return_id: null });
+  // A credit (+) is settled only by a Pay.
+  assert.equal(settleable("pay", "203.16"), true);
+  assert.equal(settleable("receive", "203.16"), false);
 });

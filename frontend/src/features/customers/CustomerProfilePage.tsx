@@ -16,6 +16,7 @@ import dayjs from "dayjs";
 import { useAuth } from "@/core/auth";
 import { BRAND } from "@/theme";
 import { useCustomer } from "./api";
+import { CustomerOrdersTab } from "@/features/orders/CustomerOrdersTab";
 import { CustomerBalanceTab, CustomerSalesTab } from "@/features/sales/CustomerSalesTabs";
 
 const d = (v: string | null) => (v ? dayjs(v).format("DD MMM YYYY") : "—");
@@ -133,7 +134,7 @@ export function CustomerProfilePage() {
             { key: "referrals", label: "Referrals", children: referrals },
             ...(can("sale:read") ? [{ key: "sales", label: "Sales", children: <CustomerSalesTab customerId={c.id} /> }] : []),
             { key: "balance", label: "Balance History", children: <CustomerBalanceTab customerId={c.id} /> },
-            { key: "orders", label: "Orders", children: <ComingSoon module="Orders" /> },
+            ...(can("order:read") ? [{ key: "orders", label: "Orders", children: <CustomerOrdersTab customerId={c.id} /> }] : []),
             { key: "repairs", label: "Repairs", children: <ComingSoon module="Repairs" /> },
             { key: "savings", label: "Savings Scheme", children: <ComingSoon module="Savings Scheme" /> },
             { key: "advance", label: "Advance", children: <ComingSoon module="Advance" /> },

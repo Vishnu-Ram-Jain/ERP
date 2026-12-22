@@ -61,6 +61,8 @@ export interface Product {
   order_type: LabelRef | null;
   product_label: NameRef | null;
   dealer: NameRef | null;
+  /** Set on a piece retagged from old silver (no dealer). */
+  old_silver_line_id?: number | null;
   purchase_order_number: string;
   is_stone_product: boolean;
   stone_pcs: number;
@@ -83,6 +85,10 @@ export interface Product {
   reason_for_edit: string;
   purchase_item_id?: number | null;
   purchase_id?: number | null;
+  /** The Product Order it was bought for (its source; permanent), and the one it is or was reserved for. */
+  order_item_id?: number | null;
+  source_order?: OrderRef | null;
+  linked_order?: OrderRef | null;
   purchase_line_no?: number | null;
   purchase_date?: string | null;
   created_at?: string;
@@ -264,6 +270,8 @@ export interface ReceiptLine {
   rate_per_gram?: string;
 }
 
+export interface OrderRef { id: number; order_no: string; reserved: boolean }
+
 export interface ReceiptStatus {
   receipt_no: string;
   purchase_id?: number | null;
@@ -289,7 +297,9 @@ export interface TaggedItemOut {
   gross_wt: string; net_wt: string; pcs_rate: string; sale_price?: string | null;
 }
 export interface TagResult {
-  created: TaggedItemOut[]; line: ReceiptLine; warnings: string[];
+  created: TaggedItemOut[]; line?: ReceiptLine; warnings: string[];
+  /** Pieces tagged for a Product Order: the order after the tagging. */
+  order?: { order_id: number; order_no: string; order_item_id: number; order_status: string; reserved_qty: number; qty: number } | null;
   /** True when the server returned the stored result of an already-completed request. */
   replayed?: boolean;
 }

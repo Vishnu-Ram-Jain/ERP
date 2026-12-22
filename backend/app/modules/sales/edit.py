@@ -58,6 +58,7 @@ from app.modules.inventory import service as inventory
 from app.modules.inventory.models import Product
 from app.modules.dealer_transactions.service import today_rate
 from app.modules.purchases.models import Purchase
+from app.modules.orders.reservations import refuse_reserved
 from app.modules.sales import pricing, service
 from app.modules.sales.cancel import _active_items, _amount, _open_entries, _paid_by_mode
 from app.modules.sales.models import (
@@ -120,6 +121,7 @@ class Plan:
     final_amount: Decimal | None
     t: pricing.Totals
     paid: Decimal                 # money still applied to the bill
+    advance: Decimal              # a Product Order's advance still applied
     credit: Decimal               # Customer Balance still used
     due: Decimal
     status: pricing.PaymentStatus
@@ -140,6 +142,10 @@ async def additions(session: AsyncSession, sale: Sale, draft: SaleEditDraft) -> 
     ``ValidationError`` (field errors) when one cannot be added."""
     if not draft.add_lines:
         return [], None
+    if sale.order_id is not None:
+        raise ValidationError("Cannot edit this bill: it delivers a Product Order, so no other piece can be added. Bill "
+                              "other goods separately.",
+                              details={"field_errors": {"add_lines": "Bill other goods on a separate bill."}})
     errors: dict[str, str] = {}
     ids = [a.product_id for a in draft.add_lines]
     if len(set(ids)) != len(ids):
@@ -217,8 +223,11 @@ def plan(sale: Sale, draft: SaleEditDraft, *, added: list[Addition] | None = Non
     if items and not keep and not added:
         errors["remove_product_ids"] = ("A bill must keep at least one item. To take every item back, cancel "
                                         "the bill instead.")
-    # Discount.
+    # Discount. A Product Order bill has none: each remaining piece keeps its entered final price.
     mode = draft.discount_mode
+    if sale.order_id is not None and (mode != D_NONE or draft.discount_pct is not None
+                                      or draft.final_amount is not None):
+        errors["discount_mode"] = "This bill delivers a Product Order: its pieces keep their final prices, no discount."
     if sale.discount_mode == D_LINE and mode != D_LINE:
         errors["discount_mode"] = ("This bill has line discounts: each remaining line keeps its discount. They "
                                    "cannot be changed to a bill discount in an edit.")
@@ -238,8 +247,13 @@ def plan(sale: Sale, draft: SaleEditDraft, *, added: list[Addition] | None = Non
     line_disc = ([Decimal(i.discount_amount) for i in keep] + [a.discount for a in added]
                  if mode == D_LINE else [_ZERO for _ in values])
     try:
-        t = pricing.totals(values, line_disc, mode=mode, rates=_rates(sale), discount_pct=draft.discount_pct,
-                           final_amount=draft.final_amount, exchange_value=Decimal(sale.exchange_value))
+        if sale.order_id is not None:
+            values, t = pricing.order_totals([Decimal(i.order_price) for i in keep], rates=_rates(sale),
+                                             exchange_value=Decimal(sale.exchange_value))
+        else:
+            t = pricing.totals(values, line_disc, mode=mode, rates=_rates(sale),
+                               discount_pct=draft.discount_pct, final_amount=draft.final_amount,
+                               exchange_value=Decimal(sale.exchange_value))
     except pricing.PricingError as e:
         raise ValidationError(f"Cannot edit this bill: {e}", details={"field_errors": {"discount_mode": str(e)}})
     # ERP-DEV-074: a bill % / Final Amount discount is shared again over every line.
@@ -251,13 +265,16 @@ def plan(sale: Sale, draft: SaleEditDraft, *, added: list[Addition] | None = Non
                                        f"{money(i.line_value):,.2f}; this edit would change it to {lv:,.2f}. Keep "
                                        "the discount so that line keeps its value.")
 
-    # Money: Customer Balance comes back first, then money. What Dealer Transactions settle on
+    # Money: Customer Balance comes back first, then money paid on the bill, then a Product Order's
+    # advance (also money paid). What Dealer Transactions settle on
     # a dealer bill (Stage 5) stays applied: an edit below it is refused (``_blockers``).
     old_paid, old_credit = money(sale.amount_paid), money(sale.credit_used)
     settled = money(sale.dealer_settled or 0)
     credit = min(old_credit, t.net_payable)
-    paid = min(old_paid, max(money(t.net_payable - credit - settled), _ZERO))
-    status = pricing.payment_status(t.net_payable, money(paid + settled), credit)
+    old_advance = money(sale.order_advance or 0)
+    advance = min(old_advance, max(money(t.net_payable - credit - settled), _ZERO))
+    paid = min(old_paid, max(money(t.net_payable - credit - settled - advance), _ZERO))
+    status = pricing.payment_status(t.net_payable, money(paid + advance + settled), credit)
 
     # Exchange excess.
     old_e, new_e = money(sale.exchange_excess), t.exchange_excess
@@ -277,8 +294,9 @@ def plan(sale: Sale, draft: SaleEditDraft, *, added: list[Addition] | None = Non
     raise_field_errors(errors, "Cannot edit this bill: ")
     return Plan(keep=keep, removed=removed, added=added, shares=shares, mode=mode,
                 discount_pct=draft.discount_pct if mode == D_PERCENT else None,
-                final_amount=draft.final_amount if mode == D_FINAL else None, t=t, paid=paid, credit=credit,
-                due=status.amount_due, status=status, money_excess=money(old_paid - paid),
+                final_amount=draft.final_amount if mode == D_FINAL else None, t=t, paid=paid,
+                advance=advance, credit=credit, due=status.amount_due, status=status,
+                money_excess=money(old_paid - paid + old_advance - advance),
                 credit_returned=money(old_credit - credit), excess_settlement=setl, payout_mode=payout_mode,
                 extra_payout=extra)
 
@@ -327,7 +345,7 @@ async def _blockers(session: AsyncSession, sale: Sale, p: Plan, entries: list, *
         for r in rows:
             if r.status != service.STATUS_SOLD:
                 out.append(f"{r.tag_number} is no longer sold ({r.status}); it cannot be taken off this bill.")
-    blocker = await guards.sale_edit_blocker(session, sale, p.t.net_payable)
+    blocker = await guards.sale_edit_blocker(session, sale, p.t.net_payable, p.t.exchange_excess)
     if blocker:
         out.append(blocker)
     if sale.party_type == CUSTOMER and sale.customer_id:
@@ -351,7 +369,7 @@ async def preview(session: AsyncSession, sale_id: int, draft: SaleEditDraft, use
                                     delivered=i.delivered, delivered_at=i.delivered_at) for i in items],
                 old_bill_total=sale.bill_total, old_net_payable=sale.net_payable, old_amount_due=sale.amount_due,
                 paid_by_mode=paid_modes, refund_modes=list(service.MONEY_MODES),
-                payout_modes=list(service.PAYOUT_MODES))
+                payout_modes=list(service.PAYOUT_MODES), order_id=sale.order_id)
     if sale.status == CANCELLED:
         return _unpriced(sale, base, [f"Bill {sale.bill_no} is cancelled; it cannot be edited."], "")
     try:
@@ -370,7 +388,7 @@ async def preview(session: AsyncSession, sale_id: int, draft: SaleEditDraft, use
         cgst=p.t.cgst, sgst=p.t.sgst, igst=p.t.igst, bill_total=p.t.bill_total, exchange_value=p.t.exchange_value,
         net_payable=p.t.net_payable, exchange_excess=p.t.exchange_excess,
         max_final_amount=pricing.max_final_amount(p.t.subtotal, _rates(sale)),
-        amount_paid=p.paid, credit_used=p.credit, amount_due=p.due, money_excess=p.money_excess,
+        amount_paid=p.paid, order_advance=p.advance, credit_used=p.credit, amount_due=p.due, money_excess=p.money_excess,
         credit_returned=p.credit_returned,
         excess_settlement=sale.excess_settlement if keep_setl else "",
         excess_payout_mode=sale.excess_payout_mode if keep_setl else "",
@@ -381,7 +399,9 @@ async def preview(session: AsyncSession, sale_id: int, draft: SaleEditDraft, use
 
 
 def _lines_out(p: Plan) -> list[EditLineOut]:
-    rows = [(i.product_id, i.tag_number, Decimal(i.sale_value), False) for i in p.keep]
+    # An order line's value is its share of the bill's taxable value, worked out again.
+    rows = [(i.product_id, i.tag_number, lv if i.order_price is not None else Decimal(i.sale_value), False)
+            for i, (_, lv) in zip(p.keep, p.shares)]
     rows += [(a.product.id, a.product.tag_number, a.lp.sale_value, True) for a in p.added]
     return [EditLineOut(product_id=pid, tag_number=tag, sale_value=v, discount_amount=d, line_value=lv, added=new)
             for (pid, tag, v, new), (d, lv) in zip(rows, p.shares)]
@@ -394,6 +414,7 @@ def _unpriced(sale: Sale, base: dict, blocked: list[str], error: str) -> EditPre
                        taxable_value=sale.taxable_value, cgst=sale.cgst, sgst=sale.sgst, igst=sale.igst,
                        bill_total=sale.bill_total, exchange_value=sale.exchange_value, net_payable=sale.net_payable,
                        exchange_excess=sale.exchange_excess, max_final_amount=z, amount_paid=sale.amount_paid,
+                       order_advance=sale.order_advance,
                        credit_used=sale.credit_used, amount_due=sale.amount_due, money_excess=z, credit_returned=z)
 
 
@@ -412,7 +433,7 @@ def _snapshot(sale: Sale) -> dict:
     return {k: (str(getattr(sale, k)) if getattr(sale, k) is not None else None) for k in (
         "subtotal", "discount_mode", "discount_pct", "final_amount", "line_discount", "bill_discount",
         "taxable_value", "cgst", "sgst", "igst", "bill_total", "net_payable", "exchange_excess", "amount_paid",
-        "credit_used", "amount_due", "payment_status", "delivery_status", "due_date", "remark", "employee_name")}
+        "order_advance", "credit_used", "amount_due", "payment_status", "delivery_status", "due_date", "remark", "employee_name")}
 
 
 async def edit(session: AsyncSession, sale_id: int, body: SaleEdit, actor: User, *,
@@ -439,7 +460,7 @@ async def edit(session: AsyncSession, sale_id: int, body: SaleEdit, actor: User,
     added, add_rate = await additions(session, sale, body)
     p = plan(sale, body, added=added, excess_settlement=body.excess_settlement,
              excess_payout_mode=body.excess_payout_mode)
-    settled_blocker = await guards.sale_edit_blocker(session, sale, p.t.net_payable)
+    settled_blocker = await guards.sale_edit_blocker(session, sale, p.t.net_payable, p.t.exchange_excess)
     if settled_blocker:                       # Stage 5: before any confirmation is asked for
         raise ConflictError("Cannot edit this bill: " + settled_blocker, details={"blocked": [settled_blocker]})
     errors: dict[str, str] = {}
@@ -549,6 +570,7 @@ async def edit(session: AsyncSession, sale_id: int, body: SaleEdit, actor: User,
             .values(status=service.STATUS_SOLD, updated_by=actor.id).execution_options(synchronize_session=False))
         if res.rowcount != 1:
             raise ConflictError(f"{pc.tag_number} is no longer in stock. Nothing was changed.")
+        await refuse_reserved(session, [pc.id])
         m, pct = pricing.markup(line_value, pc.purchase_value)
         session.add(SaleItem(
             sale_id=sale.id, line_no=next_line + n, product_id=pc.id, is_active=True, tag_number=pc.tag_number,
@@ -580,6 +602,8 @@ async def edit(session: AsyncSession, sale_id: int, body: SaleEdit, actor: User,
             i.discount_type = DISC_BILL if p.mode in (D_PERCENT, D_FINAL) else None
             i.discount_input = None
             i.discount_amount, i.line_value = disc, line_value
+            if i.order_price is not None:
+                i.sale_value = i.sale_price = line_value
             i.markup, i.markup_pct = pricing.markup(line_value, i.purchase_value)
     await session.flush()
 
@@ -642,6 +666,7 @@ async def edit(session: AsyncSession, sale_id: int, body: SaleEdit, actor: User,
     sale.purchase_value = (money(sum((Decimal(i.purchase_value) for i in lines_after), _ZERO)) if known else None)
     sale.markup = money(sum(markups, _ZERO)) if known else None
     sale.amount_paid, sale.credit_used, sale.amount_due = p.paid, p.credit, p.due
+    sale.order_advance = p.advance
     sale.payment_status = p.status.payment_status
     sale.due_date = due_date
     sale.excess_settlement = p.excess_settlement
