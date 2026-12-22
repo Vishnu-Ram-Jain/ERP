@@ -79,7 +79,7 @@ as Customer Credit, chosen on the bill.
 
 Worked example: Ring 5,200 + Chain 3,100 = 8,300; taxable 8,058.26 (5,048.55 + 3,009.71), CGST and SGST 120.87 each.
 
-After delivery: **Sales Edit** keeps the order's pieces and prices (payments and details only). **Sales Cancel** treats
+After delivery: **Sales Edit** keeps the order's pieces and prices (payments and details only); no other product can be added (Product Owner decision 2026-12-22, kept for this release; other goods on a separate bill). **Sales Cancel** treats
 the applied advance like any other money paid on the bill (refund or Customer Credit, as for a normal cancellation); the
 pieces go back to normal stock unreserved, and the order stays Delivered, shown as "Bill cancelled" in every order list
 (its final bill amount struck through, balance 0). Profit & Loss and the Sales report leave the cancelled bill out.

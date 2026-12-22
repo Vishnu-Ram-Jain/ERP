@@ -47,7 +47,7 @@ backend/app/auth|rbac|audit/   login/refresh/me, roles+permissions, audit log
 backend/app/modules/<m>/ models.py · schemas.py · service.py · router.py  (purchases also: pricing.py, lifecycle.py)
 backend/alembic/versions/      migrations (single head: f3c6a9d2e7b4, joins Reporting and Tag Printing, 2026-12-21; on
                                feature/product-orders: a8d3f6c1e9b5; the owner's
-                               database: b6d2e8f4a1c7, reported 2026-12-21; master: c7a4e1d9f3b8)
+                               database: f3c6a9d2e7b4, checked read-only 2026-12-22; master: c7a4e1d9f3b8)
 frontend/src/core/       API client (JWT refresh), auth context, money helpers
 frontend/src/features/<m>/     pages + api.ts (TanStack Query hooks) + pure rule modules (unit-tested)
 ```
