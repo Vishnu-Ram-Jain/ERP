@@ -17,13 +17,14 @@ import { PendingTagAlerts, PieceClassSelect, num, tagModalFooter, type PendingTa
 import type { PendingTagOperation, TagPayload } from "@/features/inventory/tagOperations";
 import { checkTagQuantity } from "@/features/inventory/tagQuantity";
 import { classProblem, saleMcProblem, type PieceClass } from "@/features/inventory/tagRows";
-import { usePurities, useSubcategoryOptions } from "@/features/products/api";
+import { useCategoryOptions, useSubcategoryOptions } from "@/features/products/api";
 import { formatPaise, paise, type PaymentRow } from "@/features/sales/saleRules";
 import { fmtDate, fmtMoney } from "@/features/sales/SalesListPage";
 import { useOrderWrite, type OrderDetail, type OrderItem } from "./api";
 import { cleanRows, MoneyRows, OrderStatusTag } from "./OrderParts";
 import { DealerSelect } from "./OrderViewPage";
 import { itemText, moneyRowProblems } from "./orderRules";
+import { PurityInput } from "@/components/PurityInput";
 
 const lbl = (t: ReactNode) => <label style={{ fontSize: 12, color: "#475569", display: "block" }}>{t}</label>;
 const left = (i: OrderItem) => Math.max(i.qty - i.reserved_qty, 0);
@@ -96,7 +97,10 @@ function OrderTagModal({ order, item, onRun, ...pending }: PendingTagProps & {
   const { message } = App.useApp();
   const { can } = useAuth();
   const subs = useSubcategoryOptions().data ?? [];
-  const purities = (usePurities().data ?? []).filter((p) => p.is_active);
+  // Typed Purity (owner 2026-12-22): matched to the purity of the item's Category product type.
+  const categories = useCategoryOptions().data ?? [];
+  const productTypeId = categories.find((c) => c.id === item.category_id)?.product_type?.id ?? null;
+  const [purityError, setPurityError] = useState("");
   const max = left(item);
   const byPiece = item.transaction_type === "piece";
   const cls: PieceClass = { category_id: item.category_id, subcategory_id: item.subcategory_id, section_id: null };
@@ -131,7 +135,7 @@ function OrderTagModal({ order, item, onRun, ...pending }: PendingTagProps & {
       if (!costOf(one)) return "Enter the purchase cost of one piece, without GST (greater than 0).";
     } else {
       if (rows.length > max) return `Only ${max} piece(s) are left to tag.`;
-      if (!purityId) return "Choose the Purity.";
+      if (!purityId) return purityError || "Enter the Purity.";
       for (const [n, r] of rows.entries()) {
         const at = rows.length > 1 ? `Piece ${n + 1}: ` : "";
         const p = classProblem(r, subs, at) ?? (num(r.gross_wt) > 0 ? null : `${at}enter the actual Gross Weight.`)
@@ -195,8 +199,7 @@ function OrderTagModal({ order, item, onRun, ...pending }: PendingTagProps & {
           </Card>
         ) : (
           <Card size="small" style={{ marginBottom: 12 }} title="Weight Details — one row per piece"
-            extra={<Space><span>Purity *</span><Select showSearch style={{ width: 170 }} aria-label="Purity" optionFilterProp="label" status={purityId ? undefined : "error"} value={purityId ?? undefined} onChange={setPurityId}
-              options={purities.map((p) => ({ value: p.id, label: p.label }))} /></Space>}>
+            extra={<Space><span>Purity *</span><PurityInput style={{ width: 170 }} value={purityId} productTypeId={productTypeId} onChange={setPurityId} onError={setPurityError} /></Space>}>
             <Table<PieceRow> rowKey="key" size="small" pagination={false} dataSource={rows} scroll={{ x: "max-content" }} columns={[
               { title: "#", width: 36, render: (_v, _r, i) => i + 1 },
               { title: "Category *", render: (_v, r) => pick(r, "category_id", 118) },

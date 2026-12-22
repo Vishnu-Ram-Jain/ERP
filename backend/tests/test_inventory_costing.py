@@ -202,14 +202,43 @@ async def test_weight_piece_sale_rate_is_edited_and_is_its_total_amount(client, 
     assert (s.sale_price, s.total_amount, s.pcs_rate) == (D("777.00"), D("777.00"), D("0.00"))
 
 
-async def test_direct_entry_has_no_known_cost(client, admin_token):
+@pytest.mark.parametrize("mc,mc_type,pcs,expected_mc", [
+    ("20", "/gm", 1, "200.00"),     # MC x Net Wt
+    ("20", "/pcs", 3, "60.00"),     # MC x Pieces
+    ("10", "%", 1, "90.73"),        # 10 % of the Metal Value 907.25 = 90.725 -> 90.73
+])
+async def test_non_tag_entry_purchase_value_is_calculated(client, admin_token, mc, mc_type, pcs, expected_mc):
+    """Owner 2026-12-22 (item 9): Chargeable Wt = Net Wt x (Purity + Purchase Wastage) / 100;
+    Metal Value = that x Purchase Silver Rate; + Purchase MC by its type. The owner's example:
+    10 g, 92.5 + 3 %, Rs 95/g, MC Rs 20/g -> 9.550 g, Rs 907.25 + Rs 200.00 = Rs 1,107.25.
+    The server calculates it; a value sent by the client is ignored."""
     h = _h(admin_token)
     refs = await nontag_refs(client, h)
-    r = await client.post("/api/inventory", headers=h, json={**refs, "gross_wt": "5", "sale_price": "250"})
+    r = await client.post("/api/inventory", headers=h, json={
+        **refs, "gross_wt": "10", "wastage": "3", "wastage_type": "%", "purchase_rate": "95", "mc": mc,
+        "mc_type": mc_type, "pcs": pcs, "sale_price": "250", "purchase_value": "1", "net_mc": "999"})
     assert r.status_code == 201, r.text
     s = await _stored(r.json()["id"])
-    assert (s.purchase_value, s.sale_price) == (None, D("250.00"))
-    assert r.json()["purchase_value"] is None
+    assert (s.net_mc, s.purchase_value, s.sale_price, s.sale_mc_type) == (
+        D(expected_mc), D("907.25") + D(expected_mc), D("250.00"), mc_type)
+    assert r.json()["purchase_value"] == str(D("907.25") + D(expected_mc))
+
+
+async def test_non_tag_entry_purchase_rules(client, admin_token):
+    """A new entry needs a Purchase Silver Rate, a % Purchase Wastage and a purity of its own
+    Product Type (never another type's purity with the same percentage)."""
+    h = _h(admin_token)
+    refs = await nontag_refs(client, h)
+    groups = (await client.get("/api/metal-rates/groups", headers=h)).json()
+    other = next((p["id"] for g in groups if g["name"] != "Silver" for p in g["purities"]), None)
+    bad = [({"purchase_rate": "0"}, "purchase_rate"), ({"wastage_type": "/gm"}, "wastage_type"),
+           ({"mc": "-1"}, "mc")]
+    if other:
+        bad.append(({"purity_id": other}, "purity_id"))
+    for body, field in bad:
+        r = await client.post("/api/inventory", headers=h, json={**refs, "gross_wt": "1", **body})
+        assert r.status_code == 422, (body, r.text)
+        assert field in r.json()["details"]["field_errors"], (body, r.json())
 
 
 # --- cost visibility (sale:view_cost) --------------------------------------------------------

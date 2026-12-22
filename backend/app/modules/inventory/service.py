@@ -170,6 +170,35 @@ async def non_tag_errors(session: AsyncSession, data) -> dict[str, str]:
     return errors
 
 
+async def _new_entry_errors(session: AsyncSession, data: ProductCreate) -> dict[str, str]:
+    """Rules of a NEW Non-Tag Entry (owner 2026-12-22, items 5 and 9); an existing entry is
+    never re-checked against them."""
+    errors: dict[str, str] = {}
+    purity = await session.get(Purity, data.purity_id) if data.purity_id else None
+    if purity is not None and data.product_type_id:
+        if purity is not None and purity.product_type_id != data.product_type_id:
+            errors["purity_id"] = "That purity is not one of the selected Product Type."
+        elif purity is not None and not purity.is_active:
+            errors["purity_id"] = "That purity is no longer active."
+    if data.mc_type not in charges.NON_TAG_MC_TYPES:
+        errors["mc_type"] = "MC Type must be /gm, /pcs or %."
+    if data.wastage_type != "%":
+        errors["wastage_type"] = "Purchase Wastage is a percentage (%) on a Non-Tag Entry."
+    if data.wastage is None or data.wastage < 0:
+        errors["wastage"] = "Purchase Wastage cannot be negative."
+    if data.mc is None or data.mc < 0:
+        errors["mc"] = "Purchase MC cannot be negative."
+    if data.purchase_rate is None or data.purchase_rate <= 0:
+        errors["purchase_rate"] = "Purchase Silver Rate is required and must be greater than 0."
+    if not data.pcs or data.pcs < 1:
+        errors["pcs"] = "Pcs must be at least 1."
+    if (purity is not None and "wastage" not in errors and "sale_wastage" not in data.model_fields_set
+            and charges.non_tag_sale_wastage(purity.value, data.wastage) is None):
+        errors["sale_wastage"] = ("Purity + Purchase Wastage is above 100%, so there is no default Sale Wastage: "
+                                  "enter the Sale Wastage (0 or more).")
+    return errors
+
+
 def _age_days(inward: dt.date | None) -> int:
     if not inward:
         return 0
@@ -414,10 +443,19 @@ async def create_product(
             details={"field_errors": {"tag_number": "Tag Number is generated automatically; leave it out."}},
         )
     await validate_non_tag_entry(session, data)
-    # H/M is no longer entered on any new asset (owner 2026-12-12, decision G; direct entry
-    # made consistent with tagging on 2026-12-12): values an earlier client sends are
-    # ignored and the piece stores 0. Existing assets keep their stored H/M.
-    data = data.model_copy(update={"hm_charge": Decimal("0"), "hm_tax_pct": Decimal("0")})
+    raise_field_errors(await _new_entry_errors(session, data), "Cannot save this Non-Tag Entry: ")
+    # Non-Tag Entry (owner 2026-12-22, item 9): the Purchase Value is calculated here (never
+    # taken from the client); Less Wt, Pcs Rate, Total Amount, Total P.MC, Floor, Weight Range
+    # and Inward Type are no longer entered, so no hidden value is kept; one MC Type for the
+    # purchase and the sale MC. H/M is no longer entered (owner 2026-12-12, decision G).
+    cost = charges.non_tag_cost(gross=data.gross_wt, purity=await _purity_value(session, data.purity_id),
+                                wastage=data.wastage, rate=data.purchase_rate, mc=data.mc,
+                                mc_type=data.mc_type, pcs=data.pcs)
+    data = data.model_copy(update={
+        "hm_charge": Decimal("0"), "hm_tax_pct": Decimal("0"), "less_wt": Decimal("0"),
+        "pcs_rate": Decimal("0"), "floor_id": None, "weight_range_id": None, "inward_type_id": None,
+        "sale_mc_type": data.mc_type, "net_mc": cost["mc_amount"], "total_amount": money(data.sale_price),
+    })
     computed = await _compute(session, data)
     scalars = {f: getattr(data, f) for f in _SCALAR}
     # Issued last, after every check, in this transaction (a failure gives the number back).
@@ -429,6 +467,7 @@ async def create_product(
         created_by=actor_user_id,
         updated_by=actor_user_id,
         avail_wt=computed["net_wt"],
+        purchase_value=cost["purchase_value"],
         specifications=[s.model_dump() for s in data.specifications],
         additional_charges=[_charge_json(c) for c in data.additional_charges],
         **scalars,

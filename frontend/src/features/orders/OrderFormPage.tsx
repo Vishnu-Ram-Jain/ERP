@@ -10,12 +10,13 @@ import { CustomerPicker, NewCustomerModal, type Party } from "@/features/custome
 import { useEmployeeOptions } from "@/features/employees/api";
 import { newIdempotencyKey } from "@/features/inventory/api";
 import { subcategoriesFor } from "@/features/inventory/tagRows";
-import { useCategoryOptions, usePurities, useSubcategoryOptions } from "@/features/products/api";
+import { useCategoryOptions, useSubcategoryOptions } from "@/features/products/api";
 import { formatPaise, paise, type PaymentRow } from "@/features/sales/saleRules";
 import { fmtMoney } from "@/features/sales/SalesListPage";
 import { uploadOrderPhoto, useInvalidateOrders, useOrder, useOrderWrite, type OrderItem } from "./api";
 import { cleanRows, MoneyRows } from "./OrderParts";
 import { moneyRowProblems, rowsTotal } from "./orderRules";
+import { PurityInput } from "@/components/PurityInput";
 
 interface ItemDraft {
   key: number; id: number | null; tagged: number; description: string; transaction_type: "gm" | "piece";
@@ -51,7 +52,10 @@ export function OrderFormPage() {
   const refresh = useInvalidateOrders();
   const categories = useCategoryOptions();
   const subs = useSubcategoryOptions().data ?? [];
-  const purities = (usePurities().data ?? []).filter((p) => p.is_active);
+  // Typed Purity (owner 2026-12-22): matched to the purity of the item's Category product type.
+  const typeOf = (categoryId: number | null) =>
+    (categories.data ?? []).find((c) => c.id === categoryId)?.product_type?.id ?? null;
+  const [purityErrors, setPurityErrors] = useState<Record<number, string>>({});
   const employees = useEmployeeOptions();
   const loaded = useRef(false);
   useEffect(() => {
@@ -74,6 +78,7 @@ export function OrderFormPage() {
       const at = `Item ${n + 1}: `;
       if (!i.category_id) return `${at}choose the Category.`;
       if (!i.subcategory_id) return `${at}choose the Subcategory.`;
+      if (i.transaction_type === "gm" && purityErrors[i.key]) return `${at}${purityErrors[i.key]}.`;
       if (!i.qty || i.qty < 1) return `${at}enter the quantity.`;
       if (i.qty < i.tagged) return `${at}${i.tagged} piece(s) are already tagged; release one on the order page before reducing the quantity.`;
       if (!(paise(i.estimate) > 0)) return `${at}enter the estimated price.`;
@@ -167,8 +172,8 @@ export function OrderFormPage() {
                 options={[{ value: "gm", label: "By weight" }, { value: "piece", label: "By piece" }]} /></Col>
             {i.transaction_type === "gm" && <>
               <Col xs={12} md={4}><L>Purity</L>
-                <Select allowClear showSearch style={{ width: "100%" }} optionFilterProp="label" aria-label="Purity" value={i.purity_id ?? undefined} onChange={(v) => set(i.key, { purity_id: v ?? null })}
-                  options={purities.map((p) => ({ value: p.id, label: p.label }))} /></Col>
+                <PurityInput value={i.purity_id} productTypeId={typeOf(i.category_id)} onChange={(v) => set(i.key, { purity_id: v })}
+                  onError={(msg) => setPurityErrors((e) => (e[i.key] === msg ? e : { ...e, [i.key]: msg }))} /></Col>
               <Col xs={12} md={4}><L>Approx. weight / piece (g)</L><Input inputMode="decimal" value={i.approx_wt} onChange={(e) => set(i.key, { approx_wt: e.target.value })} /></Col>
             </>}
             <Col xs={12} md={4}><L>Size / dimensions</L><Input maxLength={60} value={i.size} onChange={(e) => set(i.key, { size: e.target.value })} /></Col>

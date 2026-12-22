@@ -150,7 +150,8 @@ LOOKUPS: dict[str, list[str]] = {
     ],
     LookupCategory.BILL_ADJUST_TYPE: ["No Adjustment", "Round Off"],
     LookupCategory.INWARD_TYPE: ["SINGLE", "BULK"],
-    LookupCategory.ORDER_TYPE: ["Purchase", "Order", "Approval", "Repair"],
+    # Owner 2026-12-22 (item 9); an existing database is mapped by migration c4e7a1d9b2f6.
+    LookupCategory.ORDER_TYPE: ["Purchases", "Product Orders", "Repairs", "Exchange", "Return"],
     LookupCategory.FLOOR: ["Ground Floor", "First Floor"],
     LookupCategory.SECTION: ["General", "Ladies", "Gents"],
     LookupCategory.WEIGHT_RANGE: ["0-10 g", "10-50 g", "50-100 g", "100 g +"],
