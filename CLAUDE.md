@@ -45,8 +45,9 @@ backend/app/core/        config, database, security (JWT), exceptions (error env
 backend/app/common/      money rounding, row locking, list-query engine, reference validation, UTC type
 backend/app/auth|rbac|audit/   login/refresh/me, roles+permissions, audit log
 backend/app/modules/<m>/ models.py · schemas.py · service.py · router.py  (purchases also: pricing.py, lifecycle.py)
-backend/alembic/versions/      migrations (single head: c4e7a1d9b2f6, Repair orders and Tray Number, 2026-12-22, after
-                               b3f9d1e7c5a2, the merge on the integration branch and master that joins
+backend/alembic/versions/      migrations (single head on feature/whatsapp-integration: e5a2c8f1d7b3, WhatsApp,
+                               2026-12-22, after c4e7a1d9b2f6, Repair orders and Tray Number, the head of the
+                               integration branch and master, which follows the merge b3f9d1e7c5a2 joining
                                Product Orders a8d3f6c1e9b5 and Coupon Code d4b8f1c6a3e9; the owner's
                                database: c4e7a1d9b2f6, migrated 2026-12-22)
 frontend/src/core/       API client (JWT refresh), auth context, money helpers
@@ -137,6 +138,7 @@ Workflow details: [docs/DEVELOPMENT_WORKFLOW.md](docs/DEVELOPMENT_WORKFLOW.md).
 | Product Orders (advances, order tagging, delivery) | [PRODUCT_ORDERS](docs/PRODUCT_ORDERS.md), SALES_MODULE |
 | Tag Printing | [tag-printing/CURRENT_STATUS](docs/tag-printing/CURRENT_STATUS.md) |
 | Coupon Code | [COUPON_MODULE](docs/COUPON_MODULE.md) |
+| WhatsApp invoice sending | [WHATSAPP_MODULE](docs/WHATSAPP_MODULE.md), [WHATSAPP_SETUP](docs/WHATSAPP_SETUP.md) |
 | Rates, purity | BUSINESS_RULES §10 |
 | Permissions, validation, auth | BUSINESS_RULES §11, [ARCHITECTURE](docs/ARCHITECTURE.md) |
 | Migration or schema | [DATABASE_AND_MIGRATIONS](docs/DATABASE_AND_MIGRATIONS.md) |
