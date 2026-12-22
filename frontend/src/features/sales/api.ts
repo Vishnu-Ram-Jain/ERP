@@ -69,6 +69,8 @@ export interface SaleLine {
   purchase_value: string | null;
   markup: string | null;
   markup_pct: string | null;
+  /** Product Order bills: the final price of the piece, including GST. */
+  order_price?: string | null;
   delivered: boolean;
   delivered_at: string | null;
 }
@@ -189,6 +191,10 @@ export interface SaleDetail {
   payments: SalePayment[];
   events: SaleEvent[];
   dealer_settlements: DealerSettlement[];
+  /** The Product Order this bill delivers, and its advance applied here (received earlier). */
+  order_id?: number | null;
+  order_no?: string;
+  order_advance?: string;
 }
 
 /** An active Dealer Transaction allocation settling a dealer bill (Stage 5). */
@@ -229,6 +235,9 @@ export interface SaleRow {
   created_at: string;
   purchase_value: string | null;
   markup: string | null;
+  order_id?: number | null;
+  order_no?: string;
+  order_advance?: string;
 }
 
 export interface PagedSales {
@@ -421,6 +430,7 @@ export interface BalanceEntry {
   date: string;
   source_ref: string;
   sale_id: number | null;
+  order_id?: number | null;
   operation: string;
   operation_label: string;
   amount: string;
@@ -488,6 +498,9 @@ export interface EditPreview {
   /** ERP-DEV-070: pieces added and the Silver Rate they are priced at. */
   added?: { product_id: number; tag_number: string; item_name: string; pricing: string; line_rate: string | null; sale_value: string }[];
   silver_rate?: string | null;
+  /** A Product Order bill: its advance still applied after the edit. */
+  order_id?: number | null;
+  order_advance?: string;
   /** ERP-DEV-074: every line after the edit (its discount share and value). */
   lines?: { product_id: number; tag_number: string; sale_value: string; discount_amount: string; line_value: string; added: boolean }[];
 }
@@ -518,7 +531,7 @@ function useInvalidate() {
   return () => {
     // "customers" / "customer": their financials (No of Sales, Sales Value, ...) follow every bill.
     for (const key of ["sales", "sale", "sale-cancel-preview", "sale-edit-preview", "customer-balance", "customer-balance-history", "customers", "customer",
-      "inventory", "asset", "dealer-outstanding", "dealer-balance", "dashboard-summary"]) {
+      "inventory", "asset", "dealer-outstanding", "dealer-balance", "dashboard-summary", "orders", "order"]) {
       qc.invalidateQueries({ queryKey: [key] });
     }
   };
@@ -638,6 +651,8 @@ export interface Invoice {
   due_date: string | null;
   payment_status: string;
   delivery_status: string;
+  order_no?: string;
+  order_advance?: string;
 }
 
 export interface PrintableInvoice { invoice: Invoice; settings: PrintSettings; settings_version: number; has_logo: boolean }

@@ -86,7 +86,7 @@ export function SaleViewPage() {
       {cancelled && (
         <Alert type="error" showIcon style={{ marginBottom: 12 }}
           message={`Cancelled on ${when(s.cancelled_at)} by ${s.cancelled_by_name || "—"}`}
-          description={<>Reason: {s.cancel_reason}. Money paid: {s.cancel_settlement === "refund" ? "refunded" : s.cancel_settlement === "credit" ? "kept as credit" : "none"}. The pieces are back in stock.</>} />
+          description={<>Reason: {s.cancel_reason}. Money paid{Number(s.order_advance) > 0 ? " (with the order's advance)" : ""}: {s.cancel_settlement === "refund" ? "refunded" : s.cancel_settlement === "credit" ? "kept as credit" : "none"}. The pieces are back in stock.</>} />
       )}
 
       <Card size="small" style={{ marginBottom: 12 }}>
@@ -100,6 +100,7 @@ export function SaleViewPage() {
           <Descriptions.Item label="Supply">{s.supply === "inter" ? "Inter-state (IGST)" : "Intra-state (CGST + SGST)"}</Descriptions.Item>
           <Descriptions.Item label="B2B">{s.b2b ? `Yes — GSTIN ${s.buyer_gstin}` : "No"}</Descriptions.Item>
           <Descriptions.Item label="Silver Rate">{s.silver_rate ? `₹${fmtMoney(s.silver_rate)}/g` : "—"}</Descriptions.Item>
+          {s.order_id && <Descriptions.Item label="Product Order"><Link to={`/products/orders/${s.order_id}`}>{s.order_no}</Link></Descriptions.Item>}
           <Descriptions.Item label="Employee">{s.employee_name || "—"}</Descriptions.Item>
           <Descriptions.Item label="Billed By">{s.created_by_name} · {when(s.created_at)}</Descriptions.Item>
           {s.remark && <Descriptions.Item label="Remark">{s.remark}</Descriptions.Item>}
@@ -120,7 +121,8 @@ export function SaleViewPage() {
             { title: "Sale MC", align: "right", render: (_v, l) => (l.pricing === "calculated" ? fmtMoney(l.mc_value) : "—") },
             { title: "Sale Value", align: "right", render: (_v, l) => <div>{fmtMoney(l.sale_value)}<div style={{ fontSize: 11, color: "#94a3b8" }}>{l.pricing === "fixed" ? "Fixed price" : "Calculated"}</div></div> },
             { title: "Discount", align: "right", render: (_v, l) => (Number(l.discount_amount) ? <div>{fmtMoney(l.discount_amount)}<div style={{ fontSize: 11, color: "#94a3b8" }}>{l.discount_type === "bill" ? "Share of bill discount" : "Line discount"}</div></div> : "—") },
-            { title: "Amount", align: "right", render: (_v, l) => fmtMoney(l.line_value) },
+            { title: s.order_id ? "Amount (taxable)" : "Amount", align: "right", render: (_v, l) => fmtMoney(l.line_value) },
+            ...(s.order_id ? [{ title: "Final price (incl. GST)", align: "right" as const, render: (_v: unknown, l: SaleLine) => fmtMoney(l.order_price) }] : []),
             ...(s.cost_visible ? [
               { title: "Purchase Value", align: "right" as const, render: (_v: unknown, l: SaleLine) => (l.purchase_value == null ? "Not Available" : fmtMoney(l.purchase_value)) },
               { title: "Markup", align: "right" as const, render: (_v: unknown, l: SaleLine) => (l.markup == null ? "Not Available" : `${fmtMoney(l.markup)} (${l.markup_pct}%)`) },
@@ -202,6 +204,7 @@ export function SaleViewPage() {
               {Number(s.exchange_value) > 0 && <Descriptions.Item label="Less: Old silver">− ₹{fmtMoney(s.exchange_value)}</Descriptions.Item>}
               <Descriptions.Item label={<b>Net Payable</b>}><b>₹{fmtMoney(s.net_payable)}</b></Descriptions.Item>
               {Number(s.exchange_excess) > 0 && <Descriptions.Item label={s.excess_settlement === "cash" ? `Exchange excess (paid out, ${s.excess_payout_mode})` : "Exchange excess (credited)"}>₹{fmtMoney(s.exchange_excess)}</Descriptions.Item>}
+              {Number(s.order_advance) > 0 && <Descriptions.Item label={`Less: Advance (${s.order_no})`}>− ₹{fmtMoney(s.order_advance)}</Descriptions.Item>}
               <Descriptions.Item label="Paid">₹{fmtMoney(s.amount_paid)}</Descriptions.Item>
               {Number(s.credit_used) > 0 && <Descriptions.Item label="Customer credit used">₹{fmtMoney(s.credit_used)}</Descriptions.Item>}
               {Number(s.dealer_settled) > 0 && <Descriptions.Item label="Settled by Dealer Transactions">₹{fmtMoney(s.dealer_settled)}</Descriptions.Item>}
@@ -288,12 +291,13 @@ function CancelDialog({ sale, onClose }: { sale: SaleDetail; onClose: () => void
           <Table size="small" rowKey="product_id" pagination={false} dataSource={p.pieces} style={{ marginBottom: 8 }}
             columns={[{ title: "Tag", dataIndex: "tag_number" }, { title: "Item", dataIndex: "item_name" },
               { title: "Delivered", render: (_v, x) => (x.delivered ? <Tag color="orange">Delivered</Tag> : <Tag>In shop</Tag>) }]} />
+          {sale.order_id && <Alert style={{ marginBottom: 8 }} type="info" showIcon message={`Order ${sale.order_no} stays Delivered, marked "Bill cancelled". Its pieces go back to normal stock and can be sold to anyone.`} />}
           {p.any_delivered && <Checkbox checked={itemsBack} onChange={(e) => setItemsBack(e.target.checked)}>Every delivered item is physically back in the shop</Checkbox>}
           {hasExchange && <div><Checkbox checked={silverBack} onChange={(e) => setSilverBack(e.target.checked)}>The old silver taken in ({p.exchange.length} row(s)) is returned to the party</Checkbox></div>}
           {paidOut > 0 && <div><Checkbox checked={payoutBack} onChange={(e) => setPayoutBack(e.target.checked)}>The ₹{fmtMoney(p.excess_paid_out)} paid out for the exchange excess ({p.excess_payout_mode}) is paid back to the shop</Checkbox></div>}
           {p.needs_settlement && (
             <div style={{ marginTop: 12 }}>
-              <b>Money paid: ₹{fmtMoney(p.money_paid)}</b> ({p.paid_by_mode.map((m) => `${m.mode} ₹${fmtMoney(m.amount)}`).join(", ")})
+              <b>Money paid{Number(sale.order_advance) > 0 ? ", with the order's advance" : ""}: ₹{fmtMoney(p.money_paid)}</b> ({p.paid_by_mode.map((m) => `${m.mode} ₹${fmtMoney(m.amount)}`).join(", ")})
               <div><Radio.Group value={settlement} onChange={(e) => setSettlement(e.target.value)}>
                 <Radio value="refund">Refund it now</Radio>
                 <Radio value="credit">Keep it as the {p.party_type}'s credit</Radio>
@@ -470,15 +474,16 @@ function EditDialog({ sale, onClose }: { sale: SaleDetail; onClose: () => void }
       <Typography.Paragraph type="secondary" style={{ marginBottom: 8 }}>
         Items taken off go back to stock unchanged. The remaining items keep their saved prices; items added are priced at
         the Silver Rate below (default: today's 99.9 rate). The bill keeps its number, header Silver Rate, GST rates and
-        exchange; a bill discount is shared again over the lines. To change the party, cancel the bill and make a new one.
+        exchange; a bill discount is shared again over the lines. {sale.order_id && <b>This bill delivers order {sale.order_no}: its pieces
+        keep their final prices, and no other piece can be added. </b>}To change the party, cancel the bill and make a new one.
       </Typography.Paragraph>
       <Space wrap style={{ marginBottom: 8 }}>
         <span>Employee: <Select showSearch style={{ width: 220 }} placeholder="Employee" value={employeeId ?? undefined} optionFilterProp="label"
           onChange={(v) => setEmployeeId(v)} options={[
             ...(sale.employee_id && !(ctx.data?.employees ?? []).some((e) => e.id === sale.employee_id) ? [{ value: sale.employee_id, label: sale.employee_name ?? "" }] : []),
             ...(ctx.data?.employees ?? []).map((e) => ({ value: e.id, label: `${e.name} (${e.code})` }))]} /></span>
-        <Input.Search style={{ width: 280 }} placeholder="Add item: Tag Number" enterButton="Add" loading={scanning}
-          value={scan} onChange={(e) => setScan(e.target.value)} onSearch={addTag} />
+        {!sale.order_id && <Input.Search style={{ width: 280 }} placeholder="Add item: Tag Number" enterButton="Add" loading={scanning}
+          value={scan} onChange={(e) => setScan(e.target.value)} onSearch={addTag} />}
         {added.length > 0 && <span>Silver Rate (99.9, ₹/g) for added items: <Input style={{ width: 110 }} value={silverRate}
           placeholder={ctx.data && !ctx.data.silver_rate ? "No rate today" : ""} onChange={(e) => setRate(e.target.value)} /></span>}
       </Space>
@@ -516,7 +521,7 @@ function EditDialog({ sale, onClose }: { sale: SaleDetail; onClose: () => void }
       )}
       {p?.removed_delivered && <Checkbox checked={itemsBack} onChange={(e) => setItemsBack(e.target.checked)}>Every delivered item taken off is physically back in the shop</Checkbox>}
 
-      <div style={{ marginTop: 12 }}>
+      {!sale.order_id && <div style={{ marginTop: 12 }}>
         <b>Discount: </b>
         {lineBill ? <Typography.Text type="secondary">line discounts — each remaining line keeps its discount.</Typography.Text> : (
           <Space wrap>
@@ -527,7 +532,7 @@ function EditDialog({ sale, onClose }: { sale: SaleDetail; onClose: () => void }
             {mode === "final" && p && !p.error && <Typography.Text type="secondary">at most ₹{fmtMoney(p.max_final_amount)}</Typography.Text>}
           </Space>
         )}
-      </div>
+      </div>}
       {p?.error && <Alert style={{ marginTop: 8 }} type="warning" showIcon message={p.error} />}
 
       {p && !p.error && (
@@ -538,6 +543,7 @@ function EditDialog({ sale, onClose }: { sale: SaleDetail; onClose: () => void }
           {row(sale.supply === "inter" ? "IGST" : "CGST + SGST", null, formatPaise(paise(p.cgst) + paise(p.sgst) + paise(p.igst)))}
           {row("Bill Total", p.old_bill_total, p.bill_total)}
           {row("Net Payable", p.old_net_payable, p.net_payable)}
+          {Number(sale.order_advance) > 0 && row("Advance used", sale.order_advance ?? null, p.order_advance)}
           {row("Due", p.old_amount_due, p.amount_due)}
           {Number(p.exchange_excess) > 0 && row("Exchange excess", sale.exchange_excess, p.exchange_excess)}
         </Descriptions>

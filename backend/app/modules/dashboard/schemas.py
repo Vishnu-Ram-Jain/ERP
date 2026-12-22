@@ -112,6 +112,9 @@ class SalesSummary(BaseModel):
     refunded: Decimal              # money refunded in the period
     net_received: Decimal          # received - refunded
     dealer_txn_received: Decimal = Decimal("0")   # part of received: Dealer Transaction money on sale bills
+    # Part of received: Product Order advances (money held for orders, not sales). Order advances
+    # refunded are part of refunded.
+    order_advances: Decimal = Decimal("0")
     by_product: list[ProductRow]
 
 
@@ -166,8 +169,8 @@ class PaymentsByMode(BaseModel):
     money moved. Customer Balance, old silver exchange (its value and any excess paid out,
     reported on the Exchange card) and metal are not money and are never counted.
 
-    * ``sales`` (sale:read): ``sale_payments`` on any bill by event date: received = payments,
-      paid = refunds. The total received + ``SalesSummary.dealer_txn_received`` equals
+    * ``sales`` (sale:read): ``sale_payments`` on any bill by event date, and Product Order
+      advances by the date they moved: received = payments, paid = refunds. The total received + ``SalesSummary.dealer_txn_received`` equals
       ``SalesSummary.received``, and the total paid equals ``SalesSummary.refunded``.
     * ``dealer_transactions`` (dealer_transaction:read): the money rows of every active Dealer
       Transaction (current version) by transaction date: received = Receive, paid = Pay. Money

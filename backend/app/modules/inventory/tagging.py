@@ -57,12 +57,14 @@ from app.modules.inventory.schemas import (
     ReceiptStatus,
     ReceiptSuggestion,
     TaggedItemOut,
+    TagOrderOut,
     TagRequest,
     TagRequestStatus,
     TagResult,
 )
 from app.modules.lookups.models import LookupCategory, LookupItem
 from app.modules.metal_rates.models import Purity
+from app.modules.orders import reservations
 from app.modules.product_categories.models import ProductCategory
 from app.modules.product_sections.models import ProductSection
 from app.modules.product_subcategories.models import ProductSubcategory
@@ -362,7 +364,10 @@ def validate_idempotency_key(key: str | None) -> str:
 
 def request_hash(req: TagRequest) -> str:
     """Canonical fingerprint of a tagging request (declared fields only)."""
-    canonical = json.dumps(req.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
+    data = req.model_dump(mode="json")
+    if data.get("order_item_id") is None:
+        data.pop("order_item_id", None)      # requests without an order hash as they always did
+    canonical = json.dumps(data, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
@@ -558,6 +563,12 @@ async def _tag_items(
         # GM-012: then the gross weight, on the same recount under the same lock.
         check_weight_available(line, already_g, req.items)
 
+    # For a Product Order: lock it (purchase -> order) and check it still needs these pieces.
+    order = order_item = None
+    if req.order_item_id is not None:
+        order = await reservations.locked(session, await reservations.order_of_item(session, req.order_item_id))
+        order_item = await reservations.check_taggable(session, order, req.order_item_id, count)
+
     # Each piece's own Category / Subcategory / Section, checked before anything is written
     # (Phase 3, item 10). A Piece line has no per-piece rows: one choice for its pieces.
     if by_piece:
@@ -594,7 +605,7 @@ async def _tag_items(
             actor_user_id, branch_id,
         )
         return await _finish(session, purchase, line, created, already, already_g, _ZERO,
-                             [], actor_user_id, record)
+                             [], actor_user_id, record, order, order_item)
 
     purity_row = await _purity_for_line(session, purchase, line)
     pv = Decimal(purity_row.value)
@@ -658,7 +669,7 @@ async def _tag_items(
 
     # The weight limit was enforced before anything was written (check_weight_available).
     return await _finish(session, purchase, line, created, already, already_g, new_g,
-                         [], actor_user_id, record)
+                         [], actor_user_id, record, order, order_item)
 
 
 async def _tag_piece_line(
@@ -708,7 +719,7 @@ def _sale_rate(item) -> Decimal:
 async def _finish(
     session: AsyncSession, purchase: Purchase, line: PurchaseItem, created: list[Product],
     already: int, already_g: Decimal, new_g: Decimal, warnings: list[str], actor_user_id: int,
-    record: TagRequestRecord,
+    record: TagRequestRecord, order=None, order_item=None,
 ) -> TagResult:
     # Purchase Value of the new pieces (earlier pieces come first, so they keep theirs).
     await costing.recalc_line(session, line, actor=actor_user_id, action="purchase_value_recalc",
@@ -720,6 +731,16 @@ async def _finish(
         line=updated_line,
         warnings=warnings,
     )
+    if order is not None:
+        # Reserved for the order in the same transaction; its cost and payment are the purchase's.
+        await reservations.claim(session, order, order_item, created, reservations.SRC_PURCHASE, actor_user_id)
+        await reservations.refresh_status(session, order)
+        have = (await reservations.reserved_counts(session, order.id)).get(order_item.id, 0)
+        result.order = TagOrderOut(order_id=order.id, order_no=order.order_no, order_item_id=order_item.id,
+                                   order_status=order.status, reserved_qty=have, qty=order_item.qty)
+        await reservations.add_event(session, order, "tagged", actor_user_id, details={
+            "item": order_item.label, "tags": [p.tag_number for p in created], "source": reservations.SRC_PURCHASE,
+            "receipt_no": purchase.receipt_no, "order_status": order.status})
     record.response = result.model_dump(mode="json")
     await record_audit(
         session, actor_user_id=actor_user_id, action="tag",

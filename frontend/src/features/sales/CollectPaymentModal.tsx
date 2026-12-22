@@ -27,7 +27,7 @@ export function CollectPaymentModal({ saleId, open, onClose }: { saleId: number;
   const problems = s ? collectionProblems(rows, outstanding) : [];
   const total = rows.reduce((t, r) => t + (paise(r.amount) > 0 ? paise(r.amount) : 0), 0);
   const undelivered = (s?.items ?? []).filter((i) => i.is_active && !i.delivered);
-  const settled = s ? paise(s.amount_paid) + paise(s.credit_used) : 0;
+  const settled = s ? paise(s.amount_paid) + paise(s.credit_used) + paise(s.order_advance ?? "0") : 0;
   const set = (i: number, patch: Partial<PaymentRow>) => setRows((rs) => rs.map((r, n) => (n === i ? { ...r, ...patch } : r)));
 
   async function submit() {
@@ -54,7 +54,7 @@ export function CollectPaymentModal({ saleId, open, onClose }: { saleId: number;
             <Descriptions.Item label="Net Payable">₹{fmtMoney(s.net_payable)}</Descriptions.Item>
             <Descriptions.Item label="Settled so far">
               ₹{formatPaise(settled)}
-              <div style={{ fontSize: 12, color: "#64748b" }}>money ₹{fmtMoney(s.amount_paid)}{paise(s.credit_used) > 0 ? ` · Customer Balance ₹${fmtMoney(s.credit_used)}` : ""}</div>
+              <div style={{ fontSize: 12, color: "#64748b" }}>money ₹{fmtMoney(s.amount_paid)}{Number(s.order_advance) > 0 ? ` · order advance ₹${fmtMoney(s.order_advance)}` : ""}{paise(s.credit_used) > 0 ? ` · Customer Balance ₹${fmtMoney(s.credit_used)}` : ""}</div>
             </Descriptions.Item>
             <Descriptions.Item label="Outstanding" span={2}><b>₹{fmtMoney(s.amount_due)}</b></Descriptions.Item>
           </Descriptions>

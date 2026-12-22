@@ -139,7 +139,11 @@ export function InventoryListPage() {
       ),
     },
     { key: "stock_status", title: "Stock Status", defaultHidden: true, render: (r) => STOCK_STATUS[r.status] ?? r.status, exportValue: (r) => STOCK_STATUS[r.status] ?? r.status },
-    { key: "receipt_number", title: "Purchase ID", render: (r) => r.receipt_number || "—", exportValue: (r) => r.receipt_number },
+    { key: "receipt_number", title: "Purchase ID", render: (r) => (r.source_order && can("order:read") ? <Link to={`/products/orders/${r.source_order.id}`}>{r.receipt_number}</Link> : r.receipt_number || "—"), exportValue: (r) => r.receipt_number },
+    {
+      key: "linked_order", title: "Order", exportValue: (r) => r.linked_order?.order_no ?? "",
+      render: (r) => (r.linked_order ? <Space size={4}>{can("order:read") ? <Link to={`/products/orders/${r.linked_order.id}`}>{r.linked_order.order_no}</Link> : r.linked_order.order_no}{r.linked_order.reserved && <Tag color="gold">Reserved</Tag>}</Space> : "—"),
+    },
     { key: "transaction_type", title: "Txn Type", render: (r) => txn(r), exportValue: (r) => r.transaction_type ?? "" },
     { key: "age_days", title: "Age(D)", dataIndex: "age_days", width: 70, excel: { kind: "int" } },
     { key: "name", title: "Product Name", sorter: true, dataIndex: "name", width: 180 },

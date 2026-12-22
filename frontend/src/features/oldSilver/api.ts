@@ -125,6 +125,12 @@ export function useBatches(kind: "melting" | "receipt", page: number, pageSize: 
   });
 }
 
+/** The Old Silver Receipt with exactly this ID, for the Tagging screen's search. */
+export async function findOldSilverReceipt(no: string): Promise<number | null> {
+  const { data } = await api.get<{ items: Batch[] }>("/old-silver/batches", { params: { kind: "receipt", search: no, page_size: 20 } });
+  return data.items.find((b) => b.batch_no.toUpperCase() === no.toUpperCase())?.id ?? null;
+}
+
 export function useBatch(id: number | null) {
   return useQuery({
     queryKey: ["old-silver-batch", id],

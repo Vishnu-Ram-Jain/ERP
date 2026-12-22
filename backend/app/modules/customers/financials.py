@@ -5,7 +5,8 @@
 * Sales Value     the sum of their Bill Totals;
 * Last Purchase   the bill date of the latest active bill;
 * Txn Value       money received less money given back: payments (not Customer Balance)
-                  - refunds - exchange excess paid out + payouts paid back, over every bill;
+                  - refunds - exchange excess paid out + payouts paid back, over every bill,
+                  plus Product Order advances received less refunded;
 * Credit Value    the customer's balance when the shop owes them (> 0), else 0;
 * Debit Value     what the customer owes (balance < 0, shown positive), else 0;
 * Last Visit      not recorded yet (no Visits module): empty.
@@ -22,6 +23,7 @@ _ZERO = Decimal("0")
 
 
 async def financials(session: AsyncSession, customer_ids: list[int]) -> dict[int, dict]:
+    from app.modules.orders.models import K_ADVANCE, ProductOrder, ProductOrderPayment
     from app.modules.sales.models import (
         ACTIVE,
         K_PAID_BACK,
@@ -53,6 +55,12 @@ async def financials(session: AsyncSession, customer_ids: list[int]) -> dict[int
             .where(Sale.customer_id.in_(ids), Sale.is_deleted.is_(False), SalePayment.mode != CUSTOMER_BALANCE)
             .group_by(Sale.customer_id))).all():
         out[cid]["txn_value"] = money(txn)
+    held = case((ProductOrderPayment.kind == K_ADVANCE, ProductOrderPayment.amount), else_=-ProductOrderPayment.amount)
+    for cid, adv in (await session.execute(
+            select(ProductOrder.customer_id, func.coalesce(func.sum(held), 0))
+            .join(ProductOrderPayment, ProductOrderPayment.order_id == ProductOrder.id)
+            .where(ProductOrder.customer_id.in_(ids)).group_by(ProductOrder.customer_id))).all():
+        out[cid]["txn_value"] = money(out[cid]["txn_value"] + adv)
     for cid, bal in (await session.execute(
             select(CustomerLedgerEntry.customer_id, func.coalesce(func.sum(CustomerLedgerEntry.amount), 0))
             .where(CustomerLedgerEntry.customer_id.in_(ids))
@@ -66,6 +74,7 @@ async def financials(session: AsyncSession, customer_ids: list[int]) -> dict[int
 def sort_expressions(customer_id) -> dict:
     """The same figures as ``financials`` as correlated sub-queries, so the Customer List can sort by
     them (owner 2026-12-20). Same rules: active bills; payments other than Customer Balance; the ledger."""
+    from app.modules.orders.models import K_ADVANCE, ProductOrder, ProductOrderPayment
     from app.modules.sales.models import ACTIVE, K_PAID_BACK, K_PAYMENT, K_PAYOUT, K_REFUND, Sale, SalePayment
     from app.modules.sales.service import CUSTOMER_BALANCE
 
@@ -73,6 +82,10 @@ def sort_expressions(customer_id) -> dict:
     signed = case((SalePayment.kind == K_PAYMENT, SalePayment.amount),
                   (SalePayment.kind == K_PAID_BACK, SalePayment.amount),
                   (SalePayment.kind.in_([K_REFUND, K_PAYOUT]), -SalePayment.amount), else_=0)
+    held = case((ProductOrderPayment.kind == K_ADVANCE, ProductOrderPayment.amount), else_=-ProductOrderPayment.amount)
+    advances = (select(func.coalesce(func.sum(held), 0)).select_from(ProductOrder)
+                .join(ProductOrderPayment, ProductOrderPayment.order_id == ProductOrder.id)
+                .where(ProductOrder.customer_id == customer_id).scalar_subquery())
     balance = (select(func.coalesce(func.sum(CustomerLedgerEntry.amount), 0))
                .where(CustomerLedgerEntry.customer_id == customer_id).scalar_subquery())
     return {
@@ -82,7 +95,7 @@ def sort_expressions(customer_id) -> dict:
         "txn_value": (select(func.coalesce(func.sum(signed), 0)).select_from(Sale)
                       .join(SalePayment, SalePayment.sale_id == Sale.id)
                       .where(Sale.customer_id == customer_id, Sale.is_deleted.is_(False),
-                             SalePayment.mode != CUSTOMER_BALANCE).scalar_subquery()),
+                             SalePayment.mode != CUSTOMER_BALANCE).scalar_subquery()) + advances,
         "credit_value": case((balance > 0, balance), else_=0),
         "debit_value": case((balance < 0, -balance), else_=0),
     }

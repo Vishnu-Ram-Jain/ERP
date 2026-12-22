@@ -63,6 +63,7 @@ from app.modules.dealers.models import Dealer
 from app.modules.inventory import costing
 from app.modules.inventory.models import Product
 from app.modules.inventory.service import STATUS_IN_STOCK, STATUS_RETURNED
+from app.modules.orders import reservations
 from app.modules.purchase_returns import lots, queries
 from app.modules.purchase_returns.models import (
     ACTIVE,
@@ -292,6 +293,14 @@ async def plan_block(session: AsyncSession, block, *, dealer: Dealer, errors: di
                 errors[name] = (f"Tag {tag} was retagged from exchange old silver (Old Silver Receipt "
                                 f"{p.receipt_number}); it has no dealer and cannot be returned.")
                 continue
+            if p.order_item_id is not None:
+                errors[name] = (f"Tag {tag} was acquired directly for Product Order {p.receipt_number}; it has no "
+                                "purchase and cannot be returned.")
+                continue
+            held = (await reservations.reserved_for(session, [p.id])).get(p.id)
+            if held is not None:
+                errors[name] = reservations.reserved_message(tag, held[1])
+                continue
             line = lines.get(p.purchase_item_id) if p.purchase_item_id else None
             if line is None:
                 errors[name] = (f"Tag {tag} was entered directly (Non-Tag Entry) and has no purchase; it cannot be "
@@ -510,6 +519,8 @@ async def _set_status(session: AsyncSession, product_ids, frm: str, to: str, *, 
     if res.rowcount != len(ids):
         raise ConflictError("Some pieces changed while the return was being saved (sold, edited or returned at the "
                             "same moment). Nothing was saved: reload and try again.")
+    if to == STATUS_RETURNED:
+        await reservations.refuse_reserved(session, ids)
     tags = dict((await session.execute(select(Product.id, Product.tag_number).where(Product.id.in_(ids)))).all())
     for pid in ids:
         await record_audit(session, actor_user_id=actor, action="returned" if to == STATUS_RETURNED else
@@ -956,6 +967,12 @@ async def piece_for_tag(session: AsyncSession, tag: str) -> PieceOut:
     if p.old_silver_line_id is not None:
         raise ValidationError(f"Tag {p.tag_number} was retagged from exchange old silver (Old Silver Receipt "
                               f"{p.receipt_number}); it has no dealer and cannot be returned.")
+    if p.order_item_id is not None:
+        raise ValidationError(f"Tag {p.tag_number} was acquired directly for Product Order {p.receipt_number}; it has "
+                              "no purchase and cannot be returned.")
+    held = (await reservations.reserved_for(session, [p.id])).get(p.id)
+    if held is not None:
+        raise ValidationError(reservations.reserved_message(p.tag_number, held[1]))
     if not p.purchase_item_id:
         raise ValidationError(f"Tag {p.tag_number} was entered directly (Non-Tag Entry) and has no purchase; it cannot "
                               "be returned to a dealer.")

@@ -14,6 +14,10 @@ record (one row per payment, nothing derived):
 * Cash and Carry purchases (``purchase_payments`` of posted purchases, by the transaction date):
   money out. Credit purchases are paid through Dealer Transactions only, so nothing is counted
   twice.
+* Product Orders (2026-12-21): advances received (money in) and advances refunded (money out), by
+  the date they moved. An advance applied to the delivery bill is not a movement on that day.
+* Order acquisitions: what was paid, with the tagging, for pieces bought directly for an order
+  (money out; an undone entry counts nothing). It is cost, so only for ``sale:view_cost``.
 * Expenses (payments of the **current version** of active expenses, by the expense date): money
   out.
 
@@ -39,6 +43,10 @@ from app.modules.dealer_transactions.models import DealerTransaction, DealerTran
 from app.modules.dealers.models import Dealer
 from app.modules.expenses.models import ACTIVE as EXP_ACTIVE
 from app.modules.expenses.models import Expense, ExpensePayment
+from app.modules.orders.models import (
+    ACQ_ACTIVE, K_ADVANCE, ProductOrder, ProductOrderAcquisition, ProductOrderAcquisitionPayment, ProductOrderEvent,
+    ProductOrderPayment,
+)
 from app.modules.purchases.models import STATUS_POSTED, Purchase, PurchasePayment
 from app.modules.purchases.pricing import CASH_AND_CARRY
 from app.rbac.models import User
@@ -54,12 +62,16 @@ SALE = "sale"
 DEALER_TXN = "dealer_transaction"
 PURCHASE = "purchase"
 EXPENSE = "expense"
+ORDER = "order"
+ORDER_COST = "order_cost"
 # source -> (label, the permission that shows it)
 SOURCES = {
     SALE: ("Sales", "sale:read"),
     DEALER_TXN: ("Dealer Transactions", "dealer_transaction:read"),
     PURCHASE: ("Cash and Carry purchases", "purchase:read"),
     EXPENSE: ("Expenses", "expense:read"),
+    ORDER: ("Order advances", "order:read"),
+    ORDER_COST: ("Order acquisitions", "sale:view_cost"),
 }
 
 NOTES = [
@@ -71,6 +83,9 @@ NOTES = [
     "inside a settlement, are excluded. Credit purchases are paid through Dealer Transactions only.",
     "Cancelled Dealer Transactions and expenses, and the earlier versions of amended ones, count nothing. A sale "
     "refund is shown as money out on the day it was paid.",
+    "Order advances are money received for a Product Order, not sales; the delivery bill shows only what was paid at "
+    "delivery. Order acquisitions are what was paid for pieces bought directly for an order; they are neither expenses "
+    "nor purchases, and are listed once, against the Order ID.",
     "This is not a cash book: there is no opening cash or bank balance, so no closing cash-on-hand or bank balance "
     "is shown. The Cash filter shows the cash movement only.",
 ]
@@ -146,7 +161,33 @@ def _expense_rows(p: Period):
         .where(E.status == EXP_ACTIVE, E.expense_date >= p.date_from, E.expense_date <= p.date_to))
 
 
-_BUILDERS = {SALE: _sale_rows, DEALER_TXN: _dealer_rows, PURCHASE: _purchase_rows, EXPENSE: _expense_rows}
+def _order_rows(p: Period):
+    O, E, P = ProductOrder, ProductOrderEvent, ProductOrderPayment
+    got = P.kind == K_ADVANCE
+    return (select(
+        E.event_date.label("day"), literal(ORDER).label("source"),
+        case((got, literal("Order advance")), else_=literal("Order advance refund")).label("txn_type"),
+        O.order_no.label("doc_no"), O.id.label("doc_id"), O.customer_name.label("party"), P.mode.label("mode"),
+        P.reference.label("reference"), case((got, P.amount), else_=0).label("money_in"),
+        case((got, 0), else_=P.amount).label("money_out"), E.created_by.label("user_id"), O.status.label("status"),
+        E.created_at.label("created_at"), (literal("o") + cast(P.id, String)).label("key"))
+        .join(E, P.event_id == E.id).join(O, P.order_id == O.id)
+        .where(E.event_date >= p.date_from, E.event_date <= p.date_to))
+
+
+def _order_cost_rows(p: Period):
+    O, A, AP = ProductOrder, ProductOrderAcquisition, ProductOrderAcquisitionPayment
+    return (select(
+        A.acquired_on.label("day"), literal(ORDER_COST).label("source"), literal("Order acquisition").label("txn_type"),
+        O.order_no.label("doc_no"), O.id.label("doc_id"), A.paid_to.label("party"), AP.mode.label("mode"),
+        AP.reference.label("reference"), literal(0).label("money_in"), AP.amount.label("money_out"),
+        A.created_by.label("user_id"), A.status.label("status"), A.created_at.label("created_at"),
+        (literal("a") + cast(AP.id, String)).label("key"))
+        .join(A, AP.acquisition_id == A.id).join(O, A.order_id == O.id)
+        .where(A.status == ACQ_ACTIVE, A.acquired_on >= p.date_from, A.acquired_on <= p.date_to))
+
+
+_BUILDERS = {ORDER: _order_rows, ORDER_COST: _order_cost_rows, SALE: _sale_rows, DEALER_TXN: _dealer_rows, PURCHASE: _purchase_rows, EXPENSE: _expense_rows}
 
 
 def _union(p: Period, sources: list[str]):

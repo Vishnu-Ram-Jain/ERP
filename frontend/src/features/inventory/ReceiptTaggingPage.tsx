@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import {
   Alert, App, Button, Card, Col, Dropdown, Empty, InputNumber, Modal, Row,
   Select, Space, Table, Tag, Tooltip, Typography,
 } from "antd";
 import {
-  DeleteOutlined, DownOutlined, EyeOutlined, PlusOutlined, PrinterOutlined, RedoOutlined, SaveOutlined, SearchOutlined, TagsOutlined,
+  ArrowLeftOutlined, DeleteOutlined, DownOutlined, EyeOutlined, PlusOutlined, PrinterOutlined, RedoOutlined, SearchOutlined, TagsOutlined,
 } from "@ant-design/icons";
 import { useAskToPrint } from "@/features/tagPrint/askToPrint";
 import dayjs from "dayjs";
@@ -13,7 +13,7 @@ import { errorMessage } from "@/core/api";
 import { useAuth } from "@/core/auth";
 import { BRAND } from "@/theme";
 import { useLookup, LOOKUP } from "@/features/lookups/api";
-import { useCategoryOptions, usePurities, useSections, useSubcategoryOptions } from "@/features/products/api";
+import { usePurities, useSections, useSubcategoryOptions } from "@/features/products/api";
 import {
   fetchTagRequestStatus, newIdempotencyKey, suggestTaggablePurchases, useReceiptStatus, useTagItems,
   type ReceiptLine, type ReceiptStatus, type TagResult,
@@ -22,9 +22,14 @@ import {
   acknowledgeConflict, acknowledgeIncompatible, listPending, resolveByStatus, runTagOperation, usableStorage,
   type IncompatibleAck, type PendingTagOperation, type TagPayload,
 } from "./tagOperations";
+import { PendingTagAlerts, PieceClassSelect, describeOp, num, tagModalFooter, wt } from "./tagModalParts";
 import { checkTagQuantity } from "./tagQuantity";
-import { checkMultiTag, classProblem, saleMcProblem, subcategoriesFor, withCategory, type PieceClass } from "./tagRows";
+import { checkMultiTag, classProblem, saleMcProblem, type PieceClass } from "./tagRows";
 import { TypeAheadInput } from "@/components/TypeAheadInput";
+import { fetchOrderTagStatus, sendOrderTag, suggestOrders, useInvalidateOrders, useOrderByNumber } from "@/features/orders/api";
+import { isOldSilverReceiptNo, isOrderNo, itemText, looksLikeOrderNo } from "@/features/orders/orderRules";
+import { OrderTagging } from "@/features/orders/OrderTagging";
+import { findOldSilverReceipt } from "@/features/oldSilver/api";
 import { checkTagWeight } from "./tagWeight";
 import { SALE_RATE_HELP, allocatePurchaseValue, purchaseValueText } from "./purchaseValue";
 import { SALE_MC_TYPES, SALE_WASTAGE_TYPES, defaultSaleWastage, purchaseCharges } from "./pieceCharges";
@@ -44,26 +49,10 @@ const STORAGE_UNAVAILABLE =
   + "dropped connection could not be recovered safely. Allow site data for this app (or leave "
   + "private browsing) and reload the page.";
 
-/** Why a stored entry cannot be used (shown to the employee). */
-const INCOMPATIBLE_TEXT: Record<string, string> = {
-  unsupported_version: "it was saved by a different version of this app",
-  fingerprint_mismatch: "its saved request no longer matches its own check value",
-  corrupt: "its saved data is damaged",
-  unidentified: "its saved data cannot be attributed to a purchase line",
-};
-
-/** Short description of what an operation tags (for the recovery prompts). */
-const describeOp = (op: PendingTagOperation) => {
-  if (op.incompatible) return "a saved tagging request that cannot be read";
-  const p = op.payload as { quantity?: number; items?: { gross_wt?: string }[] };
-  if (typeof p.quantity === "number") return `${p.quantity} piece(s)`;
-  const items = p.items ?? [];
-  return `${items.length} piece(s), ${wt(items.reduce((s, i) => s + num(i.gross_wt), 0))} g`;
-};
-
-const wt = (v: string | number) => Number(v).toFixed(3);
-const num = (v: unknown) => Number(v ?? 0) || 0;
 const money = (v: string | number) => Number(v).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+/** Suggestions of the source field: orders for the start of an Order ID, else purchases with pieces to tag. */
+const suggestSources = (q: string, signal: AbortSignal) => (looksLikeOrderNo(q) ? suggestOrders(q, signal) : suggestTaggablePurchases(q, signal));
 
 /* Blue = Total purchased · Green = Tagged / entered · Red = Pending */
 const C = { total: "#1e5aa8", tagged: BRAND.primary, pending: "#b4433b", returned: "#b45309" };
@@ -167,7 +156,6 @@ function TagModal({ line, mode, status, pendingOp, running, onRun, onAcknowledge
   const { data: purities } = usePurities();
   const { data: sections } = useSections();
   const { data: inwardTypes } = useLookup(LOOKUP.inwardType);
-  const { data: categories } = useCategoryOptions();
   const { data: subcategoryData } = useSubcategoryOptions();
   const subs = subcategoryData ?? [];
 
@@ -317,22 +305,8 @@ function TagModal({ line, mode, status, pendingOp, running, onRun, onAcknowledge
   }
 
   // Category / Subcategory / Section pickers of one piece (or of the Multi-tag row).
-  const classPicker = (cls: PieceClass, onChange: (c: PieceClass) => void, part: keyof PieceClass, width: number | string = 140) => {
-    const common = { showSearch: true, optionFilterProp: "label", style: { width } };
-    if (part === "category_id") {
-      return <Select {...common} placeholder="Category" status={cls.category_id === null ? "error" : undefined}
-        value={cls.category_id ?? undefined} onChange={(v: number | undefined) => onChange(withCategory(cls, v ?? null, subs))}
-        options={(categories ?? []).map((c) => ({ value: c.id, label: c.name }))} />;
-    }
-    if (part === "subcategory_id") {
-      return <Select {...common} placeholder="Subcategory" status={cls.subcategory_id === null ? "error" : undefined}
-        value={cls.subcategory_id ?? undefined} onChange={(v: number | undefined) => onChange({ ...cls, subcategory_id: v ?? null })}
-        options={subcategoriesFor(subs, cls.category_id).map((x) => ({ value: x.id, label: x.name }))} />;
-    }
-    return <Select {...common} placeholder="Section" status={cls.section_id === null ? "error" : undefined}
-      value={cls.section_id ?? undefined} onChange={(v: number | undefined) => onChange({ ...cls, section_id: v ?? null })}
-      options={(sections ?? []).map((x) => ({ value: x.id, label: x.name }))} />;
-  };
+  const classPicker = (cls: PieceClass, onChange: (c: PieceClass) => void, part: keyof PieceClass, width: number | string = 140) =>
+    <PieceClassSelect cls={cls} onChange={onChange} part={part} width={width} />;
   const lbl = (t: string) => <label style={{ fontSize: 12, color: "#475569", display: "block" }}>{t}</label>;
   // A read-only purchase figure (grey: taken from the purchase, not typed).
   const ro = (v: ReactNode) => <span style={{ color: "#64748b" }}>{v}</span>;
@@ -382,43 +356,8 @@ function TagModal({ line, mode, status, pendingOp, running, onRun, onAcknowledge
 
   return (
     <Modal open={Boolean(line)} onCancel={onClose} width={mode === "multi" || byPiece ? 1040 : 1280} title={title} okText="Save"
-      footer={[
-        <Button key="cancel" onClick={onClose}>{pendingOp ? "Close" : "Cancel"}</Button>,
-        // Read-only recovery for an unresolved or unreadable request that has a usable key.
-        ...(pendingOp && !pendingOp.conflict && pendingOp.key && !(incompatibleAck && pendingOp.incompatible)
-          ? [<Button key="status" loading={running} onClick={() => onCheckStatus(pendingOp)}>Check status</Button>]
-          : []),
-        pendingOp?.incompatible
-          ? (incompatibleAck
-            ? <Button key="ack-incompatible" type="primary" loading={running} onClick={() => onAcknowledgeIncompatible(incompatibleAck)}>I have checked the counts — clear it</Button>
-            : null)
-          : pendingOp?.conflict
-            ? <Button key="ack" type="primary" loading={running} onClick={() => onAcknowledge(pendingOp)}>I have checked the counts — start a new tagging</Button>
-            : pendingOp
-              ? <Button key="retry" type="primary" danger icon={<RedoOutlined />} loading={running} onClick={save}>Retry the same tagging</Button>
-              : <Button key="save" type="primary" icon={<SaveOutlined />} loading={running} onClick={save}>Save & Tag</Button>,
-      ]}>
-      {line && pendingOp?.incompatible && (
-        <Alert type="error" showIcon style={{ marginBottom: 12 }}
-          message="A saved tagging request for this line cannot be used"
-          description={`This browser tab holds an unresolved tagging request for this line, but ${INCOMPATIBLE_TEXT[pendingOp.incompatible.reason] ?? "it cannot be read"}. It is kept unchanged and is never sent again, and this line stays blocked until it is resolved. ${pendingOp.key
-            ? (incompatibleAck
-              ? "The server confirms nothing is recorded for you under its request key on this line. Check the counts below, then clear it."
-              : "Use Check status: if it was saved, its result is shown and it is cleared; if not, you can clear it after checking the counts.")
-            : "It contains no usable request key, so its outcome cannot be checked here. The counts below come from the server; ask an administrator to confirm them before tagging this line in a new tab."}`} />
-      )}
-      {line && pendingOp?.conflict && (
-        <Alert type="error" showIcon style={{ marginBottom: 12 }}
-          message={`${pendingOp.conflict.source === "status_check" ? "Not saved" : "Request rejected"}: ${describeOp(pendingOp)} (sent ${dayjs(pendingOp.createdAt).format("DD-MM-YYYY HH:mm")})`}
-          description={pendingOp.conflict.source === "status_check"
-            ? "The server confirms that no tagging is recorded for you under this request's key on this line, so it was never saved. The Tagged and Pending counts below come from the server. Check them; if pieces still need tagging, start a new tagging (it gets a new request key)."
-            : "The server rejected this request because its request key belongs to a different tagging operation. The server confirms this request tagged nothing and that no tagging was ever recorded under its key for this line. The Tagged and Pending counts below come from the server. Check them; if pieces still need tagging, start a new tagging (it gets a new request key)."} />
-      )}
-      {line && pendingOp && !pendingOp.conflict && !pendingOp.incompatible && (
-        <Alert type="warning" showIcon style={{ marginBottom: 12 }}
-          message={`Unconfirmed tagging: ${describeOp(pendingOp)} (sent ${dayjs(pendingOp.createdAt).format("DD-MM-YYYY HH:mm")})`}
-          description="The server's answer to this request was not received, so it may or may not have been saved. Retry it unchanged: if it was saved you get its original tags and nothing is tagged twice; if not, it is tagged now. A different quantity or new pieces can be entered once it is resolved." />
-      )}
+      footer={tagModalFooter({ pendingOp, running, onAcknowledge, onCheckStatus, incompatibleAck, onAcknowledgeIncompatible, onClose }, save)}>
+      {line && <PendingTagAlerts pendingOp={pendingOp} incompatibleAck={incompatibleAck} />}
       {line && !pendingOp && (
         <>
           <Space size="large" wrap style={{ marginBottom: 12 }}>
@@ -567,8 +506,12 @@ function TagModal({ line, mode, status, pendingOp, running, onRun, onAcknowledge
 }
 
 /* -------- Add Product (receipt-based tagging) page -------- */
+/** The one tagging screen. The source is a Purchase ID, an Order ID (?order= from the order: filled in and locked)
+ *  or an Old Silver Receipt ID (opens that receipt's own retagging). */
 export function ReceiptTaggingPage() {
   const navigate = useNavigate();
+  const [params] = useSearchParams();
+  const lockedOrder = params.get("order");
   const { message } = App.useApp();
   const { user, can } = useAuth();
   // Tag printing (P5): the pieces tagged by the last confirmed tagging, offered for printing in
@@ -582,12 +525,25 @@ export function ReceiptTaggingPage() {
   };
   const canTagPrint = can("tag_print:print", "tag_print:reprint");
   const tag = useTagItems();
-  const [searchText, setSearchText] = useState("");
+  const [running, setRunning] = useState(false);
+  const [searchText, setSearchText] = useState(lockedOrder ?? "");
+  const [orderNo, setOrderNo] = useState<string | null>(lockedOrder);
+  const orderQuery = useOrderByNumber(orderNo);
+  const order = orderNo ? orderQuery.data ?? null : null;
+  const refreshOrders = useInvalidateOrders();
+  /** The order item now being filled from a recorded purchase, and that Purchase ID as typed. */
+  const [purchaseFor, setPurchaseFor] = useState<number | null>(null);
+  const [purchaseText, setPurchaseText] = useState("");
+  const orderItem = order?.items.find((i) => i.id === purchaseFor) ?? null;
   const [receiptNo, setReceiptNo] = useState<string | null>(null);
   const { data: status, isLoading, isError, error, refetch } = useReceiptStatus(receiptNo);
   // The open line is looked up in the LATEST receipt data, so refreshed counts show at once.
   const [activeLineId, setActiveLineId] = useState<number | null>(null);
-  const activeLine = status?.lines.find((l) => l.purchase_item_id === activeLineId) ?? null;
+  const fullLine = status?.lines.find((l) => l.purchase_item_id === activeLineId) ?? null;
+  // Tagging for an order item: never more pieces than the item still needs.
+  const activeLine = fullLine && orderItem
+    ? { ...fullLine, pending_qty: Math.min(fullLine.pending_qty, orderItem.qty - orderItem.reserved_qty) } : fullLine;
+  const [openOrderItem, setOpenOrderItem] = useState<number | null>(null);
   const [activeMode, setActiveMode] = useState<TagMode>("tag");
   const setActiveLine = (l: ReceiptLine | null, mode: TagMode = "tag") => {
     setActiveMode(mode);
@@ -603,19 +559,45 @@ export function ReceiptTaggingPage() {
   const unidentified = pendingOps.find((o) => o.incompatible?.reason === "unidentified") ?? null;
   // After a status check found nothing recorded for an incompatible entry (this page only).
   const [incompatibleAck, setIncompatibleAck] = useState<IncompatibleAck | null>(null);
-  const sameReceipt = (op: PendingTagOperation) =>
-    Boolean(status) && op.receiptNo.toUpperCase() === status!.receipt_no.toUpperCase();
-  const pendingForLine = (lineId: number | null) =>
-    pendingOps.find((o) => sameReceipt(o) && o.purchaseItemId === lineId) ?? null;
+  const pendingFor = (sourceNo: string | undefined, lineId: number | null) =>
+    pendingOps.find((o) => o.receiptNo.toUpperCase() === sourceNo?.toUpperCase() && o.purchaseItemId === lineId) ?? null;
+  const pendingForLine = (lineId: number | null) => pendingFor(status?.receipt_no, lineId);
 
-  const loadReceipt = (no: string) => { setSearchText(no); setReceiptNo(no.trim() || null); };
+  /** Load a source by its ID: an Order ID, an Old Silver Receipt ID or a Purchase ID. */
+  const loadSource = (raw: string) => {
+    const no = raw.trim();
+    setSearchText(no);
+    setPurchaseFor(null);
+    setPurchaseText("");
+    setActiveLineId(null);
+    if (isOldSilverReceiptNo(no)) {
+      findOldSilverReceipt(no)
+        .then((id) => {
+          if (id) navigate(`/sales/old-silver-process/receipts/${id}`);
+          else message.error(`No Old Silver Receipt found for ${no}.`);
+        })
+        .catch((e) => message.error(errorMessage(e)));
+      return;
+    }
+    const isOrder = isOrderNo(no);
+    setOrderNo(isOrder ? no : null);
+    setReceiptNo(isOrder ? null : no || null);
+  };
+  const loadPurchaseForOrder = (raw: string) => { setPurchaseText(raw); setActiveLineId(null); setReceiptNo(raw.trim() || null); };
+  /** Read the source of an operation again: its order, or its purchase. */
+  const refetchSource = async (sourceNo: string) => {
+    if (orderNo && (isOrderNo(sourceNo) || purchaseFor)) {
+      const o = await orderQuery.refetch();
+      if (isOrderNo(sourceNo)) return o.isSuccess;
+    }
+    return (await refetch()).isSuccess;
+  };
 
   /** After a confirmed-never-committed conflict: re-read the receipt from the server and,
    *  only if that succeeds, clear the rejected operation so a new one can start. */
   async function acknowledgeRejected(op: PendingTagOperation) {
     if (!user || !OPS_STORE) return;
-    const fresh = await refetch();
-    if (!fresh.isSuccess) {
+    if (!(await refetchSource(op.receiptNo))) {
       message.error("The purchase could not be reloaded, so the counts cannot be confirmed yet. The rejected "
         + "request stays recorded; try again when the connection is back.", 8);
       return;
@@ -630,12 +612,12 @@ export function ReceiptTaggingPage() {
   async function checkStatus(op: PendingTagOperation) {
     if (!OPS_STORE) return;
     const out = await resolveByStatus<TagResult>({
-      store: OPS_STORE, op, fetchStatus: fetchTagRequestStatus,
-      refresh: async () => (await refetch()).isSuccess,
+      store: OPS_STORE, op, fetchStatus: isOrderNo(op.receiptNo) ? fetchOrderTagStatus : fetchTagRequestStatus,
+      refresh: () => refetchSource(op.receiptNo),
     });
     reloadPending();
     if (out.kind === "done") {
-      offerPrint(out.result.created);
+      afterTagging(out.result);
       message.success(`This tagging had been saved — nothing was tagged twice. Tags: ${out.result.created.map((c) => c.tag_number).join(", ")}`);
     } else if (out.kind === "not_recorded") {
       if (out.incompatibleAck) setIncompatibleAck(out.incompatibleAck);
@@ -649,8 +631,7 @@ export function ReceiptTaggingPage() {
   }
 
   async function acknowledgeUnreadable(ack: IncompatibleAck) {
-    const fresh = await refetch();
-    if (!fresh.isSuccess) {
+    if (!(await refetchSource(orderNo && !purchaseFor ? orderNo : ""))) {
       message.error("The purchase could not be reloaded, so the counts cannot be confirmed yet. Try again.", 8);
       return;
     }
@@ -661,23 +642,41 @@ export function ReceiptTaggingPage() {
     else message.error("The saved request changed or could not be cleared. It stays blocked; check its status again.");
   }
 
+  /** After a confirmed tagging: offer the tags for printing; for an order, go back to it when it is complete. */
+  function afterTagging(result: TagResult) {
+    offerPrint(result.created);
+    const o = result.order;
+    if (!o) return;
+    refreshOrders();
+    if (o.order_status === "ready") {
+      message.success(`Order ${o.order_no} is Ready to Deliver.`);
+      navigate(`/products/orders/${o.order_id}`);
+    } else if (o.reserved_qty >= o.qty) {
+      setPurchaseFor(null);
+      setReceiptNo(null);
+    }
+  }
+
   /** Run or retry one tagging operation; true when it is settled successfully. */
   async function runOperation(payload: TagPayload): Promise<boolean> {
-    if (!user || !status) return false;
+    const sourceNo = String(payload.receipt_no ?? "");
+    const forOrder = isOrderNo(sourceNo);
+    if (!user || !sourceNo) return false;
     if (!OPS_STORE) { message.error(STORAGE_UNAVAILABLE, 8); return false; }
     if (unidentified) { message.error(UNIDENTIFIED_TEXT, 10); return false; }
+    setRunning(true);
     const out = await runTagOperation<TagResult>({
       store: OPS_STORE,
-      scope: { userId: user.id, receiptNo: status.receipt_no, purchaseItemId: Number(payload.purchase_item_id) },
+      scope: { userId: user.id, receiptNo: sourceNo, purchaseItemId: Number(payload.purchase_item_id) },
       payload,
       newKey: newIdempotencyKey,
-      send: (p, key) => tag.mutateAsync({ payload: p, key }),
-      // Always re-read the receipt: a failed request may still have been committed.
-      refresh: async () => (await refetch()).isSuccess,
-    });
+      send: (p, key) => (forOrder ? sendOrderTag(p, key) : tag.mutateAsync({ payload: p, key })),
+      // Always re-read the source: a failed request may still have been committed.
+      refresh: () => refetchSource(sourceNo),
+    }).finally(() => setRunning(false));
     reloadPending();
     if (out.kind === "done") {
-      offerPrint(out.result.created);
+      afterTagging(out.result);
       const tags = out.result.created.map((c) => c.tag_number).join(", ");
       message.success(out.result.replayed || out.fromConflict
         ? `This tagging had already been saved — nothing was tagged twice. Tags: ${tags}`
@@ -725,6 +724,14 @@ export function ReceiptTaggingPage() {
     8);
     return false;
   }
+
+  /** Open the line (or order item) of an unconfirmed operation. */
+  const openPending = (op: PendingTagOperation) => {
+    if (lockedOrder && op.receiptNo.toUpperCase() !== lockedOrder.toUpperCase()) { message.info("Open the Tagging screen from the menu to resolve this one."); return; }
+    loadSource(op.receiptNo);
+    if (isOrderNo(op.receiptNo)) setOpenOrderItem(op.purchaseItemId);
+    else setActiveLineId(op.purchaseItemId);
+  };
 
   const catCol = {
     title: "Category / Subcategory", width: 220, fixed: "left" as const,
@@ -792,27 +799,30 @@ export function ReceiptTaggingPage() {
 
   return (
     <div>
-      <Space style={{ marginBottom: 12, justifyContent: "space-between", width: "100%" }}>
+      <Space wrap style={{ marginBottom: 12, justifyContent: "space-between", width: "100%" }}>
         <div>
           <Typography.Text type="secondary">Products / Products / Add</Typography.Text>
-          <Typography.Title level={4} style={{ margin: "4px 0 0" }}>Add Product — Tag from Purchase</Typography.Title>
+          <Typography.Title level={4} style={{ margin: "4px 0 0" }}>{order ? `Tag Product — Order ${order.order_no}` : "Add Product — Tag from Purchase or Order"}</Typography.Title>
         </div>
-        <Button icon={<EyeOutlined />} onClick={() => navigate("/products/products/inventory")}>View Inventory</Button>
+        <Space>
+          {order && <Button icon={<ArrowLeftOutlined />} onClick={() => navigate(`/products/orders/${order.id}`)}>Back to Order</Button>}
+          <Button icon={<EyeOutlined />} onClick={() => navigate("/products/products/inventory")}>View Inventory</Button>
+        </Space>
       </Space>
 
       <Card size="small" style={{ marginBottom: 14 }}>
         <Row gutter={[16, 12]} align="middle">
           <Col xs={24} md={10}>
-            <label style={{ fontSize: 12, color: "#475569" }}>Purchase ID *</label>
+            <label style={{ fontSize: 12, color: "#475569" }}>Purchase / Receipt / Order ID *</label>
             {/* Phase 3, item 8: suggests posted purchases with pieces still to tag; picking one loads it. */}
             <Space.Compact style={{ width: "100%" }}>
-              <TypeAheadInput value={searchText} onChange={setSearchText} onPick={loadReceipt}
-                placeholder="Enter / search Purchase ID (e.g. Y2627AMA0001, or an earlier Purchase ID)"
-                queryKey={["taggable-purchase"]} fetchSuggestions={suggestTaggablePurchases} />
-              <Button type="primary" icon={<SearchOutlined />} onClick={() => loadReceipt(searchText)}>Load</Button>
+              <TypeAheadInput value={searchText} onChange={setSearchText} onPick={loadSource} disabled={Boolean(lockedOrder)}
+                placeholder="Purchase ID, Old Silver Receipt ID or Order ID (e.g. Y2627AMA0001, OS2627-0001, O2627-00001)"
+                queryKey={["taggable-source"]} fetchSuggestions={suggestSources} />
+              <Button type="primary" icon={<SearchOutlined />} disabled={Boolean(lockedOrder)} onClick={() => loadSource(searchText)}>Load</Button>
             </Space.Compact>
           </Col>
-          {status && (
+          {status && !order && (
             <Col xs={24} md={14}>
               <Space size="large" wrap>
                 <span>Dealer: <b>{status.dealer?.name ?? "—"}</b></span>
@@ -845,14 +855,37 @@ export function ReceiptTaggingPage() {
               </div>
               {pendingOps.map((op) => (
                 <div key={op.key} style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap", marginTop: 4 }}>
-                  <span>{op.receiptNo ? <>Purchase ID <b>{op.receiptNo}</b> · </> : null}{describeOp(op)}{op.createdAt ? ` · sent ${dayjs(op.createdAt).format("DD-MM-YYYY HH:mm")}` : ""}{op.conflict ? " · not saved — check and acknowledge" : op.incompatible ? " · cannot be read — check its status" : ""}</span>
+                  <span>{op.receiptNo ? <>{isOrderNo(op.receiptNo) ? "Order ID" : "Purchase ID"} <b>{op.receiptNo}</b> · </> : null}{describeOp(op)}{op.createdAt ? ` · sent ${dayjs(op.createdAt).format("DD-MM-YYYY HH:mm")}` : ""}{op.conflict ? " · not saved — check and acknowledge" : op.incompatible ? " · cannot be read — check its status" : ""}</span>
                   {op.receiptNo && op.purchaseItemId >= 0 && (
-                    <Button size="small" icon={<RedoOutlined />} onClick={() => { loadReceipt(op.receiptNo); setActiveLineId(op.purchaseItemId); }}>Open</Button>
+                    <Button size="small" icon={<RedoOutlined />} onClick={() => openPending(op)}>Open</Button>
                   )}
                 </div>
               ))}
             </div>
           } />
+      )}
+
+      {orderNo && orderQuery.isError && <Card size="small"><Empty description={errorMessage(orderQuery.error, "No order found for that Order ID")} /></Card>}
+      {order && (
+        <OrderTagging order={order} blocked={!OPS_STORE || Boolean(unidentified)} pendingFor={(itemId) => pendingFor(order.order_no, itemId)}
+          openItemId={openOrderItem} onOpenItem={setOpenOrderItem} purchaseItemId={purchaseFor}
+          onFromPurchase={(itemId) => { setPurchaseFor(itemId); setPurchaseText(""); setReceiptNo(null); }}
+          onRun={runOperation} recovery={{ running, onAcknowledge: acknowledgeRejected, onCheckStatus: checkStatus, incompatibleAck,
+            onAcknowledgeIncompatible: acknowledgeUnreadable }} />
+      )}
+      {order && orderItem && (
+        <Card size="small" style={{ marginBottom: 14 }} title={`From a recorded purchase, for: ${itemText(orderItem)}`}
+          extra={<Button size="small" onClick={() => { setPurchaseFor(null); setReceiptNo(null); }}>Close</Button>}>
+          <Space.Compact style={{ width: "100%", maxWidth: 520 }}>
+            <TypeAheadInput value={purchaseText} onChange={setPurchaseText} onPick={loadPurchaseForOrder} placeholder="Purchase ID"
+              queryKey={["taggable-purchase"]} fetchSuggestions={suggestTaggablePurchases} />
+            <Button type="primary" icon={<SearchOutlined />} onClick={() => loadPurchaseForOrder(purchaseText)}>Load</Button>
+          </Space.Compact>
+          <div style={{ fontSize: 12, color: "#64748b", marginTop: 6 }}>
+            Up to {orderItem.qty - orderItem.reserved_qty} piece(s) are reserved for this order. They keep the Purchase ID, the dealer and the purchase
+            cost; no second payment is recorded. Tag any extra pieces of the purchase normally.
+          </div>
+        </Card>
       )}
 
       {isError && (
@@ -880,13 +913,13 @@ export function ReceiptTaggingPage() {
         </>
       )}
 
-      {!status && !isError && !isLoading && (
-        <Card size="small"><Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="Enter a Purchase ID to load the purchase and start tagging." /></Card>
+      {!status && !isError && !isLoading && !orderNo && (
+        <Card size="small"><Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="Enter a Purchase ID or an Order ID to start tagging." /></Card>
       )}
 
       {status && (
         <TagModal line={activeLine} mode={activeMode} status={status} pendingOp={pendingForLine(activeLineId)}
-          running={tag.isPending} onRun={runOperation} onAcknowledge={acknowledgeRejected}
+          running={running} onRun={(p) => runOperation(orderItem && !pendingForLine(activeLineId) ? { ...p, order_item_id: orderItem.id } : p)} onAcknowledge={acknowledgeRejected}
           onCheckStatus={checkStatus}
           incompatibleAck={incompatibleAck && pendingForLine(activeLineId)?.incompatible?.storageKey === incompatibleAck.storageKey ? incompatibleAck : null}
           onAcknowledgeIncompatible={acknowledgeUnreadable}

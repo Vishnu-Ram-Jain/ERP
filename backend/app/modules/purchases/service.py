@@ -873,6 +873,9 @@ async def cancel_purchase(
             item=line_no.get(p.purchase_item_id),
         ))
     await _reverse_pieces(session, purchase, pieces, actor_user_id)
+    from app.modules.orders.reservations import refuse_reserved
+
+    await refuse_reserved(session, [p.id for p in pieces])     # held for a Product Order
     now = dt.datetime.now(dt.timezone.utc)
     purchase.status = STATUS_CANCELLED
     purchase.cancelled_at = now

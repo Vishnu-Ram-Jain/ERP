@@ -21,6 +21,10 @@ const CustomerProfilePage = page(() => import("@/features/customers/CustomerProf
 const DealerListPage = page(() => import("@/features/dealers/DealerListPage"), "DealerListPage");
 const DealerFormPage = page(() => import("@/features/dealers/DealerFormPage"), "DealerFormPage");
 const DealerProfilePage = page(() => import("@/features/dealers/DealerProfilePage"), "DealerProfilePage");
+const OrdersListPage = page(() => import("@/features/orders/OrdersListPage"), "OrdersListPage");
+const OrderFormPage = page(() => import("@/features/orders/OrderFormPage"), "OrderFormPage");
+const OrderViewPage = page(() => import("@/features/orders/OrderViewPage"), "OrderViewPage");
+const OrderReceiptPage = page(() => import("@/features/orders/OrderReceiptPage"), "OrderReceiptPage");
 const ProductTypePage = page(() => import("@/features/products/MetaDataPages"), "ProductTypePage");
 const MetalStandardsPage = page(() => import("@/features/products/MetaDataPages"), "MetalStandardsPage");
 const PurityPage = page(() => import("@/features/products/MetaDataPages"), "PurityPage");
@@ -84,6 +88,7 @@ export default function App() {
       <Route element={<ProtectedRoute />}>
         {/* The printable invoice: no menu, sized for A4 / A5. */}
         <Route path="/sales/:id/print" element={<SalePrintPage />} />
+        <Route path="/products/orders/:id/print" element={<OrderReceiptPage />} />
         <Route path="/purchase-returns/:id/print" element={<PurchaseReturnPrintPage />} />
         <Route path="/purchase-returns/batches/:batchId/print" element={<PurchaseReturnPrintPage />} />
         {/* The Tag Print Preview (P5): the same pattern, sized to the physical tag. */}
@@ -173,7 +178,11 @@ export default function App() {
           <Route path="/products/products/non-tag-entry" element={<InventoryFormPage />} />
           <Route path="/products/products/import" element={<ComingSoonPage title="Product Import" />} />
           <Route path="/products/non-sale" element={<ComingSoonPage title="Non Sale" />} />
-          <Route path="/products/orders" element={<ComingSoonPage title="Product Orders" />} />
+          <Route path="/products/orders" element={<OrdersListPage />} />
+          <Route path="/reports/product-orders" element={<OrdersListPage />} />
+          <Route path="/products/orders/add" element={<OrderFormPage />} />
+          <Route path="/products/orders/:id" element={<OrderViewPage />} />
+          <Route path="/products/orders/:id/edit" element={<OrderFormPage />} />
           <Route path="/products/repair" element={<ComingSoonPage title="Repair Details" />} />
           <Route path="/products/section-transfer" element={<ComingSoonPage title="Section Transfer" />} />
           <Route path="/products/non-sale-section-transfer" element={<ComingSoonPage title="Non Sale Section Transfer" />} />

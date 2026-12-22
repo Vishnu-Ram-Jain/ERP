@@ -5,7 +5,7 @@ import { Link } from "react-router-dom";
 import dayjs from "dayjs";
 import { BRAND } from "@/theme";
 import { escapeHtml } from "@/core/html";
-import type { Product } from "./api";
+import type { OrderRef, Product } from "./api";
 import { dealerLabel, purchaseRateDisplay, purchaseRateText } from "./assetDisplay";
 import { purchaseVsSale } from "./assetCompare";
 import { useAuth } from "@/core/auth";
@@ -52,7 +52,9 @@ export function AssetDetails({ p }: { p: Product }) {
   const { can } = useAuth();
   const showCost = can("sale:view_cost");
   // ERP-DEV-073: Purchase ID opens the purchase for users who may view purchases.
-  const purchaseRef = p.purchase_id && p.receipt_number && can("purchase:read")
+  // A piece bought directly for a Product Order has that Order ID as its source.
+  const orderLink = (o: OrderRef) => (can("order:read") ? <Link to={`/products/orders/${o.id}`}>{o.order_no}</Link> : o.order_no);
+  const purchaseRef = p.source_order ? <>{orderLink(p.source_order)} (Product Order)</> : p.purchase_id && p.receipt_number && can("purchase:read")
     ? <Link to={`/dealers-purchase/${p.purchase_id}/edit`}>{p.receipt_number}</Link> : txt(p.receipt_number);
   const byPiece = p.transaction_type === "piece";
   const desc = (items: { key: string; label: string; children: ReactNode }[]) => (
@@ -105,6 +107,7 @@ export function AssetDetails({ p }: { p: Product }) {
         {desc([
           item("Tag Number", <b>{p.tag_number}</b>),
           item("Purchase ID", purchaseRef),
+          ...(p.linked_order ? [item(p.linked_order.reserved ? "Reserved for" : "Delivered on order", orderLink(p.linked_order))] : []),
           item("Inventory ID", p.id),
           item("Inward Date", d(p.inward_date)),
           item("Created By", txt(p.added_by_name)),

@@ -117,7 +117,7 @@ b5d7f9a1c3e6 ── c3e7a9d5f1b4 (dealer sale settlement) ── d8e2f4a6b1c3 (s
 d8e2f4a6b1c3 ──┬── a9c4e6f8b2d5 (Purchase Return) ── e7b3d9f1a5c8 (Old Silver) ───────────────┬── c7a4e1d9f3b8 (merge)
                └── b2df8b917e21 ── e7c3a9f1b5d2 ── a4d8c2e6f9b3 ── b8e3d1f5a2c7 ── c4f7a2e9d6b1 ┘   (Tag Printing)
 
-e7b3d9f1a5c8 ── c4f8a2e6d9b1 (Expenses, Reporting) ── b6d2e8f4a1c7 (dealer bill credit) ──┬── f3c6a9d2e7b4 (merge, head)
+e7b3d9f1a5c8 ── c4f8a2e6d9b1 (Expenses, Reporting) ── b6d2e8f4a1c7 (dealer bill credit) ──┬── f3c6a9d2e7b4 (merge) ── a8d3f6c1e9b5 (Product Orders, head)
 c7a4e1d9f3b8 (Tag Printing merged) ───────────────────────────────────────────────────────┘
 ```
 
@@ -169,6 +169,7 @@ separate tables and columns), so Alembic may run `a4c8e2f6b9d1` and `d2f7b4a9c1e
 | 36 | `c4f7a2e9d6b1` | **Print handovers and outcomes** (Tag Printing, owner 2026-12-20). Additive: two tables and two rules |
 | 37 | `c7a4e1d9f3b8` | **Merge revision** (owner 2026-12-21). No schema or data change: `down_revision = (e7b3d9f1a5c8, c4f7a2e9d6b1)` |
 | 38 | `f3c6a9d2e7b4` | **Merge revision** (owner 2026-12-21). No schema or data change: `down_revision = (b6d2e8f4a1c7, c7a4e1d9f3b8)` |
+| 39 | `a8d3f6c1e9b5` | **Product Orders** (ERP-DEV-093, owner 2026-12-21; follows `f3c6a9d2e7b4`). Additive: seven `product_order*` tables (orders, items, events, payments, acquisitions, acquisition payments, pieces = reservations with one active reservation per piece) and nullable `products.order_item_id`, `sales.order_id` (one bill per order), `sale_items.order_price`, plus `sales.order_advance` (default 0). No existing value changes. **Downgrade refused once any order exists** (it would lose customers' advances); on an empty install it drops exactly what it added. Test: `test_product_orders_migration.py` |
 
 Every model module must be imported in `backend/alembic/env.py`, or autogenerate will not see it (the ledger was added there).
 `env.py` uses `render_as_batch=True` (needed for SQLite ALTERs) and `compare_type=True`, and reads the URL from the app settings.

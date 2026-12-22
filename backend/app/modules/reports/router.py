@@ -166,7 +166,7 @@ async def customer_outstanding_bills(customer_id: int | None = Query(None, ge=1)
 async def stock_report(product_type_id: int | None = Query(None, ge=1), category_id: int | None = Query(None, ge=1),
                        subcategory_id: int | None = Query(None, ge=1), section_id: int | None = Query(None, ge=1),
                        purity_id: int | None = Query(None, ge=1), dealer_id: int | None = Query(None, ge=1),
-                       source: str | None = Query(None, pattern="^(purchase|non_tag|old_silver|reacquired)$"),
+                       source: str | None = Query(None, pattern="^(purchase|non_tag|old_silver|reacquired|order)$"),
                        age_bucket: str | None = Query(None, max_length=20), min_age: int | None = Query(None, ge=0, le=36500),
                        search: str | None = Query(None, max_length=100), page: int = Query(1, ge=1),
                        page_size: int = Query(50, ge=1, le=MAX_PAGE_SIZE), sort: SortParams = Depends(), session: AsyncSession = Depends(get_session),
@@ -227,7 +227,7 @@ async def profit_loss(date_from: dt.date, date_to: dt.date, session: AsyncSessio
 
 @router.get("/day-book", response_model=DayBook)
 async def day_book(date_from: dt.date, date_to: dt.date,
-                   source: str | None = Query(None, pattern="^(sale|dealer_transaction|purchase|expense)$"),
+                   source: str | None = Query(None, pattern="^(sale|dealer_transaction|purchase|expense|order|order_cost)$"),
                    mode: str | None = Query(None, max_length=30), direction: str | None = Query(None, pattern="^(in|out)$"),
                    search: str | None = Query(None, max_length=100), page: int = Query(1, ge=1),
                    page_size: int = Query(50, ge=1, le=MAX_PAGE_SIZE), sort: SortParams = Depends(), session: AsyncSession = Depends(get_session),

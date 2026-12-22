@@ -222,7 +222,11 @@ async def set_active(
 async def delete_customer(
     session: AsyncSession, customer_id: int, actor_user_id: int
 ) -> None:
+    from app.modules.orders.service import open_order_of_customer
+
     cust = await get_customer(session, customer_id)
+    if (order_no := await open_order_of_customer(session, customer_id)) is not None:
+        raise ConflictError(f"{cust.name} has an open Product Order ({order_no}). Deliver or cancel it first.")
     cust.is_deleted = True
     cust.deleted_at = dt.datetime.now(dt.timezone.utc)
     cust.updated_by = actor_user_id

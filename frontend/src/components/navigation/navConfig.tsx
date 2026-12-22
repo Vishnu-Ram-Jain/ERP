@@ -93,10 +93,10 @@ export const NAV: NavModule[] = [
         title: "Operations",
         items: [
           { path: "/products/non-sale", label: "Non Sale", soon: true },
-          { path: "/products/orders", label: "Product Orders", soon: true },
-          { path: "/products/repair", label: "Repair Details", soon: true },
+          { path: "/products/orders", label: "Product Orders", perms: ["order:read"] },
           { path: "/products/section-transfer", label: "Section Transfer", soon: true },
           { path: "/products/non-sale-section-transfer", label: "Non Sale Section Transfer", soon: true },
+          { path: "/products/repair", label: "Repair Details", soon: true },
         ],
       },
       {
@@ -189,6 +189,7 @@ export const NAV: NavModule[] = [
           { path: "/reports/sales", label: "Sales Report", perms: ["sale:read"] },
           { path: "/reports/employee-sales", label: "Employee Sales", perms: ["sale:read"] },
           { path: "/reports/customer-outstanding", label: "Customer Outstanding", perms: ["sale:read"] },
+          { path: "/reports/product-orders", label: "Product Orders", perms: ["order:read"] },
         ],
       },
       {

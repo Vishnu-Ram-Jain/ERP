@@ -51,7 +51,7 @@ flowchart TB
 
 Domain packages: `branches`, `customers`, `dealers` (incl. `ledger.py`), `employees`, `geo` (pincode lookup and cache),
 `hsn_codes`, `inventory` (incl. `tagging.py`), `lookups`, `metal_rates`, `metal_standards`, `product_categories`,
-`product_labels`, `product_sections`, `product_specifications`, `product_subcategories`, `product_types`, `purchases`
+`orders` (Product Orders: `reservations.py` reservations and readiness, `tagging.py` order acquisitions and undo, `billing.py` advance on the delivery bill; [PRODUCT_ORDERS.md](PRODUCT_ORDERS.md)), `product_labels`, `product_sections`, `product_specifications`, `product_subcategories`, `product_types`, `purchases`
 (incl. `pricing.py`, `lifecycle.py`), `taxes`, `tag_print` (Tag Print Configuration, Tag Printing P3: `catalog.py` field
 catalogue, approved default template, validation and warnings; immutable saved versions; independent of the Bill Print
 Configuration in `print_settings`. Tag Printing P4: `labels.py` label data and print eligibility, `printing.py` print,
@@ -123,7 +123,7 @@ sequenceDiagram
   back, so a refusal never leaves partial data.
 - `common/locking.lock_row(session, Model, id)` runs a no-op `UPDATE` as the first statement. That takes a real write lock on
   **both** SQLite (database write lock) and PostgreSQL (row lock); `SELECT … FOR UPDATE` alone does nothing on SQLite.
-- Lock order for purchases: **purchase → branch → dealer**. Tagging, voiding, amendment and cancellation of one purchase all
+- Lock order for purchases: **purchase → branch → dealer** (in full: purchase → sale bill → product order → branch → dealer or customer; the Tag Number counter last). Tagging, voiding, amendment and cancellation of one purchase all
   serialise on the purchase lock.
 - A lock wait that times out (SQLite "database is locked"; PostgreSQL 55P03/40P01/40001) returns **503 `database_busy`**
   ("Nothing was saved. Please try again"), with `Retry-After: 2`.

@@ -240,7 +240,8 @@ async def collect(session: AsyncSession, sale_id: int, body: CollectIn, actor: U
     session.add(entry)
     await session.flush()
     sale.amount_paid = money(sale.amount_paid + total)
-    status = pricing.payment_status(sale.net_payable, sale.amount_paid, sale.credit_used)
+    status = pricing.payment_status(sale.net_payable, money(sale.amount_paid + (sale.order_advance or 0)),
+                                    sale.credit_used)
     sale.amount_due, sale.payment_status = status.amount_due, status.payment_status
     if sale.amount_due <= 0:
         sale.due_date = None          # nothing due: no Due Date (the event keeps the previous one)

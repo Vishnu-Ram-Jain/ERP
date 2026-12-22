@@ -30,6 +30,9 @@ test("the kind follows how the asset was created", () => {
   assert.equal(assetKind(asset({ transaction_type: null })), "weight"); // legacy line
   assert.equal(assetKind(asset({ transaction_type: "piece" })), "piece");
   assert.equal(assetKind(asset({ purchase_item_id: null, transaction_type: null })), "direct");
+  // Acquired directly for a Product Order: edited like a piece from a purchase (backend editing.kind_of).
+  assert.equal(assetKind(asset({ purchase_item_id: null, order_item_id: 7, transaction_type: "gm" })), "weight");
+  assert.equal(assetKind(asset({ purchase_item_id: null, order_item_id: 7, transaction_type: "piece" })), "piece");
 });
 
 test("only items in stock can be edited", () => {
