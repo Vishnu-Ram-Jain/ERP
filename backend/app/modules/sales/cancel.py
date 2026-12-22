@@ -46,6 +46,8 @@ from app.modules.inventory import costing
 from app.modules.inventory import service as inventory
 from app.modules.inventory.models import Product
 from app.modules.purchases.models import PurchaseItem
+from app.modules.orders import billing
+from app.modules.orders.models import ProductOrder
 from app.modules.sales import own_product, service
 from app.modules.sales.models import (
     CANCELLED,
@@ -89,12 +91,17 @@ def _amount(e) -> Decimal:
 
 
 async def _paid_by_mode(session: AsyncSession, sale: Sale) -> list[ModeAmount]:
+    """Money on the bill (received less refunded), by mode."""
     totals: dict[str, Decimal] = {}
     for p, _ in await service.payments_of(session, sale.id):
         if p.mode == service.CUSTOMER_BALANCE or p.kind not in (K_PAYMENT, K_REFUND):
             continue
         sign = 1 if p.kind == K_PAYMENT else -1
         totals[p.mode] = totals.get(p.mode, _ZERO) + sign * Decimal(p.amount)
+    if sale.order_id is not None:
+        # The advance applied at delivery is money paid on this bill, by the modes it came in.
+        for mode, amount in (await billing.applied_by_mode(session, sale.order_id)).items():
+            totals[mode] = totals.get(mode, _ZERO) + amount
     return [ModeAmount(mode=m, amount=money(a)) for m, a in totals.items() if a != 0]
 
 
@@ -176,6 +183,8 @@ async def preview(session: AsyncSession, sale_id: int, user: User) -> CancelPrev
         pieces=[CancelPiece(product_id=i.product_id, tag_number=i.tag_number, item_name=i.item_name,
                             delivered=i.delivered, delivered_at=i.delivered_at) for i in items],
         any_delivered=any(i.delivered for i in items), money_paid=money_paid, paid_by_mode=paid,
+        order_no=(await service.order_nos(session, [sale.order_id])).get(sale.order_id, ""),
+        order_advance=sale.order_advance,
         credit_used=sale.credit_used, exchange_excess=sale.exchange_excess,
         excess_paid_out=_paid_out(sale), excess_payout_mode=sale.excess_payout_mode if _paid_out(sale) else "",
         exchange=[ExchangeOut.model_validate(x) for x in sale.old_silver],
@@ -203,6 +212,8 @@ async def cancel(session: AsyncSession, sale_id: int, body: SaleCancel, actor: U
         return done, True
     sale = await service.load(session, sale_id)
     await lock_row(session, Sale, sale.id)
+    if sale.order_id is not None:
+        await lock_row(session, ProductOrder, sale.order_id)
     await lock_row(session, Customer if sale.party_type == CUSTOMER else Dealer,
                    sale.customer_id if sale.party_type == CUSTOMER else sale.dealer_id, "updated_at")
     done = await _replay(session, key, req_hash, actor.id)          # re-checked under the locks
@@ -332,6 +343,7 @@ async def cancel(session: AsyncSession, sale_id: int, body: SaleCancel, actor: U
     # 5. The bill.
     before = {"status": sale.status, "payment_status": sale.payment_status, "delivery_status": sale.delivery_status,
               "amount_paid": str(sale.amount_paid), "credit_used": str(sale.credit_used),
+              **({"order_advance": str(sale.order_advance)} if sale.order_id is not None else {}),
               "amount_due": str(sale.amount_due)}
     sale.status = CANCELLED
     sale.cancel_reason = body.reason
@@ -347,10 +359,12 @@ async def cancel(session: AsyncSession, sale_id: int, body: SaleCancel, actor: U
         "payout_returned": str(paid_out) if paid_out else "",
         "ledger_entries": ledger_ids,
         "cost_review": cost_review}
+    # The Product Order stays Delivered (marked "Bill cancelled"); its pieces are in normal stock.
+    await billing.bill_cancelled(session, sale, actor.id, body.reason)
     await record_audit(session, actor_user_id=actor.id, action="cancel", entity_type=service.ENTITY,
                        entity_id=sale.id, before=before,
                        after={"status": CANCELLED, "bill_no": sale.bill_no, "reason": body.reason,
                               **{k: v for k, v in event.details.items() if k != "previous"}})
-    await coupon_hooks.release(session, sale, event, body.reason, actor.id)     # ERP-DEV-093
+    await coupon_hooks.release(session, sale, event, body.reason, actor.id)     # ERP-DEV-094
     await session.commit()
     return sale.id, False

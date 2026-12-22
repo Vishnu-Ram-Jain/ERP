@@ -117,12 +117,14 @@ b5d7f9a1c3e6 ── c3e7a9d5f1b4 (dealer sale settlement) ── d8e2f4a6b1c3 (s
 d8e2f4a6b1c3 ──┬── a9c4e6f8b2d5 (Purchase Return) ── e7b3d9f1a5c8 (Old Silver) ───────────────┬── c7a4e1d9f3b8 (merge)
                └── b2df8b917e21 ── e7c3a9f1b5d2 ── a4d8c2e6f9b3 ── b8e3d1f5a2c7 ── c4f7a2e9d6b1 ┘   (Tag Printing)
 
-e7b3d9f1a5c8 ── c4f8a2e6d9b1 (Expenses, Reporting) ── b6d2e8f4a1c7 (dealer bill credit) ──┬── f3c6a9d2e7b4 (merge) ── a7e2c9f4b1d6 (Coupon Code) ── d4b8f1c6a3e9 (coupon use, head)
+e7b3d9f1a5c8 ── c4f8a2e6d9b1 (Expenses, Reporting) ── b6d2e8f4a1c7 (dealer bill credit) ──┬── f3c6a9d2e7b4 (merge) ── a8d3f6c1e9b5 (Product Orders) ── b3f9d1e7c5a2 (merge, head)
 c7a4e1d9f3b8 (Tag Printing merged) ───────────────────────────────────────────────────────┘
 ```
 
-Either side may be applied first. The owner's database is reported at `b6d2e8f4a1c7`, so `alembic upgrade head` adds the five Tag Printing
-migrations and the two merge revisions to it, and changes no existing row (tested on throw-away databases with made-up rows).
+On `feature/coupon-code` (not merged): `f3c6a9d2e7b4` ── `a7e2c9f4b1d6` (Coupon Code) ── `d4b8f1c6a3e9` (coupon use) ── `b3f9d1e7c5a2`, the merge revision that also follows `a8d3f6c1e9b5`.
+
+Either side may be applied first. The owner's database is at `a8d3f6c1e9b5` (Tag Printing applied 2026-12-21; Product Orders migrated 2026-12-22 after backup
+`backend/backups/silvix-before-product-orders-20261222-133220.db`).
 
 Merge revisions were used instead of re-pointing `d2f7b4a9c1e6` because it could not be confirmed that no other
 developer database had applied it; no existing revision was changed. The migrations are independent (raw SQL,
@@ -169,8 +171,10 @@ separate tables and columns), so Alembic may run `a4c8e2f6b9d1` and `d2f7b4a9c1e
 | 36 | `c4f7a2e9d6b1` | **Print handovers and outcomes** (Tag Printing, owner 2026-12-20). Additive: two tables and two rules |
 | 37 | `c7a4e1d9f3b8` | **Merge revision** (owner 2026-12-21). No schema or data change: `down_revision = (e7b3d9f1a5c8, c4f7a2e9d6b1)` |
 | 38 | `f3c6a9d2e7b4` | **Merge revision** (owner 2026-12-21). No schema or data change: `down_revision = (b6d2e8f4a1c7, c7a4e1d9f3b8)` |
-| 39 | `a7e2c9f4b1d6` | **Coupon Code** (ERP-DEV-093, additive). Six new tables: `coupon_format_versions`, `coupon_lots`, `coupon_lot_terms`, `coupons`, `coupon_print_requests`, `coupon_print_items`, with triggers that refuse deleting rows or changing issued codes, saved terms and recorded answers. No existing table changes. The downgrade is refused once a code format or a lot exists. Applied to test databases only |
-| 40 | `d4b8f1c6a3e9` | **Coupon use on sales bills** (ERP-DEV-093 phase 9, additive). One new table, `coupon_redemptions`: one open use per coupon and per bill (partial unique indexes); triggers refuse deleting a use or changing anything but its one reversal. No existing table changes. The downgrade is refused once a coupon was used. Applied to test databases only |
+| 39 | `a8d3f6c1e9b5` | **Product Orders** (ERP-DEV-093, owner 2026-12-21; follows `f3c6a9d2e7b4`). Additive: seven `product_order*` tables (orders, items, events, payments, acquisitions, acquisition payments, pieces = reservations with one active reservation per piece) and nullable `products.order_item_id`, `sales.order_id` (one bill per order), `sale_items.order_price`, plus `sales.order_advance` (default 0). No existing value changes. **Downgrade refused once any order exists** (it would lose customers' advances); on an empty install it drops exactly what it added. Test: `test_product_orders_migration.py` |
+| 40 | `a7e2c9f4b1d6` | **Coupon Code** (ERP-DEV-094, additive). Six new tables: `coupon_format_versions`, `coupon_lots`, `coupon_lot_terms`, `coupons`, `coupon_print_requests`, `coupon_print_items`, with triggers that refuse deleting rows or changing issued codes, saved terms and recorded answers. No existing table changes. The downgrade is refused once a code format or a lot exists. Follows `f3c6a9d2e7b4`, beside Product Orders; applied to test databases only |
+| 41 | `d4b8f1c6a3e9` | **Coupon use on sales bills** (ERP-DEV-094 phase 9, additive). One new table, `coupon_redemptions`: one open use per coupon and per bill (partial unique indexes); triggers refuse deleting a use or changing anything but its one reversal. No existing table changes. The downgrade is refused once a coupon was used. Applied to test databases only |
+| 42 | `b3f9d1e7c5a2` | **Merge revision** (owner 2026-12-22). No schema or data change: `down_revision = (a8d3f6c1e9b5, d4b8f1c6a3e9)`, joining Product Orders and Coupon Code; a database at either side, such as the owner's at `a8d3f6c1e9b5`, upgrades cleanly |
 
 Every model module must be imported in `backend/alembic/env.py`, or autogenerate will not see it (the ledger was added there).
 `env.py` uses `render_as_batch=True` (needed for SQLite ALTERs) and `compare_type=True`, and reads the URL from the app settings.

@@ -1,4 +1,4 @@
-/** Coupon rules (ERP-DEV-093): the frontend mirror of the backend checks, the sheets and the printer answer. */
+/** Coupon rules (ERP-DEV-094): the frontend mirror of the backend checks, the sheets and the printer answer. */
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
@@ -108,6 +108,8 @@ test("why an applied coupon stops fitting the bill", () => {
   assert.equal(why({}), null);
   assert.match(why({ partyType: "dealer" })!, /not for dealers/);
   assert.match(why({ b2b: true })!, /B2B/);
+  assert.match(why({ orderBill: true })!, /Product Order bill/);
+  assert.equal(why({ orderBill: false }), null);
   assert.match(why({ discountMode: "final" })!, /another discount/);
   assert.match(why({ billDate: "2026-12-20" })!, /21-12-2026 to 31-01-2027/);
   assert.equal(why({ billDate: "2027-01-31" }), null);

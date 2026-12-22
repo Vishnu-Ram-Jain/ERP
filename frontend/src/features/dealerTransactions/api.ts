@@ -171,12 +171,13 @@ export function useOutstanding(dealerId: number | null, excludeTxnId?: number) {
 }
 
 /** Dealers for the type-ahead (name, short code or contact number). */
-export function useDealerPicker() {
+export function useDealerPicker(enabled = true) {
   return useQuery({
     queryKey: ["dealer-options", "with-contact"],
     queryFn: async () => (await api.get<{ items: { id: number; name: string; short_code: string; contact_number: string }[] }>(
       "/dealers", { params: { page: 1, page_size: 1000 } })).data.items,
     staleTime: 60_000,
+    enabled,
   });
 }
 

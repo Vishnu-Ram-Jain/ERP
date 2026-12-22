@@ -1,4 +1,6 @@
-# Coupon Code (ERP-DEV-093)
+# Coupon Code (ERP-DEV-094)
+
+Numbered ERP-DEV-093 until 2026-12-22, when Product Orders was released under that number.
 
 Owner approval 2026-12-21: plan revision 4, decisions A to H; phases 1 to 8 (rules, module, schema, migration, settings,
 generation, printing, cancelling and editing); then, after the owner's manual test of those, **phase 9** (coupons on new
@@ -26,6 +28,7 @@ Tests: `test_coupons.py` (format, design, lots, permissions), `test_coupons_prin
 | 10 | A complete bill cancellation restores it if still in date; use and reversal stay on record | Owner |
 | 11 | A partial return does not restore it; the refund uses the discounted value; no claw-back below the minimum bill | Owner (E) |
 | 12 | Today **and** the bill date must be in the validity period | Owner (D) |
+| 13 | Never on a Product Order bill, which takes no discounts | Owner 2026-12-22 |
 
 **Existing Sales behaviour must not change.** Only the Sales files of decisions A and B are touched (§5).
 

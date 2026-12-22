@@ -11,7 +11,7 @@ import { InvoiceDocument } from "./InvoiceDocument";
 export function SalePrintPage() {
   const { id } = useParams();
   const { data, isLoading, error } = useInvoice(Number(id));
-  // ERP-DEV-093: the invoice waits for the coupon's name, so it is never printed without it unnoticed.
+  // ERP-DEV-094: the invoice waits for the coupon's name, so it is never printed without it unnoticed.
   const coupon = useBillCoupon(Number(id), Number(data?.invoice.line_discount) > 0);
   const logo = useLogoUrl(Boolean(data?.has_logo), data?.settings_version ?? 0);
   const size = data?.settings.general.paper_size ?? "A4";

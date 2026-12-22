@@ -33,6 +33,7 @@ import app.modules.purchases.models  # noqa: F401,E402
 import app.modules.dealers.ledger  # noqa: F401,E402
 import app.modules.dealer_transactions.models  # noqa: F401,E402
 import app.modules.customers.ledger  # noqa: F401,E402
+import app.modules.orders.models  # noqa: F401,E402
 import app.modules.sales.models  # noqa: F401,E402
 import app.modules.print_settings.models  # noqa: F401,E402
 import app.modules.purchase_returns.models  # noqa: F401,E402

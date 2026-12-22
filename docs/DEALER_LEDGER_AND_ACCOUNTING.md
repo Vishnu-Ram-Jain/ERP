@@ -253,6 +253,17 @@ block reversing a return.
 Worked example (scratch QA): ₹90.00 Cr / 13.875 g Cr on one purchase; Value return of a 5 g piece at an agreed ₹400 →
 ₹90.00 against the purchase, ₹310.00 owed on the note, balance ₹310.00 Dr / 13.875 g Cr; Receive ₹310 → ₹0.00 / 13.875 g Cr.
 
+### 7.2a Payment Voucher / Receipt (owner 2026-12-22)
+
+`/dealers-transaction/:id/print` (`DealerVoucherPage`, rules in `txnReceipt.ts`): **Payment Voucher** for Pay, **Receipt**
+for Receive; from the transaction page, the gear menu and after saving. A4, in the invoice's layout, with the shop header
+(name, address, GSTIN and the invoice logo, from the read-only `GET /reports/shop-header` and `/reports/shop-header/logo`,
+any signed-in user; the print settings themselves stay closed). Three parts: 1. money by mode;
+2. metal handed over (gross, purity, pure); 3. what it settled per bill (value by money, value by metal, metal by metal,
+metal by money, and the conversion rate where metal and money were converted). It prints the current version ("Version
+n (amended; earlier versions reversed)") and a cancelled one with its reason and the CANCELLED watermark. Printing only
+reads; it writes nothing.
+
 ### 7.3 Dealer Details → Transactions: the ledger history (owner 2026-12-17)
 
 A read-only statement of `dealer_ledger_entries` (`GET /api/dealers/{id}/ledger`, `dealer:read`; `dealers/history.py`,

@@ -1,20 +1,22 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useEffect, useRef, useState } from "react";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import {
-  Alert, App, Button, Card, Checkbox, Col, DatePicker, Form, Input, InputNumber, Modal, Row, Segmented, Select, Space,
+  Alert, App, Button, Card, Checkbox, Col, DatePicker, Input, InputNumber, Row, Segmented, Select, Space,
   Table, Tag, Tooltip, Typography,
 } from "antd";
 import { DeleteOutlined, PlusOutlined, PrinterOutlined, SaveOutlined, ScanOutlined, UserAddOutlined } from "@ant-design/icons";
 import dayjs from "dayjs";
-import { useQuery } from "@tanstack/react-query";
 import { useAuth } from "@/core/auth";
 import { errorMessage } from "@/core/api";
-import { fetchCustomersPage, useCreateCustomer, type Customer } from "@/features/customers/api";
+import { CustomerPicker, NewCustomerModal, type Party } from "@/features/customers/CustomerPicker";
 import { useDealerPicker } from "@/features/dealerTransactions/api";
 import { useCreateCouponBill } from "@/features/coupons/api";
 import { CouponEntry } from "@/features/coupons/CouponEntry";
 import { couponLabel, couponProblem, couponShares, type CouponOffer } from "@/features/coupons/couponRules";
 import { newIdempotencyKey } from "@/features/inventory/api";
+import { useOrderDelivery, type DeliveryLine } from "@/features/orders/api";
+import { cleanRows, MoneyRows } from "@/features/orders/OrderParts";
+import { moneyRowProblems, orderTotals, splitAdvance, startingPrices } from "@/features/orders/orderRules";
 import { useCategoryOptions, useSubcategoryOptions } from "@/features/products/api";
 import { fetchOwnProduct, fetchSellable, useCreateSale, useCustomerBalance, useSaleContext, type OwnProduct, type SellablePiece } from "./api";
 import {
@@ -36,9 +38,16 @@ interface ExRow {
   own?: OwnProduct;
 }
 const EMPTY_EX: ExRow = { category_id: null, subcategory_id: null, gross_wt: "", less_wt: "", purity_pct: "", rate_per_g: "", rateTouched: false };
-type Party = { id: number; name: string; mobile: string; gstin: string };
 
-/** /sales/add: a new bill. The server prices it again; its figures are the ones saved. */
+/** A reserved piece of a Product Order as a bill line; its price is entered at delivery. */
+const orderPiece = (l: DeliveryLine): SellablePiece => ({
+  product_id: l.product_id, tag_number: l.tag_number, item_name: l.item_name, category_name: l.category_name, subcategory_name: l.subcategory_name,
+  hsn_code: l.hsn_code, transaction_type: l.transaction_type, purity: null, purity_label: l.purity_label, gross_wt: l.gross_wt, net_wt: l.net_wt,
+  purchase_value: l.purchase_value, cost_visible: false,
+} as unknown as SellablePiece);
+
+/** /sales/add: a new bill; with ?order=<id>, the delivery of a Product Order (its pieces only, a final price for
+ *  each including GST, the advance deducted by the server). The server prices it again; its figures are the ones saved. */
 export function AddSalePage() {
   const navigate = useNavigate();
   const { can } = useAuth();
@@ -71,7 +80,7 @@ export function AddSalePage() {
   const [excessSettlement, setExcessSettlement] = useState<"credit" | "cash">("credit");
   const [payoutMode, setPayoutMode] = useState<string>("Cash");
   const [newCustomerOpen, setNewCustomerOpen] = useState(false);
-  // ERP-DEV-093: a coupon comes off the goods before GST, shared over the lines; it is never a payment.
+  // ERP-DEV-094: a coupon comes off the goods before GST, shared over the lines; it is never a payment.
   const [coupon, setCoupon] = useState<CouponOffer | null>(null);
   const keyRef = useRef(newIdempotencyKey());
   const create = useCreateSale();
@@ -81,6 +90,22 @@ export function AddSalePage() {
   const dealers = useDealerPicker();
   const categories = useCategoryOptions();
   const subcategories = useSubcategoryOptions();
+  const [params] = useSearchParams();
+  const orderId = Number(params.get("order")) || null;
+  const delivery = useOrderDelivery(orderId);
+  const order = orderId ? delivery.data ?? null : null;
+  /** Final price of each piece of the order, including GST, by product id. */
+  const [prices, setPrices] = useState<Record<number, string>>({});
+  const [advanceExcess, setAdvanceExcess] = useState<"refund" | "credit" | null>(null);
+  const [refunds, setRefunds] = useState<PaymentRow[]>([]);
+  useEffect(() => {
+    if (!order) return;
+    setCustomer((c) => c ?? { id: order.customer_id, name: order.customer_name, mobile: order.customer_mobile, code: "", gstin: "" } as Party);
+    setEmployeeId((e) => e ?? order.employee_id);
+    setLines(order.lines.map((l) => ({ piece: orderPiece(l), delivered: true, discount_type: "pct", discount_value: "" })));
+    setPrices((p) => startingPrices(order.lines, p));
+    setRefunds((r) => (r.length ? r : order.advance_by_mode.slice(0, 1).map((m) => ({ mode: m.mode, amount: "", reference: "" }))));
+  }, [order]);
   const partyId = partyType === "customer" ? customer?.id ?? null : dealerId;
   const balance = useCustomerBalance(partyType === "customer" ? customer?.id ?? null : null);
   const availableCredit = paise(balance.data?.available_credit ?? "0");
@@ -96,24 +121,30 @@ export function AddSalePage() {
 
   const taxes = supply === "inter" ? ctx.data?.inter : ctx.data?.intra;
   const rates = { cgst: taxes?.cgst ?? "0", sgst: taxes?.sgst ?? "0", igst: taxes?.igst ?? "0" };
-  const priced = lines.map((l) => priceLine(l.piece, silverRate));
+  const priced = orderId ? [] : lines.map((l) => priceLine(l.piece, silverRate));
   const values = priced.map((p) => (p.ok ? p.price.saleValue : 0));
-  const discounts = lines.map((l, i) => (mode === "line" ? lineDiscount(values[i], l.discount_type, l.discount_value) : { ok: true as const, amount: 0 }));
+  const discounts = (orderId ? [] : lines).map((l, i) => (mode === "line" ? lineDiscount(values[i], l.discount_type, l.discount_value) : { ok: true as const, amount: 0 }));
   const exRows = exchange.map((r) => (r.own ? ownExchangeRow(r.own.source_value, r.own.net_wt, r.purity_pct) : exchangeRow(r)));
   const exchangeTotal = exRows.reduce((s, r) => s + (r.ok ? r.value : 0), 0);
-  const couponOff = couponShares(coupon, mode, values);
-  const t = totals(values, couponOff ?? discounts.map((d) => (d.ok ? d.amount : 0)), { mode: couponOff ? "line" : mode, rates, discountPct, finalAmount, exchange: exchangeTotal });
+  // ERP-DEV-094: never on a Product Order bill, which takes no discounts (owner 2026-12-22).
+  const couponOff = orderId ? null : couponShares(coupon, mode, values);
+  const ot = orderId ? orderTotals(lines.map((l) => prices[l.piece.product_id] ?? ""), rates, exchangeTotal) : null;
+  const t = ot ?? totals(values, couponOff ?? discounts.map((d) => (d.ok ? d.amount : 0)), { mode: couponOff ? "line" : mode, rates, discountPct, finalAmount, exchange: exchangeTotal });
   const tot = t.ok ? t.totals : null;
   const couponIssue = coupon && lines.length ? couponProblem(coupon, {
     billDate, partyType, b2b, discountMode: mode, subtotal: values.reduce((a, v) => a + v, 0), oldSilverExcess: tot?.exchangeExcess ?? 0,
+    orderBill: Boolean(orderId),
   }) : null;
   // ERP-DEV-074: a Bill % / Final Amount discount is shared over the lines by Sale Value.
   const shares = tot && (mode === "percent" || mode === "final") ? allocate(tot.billDiscount, values) : couponOff ?? values.map(() => 0);
   const lineOff = (i: number) => (mode === "line" ? (discounts[i].ok ? discounts[i].amount : 0) : shares[i]);
+  // An order's advance settles the bill first; the payments below are for the rest.
+  const advance = order && tot ? splitAdvance(paise(order.advance_held), tot.netPayable) : { applied: 0, excess: 0 };
+  const toPay = tot ? tot.netPayable - advance.applied : 0;
   const payTotal = payments.reduce((s, p) => s + (paise(p.amount) || 0), 0);
-  const dueNow = tot ? Math.max(tot.netPayable - payTotal, 0) : 0;
+  const dueNow = tot ? Math.max(toPay - payTotal, 0) : 0;
   const effectiveDueDate = dueDate ?? defaultDueDate(billDate);   // follows the bill date until chosen
-  const payProblems = tot ? paymentProblems(payments, tot.netPayable, { partyType, availableCredit }) : [];
+  const payProblems = tot ? paymentProblems(payments, toPay, { partyType, availableCredit }) : [];
   const costVisible = lines.some((l) => l.piece.cost_visible);
   const modes = [...MONEY_MODES, ...(partyType === "customer" && availableCredit > 0 ? [CUSTOMER_BALANCE] : [])];
 
@@ -162,6 +193,8 @@ export function AddSalePage() {
   }
 
   function check(): string | null {
+    if (order?.blocked) return order.blocked;
+    if (orderId && !order) return "The order is not loaded yet.";
     if (!partyId) return partyType === "customer" ? "Select the customer." : "Select the dealer.";
     if (!lines.length) return "Scan at least one piece.";
     if (!employeeId) return "Select the employee who made the sale.";
@@ -176,6 +209,11 @@ export function AddSalePage() {
     if (couponIssue) return couponIssue;
     if (b2b && !isValidGstin(buyerGstin)) return "A B2B bill needs the buyer's valid 15-character GSTIN.";
     if (payProblems.length) return payProblems[0];
+    if (advance.excess > 0) {
+      if (!advanceExcess) return "Choose what happens to the advance left over.";
+      const refundProblem = advanceExcess === "refund" ? moneyRowProblems(refunds, "The refund", advance.excess)[0] : null;
+      if (refundProblem) return refundProblem;
+    }
     const dueProblem = dueDateProblem(effectiveDueDate, billDate, dueNow);
     if (dueProblem) return dueProblem;
     if (tot && tot.exchangeExcess > 0 && excessSettlement === "cash" && !payoutMode) return "Choose how the exchange excess is paid out.";
@@ -187,13 +225,18 @@ export function AddSalePage() {
       bill_date: billDate, party_type: partyType,
       ...(partyType === "customer" ? { customer_id: customer?.id } : { dealer_id: dealerId }),
       b2b, buyer_gstin: b2b ? normaliseGstin(buyerGstin) : "", supply,
-      silver_rate: paise(silverRate) > 0 ? silverRate : null,
+      silver_rate: !orderId && paise(silverRate) > 0 ? silverRate : null,
+      ...(orderId ? {
+        order_id: orderId, advance_excess: advance.excess > 0 ? advanceExcess : null,
+        advance_refunds: advance.excess > 0 && advanceExcess === "refund" ? cleanRows(refunds) : [],
+      } : {}),
       employee_id: employeeId,
       discount_mode: mode,
       discount_pct: mode === "percent" ? discountPct : null,
       final_amount: mode === "final" ? finalAmount : null,
       lines: lines.map((l) => ({
         product_id: l.piece.product_id, delivered: l.delivered,
+        ...(orderId ? { order_price: prices[l.piece.product_id] } : {}),
         ...(mode === "line" ? { discount_type: l.discount_type, discount_value: l.discount_value || "0" } : {}),
       })),
       exchange: exchange.map((r) => (r.own ? { own_product: true, tag_number: r.own.tag_number, purity_pct: r.purity_pct } : {
@@ -222,7 +265,7 @@ export function AddSalePage() {
       : null;
     modal.confirm({
       title: "Save this bill?",
-      content: <div><p>Bill Total {rs(tot!.billTotal)}, Net Payable {rs(tot!.netPayable)}, paid {rs(payTotal)}.</p>{coupon && <p>Coupon {coupon.code} is used on this bill.</p>}<p>{confirmText}</p>{excessText && <p>{excessText}</p>}<p>The pieces are marked sold. A saved bill can be edited or cancelled from the Sales list.</p></div>,
+      content: <div><p>Bill Total {rs(tot!.billTotal)}, Net Payable {rs(tot!.netPayable)}{order && <>, advance used {rs(advance.applied)}</>}, paid {rs(payTotal)}.</p>{coupon && <p>Coupon {coupon.code} is used on this bill.</p>}{advance.excess > 0 && <p>The advance left over, {rs(advance.excess)}, is {advanceExcess === "refund" ? "refunded" : "kept as the customer's credit"}.</p>}<p>{confirmText}</p>{excessText && <p>{excessText}</p>}<p>The pieces are marked sold{order ? ` and order ${order.order_no} is Delivered` : ""}. A saved bill can be edited or cancelled from the Sales list.</p></div>,
       okText: print ? "Save & Print" : "Save Bill",
       onOk: async () => {
         try {
@@ -288,6 +331,22 @@ export function AddSalePage() {
     { title: "", width: 40, render: (_v: unknown, _l: Line, i: number) => <Button size="small" danger type="text" icon={<DeleteOutlined />} onClick={() => setLines((ls) => ls.filter((_x, j) => j !== i))} /> },
   ];
 
+  const estimates = new Map((order?.lines ?? []).map((l) => [l.product_id, l]));
+  const orderColumns = [
+    ...lineColumns.slice(0, 6),
+    { title: "Order item", render: (_v: unknown, l: Line) => estimates.get(l.piece.product_id)?.item_label },
+    { title: <Tooltip title="The estimate given with the order, for one piece">Estimate</Tooltip>, align: "right" as const, render: (_v: unknown, l: Line) => fmtMoney(estimates.get(l.piece.product_id)?.estimate ?? 0) },
+    { title: "Final price * (incl. GST)", align: "right" as const, render: (_v: unknown, l: Line) => (
+      <Input style={{ width: 130 }} prefix="₹" inputMode="decimal" aria-label={`Final price of ${l.piece.tag_number}`} value={prices[l.piece.product_id] ?? ""}
+        onChange={(e) => setPrices((x) => ({ ...x, [l.piece.product_id]: e.target.value }))} />) },
+    { title: "Taxable value", align: "right" as const, render: (_v: unknown, _l: Line, i: number) => (ot?.ok ? fmtMoney(formatPaise(ot.lines[i])) : "—") },
+    ...(order?.cost_visible ? [{ title: "Purchase Value", align: "right" as const, render: (_v: unknown, l: Line) => (l.piece.purchase_value != null ? fmtMoney(l.piece.purchase_value) : "Not Available") }, {
+      title: "Markup", align: "right" as const, render: (_v: unknown, l: Line, i: number) => {
+        const m = ot?.ok ? markup(ot.lines[i], l.piece.purchase_value) : null;
+        return m ? <span style={{ color: m.amount < 0 ? "#dc2626" : undefined }}>{fmtMoney(formatPaise(m.amount))} ({(m.pct / 100).toFixed(2)}%)</span> : "—";
+      } }] : []),
+  ];
+
   const setEx = (i: number, patch: Partial<ExRow>) => setExchange((rows) => rows.map((r, j) => {
     if (j !== i) return r;
     const next = { ...r, ...patch };
@@ -299,8 +358,13 @@ export function AddSalePage() {
     <div>
       <div style={{ marginBottom: 12 }}>
         <Typography.Text type="secondary">Sales / Sales / Add Sale</Typography.Text>
-        <Typography.Title level={4} style={{ margin: "4px 0 0" }}>Add Sale</Typography.Title>
+        <Typography.Title level={4} style={{ margin: "4px 0 0" }}>{orderId ? `Deliver Order ${order?.order_no ?? ""}` : "Add Sale"}</Typography.Title>
       </div>
+      {orderId && delivery.isError && <Alert style={{ marginBottom: 12 }} type="error" showIcon message={errorMessage(delivery.error, "Order not found")} />}
+      {order?.blocked && <Alert style={{ marginBottom: 12 }} type="error" showIcon message={order.blocked} />}
+      {order && !order.blocked && <Alert style={{ marginBottom: 12 }} type="info" showIcon
+        message={`Estimate ${rs(paise(order.estimate_total))} · Advance held ${rs(paise(order.advance_held))} · Expected ${dayjs(order.delivery_date).format("DD-MM-YYYY")}`}
+        description="Enter the final price of each piece, including GST. The order becomes Delivered only when this bill is saved." />}
 
       <Card size="small" style={{ marginBottom: 12 }}>
         <Row gutter={[16, 12]}>
@@ -311,12 +375,12 @@ export function AddSalePage() {
           </Col>
           <Col xs={12} lg={5}>
             <L>Party Type</L>
-            <Segmented block value={partyType} options={[{ value: "customer", label: "Customer" }, { value: "dealer", label: "Dealer" }]}
+            <Segmented block disabled={Boolean(orderId)} value={partyType} options={[{ value: "customer", label: "Customer" }, { value: "dealer", label: "Dealer" }]}
               onChange={(v) => { setPartyType(v as "customer" | "dealer"); setPayments([]); }} />
           </Col>
           <Col xs={24} lg={6}>
             <L>{partyType === "customer" ? "Customer (name, mobile or code)" : "Dealer"}</L>
-            {partyType === "customer" ? (
+            {order ? <b>{order.customer_name} · {order.customer_mobile}</b> : partyType === "customer" ? (
               <Space.Compact style={{ width: "100%" }}>
                 <CustomerPicker value={customer} onChange={(c) => { setCustomer(c); setBuyerGstin(c?.gstin ?? ""); setPayments([]); }} />
                 {can("customer:create") && <Tooltip title="New Customer"><Button icon={<UserAddOutlined />} onClick={() => setNewCustomerOpen(true)} /></Tooltip>}
@@ -338,7 +402,7 @@ export function AddSalePage() {
             <div style={{ fontSize: 11, color: "#94a3b8", marginTop: 2 }}>{taxes?.labels.join(" + ")}</div>
           </Col>
           <Col xs={12} lg={4}>
-            <L>Silver Rate (99.9, ₹/g)</L>
+            <L>{orderId ? "Silver Rate (for old silver only)" : "Silver Rate (99.9, ₹/g)"}</L>
             <Input value={silverRate} placeholder={ctx.data && !ctx.data.silver_rate ? "No rate for this date" : ""}
               onChange={(e) => { setRateTouched(true); setSilverRate(e.target.value); }} />
           </Col>
@@ -360,11 +424,11 @@ export function AddSalePage() {
       </Card>
 
       <Card size="small" title="Items" style={{ marginBottom: 12 }}
-        extra={
+        extra={!orderId &&
           <Input.Search style={{ width: 320 }} prefix={<ScanOutlined />} placeholder="Scan or type the Tag Number" enterButton="Add" loading={scanning}
             value={scan} onChange={(e) => setScan(e.target.value)} onSearch={addTag} />
         }>
-        <Table<Line> rowKey={(l) => l.piece.product_id} size="small" pagination={false} dataSource={lines} columns={lineColumns} scroll={{ x: true }} />
+        <Table<Line> rowKey={(l) => l.piece.product_id} size="small" pagination={false} dataSource={lines} columns={orderId ? orderColumns : lineColumns} scroll={{ x: true }} />
       </Card>
 
       <Card size="small" title="Old Silver Exchange" style={{ marginBottom: 12 }}
@@ -393,7 +457,7 @@ export function AddSalePage() {
 
       <Row gutter={12}>
         <Col xs={24} lg={14}>
-          <Card size="small" title="Discount" style={{ marginBottom: 12 }}>
+          {!orderId && <Card size="small" title="Discount" style={{ marginBottom: 12 }}>
             <Space wrap>
               <Segmented value={mode} onChange={(v) => setMode(v as DiscountMode)}
                 options={[{ value: "none", label: "None" }, { value: "line", label: "Per line" }, { value: "percent", label: "Bill %" }, { value: "final", label: "Final Amount" }]} />
@@ -401,16 +465,16 @@ export function AddSalePage() {
               {mode === "final" && <Input style={{ width: 170 }} prefix="₹" placeholder="GST-inclusive total" value={finalAmount} onChange={(e) => setFinalAmount(e.target.value)} />}
             </Space>
             {mode === "final" && <div style={{ fontSize: 12, color: "#64748b", marginTop: 6 }}>The bill ends exactly at this amount; GST is worked back from it. It can only give a discount.</div>}
-          </Card>
+          </Card>}
 
           <Card size="small" title="Payments" style={{ marginBottom: 12 }}
-            extra={<Button size="small" icon={<PlusOutlined />} disabled={!tot || tot.netPayable <= 0}
-              onClick={() => setPayments((p) => [...p, { mode: modes.find((m) => !p.some((x) => x.mode === m)) ?? "", amount: tot ? formatPaise(Math.max(tot.netPayable - payTotal, 0)) : "", reference: "" }])}>Add Payment</Button>}>
-            {can("coupon:redeem") && (partyType === "customer" || coupon) && (
+            extra={<Button size="small" icon={<PlusOutlined />} disabled={!tot || toPay <= 0}
+              onClick={() => setPayments((p) => [...p, { mode: modes.find((m) => !p.some((x) => x.mode === m)) ?? "", amount: tot ? formatPaise(Math.max(toPay - payTotal, 0)) : "", reference: "" }])}>Add Payment</Button>}>
+            {!orderId && can("coupon:redeem") && (partyType === "customer" || coupon) && (
               <CouponEntry coupon={coupon} onChange={setCoupon} problem={couponIssue}
                 bill={{ bill_date: billDate, party_type: partyType, b2b, discount_mode: mode, subtotal: formatPaise(values.reduce((a, v) => a + v, 0)) }} />
             )}
-            {payments.length === 0 && <Typography.Text type="secondary">Nothing received yet: the Net Payable stays due on the {partyType}'s balance.</Typography.Text>}
+            {payments.length === 0 && <Typography.Text type="secondary">{order && tot && toPay <= 0 ? "The advance covers this bill." : `Nothing received yet: ${order ? "what the advance does not cover" : "the Net Payable"} stays due on the ${partyType}'s balance.`}</Typography.Text>}
             {payments.map((p, i) => (
               <Space key={i} style={{ display: "flex", marginBottom: 6 }} wrap>
                 <Select style={{ width: 170 }} value={p.mode || undefined} placeholder="Mode" options={modes.map((m) => ({ value: m, label: m === CUSTOMER_BALANCE ? `${m} (${rs(availableCredit)})` : m }))}
@@ -443,8 +507,10 @@ export function AddSalePage() {
                   {tot.exchange > 0 && <TotalRow label="Less: Old silver" value={-tot.exchange} />}
                   <TotalRow label="Net Payable" value={tot.netPayable} strong />
                   {tot.exchangeExcess > 0 && <TotalRow label={excessSettlement === "cash" ? `Exchange excess → paid out (${payoutMode})` : "Exchange excess → credit"} value={tot.exchangeExcess} />}
+                  {order && <TotalRow label={`Less: Advance (${order.order_no})`} value={-advance.applied} />}
+                  {advance.excess > 0 && <TotalRow label="Advance left over" value={advance.excess} />}
                   <TotalRow label="Paid now" value={payTotal} />
-                  <TotalRow label="Due" value={Math.max(tot.netPayable - payTotal, 0)} strong />
+                  <TotalRow label="Due" value={dueNow} strong />
                 </tbody>
               </table>
             )}
@@ -459,6 +525,14 @@ export function AddSalePage() {
                 </Space>
               </div>
             )}
+            {advance.excess > 0 && (
+              <div style={{ marginTop: 10 }}>
+                <L>The advance is more than the bill: the {rs(advance.excess)} left over is *</L>
+                <Segmented value={advanceExcess ?? undefined} onChange={(v) => { setAdvanceExcess(v as "refund" | "credit"); setRefunds((r) => (r.length === 1 ? [{ ...r[0], amount: formatPaise(advance.excess) }] : r)); }}
+                  options={[{ value: "refund", label: "Refunded now" }, { value: "credit", label: "Kept as customer credit" }]} />
+                {advanceExcess === "refund" && <div style={{ marginTop: 8 }}><MoneyRows rows={refunds} onChange={setRefunds} fill={advance.excess} /></div>}
+              </div>
+            )}
             {tot && dueNow > 0 && (
               <div style={{ marginTop: 10 }}>
                 <L>Due Date * (for the {rs(dueNow)} left due)</L>
@@ -467,11 +541,11 @@ export function AddSalePage() {
                   onChange={(d) => setDueDate(d ? d.format("YYYY-MM-DD") : null)} />
               </div>
             )}
-            {tot && <div style={{ marginTop: 8 }}>Payment: <Tag>{({ paid: "Paid", partly_paid: "Partly Paid", unpaid: "Unpaid" })[paymentStatus(tot.netPayable, payTotal)]}</Tag></div>}
+            {tot && <div style={{ marginTop: 8 }}>Payment: <Tag>{({ paid: "Paid", partly_paid: "Partly Paid", unpaid: "Unpaid" })[paymentStatus(tot.netPayable, advance.applied + payTotal)]}</Tag></div>}
             <Space style={{ marginTop: 16 }} wrap>
-              <Button onClick={() => navigate("/sales")}>Cancel</Button>
-              <Button type="primary" icon={<SaveOutlined />} loading={saving} onClick={() => save(false)}>Save Bill</Button>
-              <Button icon={<PrinterOutlined />} loading={saving} onClick={() => save(true)}>Save & Print</Button>
+              <Button onClick={() => navigate(orderId ? `/products/orders/${orderId}` : "/sales")}>Cancel</Button>
+              <Button type="primary" icon={<SaveOutlined />} loading={saving} disabled={Boolean(order?.blocked)} onClick={() => save(false)}>Save Bill</Button>
+              <Button icon={<PrinterOutlined />} loading={saving} disabled={Boolean(order?.blocked)} onClick={() => save(true)}>Save & Print</Button>
             </Space>
           </Card>
         </Col>
@@ -489,57 +563,5 @@ function TotalRow({ label, value, strong }: { label: string; value: number; stro
       <td style={{ padding: "3px 0" }}>{label}</td>
       <td style={{ textAlign: "right" }}>{value < 0 ? "− " : ""}{rs(Math.abs(value))}</td>
     </tr>
-  );
-}
-
-const toParty = (c: Customer): Party => ({ id: c.id, name: c.name, mobile: c.mobile, gstin: c.gstin ?? "" });
-
-function CustomerPicker({ value, onChange }: { value: Party | null; onChange: (c: Party | null) => void }) {
-  const [term, setTerm] = useState("");
-  const { data, isFetching } = useQuery({
-    queryKey: ["customer-picker", term],
-    queryFn: () => fetchCustomersPage({ search: term || undefined, page: 1, pageSize: 20 }),
-    enabled: term.trim().length >= 2,
-    staleTime: 30_000,
-  });
-  const options = useMemo(() => {
-    const items = (data?.items ?? []).map(toParty);
-    if (value && !items.some((x) => x.id === value.id)) items.unshift(value);
-    return items;
-  }, [data, value]);
-  return (
-    <Select showSearch allowClear style={{ width: "100%" }} placeholder="Type 2+ letters of name, mobile or code" filterOption={false}
-      loading={isFetching} value={value?.id} onSearch={setTerm} onClear={() => onChange(null)}
-      notFoundContent={term.trim().length < 2 ? "Type to search" : "No customer found"}
-      onChange={(id) => onChange(options.find((x) => x.id === id) ?? null)}
-      options={options.map((c) => ({ value: c.id, label: `${c.name} · ${c.mobile}` }))} />
-  );
-}
-
-function NewCustomerModal({ open, onClose, onCreated }: { open: boolean; onClose: () => void; onCreated: (c: Party) => void }) {
-  const [form] = Form.useForm();
-  const create = useCreateCustomer();
-  const { message } = App.useApp();
-  async function submit() {
-    const v = await form.validateFields();
-    try {
-      const c = await create.mutateAsync({ ...v, gstin: normaliseGstin(v.gstin ?? "") });
-      message.success(`Customer ${c.name} added`);
-      form.resetFields();
-      onCreated(toParty(c));
-    } catch (e) { message.error(errorMessage(e)); }
-  }
-  return (
-    <Modal open={open} title="New Customer" onCancel={onClose} onOk={submit} okText="Add Customer" confirmLoading={create.isPending} destroyOnClose>
-      <Form form={form} layout="vertical">
-        <Form.Item name="name" label="Name" rules={[{ required: true, whitespace: true }]}><Input /></Form.Item>
-        <Form.Item name="mobile" label="Mobile" rules={[{ required: true, pattern: /^\+?[0-9 ]{10,15}$/, message: "Enter a 10-digit mobile number" }]}><Input /></Form.Item>
-        <Form.Item name="pincode" label="Pincode" rules={[{ required: true, pattern: /^\d{6}$/, message: "Enter a 6-digit pincode" }]}><Input /></Form.Item>
-        <Form.Item name="address" label="Address"><Input.TextArea rows={2} /></Form.Item>
-        <Form.Item name="gstin" label="GSTIN" rules={[{ validator: (_r, v: string) => (!v || isValidGstin(v) ? Promise.resolve() : Promise.reject(new Error("Enter a valid 15-character GSTIN"))) }]}>
-          <Input maxLength={15} placeholder="Optional" />
-        </Form.Item>
-      </Form>
-    </Modal>
   );
 }

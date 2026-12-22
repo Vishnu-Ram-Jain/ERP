@@ -34,7 +34,7 @@ from app.common.dates import business_today
 from app.common.list_query import Reversed, SortParams, ilike, name_of, order_for, sort_items
 from app.common.money import money
 from app.modules.customers.ledger import (
-    OP_CANCEL_CREDIT, OP_CREDIT_USED, OP_EDIT_CREDIT, OP_EXCHANGE_CREDIT, OPERATION_LABELS, SOURCE_SALE,
+    OP_CANCEL_CREDIT, OP_CREDIT_USED, OP_EDIT_CREDIT, OP_EXCHANGE_CREDIT, OP_ORDER_CREDIT, OPERATION_LABELS, SOURCE_SALE,
     CustomerLedgerEntry,
 )
 from app.modules.customers.models import Customer
@@ -42,6 +42,7 @@ from app.modules.dealer_transactions import service as dt_service
 from app.modules.dealers import ledger as dealer_ledger
 from app.modules.dealers.history import posting_date
 from app.modules.dealers.models import Dealer
+from app.modules.orders.billing import SOURCE as SOURCE_ORDER
 from app.modules.purchases.models import Purchase
 from app.modules.reports.schemas import (
     AgeingBucket, CreditMovement, CreditMovements, CustomerOutstanding, CustomerOutstandingRow, DealerOutstandingItem, DealerOutstandingReport,
@@ -117,7 +118,7 @@ async def customer_outstanding(session: AsyncSession, *, search: str | None = No
 
 # The ledger operations that make or spend a customer's credit (a bill's own due and its collections are the
 # receivable side, shown in Bills due).
-CREDIT_OPS = (OP_EXCHANGE_CREDIT, OP_CANCEL_CREDIT, OP_EDIT_CREDIT, OP_CREDIT_USED)
+CREDIT_OPS = (OP_EXCHANGE_CREDIT, OP_CANCEL_CREDIT, OP_EDIT_CREDIT, OP_ORDER_CREDIT, OP_CREDIT_USED)
 
 
 async def credit_movements(session: AsyncSession, *, customer_id: int | None = None, search: str | None = None,
@@ -147,6 +148,7 @@ async def credit_movements(session: AsyncSession, *, customer_id: int | None = N
     items = [CreditMovement(
         entry_id=e.id, date=e.entry_date, customer_id=e.customer_id, customer=names[e.customer_id].name,
         mobile=names[e.customer_id].mobile, sale_id=e.source_id if e.source_type == SOURCE_SALE else None,
+        order_id=e.source_id if e.source_type == SOURCE_ORDER else None,
         bill_no=e.source_ref or "", source=OPERATION_LABELS.get(e.operation, e.operation),
         credit=money(e.amount) if e.amount > 0 else money(0), used=money(-e.amount) if e.amount < 0 else money(0))
         for e in entries]
@@ -218,19 +220,20 @@ async def outstanding_bills(session: AsyncSession, *, customer_id: int | None = 
     total = (await session.execute(select(func.count(Sale.id)).where(*where))).scalar_one()
     rows = (await session.execute(
         select(Sale.id, Sale.bill_no, Sale.bill_date, Sale.due_date, Sale.customer_id, Sale.party_name,
-               Sale.party_mobile, Sale.net_payable, Sale.amount_paid, Sale.credit_used, Sale.amount_due)
+               Sale.party_mobile, Sale.net_payable, Sale.amount_paid, Sale.credit_used, Sale.amount_due,
+               Sale.order_advance)
         .where(*where).order_by(*order_for(sort, {
             "date": Sale.bill_date, "no": Sale.bill_no, "cust": Sale.party_name, "mob": Sale.party_mobile,
-            "np": Sale.net_payable, "paid": Sale.amount_paid, "cu": Sale.credit_used, "due": Sale.amount_due,
+            "np": Sale.net_payable, "paid": Sale.amount_paid, "adv": Sale.order_advance, "cu": Sale.credit_used, "due": Sale.amount_due,
             "dd": Sale.due_date, "bucket": Reversed(Sale.due_date), "days": Reversed(Sale.due_date),
         }, [Sale.due_date.is_(None), Sale.due_date, Sale.bill_date], [Sale.id]))
         .limit(page_size).offset((page - 1) * page_size))).all()
     out = []
-    for sid, no, bd, due, cid, name, mob, npay, paid, cu, amt in rows:
+    for sid, no, bd, due, cid, name, mob, npay, paid, cu, amt, adv in rows:
         b, days = bucket_of(due, today)
         out.append(OutstandingBill(sale_id=sid, bill_no=no, bill_date=bd, due_date=due, customer_id=cid,
                                    customer=name, mobile=mob or "", net_payable=money(npay), paid=money(paid),
-                                   credit_used=money(cu), due=money(amt), bucket=b, days_overdue=days,
+                                   order_advance=money(adv), credit_used=money(cu), due=money(amt), bucket=b, days_overdue=days,
                                    age_days=(today - bd).days))
     return out, int(total)
 

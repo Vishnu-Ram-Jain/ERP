@@ -77,6 +77,7 @@ export function PendingPaymentsPage() {
     { key: "bill_total", title: "Bill Total", align: "right", sorter: true, render: (r) => fmtMoney(r.bill_total), exportValue: (r) => r.bill_total, excel: { kind: "money" } },
     { key: "exchange_value", title: "Exchange", align: "right", render: (r) => fmtMoney(r.exchange_value), exportValue: (r) => r.exchange_value, excel: { kind: "money" } },
     { key: "net_payable", title: "Net Payable", align: "right", sorter: true, render: (r) => fmtMoney(r.net_payable), exportValue: (r) => r.net_payable, excel: { kind: "money" } },
+    { key: "order_advance", title: "Order Advance", align: "right", render: (r) => fmtMoney(r.order_advance ?? 0), exportValue: (r) => r.order_advance ?? "0.00", excel: { kind: "money" } },
     { key: "amount_paid", title: "Paid (money)", align: "right", render: (r) => fmtMoney(r.amount_paid), exportValue: (r) => r.amount_paid, excel: { kind: "money" } },
     { key: "credit_used", title: "Customer Balance Used", align: "right", render: (r) => fmtMoney(r.credit_used), exportValue: (r) => r.credit_used, excel: { kind: "money" } },
     { key: "amount_due", title: "Outstanding", align: "right", sorter: true, render: (r) => <b style={overdue(r) ? { color: "#dc2626" } : undefined}>{fmtMoney(r.amount_due)}</b>, exportValue: (r) => r.amount_due, excel: { kind: "money" } },

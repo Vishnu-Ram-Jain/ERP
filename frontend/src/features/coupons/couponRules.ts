@@ -133,9 +133,11 @@ export const couponLabel = (code: string) => `Less: Coupon ${code}`;
  *  `subtotal` and `oldSilverExcess` (old silver above the bill after the coupon) are in paise. */
 export function couponProblem(o: CouponOffer, b: {
   billDate: string; partyType: string; b2b: boolean; discountMode: DiscountMode; subtotal: number; oldSilverExcess: number;
+  orderBill?: boolean;
 }): string | null {
   const amount = paise(o.amount) ?? 0;
   const min = paise(o.min_bill);
+  if (b.orderBill) return "A coupon cannot be used on a Product Order bill. Remove the coupon.";   // owner 2026-12-22
   if (b.partyType !== "customer") return "Coupons are for retail customers, not for dealers. Remove the coupon.";
   if (b.b2b) return "Coupons cannot be used on a B2B bill. Remove the coupon.";
   if (b.discountMode !== "none") return "A coupon cannot be combined with another discount. Remove the discount or the coupon.";

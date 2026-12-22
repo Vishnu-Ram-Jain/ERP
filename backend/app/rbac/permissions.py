@@ -69,6 +69,12 @@ PERMISSION_CATALOG: list[tuple[str, str, str]] = [
     ("sale:cancel", "sales", "Cancel sales bills (reason required; also after delivery)"),
     # Owner 2026-12-12: remove items, re-set the discount, Due Date and Remark of a saved bill
     ("sale:edit", "sales", "Edit sales bills: remove items, discount, due date, remark (reason required)"),
+    # Product Orders (owner 2026-12-21; Admin only by default). Tagging an order also needs
+    # inventory:create, delivering it sale:create.
+    ("order:read", "orders", "View product orders and print their receipts"),
+    ("order:create", "orders", "Add product orders (with their advance)"),
+    ("order:update", "orders", "Work on product orders: progress, advances, tagging, reservations, edits"),
+    ("order:cancel", "orders", "Cancel product orders (reason required; the advance is refunded or kept as credit)"),
     ("print_settings:manage", "sales", "Change the Bill Print Configuration"),
     # Expenses and Reports (owner 2026-12-18; Admin only by default)
     ("expense:read", "reports", "View expenses and the Expense report"),
@@ -88,7 +94,7 @@ PERMISSION_CATALOG: list[tuple[str, str, str]] = [
      "Confirm the measured physical tag layout (P0) and revoke that confirmation"),
     ("tag_print_physical:accept", "tag_printing",
      "Record P6 test runs, record or revoke the physical printing acceptance (P6) that enables real tag printing"),
-    # Coupon Code (ERP-DEV-093, owner 2026-12-21; Admin only by default).
+    # Coupon Code (ERP-DEV-094, owner 2026-12-21; Admin only by default).
     ("coupon:read", "coupons", "View coupon lots and coupons (codes partly hidden)"),
     ("coupon:generate", "coupons", "Generate coupon lots"),
     ("coupon:print", "coupons", "Print and reprint coupons and confirm what came out (shows full codes)"),

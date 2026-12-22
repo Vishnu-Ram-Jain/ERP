@@ -1,4 +1,4 @@
-"""Coupon Code endpoints (ERP-DEV-093). Codes are sent whole only to holders of ``coupon:print``, except the code in use on
+"""Coupon Code endpoints (ERP-DEV-094). Codes are sent whole only to holders of ``coupon:print``, except the code in use on
 a bill to whoever may see that bill."""
 import datetime as dt
 from typing import Literal

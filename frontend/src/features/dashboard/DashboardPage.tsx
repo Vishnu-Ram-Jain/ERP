@@ -4,15 +4,16 @@
  * zeros. Nothing is invented. The only estimate is the rate trend line, labelled "Estimate".
  */
 import { useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import {
-  Alert, Button, Card, Col, DatePicker, Empty, Row, Segmented, Space, Statistic, Tag, Typography,
+  Alert, Button, Card, Col, DatePicker, Empty, Row, Segmented, Space, Statistic, Tabs, Tag, Typography,
 } from "antd";
 import { Table } from "@/components/SortableTable";
 import { ArrowRightOutlined, GoldOutlined, ReloadOutlined } from "@ant-design/icons";
 import dayjs from "dayjs";
 import { errorMessage } from "@/core/api";
 import { useAuth } from "@/core/auth";
+import { OrderDashboardTab } from "@/features/orders/OrderDashboardTab";
 import { SILVER_RATE_PATH } from "@/features/metal-rates/api";
 import { BRAND } from "@/theme";
 import { PROCESS_STATUS_LABEL } from "@/features/oldSilver/oldSilverRules";
@@ -158,7 +159,9 @@ function ProductTable({ rows, unit }: { rows: ProductRow[]; unit: string }) {
 }
 
 export function DashboardPage() {
-  const { user } = useAuth();
+  const { user, can } = useAuth();
+  const [params, setParams] = useSearchParams();
+  const showOrders = can("order:read") && params.get("tab") === "orders";
   const today = dayjs().format("YYYY-MM-DD");
   const [period, setPeriod] = useState<Period>("today");
   const [custom, setCustom] = useState<[string | null, string | null]>([null, null]);
@@ -193,6 +196,9 @@ export function DashboardPage() {
     <div>
       {greeting}
       {data?.rates_today && <RateStrip rows={data.rates_today} />}
+      {can("order:read") && <Tabs activeKey={showOrders ? "orders" : "summary"} onChange={(k) => setParams(k === "orders" ? { tab: "orders" } : {}, { replace: true })}
+        items={[{ key: "summary", label: "Summary" }, { key: "orders", label: "Orders" }]} />}
+      {showOrders ? <OrderDashboardTab /> : <>
       {toolbar}
       {!range.ok && <Alert type="warning" showIcon message={range.message} style={{ marginBottom: 16 }} />}
       {error && <Alert type="error" showIcon message={errorMessage(error)} style={{ marginBottom: 16 }} />}
@@ -225,7 +231,7 @@ export function DashboardPage() {
                     Bills, items, values, outstanding and pending delivery: active bills dated in the period (outstanding and pending
                     delivery as they stand now). Total Sales Value is after discounts, with GST, before exchange.
                     Payments received: money received in the period on any bill ({inr(sl.received)}, of which {inr(sl.dealer_txn_received)} through
-                    Dealer Transactions on dealer bills) less refunds ({inr(sl.refunded)}), by payment date; GST paid is part of it. Customer
+                    Dealer Transactions on dealer bills{Number(sl.order_advances) > 0 && <>, and {inr(sl.order_advances)} in advances on Product Orders, which are not sales yet</>}) less refunds ({inr(sl.refunded)}), by payment date; GST paid is part of it. Customer
                     Balance, old silver and metal settlements are not money.
                   </Typography.Paragraph>
                 </Card>
@@ -440,6 +446,7 @@ export function DashboardPage() {
           </Card>
         );
       })()}
+      </>}
     </div>
   );
 }

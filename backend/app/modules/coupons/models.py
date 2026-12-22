@@ -1,4 +1,4 @@
-"""Coupon Code tables (ERP-DEV-093, owner approval 2026-12-21; docs/COUPON_MODULE.md section 3).
+"""Coupon Code tables (ERP-DEV-094, owner approval 2026-12-21; docs/COUPON_MODULE.md section 3).
 
 Seven tables, none of which changes an existing one. Counts and the states Valid / Expired are always worked out from
 the coupons, never stored. The triggers below let the database itself refuse what must never happen: deleting a row,

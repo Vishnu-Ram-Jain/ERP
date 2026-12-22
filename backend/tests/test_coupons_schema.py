@@ -1,4 +1,4 @@
-"""Coupon Code tables (ERP-DEV-093): what the DATABASE refuses on its own, whatever the program does.
+"""Coupon Code tables (ERP-DEV-094): what the DATABASE refuses on its own, whatever the program does.
 Runs on SQLite and, in CI, on PostgreSQL. Everything is rolled back."""
 import datetime as dt
 import uuid

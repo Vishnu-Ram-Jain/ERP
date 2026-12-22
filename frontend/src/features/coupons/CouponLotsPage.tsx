@@ -16,7 +16,7 @@ import { LOT_STATUS } from "./couponRules";
 
 type Dialog = { kind: "generate" } | { kind: "print"; id: number; remaining: number; generated?: boolean } | { kind: "edit" | "cancel"; id: number };
 
-/** Utility -> Coupon Code (ERP-DEV-093): the coupon lots. */
+/** Utility -> Coupon Code (ERP-DEV-094): the coupon lots. */
 export function CouponLotsPage() {
   const { can } = useAuth();
   const navigate = useNavigate();

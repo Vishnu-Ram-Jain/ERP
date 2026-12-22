@@ -1,4 +1,4 @@
-"""Coupons on sales bills (ERP-DEV-093 phase 9): checking, using, reversing. The owner's example runs through most of
+"""Coupons on sales bills (ERP-DEV-094 phase 9): checking, using, reversing. The owner's example runs through most of
 them: items of 3,000 and 2,000, a coupon of 500, GST 3 %: 4,500 taxable, 135 GST, 4,635 to pay."""
 import asyncio
 import datetime as dt
@@ -305,6 +305,24 @@ async def test_dealers_and_b2b_bills(client, shop):
     r = await redeem(client, shop.h, shop.code, bill(shop.customer, [shop.a], b2b=True, buyer_gstin="36AABCU9603R1ZW"))
     assert "B2B" in field(r) and "B2B" in field(await check(client, shop.h, shop.code, b2b=True))
     assert await everything() == before
+
+
+async def test_never_on_a_product_order_bill(client, shop):
+    """Owner 2026-12-22: an order's delivery bill takes no discounts, so no coupon either."""
+    from tests import test_product_orders as po
+    o = await po.ready(client, shop.h, shop.c, cust=shop.customer)
+    ctx = (await client.get(f"/api/orders/{o['id']}/delivery", headers=shop.h)).json()
+    piece = ctx["lines"][0]["product_id"]
+    body = bill(shop.customer, [], order_id=o["id"], lines=[{"product_id": piece, "order_price": "6000"}])
+    body.pop("silver_rate")
+    before = await everything()
+    assert field(await redeem(client, shop.h, shop.code, body)) == "A coupon cannot be used on a Product Order bill."
+    r = await redeem(client, shop.h, shop.code, bill(shop.customer, [piece]))           # its piece, as an ordinary bill
+    assert r.status_code in (409, 422) and o["order_no"] in r.text, r.text
+    assert await everything() == before and await status(client, shop) == "valid"
+    assert (await po.get(client, shop.h, o["id"]))["status"] == "ready"
+    r = await po.deliver(client, shop.h, o, ["6000"], payments=po.cash("4000"))           # without the coupon it is delivered
+    assert r.status_code == 201, r.text
 
 
 async def test_never_with_another_discount(client, shop):

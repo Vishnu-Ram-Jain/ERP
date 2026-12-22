@@ -180,6 +180,11 @@ async def _added_by_names(session: AsyncSession, products: list[Product]) -> dic
     return await _user_names(session, {p.created_by for p in products})
 
 
+def _order_update(refs: dict) -> dict:
+    from app.modules.inventory.schemas import OrderRef
+    return {k: OrderRef(**v) for k, v in refs.items() if v}
+
+
 def to_row(product: Product, names: dict[int, str]) -> ProductListRow:
     row = ProductListRow.model_validate(product)
     row.age_days = _age_days(product.inward_date)
@@ -214,6 +219,8 @@ async def build_detail(session: AsyncSession, product: Product) -> "ProductDetai
         )
     if product.purchase_item_id:
         await _overlay_purchase(session, product, detail)
+    from app.modules.orders.reservations import order_refs
+    detail = detail.model_copy(update=_order_update((await order_refs(session, [product]))[product.id]))
     return detail
 
 
@@ -350,7 +357,9 @@ async def list_inventory(
     )
     result = await paginate(session, stmt, params.page, params.page_size)
     names = await _added_by_names(session, result.items)
-    rows = [to_row(p, names) for p in result.items]
+    from app.modules.orders.reservations import order_refs
+    orders = await order_refs(session, result.items)
+    rows = [to_row(p, names).model_copy(update=_order_update(orders[p.id])) for p in result.items]
 
     # Summary across EVERY row matching the search and filters (the same query), not just the page.
     matching = stmt.with_only_columns(Product.id).order_by(None)
@@ -482,6 +491,17 @@ async def _purchase_id_of(session: AsyncSession, product_id: int) -> int | None:
     ).scalar_one_or_none()
 
 
+def mark_voided(product: Product, actor_user_id: int, reason: str, now: dt.datetime) -> None:
+    """Void + soft delete (the caller checked and locked the piece)."""
+    product.status = STATUS_VOIDED
+    product.voided_at = now
+    product.voided_by = actor_user_id
+    product.void_reason = reason
+    product.is_deleted = True
+    product.deleted_at = now
+    product.updated_by = actor_user_id
+
+
 async def delete_product(
     session: AsyncSession, product_id: int, actor_user_id: int, *, reason: str
 ) -> None:
@@ -514,15 +534,17 @@ async def delete_product(
         raise ConflictError(
             f"Inventory item {product.tag_number} is '{product.status}' and cannot be voided."
         )
+    from app.modules.orders.reservations import refuse_reserved
+
+    await refuse_reserved(session, [product.id])
+    if product.order_item_id is not None:
+        # Acquired for a Product Order: its cost was paid with the tagging entry, so the whole entry
+        # is undone on the order (pieces and payment together), never one piece alone.
+        raise ConflictError(
+            f"{product.tag_number} was acquired for Product Order {product.receipt_number}. To correct it, undo its "
+            "tagging on that order: the piece is voided and its payment is reversed together.")
     before_status = product.status
-    now = dt.datetime.now(dt.timezone.utc)
-    product.status = STATUS_VOIDED
-    product.voided_at = now
-    product.voided_by = actor_user_id
-    product.void_reason = reason
-    product.is_deleted = True
-    product.deleted_at = now
-    product.updated_by = actor_user_id
+    mark_voided(product, actor_user_id, reason, dt.datetime.now(dt.timezone.utc))
     if product.purchase_item_id is not None:
         # In-stock pieces tagged after this one may move by a paisa (inventory/costing.py).
         from app.modules.inventory import costing

@@ -1,4 +1,4 @@
-"""coupon_redemptions: the use of a coupon on a sales bill (ERP-DEV-093 phase 9, owner approval 2026-12-21)
+"""coupon_redemptions: the use of a coupon on a sales bill (ERP-DEV-094 phase 9, owner approval 2026-12-21)
 
 Additive: one new table, its indexes and the triggers that refuse deletions and changes. It refers to coupons, sales,
 sale_events, customers, employees and users; none of those tables or their rows change. The permission coupon:redeem is

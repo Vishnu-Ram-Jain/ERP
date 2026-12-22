@@ -29,6 +29,8 @@ class SaleLineIn(_In):
     # Line discount mode only: "pct" or "amount" and a value >= 0 (0 allowed).
     discount_type: Literal["pct", "amount"] | None = None
     discount_value: Decimal | None = Field(default=None, ge=0, max_digits=14, decimal_places=3)
+    # Product Order delivery only: the piece's final price, GST included.
+    order_price: Money | None = Field(default=None, ge=0)
 
 
 class ExchangeIn(_In):
@@ -76,6 +78,11 @@ class SaleCreate(_In):
     # cash (Cash, UPI or Bank Transfer: ``excess_payout_mode``).
     excess_settlement: Literal["credit", "cash"] = "credit"
     excess_payout_mode: str = Field(default="", max_length=30)
+    # Product Order delivery (2026-12-21). The advance applied is read by the server, never sent;
+    # what the bill does not need is refunded (rows by mode, exactly) or kept as Customer Credit.
+    order_id: int | None = Field(default=None, ge=1)
+    advance_excess: Literal["refund", "credit"] | None = None
+    advance_refunds: list[PaymentIn] = Field(default_factory=list, max_length=10)
 
     @field_validator("buyer_gstin")
     @classmethod
@@ -199,6 +206,7 @@ class SaleLineOut(BaseModel):
     markup_pct: Decimal | None = None
     delivered: bool
     delivered_at: dt.datetime | None
+    order_price: Decimal | None = None       # Product Order bills: final price including GST
 
 
 class ExchangeOut(BaseModel):
@@ -309,6 +317,9 @@ class SaleDetail(BaseModel):
     created_at: dt.datetime
     employee_id: int | None = None
     employee_name: str = ""
+    order_id: int | None = None              # the Product Order this bill delivers
+    order_no: str = ""
+    order_advance: Decimal = Decimal("0")    # its advance applied to this bill (not a payment here)
     purchase_value: Decimal | None = None
     markup: Decimal | None = None
     cost_visible: bool = False
@@ -345,6 +356,9 @@ class SaleListRow(BaseModel):
     created_by_name: str
     created_at: dt.datetime
     employee_name: str = ""
+    order_id: int | None = None
+    order_no: str = ""
+    order_advance: Decimal = Decimal("0")
     purchase_value: Decimal | None = None
     markup: Decimal | None = None
 
@@ -359,6 +373,7 @@ class SaleSummary(BaseModel):
     amount_due: Decimal
     markup: Decimal | None = None
     credit_used: Decimal = Decimal("0")     # Customer Balance used (not money)
+    order_advance: Decimal = Decimal("0")   # Product Order advances applied (received earlier)
     overdue_count: int = 0                  # bills with an amount due past their Due Date
     overdue_amount: Decimal = Decimal("0")
 
@@ -394,7 +409,9 @@ class CancelPreview(BaseModel):
     blocked: list[str]
     pieces: list[CancelPiece]
     any_delivered: bool
-    money_paid: Decimal
+    money_paid: Decimal                         # includes a Product Order's advance applied
+    order_no: str = ""
+    order_advance: Decimal = Decimal("0")
     paid_by_mode: list[ModeAmount]
     credit_used: Decimal
     exchange_excess: Decimal
@@ -464,6 +481,7 @@ class BalanceEntry(BaseModel):
     date: dt.date
     source_ref: str
     sale_id: int | None
+    order_id: int | None = None
     operation: str
     operation_label: str
     amount: Decimal
@@ -518,6 +536,7 @@ class InvoiceLine(BaseModel):
     discount: Decimal
     amount: Decimal
     delivered: bool
+    order_price: Decimal | None = None
 
 
 class InvoiceExchange(BaseModel):
@@ -580,6 +599,8 @@ class InvoiceOut(BaseModel):
     excess_payout_mode: str = ""
     payment_status: str
     delivery_status: str
+    order_no: str = ""
+    order_advance: Decimal = Decimal("0")
 
 
 class EditPreview(BaseModel):
@@ -622,6 +643,8 @@ class EditPreview(BaseModel):
     # ERP-DEV-070: the pieces added and the Silver Rate they are priced at.
     added: list["AddedLineOut"] = Field(default_factory=list)
     silver_rate: Decimal | None = None
+    order_id: int | None = None         # a Product Order bill: prices kept, no additions or discounts
+    order_advance: Decimal = Decimal("0")   # its advance still applied after the edit
     # ERP-DEV-074: each remaining or added line after the edit (discount share, line value).
     lines: list["EditLineOut"] = Field(default_factory=list)
 

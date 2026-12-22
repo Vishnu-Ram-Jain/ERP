@@ -33,6 +33,7 @@ from app.common.money import money
 from app.modules.inventory import numbering
 from app.modules.inventory import service as inventory
 from app.modules.inventory.models import Product
+from app.modules.orders.reservations import refuse_reserved, reserved_for, reserved_message
 from app.modules.sales import pricing
 from app.modules.sales.models import (
     ACTIVE,
@@ -137,6 +138,10 @@ async def exchange_blockers(session: AsyncSession, sale: Sale) -> list[str]:
         if p is None or p.status != inventory.STATUS_IN_STOCK or p.is_deleted:
             out.append(f"{x.tag_number} taken back on this bill is no longer in stock "
                        f"({p.status if p else 'missing'}); the exchange cannot be reversed.")
+    held = await reserved_for(session, [x.product_id for x in _restocked(sale)])
+    for x in _restocked(sale):
+        if x.product_id in held:
+            out.append(reserved_message(x.tag_number, held[x.product_id][1]))
     return out
 
 
@@ -154,6 +159,7 @@ async def reverse(session: AsyncSession, sale: Sale, actor: int) -> list[int]:
         if moved.rowcount != 1 or line.rowcount != 1:
             raise ConflictError(f"{x.tag_number} is no longer in stock; the exchange cannot be reversed. "
                                 "Nothing was changed.")
+        await refuse_reserved(session, [x.product_id])
         x.status = OS_CANCELLED
         done.append(x.product_id)
         await record_audit(session, actor_user_id=actor, action="exchange_reversed", entity_type="product",

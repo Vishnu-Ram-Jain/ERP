@@ -1,4 +1,4 @@
-"""Coupon Code phases 5 and 6 (ERP-DEV-093): the code format, the printed design, generating lots and reading them."""
+"""Coupon Code phases 5 and 6 (ERP-DEV-094): the code format, the printed design, generating lots and reading them."""
 import asyncio
 import datetime as dt
 import json

@@ -26,7 +26,7 @@ delivery are reserved for Stage 4), `sale_payments` (payments and refunds by mod
   first). A piece with no HSN cannot be sold.
 * A saved bill changes only through a **bill edit** (§5.1: take items off, re-set the discount, Due Date, Remark)
   or a cancellation (§5). Items are never added and the party never changes (cancel and rebill).
-* **Coupons** (ERP-DEV-093): a bill with a coupon is saved through `POST /api/coupons/bills`, which calls the same `create`
+* **Coupons** (ERP-DEV-094): a bill with a coupon is saved through `POST /api/coupons/bills`, which calls the same `create`
   and stores the coupon as line discounts ([COUPON_MODULE](COUPON_MODULE.md) §5). Bills without one are unaffected.
 * Everything is written in one transaction under the locks purchases → branch → party, with an
   **Idempotency-Key** (same key + same body = the same bill, `Idempotent-Replayed: true`; same key + another body
@@ -274,6 +274,19 @@ status are recomputed; the Due Date is cleared when nothing is due. Optional del
 transaction. Locks bill → customer; Idempotency-Key. A later cancel refunds or keeps as credit everything paid,
 collections included; a bill edit re-posts the balance due before later collections, so the ledger stays equal to
 −(amount due).
+
+**Payment Receipt** (owner 2026-12-22) — `/sales/:id/receipt/:event` (`PaymentReceiptPage`, rules in
+`paymentReceipt.ts`), offered after Save Collection and from **Receipt** in the bill's payment list. A4, in the invoice's
+layout (seller copied on the bill, header text of the Bill Print Configuration, the shop logo). Not a tax invoice: it
+refers to Tax Invoice `<bill no>`. Receipt No `<bill no>/R<event no>`. Its money figures — modes, received, balance
+before and after, items delivered with it — are read from that collection's recorded event, so a reprint after later
+payments, an edit or a cancellation prints the same figures; later events are listed under "Since this receipt", and a
+cancelled bill prints the CANCELLED watermark. Not revised since the payment: one section with the bill's items (tag,
+item, purity, net weight, amount, delivered now) and totals. Revised since: **A. Receipt details at the time of
+payment** — the pieces and invoice total then, rebuilt from the edit events (each records the bill's figures before it
+and the pieces removed and added; removed lines stay on the bill inactive), without per-line amounts, which a revision
+can re-spread — and apart from it **B. Current invoice details** (today's lines, total and balance, "for reference
+only"). If a revision did not record its pieces, part A shows no old invoice rather than a guess. No cost is shown. Printing only reads (`GET /sales/{id}`, `/sales/{id}/invoice`); it writes nothing.
 
 **Dashboard (ERP-DEV-057 / 058)** — `dashboard/service.py`, `sale:read`. Bill figures: active bills dated in the
 period (outstanding and pending delivery as they stand now). **Payments received** = money that changed hands in

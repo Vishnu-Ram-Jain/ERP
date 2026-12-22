@@ -104,6 +104,13 @@ class ProductCreate(ProductBase):
     pass
 
 
+class OrderRef(BaseModel):
+    """A Product Order shown on a piece. ``reserved``: it is held for that order now."""
+    id: int
+    order_no: str
+    reserved: bool = False
+
+
 class ProductListRow(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -124,6 +131,11 @@ class ProductListRow(BaseModel):
     # Set on a piece retagged from old silver (Old Silver Receipt): it has no dealer, and the screens show
     # "Exchange" in place of one (owner 2026-12-20).
     old_silver_line_id: int | None = None
+    # Product Orders (2026-12-21): the order item it was acquired for (source; permanent), and the order it
+    # is reserved for or was delivered on.
+    order_item_id: int | None = None
+    source_order: OrderRef | None = None
+    linked_order: OrderRef | None = None
     purchase_rate: Decimal
     gross_wt: Decimal
     less_wt: Decimal
@@ -420,6 +432,8 @@ class TagRequest(BaseModel):
     stone_wt: Decimal = Field(default=Decimal("0"), ge=0)
     stone_cost: Decimal = Field(default=Decimal("0"), ge=0)
     product_video: str = ""
+    # Tagging for a Product Order (2026-12-21): the new pieces are reserved for this order item.
+    order_item_id: int | None = Field(default=None, ge=1)
     # gm (and legacy) lines: one entry per physical piece, with its weight details.
     items: list[TagItemInput] = Field(default_factory=list)
     # Piece lines: how many pending pieces to tag (no weight details). One asset with
@@ -446,8 +460,19 @@ class TaggedItemOut(BaseModel):
     sale_price: Decimal | None = None
 
 
+class TagOrderOut(BaseModel):
+    """The Product Order the pieces were reserved for, after the tagging."""
+    order_id: int
+    order_no: str
+    order_item_id: int
+    order_status: str
+    reserved_qty: int
+    qty: int
+
+
 class TagResult(BaseModel):
     created: list[TaggedItemOut] = []
+    order: TagOrderOut | None = None
     line: ReceiptLine
     warnings: list[str] = []
 

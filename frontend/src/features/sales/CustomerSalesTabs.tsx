@@ -25,7 +25,7 @@ export function CustomerBalanceTab({ customerId }: { customerId: number }) {
         locale={{ emptyText: <Empty description="No balance movements yet" /> }}
         columns={[
           { title: "Date", render: (_v, r) => fmtDate(r.date) },
-          { title: "Bill", render: (_v, r) => (r.sale_id ? <Link to={`/sales/${r.sale_id}`}>{r.source_ref}</Link> : r.source_ref) },
+          { title: "Bill / Order", render: (_v, r) => (r.sale_id ? <Link to={`/sales/${r.sale_id}`}>{r.source_ref}</Link> : r.order_id ? <Link to={`/products/orders/${r.order_id}`}>{r.source_ref}</Link> : r.source_ref) },
           { title: "Operation", dataIndex: "operation_label" },
           { title: "Debit (Dr)", align: "right", render: (_v, r) => (Number(r.amount) < 0 ? fmtMoney(-Number(r.amount)) : "") },
           { title: "Credit (Cr)", align: "right", render: (_v, r) => (Number(r.amount) > 0 ? fmtMoney(r.amount) : "") },
@@ -52,6 +52,7 @@ export function CustomerSalesTab({ customerId }: { customerId: number }) {
         { title: "Bill No", render: (_v, r) => <Link to={`/sales/${r.id}`}>{r.bill_no}</Link> },
         { title: "Status", render: (_v, r) => <StatusTag status={r.status} /> },
         { title: "Bill Total", align: "right", render: (_v, r) => fmtMoney(r.bill_total) },
+        { title: "Order advance", align: "right", render: (_v, r) => fmtMoney(r.order_advance ?? 0) },
         { title: "Paid", align: "right", render: (_v, r) => fmtMoney(r.amount_paid) },
         { title: "Due", align: "right", render: (_v, r) => fmtMoney(r.amount_due) },
         { title: "Payment", render: (_v, r) => <PaymentTag status={r.payment_status} /> },

@@ -154,7 +154,7 @@ filters) and Print. Totals always cover every matching row, not the page. Charts
 - Outstanding and stock are current-position reports; GST reports remain excluded (ERP-DEV-080).
 - **Owner's review 2026-12-20 (ERP-DEV-091)**, no schema change:
   - **Printed reports**: every Print and PDF carries the shop header (name, address, GSTIN of Bill Print
-    Configuration, `GET /reports/shop-header`, any signed-in user), the title, the period or filters and the print
+    Configuration, `GET /reports/shop-header`, any signed-in user; `has_logo` and `GET /reports/shop-header/logo` give the invoice logo, image only, to receipts and vouchers), the title, the period or filters and the print
     time (`core/printDocument.ts`, `core/printWindow.ts`). **PDF** = the same document saved from the browser's print
     dialog ("Save as PDF"; owner's choice, no PDF library). Every Excel download (report sections, paged tables,
     Expenses, Rate History) has a PDF beside it.

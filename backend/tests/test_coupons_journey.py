@@ -1,4 +1,4 @@
-"""Coupon Code phase 13 (ERP-DEV-093): the whole life of a lot, checked at every step, and people working at the same moment.
+"""Coupon Code phase 13 (ERP-DEV-094): the whole life of a lot, checked at every step, and people working at the same moment.
 
 The concurrent tests also run on PostgreSQL (ci.yml): SQLite lets one person write at a time, which could hide a locking mistake.
 """

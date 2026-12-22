@@ -30,6 +30,7 @@ export interface SalesSummary {
   refunded: string;
   net_received: string;
   dealer_txn_received: string;   // part of received: Dealer Transaction money on dealer sale bills
+  order_advances: string;        // part of received: Product Order advances (money held, not sales)
   by_product: ProductRow[];
 }
 

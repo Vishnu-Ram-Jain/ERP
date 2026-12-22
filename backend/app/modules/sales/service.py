@@ -53,6 +53,8 @@ from app.modules.product_subcategories.models import ProductSubcategory
 from app.modules.purchases import receipts
 from app.modules.purchases.models import Purchase, PurchaseItem
 from app.modules.employees.models import Employee
+from app.modules.orders import billing, reservations
+from app.modules.orders.models import ProductOrder
 from app.modules.sales import own_product, pricing
 from app.modules.sales.models import (
     ACTIVE,
@@ -144,7 +146,15 @@ def check_key(key: str | None) -> str:
 
 
 def request_hash(body) -> str:
-    canonical = json.dumps(body.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
+    data = body.model_dump(mode="json")
+    # Product Order fields count only when used, so other bodies hash as they always did.
+    for f in ("order_id", "advance_excess", "advance_refunds"):
+        if f in data and not data[f]:
+            del data[f]
+    for ln in data.get("lines") or []:
+        if ln.get("order_price", "") is None:
+            del ln["order_price"]
+    canonical = json.dumps(data, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
@@ -257,8 +267,10 @@ async def _active_bill_of(session: AsyncSession, product_id: int) -> str | None:
                SaleItem.exchanged.is_(False)))).scalar_one_or_none()
 
 
-async def not_sellable_reason(session: AsyncSession, p: Product | None, tag: str = "") -> str | None:
-    """Why a piece cannot be sold, or None when it can."""
+async def not_sellable_reason(session: AsyncSession, p: Product | None, tag: str = "", *,
+                              order_id: int | None = None) -> str | None:
+    """Why a piece cannot be sold, or None when it can. A piece reserved for a Product Order is sold
+    only on the bill that delivers that order (``order_id``)."""
     if p is None:
         # After the exact lookup: an 8-digit number with a wrong check digit was probably mistyped.
         return numbering.lookup_miss_message(tag, f"No asset has the Tag Number {tag}.")
@@ -271,6 +283,9 @@ async def not_sellable_reason(session: AsyncSession, p: Product | None, tag: str
         return f"{p.tag_number} is already sold{f' on bill {bill}' if bill else ''}."
     if p.status != inventory.STATUS_IN_STOCK or p.is_deleted or not inventory.is_tagged(p):
         return f"{p.tag_number} is not in stock ({p.status})."
+    held = (await reservations.reserved_for(session, [p.id])).get(p.id)
+    if held is not None and held[0] != order_id:
+        return reservations.reserved_message(p.tag_number, held[1])
     return None
 
 
@@ -370,7 +385,7 @@ async def _replay(session: AsyncSession, key: str, req_hash: str, actor: int) ->
 async def create(session: AsyncSession, body: SaleCreate, actor: User, *, idempotency_key: str | None,
                  before_commit: Callable[[Sale], Awaitable[None]] | None = None) -> tuple[int, bool]:
     """Save a new bill once per idempotency key. Returns (id, replayed). ``before_commit`` runs inside the same
-    transaction, just before it is committed; if it raises, nothing is saved (ERP-DEV-093: coupons)."""
+    transaction, just before it is committed; if it raises, nothing is saved (ERP-DEV-094: coupons)."""
     key = check_key(idempotency_key)
     req_hash = request_hash(body)
     done = await _replay(session, key, req_hash, actor.id)
@@ -380,9 +395,11 @@ async def create(session: AsyncSession, body: SaleCreate, actor: User, *, idempo
         return await _create(session, body, actor, key, req_hash, before_commit), False
     except _Replayed as r:
         await session.rollback()
+        await session.refresh(actor)     # a rollback expires the user; the answer still reads its rights
         return r.sale_id, True
     except IntegrityError:
         await session.rollback()     # a concurrent request with the same key committed first
+        await session.refresh(actor)
         done = await _replay(session, key, req_hash, actor.id)
         if done is not None:
             return done, True
@@ -396,13 +413,15 @@ async def _purchase_ids(session: AsyncSession, product_ids: list[int]) -> list[i
 
 
 async def lock_for_sale(session: AsyncSession, product_ids: list[int], party_type: str, party_id: int,
-                        bid: int | None, sale_ids: list[int] | None = None) -> None:
+                        bid: int | None, sale_ids: list[int] | None = None, order_id: int | None = None) -> None:
     """Lock order: purchases (ascending id) -> sale bills (the source bills of own-product
-    exchange rows, ascending id) -> branch -> party."""
+    exchange rows, ascending id) -> the Product Order delivered -> branch -> party."""
     for pid in await _purchase_ids(session, product_ids):
         await lock_row(session, Purchase, pid, "updated_at")
     for sid in sorted(set(sale_ids or [])):
         await lock_row(session, Sale, sid, "updated_at")
+    if order_id is not None:
+        await reservations.locked(session, order_id)
     if bid is not None:
         await lock_row(session, Branch, bid, "code")
     await lock_row(session, Customer if party_type == CUSTOMER else Dealer, party_id, "updated_at")
@@ -424,18 +443,21 @@ async def _create(session: AsyncSession, body: SaleCreate, actor: User, key: str
     # ERP-DEV-075: the bills the shop's own pieces were sold on are locked too.
     source_bills = [src.id for x in body.exchange if x.own_product
                     for _, _, src, _ in [await own_product.find(session, x.tag_number or "")] if src is not None]
-    await lock_for_sale(session, product_ids, party.type, party.id, bid, source_bills)
+    await lock_for_sale(session, product_ids, party.type, party.id, bid, source_bills, body.order_id)
     done = await _replay(session, key, req_hash, actor.id)          # re-checked under the locks
     if done is not None:
         raise _Replayed(done)
     party = await load_party(session, body.party_type, body.customer_id, body.dealer_id)
+    delivery = await billing.prepare(session, body, party.type, party.id, day, errors)
+    raise_field_errors(errors, "Cannot save this bill: ")
 
     # Pieces, re-read under the locks.
     pieces = {p.id: p for p in (await session.execute(
         select(Product).where(Product.id.in_(product_ids))
         .execution_options(populate_existing=True))).unique().scalars()}
     for i, ln in enumerate(body.lines):
-        reason = await not_sellable_reason(session, pieces.get(ln.product_id), f"#{ln.product_id}")
+        reason = await not_sellable_reason(session, pieces.get(ln.product_id), f"#{ln.product_id}",
+                                           order_id=body.order_id)
         if reason:
             errors[f"lines.{i}"] = reason
     employee = await employee_for(session, body.employee_id, errors)
@@ -454,8 +476,8 @@ async def _create(session: AsyncSession, body: SaleCreate, actor: User, key: str
     rates, tax_snapshot = await sale_taxes(session, body.supply)
 
     # Silver Rate: the one sent, or the bill date's 99.9 rate (never an older day's).
-    needs_rate = any(not (pieces[ln.product_id].sale_price and Decimal(pieces[ln.product_id].sale_price) > 0)
-                     for ln in body.lines) or any(x.rate_per_g is None and not x.own_product for x in body.exchange)
+    needs_rate = (delivery is None and any(not (pieces[ln.product_id].sale_price and Decimal(pieces[ln.product_id].sale_price) > 0)
+                     for ln in body.lines)) or any(x.rate_per_g is None and not x.own_product for x in body.exchange)
     silver_rate = body.silver_rate
     if silver_rate is not None and silver_rate <= 0:
         errors["silver_rate"] = "The Silver Rate must be greater than 0."
@@ -469,12 +491,17 @@ async def _create(session: AsyncSession, body: SaleCreate, actor: User, key: str
     # Lines.
     hsn = await hsn_codes(session, {p.product_type_id for p in pieces.values() if p.product_type_id})
     priced: list[tuple[Product, pricing.LinePrice, str]] = []
+    # An order bill's lines carry their share of the taxable value of its GST-inclusive total.
+    shares = pricing.order_totals(delivery.prices, rates=rates)[0] if delivery is not None else []
     for i, ln in enumerate(body.lines):
         p = pieces[ln.product_id]
         code = hsn.get(p.product_type_id, "")
         if not code:
             errors[f"lines.{i}"] = (f"{p.tag_number}: its product type has no HSN code in the HSN master, so it "
                                     "cannot be billed. Add one and try again.")
+            continue
+        if delivery is not None:
+            priced.append((p, pricing.LinePrice(pricing.FIXED, None, _ZERO, _ZERO, _ZERO, shares[i]), code))
             continue
         try:
             priced.append((p, pricing.price_line(piece_input(p), silver_rate), code))
@@ -559,16 +586,26 @@ async def _create(session: AsyncSession, body: SaleCreate, actor: User, key: str
         exchange.append((i, x, row, cat.name if cat is not None else "", sub.name if sub is not None else "", None))
     raise_field_errors(errors, "Cannot save this bill: ")
 
+    exchange_total = sum((row.value for _, _, row, *_ in exchange), _ZERO)
     try:
-        t = pricing.totals([lp.sale_value for _, lp, _ in priced], discounts, mode=mode, rates=rates,
-                           discount_pct=body.discount_pct, final_amount=body.final_amount,
-                           exchange_value=sum((row.value for _, _, row, *_ in exchange), _ZERO))
+        t = (pricing.order_totals(delivery.prices, rates=rates, exchange_value=exchange_total)[1]
+             if delivery is not None else
+             pricing.totals([lp.sale_value for _, lp, _ in priced], discounts, mode=mode, rates=rates,
+                            discount_pct=body.discount_pct, final_amount=body.final_amount,
+                            exchange_value=exchange_total))
     except pricing.PricingError as e:
         raise ValidationError(f"Cannot save this bill: {e}", details={"field_errors": {"discount_mode": str(e)}})
     # ERP-DEV-074: a bill % / Final Amount discount is shared over the lines by Sale Value.
     allocated = mode in (D_PERCENT, D_FINAL)
     if allocated:
         discounts = pricing.allocate(t.bill_discount, [lp.sale_value for _, lp, _ in priced])
+
+    # A Product Order's advance is applied first (read here under the order's lock).
+    advance = _ZERO
+    if delivery is not None:
+        billing.settle(delivery, t.net_payable, body, errors, MONEY_MODES)
+        advance = delivery.applied
+    payable = money(t.net_payable - advance)
 
     # Payments.
     seen: set[str] = set()
@@ -589,11 +626,12 @@ async def _create(session: AsyncSession, body: SaleCreate, actor: User, key: str
         else:
             paid += pay.amount
     paid, credit = money(paid), money(credit)
-    if body.payments and t.net_payable == 0 and not errors:
-        errors["payments"] = "Nothing is payable on this bill (the exchange covers it), so no payment can be entered."
-    elif paid + credit > t.net_payable and not errors:
-        errors["payments"] = (f"The payments ({paid + credit:,.2f}) are more than the Net Payable "
-                              f"({t.net_payable:,.2f}).")
+    if body.payments and payable == 0 and not errors:
+        errors["payments"] = (f"Nothing is payable on this bill (the {'order advance' if advance > 0 else 'exchange'} "
+                              "covers it), so no payment can be entered.")
+    elif paid + credit > payable and not errors:
+        errors["payments"] = (f"The payments ({paid + credit:,.2f}) are more than the "
+                              f"{'amount left after the advance' if advance > 0 else 'Net Payable'} ({payable:,.2f}).")
     if credit > 0 and not errors:
         available = cledger.available_credit(await cledger.balance(session, party.id))
         if credit > available:
@@ -601,7 +639,7 @@ async def _create(session: AsyncSession, body: SaleCreate, actor: User, key: str
                                   f"{credit:,.2f} was entered.")
     raise_field_errors(errors, "Cannot save this bill: ")
 
-    status = pricing.payment_status(t.net_payable, paid, credit)
+    status = pricing.payment_status(t.net_payable, money(paid + advance), credit)
     delivered = [ln.delivered for ln in body.lines]
 
     # Due date (owner 2026-12-12): required when an amount is left due, on or after the bill
@@ -656,13 +694,16 @@ async def _create(session: AsyncSession, body: SaleCreate, actor: User, key: str
         amount_paid=paid, credit_used=credit, amount_due=status.amount_due, payment_status=status.payment_status,
         due_date=due_date, excess_settlement=excess_settlement, excess_payout_mode=payout_mode,
         delivery_status=pricing.delivery_status(delivered), status=ACTIVE, remark=body.remark,
+        order_id=body.order_id, order_advance=advance,
         idempotency_key=key, request_hash=req_hash, created_by=actor.id, updated_by=actor.id)
     session.add(sale)
     await session.flush()
     event = SaleEvent(sale_id=sale.id, event_no=1, kind=EV_SALE, event_date=day, created_by=actor.id,
                       details={"lines": len(body.lines), "exchange_rows": len(exchange),
                                "employee": employee.name,
-                               "taken_back": [own[0].tag_number for *_, own in exchange if own]})
+                               "taken_back": [own[0].tag_number for *_, own in exchange if own],
+                               **({"order_no": delivery.order.order_no, "order_advance": str(advance)}
+                                  if delivery is not None else {})})
     session.add(event)
     await session.flush()
 
@@ -675,7 +716,9 @@ async def _create(session: AsyncSession, body: SaleCreate, actor: User, key: str
             purity_id=p.purity_id, purity=Decimal(p.purity.value) if p.purity else None, pcs=int(p.pcs or 1),
             gross_wt=Decimal(p.gross_wt or 0), net_wt=Decimal(p.net_wt or 0), wastage=Decimal(p.sale_wastage or 0),
             wastage_type=p.sale_wastage_type or "%", wastage_wt=lp.wastage_wt, sale_mc=Decimal(p.sale_mc or 0),
-            mc_type=p.sale_mc_type or "/gm", pricing=lp.pricing, sale_price=p.sale_price, line_rate=lp.line_rate,
+            mc_type=p.sale_mc_type or "/gm", pricing=lp.pricing,
+            sale_price=p.sale_price if delivery is None else lp.sale_value,
+            order_price=None if delivery is None else delivery.prices[n - 1], line_rate=lp.line_rate,
             silver_rate=lp.silver_rate, pricing_purity=lp.pricing_purity,
             metal_value=lp.metal_value, mc_value=lp.mc_value, sale_value=lp.sale_value,
             discount_type=ln.discount_type if mode == D_LINE else (DISC_BILL if allocated else None),
@@ -725,6 +768,10 @@ async def _create(session: AsyncSession, body: SaleCreate, actor: User, key: str
         await record_audit(session, actor_user_id=actor.id, action="sold", entity_type="product", entity_id=p.id,
                            before={"status": inventory.STATUS_IN_STOCK},
                            after={"status": STATUS_SOLD, "bill_no": sale.bill_no, "sale_id": sale.id})
+    if delivery is not None:
+        await billing.complete(session, delivery, sale, actor.id)
+    # After the compare-and-set: a piece reserved meanwhile for an order is refused here.
+    await reservations.refuse_reserved(session, product_ids)
     event.details = {**(event.details or {}), "ledger_entries": entries.get("ids", [])}
     await record_audit(session, actor_user_id=actor.id, action="create", entity_type=ENTITY, entity_id=sale.id,
                        after={"bill_no": sale.bill_no, "party": f"{party.type}:{party.id}",
@@ -813,7 +860,8 @@ async def detail(session: AsyncSession, sale_id: int, user: User) -> SaleDetail:
             "exchange_value", "net_payable", "exchange_excess", "amount_paid", "credit_used", "amount_due",
             "dealer_settled", "payment_status", "delivery_status", "status", "remark", "cancel_reason", "cancelled_at",
             "cancel_settlement", "created_at", "due_date", "excess_settlement", "excess_payout_mode",
-            "employee_id", "employee_name")},
+            "employee_id", "employee_name", "order_id", "order_advance")},
+        order_no=(await order_nos(session, [s.order_id])).get(s.order_id, ""),
         cancelled_by_name=names.get(s.cancelled_by, ""), created_by_name=names.get(s.created_by, ""),
         purchase_value=s.purchase_value if cost else None, markup=s.markup if cost else None, cost_visible=cost,
         items=[_line_out(i, cost) for i in s.items],
@@ -824,6 +872,12 @@ async def detail(session: AsyncSession, sale_id: int, user: User) -> SaleDetail:
         events=[EventOut(event_no=e.event_no, kind=e.kind, date=e.event_date, reason=e.reason or "",
                          details=_event_details(e.details, cost), actor_name=names.get(e.created_by, ""),
                          created_at=e.created_at) for e in events])
+
+
+async def order_nos(session: AsyncSession, ids) -> dict[int, str]:
+    ids = [i for i in ids if i]
+    return dict((await session.execute(select(ProductOrder.id, ProductOrder.order_no)
+                                       .where(ProductOrder.id.in_(ids)))).all()) if ids else {}
 
 
 async def dealer_settlements_of(session: AsyncSession, sale_id: int) -> list[DealerSettlementOut]:
@@ -934,6 +988,7 @@ async def list_sales(session: AsyncSession, params: ListParams, panel: SaleFilte
                                                      SaleItem.is_active.is_(True))
         .group_by(SaleItem.sale_id))).all()) if sales else {}
     names = await user_names(session, {s.created_by for s in sales})
+    numbers = await order_nos(session, [s.order_id for s in sales])
     rows = [SaleListRow(
         id=s.id, bill_no=s.bill_no, bill_date=s.bill_date, party_type=s.party_type, customer_id=s.customer_id,
         dealer_id=s.dealer_id, party_name=s.party_name, party_mobile=s.party_mobile, b2b=s.b2b, supply=s.supply,
@@ -941,13 +996,14 @@ async def list_sales(session: AsyncSession, params: ListParams, panel: SaleFilte
         net_payable=s.net_payable, amount_paid=s.amount_paid, credit_used=s.credit_used, amount_due=s.amount_due,
         dealer_settled=s.dealer_settled, due_date=s.due_date, payment_status=s.payment_status, delivery_status=s.delivery_status, status=s.status,
         created_by_name=names.get(s.created_by, ""), created_at=s.created_at, employee_name=s.employee_name or "",
+        order_id=s.order_id, order_no=numbers.get(s.order_id, ""), order_advance=s.order_advance,
         purchase_value=s.purchase_value if cost else None, markup=s.markup if cost else None) for s in sales]
     matching = stmt.with_only_columns(Sale.id).order_by(None)
     agg = (await session.execute(select(
         func.count(), func.coalesce(func.sum(Sale.bill_total), 0), func.coalesce(func.sum(Sale.exchange_value), 0),
         func.coalesce(func.sum(Sale.net_payable), 0), func.coalesce(func.sum(Sale.amount_paid), 0),
         func.coalesce(func.sum(Sale.amount_due), 0), func.count(Sale.markup), func.coalesce(func.sum(Sale.markup), 0),
-        func.coalesce(func.sum(Sale.credit_used), 0))
+        func.coalesce(func.sum(Sale.credit_used), 0), func.coalesce(func.sum(Sale.order_advance), 0))
         .where(Sale.id.in_(matching), Sale.status == ACTIVE))).one()
     overdue_n, overdue_amt = (await session.execute(select(
         func.count(), func.coalesce(func.sum(Sale.amount_due), 0))
@@ -956,7 +1012,7 @@ async def list_sales(session: AsyncSession, params: ListParams, panel: SaleFilte
     summary = SaleSummary(count=agg[0], bill_total=money(agg[1]), exchange_value=money(agg[2]),
                           net_payable=money(agg[3]), amount_paid=money(agg[4]), amount_due=money(agg[5]),
                           markup=money(agg[7]) if cost and agg[6] == agg[0] else None,
-                          credit_used=money(agg[8]), overdue_count=int(overdue_n), overdue_amount=money(overdue_amt))
+                          credit_used=money(agg[8]), order_advance=money(agg[9]), overdue_count=int(overdue_n), overdue_amount=money(overdue_amt))
     return rows, result.total, summary, cost
 
 
@@ -981,6 +1037,7 @@ async def balance_history(session: AsyncSession, customer_id: int) -> BalanceHis
         running = money(running + Decimal(e.amount))
         out.append(BalanceEntry(
             id=e.id, date=e.entry_date, source_ref=e.source_ref or "", sale_id=e.source_id if e.source_type == SOURCE else None,
+            order_id=e.source_id if e.source_type == billing.SOURCE else None,
             operation=e.operation, operation_label=cledger.OPERATION_LABELS.get(e.operation, e.operation),
             amount=money(e.amount), running_balance=running, narration=e.narration or "",
             actor_name=names.get(e.created_by, ""), created_at=e.created_at))

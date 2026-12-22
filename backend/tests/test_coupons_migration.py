@@ -1,4 +1,4 @@
-"""The Coupon Code migrations (ERP-DEV-093): a7e2c9f4b1d6 (six tables) and d4b8f1c6a3e9 (coupon_redemptions). Only new
+"""The Coupon Code migrations (ERP-DEV-094): a7e2c9f4b1d6 (six tables) and d4b8f1c6a3e9 (coupon_redemptions). Only new
 tables; every existing row and table definition identical after upgrade, downgrade and upgrade again; the same triggers
 and indexes as the models; downgrade refused once there is something to lose. Throw-away files, never a developer
 database."""

@@ -1,4 +1,4 @@
-"""coupon_codes: lots, terms, coupons and their prints (ERP-DEV-093, owner approval 2026-12-21)
+"""coupon_codes: lots, terms, coupons and their prints (ERP-DEV-094, owner approval 2026-12-21)
 
 Additive: six new tables, their indexes and the triggers that refuse deletions and forbidden changes. No existing
 table or row is changed and no row is inserted. Permissions are added by the application's seed, as always.

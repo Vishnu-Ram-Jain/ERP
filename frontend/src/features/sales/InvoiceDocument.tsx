@@ -34,7 +34,7 @@ const NUMERIC = new Set(["gross_wt", "net_wt", "rate", "wastage", "sale_mc", "sa
 
 export function InvoiceDocument({ invoice: inv, settings, logoUrl, preview = false, coupon }: {
   invoice: Invoice; settings: PrintSettings; logoUrl?: string | null; preview?: boolean;
-  /** The code of the bill's coupon: it names the discount line (ERP-DEV-093). */
+  /** The code of the bill's coupon: it names the discount line (ERP-DEV-094). */
   coupon?: string;
 }) {
   const g = settings.general;
@@ -79,6 +79,7 @@ export function InvoiceDocument({ invoice: inv, settings, logoUrl, preview = fal
           <div style={{ fontSize: a5 ? 14 : 18, fontWeight: 700 }}>{g.invoice_title || "Tax Invoice"}</div>
           <div>Bill No: <b>{inv.bill_no}</b></div>
           <div>Date: {dayjs(inv.bill_date).format("DD-MM-YYYY")}</div>
+          {inv.order_no && <div>Order No: <b>{inv.order_no}</b></div>}
           {inv.due_date && Number(inv.amount_due) > 0 && <div>Due Date: <b>{dayjs(inv.due_date).format("DD-MM-YYYY")}</b></div>}
           {!cancelled && inv.revised_on && <div style={{ fontWeight: 700 }}>Revised on {dayjs(inv.revised_on).format("DD-MM-YYYY")}</div>}
           {cancelled && <div style={{ color: "#dc2626", fontWeight: 700 }}>CANCELLED{inv.cancelled_at ? ` ${dayjs(inv.cancelled_at).format("DD-MM-YYYY")}` : ""}</div>}
@@ -156,6 +157,7 @@ export function InvoiceDocument({ invoice: inv, settings, logoUrl, preview = fal
             {Number(inv.exchange_value) > 0 && tot("Less: Old silver", inv.exchange_value)}
             {tot("Net Payable", inv.net_payable, true)}
             {Number(inv.exchange_excess) > 0 && tot(inv.excess_settlement === "cash" ? `Excess paid to you (${inv.excess_payout_mode})` : "Excess credited to your balance", inv.exchange_excess)}
+            {Number(inv.order_advance) > 0 && tot(`Less: Advance (Order ${inv.order_no})`, inv.order_advance!)}
             {sec.payment_breakdown && tot("Paid", inv.amount_paid)}
             {sec.payment_breakdown && Number(inv.credit_used) > 0 && tot("Credit used", inv.credit_used)}
             {sec.payment_breakdown && tot("Balance Due", inv.amount_due, true)}

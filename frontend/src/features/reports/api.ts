@@ -92,11 +92,11 @@ export interface CustomerOutstanding {
 }
 export interface OutstandingBill {
   sale_id: number; bill_no: string; bill_date: string; due_date: string | null; customer_id: number | null; customer: string;
-  mobile: string; net_payable: string; paid: string; credit_used: string; due: string; bucket: string; days_overdue: number; age_days: number;
+  mobile: string; net_payable: string; paid: string; order_advance: string; credit_used: string; due: string; bucket: string; days_overdue: number; age_days: number;
 }
 /** One open movement of a customer's credit: where it came from or where it was used (owner 2026-12-20). */
 export interface CreditMovement {
-  entry_id: number; date: string; customer_id: number; customer: string; mobile: string; sale_id: number | null;
+  entry_id: number; date: string; customer_id: number; customer: string; mobile: string; sale_id: number | null; order_id?: number | null;
   bill_no: string; source: string; credit: string; used: string;
 }
 export interface CreditMovements { total: number; credit: string; used: string; items: CreditMovement[] }
@@ -120,7 +120,7 @@ export interface StockGroupRow { key: string; label: string; product_type: strin
 export interface StockAgeRow { category: string; bucket: string; pieces: number; gross_wt: string; pure_wt: string; known_value: string | null; pct: string }
 export interface StockPiece {
   id: number; tag_number: string; name: string; source: string; source_label: string; purchase_id: number | null; receipt_no: string;
-  batch_id: number | null; batch_no: string; dealer: string; inward_date: string | null; returned_to_stock: string | null;
+  batch_id: number | null; batch_no: string; order_id?: number | null; dealer: string; inward_date: string | null; returned_to_stock: string | null;
   product_type: string; category: string; subcategory: string; section: string; purity: string; gross_wt: string; net_wt: string;
   pure_wt: string; purchase_mc: string | null; mc_type: string; sale_mc: string; sale_mc_type: string; purchase_value: string | null;
   cost_known: boolean; sale_value: string | null; status: string; age_days: number | null; age_bucket: string;
@@ -139,7 +139,7 @@ export interface SaleBillRow {
   id: number; bill_no: string; bill_date: string; party_type: string; customer_id: number | null; dealer_id: number | null;
   party_name: string; employee: string; billed_by: string; items: number; gross_wt: string; net_wt: string; pure_wt: string;
   subtotal: string; discount: string; taxable: string; gst: string; bill_total: string; exchange_applied: string;
-  net_payable: string; paid: string; credit_used: string; due: string; delivery_status: string; payment_status: string;
+  net_payable: string; paid: string; order_advance: string; credit_used: string; due: string; delivery_status: string; payment_status: string;
   status: string; purchase_value: string | null; markup: string | null;
 }
 export type SaleBillTotals = Omit<SaleBillRow, "id" | "bill_no" | "bill_date" | "party_type" | "customer_id" | "dealer_id" |

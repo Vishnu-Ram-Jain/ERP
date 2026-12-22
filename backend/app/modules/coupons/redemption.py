@@ -1,4 +1,4 @@
-"""Using a coupon on a new sales bill (ERP-DEV-093 phase 9; docs/COUPON_MODULE.md section 5).
+"""Using a coupon on a new sales bill (ERP-DEV-094 phase 9; docs/COUPON_MODULE.md section 5).
 
 The coupon becomes ordinary ₹ line discounts, shared over the items by Sale Value with the ERP's own ``allocate``, and
 the existing ``sales.create`` prices, taxes and saves the bill as it always does. The use is recorded inside that one
@@ -91,7 +91,9 @@ async def _check_coupon(session: AsyncSession, c: Coupon, t: CouponLotTerms, bil
                         f"{t.valid_until:%d-%m-%Y}.")
 
 
-def _check_bill(party_type: str, b2b: bool, discounted: bool) -> None:
+def _check_bill(party_type: str, b2b: bool, discounted: bool, order: bool = False) -> None:
+    if order:                            # owner 2026-12-22: an order bill takes no discounts at all
+        _refuse("A coupon cannot be used on a Product Order bill.")
     if party_type != CUSTOMER:
         _refuse("Coupons are for retail customers, not for dealers.")
     if b2b:
@@ -214,7 +216,7 @@ async def _create_bill(session: AsyncSession, body: CouponBill, actor: User, *,
                        idempotency_key: str | None) -> tuple[int, bool]:
     key, bill = sales.check_key(idempotency_key), body.bill
     _check_bill(bill.party_type, bill.b2b, bill.discount_mode != D_NONE or any(
-        ln.discount_type is not None or ln.discount_value is not None for ln in bill.lines))
+        ln.discount_type is not None or ln.discount_value is not None for ln in bill.lines), bill.order_id is not None)
     try:
         c, _, _ = await _find(session, body.code)
         await locked_lot(session, c.lot_id)
