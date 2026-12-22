@@ -88,6 +88,7 @@ const CouponReportPage = page(() => import("@/features/coupons/CouponReportPages
 const CouponRedemptionsPage = page(() => import("@/features/coupons/CouponReportPages"), "CouponRedemptionsPage");
 const CouponPrintPage = page(() => import("@/features/coupons/CouponPrintPage"), "CouponPrintPage");
 const CouponSettingsPage = page(() => import("@/features/coupons/CouponSettingsPage"), "CouponSettingsPage");
+const WhatsAppSettingsPage = page(() => import("@/features/whatsapp/WhatsAppSettingsPage"), "WhatsAppSettingsPage");
 
 export default function App() {
   return (
@@ -167,6 +168,7 @@ export default function App() {
           <Route path="/utility/coupons/report" element={<CouponReportPage />} />
           <Route path="/utility/coupons/redemptions" element={<CouponRedemptionsPage />} />
           <Route path="/settings/coupon-code" element={<CouponSettingsPage />} />
+          <Route path="/settings/whatsapp" element={<WhatsAppSettingsPage />} />
           <Route path="/settings/bill-print" element={<BillPrintSettingsPage />} />
           <Route path="/settings/return-print" element={<ReturnPrintSettingsPage />} />
           <Route path="/settings/tag-print" element={<TagPrintConfigPage />} />

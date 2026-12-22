@@ -104,6 +104,12 @@ PERMISSION_CATALOG: list[tuple[str, str, str]] = [
     ("coupon:redeem", "coupons", "Use a coupon on a new sales bill (also needs sale:create)"),
     ("coupon_history:read", "coupons", "View the history of a coupon: its bills, customers and refused attempts"),
     ("coupon_settings:manage", "coupons", "Change the coupon code format"),
+    # WhatsApp invoice sending (owner decision D10, 2026-12-22): Admin only by default, granted per user
+    ("whatsapp:send", "whatsapp", "Send a saved customer bill's invoice on WhatsApp and retry a failed or "
+                                  "not-confirmed attempt (also needs sale:read)"),
+    ("whatsapp:resend", "whatsapp", "Send a bill's invoice on WhatsApp again after WhatsApp accepted it"),
+    ("whatsapp_history:read", "whatsapp", "View WhatsApp History and the invoice PDFs that were sent"),
+    ("whatsapp_settings:manage", "whatsapp", "Change Settings → WhatsApp Integration and test the connection"),
     # Master data
     ("lookup:manage", "masterdata", "Add / edit dropdown master data"),
     # User & access management
