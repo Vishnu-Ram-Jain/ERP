@@ -8,9 +8,10 @@ sales bills), **phase 10** (the coupon named on the saved bill and the invoice),
 **phase 12** (reports and search) and **phase 13** (full testing, on SQLite and PostgreSQL).
 **Phase 14**: the owner's trial on the test copy passed (2026-12-22).
 
-**Where it is (2026-12-22):** merged into the integration branch (PR #35, merge commit `a7b0121`) and with it into `master`
-(PR #41, merge commit `7ccbdc1`): a code merge, not a production release. Not deployed. The shop database is **not
-upgraded**: it needs a verified backup and a separately approved `alembic upgrade head` before the shop uses coupons.
+**Where it is (2026-12-22):** **released to production** with ERP-DEV-095 (owner's approval of the combined release;
+release PR #45, `master` `53a7209`). Code: PR #35 → integration `a7b0121`, PR #41 → `master` `7ccbdc1`. The shop database
+was upgraded through `a7e2c9f4b1d6` and `d4b8f1c6a3e9` after a verified backup ([PROJECT_STATUS](PROJECT_STATUS.md));
+the nine coupon permissions were added by the seed's permission step and given to no role (Admin only, decision H).
 Still to validate: printing on paper (dimensions, readability, cut lines); only screens and records were tested.
 
 Code: `backend/app/modules/coupons/`, `frontend/src/features/coupons/`. Migrations `a7e2c9f4b1d6`, `d4b8f1c6a3e9` (phase 9), joined to Product Orders by the merge revision `b3f9d1e7c5a2`.
