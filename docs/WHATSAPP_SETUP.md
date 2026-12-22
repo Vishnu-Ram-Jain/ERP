@@ -73,10 +73,12 @@ Ground rules: never paste a token or secret into a chat, a ticket, Git or a scre
    - `WHATSAPP_ACCESS_TOKEN` (secret)
    - `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_BUSINESS_ACCOUNT_ID`, `WHATSAPP_GRAPH_API_VERSION`
    - `WHATSAPP_TEMPLATE_NAME`, `WHATSAPP_TEMPLATE_LANGUAGE`
-   - `WHATSAPP_RENDER_BASE_URL`
+   - `WHATSAPP_RENDER_BASE_URL`: the address the ERP's screens are opened at on that machine (for example
+     `http://127.0.0.1:5173`); the server prints invoices from it.
+   - Once per machine, the PDF printer: `python -m playwright install chromium --only-shell` (about 140 MB).
    - Then restart the API.
    - In Silvix: **Settings → WhatsApp Integration → Test connection**. It checks the number, the template status and
-     language (and, from phase 3, the PDF engine), without sending anything. Then switch the integration **on**.
+     language (and, from phase 4, the PDF printer), without sending anything. Then switch the integration **on**.
 10. **First real send (phase 8, with approval):** a test bill on the scratch copy, to your own phone. Check the PDF
     against Print.
 11. **When ready, for delivery and read status:** §4 below.

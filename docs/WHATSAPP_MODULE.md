@@ -1,6 +1,6 @@
 # WhatsApp invoice sending
 
-Status (2026-12-23): **phases 1–2 of 8 built** on `feature/whatsapp-integration` (not merged, not released). Plan and the
+Status (2026-12-23): **phases 1–3 of 8 built** on `feature/whatsapp-integration` (not merged, not released). Plan and the
 owner's decisions D1–D16: [proposals/WHATSAPP_INTEGRATION.md](proposals/WHATSAPP_INTEGRATION.md) (revision 3). Owner
 setup: [WHATSAPP_SETUP.md](WHATSAPP_SETUP.md).
 
@@ -71,7 +71,8 @@ from Meta. It sends no message.
 | `POST /settings/test` (audited; sends nothing) | `whatsapp_settings:manage` | 1 |
 | `GET /customers/{id}/number` → current, suggestion (registered mobile, only when nothing is on record), history | `customer:read`; numbers masked without `customer:update` | 2 |
 | `POST /customers/{id}/number` `{action: set · no_whatsapp · remove, number, source: customer_created · customer_profile, expected_current_id}` (409 if stale; audited, numbers masked) | `customer:update`; `customer:create` alone records only a customer's first entry | 2 |
-| Render, send / retry / resend, history, webhook | see the plan §8 | 3–5 |
+| `POST /render` (header `X-Render-Ticket`; local callers only; `no-store`) → invoice, print settings, logo (data URI), coupon | ticket only, no sign-in | 3 |
+| Send / retry / resend, history, PDF download, webhook | see the plan §8 | 4–5 |
 
 ## 8. Customers' WhatsApp numbers (phase 2)
 
@@ -86,25 +87,53 @@ from Meta. It sends no message.
 - No lock on the customer row (it would change the master's timestamp): a stale screen is refused by the conditional
   end of the current row and by the one-current-row index.
 
-## 9. Code
+## 9. Invoice PDFs (phase 3)
 
-`backend/app/modules/whatsapp/`: `models.py`, `numbers.py` (phase 2), `phone.py` (E.164 rules; India 10 digits starting 6–9 → `+91`, other
+- **Same layout as Print** (D1): headless Chromium (Playwright, `playwright==1.66.1`, Chrome Headless Shell) opens
+  `/render/invoice` on `WHATSAPP_RENDER_BASE_URL` (the frontend), which draws the same `InvoiceDocument` with the
+  same `@page` size, logo and coupon name as `SalePrintPage`. The coupon code is in full only if the employee who
+  asked for the send holds `coupon:print`, as on that employee's Print.
+- **Render ticket** (plan §11.2): 256 bits, only its SHA-256 stored, one bill of one message, 60 seconds, single use;
+  put into page memory before load and sent only in a header, never in a URL or a log. Missing, wrong, used, expired
+  or foreign tickets, and non-local callers, all get the same 404. Tickets older than a day are purged.
+- **Isolation**: a fresh incognito context per render; every request is blocked except the render page's own files
+  and the one `POST /api/whatsapp/render`, so the page cannot reach `/api/sales/*` or any other site. One render at
+  a time, 30 s at most; the result must be a PDF of at most 5 MB with at least one page. The render runs in a thread
+  with its own event loop (uvicorn `--reload` on Windows uses a loop that cannot start the browser).
+- **Revisions** (`documents.py`): a bill's latest PDF is reused while the bill's **status and latest bill event** are
+  unchanged and the file exists. Any edit, collection, delivery or cancellation is a bill event and can change the
+  invoice, so it gives a new revision; earlier revisions and files are never changed. An edited bill's file is named
+  "Invoice <bill no> (revised).pdf" and the invoice shows "Revised on …". A print-settings change alone does not
+  re-render. Cancelled and dealer bills are refused. No transaction is open while the browser works; if the bill or
+  the print settings change meanwhile, the file is discarded and the attempt may retry. Files are written to a
+  temporary name and renamed (write-once), under `storage/whatsapp/<sale id>/`.
+- **Expiry** (D11): `remove_expired` deletes files past `WHATSAPP_PDF_RETENTION_DAYS` (90) and sets
+  `file_deleted_at`; the rows stay. A later send renders a new revision. Phase 4's worker runs it daily.
+- Measured on this PC: one A4 bill in about 3 s (6–7 s for the first after a start), about 70 KB.
+
+## 10. Code
+
+`backend/app/modules/whatsapp/`: `models.py`, `numbers.py` (phase 2), `render.py`, `pdf.py`, `documents.py`
+(phase 3), `phone.py` (E.164 rules; India 10 digits starting 6–9 → `+91`, other
 countries only with `+`), `client.py` (Graph API via `httpx`), `settings.py`, `schemas.py`, `router.py`. Frontend:
 `frontend/src/features/whatsapp/` (`api.ts`, `phoneRules.ts` mirroring `phone.py`, `numberRules.ts`,
-`WhatsAppSettingsPage.tsx`, `WhatsAppCapture.tsx`, `CustomerWhatsAppTab.tsx`); menu Settings → Messaging → WhatsApp
+`WhatsAppSettingsPage.tsx`, `WhatsAppCapture.tsx`, `CustomerWhatsAppTab.tsx`, `InvoiceRenderPage.tsx` on route
+`/render/invoice` outside the signed-in layout); menu Settings → Messaging → WhatsApp
 Integration. Customer screens touched (additive): `CustomerPicker.tsx` (New Customer dialog), `CustomerFormPage.tsx`
 (create only), `CustomerProfilePage.tsx` (tab).
 
-## 10. Tests
+## 11. Tests
 
-`tests/test_whatsapp_phone.py`, `tests/test_whatsapp_settings.py`, `tests/test_whatsapp_numbers.py` (both also on
-PostgreSQL in CI; Meta is replaced by `httpx.MockTransport`), `tests/test_whatsapp_migration.py`;
+`tests/test_whatsapp_phone.py`, `tests/test_whatsapp_settings.py`, `tests/test_whatsapp_numbers.py`,
+`tests/test_whatsapp_render.py` (the last three also on PostgreSQL in CI; Meta is replaced by `httpx.MockTransport`;
+the two real-Chromium render tests use a local stand-in page and are skipped where Chromium is absent; CI installs
+it), `tests/test_whatsapp_migration.py`;
 `frontend/tests/whatsappPhoneRules.test.ts`, `frontend/tests/whatsappNumberRules.test.ts`. No test
 calls Meta or sends a message.
 
-## 11. Remaining phases
+## 12. Remaining phases
 
-3 PDF rendering (Playwright install needs the owner's go-ahead) · 4 sending pipeline · 4b webhook
+4 sending pipeline · 4b webhook
 endpoint (built, switched off) · 5 employee screens · 6 checkpoint · 7 pull request · 8 live trial (separate approval;
 own phones only). Real customer messages, production credentials, the shop database migration and a production
 release each need separate approval.

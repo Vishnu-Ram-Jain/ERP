@@ -225,7 +225,7 @@ when also `webhooks_enabled` is on and the two webhook secrets are present.
 | `sale_id` | FK sales |
 | `revision_no` | 1, 2, 3… **unique (`sale_id`, `revision_no`)** |
 | `bill_no` | snapshot |
-| `bill_state` | the bill's state when rendered: status + number of edit events (e.g. `active:e2`), read via `sales.service.load` / `events_of` (read only) |
+| `bill_state` | the bill's state when rendered: status + latest bill event (e.g. `active:ev3`; built in phase 3: collections and deliveries change the invoice too, DECISION_LOG 2026-12-23), read via `sales.service.load` / `events_of` (read only) |
 | `is_revised` | true when the bill had an edit; the file name says "(revised)" and the PDF shows "Revised on …" |
 | `print_settings_version`, `paper_size` | what layout produced it |
 | `storage_key` | unique, write-once (`whatsapp/<sale_id>/<hex>.pdf`) |
