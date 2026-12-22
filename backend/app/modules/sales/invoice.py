@@ -27,7 +27,7 @@ async def build(session: AsyncSession, sale_id: int) -> InvoiceOut:
         silver_rate=i.silver_rate,
         wastage=i.wastage, wastage_type=i.wastage_type, wastage_wt=i.wastage_wt, sale_mc=i.sale_mc,
         mc_type=i.mc_type, mc_value=i.mc_value, pricing=i.pricing, sale_value=i.sale_value,
-        discount=i.discount_amount, amount=i.line_value, delivered=i.delivered)
+        discount=i.discount_amount, amount=i.line_value, delivered=i.delivered, order_price=i.order_price)
         # An active bill prints the items still on it (a bill edit may have taken some off);
         # a cancelled bill prints what it was.
         for n, i in enumerate([i for i in s.items if i.is_active or s.status != "active"], start=1)]
@@ -54,4 +54,5 @@ async def build(session: AsyncSession, sale_id: int) -> InvoiceOut:
         bill_total=s.bill_total, exchange_value=s.exchange_value, net_payable=s.net_payable,
         exchange_excess=s.exchange_excess, amount_paid=s.amount_paid, credit_used=s.credit_used,
         amount_due=s.amount_due, due_date=s.due_date, excess_settlement=s.excess_settlement,
-        excess_payout_mode=s.excess_payout_mode, payment_status=s.payment_status, delivery_status=s.delivery_status)
+        excess_payout_mode=s.excess_payout_mode, payment_status=s.payment_status, delivery_status=s.delivery_status,
+        order_no=(await service.order_nos(session, [s.order_id])).get(s.order_id, ""), order_advance=s.order_advance)

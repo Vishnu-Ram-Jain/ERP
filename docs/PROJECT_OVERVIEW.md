@@ -78,7 +78,8 @@ flowchart LR
 | Dealer → Purchase Invoice / Dealer Approved List | — | — | `ComingSoonPage` | Future scope |
 | Products → Meta Data | Product Type, Product Rate, Metal Standards, Purity, Category, Subcategory, Section, HSN, Specifications | `modules/product_*`, `hsn_codes`, `metal_standards`, `taxes` | `features/products` | Implemented |
 | Products → Add / Inventory / Find the Asset / Non-Tag Entry | Receipt tagging, inventory editing and voiding | `modules/inventory` | `features/inventory` | Implemented |
-| Products → Product Import, Non Sale, Product Orders, Repair Details, Section Transfer, Non Sale Section Transfer | — | — | `ComingSoonPage` | Future scope |
+| Products → Product Import, Non Sale, Repair Details; Settings → Stock → Section Transfer | — | — | `ComingSoonPage` | Future scope (Section Transfer: pending implementation). Non Sale Section Transfer removed (owner 2026-12-22) |
+| Sales → Product Orders | Customer orders, advances, order tagging, delivery | `modules/orders` | `features/orders` | Built on `feature/product-orders` ([PRODUCT_ORDERS.md](PRODUCT_ORDERS.md)) |
 
 Shared foundations: JWT auth with refresh, RBAC, audit log, soft delete, a reusable list-query engine with the `DataTable`
 component, lookups (generic dropdown master data), pincode lookup (`geo`), private file uploads.

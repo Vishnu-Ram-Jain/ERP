@@ -4,7 +4,7 @@ import {
   Alert, App, Button, Card, Col, DatePicker, Descriptions, Empty, Input, InputNumber, Row, Segmented, Select, Space,
   Table, Tag, Tooltip, Typography,
 } from "antd";
-import { CloseCircleOutlined, DeleteOutlined, EditOutlined, PlusOutlined, ThunderboltOutlined } from "@ant-design/icons";
+import { CloseCircleOutlined, DeleteOutlined, EditOutlined, PlusOutlined, PrinterOutlined, ThunderboltOutlined } from "@ant-design/icons";
 import dayjs from "dayjs";
 import { useAuth } from "@/core/auth";
 import { errorMessage } from "@/core/api";
@@ -14,7 +14,7 @@ import {
   useAmendDealerTxn, useCancelDealerTxn, useCreateDealerTxn, useDealerPicker, useDealerTxn, useOutstanding,
   type DealerTxnDetail, type OutstandingRow, type TxnVersion,
 } from "./api";
-import { DIRECTION_LABEL, confirmCancelTxn } from "./DealerTransactionListPage";
+import { DIRECTION_LABEL, confirmCancelTxn, printDealerTxn } from "./DealerTransactionListPage";
 import {
   EMPTY_SETTLE, formatMg, formatPaise, isEmpty, mg, needed, newMetalRow, oldestFirst, paise, pureOf, purchaseViewLink, rowProblem, settleable,
   allocationIds, rowKey, type Direction, type Settle,
@@ -200,6 +200,8 @@ function TxnForm({ txn }: { txn?: DealerTxnDetail }) {
             keyRef.current = newIdempotencyKey();
             message.success(`Dealer transaction ${r.txn_no} saved`);
             navigate(`/dealers-transaction/${r.id}`);
+            modal.confirm({ title: "Transaction saved", content: `Print the ${r.direction === "pay" ? "payment voucher" : "receipt"} for ${r.txn_no}?`,
+              okText: "Print", cancelText: "Close", onOk: () => printDealerTxn(r) });
           }
         } catch (e) { message.error(errorMessage(e)); }
       },
@@ -394,6 +396,7 @@ function TxnView({ txn }: { txn: DealerTxnDetail }) {
         </div>
         <Space>
           <Button onClick={() => navigate("/dealers-transaction")}>Back to list</Button>
+          <Button icon={<PrinterOutlined />} onClick={() => printDealerTxn(txn)}>Print Receipt</Button>
           {active && can("dealer_transaction:update") && <Button icon={<EditOutlined />} onClick={() => navigate(`/dealers-transaction/${txn.id}/edit`)}>Edit</Button>}
           {active && can("dealer_transaction:cancel") && <Button danger icon={<CloseCircleOutlined />} onClick={() => confirmCancelTxn(app, cancel, txn)}>Cancel Transaction</Button>}
         </Space>

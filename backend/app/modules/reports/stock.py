@@ -19,7 +19,8 @@ Values
     Inventory screens).
 
 Acquisition source: reacquired own product (taken back on an active exchange bill and back in
-stock), Old Silver Receipt (retagged), dealer purchase, otherwise Non-Tag Entry.
+stock), Old Silver Receipt (retagged), Product Order (acquired directly for an order), dealer
+purchase, otherwise Non-Tag Entry. A piece reserved for an order is still stock.
 
 Age = today - Inward Date. A reacquired piece keeps its **original** Inward Date (the date is
 not reset); the date it came back to stock is shown beside it. A piece without an Inward Date is
@@ -41,6 +42,7 @@ from app.modules.inventory.tagging import tagged_totals
 from app.modules.metal_rates.models import DailyRate, Purity
 from app.modules.metal_stock import service as metal_stock
 from app.modules.old_silver.models import MELTING, OPEN, PENDING, RECEIPT, OldSilverBatch, OldSilverBatchLine
+from app.modules.orders.models import ProductOrderItem
 from app.modules.product_categories.models import ProductCategory
 from app.modules.product_sections.models import ProductSection
 from app.modules.product_subcategories.models import ProductSubcategory
@@ -57,7 +59,7 @@ _ZERO = Decimal("0")
 _WQ = Decimal("0.001")
 
 SOURCE_LABELS = {"purchase": "Dealer purchase", "non_tag": "Non-Tag Entry", "old_silver": "Old Silver Receipt",
-                 "reacquired": "Reacquired Our Product"}
+                 "reacquired": "Reacquired Our Product", "order": "Product Order"}
 AGE_BUCKETS = (("0-30 days", 0, 30), ("31-60 days", 31, 60), ("61-90 days", 61, 90), ("91-180 days", 91, 180),
                ("181-365 days", 181, 365), ("Over 365 days", 366, None))
 UNKNOWN_AGE = "Unknown age"
@@ -92,6 +94,7 @@ def _source_expr():
     back = exists(select(OldSilverItem.id).join(Sale, OldSilverItem.sale_id == Sale.id)
                   .where(_back_item(), Sale.status == SALE_ACTIVE))
     return case((back, literal("reacquired")), (Product.old_silver_line_id.is_not(None), literal("old_silver")),
+                (Product.order_item_id.is_not(None), literal("order")),
                 (Product.purchase_item_id.is_not(None), literal("purchase")), else_=literal("non_tag"))
 
 
@@ -257,20 +260,21 @@ async def _pieces(session: AsyncSession, where, today: dt.date, cost: bool, page
                  .where(_back_item(), BackSale.status == SALE_ACTIVE).scalar_subquery())
     rows = (await session.execute(
         select(Product, _source_expr().label("source"), Purchase.id, Purchase.receipt_no, OldSilverBatch.id,
-               OldSilverBatch.batch_no, back_date.label("back"))
+               OldSilverBatch.batch_no, back_date.label("back"), ProductOrderItem.order_id)
         .outerjoin(PurchaseItem, Product.purchase_item_id == PurchaseItem.id)
         .outerjoin(Purchase, PurchaseItem.purchase_id == Purchase.id)
         .outerjoin(OldSilverBatchLine, Product.old_silver_line_id == OldSilverBatchLine.id)
         .outerjoin(OldSilverBatch, OldSilverBatchLine.batch_id == OldSilverBatch.id)
+        .outerjoin(ProductOrderItem, Product.order_item_id == ProductOrderItem.id)
         .where(*where).order_by(*order_for(sort, _piece_sorts(back_date, cost),
                                            [Product.inward_date.is_(None), Product.inward_date], [Product.id]))
         .limit(page_size).offset((page - 1) * page_size))).unique().all()
     out = []
-    for p, src, pid, rno, bid, bno, back in rows:
+    for p, src, pid, rno, bid, bno, back, oid in rows:
         age = (today - p.inward_date).days if p.inward_date else None
         out.append(StockPiece(
             id=p.id, tag_number=p.tag_number, name=p.name, source=src, source_label=SOURCE_LABELS[src],
-            purchase_id=pid, receipt_no=rno or p.receipt_number or "", batch_id=bid, batch_no=bno or "",
+            purchase_id=pid, receipt_no=rno or p.receipt_number or "", batch_id=bid, batch_no=bno or "", order_id=oid,
             dealer=p.dealer.name if p.dealer else (EXCHANGE if p.old_silver_line_id else ""), inward_date=p.inward_date, returned_to_stock=back,
             product_type=p.product_type.name if p.product_type else "",
             category=p.category.name if p.category else "", subcategory=p.subcategory.name if p.subcategory else "",

@@ -255,6 +255,25 @@ def totals(sale_values: list[Decimal], line_discounts: list[Decimal], *, mode: s
                   net_payable=money(max(net, _ZERO)), exchange_excess=money(max(-net, _ZERO)))
 
 
+def order_totals(prices: list[Decimal], *, rates: TaxRates, exchange_value: Decimal = _ZERO) -> tuple[list[Decimal], Totals]:
+    """A Product Order bill (owner 2026-12-21): each piece has a final price INCLUDING GST. GST is
+    worked back once, on their total F, as for a Final Amount: each tax = round2(F x rate / (100 +
+    all rates)); taxable = F - taxes. The taxable value is shared over the pieces by price (the
+    paisa left over on the largest): those shares are the line values. There is no upper limit and
+    no discount. Returns (line values, totals); ``bill_total`` is exactly F."""
+    f = money(sum(prices, _ZERO))
+    if any(p <= 0 for p in prices) or f <= 0:
+        raise PricingError("Enter the final price of each piece (greater than 0).")
+    denominator = _HUNDRED + rates.cgst + rates.sgst + rates.igst
+    cgst, sgst, igst = (money(f * r / denominator) for r in (rates.cgst, rates.sgst, rates.igst))
+    taxable = money(f - cgst - sgst - igst)
+    exchange = money(exchange_value)
+    return allocate(taxable, prices), Totals(
+        subtotal=taxable, line_discount=_ZERO, bill_discount=_ZERO, taxable=taxable, cgst=cgst, sgst=sgst, igst=igst,
+        bill_total=f, exchange_value=exchange, net_payable=money(max(f - exchange, _ZERO)),
+        exchange_excess=money(max(exchange - f, _ZERO)))
+
+
 @dataclass
 class ExchangeRow:
     gross_wt: Decimal
@@ -293,6 +312,7 @@ class PaymentStatus:
 
 
 def payment_status(net_payable: Decimal, paid: Decimal, credit: Decimal) -> PaymentStatus:
+    """``paid`` includes a Product Order's advance applied to the bill."""
     due = money(net_payable - paid - credit)
     if due <= 0:
         return PaymentStatus(_ZERO, "paid")

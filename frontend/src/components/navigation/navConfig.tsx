@@ -93,10 +93,7 @@ export const NAV: NavModule[] = [
         title: "Operations",
         items: [
           { path: "/products/non-sale", label: "Non Sale", soon: true },
-          { path: "/products/orders", label: "Product Orders", soon: true },
           { path: "/products/repair", label: "Repair Details", soon: true },
-          { path: "/products/section-transfer", label: "Section Transfer", soon: true },
-          { path: "/products/non-sale-section-transfer", label: "Non Sale Section Transfer", soon: true },
         ],
       },
       {
@@ -149,8 +146,8 @@ export const NAV: NavModule[] = [
           { path: "/sales", label: "Sales", perms: ["sale:read", "sale:create"] },
           { path: "/sales/sold-items", label: "Sold Items", perms: ["sale:read"] },
           { path: "/sales/pending-payments", label: "Pending Payments", perms: ["sale:read"] },
+          { path: "/products/orders", label: "Product Orders", perms: ["order:read"] },
           { path: "/sales/old-silver-process", label: "Old Silver Process", perms: ["old_silver:read", "old_silver:process"] },
-          { path: "/sales/shop-metal-stock", label: "Shop Metal Stock", perms: ["shop_metal:read", "shop_metal:adjust"] },
         ],
       },
     ],
@@ -189,6 +186,7 @@ export const NAV: NavModule[] = [
           { path: "/reports/sales", label: "Sales Report", perms: ["sale:read"] },
           { path: "/reports/employee-sales", label: "Employee Sales", perms: ["sale:read"] },
           { path: "/reports/customer-outstanding", label: "Customer Outstanding", perms: ["sale:read"] },
+          { path: "/reports/product-orders", label: "Product Orders", perms: ["order:read"] },
         ],
       },
       {
@@ -219,6 +217,11 @@ export const NAV: NavModule[] = [
     groups: [
       { title: "Rates", items: [{ path: "/metal-rates", label: "Silver Rate", perms: RATE_READ }] },
       { title: "HR", items: [{ path: "/employees", label: "Employee Details", perms: ["employee:read"] }] },
+      // Moved here by the owner 2026-12-22 (pages, paths and permissions unchanged).
+      { title: "Stock", items: [
+        { path: "/sales/shop-metal-stock", label: "Shop Metal Stock", perms: ["shop_metal:read", "shop_metal:adjust"] },
+        { path: "/products/section-transfer", label: "Section Transfer", soon: true },
+      ] },
       { title: "Print", items: [
         { path: "/settings/bill-print", label: "Bill Print Configuration", perms: ["print_settings:manage"] },
         { path: "/settings/return-print", label: "Return Note Print Configuration", perms: ["print_settings:manage"] },

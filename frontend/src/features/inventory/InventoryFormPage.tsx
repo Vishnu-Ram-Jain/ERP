@@ -188,8 +188,10 @@ export function InventoryFormPage({ editId }: { editId?: number } = {}) {
 
       {editing && asset && (
         <Alert type="info" showIcon style={{ marginBottom: 16 }}
-          message={`Tag Number ${asset.tag_number}${asset.receipt_number ? ` · Purchase ID ${asset.receipt_number}` : " · Non-Tag Entry"}`}
-          description={kind === "direct"
+          message={`Tag Number ${asset.tag_number}${asset.source_order ? ` · Product Order ${asset.source_order.order_no}` : asset.receipt_number ? ` · Purchase ID ${asset.receipt_number}` : " · Non-Tag Entry"}`}
+          description={asset.source_order
+            ? `Bought directly for Product Order ${asset.source_order.order_no}. The Tag Number, the order it came from, its reservation and its Purchase Value (what was paid) never change here; correct weight, purity, classification and sale details. Every change is recorded with your reason.`
+            : kind === "direct"
             ? "The Tag Number, Dealer and Inward Date never change. Every change is recorded with your reason."
             : `The Tag Number, Purchase ID, Dealer and Inward Date never change; Product Type, Invoice No, Purchase Rate and Piece Rate come from the purchase, and Net MC and Total Amount are recalculated on save.${kind === "piece" ? " A piece bought at a Piece Rate has no weight, purity or making charges." : " Gross Wt cannot exceed what is left on the purchase line."} Changes apply to this item only, never to the purchase or the dealer balance.`} />
       )}
@@ -229,6 +231,13 @@ export function InventoryFormPage({ editId }: { editId?: number } = {}) {
               rules={[{ validator: (_r: unknown, v: unknown) => { const e = salePriceProblem(kind, v); return e ? Promise.reject(new Error(e)) : Promise.resolve(); } }]}>
               <InputNumber min={0} prefix="₹" style={{ width: "100%" }} /></Form.Item></Col>
             <Col xs={12} md={4}><Form.Item name="purchase_rate" label="Purchase Rate"><InputNumber disabled={dis("purchase_rate")} min={0} prefix="₹" style={{ width: "100%" }} /></Form.Item></Col>
+            {/* The piece's cost, read only: from its purchase line, or what was paid for it on a Product Order.
+                Shown to holders of sale:view_cost (the server sends it to them only). */}
+            {editing && asset && can("sale:view_cost") && asset.purchase_value != null && (
+              <Col xs={12} md={4}><Form.Item label="Purchase Value" tooltip={asset.source_order
+                ? `What was paid for this piece on Product Order ${asset.source_order.order_no} (no GST). It never changes here.`
+                : "Its share of the purchase line's cost. It never changes here."}>
+                <InputNumber value={Number(asset.purchase_value)} disabled prefix="₹" style={{ width: "100%" }} /></Form.Item></Col>)}
             <Col xs={12} md={4}><Form.Item name="gross_wt" label="Gross Wt (g)" required={!dis("gross_wt")}
               rules={rulesOf("gross_wt", [{ validator: (_r, v) => { const e = grossWtError(v); return e ? Promise.reject(new Error(e)) : Promise.resolve(); } }])}>
               <InputNumber step={0.001} style={{ width: "100%" }} disabled={dis("gross_wt")} /></Form.Item></Col>

@@ -36,6 +36,7 @@ const signed = (v: string, kind: "value" | "metal") => <span style={{ color: bal
 const DOC_LINK: Record<string, (id: number) => string> = {
   sale: (id) => `/sales/${id}`, dealer_transaction: (id) => `/dealers-transaction/${id}`,
   purchase: (id) => `/dealers-purchase/${id}/edit`, expense: () => "/expenses",
+  order: (id) => `/products/orders/${id}`, order_cost: (id) => `/products/orders/${id}`,
 };
 
 export function DayBookPage() {
@@ -61,7 +62,7 @@ export function DayBookPage() {
   const up = (k: string) => (v: string | number | undefined) => setF({ ...f, [k]: v as string | undefined });
   return (
     <ReportCard title="Day Book" error={error}
-      note="Every movement of money in the period, by the date it moved: sale payments and collections, refunds and payouts, Dealer Transactions, Cash and Carry purchase payments and expenses. Customer Balance, exchange and metal are not money and are not listed.">
+      note="Every movement of money in the period, by the date it moved: sale payments and collections, refunds and payouts, Dealer Transactions, Cash and Carry purchase payments, expenses, advances of Product Orders (received and refunded) and what was paid for pieces bought directly for an order. An advance is not a sale. Customer Balance, exchange and metal are not money and are not listed.">
       <PeriodBar range={range} onChange={setRange} onReset={() => setF({})}>
         <Pick placeholder="All sources" value={f.source} onChange={up("source")} width={190}
           options={(data?.sources ?? []).map((x) => ({ value: x.key, label: x.label }))} />
@@ -128,7 +129,8 @@ export function CustomerOutstandingPage() {
       render: (m: CreditMovement) => <Link to={`/customers/${m.customer_id}`}>{m.customer}</Link> },
     textCol<CreditMovement>("mob", "Mobile", (m) => m.mobile, { defaultHidden: true }),
     { ...textCol<CreditMovement>("no", "Bill No", (m) => m.bill_no),
-      render: (m: CreditMovement) => (m.sale_id ? <Link to={`/sales/${m.sale_id}`}>{m.bill_no}</Link> : m.bill_no || "—") },
+      render: (m: CreditMovement) => (m.sale_id ? <Link to={`/sales/${m.sale_id}`}>{m.bill_no}</Link>
+        : m.order_id ? <Link to={`/products/orders/${m.order_id}`}>{m.bill_no}</Link> : m.bill_no || "—") },
     textCol<CreditMovement>("src", "Source", (m) => m.source),
     moneyCol<CreditMovement>("cr", "Credit added", (m) => m.credit, fmtMoney),
     moneyCol<CreditMovement>("used", "Credit used", (m) => m.used, fmtMoney),
@@ -157,6 +159,7 @@ export function CustomerOutstandingPage() {
     textCol<OutstandingBill>("mob", "Mobile", (b) => b.mobile, { defaultHidden: true }),
     moneyCol<OutstandingBill>("np", "Net payable", (b) => b.net_payable, fmtMoney),
     moneyCol<OutstandingBill>("paid", "Paid", (b) => b.paid, fmtMoney),
+    moneyCol<OutstandingBill>("adv", "Order advance", (b) => b.order_advance, fmtMoney, { defaultHidden: true }),
     moneyCol<OutstandingBill>("cu", "Customer Balance used", (b) => b.credit_used, fmtMoney, { defaultHidden: true }),
     moneyCol<OutstandingBill>("due", "Due", (b) => b.due, (v) => <b>{fmtMoney(v)}</b>),
     dateCol<OutstandingBill>("dd", "Due date", (b) => b.due_date, fmtDate),
@@ -317,7 +320,8 @@ export function StockReportPage({ ageing = false }: { ageing?: boolean }) {
     textCol<StockPiece>("src", "Source", (p) => p.source_label),
     { ...textCol<StockPiece>("ref", "Purchase / batch", (p) => p.receipt_no || p.batch_no),
       render: (p: StockPiece) => (p.purchase_id ? <Link to={`/dealers-purchase/${p.purchase_id}/edit`}>{p.receipt_no}</Link>
-        : p.batch_id ? <Link to={`/sales/old-silver-process/receipts/${p.batch_id}`}>{p.batch_no}</Link> : "—") },
+        : p.batch_id ? <Link to={`/sales/old-silver-process/receipts/${p.batch_id}`}>{p.batch_no}</Link>
+        : p.order_id ? <Link to={`/products/orders/${p.order_id}`}>{p.receipt_no}</Link> : "—") },
     textCol<StockPiece>("dealer", "Dealer", (p) => p.dealer),
     dateCol<StockPiece>("in", "Inward date", (p) => p.inward_date, fmtDate),
     dateCol<StockPiece>("back", "Back in stock", (p) => p.returned_to_stock, fmtDate, { defaultHidden: true }),
@@ -371,7 +375,7 @@ export function StockReportPage({ ageing = false }: { ageing?: boolean }) {
         <Pick placeholder="All dealers" value={f.dealer_id} onChange={up("dealer_id")} options={opt(dealers)} />
         <Pick placeholder="All sources" value={f.source} onChange={up("source")} width={170}
           options={[{ value: "purchase", label: "Dealer purchase" }, { value: "non_tag", label: "Non-tag" },
-            { value: "old_silver", label: "Old silver retagged" }, { value: "reacquired", label: "Own product taken back" }]} />
+            { value: "old_silver", label: "Old silver retagged" }, { value: "reacquired", label: "Own product taken back" }, { value: "order", label: "Product Order" }]} />
         <Pick placeholder="Any age" value={f.age_bucket} onChange={up("age_bucket")} width={150} options={AGE.map((a) => ({ value: a, label: a }))} />
         <PageActions />
       </div>

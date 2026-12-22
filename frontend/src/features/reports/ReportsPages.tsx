@@ -117,6 +117,7 @@ export function SalesReportPage() {
     moneyCol<SaleBillRow>("ex", "Exchange", (b) => b.exchange_applied, fmtMoney, { defaultHidden: true }),
     moneyCol<SaleBillRow>("np", "Net payable", (b) => b.net_payable, fmtMoney),
     moneyCol<SaleBillRow>("paid", "Paid", (b) => b.paid, fmtMoney),
+    moneyCol<SaleBillRow>("adv", "Order advance", (b) => b.order_advance, fmtMoney, { defaultHidden: true }),
     moneyCol<SaleBillRow>("cu", "Customer Balance used", (b) => b.credit_used, fmtMoney, { defaultHidden: true }),
     moneyCol<SaleBillRow>("due", "Due", (b) => b.due, fmtMoney),
     textCol<SaleBillRow>("pay", "Payment", (b) => b.payment_status.replace("_", " ")),

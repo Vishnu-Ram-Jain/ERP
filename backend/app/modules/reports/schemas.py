@@ -381,6 +381,7 @@ class OutstandingBill(BaseModel):
     mobile: str
     net_payable: Decimal
     paid: Decimal
+    order_advance: Decimal = Decimal("0")
     credit_used: Decimal
     due: Decimal
     bucket: str
@@ -398,6 +399,7 @@ class ShopHeader(BaseModel):
     name: str
     address: str
     gstin: str
+    has_logo: bool = False        # the invoice logo is uploaded and shown (GET /reports/shop-header/logo)
 
 
 class CreditMovement(BaseModel):
@@ -408,6 +410,7 @@ class CreditMovement(BaseModel):
     customer: str
     mobile: str
     sale_id: int | None
+    order_id: int | None = None
     bill_no: str
     source: str                      # "Exchange credit", "Kept as credit (bill cancelled)", "Customer Balance used"…
     credit: Decimal                  # added to the credit
@@ -529,6 +532,7 @@ class StockPiece(BaseModel):
     receipt_no: str
     batch_id: int | None
     batch_no: str
+    order_id: int | None = None          # the Product Order it was acquired for
     dealer: str
     inward_date: dt.date | None
     returned_to_stock: dt.date | None    # reacquired own product: the take-back bill date
@@ -588,6 +592,7 @@ class SaleBillTotals(BaseModel):
     exchange_applied: Decimal
     net_payable: Decimal
     paid: Decimal
+    order_advance: Decimal = Decimal("0")    # Product Order advances applied (received earlier)
     credit_used: Decimal
     due: Decimal
     purchase_value: Decimal | None       # sale:view_cost only
@@ -616,6 +621,7 @@ class SaleBillRow(BaseModel):
     exchange_applied: Decimal
     net_payable: Decimal
     paid: Decimal
+    order_advance: Decimal = Decimal("0")
     credit_used: Decimal
     due: Decimal
     delivery_status: str

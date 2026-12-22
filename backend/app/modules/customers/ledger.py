@@ -38,6 +38,7 @@ OP_CANCEL_REVERSAL = "cancel_reversal"  # reversal of an open entry, by a cancel
 OP_CANCEL_CREDIT = "cancel_credit"      # Cr: money paid kept as credit at cancellation
 OP_EDIT_REVERSAL = "edit_reversal"      # reversal of an open entry, by a bill edit (owner 2026-12-12)
 OP_EDIT_CREDIT = "edit_credit"          # Cr: money paid above the edited bill, kept as credit
+OP_ORDER_CREDIT = "order_credit"        # Cr: a Product Order advance kept as credit (2026-12-21; source "order")
 
 OPERATION_LABELS = {
     OP_SALE_DUE: "Bill balance due",
@@ -48,6 +49,7 @@ OPERATION_LABELS = {
     OP_CANCEL_CREDIT: "Kept as credit (bill cancelled)",
     OP_EDIT_REVERSAL: "Reversed (bill edited)",
     OP_EDIT_CREDIT: "Kept as credit (bill edited)",
+    OP_ORDER_CREDIT: "Order advance kept as credit",
 }
 
 

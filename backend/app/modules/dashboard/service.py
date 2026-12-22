@@ -35,6 +35,7 @@ from app.modules.inventory.models import Product
 from app.modules.inventory.service import STATUS_IN_STOCK, STATUS_REVERSED, STATUS_VOIDED, can_view_cost
 from app.modules.metal_rates import service as rates
 from app.modules.metal_rates.models import DailyRate
+from app.modules.orders.models import K_ADVANCE, ProductOrderEvent, ProductOrderPayment
 from app.modules.purchases.models import STATUS_POSTED, Purchase
 from app.modules.purchases.pricing import CASH_AND_CARRY
 from app.modules.purchases.pricing import PAYMENT_MODES as DT_PAYMENT_MODES
@@ -114,7 +115,7 @@ async def _stock(session: AsyncSession, date_from: dt.date, date_to: dt.date, to
     tagged = (await session.execute(
         select(func.count(Product.id)).where(
             Product.is_deleted.is_(False), Product.status.notin_([STATUS_VOIDED, STATUS_REVERSED]),
-            Product.purchase_item_id.is_not(None),
+            or_(Product.purchase_item_id.is_not(None), Product.order_item_id.is_not(None)),
             Product.inward_date >= date_from, Product.inward_date <= date_to)
     )).scalar_one()
 
@@ -189,12 +190,28 @@ async def _sales(session: AsyncSession, date_from: dt.date, date_to: dt.date) ->
         .where(Sale.is_deleted.is_(False), SalePayment.mode != CUSTOMER_BALANCE,
                SaleEvent.event_date >= date_from, SaleEvent.event_date <= date_to))).one()
     dealer_txn = await _dealer_sale_money(session, date_from, date_to)
-    received = money(received) + dealer_txn
+    order_money = await _order_money(session, date_from, date_to)
+    advances = money(sum((g for g, _p in order_money.values()), _ZERO))
+    received = money(received) + dealer_txn + advances
+    refunded = money(refunded) + money(sum((p for _g, p in order_money.values()), _ZERO))
     return SalesSummary(
         bills=int(n), items=int(items), bill_total=money(total), exchange_applied=money(applied),
         net_payable=money(net), credit_used=money(credit), outstanding=money(due), pending_delivery=int(pending),
         received=money(received), refunded=money(refunded), net_received=money(received - money(refunded)),
-        dealer_txn_received=dealer_txn, by_product=_products(by_product))
+        dealer_txn_received=dealer_txn, order_advances=advances, by_product=_products(by_product))
+
+
+async def _order_money(session: AsyncSession, date_from: dt.date, date_to: dt.date) -> dict[str, tuple[Decimal, Decimal]]:
+    """{mode: (advances received, advances refunded)} on Product Orders, by the date the money moved.
+    Counted here once; the delivery bill's payments never include the advance."""
+    P = ProductOrderPayment
+    rows = (await session.execute(
+        select(P.mode, func.coalesce(func.sum(case((P.kind == K_ADVANCE, P.amount), else_=0)), 0),
+               func.coalesce(func.sum(case((P.kind == K_ADVANCE, 0), else_=P.amount)), 0))
+        .join(ProductOrderEvent, P.event_id == ProductOrderEvent.id)
+        .where(ProductOrderEvent.event_date >= date_from, ProductOrderEvent.event_date <= date_to)
+        .group_by(P.mode))).all()
+    return {m: (money(g), money(p)) for m, g, p in rows}
 
 
 async def _dealer_sale_money(session: AsyncSession, date_from: dt.date, date_to: dt.date) -> Decimal:
@@ -239,7 +256,11 @@ async def _payments_by_mode(session: AsyncSession, date_from: dt.date, date_to: 
                    SalePayment.kind.in_((K_PAYMENT, K_REFUND)),
                    SaleEvent.event_date >= date_from, SaleEvent.event_date <= date_to)
             .group_by(SalePayment.mode))).all()
-        out.sales, out.sales_total = _mode_rows({m: (g, p) for m, g, p in rows}, MONEY_MODES)
+        sums = {m: (money(g), money(p)) for m, g, p in rows}
+        for m, (g, p) in (await _order_money(session, date_from, date_to)).items():
+            have = sums.get(m, (_ZERO, _ZERO))
+            sums[m] = (have[0] + g, have[1] + p)
+        out.sales, out.sales_total = _mode_rows(sums, MONEY_MODES)
     if can_dealer:
         X = DealerTransactionExchange
         rows = (await session.execute(
