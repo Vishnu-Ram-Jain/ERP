@@ -5,10 +5,15 @@ Numbered ERP-DEV-093 until 2026-12-22, when Product Orders was released under th
 Owner approval 2026-12-21: plan revision 4, decisions A to H; phases 1 to 8 (rules, module, schema, migration, settings,
 generation, printing, cancelling and editing); then, after the owner's manual test of those, **phase 9** (coupons on new
 sales bills), **phase 10** (the coupon named on the saved bill and the invoice), **phase 11** (permissions and audit),
-**phase 12** (reports and search) and **phase 13** (full testing, on SQLite and PostgreSQL; PR #35, not merged).
-**Phase 14**: the owner's trial on the test copy passed (2026-12-22); merge, release and the shop database each need approval.
+**phase 12** (reports and search) and **phase 13** (full testing, on SQLite and PostgreSQL).
+**Phase 14**: the owner's trial on the test copy passed (2026-12-22).
 
-Code: `backend/app/modules/coupons/`, `frontend/src/features/coupons/`. Migrations `a7e2c9f4b1d6`, `d4b8f1c6a3e9` (phase 9).
+**Where it is (2026-12-22):** merged into the integration branch (PR #35, merge commit `a7b0121`) and with it into `master`
+(PR #41, merge commit `7ccbdc1`): a code merge, not a production release. Not deployed. The shop database is **not
+upgraded**: it needs a verified backup and a separately approved `alembic upgrade head` before the shop uses coupons.
+Still to validate: printing on paper (dimensions, readability, cut lines); only screens and records were tested.
+
+Code: `backend/app/modules/coupons/`, `frontend/src/features/coupons/`. Migrations `a7e2c9f4b1d6`, `d4b8f1c6a3e9` (phase 9), joined to Product Orders by the merge revision `b3f9d1e7c5a2`.
 Tests: `test_coupons.py` (format, design, lots, permissions), `test_coupons_printing.py` (printing, cancelling, editing),
 `test_coupons_redemption.py` (use on a bill), `test_coupons_reports.py` (finding, report, redemptions), `test_coupons_journey.py` (a lot from start to end, people working at once), `test_coupons_schema.py`, `test_coupons_migration.py`, `couponRules.test.ts`.
 
