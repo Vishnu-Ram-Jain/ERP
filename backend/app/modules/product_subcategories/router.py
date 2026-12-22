@@ -94,7 +94,10 @@ async def update_subcategory(
     ).scalar_one_or_none()
     if row is None:
         raise NotFoundError("Subcategory not found")
-    for k, v in body.model_dump().items():
+    # Tag Prefix is no longer on the screens (owner 2026-12-22): a body without it keeps the
+    # stored value. It never takes part in Tag Number generation.
+    keep = set() if "tag_prefix" in body.model_fields_set else {"tag_prefix"}
+    for k, v in body.model_dump(exclude=keep).items():
         setattr(row, k, v)
     row.updated_by = user.id
     await session.commit()

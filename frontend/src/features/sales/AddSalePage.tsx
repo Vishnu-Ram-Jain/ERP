@@ -16,7 +16,7 @@ import { couponLabel, couponProblem, couponShares, type CouponOffer } from "@/fe
 import { newIdempotencyKey } from "@/features/inventory/api";
 import { useOrderDelivery, type DeliveryLine } from "@/features/orders/api";
 import { cleanRows, MoneyRows } from "@/features/orders/OrderParts";
-import { moneyRowProblems, orderTotals, splitAdvance, startingPrices } from "@/features/orders/orderRules";
+import { moneyRowProblems, orderTotals, repairTotals, splitAdvance, startingPrices } from "@/features/orders/orderRules";
 import { useCategoryOptions, useSubcategoryOptions } from "@/features/products/api";
 import { fetchOwnProduct, fetchSellable, useCreateSale, useCustomerBalance, useSaleContext, type OwnProduct, type SellablePiece } from "./api";
 import {
@@ -47,7 +47,8 @@ const orderPiece = (l: DeliveryLine): SellablePiece => ({
 } as unknown as SellablePiece);
 
 /** /sales/add: a new bill; with ?order=<id>, the delivery of a Product Order (its pieces only, a final price for
- *  each including GST, the advance deducted by the server). The server prices it again; its figures are the ones saved. */
+ *  each including GST, the advance deducted by the server). A Repair order's bill has no pieces: only the Amount
+ *  Charged, with 18 % GST added. The server prices it again; its figures are the ones saved. */
 export function AddSalePage() {
   const navigate = useNavigate();
   const { can } = useAuth();
@@ -98,6 +99,9 @@ export function AddSalePage() {
   const [prices, setPrices] = useState<Record<number, string>>({});
   const [advanceExcess, setAdvanceExcess] = useState<"refund" | "credit" | null>(null);
   const [refunds, setRefunds] = useState<PaymentRow[]>([]);
+  const isRepair = order?.order_type === "repair";
+  /** A Repair bill: the Amount Charged for the repair, before GST. */
+  const [repairCharge, setRepairCharge] = useState("");
   useEffect(() => {
     if (!order) return;
     setCustomer((c) => c ?? { id: order.customer_id, name: order.customer_name, mobile: order.customer_mobile, code: "", gstin: "" } as Party);
@@ -119,7 +123,8 @@ export function AddSalePage() {
     setExchange((rows) => rows.map((r) => (r.rateTouched ? r : { ...r, rate_per_g: rateFor(silverRate, r.purity_pct) })));
   }, [silverRate]);
 
-  const taxes = supply === "inter" ? ctx.data?.inter : ctx.data?.intra;
+  const taxes = isRepair ? (supply === "inter" ? ctx.data?.repair_inter : ctx.data?.repair_intra) ?? undefined
+    : supply === "inter" ? ctx.data?.inter : ctx.data?.intra;
   const rates = { cgst: taxes?.cgst ?? "0", sgst: taxes?.sgst ?? "0", igst: taxes?.igst ?? "0" };
   const priced = orderId ? [] : lines.map((l) => priceLine(l.piece, silverRate));
   const values = priced.map((p) => (p.ok ? p.price.saleValue : 0));
@@ -128,8 +133,8 @@ export function AddSalePage() {
   const exchangeTotal = exRows.reduce((s, r) => s + (r.ok ? r.value : 0), 0);
   // ERP-DEV-094: never on a Product Order bill, which takes no discounts (owner 2026-12-22).
   const couponOff = orderId ? null : couponShares(coupon, mode, values);
-  const ot = orderId ? orderTotals(lines.map((l) => prices[l.piece.product_id] ?? ""), rates, exchangeTotal) : null;
-  const t = ot ?? totals(values, couponOff ?? discounts.map((d) => (d.ok ? d.amount : 0)), { mode: couponOff ? "line" : mode, rates, discountPct, finalAmount, exchange: exchangeTotal });
+  const ot = isRepair ? null : orderId ? orderTotals(lines.map((l) => prices[l.piece.product_id] ?? ""), rates, exchangeTotal) : null;
+  const t = isRepair ? repairTotals(repairCharge, rates) : ot ?? totals(values, couponOff ?? discounts.map((d) => (d.ok ? d.amount : 0)), { mode: couponOff ? "line" : mode, rates, discountPct, finalAmount, exchange: exchangeTotal });
   const tot = t.ok ? t.totals : null;
   const couponIssue = coupon && lines.length ? couponProblem(coupon, {
     billDate, partyType, b2b, discountMode: mode, subtotal: values.reduce((a, v) => a + v, 0), oldSilverExcess: tot?.exchangeExcess ?? 0,
@@ -196,7 +201,7 @@ export function AddSalePage() {
     if (order?.blocked) return order.blocked;
     if (orderId && !order) return "The order is not loaded yet.";
     if (!partyId) return partyType === "customer" ? "Select the customer." : "Select the dealer.";
-    if (!lines.length) return "Scan at least one piece.";
+    if (!lines.length && !isRepair) return "Scan at least one piece.";
     if (!employeeId) return "Select the employee who made the sale.";
     if (taxes?.error) return taxes.error;
     const bad = priced.find((p) => !p.ok);
@@ -227,6 +232,7 @@ export function AddSalePage() {
       b2b, buyer_gstin: b2b ? normaliseGstin(buyerGstin) : "", supply,
       silver_rate: !orderId && paise(silverRate) > 0 ? silverRate : null,
       ...(orderId ? {
+        ...(isRepair ? { repair_charge: repairCharge } : {}),
         order_id: orderId, advance_excess: advance.excess > 0 ? advanceExcess : null,
         advance_refunds: advance.excess > 0 && advanceExcess === "refund" ? cleanRows(refunds) : [],
       } : {}),
@@ -265,7 +271,7 @@ export function AddSalePage() {
       : null;
     modal.confirm({
       title: "Save this bill?",
-      content: <div><p>Bill Total {rs(tot!.billTotal)}, Net Payable {rs(tot!.netPayable)}{order && <>, advance used {rs(advance.applied)}</>}, paid {rs(payTotal)}.</p>{coupon && <p>Coupon {coupon.code} is used on this bill.</p>}{advance.excess > 0 && <p>The advance left over, {rs(advance.excess)}, is {advanceExcess === "refund" ? "refunded" : "kept as the customer's credit"}.</p>}<p>{confirmText}</p>{excessText && <p>{excessText}</p>}<p>The pieces are marked sold{order ? ` and order ${order.order_no} is Delivered` : ""}. A saved bill can be edited or cancelled from the Sales list.</p></div>,
+      content: <div><p>Bill Total {rs(tot!.billTotal)}, Net Payable {rs(tot!.netPayable)}{order && <>, advance used {rs(advance.applied)}</>}, paid {rs(payTotal)}.</p>{coupon && <p>Coupon {coupon.code} is used on this bill.</p>}{advance.excess > 0 && <p>The advance left over, {rs(advance.excess)}, is {advanceExcess === "refund" ? "refunded" : "kept as the customer's credit"}.</p>}<p>{confirmText}</p>{excessText && <p>{excessText}</p>}<p>{isRepair ? `Repair order ${order?.order_no} is Delivered; no stock moves.` : <>The pieces are marked sold{order ? ` and order ${order.order_no} is Delivered` : ""}.</>} A saved bill can be edited or cancelled from the Sales list.</p></div>,
       okText: print ? "Save & Print" : "Save Bill",
       onOk: async () => {
         try {
@@ -358,13 +364,14 @@ export function AddSalePage() {
     <div>
       <div style={{ marginBottom: 12 }}>
         <Typography.Text type="secondary">Sales / Sales / Add Sale</Typography.Text>
-        <Typography.Title level={4} style={{ margin: "4px 0 0" }}>{orderId ? `Deliver Order ${order?.order_no ?? ""}` : "Add Sale"}</Typography.Title>
+        <Typography.Title level={4} style={{ margin: "4px 0 0" }}>{isRepair ? `Bill Repair ${order?.order_no ?? ""}` : orderId ? `Deliver Order ${order?.order_no ?? ""}` : "Add Sale"}</Typography.Title>
       </div>
       {orderId && delivery.isError && <Alert style={{ marginBottom: 12 }} type="error" showIcon message={errorMessage(delivery.error, "Order not found")} />}
       {order?.blocked && <Alert style={{ marginBottom: 12 }} type="error" showIcon message={order.blocked} />}
       {order && !order.blocked && <Alert style={{ marginBottom: 12 }} type="info" showIcon
         message={`Estimate ${rs(paise(order.estimate_total))} · Advance held ${rs(paise(order.advance_held))} · Expected ${dayjs(order.delivery_date).format("DD-MM-YYYY")}`}
-        description="Enter the final price of each piece, including GST. The order becomes Delivered only when this bill is saved." />}
+        description={isRepair ? "Enter the Amount Charged for the repair; GST is added on top. The order becomes Delivered only when this bill is saved."
+          : "Enter the final price of each piece, including GST. The order becomes Delivered only when this bill is saved."} />}
 
       <Card size="small" style={{ marginBottom: 12 }}>
         <Row gutter={[16, 12]}>
@@ -401,11 +408,11 @@ export function AddSalePage() {
             <Segmented block value={supply} options={[{ value: "intra", label: "Intra" }, { value: "inter", label: "Inter" }]} onChange={(v) => setSupply(v as Supply)} />
             <div style={{ fontSize: 11, color: "#94a3b8", marginTop: 2 }}>{taxes?.labels.join(" + ")}</div>
           </Col>
-          <Col xs={12} lg={4}>
+          {!isRepair && <Col xs={12} lg={4}>
             <L>{orderId ? "Silver Rate (for old silver only)" : "Silver Rate (99.9, ₹/g)"}</L>
             <Input value={silverRate} placeholder={ctx.data && !ctx.data.silver_rate ? "No rate for this date" : ""}
               onChange={(e) => { setRateTouched(true); setSilverRate(e.target.value); }} />
-          </Col>
+          </Col>}
           <Col xs={12} lg={6}>
             <L>Employee *</L>
             <Select showSearch style={{ width: "100%" }} placeholder="Who made the sale" value={employeeId ?? undefined}
@@ -423,6 +430,17 @@ export function AddSalePage() {
         {taxes?.error && <Alert style={{ marginTop: 12 }} type="error" showIcon message={taxes.error} />}
       </Card>
 
+      {isRepair ? (
+        <Card size="small" title="Repair" style={{ marginBottom: 12 }}>
+          <Row gutter={16} align="bottom">
+            <Col xs={24} lg={14}><L>Repaired</L><b>{order?.summary || "—"}</b>
+              <div style={{ fontSize: 12, color: "#64748b" }}>The customer's own item: nothing is taken from or added to stock.</div></Col>
+            <Col xs={24} lg={10}><L>Amount Charged * (before GST)</L>
+              <Input style={{ width: 200 }} prefix="₹" inputMode="decimal" aria-label="Amount Charged" value={repairCharge}
+                status={repairCharge && !t.ok ? "error" : undefined} onChange={(e) => setRepairCharge(e.target.value)} /></Col>
+          </Row>
+        </Card>
+      ) : <>
       <Card size="small" title="Items" style={{ marginBottom: 12 }}
         extra={!orderId &&
           <Input.Search style={{ width: 320 }} prefix={<ScanOutlined />} placeholder="Scan or type the Tag Number" enterButton="Add" loading={scanning}
@@ -454,6 +472,7 @@ export function AddSalePage() {
             ]} />
         )}
       </Card>
+      </>}
 
       <Row gutter={12}>
         <Col xs={24} lg={14}>
@@ -491,7 +510,7 @@ export function AddSalePage() {
         </Col>
         <Col xs={24} lg={10}>
           <Card size="small" title="Totals">
-            {!t.ok && lines.length > 0 && <Alert type="error" showIcon message={t.error} style={{ marginBottom: 8 }} />}
+            {!t.ok && (lines.length > 0 || (isRepair && repairCharge !== "")) && <Alert type="error" showIcon message={t.error} style={{ marginBottom: 8 }} />}
             {tot && (
               <table style={{ width: "100%", fontSize: 14 }}>
                 <tbody>

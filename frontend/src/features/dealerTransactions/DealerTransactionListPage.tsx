@@ -17,6 +17,7 @@ import { suggestDealerContacts } from "@/features/dealers/api";
 import {
   EMPTY_TXN_FILTERS, fetchDealerTxnsPage, useCancelDealerTxn, useDealerTxns, type DealerTxn, type DealerTxnFilters,
 } from "./api";
+import { DealerFilterSelect } from "@/components/EntityFilterSelect";
 
 const wt = (v: string) => Number(v).toFixed(3);
 const money = (v: string) => Number(v).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -168,7 +169,7 @@ export function DealerTransactionListPage() {
               <FilterField label="From Date"><DateFilter value={draft.date_from} onChange={(v) => set("date_from", v)} status={rangeError ? "error" : undefined} /></FilterField>
               <FilterField label="To Date"><DateFilter value={draft.date_to} onChange={(v) => set("date_to", v)} status={rangeError ? "error" : undefined} /></FilterField>
               <FilterField label="Transaction ID"><TextFilter value={draft.txn_no} onChange={(v) => set("txn_no", v)} /></FilterField>
-              <FilterField label="Dealer Name"><TextFilter value={draft.dealer_name} onChange={(v) => set("dealer_name", v)} /></FilterField>
+              <FilterField label="Dealer"><DealerFilterSelect value={draft.dealer_id} onChange={(v) => set("dealer_id", v)} /></FilterField>
               <FilterField label="Contact Number"><TypeAheadInput value={draft.contact_number} onChange={(v) => set("contact_number", v)} queryKey={["dealer-contact"]} fetchSuggestions={suggestDealerContacts} /></FilterField>
               <FilterField label="Type">
                 <Select style={{ width: "100%" }} value={draft.direction} onChange={(v) => set("direction", v)}

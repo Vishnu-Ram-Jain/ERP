@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { BackButton } from "@/components/BackButton";
 import { useNavigate, useParams } from "react-router-dom";
 import {
   Alert, App, Button, Card, Checkbox, Col, Descriptions, Drawer, Empty, Input, InputNumber, Result, Row, Segmented, Select, Space,
   Steps, Table, Tag, Tooltip, Typography,
 } from "antd";
 import {
-  ArrowLeftOutlined, CheckCircleFilled, CloseCircleFilled, DeleteOutlined, PrinterOutlined, ScanOutlined, UnorderedListOutlined,
+  ArrowLeftOutlined, CheckCircleFilled, CloseCircleFilled, DeleteOutlined, PrinterOutlined, ScanOutlined,
 } from "@ant-design/icons";
 import dayjs from "dayjs";
 import { errorMessage } from "@/core/api";
@@ -268,7 +269,7 @@ function ReturnForm({ ret }: { ret?: ReturnDetail }) {
           <Typography.Text type="secondary">Dealer / Purchase Return</Typography.Text>
           <Typography.Title level={4} style={{ margin: "4px 0 0" }}>{ret ? `Edit Purchase Return ${ret.return_no}` : "Add Purchase Return"}</Typography.Title>
         </div>
-        <Button icon={<UnorderedListOutlined />} onClick={() => navigate("/purchase-returns")}>Back to list</Button>
+        <BackButton fallback="/purchase-returns" />
       </div>
       <Steps size="small" current={step} style={{ marginBottom: 16 }} items={[{ title: "Items and settlement" }, { title: "Review" }, { title: "Done" }]} />
 

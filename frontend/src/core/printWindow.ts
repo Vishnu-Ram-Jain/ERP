@@ -6,18 +6,45 @@ import { api } from "@/core/api";
 import { type PrintDoc, type ShopHeader, printedAt, reportHtml } from "@/core/printDocument";
 
 let shopPromise: Promise<ShopHeader | null> | null = null;
+let logoPromise: Promise<string | null> | null = null;
 
 /** The shop header, read once per session (null if it cannot be read: the document still prints). */
 export function loadShopHeader(): Promise<ShopHeader | null> {
   if (!shopPromise) {
     shopPromise = api.get<ShopHeader>("/reports/shop-header")
-      .then((r) => r.data)
+      .then((r) => ({ ...r.data, logo: null }))
       .catch(() => {
         shopPromise = null;
         return null;
       });
   }
   return shopPromise;
+}
+
+/** The invoice logo as a data: URL for printed documents (owner 2026-12-22), read once per session;
+ *  null when the shop prints no logo or it cannot be read (the document still prints). */
+function loadShopLogo(shop: ShopHeader | null): Promise<string | null> {
+  if (!shop?.has_logo) return Promise.resolve(null);
+  if (!logoPromise) {
+    logoPromise = api.get<Blob>("/reports/shop-header/logo", { responseType: "blob" })
+      .then((r) => new Promise<string | null>((resolve) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : null);
+        reader.onerror = () => resolve(null);
+        reader.readAsDataURL(r.data);
+      }))
+      .catch(() => {
+        logoPromise = null;
+        return null;
+      });
+  }
+  return logoPromise;
+}
+
+/** The shop header with its logo, for a printed document. */
+export async function loadPrintShop(): Promise<ShopHeader | null> {
+  const shop = await loadShopHeader();
+  return shop ? { ...shop, logo: await loadShopLogo(shop) } : null;
 }
 
 /**
@@ -33,7 +60,7 @@ export function openPrintWindow(mode: "print" | "pdf" = "print") {
     window: w,
     async show(doc: PrintDoc | ((shop: ShopHeader | null, at: string) => string)) {
       if (!w) return false;
-      const shop = await loadShopHeader();
+      const shop = await loadPrintShop();
       w.document.open();
       w.document.write(typeof doc === "function" ? doc(shop, printedAt()) : reportHtml(doc, shop, printedAt()));
       w.document.close();

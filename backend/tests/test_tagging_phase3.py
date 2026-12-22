@@ -142,11 +142,14 @@ async def test_a_direct_entry_needs_a_sale_mc(client, admin_token, sale):
     assert r.status_code == 422 and "sale_mc" in r.json()["details"]["field_errors"], r.text
 
 
-@pytest.mark.parametrize("mc_type, expected", [("/gm", Decimal("45.00")), ("/pcs", Decimal("10.01")), ("%", Decimal("0.00"))])
-async def test_a_direct_entry_sale_mc_follows_the_tagging_rule(client, admin_token, mc_type, expected):
-    """Net weight 4.5 - 0.004 = 4.496 g; Sale MC 10.005 -> 10.01; /gm: 10.01 x 4.496 = 45.00496
-    -> 45.00 (to the paisa, half up, as in tagging); /pcs: flat. The entered Purchase
-    MC and Net MC are kept exactly as before. MC Type "%" (direct entries only; owner
+@pytest.mark.parametrize("mc_type, expected, net_mc", [("/gm", Decimal("45.05"), Decimal("31.50")),
+                                                       ("/pcs", Decimal("10.01"), Decimal("7.00")),
+                                                       ("%", Decimal("0.00"), Decimal("27.68"))])
+async def test_a_direct_entry_sale_mc_follows_the_tagging_rule(client, admin_token, mc_type, expected, net_mc):
+    """Net weight 4.5 g (Less Wt is no longer entered, owner 2026-12-22); Sale MC 10.005 -> 10.01;
+    /gm: 10.01 x 4.5 = 45.045 -> 45.05 (to the paisa, half up, as in tagging); /pcs: flat.
+    Total P.MC is calculated since 2026-12-22: /gm 7 x 4.5; /pcs 7 x 1 piece; % 7 % of the
+    Metal Value (4.163 g x Rs 95 = 395.49 -> 27.68). MC Type "%" (direct entries only; owner
     2026-12-09): the Sale MC percentage is kept, its amount is unavailable before Sales (0)."""
     from tests._nontag import nontag_refs
     h = _h(admin_token)
@@ -156,7 +159,7 @@ async def test_a_direct_entry_sale_mc_follows_the_tagging_rule(client, admin_tok
     assert r.status_code == 201, r.text
     s = await _stored(r.json()["id"])
     assert (s.sale_mc, s.net_sale_mc) == (Decimal("10.01"), expected)
-    assert (s.mc, s.mc_type, s.net_mc) == (Decimal("7.00"), mc_type, Decimal("31.50"))
+    assert (s.mc, s.mc_type, s.net_mc) == (Decimal("7.00"), mc_type, net_mc)
 
 
 # --- item 10: classification per piece --------------------------------------------------

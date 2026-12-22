@@ -12,10 +12,11 @@ import { dateRangeError } from "@/core/listFilters";
 import { activeFilterCount, DEFAULT_PAGE_SIZE, PAGE_SIZES, useListState } from "@/core/listState";
 import { fmtDate, fmtMoney } from "@/features/sales/SalesListPage";
 import { EMPTY_ORDER_FILTERS, fetchOrdersPage, useOrders, type OrderFilters, type OrderRow } from "./api";
-import { OrderAmount, OrderStatusTag, useOrderWorkflow } from "./OrderParts";
-import { dueText, ORDER_STATUS } from "./orderRules";
+import { OrderAmount, OrderStatusTag, OrderTypeTag, useOrderWorkflow } from "./OrderParts";
+import { dueText, ORDER_STATUS, ORDER_TYPE } from "./orderRules";
 
 const DUE_OPTS = [{ value: "", label: "Any" }, { value: "overdue", label: "Overdue" }, { value: "today", label: "Due today" }, { value: "soon", label: "Due in 3 days" }];
+const TYPE_OPTS = [{ value: "", label: "New and Repair" }, { value: "new", label: "New" }, { value: "repair", label: "Repair" }];
 const STATUS_OPTS = [{ value: "open", label: "Open (not delivered)" }, ...Object.entries(ORDER_STATUS).map(([value, s]) => ({ value, label: s.label })), { value: "", label: "All" }];
 
 /** The gear menu of an order row; its first entry is the next step (disabled with the reason when not allowed). */
@@ -62,9 +63,9 @@ export function OrdersListPage() {
   // The Dashboard cards open this list filtered (?due=overdue, ?status=ready ...).
   const [params, setParams] = useSearchParams();
   useEffect(() => {
-    const due = params.get("due"), status = params.get("status");
-    if (due === null && status === null) return;
-    list.applyFilters({ ...EMPTY_ORDER_FILTERS, status: status ?? "open", due: due ?? "" });
+    const due = params.get("due"), status = params.get("status"), type = params.get("order_type");
+    if (due === null && status === null && type === null) return;
+    list.applyFilters({ ...EMPTY_ORDER_FILTERS, status: status ?? "open", due: due ?? "", order_type: type ?? "" });
     setParams({}, { replace: true });
   }, [params]); // eslint-disable-line react-hooks/exhaustive-deps
   const listQuery = { ...query, search: list.search, filters: list.filters };
@@ -81,10 +82,11 @@ export function OrdersListPage() {
     { key: "order_no", title: "Order ID", sorter: true, render: (r) => <Link to={`/products/orders/${r.id}`}>{r.order_no}</Link>, exportValue: (r) => r.order_no },
     { key: "order_date", title: "Order Date", sorter: true, render: (r) => fmtDate(r.order_date), exportValue: (r) => fmtDate(r.order_date), excel: { kind: "date", value: (r) => r.order_date } },
     { key: "delivery_date", title: "Delivery Date", sorter: true, render: (r) => <DeliveryCell row={r} />, exportValue: (r) => fmtDate(r.delivery_date), excel: { kind: "date", value: (r) => r.delivery_date } },
+    { key: "order_type", title: "Type", width: 80, render: (r) => <OrderTypeTag type={r.order_type} />, exportValue: (r) => ORDER_TYPE[r.order_type ?? "new"].label },
     { key: "status", title: "Status", sorter: true, render: (r) => <OrderStatusTag status={r.status} billStatus={r.bill_status} />, exportValue: (r) => (r.status === "delivered" && r.bill_status === "cancelled" ? "Bill cancelled" : ORDER_STATUS[r.status].label) },
     { key: "customer_name", title: "Customer", sorter: true, render: (r) => <div>{r.customer_name}<div style={{ color: "#94a3b8", fontSize: 12 }}>{r.customer_mobile}</div></div>, exportValue: (r) => `${r.customer_name} ${r.customer_mobile}` },
     { key: "summary", title: "Items", render: (r) => r.summary, exportValue: (r) => r.summary },
-    { key: "tagged", title: "Tagged", align: "right", width: 90, render: (r) => `${r.tagged}/${r.qty}`, exportValue: (r) => `${r.tagged}/${r.qty}` },
+    { key: "tagged", title: "Tagged", align: "right", width: 90, render: (r) => (r.order_type === "repair" ? "—" : `${r.tagged}/${r.qty}`), exportValue: (r) => (r.order_type === "repair" ? "" : `${r.tagged}/${r.qty}`) },
     money("estimate_total", "Estimate"),
     { key: "bill_total", title: "Final bill", align: "right", sorter: true, render: (r) => (r.bill_total === null ? "—" : <OrderAmount row={r} />),
       exportValue: (r) => (r.bill_total === null ? "" : r.bill_status === "cancelled" ? `${r.bill_total} (cancelled)` : r.bill_total) },
@@ -98,7 +100,7 @@ export function OrdersListPage() {
     <div>
       <div style={{ marginBottom: 12 }}>
         <Typography.Text type="secondary">{window.location.pathname.startsWith("/reports") ? "Reports / Product Orders" : "Sales / Product Orders"}</Typography.Text>
-        <Typography.Title level={4} style={{ margin: "4px 0 0" }}>Product Orders</Typography.Title>
+        <Typography.Title level={4} style={{ margin: "4px 0 0" }}>{list.filters.order_type === "repair" ? "Product Orders — Repairs" : "Product Orders"}</Typography.Title>
       </div>
       <DataTable<OrderRow>
         rowKey="id" columns={columns} data={data?.items ?? []} loading={isFetching} total={data?.total ?? 0}
@@ -118,6 +120,7 @@ export function OrdersListPage() {
           onReset: () => { setDraft({ ...EMPTY_ORDER_FILTERS, status: "open" }); list.resetFilters(); },
           content: (
             <FilterGrid>
+              <FilterField label="Order Type"><Select style={{ width: "100%" }} value={draft.order_type} onChange={(v) => set("order_type", v)} options={TYPE_OPTS} /></FilterField>
               <FilterField label="Status"><Select style={{ width: "100%" }} value={draft.status} onChange={(v) => set("status", v)} options={STATUS_OPTS} /></FilterField>
               <FilterField label="Due"><Select style={{ width: "100%" }} value={draft.due} onChange={(v) => set("due", v)} options={DUE_OPTS} /></FilterField>
               <FilterField label="Delivery from"><DateFilter value={draft.date_from} onChange={(v) => set("date_from", v)} status={rangeError ? "error" : undefined} /></FilterField>

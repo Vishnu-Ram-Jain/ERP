@@ -147,6 +147,10 @@ filters) and Print. Totals always cover every matching row, not the page. Charts
 
 ## 6. Limitations and open points
 
+- **Repair bills** (ERP-DEV-095): the Amount Charged excluding GST is revenue with no cost of goods; the Sales report bill
+  rows have a Repair charge column (total in the totals row); category-type breakdowns show it as **"Repair Services"**
+  (no category, piece or stock). Day Book names repair advances "Repair advance" (once, when received; applying them to
+  the bill adds no receipt).
 - **Expense Remarks** (spec §4) is not a separate field: it needs a migration (owner approval). Description is used.
 - P&L treats a Purchase Value of 0 as unknown (the approved rule), so a genuinely free item cannot be told apart.
 - Day Book has no opening / closing cash (no cash-in-hand balance exists); Day Book money includes exchange payouts and

@@ -1,9 +1,10 @@
 /** /products/orders/:id: the order, its pieces, money and history, with its next step. ?start=1, ?advance=1 and
  *  ?cancel=1 open those dialogs. The status changes only when the server saves an operation. */
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { BackButton } from "@/components/BackButton";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { Alert, App, Button, Card, Col, Descriptions, Empty, Image, Input, Modal, Radio, Row, Select, Space, Tag, Timeline, Tooltip, Typography } from "antd";
-import { ArrowLeftOutlined, ArrowRightOutlined, CloseCircleOutlined, EditOutlined, PrinterOutlined, WalletOutlined } from "@ant-design/icons";
+import { ArrowRightOutlined, CloseCircleOutlined, EditOutlined, PrinterOutlined, WalletOutlined } from "@ant-design/icons";
 import dayjs from "dayjs";
 import { Table } from "@/components/SortableTable";
 import { errorMessage } from "@/core/api";
@@ -14,7 +15,7 @@ import { newIdempotencyKey } from "@/features/inventory/api";
 import { paise, type PaymentRow } from "@/features/sales/saleRules";
 import { fmtDate, fmtMoney } from "@/features/sales/SalesListPage";
 import { useOrder, useOrderWrite, type Acquisition, type OrderDetail, type OrderItem, type OrderPiece } from "./api";
-import { cleanRows, MoneyRows, OrderStatusTag, useOrderWorkflow } from "./OrderParts";
+import { cleanRows, MoneyRows, OrderStatusTag, OrderTypeTag, useOrderWorkflow } from "./OrderParts";
 import { dueText, moneyRowProblems } from "./orderRules";
 
 const when = (v: string | null) => (v ? dayjs(v).format("DD-MM-YYYY HH:mm") : "—");
@@ -60,12 +61,12 @@ export function OrderViewPage() {
         <div>
           <Typography.Text type="secondary">Sales / Product Orders</Typography.Text>
           <Typography.Title level={4} style={{ margin: "4px 0 0" }}>
-            Order {o.order_no} <OrderStatusTag status={o.status} /> {o.status === "in_progress" && <Tag>{o.tagged}/{o.qty} tagged</Tag>}
+            Order {o.order_no} <OrderTypeTag type={o.order_type} /> <OrderStatusTag status={o.status} /> {o.status === "in_progress" && o.order_type !== "repair" && <Tag>{o.tagged}/{o.qty} tagged</Tag>}
             {o.bill?.status === "cancelled" && <Tag color="red">Bill cancelled</Tag>}
           </Typography.Title>
         </div>
         <Space wrap>
-          <Button icon={<ArrowLeftOutlined />} onClick={() => navigate("/products/orders")}>Back</Button>
+          <BackButton fallback="/products/orders" />
           <Button icon={<PrinterOutlined />} onClick={() => window.open(`/products/orders/${o.id}/print`, "_blank")}>Print Receipt</Button>
           {edit && <Button icon={<WalletOutlined />} onClick={() => setDialog({ kind: "advance" })}>Add Advance</Button>}
           {edit && <Button icon={<EditOutlined />} onClick={() => navigate(`/products/orders/${o.id}/edit`)}>Edit</Button>}
@@ -188,7 +189,7 @@ function ItemCard({ item: i, order, editable, onRelease }: { item: OrderItem; or
     i.size && `Size ${i.size}`, i.approx_wt && `about ${Number(i.approx_wt).toFixed(3)} g each`, i.transaction_type === "piece" && "Sold by the piece"].filter(Boolean);
   return (
     <Card size="small" style={{ marginBottom: 12, opacity: i.is_active ? 1 : 0.6 }} title={<>{i.line_no}. {i.label} {!i.is_active && <Tag>Taken off the order</Tag>}</>}
-      extra={<span>Tagged <b>{i.reserved_qty}/{i.qty}</b> · Estimate {rs(i.estimate)}</span>}>
+      extra={<span>{order.order_type !== "repair" && <>Tagged <b>{i.reserved_qty}/{i.qty}</b> · </>}Estimate {rs(i.estimate)}</span>}>
       <div style={{ color: "#64748b" }}>{facts.join(" · ")}</div>
       {i.instructions && <div>Instructions: {i.instructions}</div>}
       {i.pieces.length > 0 && (

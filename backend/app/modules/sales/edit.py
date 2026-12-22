@@ -251,7 +251,10 @@ def plan(sale: Sale, draft: SaleEditDraft, *, added: list[Addition] | None = Non
     line_disc = ([Decimal(i.discount_amount) for i in keep] + [a.discount for a in added]
                  if mode == D_LINE else [_ZERO for _ in values])
     try:
-        if sale.order_id is not None:
+        if sale.repair_charge is not None:
+            # A Repair bill keeps its Amount Charged; an edit changes its payments and details only.
+            t = pricing.totals([Decimal(sale.repair_charge)], [_ZERO], mode=D_NONE, rates=_rates(sale))
+        elif sale.order_id is not None:
             values, t = pricing.order_totals([Decimal(i.order_price) for i in keep], rates=_rates(sale),
                                              exchange_value=Decimal(sale.exchange_value))
         else:
@@ -669,6 +672,8 @@ async def edit(session: AsyncSession, sale_id: int, body: SaleEdit, actor: User,
     sale.discount_mode, sale.discount_pct, sale.final_amount = p.mode, p.discount_pct, p.final_amount
     sale.purchase_value = (money(sum((Decimal(i.purchase_value) for i in lines_after), _ZERO)) if known else None)
     sale.markup = money(sum(markups, _ZERO)) if known else None
+    if sale.repair_charge is not None:
+        sale.markup = t.taxable          # no stock piece: no cost of goods (as when the bill was saved)
     sale.amount_paid, sale.credit_used, sale.amount_due = p.paid, p.credit, p.due
     sale.order_advance = p.advance
     sale.payment_status = p.status.payment_status

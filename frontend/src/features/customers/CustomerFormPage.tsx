@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useGoBack } from "@/components/BackButton";
 import { useNavigate, useParams } from "react-router-dom";
 import {
   Button,
@@ -34,6 +35,7 @@ export function CustomerFormPage() {
   const customerId = id ? Number(id) : undefined;
   const isEdit = Boolean(customerId);
   const navigate = useNavigate();
+  const goBack = useGoBack("/customers");
   const { message } = App.useApp();
   const [form] = Form.useForm();
   const [pincodeLoading, setPincodeLoading] = useState(false);
@@ -129,7 +131,7 @@ export function CustomerFormPage() {
           {isEdit ? "Edit Customer" : "Add Customer"}
         </Title>
         <Space>
-          <Button onClick={() => navigate(-1)}>Cancel</Button>
+          <Button onClick={goBack}>Cancel</Button>
           <Button type="primary" icon={<SaveOutlined />} loading={create.isPending || update.isPending} onClick={() => form.submit()}>
             Save
           </Button>
@@ -311,7 +313,7 @@ export function CustomerFormPage() {
 
         <Divider />
         <Space>
-          <Button onClick={() => navigate(-1)}>Cancel</Button>
+          <Button onClick={goBack}>Cancel</Button>
           <Button type="primary" icon={<SaveOutlined />} loading={create.isPending || update.isPending} onClick={() => form.submit()}>
             Save
           </Button>

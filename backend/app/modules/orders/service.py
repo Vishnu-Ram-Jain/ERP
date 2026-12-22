@@ -37,8 +37,8 @@ from app.modules.metal_rates.models import Purity
 from app.modules.orders import billing
 from app.modules.orders import reservations as res
 from app.modules.orders.models import (
-    ACQ_ACTIVE, CANCELLED, DELIVERED, IN_PROGRESS, K_ADVANCE, K_REFUND, OPEN_STATUSES, ORDERED, READY, RELEASED,
-    RESERVED, SRC_STOCK, ProductOrder, ProductOrderAcquisition, ProductOrderAcquisitionPayment, ProductOrderEvent,
+    ACQ_ACTIVE, CANCELLED, DELIVERED, IN_PROGRESS, K_ADVANCE, K_REFUND, NEW, OPEN_STATUSES, ORDERED, READY, RELEASED,
+    REPAIR, RESERVED, SRC_STOCK, ProductOrder, ProductOrderAcquisition, ProductOrderAcquisitionPayment, ProductOrderEvent,
     ProductOrderItem, ProductOrderPayment, ProductOrderPiece,
 )
 from app.modules.orders.schemas import (
@@ -208,7 +208,7 @@ async def create(session: AsyncSession, body: OrderCreate, actor: User, *, idemp
         if any(i.id is not None for i in body.items):
             errors["items"] = "A new order's items have no id."
         advance = _payments(body.payments, errors)
-        if advance <= 0 and not errors:
+        if advance <= 0 and not errors:     # New and Repair alike (owner's final review 2026-12-22)
             errors["payments"] = "An order needs an advance greater than 0."
         employee = await _employee(session, body.employee_id, errors)
         names = await _check_items(session, body.items, errors)
@@ -216,7 +216,7 @@ async def create(session: AsyncSession, body: OrderCreate, actor: User, *, idemp
 
         order = ProductOrder(
             order_no=await next_order_no(session, today), order_date=today, delivery_date=body.delivery_date,
-            branch_id=bid, status=ORDERED, customer_id=party.id, customer_name=party.name,
+            branch_id=bid, status=ORDERED, order_type=body.order_type, customer_id=party.id, customer_name=party.name,
             customer_mobile=party.mobile, customer_address=party.address,
             employee_id=employee.id if employee else None, employee_name=employee.name if employee else "",
             remark=body.remark, estimate_total=money(sum((i.estimate for i in body.items), _ZERO)),
@@ -228,7 +228,7 @@ async def create(session: AsyncSession, body: OrderCreate, actor: User, *, idemp
             _fill(row, it, nm)
             session.add(row)
         ev = await res.add_event(session, order, "created", actor.id, key=key, req_hash=req_hash, details={
-            "customer": order.customer_name, "items": len(body.items), "estimate": str(order.estimate_total),
+            "customer": order.customer_name, "order_type": order.order_type, "items": len(body.items), "estimate": str(order.estimate_total),
             "advance": str(advance), "payments": _modes(body.payments)})
         _add_payments(session, order, ev, K_ADVANCE, body.payments)
         await session.commit()
@@ -451,6 +451,7 @@ async def _rows(session: AsyncSession, orders: list[ProductOrder]) -> list[dict]
         bill = bills.get(o.id)
         out.append(dict(
             id=o.id, order_no=o.order_no, order_date=o.order_date, delivery_date=o.delivery_date, status=o.status,
+            order_type=o.order_type,
             customer_id=o.customer_id, customer_name=o.customer_name, customer_mobile=o.customer_mobile,
             employee_name=o.employee_name,
             summary=", ".join(f"{i.label} x{i.qty}" if i.qty > 1 else i.label for i in items),
@@ -477,8 +478,9 @@ def _bucket(name: str, today: dt.date):
 
 async def list_orders(session: AsyncSession, params: ListParams, *, status: str | None = None, due: str | None = None,
                       customer_id: int | None = None, employee_id: int | None = None, date_from: dt.date | None = None,
-                      date_to: dt.date | None = None):
-    """``status``: one status or "open". ``date_from`` / ``date_to``: the delivery date."""
+                      date_to: dt.date | None = None, order_type: str | None = None):
+    """``status``: one status or "open". ``date_from`` / ``date_to``: the delivery date. ``order_type``:
+    "new" or "repair" (both when not given)."""
     if date_from and date_to and date_from > date_to:
         raise ValidationError("From date must be on or before To date.", details={"field": "date_from"})
     O = ProductOrder
@@ -490,7 +492,7 @@ async def list_orders(session: AsyncSession, params: ListParams, *, status: str 
         stmt = stmt.where(O.status == status)
     if due:
         stmt = stmt.where(_bucket(due, business_today()))
-    for col, v in ((O.customer_id, customer_id), (O.employee_id, employee_id)):
+    for col, v in ((O.customer_id, customer_id), (O.employee_id, employee_id), (O.order_type, order_type)):
         if v:
             stmt = stmt.where(col == v)
     if date_from:
@@ -540,15 +542,20 @@ async def dashboard(session: AsyncSession, limit: int = 50) -> OrderDashboard:
     open_ = O.status.in_(OPEN_STATUSES)
     n = lambda cond: func.coalesce(func.sum(case((cond, 1), else_=0)), 0)      # noqa: E731
     held = O.advance_received - O.advance_refunded - O.advance_credited - O.advance_applied
+    # The Orders cards count New orders; open Repair orders are counted apart (never in both).
+    new = and_(open_, O.order_type == NEW)
+    rep_ = and_(open_, O.order_type == REPAIR)
     r = (await session.execute(select(
-        n(_bucket("overdue", today)), n(_bucket("today", today)), n(_bucket("soon", today)), n(O.status == ORDERED),
-        n(O.status == IN_PROGRESS), n(O.status == READY), func.coalesce(func.sum(held), 0), func.count())
+        n(and_(new, _bucket("overdue", today))), n(and_(new, _bucket("today", today))),
+        n(and_(new, _bucket("soon", today))), n(and_(new, O.status == ORDERED)),
+        n(and_(new, O.status == IN_PROGRESS)), n(and_(new, O.status == READY)), func.coalesce(func.sum(held), 0),
+        func.count(), n(rep_), n(and_(rep_, O.status == IN_PROGRESS)), n(new))
         .where(open_))).one()
     rows = list((await session.execute(select(O).where(open_).order_by(O.delivery_date, O.id).limit(limit)))
                 .unique().scalars())
     return OrderDashboard(overdue=r[0], due_today=r[1], due_soon=r[2], ordered=r[3], in_progress=r[4], ready=r[5],
-                          advances_held=money(r[6]), total_open=r[7],
-                          rows=[OrderRow(**x) for x in await _rows(session, rows)])
+                          advances_held=money(r[6]), total_open=r[7], repairs=r[8], repairs_in_progress=r[9],
+                          new_open=r[10], rows=[OrderRow(**x) for x in await _rows(session, rows)])
 
 
 def _receipt_no(order_no: str, n: int) -> str:
@@ -672,7 +679,7 @@ async def receipt(session: AsyncSession, order_id: int, event_no: int | None = N
     purities = {p.id: p.label or str(p.value) for p in (await session.execute(
         select(Purity).where(Purity.id.in_([i.purity_id for i in items if i.purity_id] or [0])))).scalars()}
     return OrderReceipt(
-        order_no=o.order_no, receipt_no=_receipt_no(o.order_no, _receipt_numbers(rows)[ev.id]),
+        order_no=o.order_no, order_type=o.order_type, receipt_no=_receipt_no(o.order_no, _receipt_numbers(rows)[ev.id]),
         receipt_date=ev.event_date, order_date=o.order_date, delivery_date=o.delivery_date, status=o.status,
         seller=InvoiceSeller(name=g.company_name, address=g.address, gstin=g.gstin), customer_name=o.customer_name,
         customer_mobile=o.customer_mobile, customer_address=o.customer_address, employee_name=o.employee_name,
@@ -693,7 +700,7 @@ async def _receipt_header(session: AsyncSession, o: ProductOrder) -> dict:
     purities = {p.id: p.label or str(p.value) for p in (await session.execute(
         select(Purity).where(Purity.id.in_([i.purity_id for i in items if i.purity_id] or [0])))).scalars()}
     return dict(
-        order_no=o.order_no, order_date=o.order_date, delivery_date=o.delivery_date, status=o.status,
+        order_no=o.order_no, order_type=o.order_type, order_date=o.order_date, delivery_date=o.delivery_date, status=o.status,
         seller=InvoiceSeller(name=g.company_name, address=g.address, gstin=g.gstin), customer_name=o.customer_name,
         customer_mobile=o.customer_mobile, customer_address=o.customer_address, employee_name=o.employee_name,
         remark=o.remark, estimate_total=money(o.estimate_total),
@@ -720,9 +727,13 @@ async def delivery_context(session: AsyncSession, order_id: int, user: User) -> 
     """What the Add Sale screen shows for this order. Read only: nothing changes until the bill is saved."""
     o = await res.load(session, order_id)
     cost = sales.can_view_cost(user)
-    blocked = "" if o.status == READY else {
-        DELIVERED: f"{o.order_no} is already delivered.", CANCELLED: f"{o.order_no} is cancelled.",
-    }.get(o.status, f"{o.order_no} is not Ready to Deliver: some of its pieces are not tagged yet.")
+    gone = {DELIVERED: f"{o.order_no} is already delivered.", CANCELLED: f"{o.order_no} is cancelled."}
+    if o.order_type == REPAIR:
+        blocked = "" if o.status == IN_PROGRESS else gone.get(
+            o.status, f"{o.order_no} is not started yet: use Start Processing first.")
+    else:
+        blocked = "" if o.status == READY else gone.get(
+            o.status, f"{o.order_no} is not Ready to Deliver: some of its pieces are not tagged yet.")
     rows = list((await session.execute(
         select(ProductOrderPiece, Product).join(Product, ProductOrderPiece.product_id == Product.id)
         .where(ProductOrderPiece.order_id == o.id, ProductOrderPiece.status == RESERVED)
@@ -741,7 +752,9 @@ async def delivery_context(session: AsyncSession, order_id: int, user: User) -> 
             net_wt=Decimal(p.net_wt or 0), sale_price=p.sale_price, estimate=money(Decimal(i.estimate) / i.qty),
             purchase_value=p.purchase_value if cost else None))
     return DeliveryContext(
-        order_id=o.id, order_no=o.order_no, status=o.status, blocked=blocked, customer_id=o.customer_id,
+        order_id=o.id, order_no=o.order_no, status=o.status, order_type=o.order_type,
+        summary=", ".join(f"{i.label} x{i.qty}" if i.qty > 1 else i.label for i in o.active_items),
+        blocked=blocked, customer_id=o.customer_id,
         customer_name=o.customer_name, customer_mobile=o.customer_mobile, employee_id=o.employee_id,
         delivery_date=o.delivery_date, estimate_total=money(o.estimate_total), advance_held=money(o.advance_held),
         advance_by_mode=[ModeAmount(mode=m, amount=money(a))

@@ -30,6 +30,14 @@ const CELL: Record<string, (l: Line) => string> = {
   discount: (l) => (Number(l.discount) ? m(l.discount) : ""),
   amount: (l) => m(l.amount),
 };
+/** The cell of a repair bill's single service line. */
+function repairCell(key: string, inv: Invoice, hasDescription: boolean): string {
+  if (key === "serial") return "1";
+  if (key === "sale_value" || key === "amount") return m(inv.repair_charge ?? 0);
+  if (key === "description" || (key === "category" && !hasDescription)) return `Repair charges${inv.repair_summary ? `: ${inv.repair_summary}` : ""}`;
+  if (key === "category") return "Repair";
+  return "";
+}
 const NUMERIC = new Set(["gross_wt", "net_wt", "rate", "wastage", "sale_mc", "sale_value", "discount", "amount", "purity"]);
 
 export function InvoiceDocument({ invoice: inv, settings, logoUrl, preview = false, coupon }: {
@@ -118,6 +126,10 @@ export function InvoiceDocument({ invoice: inv, settings, logoUrl, preview = fal
           {inv.lines.map((l) => (
             <tr key={l.serial}>{cols.map((c) => <td key={c.key} style={{ ...td, textAlign: NUMERIC.has(c.key) ? "right" : "left" }}>{(CELL[c.key] ?? (() => ""))(l)}</td>)}</tr>
           ))}
+          {/* A Repair order's bill (owner 2026-12-22): one service line, no goods. A SAC code can go in the HSN column later. */}
+          {inv.repair_charge != null && (
+            <tr>{cols.map((c) => <td key={c.key} style={{ ...td, textAlign: NUMERIC.has(c.key) ? "right" : "left" }}>{repairCell(c.key, inv, cols.some((x) => x.key === "description"))}</td>)}</tr>
+          )}
         </tbody>
       </table>
 

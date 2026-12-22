@@ -139,7 +139,7 @@ export interface SaleBillRow {
   id: number; bill_no: string; bill_date: string; party_type: string; customer_id: number | null; dealer_id: number | null;
   party_name: string; employee: string; billed_by: string; items: number; gross_wt: string; net_wt: string; pure_wt: string;
   subtotal: string; discount: string; taxable: string; gst: string; bill_total: string; exchange_applied: string;
-  net_payable: string; paid: string; order_advance: string; credit_used: string; due: string; delivery_status: string; payment_status: string;
+  net_payable: string; paid: string; order_advance: string; repair_charge: string | null; credit_used: string; due: string; delivery_status: string; payment_status: string;
   status: string; purchase_value: string | null; markup: string | null;
 }
 export type SaleBillTotals = Omit<SaleBillRow, "id" | "bill_no" | "bill_date" | "party_type" | "customer_id" | "dealer_id" |

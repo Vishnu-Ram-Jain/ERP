@@ -157,7 +157,7 @@ export function useCategoryOptions() {
   return useQuery({
     queryKey: ["category-options"],
     queryFn: async () =>
-      (await api.get<{ id: number; name: string }[]>("/product-categories")).data,
+      (await api.get<{ id: number; name: string; product_type?: { id: number; label?: string } | null }[]>("/product-categories")).data,
     staleTime: 60_000,
   });
 }

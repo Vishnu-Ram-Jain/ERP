@@ -3,9 +3,11 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.deps import require_permission
+from app.common.filter_options import FilterOption, filter_options
 from app.common.list_query import MAX_PAGE_SIZE, ListParams
 from app.core.database import get_session
 from app.modules.customers import financials, service
+from app.modules.customers.models import Customer
 from app.modules.customers.schemas import (
     CustomerCreate,
     CustomerDetail,
@@ -49,6 +51,18 @@ async def mobile_check(
     if holder is not None and _can_read_customers(user):
         shown = MobileCheckCustomer(id=holder.id, code=holder.code, name=holder.name, is_active=holder.is_active)
     return MobileCheck(normalized=normalized, available=holder is None, customer=shown)
+
+
+# The Customer / Dealer filter of Sold Items (owner 2026-12-22): id, name and customer code only, for any user of
+# that screen. A mobile number may be typed to search, but no mobile is returned.
+CAN_FILTER = require_permission("customer:read", "sale:read")
+
+
+@router.get("/filter-options", response_model=list[FilterOption])
+async def customer_filter_options(search: str | None = Query(None, max_length=100), id: int | None = Query(None, ge=1),
+                                  session: AsyncSession = Depends(get_session), _: User = Depends(CAN_FILTER)):
+    return await filter_options(session, Customer, extra=Customer.code, search=search, record_id=id,
+                                search_also=(Customer.mobile,))
 
 
 @router.get("", response_model=PagedCustomers)

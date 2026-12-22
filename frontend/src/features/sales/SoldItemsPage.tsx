@@ -15,6 +15,7 @@ import { useCategoryOptions, useSubcategoryOptions } from "@/features/products/a
 import { EMPTY_SOLD_ITEM_FILTERS, fetchSoldItemsPage, useDeliver, useSoldItems, type SoldItemFilters, type SoldItemRow } from "./api";
 import { PAYMENT_STATUS_LABEL } from "./saleRules";
 import { fmtDate, fmtMoney, PaymentTag } from "./SalesListPage";
+import { PartyFilterSelect } from "@/components/EntityFilterSelect";
 
 const SORT_OPTS = [
   { value: "bill_date", label: "Bill Date" },
@@ -164,7 +165,8 @@ export function SoldItemsPage() {
                 <Select style={{ width: "100%" }} value={draft.party_type} onChange={(v) => set("party_type", v)}
                   options={[{ value: "", label: "All" }, { value: "customer", label: "Customer" }, { value: "dealer", label: "Dealer" }]} />
               </FilterField>
-              <FilterField label="Customer / Dealer"><TextFilter value={draft.party_name} onChange={(v) => set("party_name", v)} /></FilterField>
+              <FilterField label="Customer / Dealer"><PartyFilterSelect value={draft.party} onChange={(v) => set("party", v)}
+                kinds={draft.party_type === "customer" ? ["customer"] : draft.party_type === "dealer" ? ["dealer"] : ["customer", "dealer"]} /></FilterField>
               <FilterField label="Tag Number"><TextFilter value={draft.tag_number} onChange={(v) => set("tag_number", v)} /></FilterField>
               <FilterField label="Category">
                 <Select style={{ width: "100%" }} showSearch optionFilterProp="label" value={draft.category_id}

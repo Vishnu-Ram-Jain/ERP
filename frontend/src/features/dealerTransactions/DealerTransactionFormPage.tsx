@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { BackButton } from "@/components/BackButton";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import {
   Alert, App, Button, Card, Col, DatePicker, Descriptions, Empty, Input, InputNumber, Row, Segmented, Select, Space,
@@ -395,7 +396,7 @@ function TxnView({ txn }: { txn: DealerTxnDetail }) {
           </Typography.Title>
         </div>
         <Space>
-          <Button onClick={() => navigate("/dealers-transaction")}>Back to list</Button>
+          <BackButton fallback="/dealers-transaction" icon={null} />
           <Button icon={<PrinterOutlined />} onClick={() => printDealerTxn(txn)}>Print Receipt</Button>
           {active && can("dealer_transaction:update") && <Button icon={<EditOutlined />} onClick={() => navigate(`/dealers-transaction/${txn.id}/edit`)}>Edit</Button>}
           {active && can("dealer_transaction:cancel") && <Button danger icon={<CloseCircleOutlined />} onClick={() => confirmCancelTxn(app, cancel, txn)}>Cancel Transaction</Button>}

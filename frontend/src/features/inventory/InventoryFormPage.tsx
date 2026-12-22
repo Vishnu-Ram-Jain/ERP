@@ -1,4 +1,5 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
+import { useGoBack } from "@/components/BackButton";
 import { useNavigate, useParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -38,8 +39,10 @@ import {
 } from "./assetEdit";
 import { SALE_RATE_HELP } from "./purchaseValue";
 import { grossWtError, lessWtError, serverFieldErrors } from "./nonTagValidation";
-import { saleMcProblem } from "./tagRows";
+import { saleMcProblem, TRAY_NO, TRAY_NO_HINT } from "./tagRows";
 import { SALE_MC_TYPES, SALE_WASTAGE_TYPES } from "./pieceCharges";
+import { PurityInput } from "@/components/PurityInput";
+import { NewEntryPriceCard } from "./NonTagPriceCard";
 
 const { Title } = Typography;
 const num = (v: unknown) => Number(v ?? 0) || 0;
@@ -70,6 +73,7 @@ function useLabelOptions() {
  */
 export function InventoryFormPage({ editId }: { editId?: number } = {}) {
   const navigate = useNavigate();
+  const goBack = useGoBack("/products/products/inventory");
   const { message } = App.useApp();
   const askToPrint = useAskToPrint();
   const { can } = useAuth();
@@ -101,6 +105,9 @@ export function InventoryFormPage({ editId }: { editId?: number } = {}) {
   const opt = (arr: { id: number; label?: string; name?: string }[] | undefined) =>
     (arr ?? []).map((x) => ({ value: x.id, label: x.label ?? x.name }));
 
+  // Typed Purity (owner 2026-12-22): matched to the purity of the chosen Product Type.
+  const productTypeId = Form.useWatch("product_type_id", form);
+  const [purityError, setPurityError] = useState("");
   // live-computed values
   const gross = Form.useWatch("gross_wt", form);
   const less = Form.useWatch("less_wt", form);
@@ -116,17 +123,19 @@ export function InventoryFormPage({ editId }: { editId?: number } = {}) {
   const req = (label: string) => [{ required: true, message: `${label} is required.` }];
 
   const initialValues = {
-    pcs: 1, mc_type: "/gm", wastage_type: "%", inward_date: dayjs(), sale_price: 0,
-    sale_mc_type: "/gm", sale_wastage: 0, sale_wastage_type: "%",
+    pcs: 1, mc_type: "/gm", wastage_type: "%", wastage: 0, mc: 0, inward_date: dayjs(), sale_price: 0,
+    sale_wastage: 0, sale_wastage_type: "%",
     specifications: [], additional_charges: [],
   };
 
   async function onFinish(values: Record<string, unknown>) {
     if (editing) { await saveEdit(values); return; }
+    // One MC Type for the purchase and the sale MC; the server calculates the Purchase Value
+    // and Total P.MC (owner 2026-12-22).
     const payload = {
       ...values,
       inward_date: values.inward_date ? dayjs(values.inward_date as dayjs.Dayjs).format("YYYY-MM-DD") : null,
-      total_amount: values.total_amount ? values.total_amount : null,
+      sale_mc_type: values.mc_type,
     };
     let c;
     try {
@@ -155,7 +164,7 @@ export function InventoryFormPage({ editId }: { editId?: number } = {}) {
     try {
       const saved = await update.mutateAsync({ ...changes, reason: String(values.reason ?? "").trim() });
       message.success(`Tag ${saved.tag_number} updated`);
-      navigate(-1); // back to the list (its filters and page are kept) or the asset
+      goBack(); // back to the list (its filters and page are kept) or the asset
     } catch (e) {
       const fe = serverFieldErrors(e);
       if (Object.keys(fe).length) form.setFields(Object.entries(fe).filter(([name]) => name !== "tag_number").map(([name, msg]) => ({ name, errors: [msg] })));
@@ -166,7 +175,7 @@ export function InventoryFormPage({ editId }: { editId?: number } = {}) {
   const mcTypeOpts = (editing ? mcTypesFor(kind) : ["/gm", "%", "/pcs"]).map((v) => ({ value: v, label: v }));
   const wstTypeOpts = (editing && kind !== "direct" ? ["%", "/gm", "/pcs"] : ["%", "/gm"]).map((v) => ({ value: v, label: v }));
   const saving = editing ? update.isPending : create.isPending;
-  const backTo = () => (editing ? navigate(-1) : navigate("/products/products/inventory"));
+  const backTo = goBack;
 
   if (editing && (assetLoading || !asset)) {
     return <Card loading={assetLoading}>{!assetLoading && <Typography.Text type="secondary">Inventory item not found.</Typography.Text>}</Card>;
@@ -204,15 +213,19 @@ export function InventoryFormPage({ editId }: { editId?: number } = {}) {
             <Col xs={24} md={6}><Form.Item name="category_id" label="Category" rules={req("Category")}><Select allowClear showSearch optionFilterProp="label" options={opt(cats)}
               onChange={(v) => { const cur = form.getFieldValue("subcategory_id"); const s = subs?.find((x) => x.id === cur); if (cur && s?.category && s.category.id !== v) form.setFieldValue("subcategory_id", undefined); }} /></Form.Item></Col>
             <Col xs={24} md={6}><Form.Item name="subcategory_id" label="Subcategory" rules={req("Subcategory")}><Select allowClear showSearch optionFilterProp="label" options={subOptions} /></Form.Item></Col>
-            <Col xs={24} md={6}><Form.Item name="purity_id" label="Purity" rules={rulesOf("purity_id", req("Purity"))}><Select disabled={dis("purity_id")} allowClear showSearch optionFilterProp="label" options={opt(purities)} /></Form.Item></Col>
-            <Col xs={24} md={6}><Form.Item name="floor_id" label="Floor"><LookupSelect category={LOOKUP.floor} placeholder="Floor" /></Form.Item></Col>
+            <Col xs={24} md={6}><Form.Item name="purity_id" label="Purity" required={!dis("purity_id")}
+              rules={rulesOf("purity_id", [{ validator: (_r: unknown, v: unknown) => (purityError ? Promise.reject(new Error(purityError)) : v ? Promise.resolve() : Promise.reject(new Error("Purity is required."))) }])}>
+              <PurityInput disabled={dis("purity_id")} productTypeId={productTypeId} onError={setPurityError} /></Form.Item></Col>
             <Col xs={24} md={6}><Form.Item name="section_id" label="Section" rules={req("Section")}><Select allowClear showSearch optionFilterProp="label" options={opt(sections)} placeholder="Section" /></Form.Item></Col>
-            <Col xs={24} md={6}><Form.Item name="weight_range_id" label="Weight Range"><LookupSelect category={LOOKUP.weightRange} placeholder="Weight range" /></Form.Item></Col>
-            <Col xs={24} md={6}><Form.Item name="inward_type_id" label="Inward Type"><LookupSelect category={LOOKUP.inwardType} placeholder="Inward type" /></Form.Item></Col>
+            {/* Weight Range and Inward Type are no longer entered on a new Non-Tag Entry (owner 2026-12-22). */}
+            {editing && <Col xs={24} md={6}><Form.Item name="weight_range_id" label="Weight Range"><LookupSelect category={LOOKUP.weightRange} placeholder="Weight range" /></Form.Item></Col>}
+            {editing && <Col xs={24} md={6}><Form.Item name="inward_type_id" label="Inward Type"><LookupSelect category={LOOKUP.inwardType} placeholder="Inward type" /></Form.Item></Col>}
             <Col xs={24} md={6}><Form.Item name="dealer_id" label="Dealer"><Select disabled={dis("dealer_id")} allowClear showSearch optionFilterProp="label" options={opt(dealers)} /></Form.Item></Col>
             <Col xs={24} md={6}><Form.Item name="order_type_id" label="Order Type"><LookupSelect category={LOOKUP.orderType} placeholder="Order type" /></Form.Item></Col>
             <Col xs={24} md={6}><Form.Item name="purchase_order_number" label="Purchase / Order Number"><Input disabled={dis("purchase_order_number")} /></Form.Item></Col>
             <Col xs={24} md={6}><Form.Item name="rfid_tag_number" label="RFID Tag Number"><Input /></Form.Item></Col>
+            <Col xs={24} md={6}><Form.Item name="tray_no" label="Tray Number" normalize={(v: string) => v.trim()}
+              rules={[{ pattern: TRAY_NO, message: TRAY_NO_HINT }]}><Input placeholder="Optional, e.g. T01" maxLength={30} /></Form.Item></Col>
             <Col xs={24} md={6}><Form.Item name="huid" label="HUID"><Input /></Form.Item></Col>
             <Col xs={24} md={6}><Form.Item name="product_label_id" label="Product Label"><Select allowClear showSearch optionFilterProp="label" options={opt(labels)} /></Form.Item></Col>
             <Col xs={24} md={6}><Form.Item name="product_video" label="Product Video"><Input placeholder="YouTube shortcode" /></Form.Item></Col>
@@ -220,7 +233,8 @@ export function InventoryFormPage({ editId }: { editId?: number } = {}) {
           </Row>
         </Card>
 
-        <Card title="Product Price & Weight" style={{ marginBottom: 16 }}>
+        {!editing && <NewEntryPriceCard form={form} purityValue={purityVal} showCost={can("sale:view_cost")} />}
+        {editing && <Card title="Product Price & Weight" style={{ marginBottom: 16 }}>
           <Row gutter={16}>
             <Col xs={12} md={4}><Form.Item name="pcs" label="Pcs"><InputNumber disabled={dis("pcs")} min={0} style={{ width: "100%" }} /></Form.Item></Col>
             <Col xs={12} md={4}><Form.Item name="pcs_rate" label={kind === "piece" ? "Purchase Piece Price" : "Pcs Rate"}
@@ -230,7 +244,7 @@ export function InventoryFormPage({ editId }: { editId?: number } = {}) {
               tooltip={kind === "piece" ? "The selling price of this piece" : SALE_RATE_HELP}
               rules={[{ validator: (_r: unknown, v: unknown) => { const e = salePriceProblem(kind, v); return e ? Promise.reject(new Error(e)) : Promise.resolve(); } }]}>
               <InputNumber min={0} prefix="₹" style={{ width: "100%" }} /></Form.Item></Col>
-            <Col xs={12} md={4}><Form.Item name="purchase_rate" label="Purchase Rate"><InputNumber disabled={dis("purchase_rate")} min={0} prefix="₹" style={{ width: "100%" }} /></Form.Item></Col>
+            <Col xs={12} md={4}><Form.Item name="purchase_rate" label="Purchase Silver Rate"><InputNumber disabled={dis("purchase_rate")} min={0} prefix="₹" style={{ width: "100%" }} /></Form.Item></Col>
             {/* The piece's cost, read only: from its purchase line, or what was paid for it on a Product Order.
                 Shown to holders of sale:view_cost (the server sends it to them only). */}
             {editing && asset && can("sale:view_cost") && asset.purchase_value != null && (
@@ -297,7 +311,7 @@ export function InventoryFormPage({ editId }: { editId?: number } = {}) {
               </Col>
             </Row>
           </>}
-        </Card>
+        </Card>}
 
         <Card title="Stone Details" style={{ marginBottom: 16 }}>
           <Row gutter={16} align="middle">

@@ -88,7 +88,6 @@ export const NAV: NavModule[] = [
             requires: ["inventory:create", "product_meta:read"],
           },
           { path: "/products/products/import", label: "Product Import", soon: true },
-          { path: "/products/find-asset", label: "Find the Asset", perms: ["inventory:read"] },
         ],
       },
       {

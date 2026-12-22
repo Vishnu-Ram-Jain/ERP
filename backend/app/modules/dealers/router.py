@@ -5,9 +5,11 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.deps import require_permission
+from app.common.filter_options import FilterOption, filter_options
 from app.common.list_query import MAX_PAGE_SIZE, ListParams
 from app.core.database import get_session
 from app.modules.dealers import history, service
+from app.modules.dealers.models import Dealer
 from app.modules.dealers.schemas import (
     DealerCreate,
     DealerDetail,
@@ -48,6 +50,7 @@ async def list_dealers(
     # ERP-DEV-012: the dealer master has no City field: City matches District or Taluk.
     city: str | None = None,
     active: bool | None = None,
+    dealer_id: int | None = Query(None, ge=1),   # the searchable Dealer filter (owner 2026-12-22)
     session: AsyncSession = Depends(get_session),
     _: User = Depends(CAN_READ),
 ):
@@ -68,6 +71,7 @@ async def list_dealers(
     items, total, totals, balances, all_totals = await service.list_dealers(
         session, params, filters=filters, type_id=type_id,
         metal_type_id=metal_type_id, date_from=date_from, date_to=date_to, city=city, active=active,
+        dealer_id=dealer_id,
     )
     return PagedDealers(
         items=[_with_balance(DealerListRow.model_validate(d), balances[d.id]) for d in items],
@@ -80,6 +84,17 @@ def _with_balance(row, bal):
     row.balance_value = bal.value
     row.balance_metal = bal.metal
     return row
+
+
+# The Dealer filter of the Inventory, Purchases, Dealer Transactions, Dealer and Sold Items lists (owner 2026-12-22):
+# id, name and short code only, for any user of those screens, without dealer:read.
+CAN_FILTER = require_permission("dealer:read", "inventory:read", "purchase:read", "dealer_transaction:read", "sale:read")
+
+
+@router.get("/filter-options", response_model=list[FilterOption])
+async def dealer_filter_options(search: str | None = Query(None, max_length=100), id: int | None = Query(None, ge=1),
+                                session: AsyncSession = Depends(get_session), _: User = Depends(CAN_FILTER)):
+    return await filter_options(session, Dealer, extra=Dealer.short_code, search=search, record_id=id)
 
 
 @router.get("/{dealer_id}", response_model=DealerDetail)

@@ -86,7 +86,9 @@ async def update_category(
     ).scalar_one_or_none()
     if cat is None:
         raise NotFoundError("Category not found")
-    for key, value in body.model_dump().items():
+    # Floor is no longer on the screens (owner 2026-12-22): a body without it keeps the stored floor.
+    keep = set() if "floor" in body.model_fields_set else {"floor"}
+    for key, value in body.model_dump(exclude=keep).items():
         setattr(cat, key, value)
     cat.updated_by = user.id
     await session.commit()

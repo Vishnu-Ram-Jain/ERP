@@ -56,6 +56,15 @@ export function saleMcProblem(value: number | null | undefined, saleValue?: numb
   return `${where}Sale MC must be more than 0 (it may be 0 only when a Sale Value is set).`;
 }
 
+/** Tray Number (owner 2026-12-22): optional, letters and digits only, leading zeroes kept, up to 30.
+ *  Mirror of backend inventory/schemas._tray_no. */
+/** Tray Number (mirror of inventory/schemas._tray_no): letters and digits, single hyphens between them, up to 30. */
+export const TRAY_NO = /^(?=.{0,30}$)(?:[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*)?$/;
+export const TRAY_NO_HINT = "Letters and digits, with single hyphens between them (up to 30), for example 007, T01 or RING-01.";
+export function trayProblem(v: string | null | undefined, where = ""): string | null {
+  return TRAY_NO.test((v ?? "").trim()) ? null : `${where}Tray Number: ${TRAY_NO_HINT.charAt(0).toLowerCase()}${TRAY_NO_HINT.slice(1)}`;
+}
+
 export type MultiTagCheck = { ok: true; count: number; weights: string[] } | { ok: false; message: string };
 
 /**

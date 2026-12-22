@@ -1,6 +1,7 @@
 import { useNavigate, useParams } from "react-router-dom";
+import { BackButton } from "@/components/BackButton";
 import { Button, Empty, Space, Spin } from "antd";
-import { ArrowLeftOutlined, EditOutlined, FilePdfOutlined, PrinterOutlined } from "@ant-design/icons";
+import { EditOutlined, FilePdfOutlined, PrinterOutlined } from "@ant-design/icons";
 import { useAuth } from "@/core/auth";
 import { useProduct } from "./api";
 import { AssetDetails, printAsset } from "./AssetDetails";
@@ -22,7 +23,7 @@ export function AssetDetailPage() {
   return (
     <div>
       <Space style={{ marginBottom: 12, justifyContent: "space-between", width: "100%" }}>
-        <Button icon={<ArrowLeftOutlined />} onClick={() => navigate("/products/products/inventory")}>Back to Inventory</Button>
+        <BackButton fallback="/products/products/inventory" />
         <Space>
           {can("inventory:update") && canEditAsset(p) && (
             <Button type="primary" icon={<EditOutlined />} onClick={() => navigate(`/products/products/inventory/${p.id}/edit`)}>Edit</Button>

@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { BackButton } from "@/components/BackButton";
+import { Link, useParams } from "react-router-dom";
 import { Alert, App, Button, Card, Descriptions, Form, Input, InputNumber, Modal, Select, Space, Tag, Typography } from "antd";
 import { Table } from "@/components/SortableTable";
 import { DeleteOutlined, PlusOutlined, StopOutlined, TagsOutlined } from "@ant-design/icons";
@@ -19,7 +20,6 @@ import { CancelModal, g } from "./OldSilverProcessPage";
  * closed with weight left untagged shares the whole value among its pieces. */
 export function OldSilverReceiptPage() {
   const id = Number(useParams().id);
-  const navigate = useNavigate();
   const { can } = useAuth();
   const canProcess = can("old_silver:process");
   const { data: b, isLoading } = useBatch(id);
@@ -35,7 +35,7 @@ export function OldSilverReceiptPage() {
       title={<Space>Old Silver Receipt {b.batch_no}<Tag>{BATCH_STATUS_LABEL[b.status] ?? b.status}</Tag></Space>}
       extra={
         <Space>
-          <Button onClick={() => navigate("/sales/old-silver-process?tab=receipt")}>Back</Button>
+          <BackButton fallback="/sales/old-silver-process?tab=receipt" icon={null} />
           {canProcess && b.status !== "cancelled" && (
             <Button danger disabled={!b.can_cancel} title={b.cancel_blocker} onClick={() => setCancelling(true)}>Cancel Receipt</Button>
           )}

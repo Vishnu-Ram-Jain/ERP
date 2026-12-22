@@ -47,7 +47,7 @@ async def test_customer_requires_mandatory_fields(client, admin_token):
     resp = await client.post(
         "/api/customers", headers=headers, json={"name": "No Mobile"}
     )
-    assert resp.status_code == 422  # mobile, address, pincode missing
+    assert resp.status_code == 422  # mobile missing
 
 
 async def test_customer_list_search_and_referrals(client, admin_token):

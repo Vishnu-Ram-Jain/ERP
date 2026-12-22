@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useGoBack } from "@/components/BackButton";
 import { useNavigate, useParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -48,6 +49,7 @@ export function EmployeeFormPage() {
   const employeeId = id ? Number(id) : undefined;
   const isEdit = Boolean(employeeId);
   const navigate = useNavigate();
+  const goBack = useGoBack("/employees");
   const { can } = useAuth();
   const [form] = Form.useForm();
   const [pincodeLoading, setPincodeLoading] = useState(false);
@@ -144,7 +146,7 @@ export function EmployeeFormPage() {
           {isEdit ? "Edit Employee" : "Add Employee Details"}
         </Title>
         <Space>
-          <Button onClick={() => navigate(-1)}>Cancel</Button>
+          <Button onClick={goBack}>Cancel</Button>
           <Button
             type="primary"
             icon={<SaveOutlined />}
@@ -431,7 +433,7 @@ export function EmployeeFormPage() {
 
         <Divider />
         <Space>
-          <Button onClick={() => navigate(-1)}>Cancel</Button>
+          <Button onClick={goBack}>Cancel</Button>
           <Button
             type="primary"
             icon={<SaveOutlined />}

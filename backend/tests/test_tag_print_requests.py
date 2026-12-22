@@ -450,7 +450,8 @@ async def test_default_template_print_returns_the_saved_layout_and_exact_label_d
 async def test_optional_fields_non_tag_entry_and_historical_tag(client, admin_token):
     h = _h(admin_token)
     version = await _configure(client, h, enable=ALL)
-    nt = await _nontag(client, h, gross_wt="2", less_wt="2", pcs=3, huid="HU1234", name="Anklet pair")
+    # Less Wt is no longer entered on a Non-Tag Entry (ERP-DEV-095, owner 2026-12-22): Net Wt = Gross Wt.
+    nt = await _nontag(client, h, gross_wt="2", pcs=3, huid="HU1234", name="Anklet pair")
     [w] = await _weight(client, h)
     legacy = f"SILV-925-{uuid.uuid4().int % 10**6:06d}"
     await _sql("UPDATE products SET tag_number = :t WHERE id = :i", t=legacy, i=w)   # a pre-P1 Tag Number
@@ -461,7 +462,7 @@ async def test_optional_fields_non_tag_entry_and_historical_tag(client, admin_to
     assert by_id[nt]["values"] == {
         "qr_code": n.tag_number, "shop_code": "SMJ", "product": n.category.name, "pcs": "3",
         "tag_number": n.tag_number, "subproduct": n.subcategory.name, "mrp": "₹0.00", "gross_wt": "2.000 g",
-        "net_wt": "0.000 g",
+        "net_wt": "2.000 g",
         "purity": "92.5", "item_name": "Anklet pair", "section": n.section.name, "huid": "HU1234"}
     assert by_id[w]["tag_number"] == legacy and by_id[w]["values"]["qr_code"] == legacy
     assert by_id[w]["values"]["purity"] == "92.5" and by_id[w]["values"]["net_wt"] == "6.000 g"

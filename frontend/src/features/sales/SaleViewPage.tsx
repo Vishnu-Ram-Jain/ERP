@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
-import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { BackButton } from "@/components/BackButton";
+import { Link, useParams, useSearchParams } from "react-router-dom";
 import {
   Alert, App, Button, Card, Checkbox, Col, DatePicker, Descriptions, Empty, Input, InputNumber, Modal, Radio, Row, Select, Space, Tag, Timeline, Typography,
 } from "antd";
 import { Table } from "@/components/SortableTable";
-import { ArrowLeftOutlined, CarOutlined, CloseCircleOutlined, EditOutlined, PrinterOutlined, WalletOutlined } from "@ant-design/icons";
+import { CarOutlined, CloseCircleOutlined, EditOutlined, PrinterOutlined, WalletOutlined } from "@ant-design/icons";
 import dayjs from "dayjs";
 import { useAuth } from "@/core/auth";
 import { errorMessage } from "@/core/api";
@@ -32,7 +33,6 @@ const when = (v: string | null) => (v ? dayjs(v).format("DD-MM-YYYY HH:mm") : "�
 export function SaleViewPage() {
   const { id } = useParams();
   const saleId = Number(id);
-  const navigate = useNavigate();
   const { can } = useAuth();
   const [params, setParams] = useSearchParams();
   const { data: s, isLoading } = useSale(saleId);
@@ -77,7 +77,7 @@ export function SaleViewPage() {
           </Typography.Title>
         </div>
         <Space>
-          <Button icon={<ArrowLeftOutlined />} onClick={() => navigate("/sales")}>Back</Button>
+          <BackButton fallback="/sales" />
           <Button icon={<PrinterOutlined />} onClick={() => window.open(`/sales/${s.id}/print`, "_blank")}>Print</Button>
           {canCollect && <Button type="primary" icon={<WalletOutlined />} onClick={() => setCollectOpen(true)}>Collect Payment</Button>}
           {canDeliver && <Button icon={<CarOutlined />} onClick={() => setDeliverOpen(true)}>Mark Delivered</Button>}
@@ -110,7 +110,16 @@ export function SaleViewPage() {
         </Descriptions>
       </Card>
 
-      <Card size="small" title="Items" style={{ marginBottom: 12 }}>
+      {s.repair_charge != null && (
+        <Card size="small" title="Repair" style={{ marginBottom: 12 }}>
+          <Descriptions size="small" column={{ xs: 1, md: 2 }}>
+            <Descriptions.Item label="Repair charges">{s.repair_summary || "—"}</Descriptions.Item>
+            <Descriptions.Item label="Amount Charged (taxable)">₹{fmtMoney(s.repair_charge)}</Descriptions.Item>
+          </Descriptions>
+          <div style={{ fontSize: 12, color: "#64748b" }}>The customer's own item was repaired: no stock piece is on this bill.</div>
+        </Card>
+      )}
+      {s.repair_charge == null && <Card size="small" title="Items" style={{ marginBottom: 12 }}>
         <Table<SaleLine> rowKey="id" size="small" pagination={false} dataSource={s.items} scroll={{ x: true }}
           columns={[
             { title: "#", dataIndex: "line_no", width: 40 },
@@ -132,7 +141,7 @@ export function SaleViewPage() {
             ] : []),
             { title: "Delivered", render: (_v, l) => (!cancelled && !l.is_active ? <Tag color="default">Removed (back in stock)</Tag> : l.delivered ? <Tag color="green">Yes {l.delivered_at ? fmtDate(l.delivered_at) : ""}</Tag> : <Tag>No</Tag>) },
           ]} />
-      </Card>
+      </Card>}
 
       <Row gutter={12}>
         <Col xs={24} lg={14}>

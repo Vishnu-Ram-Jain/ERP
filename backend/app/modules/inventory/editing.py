@@ -352,7 +352,7 @@ async def edit_product(session: AsyncSession, product_id: int, body: ProductEdit
         values[f] = _norm(f, v)
     if "name" in given and not (values["name"] or "").strip():
         errors["name"] = "Product Name cannot be blank."
-    for f in ("huid", "rfid_tag_number", "purchase_order_number", "brand", "description",
+    for f in ("huid", "rfid_tag_number", "tray_no", "purchase_order_number", "brand", "description",
               "placeholder1", "placeholder2", "product_video"):
         if values.get(f) is None:
             values[f] = ""

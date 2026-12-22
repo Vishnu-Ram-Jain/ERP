@@ -59,6 +59,44 @@ def purchase_charges(line, gross) -> dict:
 
 SILVER_ARTICLES = "Silver Articles"
 
+# Non-Tag Entry purchase side (owner 2026-12-22, item 9): the MC Types and the Purchase Wastage
+# type (the formula adds the wastage to the purity, so it is a percentage).
+NON_TAG_MC_TYPES = ("/gm", "/pcs", "%")
+
+
+def non_tag_cost(*, gross, purity, wastage, rate, mc, mc_type: str, pcs: int) -> dict:
+    """Purchase Value of a Non-Tag Entry (owner 2026-12-22), the whole entry (all its pieces):
+
+    * Chargeable Metal Weight = Net Wt x (Purity + Purchase Wastage) / 100, 3 dp ROUND_HALF_UP;
+    * Metal Value = Chargeable Metal Weight x Purchase Silver Rate, to the paisa;
+    * Purchase MC: /gm = MC x Net Wt; /pcs = MC x Pieces; % = Metal Value x MC / 100 (to the paisa);
+    * Purchase Value = Metal Value + Purchase MC.
+
+    Net Wt = Gross Wt (Less Wt is no longer entered). Example: 10 g, 92.5 + 3 %, Rs 95/g,
+    MC Rs 20/g -> 9.550 g, Rs 907.25 + Rs 200.00 = Rs 1,107.25."""
+    net = w3(gross)
+    chargeable = w3(net * (Decimal(purity or 0) + Decimal(wastage or 0)) / _HUNDRED)
+    metal = money(chargeable * Decimal(rate or 0))
+    m = Decimal(mc or 0)
+    if mc_type == "/gm":
+        mc_amt = money(m * net)
+    elif mc_type == "/pcs":
+        mc_amt = money(m * Decimal(pcs or 0))
+    elif mc_type == "%":
+        mc_amt = money(metal * m / _HUNDRED)
+    else:
+        raise ValueError(f"unknown MC Type {mc_type!r}")
+    return {"net_wt": net, "chargeable_wt": chargeable, "metal_value": metal, "mc_amount": mc_amt,
+            "purchase_value": metal + mc_amt}
+
+
+def non_tag_sale_wastage(purity, wastage) -> Decimal | None:
+    """Default Sale Wastage of a Non-Tag Entry, every product type (owner 2026-12-22): 100 - (Purity + Purchase
+    Wastage), 3 dp. ``None`` when Purity + Wastage is above 100: there is no default then (no negative value and no
+    silent 0, owner's final review), and the user enters the Sale Wastage. Mirrored by ``nonTagCost.ts``."""
+    left = _HUNDRED - Decimal(purity or 0) - Decimal(wastage or 0)
+    return None if left < 0 else w3(left)
+
 
 def default_sale_wastage(product_type_name: str | None, purity, wastage, wastage_type: str) -> tuple[Decimal, str]:
     """ERP-DEV-066 (owner 2026-12-12): the Sale Wastage a piece gets at tagging when none is

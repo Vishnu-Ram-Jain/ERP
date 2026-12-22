@@ -4,14 +4,14 @@ import { filterParams } from "@/core/listFilters";
 import type { ListQuery } from "@/core/listState";
 import { suggestionLabel, uniqueSuggestions, type Suggestion } from "@/core/typeAhead";
 import type { TagResult } from "@/features/inventory/api";
-import { toOrderTagBody, type OrderStatus } from "./orderRules";
+import { toOrderTagBody, type OrderStatus, type OrderType } from "./orderRules";
 
 /** Product Orders. Shapes mirror backend/app/modules/orders/schemas.py. Money and weights are decimal strings. */
 export interface ModeAmount { mode: string; amount: string }
 
 export interface OrderRow {
   id: number; order_no: string; order_date: string; delivery_date: string; status: OrderStatus;
-  customer_id: number; customer_name: string; customer_mobile: string; employee_name: string;
+  order_type: OrderType; customer_id: number; customer_name: string; customer_mobile: string; employee_name: string;
   summary: string; qty: number; tagged: number; estimate_total: string;
   advance_received: string; advance_held: string; balance: string; days_left: number | null;
   sale_id: number | null; bill_no: string; bill_status: string; bill_total: string | null; created_at: string;
@@ -59,10 +59,12 @@ export interface PagedOrders {
 export interface OrderDashboard {
   overdue: number; due_today: number; due_soon: number; ordered: number; in_progress: number; ready: number;
   advances_held: string; rows: OrderRow[]; total_open: number;
+  /** The cards above count New orders; open Repair orders are counted here. */
+  new_open?: number; repairs?: number; repairs_in_progress?: number;
 }
 
 export interface OrderReceipt {
-  order_no: string; receipt_no: string; receipt_date: string; order_date: string; delivery_date: string; status: string;
+  order_no: string; order_type?: OrderType; receipt_no: string; receipt_date: string; order_date: string; delivery_date: string; status: string;
   seller: { name: string; address: string; gstin: string };
   customer_name: string; customer_mobile: string; customer_address: string; employee_name: string; remark: string;
   items: { line_no: number; description: string; category: string; purity: string; size: string; qty: number;
@@ -79,13 +81,13 @@ export interface DeliveryLine {
 }
 
 export interface DeliveryContext {
-  order_id: number; order_no: string; status: OrderStatus; blocked: string; customer_id: number; customer_name: string;
+  order_id: number; order_no: string; status: OrderStatus; order_type?: OrderType; summary?: string; blocked: string; customer_id: number; customer_name: string;
   customer_mobile: string; employee_id: number | null; delivery_date: string; estimate_total: string; advance_held: string;
   advance_by_mode: ModeAmount[]; lines: DeliveryLine[]; cost_visible: boolean;
 }
 
-export interface OrderFilters { status: string; due: string; date_from: string; date_to: string }
-export const EMPTY_ORDER_FILTERS: OrderFilters = { status: "", due: "", date_from: "", date_to: "" };
+export interface OrderFilters { status: string; due: string; date_from: string; date_to: string; order_type: string }
+export const EMPTY_ORDER_FILTERS: OrderFilters = { status: "", due: "", date_from: "", date_to: "", order_type: "" };
 export type OrderQuery = ListQuery & { search: string; filters: OrderFilters };
 
 export async function fetchOrdersPage(q: OrderQuery): Promise<PagedOrders> {

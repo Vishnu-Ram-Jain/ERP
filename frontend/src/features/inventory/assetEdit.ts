@@ -58,12 +58,12 @@ export function lockedFields(kind: AssetKind): Set<string> {
 /** MC Types offered: a tagged piece keeps the tagging types; a direct entry also has %. */
 export const mcTypesFor = (kind: AssetKind) => (kind === "direct" ? ["/gm", "%", "/pcs"] : ["/gm", "/pcs"]);
 
-const IDS = ["product_type_id", "category_id", "subcategory_id", "purity_id", "floor_id", "section_id",
+const IDS = ["product_type_id", "category_id", "subcategory_id", "purity_id", "section_id",
   "weight_range_id", "inward_type_id", "order_type_id", "product_label_id"] as const;
 // H/M Charge and H/M Tax are no longer entered or edited (owner 2026-12-12, decision G).
 const NUMBERS = ["pcs", "pcs_rate", "purchase_rate", "sale_price", "gross_wt", "less_wt", "net_mc", "mc", "sale_mc", "wastage",
   "sale_wastage", "total_amount", "stone_pcs", "stone_wt", "stone_cost"] as const;
-const TEXTS = ["name", "purchase_order_number", "rfid_tag_number", "huid", "product_video", "mc_type", "wastage_type",
+const TEXTS = ["name", "purchase_order_number", "rfid_tag_number", "tray_no", "huid", "product_video", "mc_type", "wastage_type",
   "sale_mc_type", "sale_wastage_type"] as const;
 const FLAGS = ["allow_ecatalogue", "is_stone_product"] as const;
 const LISTS = ["specifications", "additional_charges"] as const;
@@ -76,7 +76,7 @@ export function formValues(p: EditableAsset): Record<string, unknown> {
   const ref = (r: Ref) => r?.id ?? null;
   return {
     product_type_id: ref(p.product_type), category_id: ref(p.category), subcategory_id: ref(p.subcategory),
-    purity_id: ref(p.purity), floor_id: ref(p.floor), section_id: ref(p.section),
+    purity_id: ref(p.purity), section_id: ref(p.section),
     weight_range_id: ref(p.weight_range), inward_type_id: ref(p.inward_type), order_type_id: ref(p.order_type),
     product_label_id: ref(p.product_label), dealer_id: ref(p.dealer),
     ...Object.fromEntries(NUMBERS.map((f) => [f, Number((p as unknown as Record<string, unknown>)[f] ?? 0)])),
@@ -153,7 +153,7 @@ const ACTION_LABELS: Record<string, string> = {
 };
 
 const FIELD_LABELS: Record<string, string> = {
-  name: "Product Name", huid: "HUID", rfid_tag_number: "RFID Tag Number", product_type_id: "Product Type",
+  name: "Product Name", huid: "HUID", rfid_tag_number: "RFID Tag Number", tray_no: "Tray Number", product_type_id: "Product Type",
   category_id: "Category", subcategory_id: "Subcategory", section_id: "Section", purity_id: "Purity",
   floor_id: "Floor", weight_range_id: "Weight Range", inward_type_id: "Inward Type", order_type_id: "Order Type",
   product_label_id: "Product Label", purchase_order_number: "Purchase / Order Number", pcs: "Pcs",

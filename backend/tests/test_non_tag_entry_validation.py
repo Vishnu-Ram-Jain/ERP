@@ -79,16 +79,18 @@ async def test_valid_entry_with_optional_fields_omitted(client, admin_token):
     r = await client.post("/api/inventory", headers=h, json=body)
     assert r.status_code == 201, r.text
     a = r.json()
-    assert (float(a["gross_wt"]), a["net_wt"], a["transaction_type"], a["receipt_number"]) == (4.5, "4.000", None, "")
+    # Less Wt is no longer entered (owner 2026-12-22): Net Wt = Gross Wt.
+    assert (float(a["gross_wt"]), a["net_wt"], a["transaction_type"], a["receipt_number"]) == (4.5, "4.500", None, "")
     assert a["dealer"] is None and a["product_label"] is None
 
 
-async def test_net_weight_equal_to_zero_is_allowed(client, admin_token):
-    """Less Wt equal to Gross Wt keeps Net Wt at 0 — the limit of the existing rule."""
+async def test_a_new_entry_keeps_no_hidden_less_weight(client, admin_token):
+    """Owner 2026-12-22: Less Wt is no longer entered on a Non-Tag Entry, so a value an earlier
+    client sends is not kept: Net Wt = Gross Wt (existing entries keep their stored weights)."""
     h = _h(admin_token)
     r = await client.post("/api/inventory", headers=h, json=await _valid(client, h, gross_wt="2", less_wt="2"))
     assert r.status_code == 201, r.text
-    assert r.json()["net_wt"] == "0.000"
+    assert (float(r.json()["less_wt"]), r.json()["net_wt"]) == (0, "2.000")
 
 
 async def test_subcategory_must_belong_to_the_category(client, admin_token):
@@ -112,3 +114,18 @@ async def test_users_without_inventory_create_still_get_403_not_validation(clien
     _uid, eh = await _employee(client, h, ["inventory:read"])
     r = await client.post("/api/inventory", headers=eh, json={})
     assert r.status_code == 403 and r.json()["code"] == "permission_denied"
+
+
+async def test_above_100_percent_there_is_no_default_sale_wastage(client, admin_token):
+    """Owner's final review 2026-12-22: Purity 92.5 + Purchase Wastage 10 = 102.5 %. The default 100 - 102.5 would be
+    negative; the server neither stores a negative value nor silently uses 0: the Sale Wastage must be entered.
+    The Purchase Value itself is calculated as usual (Chargeable Wt above Net Wt)."""
+    h = _h(admin_token)
+    body = await _valid(client, h, wastage="10", wastage_type="%", gross_wt="10")
+    j = await _refused(client, h, body, "sale_wastage")
+    assert "above 100%" in j["details"]["field_errors"]["sale_wastage"]
+    r = await client.post("/api/inventory", headers=h, json={**body, "sale_wastage": "0"})   # entered: accepted
+    assert r.status_code == 201, r.text
+    assert (float(r.json()["sale_wastage"]), r.json()["purchase_value"]) == (0, "973.75")   # 10.250 g x 95
+    r = await client.post("/api/inventory", headers=h, json={**body, "wastage": "7.5"})     # exactly 100: default 0
+    assert r.status_code == 201, r.text

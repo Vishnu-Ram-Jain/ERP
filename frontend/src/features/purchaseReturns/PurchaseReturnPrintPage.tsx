@@ -4,6 +4,7 @@ import { Alert, Button, Space, Spin } from "antd";
 import { PrinterOutlined } from "@ant-design/icons";
 import { errorMessage } from "@/core/api";
 import { useLogoUrl } from "@/features/sales/api";
+import { useShopBranding } from "@/components/receiptBranding";
 import { PURCHASE_RETURN_DOC, useBatch, useReturn, useReturnPrintSettings, type ReturnDetail } from "./api";
 import { ReturnNoteDocument } from "./ReturnNoteDocument";
 
@@ -15,8 +16,17 @@ export function PurchaseReturnPrintPage() {
   const all = useBatch(batchId ? Number(batchId) : undefined);
   const settings = useReturnPrintSettings();
   const logo = useLogoUrl(Boolean(settings.data?.has_logo), settings.data?.version ?? 0, PURCHASE_RETURN_DOC);
+  // Return Note Print Configuration never saved (version 0): the note uses the invoice's shop
+  // details and logo (owner 2026-12-22, item 8 b). Saved settings are always used as they are.
+  const unconfigured = settings.data?.version === 0;
+  const branding = useShopBranding();
+  const noteSettings = settings.data && unconfigured && branding.shop
+    ? { ...settings.data.settings, general: { ...settings.data.settings.general,
+      company_name: branding.shop.name, address: branding.shop.address, gstin: branding.shop.gstin } }
+    : settings.data?.settings;
+  const logoUrl = unconfigured ? branding.logoUrl : logo.data;
   const notes: ReturnDetail[] = batchId ? all.data?.returns ?? [] : one.data ? [one.data] : [];
-  const loading = (batchId ? all.isLoading : one.isLoading) || settings.isLoading;
+  const loading = (batchId ? all.isLoading : one.isLoading) || settings.isLoading || (unconfigured && branding.loading);
   const error = (batchId ? all.error : one.error) || settings.error;
   const size = settings.data?.settings.general.paper_size ?? "A4";
   useEffect(() => {
@@ -38,7 +48,7 @@ export function PurchaseReturnPrintPage() {
       <div className="print-wrap" style={{ overflowX: "auto" }}>
         {notes.map((r, i) => (
           <div key={r.id} className={i < notes.length - 1 ? "note-break" : undefined} style={{ marginBottom: 16 }}>
-            <ReturnNoteDocument ret={r} settings={settings.data!.settings} logoUrl={logo.data} />
+            <ReturnNoteDocument ret={r} settings={noteSettings!} logoUrl={logoUrl} />
           </div>
         ))}
       </div>
