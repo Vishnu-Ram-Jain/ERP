@@ -28,7 +28,7 @@ ERP ("Zinger"). It is used by the shop Admin and employees only; there is no cus
 are grams. Built: auth and RBAC, employees, customers, dealers, product master data, daily silver rates, dealer purchases
 with settlement rules and a dealer ledger, receipt-based tagging, audited inventory editing, Dealer Transactions, Sales
 (bills, invoices, edit, cancellation, collections, exchange, customer ledger) and a dashboard. Purchase Return and the Dealer Details
-Transactions tab (dealer ledger history) were released to the integration branch on 2026-12-17 (PR #27). Old Silver Process, Melting and Shop Metal Stock (ERP-DEV-087) were released to the integration branch on 2026-12-17. Reporting and Expenses Phase 1 was released on 2026-12-19; Reporting Phase 2 (ERP-DEV-089–091) on 2026-12-21 (PR #32). Tag Printing (PR #33, 2026-12-21) is in the code but not released to the shop. Product Orders (ERP-DEV-093) are built on `feature/product-orders`, not yet committed or released. Every paged table sorts on the server (ARCHITECTURE §6). Not built yet: the other "Coming soon" screens. Current status: [docs/PROJECT_STATUS.md](docs/PROJECT_STATUS.md);
+Transactions tab (dealer ledger history) were released to the integration branch on 2026-12-17 (PR #27). Old Silver Process, Melting and Shop Metal Stock (ERP-DEV-087) were released to the integration branch on 2026-12-17. Reporting and Expenses Phase 1 was released on 2026-12-19; Reporting Phase 2 (ERP-DEV-089–091) on 2026-12-21 (PR #32). Tag Printing (PR #33, 2026-12-21) is in the code but not released to the shop. Product Orders (ERP-DEV-093), payment receipts and dealer vouchers were released on 2026-12-22 (PR #36; master PR #37). Every paged table sorts on the server (ARCHITECTURE §6). Not built yet: the other "Coming soon" screens. Current status: [docs/PROJECT_STATUS.md](docs/PROJECT_STATUS.md);
 overview: [docs/PROJECT_OVERVIEW.md](docs/PROJECT_OVERVIEW.md).
 
 ## 3. Stack and layout
@@ -45,9 +45,8 @@ backend/app/core/        config, database, security (JWT), exceptions (error env
 backend/app/common/      money rounding, row locking, list-query engine, reference validation, UTC type
 backend/app/auth|rbac|audit/   login/refresh/me, roles+permissions, audit log
 backend/app/modules/<m>/ models.py · schemas.py · service.py · router.py  (purchases also: pricing.py, lifecycle.py)
-backend/alembic/versions/      migrations (single head: f3c6a9d2e7b4, joins Reporting and Tag Printing, 2026-12-21; on
-                               feature/product-orders: a8d3f6c1e9b5; the owner's
-                               database: f3c6a9d2e7b4, checked read-only 2026-12-22; master: c7a4e1d9f3b8)
+backend/alembic/versions/      migrations (single head: a8d3f6c1e9b5, Product Orders, 2026-12-22, on the integration
+                               branch and master; the owner's database: a8d3f6c1e9b5, migrated 2026-12-22)
 frontend/src/core/       API client (JWT refresh), auth context, money helpers
 frontend/src/features/<m>/     pages + api.ts (TanStack Query hooks) + pure rule modules (unit-tested)
 ```

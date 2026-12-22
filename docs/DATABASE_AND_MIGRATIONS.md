@@ -121,8 +121,8 @@ e7b3d9f1a5c8 ── c4f8a2e6d9b1 (Expenses, Reporting) ── b6d2e8f4a1c7 (deal
 c7a4e1d9f3b8 (Tag Printing merged) ───────────────────────────────────────────────────────┘
 ```
 
-Either side may be applied first. The owner's database is at `f3c6a9d2e7b4` (checked read-only 2026-12-22; Tag Printing applied
-2026-12-21), so `alembic upgrade head` on `feature/product-orders` adds only `a8d3f6c1e9b5` (Product Orders).
+Either side may be applied first. The owner's database is at `a8d3f6c1e9b5` (Tag Printing applied 2026-12-21; Product Orders migrated 2026-12-22 after backup
+`backend/backups/silvix-before-product-orders-20261222-133220.db`).
 
 Merge revisions were used instead of re-pointing `d2f7b4a9c1e6` because it could not be confirmed that no other
 developer database had applied it; no existing revision was changed. The migrations are independent (raw SQL,
