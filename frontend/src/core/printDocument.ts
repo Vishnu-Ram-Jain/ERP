@@ -7,11 +7,39 @@
  */
 import { escapeHtml } from "./html.ts";
 
+const SHOP_FALLBACK = "Silvix";
+
 export interface ShopHeader {
   name: string;
   address: string;
   gstin: string;
   has_logo?: boolean;
+  /** The invoice logo as a data: URL, read by the browser (core/printWindow.ts); never from the API body. */
+  logo?: string | null;
+}
+
+/** Only an image data: URL is ever put into a printed page. */
+const safeLogo = (v?: string | null) => (v && /^data:image\/(png|jpe?g|gif|webp);base64,[A-Za-z0-9+/=]+$/.test(v) ? v : "");
+
+/** CSS of the shared shop header (shopHeadHtml). */
+export const SHOP_HEAD_CSS = `.shophead { display: flex; gap: 12px; align-items: center; border-bottom: 2px solid #111; padding-bottom: 6px; }
+.shophead img { max-height: 60px; max-width: 130px; } .shophead .sh-main { flex: 1; }
+.shophead .sh-name { font-size: 20px; font-weight: 700; color: #111; } .shophead .sh-addr { font-size: 11px; color: #222; white-space: pre-line; }
+.shophead .sh-right { text-align: right; font-size: 11px; color: #444; }`;
+
+/**
+ * The shop header of every printed report, list and statement (owner 2026-12-22): the same
+ * branding as the Tax Invoice and receipts — logo, shop name, address, GSTIN — with `right`
+ * (already-escaped HTML) on the right. Every value is escaped.
+ */
+export function shopHeadHtml(shop: ShopHeader | null, right = ""): string {
+  const e = escapeHtml;
+  const name = shop?.name?.trim() || SHOP_FALLBACK;
+  const logo = safeLogo(shop?.logo);
+  return `<div class="shophead">${logo ? `<img src="${logo}" alt="">` : ""}<div class="sh-main"><div class="sh-name">${e(name)}</div>`
+    + (shop?.address?.trim() ? `<div class="sh-addr">${e(shop.address.trim())}</div>` : "")
+    + (shop?.gstin?.trim() ? `<div class="sh-addr">GSTIN: <b>${e(shop.gstin.trim())}</b></div>` : "")
+    + `</div>${right ? `<div class="sh-right">${right}</div>` : ""}</div>`;
 }
 
 export type PrintAlign = "left" | "right" | "center";
@@ -32,7 +60,6 @@ export interface PrintDoc {
   summary?: [string, string][];
 }
 
-const SHOP_FALLBACK = "Silvix";
 
 const pad = (n: number) => String(n).padStart(2, "0");
 
@@ -82,8 +109,6 @@ export function exportDoc<T>(title: string, subtitle: string | undefined,
 export function reportHtml(doc: PrintDoc, shop: ShopHeader | null, at: string): string {
   const e = escapeHtml;
   const name = shop?.name?.trim() || SHOP_FALLBACK;
-  const address = shop?.address?.trim() ? `<div class="addr">${e(shop.address.trim())}</div>` : "";
-  const gstin = shop?.gstin?.trim() ? `<div class="addr">GSTIN: <b>${e(shop.gstin.trim())}</b></div>` : "";
   const al = (a?: PrintAlign) => (a && a !== "left" ? ` style="text-align:${a}"` : "");
   const head = doc.columns.map((c) => `<th${al(c.align)}>${e(c.title)}</th>`).join("");
   const body = doc.rows.length
@@ -96,9 +121,8 @@ export function reportHtml(doc: PrintDoc, shop: ShopHeader | null, at: string): 
 @page { size: A4 ${doc.columns.length > 8 ? "landscape" : "portrait"}; margin: 12mm 10mm 14mm;
   @bottom-right { content: "Page " counter(page) " of " counter(pages); font: 9px Arial; color: #666; } }
 body { font-family: Arial, Helvetica, sans-serif; color: #1f2a24; margin: 0; padding: 12px; }
-.head { display: flex; justify-content: space-between; align-items: flex-end; border-bottom: 2px solid #0f766e; padding-bottom: 8px; }
-.shop { font-size: 18px; font-weight: 700; color: #0f766e; } .addr { font-size: 11px; color: #444; white-space: pre-line; }
-.meta { text-align: right; font-size: 11px; color: #444; } .title { font-size: 15px; font-weight: 700; margin: 10px 0 2px; }
+${SHOP_HEAD_CSS}
+.title { font-size: 15px; font-weight: 700; margin: 10px 0 2px; }
 .sub { font-size: 11px; color: #555; margin-bottom: 8px; }
 table.data { border-collapse: collapse; width: 100%; } thead { display: table-header-group; } tr { page-break-inside: avoid; }
 table.data th, table.data td { border: 1px solid #cfd8d3; padding: 4px 6px; font-size: 10.5px; text-align: left; vertical-align: top; }
@@ -109,8 +133,7 @@ table.summary span { display: block; color: #666; font-size: 9.5px; }
 .foot { margin-top: 10px; font-size: 9.5px; color: #777; }
 * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 </style></head><body>
-<div class="head"><div><div class="shop">${e(name)}</div>${address}${gstin}</div>
-<div class="meta">Printed ${e(at)}</div></div>
+${shopHeadHtml(shop, `Printed ${e(at)}`)}
 <div class="title">${e(doc.title)}</div>${doc.subtitle ? `<div class="sub">${e(doc.subtitle)}</div>` : ""}
 ${summary}
 <table class="data"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>

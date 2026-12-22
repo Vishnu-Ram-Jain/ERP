@@ -105,3 +105,10 @@ test("date range: From after To is refused; equal dates and open ranges are fine
   assert.equal(dateRangeError("2025-12-31", "2026-01-01"), null);
   assert.equal(dateRangeError("09-12-2026", ""), "From date is not a valid date.");
 });
+
+test("a stored filter the screen no longer has is dropped (owner 2026-12-22)", () => {
+  const store = memoryStore();
+  store.setItem("silvix.list.t", JSON.stringify({ filters: { name: "x", dealer: "old text" } }));
+  const s = loadListState(store, "t", INITIAL);
+  assert.deepEqual(s.filters, { name: "x", type_id: null, status: "" });
+});

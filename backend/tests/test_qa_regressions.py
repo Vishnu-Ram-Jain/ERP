@@ -170,7 +170,7 @@ async def test_deleted_dealer_short_code_is_clean_conflict(client, admin_token):
 
 
 # Address is optional since Phase 3 (item 6): test_customer_mobile.py::test_address_is_optional.
-@pytest.mark.parametrize("field", ["name", "mobile", "pincode"])
+@pytest.mark.parametrize("field", ["name", "mobile"])  # pincode optional since 2026-12-22
 async def test_customer_mandatory_fields_reject_blank(client, admin_token, field):
     h = _h(admin_token)
     body = {"name": "Blank Test", "mobile": "9000000011", "address": "X", "pincode": "500089", field: "   "}

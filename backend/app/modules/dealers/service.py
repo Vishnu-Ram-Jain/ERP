@@ -79,6 +79,7 @@ async def list_dealers(
     date_to: dt.date | None = None,
     city: str | None = None,
     active: bool | None = None,
+    dealer_id: int | None = None,
 ):
     if date_from and date_to and date_from > date_to:
         raise ValidationError(f"From date ({date_from:%d-%m-%Y}) is after To date ({date_to:%d-%m-%Y})",
@@ -88,6 +89,8 @@ async def list_dealers(
         stmt = stmt.where(or_(ilike(Dealer.district, city), ilike(Dealer.taluk, city)))
     if active is not None:
         stmt = stmt.where(Dealer.is_active.is_(active))
+    if dealer_id is not None:
+        stmt = stmt.where(Dealer.id == dealer_id)
     if type_id is not None:
         stmt = stmt.where(Dealer.type_id == type_id)
     if metal_type_id is not None:

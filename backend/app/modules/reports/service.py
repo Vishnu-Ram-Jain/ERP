@@ -63,6 +63,21 @@ def _bills(p: Period):
 
 
 # ================================================================= Sales report
+# Repair bills: a separate, non-inventory revenue group in every category-type breakdown (no category, piece or stock).
+REPAIR_GROUP = dash.REPAIR_GROUP
+
+
+async def _repairs(session: AsyncSession, where: list) -> tuple[int, Decimal]:
+    n, v = (await session.execute(select(func.count(Sale.id), func.coalesce(func.sum(Sale.repair_charge), 0))
+                                  .where(*where, Sale.repair_charge.is_not(None)))).one()
+    return int(n), money(v)
+
+
+def _with_repairs(rows: list[SaleGroupRow], repairs: tuple[int, Decimal]) -> list[SaleGroupRow]:
+    n, v = repairs
+    return rows + [SaleGroupRow(key="repair", label=REPAIR_GROUP, bills=n, items=0, net_wt=_w3(0), value=v)] if n else rows
+
+
 async def _sale_groups(session: AsyncSession, where: list, key, label, join=None) -> list[SaleGroupRow]:
     stmt = (select(key, label, func.count(func.distinct(Sale.id)), func.count(SaleItem.id),
                    func.coalesce(func.sum(SaleItem.net_wt), 0), func.coalesce(func.sum(SaleItem.line_value), 0))
@@ -115,8 +130,18 @@ async def sales_report(session: AsyncSession, date_from: dt.date, date_to: dt.da
         .where(*where).group_by(Sale.employee_name).order_by(s(Sale.taxable_value).desc()))).all()
     summary = await dash._sales(session, p.date_from, p.date_to)
     modes = await dash._payments_by_mode(session, p.date_from, p.date_to, True, False)
-    by_cat = await _sale_groups(session, where, SaleItem.category_id, SaleItem.category_name)
+    repairs = await _repairs(session, where)
+    by_cat = _with_repairs(await _sale_groups(session, where, SaleItem.category_id, SaleItem.category_name), repairs)
     party = case((Sale.party_type == SALE_DEALER, literal("Dealer sales")), else_=literal("Customer sales"))
+    by_party = await _sale_groups(session, where, Sale.party_type, party)
+    if repairs[0]:                                  # a repair bill is a customer bill
+        cust = next((r for r in by_party if r.key == SALE_CUSTOMER), None)
+        if cust is None:
+            by_party.append(SaleGroupRow(key=SALE_CUSTOMER, label="Customer sales", bills=repairs[0], items=0,
+                                         net_wt=_w3(0), value=repairs[1]))
+        else:
+            cust.bills += repairs[0]
+            cust.value = money(cust.value + repairs[1])
     return SalesReport(
         period=p, revenue=revenue, by_period=by_period,
         by_category=[ProductRow(category=r.label, pieces=r.items, net_wt=r.net_wt, value=r.value) for r in by_cat],
@@ -126,10 +151,10 @@ async def sales_report(session: AsyncSession, date_from: dt.date, date_to: dt.da
         extra=SalesExtra(pieces=int(pieces), credit_used=money(t[10]), customer_outstanding=money(t[11]),
                          dealer_outstanding=money(t[12]), pending_delivery=int(pending),
                          received=summary.received, refunded=summary.refunded, net_received=summary.net_received),
-        by_subcategory=await _sale_groups(session, where, SaleItem.subcategory_id, SaleItem.subcategory_name),
-        by_product_type=await _product_groups(session, where, "type"),
-        by_section=await _product_groups(session, where, "section"),
-        by_party_type=await _sale_groups(session, where, Sale.party_type, party))
+        by_subcategory=_with_repairs(await _sale_groups(session, where, SaleItem.subcategory_id, SaleItem.subcategory_name), repairs),
+        by_product_type=_with_repairs(await _product_groups(session, where, "type"), repairs),
+        by_section=_with_repairs(await _product_groups(session, where, "section"), repairs),
+        by_party_type=by_party)
 
 
 async def _product_groups(session: AsyncSession, where: list, kind: str) -> list[SaleGroupRow]:
@@ -496,7 +521,11 @@ async def _pl_categories(session: AsyncSession, where, bad_ids: list[int]) -> li
         select(SaleItem.category_name, func.count(SaleItem.id), c(s(SaleItem.line_value), 0),
                c(s(SaleItem.purchase_value), 0)).join(Sale, SaleItem.sale_id == Sale.id).where(*known)
         .group_by(SaleItem.category_name).order_by(SaleItem.category_name))).all()
-    return [PLCategory(category=cat or "Not set", items=int(n), value=money(v), cost=money(pv),
-                       gross_profit=money(money(v) - money(pv)), margin_pct=_pct(money(money(v) - money(pv)), money(v)))
-            for cat, n, v, pv in rows]
+    out = [PLCategory(category=cat or "Not set", items=int(n), value=money(v), cost=money(pv),
+                      gross_profit=money(money(v) - money(pv)), margin_pct=_pct(money(money(v) - money(pv)), money(v)))
+           for cat, n, v, pv in rows]
+    n, v = await _repairs(session, [where])         # a service: no cost of goods (owner 2026-12-22)
+    if n:
+        out.append(PLCategory(category=REPAIR_GROUP, items=0, value=v, cost=_ZERO, gross_profit=v, margin_pct=_pct(v, v)))
+    return out
 

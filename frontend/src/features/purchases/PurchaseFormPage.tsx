@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { BackButton } from "@/components/BackButton";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import {
   Alert, App, Button, Card, Col, ConfigProvider, DatePicker, Divider, Input, InputNumber,
@@ -1075,7 +1076,7 @@ export function PurchaseFormPage() {
             Cancel Purchase
           </Button>
         )}
-        <Button onClick={() => navigate("/dealers-purchase")}>{mode === "view" ? "Back" : "Cancel"}</Button>
+        <BackButton fallback="/dealers-purchase" icon={null}>{mode === "view" ? "Back" : "Cancel"}</BackButton>
       </Space>
 
       <PurchaseHistoryDrawer purchaseId={pid} receiptNo={existing?.receipt_no} open={historyOpen} onClose={() => setHistoryOpen(false)} />

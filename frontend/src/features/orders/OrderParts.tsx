@@ -5,7 +5,13 @@ import { useAuth } from "@/core/auth";
 import { formatPaise, MONEY_MODES, paise, type PaymentRow } from "@/features/sales/saleRules";
 import { fmtMoney } from "@/features/sales/SalesListPage";
 import type { OrderRow } from "./api";
-import { ORDER_STATUS, rowsTotal, workflowAction, type OrderStatus } from "./orderRules";
+import { ORDER_STATUS, ORDER_TYPE, rowsTotal, workflowAction, type OrderStatus, type OrderType } from "./orderRules";
+
+/** New or Repair (owner 2026-12-22), shown wherever orders are listed. */
+export function OrderTypeTag({ type }: { type?: OrderType }) {
+  const t = ORDER_TYPE[type ?? "new"];
+  return <Tag color={t.color} style={{ margin: 0 }}>{t.label}</Tag>;
+}
 
 export function OrderStatusTag({ status, billStatus }: { status: OrderStatus; billStatus?: string }) {
   // A delivered order whose sale bill was cancelled: the pieces are back in stock and the money settled.
@@ -56,7 +62,7 @@ export const tagUrl = (orderNo: string) => `/products/products/inventory/add?ord
 export function useOrderWorkflow() {
   const navigate = useNavigate();
   const { can } = useAuth();
-  return (o: Pick<OrderRow, "id" | "order_no" | "status" | "tagged" | "sale_id">) => {
+  return (o: Pick<OrderRow, "id" | "order_no" | "status" | "tagged" | "sale_id"> & { order_type?: OrderType }) => {
     const a = workflowAction(o, can);
     const to = { start: `/products/orders/${o.id}?start=1`, tag: tagUrl(o.order_no), deliver: `/sales/add?order=${o.id}`,
       bill: `/sales/${o.sale_id}`, view: `/products/orders/${o.id}` }[a.key];

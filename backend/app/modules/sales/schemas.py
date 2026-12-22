@@ -68,7 +68,8 @@ class SaleCreate(_In):
     discount_mode: Literal["none", "line", "percent", "final"] = "none"
     discount_pct: Decimal | None = Field(default=None, max_digits=7, decimal_places=3)
     final_amount: Money | None = None
-    lines: list[SaleLineIn] = Field(min_length=1, max_length=MAX_LINES)
+    # At least one line, except on a Repair bill, which has none (checked by the server).
+    lines: list[SaleLineIn] = Field(default_factory=list, max_length=MAX_LINES)
     exchange: list[ExchangeIn] = Field(default_factory=list, max_length=MAX_EXCHANGE)
     payments: list[PaymentIn] = Field(default_factory=list, max_length=10)
     remark: str = Field(default="", max_length=500)
@@ -81,6 +82,8 @@ class SaleCreate(_In):
     # Product Order delivery (2026-12-21). The advance applied is read by the server, never sent;
     # what the bill does not need is refunded (rows by mode, exactly) or kept as Customer Credit.
     order_id: int | None = Field(default=None, ge=1)
+    # A Repair order's bill (owner 2026-12-22): the Amount Charged for the repair, before GST (18 %).
+    repair_charge: Money | None = None
     advance_excess: Literal["refund", "credit"] | None = None
     advance_refunds: list[PaymentIn] = Field(default_factory=list, max_length=10)
 
@@ -320,6 +323,8 @@ class SaleDetail(BaseModel):
     order_id: int | None = None              # the Product Order this bill delivers
     order_no: str = ""
     order_advance: Decimal = Decimal("0")    # its advance applied to this bill (not a payment here)
+    repair_charge: Decimal | None = None     # a Repair order's bill: the Amount Charged (no lines)
+    repair_summary: str = ""                 # what was repaired (the order's items)
     purchase_value: Decimal | None = None
     markup: Decimal | None = None
     cost_visible: bool = False
@@ -359,6 +364,7 @@ class SaleListRow(BaseModel):
     order_id: int | None = None
     order_no: str = ""
     order_advance: Decimal = Decimal("0")
+    repair_charge: Decimal | None = None
     purchase_value: Decimal | None = None
     markup: Decimal | None = None
 
@@ -439,6 +445,9 @@ class SaleContext(BaseModel):
     silver_rate: Decimal | None
     intra: SupplyTaxes
     inter: SupplyTaxes
+    # A Repair order's bill (owner 2026-12-22): the Tax Master's "Repair" / "Repair_Others" rows.
+    repair_intra: SupplyTaxes | None = None
+    repair_inter: SupplyTaxes | None = None
     # ERP-DEV-067: active employees to choose who made the sale.
     employees: list["EmployeeOption"] = Field(default_factory=list)
 
@@ -601,6 +610,10 @@ class InvoiceOut(BaseModel):
     delivery_status: str
     order_no: str = ""
     order_advance: Decimal = Decimal("0")
+    # A Repair order's bill: one service line, "Repair charges" (what was repaired), taxable value
+    # = repair_charge. A SAC code can be added here later.
+    repair_charge: Decimal | None = None
+    repair_summary: str = ""
 
 
 class EditPreview(BaseModel):

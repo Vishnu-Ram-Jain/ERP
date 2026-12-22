@@ -195,6 +195,9 @@ export interface SaleDetail {
   order_id?: number | null;
   order_no?: string;
   order_advance?: string;
+  /** A Repair order's bill: the Amount Charged (taxable), and what was repaired. It has no lines. */
+  repair_charge?: string | null;
+  repair_summary?: string;
 }
 
 /** An active Dealer Transaction allocation settling a dealer bill (Stage 5). */
@@ -238,6 +241,9 @@ export interface SaleRow {
   order_id?: number | null;
   order_no?: string;
   order_advance?: string;
+  /** A Repair order's bill: the Amount Charged (taxable), and what was repaired. It has no lines. */
+  repair_charge?: string | null;
+  repair_summary?: string;
 }
 
 export interface PagedSales {
@@ -370,7 +376,8 @@ export interface SoldItemFilters {
   date_to: string;
   bill_no: string;
   party_type: string;
-  party_name: string;
+  /** The searchable Customer / Dealer filter: "customer:<id>" or "dealer:<id>" (owner 2026-12-22). */
+  party: string;
   tag_number: string;
   category_id: string;
   subcategory_id: string;
@@ -379,17 +386,20 @@ export interface SoldItemFilters {
 }
 
 export const EMPTY_SOLD_ITEM_FILTERS: SoldItemFilters = {
-  date_from: "", date_to: "", bill_no: "", party_type: "", party_name: "", tag_number: "", category_id: "",
+  date_from: "", date_to: "", bill_no: "", party_type: "", party: "", tag_number: "", category_id: "",
   subcategory_id: "", payment_status: "", delivery: "",
 };
 
 export type SoldItemQuery = ListQuery & { search: string; filters: SoldItemFilters };
 
 export async function fetchSoldItemsPage(q: SoldItemQuery): Promise<PagedSoldItems> {
+  const { party, ...rest } = q.filters;
+  const m = /^(customer|dealer):(\d+)$/.exec(party ?? "");
   return (await api.get<PagedSoldItems>("/sales/items", {
     params: {
       page: q.page, page_size: q.pageSize, sort_by: q.sortBy, sort_dir: q.sortDir,
-      search: q.search || undefined, ...filterParams({ ...q.filters }),
+      search: q.search || undefined, ...filterParams({ ...rest }),
+      ...(m ? { [m[1] === "customer" ? "customer_id" : "dealer_id"]: Number(m[2]) } : {}),
     },
   })).data;
 }
@@ -653,6 +663,9 @@ export interface Invoice {
   delivery_status: string;
   order_no?: string;
   order_advance?: string;
+  /** A Repair order's bill: the Amount Charged (taxable), and what was repaired. It has no lines. */
+  repair_charge?: string | null;
+  repair_summary?: string;
 }
 
 export interface PrintableInvoice { invoice: Invoice; settings: PrintSettings; settings_version: number; has_logo: boolean }
@@ -716,6 +729,8 @@ export function useLogoUrl(hasLogo: boolean, version: number, docType: string = 
 export interface SupplyTaxes { cgst: string; sgst: string; igst: string; labels: string[]; error: string }
 export interface SaleContext {
   bill_date: string; silver_rate: string | null; intra: SupplyTaxes; inter: SupplyTaxes;
+  /** A Repair order's bill: the Tax Master's "Repair" / "Repair_Others" rows (18 %). */
+  repair_intra?: SupplyTaxes | null; repair_inter?: SupplyTaxes | null;
   /** ERP-DEV-067: active employees. */
   employees?: { id: number; code: string; name: string }[];
 }

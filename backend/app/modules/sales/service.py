@@ -113,6 +113,9 @@ PAYMENT_MODES = MONEY_MODES + (CUSTOMER_BALANCE,)
 PAYOUT_MODES = ("Cash", "UPI", "Bank Transfer")   # an exchange excess paid out (owner 2026-12-12)
 TAX_PURPOSE_INTRA = "Sale"          # CGST + SGST rows (owner decision 2)
 TAX_PURPOSE_INTER = "Sale_Others"   # IGST row
+# A Repair order's bill (owner 2026-12-22): 18 % on the repair charge, from rows of their own.
+TAX_PURPOSE_REPAIR_INTRA = "Repair"
+TAX_PURPOSE_REPAIR_INTER = "Repair_Others"
 _ZERO = Decimal("0")
 _KEY_RE = re.compile(r"^[A-Za-z0-9_\-:.]{8,128}$")
 
@@ -170,11 +173,14 @@ async def user_names(session: AsyncSession, ids) -> dict[int, str]:
     return {r.id: (r.full_name or r.username) for r in rows}
 
 
-async def sale_taxes(session: AsyncSession, supply: str) -> tuple[pricing.TaxRates, list[dict]]:
+async def sale_taxes(session: AsyncSession, supply: str, *, repair: bool = False) -> tuple[pricing.TaxRates, list[dict]]:
     """The Tax Master rows a sale uses (owner decision 2): CGST and SGST with purpose
     "Sale" (intra-state), or IGST with purpose "Sale_Others" (inter-state). Exactly one
-    active row of each type is needed; anything else refuses the save."""
-    purpose, types = (TAX_PURPOSE_INTER, ("IGST",)) if supply == INTER else (TAX_PURPOSE_INTRA, ("CGST", "SGST"))
+    active row of each type is needed; anything else refuses the save. A repair bill uses
+    the "Repair" / "Repair_Others" rows instead."""
+    intra, inter = (TAX_PURPOSE_REPAIR_INTRA, TAX_PURPOSE_REPAIR_INTER) if repair else (TAX_PURPOSE_INTRA,
+                                                                                        TAX_PURPOSE_INTER)
+    purpose, types = (inter, ("IGST",)) if supply == INTER else (intra, ("CGST", "SGST"))
     rows = (await session.execute(select(Tax).where(
         Tax.is_deleted.is_(False), Tax.is_active.is_(True), Tax.purpose == purpose,
         Tax.tax_type.in_(types)).order_by(Tax.id))).scalars().all()
@@ -193,18 +199,21 @@ async def sale_taxes(session: AsyncSession, supply: str) -> tuple[pricing.TaxRat
     return rates, snapshot
 
 
+async def _supply_taxes(session: AsyncSession, supply: str, repair: bool = False) -> SupplyTaxes:
+    try:
+        rates, snap = await sale_taxes(session, supply, repair=repair)
+    except ValidationError as e:
+        return SupplyTaxes(error=e.message)
+    return SupplyTaxes(cgst=rates.cgst, sgst=rates.sgst, igst=rates.igst, labels=[t["label"] for t in snap])
+
+
 async def context(session: AsyncSession, day: dt.date) -> SaleContext:
-    out = {}
-    for supply in (INTRA, INTER):
-        try:
-            rates, snap = await sale_taxes(session, supply)
-            out[supply] = SupplyTaxes(cgst=rates.cgst, sgst=rates.sgst, igst=rates.igst,
-                                      labels=[t["label"] for t in snap])
-        except ValidationError as e:
-            out[supply] = SupplyTaxes(error=e.message)
+    out = {s: await _supply_taxes(session, s) for s in (INTRA, INTER)}
+    repair = {s: await _supply_taxes(session, s, repair=True) for s in (INTRA, INTER)}
     employees = (await session.execute(select(Employee).where(
         Employee.is_active.is_(True), Employee.is_deleted.is_(False)).order_by(Employee.name))).scalars().all()
     return SaleContext(bill_date=day, silver_rate=await today_rate(session, day), intra=out[INTRA], inter=out[INTER],
+                       repair_intra=repair[INTRA], repair_inter=repair[INTER],
                        employees=[EmployeeOption(id=e.id, code=e.code, name=e.name) for e in employees])
 
 
@@ -449,6 +458,9 @@ async def _create(session: AsyncSession, body: SaleCreate, actor: User, key: str
         raise _Replayed(done)
     party = await load_party(session, body.party_type, body.customer_id, body.dealer_id)
     delivery = await billing.prepare(session, body, party.type, party.id, day, errors)
+    repair = delivery is not None and delivery.is_repair
+    if not body.lines and not repair:
+        errors["lines"] = "Add at least one item to the bill."
     raise_field_errors(errors, "Cannot save this bill: ")
 
     # Pieces, re-read under the locks.
@@ -473,7 +485,7 @@ async def _create(session: AsyncSession, body: SaleCreate, actor: User, key: str
                 gstin = gstin_rules.check(gstin, required=True)
             except ValueError as e:
                 errors["buyer_gstin"] = f"Buyer GSTIN: {e}."
-    rates, tax_snapshot = await sale_taxes(session, body.supply)
+    rates, tax_snapshot = await sale_taxes(session, body.supply, repair=repair)
 
     # Silver Rate: the one sent, or the bill date's 99.9 rate (never an older day's).
     needs_rate = (delivery is None and any(not (pieces[ln.product_id].sale_price and Decimal(pieces[ln.product_id].sale_price) > 0)
@@ -492,7 +504,7 @@ async def _create(session: AsyncSession, body: SaleCreate, actor: User, key: str
     hsn = await hsn_codes(session, {p.product_type_id for p in pieces.values() if p.product_type_id})
     priced: list[tuple[Product, pricing.LinePrice, str]] = []
     # An order bill's lines carry their share of the taxable value of its GST-inclusive total.
-    shares = pricing.order_totals(delivery.prices, rates=rates)[0] if delivery is not None else []
+    shares = pricing.order_totals(delivery.prices, rates=rates)[0] if delivery is not None and not repair else []
     for i, ln in enumerate(body.lines):
         p = pieces[ln.product_id]
         code = hsn.get(p.product_type_id, "")
@@ -588,7 +600,8 @@ async def _create(session: AsyncSession, body: SaleCreate, actor: User, key: str
 
     exchange_total = sum((row.value for _, _, row, *_ in exchange), _ZERO)
     try:
-        t = (pricing.order_totals(delivery.prices, rates=rates, exchange_value=exchange_total)[1]
+        t = (pricing.totals([delivery.repair_charge], [_ZERO], mode=D_NONE, rates=rates) if repair else
+             pricing.order_totals(delivery.prices, rates=rates, exchange_value=exchange_total)[1]
              if delivery is not None else
              pricing.totals([lp.sale_value for _, lp, _ in priced], discounts, mode=mode, rates=rates,
                             discount_pct=body.discount_pct, final_amount=body.final_amount,
@@ -675,6 +688,9 @@ async def _create(session: AsyncSession, body: SaleCreate, actor: User, key: str
     pv_total = money(sum((Decimal(p.purchase_value) for _, p, *_ in lines_out), _ZERO)) if known else None
     # Line values already carry their share of a bill discount: it is not deducted again.
     bill_markup = money(sum(markups, _ZERO) - (_ZERO if allocated else t.bill_discount)) if known else None
+    if repair:
+        # No stock piece and no acquisition cost: the repair charge is all margin (no inventory cost of goods).
+        pv_total, bill_markup = _ZERO, t.taxable
 
     settings, _, _ = await print_settings.current(session)
     g = settings.general
@@ -693,8 +709,9 @@ async def _create(session: AsyncSession, body: SaleCreate, actor: User, key: str
         exchange_excess=t.exchange_excess, purchase_value=pv_total, markup=bill_markup,
         amount_paid=paid, credit_used=credit, amount_due=status.amount_due, payment_status=status.payment_status,
         due_date=due_date, excess_settlement=excess_settlement, excess_payout_mode=payout_mode,
-        delivery_status=pricing.delivery_status(delivered), status=ACTIVE, remark=body.remark,
-        order_id=body.order_id, order_advance=advance,
+        delivery_status="delivered" if repair else pricing.delivery_status(delivered), status=ACTIVE,
+        remark=body.remark, order_id=body.order_id, order_advance=advance,
+        repair_charge=delivery.repair_charge if repair else None,
         idempotency_key=key, request_hash=req_hash, created_by=actor.id, updated_by=actor.id)
     session.add(sale)
     await session.flush()
@@ -703,7 +720,8 @@ async def _create(session: AsyncSession, body: SaleCreate, actor: User, key: str
                                "employee": employee.name,
                                "taken_back": [own[0].tag_number for *_, own in exchange if own],
                                **({"order_no": delivery.order.order_no, "order_advance": str(advance)}
-                                  if delivery is not None else {})})
+                                  if delivery is not None else {}),
+                               **({"repair_charge": str(delivery.repair_charge)} if repair else {})})
     session.add(event)
     await session.flush()
 
@@ -860,8 +878,9 @@ async def detail(session: AsyncSession, sale_id: int, user: User) -> SaleDetail:
             "exchange_value", "net_payable", "exchange_excess", "amount_paid", "credit_used", "amount_due",
             "dealer_settled", "payment_status", "delivery_status", "status", "remark", "cancel_reason", "cancelled_at",
             "cancel_settlement", "created_at", "due_date", "excess_settlement", "excess_payout_mode",
-            "employee_id", "employee_name", "order_id", "order_advance")},
+            "employee_id", "employee_name", "order_id", "order_advance", "repair_charge")},
         order_no=(await order_nos(session, [s.order_id])).get(s.order_id, ""),
+        repair_summary=await repair_summary(session, s),
         cancelled_by_name=names.get(s.cancelled_by, ""), created_by_name=names.get(s.created_by, ""),
         purchase_value=s.purchase_value if cost else None, markup=s.markup if cost else None, cost_visible=cost,
         items=[_line_out(i, cost) for i in s.items],
@@ -872,6 +891,14 @@ async def detail(session: AsyncSession, sale_id: int, user: User) -> SaleDetail:
         events=[EventOut(event_no=e.event_no, kind=e.kind, date=e.event_date, reason=e.reason or "",
                          details=_event_details(e.details, cost), actor_name=names.get(e.created_by, ""),
                          created_at=e.created_at) for e in events])
+
+
+async def repair_summary(session: AsyncSession, s: Sale) -> str:
+    """What a repair bill was for: its order's items ("" on any other bill)."""
+    if s.repair_charge is None or s.order_id is None:
+        return ""
+    o = await session.get(ProductOrder, s.order_id)
+    return ", ".join(f"{i.label} x{i.qty}" if i.qty > 1 else i.label for i in o.active_items) if o else ""
 
 
 async def order_nos(session: AsyncSession, ids) -> dict[int, str]:
@@ -997,7 +1024,7 @@ async def list_sales(session: AsyncSession, params: ListParams, panel: SaleFilte
         dealer_settled=s.dealer_settled, due_date=s.due_date, payment_status=s.payment_status, delivery_status=s.delivery_status, status=s.status,
         created_by_name=names.get(s.created_by, ""), created_at=s.created_at, employee_name=s.employee_name or "",
         order_id=s.order_id, order_no=numbers.get(s.order_id, ""), order_advance=s.order_advance,
-        purchase_value=s.purchase_value if cost else None, markup=s.markup if cost else None) for s in sales]
+        repair_charge=s.repair_charge, purchase_value=s.purchase_value if cost else None, markup=s.markup if cost else None) for s in sales]
     matching = stmt.with_only_columns(Sale.id).order_by(None)
     agg = (await session.execute(select(
         func.count(), func.coalesce(func.sum(Sale.bill_total), 0), func.coalesce(func.sum(Sale.exchange_value), 0),

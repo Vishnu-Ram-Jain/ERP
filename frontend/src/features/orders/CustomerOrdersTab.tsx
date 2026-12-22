@@ -4,7 +4,7 @@ import { Empty } from "antd";
 import { Table } from "@/components/SortableTable";
 import { fmtDate, fmtMoney } from "@/features/sales/SalesListPage";
 import { useCustomerOrders, type OrderRow } from "./api";
-import { OrderAmount, OrderStatusTag } from "./OrderParts";
+import { OrderAmount, OrderStatusTag, OrderTypeTag } from "./OrderParts";
 import { DeliveryCell, OrderRowActions } from "./OrdersListPage";
 
 export function CustomerOrdersTab({ customerId }: { customerId: number }) {
@@ -16,6 +16,7 @@ export function CustomerOrdersTab({ customerId }: { customerId: number }) {
         { title: "Order ID", render: (_v, r) => <Link to={`/products/orders/${r.id}`}>{r.order_no}</Link> },
         { title: "Order Date", render: (_v, r) => fmtDate(r.order_date) },
         { title: "Delivery Date", render: (_v, r) => <DeliveryCell row={r} /> },
+        { title: "Type", render: (_v, r) => <OrderTypeTag type={r.order_type} /> },
         { title: "Items", dataIndex: "summary" },
         { title: "Status", render: (_v, r) => <OrderStatusTag status={r.status} billStatus={r.bill_status} /> },
         { title: "Amount", align: "right", render: (_v, r) => <OrderAmount row={r} /> },

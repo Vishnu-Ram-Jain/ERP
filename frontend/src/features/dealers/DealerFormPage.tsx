@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useGoBack } from "@/components/BackButton";
 import { useNavigate, useParams } from "react-router-dom";
 import {
   App,
@@ -31,6 +32,7 @@ export function DealerFormPage() {
   const dealerId = id ? Number(id) : undefined;
   const isEdit = Boolean(dealerId);
   const navigate = useNavigate();
+  const goBack = useGoBack("/dealers");
   const { message } = App.useApp();
   const [form] = Form.useForm();
   const [pincodeLoading, setPincodeLoading] = useState(false);
@@ -135,7 +137,7 @@ export function DealerFormPage() {
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16 }}>
         <Title level={3} style={{ margin: 0 }}>{isEdit ? "Edit Dealer" : "Add Dealer Details"}</Title>
         <Space>
-          <Button onClick={() => navigate(-1)}>Cancel</Button>
+          <Button onClick={goBack}>Cancel</Button>
           <Button type="primary" icon={<SaveOutlined />} loading={create.isPending || update.isPending} onClick={() => form.submit()}>Save</Button>
         </Space>
       </div>
@@ -204,7 +206,7 @@ export function DealerFormPage() {
 
         <Divider />
         <Space>
-          <Button onClick={() => navigate(-1)}>Cancel</Button>
+          <Button onClick={goBack}>Cancel</Button>
           <Button type="primary" icon={<SaveOutlined />} loading={create.isPending || update.isPending} onClick={() => form.submit()}>Save</Button>
         </Space>
       </Form>

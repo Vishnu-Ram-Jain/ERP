@@ -16,6 +16,7 @@ import { LOOKUP, useLookup } from "@/features/lookups/api";
 import { useProductTypeOptions } from "@/features/products/api";
 import { EMPTY_DEALER_FILTERS, fetchDealersPage, suggestDealerContacts, useDealers, useDeleteDealer, type Dealer, type DealerFilters } from "./api";
 import { balanceColor, balanceText } from "./balance";
+import { DealerFilterSelect } from "@/components/EntityFilterSelect";
 
 const inr = (v: string) => `₹${Number(v).toLocaleString("en-IN")}`;
 const gm = (v: string) => `${Number(v).toLocaleString("en-IN")}`;
@@ -154,7 +155,7 @@ export function DealerListPage() {
           onReset: () => { setDraft(EMPTY_DEALER_FILTERS); list.resetFilters(); },
           content: (
             <FilterGrid>
-              <FilterField label="Dealer Name"><TextFilter value={draft.name} onChange={(v) => set("name", v)} /></FilterField>
+              <FilterField label="Dealer"><DealerFilterSelect value={draft.dealer_id} onChange={(v) => set("dealer_id", v)} /></FilterField>
               <FilterField label="Short Code"><TextFilter value={draft.short_code} onChange={(v) => set("short_code", v)} /></FilterField>
               <FilterField label="Contact Number"><TypeAheadInput value={draft.contact_number} onChange={(v) => set("contact_number", v)} queryKey={["dealer-contact"]} fetchSuggestions={suggestDealerContacts} /></FilterField>
               <FilterField label="City (District or Taluk)"><TextFilter value={draft.city} onChange={(v) => set("city", v)} /></FilterField>

@@ -44,7 +44,7 @@ from app.modules.dealers.models import Dealer
 from app.modules.expenses.models import ACTIVE as EXP_ACTIVE
 from app.modules.expenses.models import Expense, ExpensePayment
 from app.modules.orders.models import (
-    ACQ_ACTIVE, K_ADVANCE, ProductOrder, ProductOrderAcquisition, ProductOrderAcquisitionPayment, ProductOrderEvent,
+    ACQ_ACTIVE, K_ADVANCE, REPAIR, ProductOrder, ProductOrderAcquisition, ProductOrderAcquisitionPayment, ProductOrderEvent,
     ProductOrderPayment,
 )
 from app.modules.purchases.models import STATUS_POSTED, Purchase, PurchasePayment
@@ -166,7 +166,9 @@ def _order_rows(p: Period):
     got = P.kind == K_ADVANCE
     return (select(
         E.event_date.label("day"), literal(ORDER).label("source"),
-        case((got, literal("Order advance")), else_=literal("Order advance refund")).label("txn_type"),
+        # A Repair order's advance is an advance for a service (owner 2026-12-22): named apart for the accountant.
+        case((and_(got, O.order_type == REPAIR), literal("Repair advance")), (got, literal("Order advance")),
+             (O.order_type == REPAIR, literal("Repair advance refund")), else_=literal("Order advance refund")).label("txn_type"),
         O.order_no.label("doc_no"), O.id.label("doc_id"), O.customer_name.label("party"), P.mode.label("mode"),
         P.reference.label("reference"), case((got, P.amount), else_=0).label("money_in"),
         case((got, 0), else_=P.amount).label("money_out"), E.created_by.label("user_id"), O.status.label("status"),

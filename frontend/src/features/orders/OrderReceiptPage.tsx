@@ -21,6 +21,7 @@ export function OrderReceiptPage() {
   if (error) return <Alert type="error" showIcon message={errorMessage(error, "Receipt not found")} style={{ margin: 24 }} />;
   if (!r || brand.loading) return <div style={{ display: "grid", placeItems: "center", padding: 80 }}><Spin size="large" /></div>;
   const cancelled = r.kind === "cancellation";
+  const repair = r.order_type === "repair";
   const line = (label: string, v: string, strong = false) => (
     <tr style={{ fontWeight: strong ? 700 : 400 }}><td style={{ padding: "2px 12px 2px 0", textAlign: "right" }}>{label}</td><td style={{ textAlign: "right", minWidth: 100 }}>₹{fmtMoney(v)}</td></tr>
   );
@@ -39,7 +40,7 @@ export function OrderReceiptPage() {
               {r.seller.gstin && <div>GSTIN: <b>{r.seller.gstin}</b></div>}</div>
           </div>
           <div style={{ textAlign: "right" }}>
-            <div style={{ fontSize: 15, fontWeight: 700 }}>{cancelled ? "Order Cancellation Receipt" : "Order Receipt"}</div>
+            <div style={{ fontSize: 15, fontWeight: 700 }}>{cancelled ? `${repair ? "Repair" : "Order"} Cancellation Receipt` : repair ? "Repair Order Receipt" : "Order Receipt"}</div>
             <div style={{ fontWeight: 700 }}>Not a tax invoice</div>
             <div>Order ID: <b>{r.order_no}</b></div><div>Receipt: {r.receipt_no}</div><div>Date: {fmtDate(r.receipt_date)}</div>
             {r.status === "cancelled" && <div style={{ color: "#dc2626", fontWeight: 700 }}>ORDER CANCELLED</div>}
@@ -54,7 +55,7 @@ export function OrderReceiptPage() {
           <tbody>{r.items.map((i) => (
             <tr key={i.line_no}>
               <td style={td}>{i.line_no}</td>
-              <td style={td}><b>{i.description || i.category}</b>{i.description && <div style={{ color: "#555" }}>{i.category}</div>}{i.instructions && <div style={{ fontSize: 10.5 }}>Note: {i.instructions}</div>}</td>
+              <td style={td}><b>{i.category || i.description}</b>{i.category && i.description && !i.category.split(" / ").includes(i.description) && <div style={{ color: "#555" }}>{i.description}</div>}{i.instructions && <div style={{ fontSize: 10.5 }}>Note: {i.instructions}</div>}</td>
               <td style={td}>{i.purity || "—"}</td><td style={td}>{i.size || "—"}</td><td style={right}>{i.qty}</td>
               <td style={right}>{i.approx_wt ? `${Number(i.approx_wt).toFixed(3)} g` : "—"}</td><td style={right}>{fmtMoney(i.estimate)}</td>
             </tr>))}</tbody>
@@ -74,8 +75,11 @@ export function OrderReceiptPage() {
         </div>
         {cancelled ? <div style={{ marginTop: 10, fontSize: 10.5, color: "#333" }}>This order is cancelled. The whole advance is settled as shown above; nothing more is due either way.</div>
         : <div style={{ marginTop: 10, fontSize: 10.5, color: "#333" }}>
-          The estimate is a guide: the final price depends on the finished weight and the work done. No GST is charged on this advance; GST is
-          charged on the tax invoice given at delivery. Please bring this receipt when you collect your order.
+          {repair ? <>Advance received for a repair service. The estimate is a guide: the repair charge is agreed when the work is done.
+            This receipt is for the amount received. The tax invoice at delivery shows GST on the full repair charge, and this
+            advance is deducted from the invoice total. Please bring this receipt when you collect your item.</>
+            : <>The estimate is a guide: the final price depends on the finished weight and the work done. This receipt is for the amount received.
+          The tax invoice at delivery shows GST on the full price, and this advance is deducted from the invoice total. Please bring this receipt when you collect your order.</>}
         </div>}
         <div style={{ display: "flex", justifyContent: "space-between", marginTop: 40 }}>
           <div style={{ borderTop: "1px solid #111", minWidth: 140, textAlign: "center" }}>Customer</div>

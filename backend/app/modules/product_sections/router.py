@@ -78,7 +78,9 @@ async def update_section(
     ).scalar_one_or_none()
     if row is None:
         raise NotFoundError("Section not found")
-    for k, v in body.model_dump().items():
+    # Floor is no longer on the screens (owner 2026-12-22): a body without it keeps the stored floor.
+    keep = set() if "floor_id" in body.model_fields_set else {"floor_id"}
+    for k, v in body.model_dump(exclude=keep).items():
         setattr(row, k, v)
     row.updated_by = user.id
     await session.commit()

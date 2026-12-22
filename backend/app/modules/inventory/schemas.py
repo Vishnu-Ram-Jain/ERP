@@ -1,11 +1,30 @@
 import datetime as dt
 from decimal import Decimal
 
-from typing import Literal
+import re
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
 from app.common.money import Money
+
+
+TRAY_NO_MESSAGE = ("Tray Number: letters and digits, with single hyphens between them (up to 30), "
+                   "for example 007, T01 or RING-01.")
+
+
+def _tray_no(v: str | None) -> str | None:
+    """Tray Number (owner 2026-12-22, final review): optional; letters and digits, single hyphens between them
+    (007, T01, T-1, RING-01), leading zeroes and case kept, up to 30. Mirrored by ``tagRows.TRAY_NO``."""
+    if v is None:
+        return None
+    v = v.strip()
+    if len(v) > 30 or not re.fullmatch(r"(?:[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*)?", v):
+        raise ValueError(TRAY_NO_MESSAGE)
+    return v
+
+
+TrayNo = Annotated[str, AfterValidator(_tray_no)]
 
 
 class LabelRef(BaseModel):
@@ -37,6 +56,7 @@ class ProductBase(BaseModel):
     # non-blank value on create is refused. Kept in the model for responses and older clients.
     tag_number: str = ""
     rfid_tag_number: str = ""
+    tray_no: TrayNo = ""
     huid: str = ""
     receipt_number: str = ""
     inward_date: dt.date | None = None
@@ -168,6 +188,7 @@ class ProductListRow(BaseModel):
     section: LabelRef | None = None
     weight_range: LabelRef | None = None
     rfid_tag_number: str
+    tray_no: str = ""
     huid: str
     added_by_name: str = ""
     purchase_order_number: str
@@ -224,6 +245,7 @@ class ProductEdit(BaseModel):
     name: str | None = Field(default=None, max_length=200)
     huid: str | None = Field(default=None, max_length=30)
     rfid_tag_number: str | None = Field(default=None, max_length=60)
+    tray_no: TrayNo | None = None
     product_type_id: int | None = None
     category_id: int | None = None
     subcategory_id: int | None = None
@@ -396,6 +418,8 @@ class TagItemInput(BaseModel):
     category_id: int | None = None
     subcategory_id: int | None = None
     section_id: int | None = None
+    # Tray Number of this piece; not sent: the tagging's ``tray_no``.
+    tray_no: TrayNo | None = None
     wastage: Decimal = Field(default=Decimal("0"), ge=0)
     wastage_type: Literal["%", "/gm", "/pcs"] = "%"
     # Sale Rate (Sales Stage 2): 0 = priced at sale from the silver rate, wastage and Sale
@@ -432,6 +456,8 @@ class TagRequest(BaseModel):
     stone_wt: Decimal = Field(default=Decimal("0"), ge=0)
     stone_cost: Decimal = Field(default=Decimal("0"), ge=0)
     product_video: str = ""
+    # Tray Number (owner 2026-12-22): of every piece of this tagging (a gm item may give its own).
+    tray_no: TrayNo = ""
     # Tagging for a Product Order (2026-12-21): the new pieces are reserved for this order item.
     order_item_id: int | None = Field(default=None, ge=1)
     # gm (and legacy) lines: one entry per physical piece, with its weight details.

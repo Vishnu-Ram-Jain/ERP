@@ -15,6 +15,7 @@ async def nontag_refs(client, h: dict) -> dict:
     groups = (await client.get("/api/metal-rates/groups", headers=h)).json()
     purity = next(p["id"] for g in groups if g["name"] == "Silver" for p in g["purities"] if p["label"] == "92.5")
     section = (await client.get("/api/product-sections", headers=h)).json()[0]["id"]
-    # Sale MC is required on a new direct entry since Phase 3 (2026-12-09).
+    # Sale MC is required on a new direct entry since Phase 3 (2026-12-09); the Purchase Silver
+    # Rate since 2026-12-22 (the Purchase Value is calculated from it).
     return {"product_type_id": silver, "category_id": sub["category"]["id"], "subcategory_id": sub["id"],
-            "purity_id": purity, "section_id": section, "sale_mc": "10"}
+            "purity_id": purity, "section_id": section, "sale_mc": "10", "purchase_rate": "95"}

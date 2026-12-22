@@ -396,6 +396,7 @@ class PurchaseFilters:
     date_to: dt.date | None = None
     receipt_no: str | None = None        # the current or the earlier Receipt No
     dealer_name: str | None = None
+    dealer_id: int | None = None
     short_code: str | None = None
     contact_number: str | None = None
     product_type_id: int | None = None
@@ -425,6 +426,8 @@ def _purchase_filter_clauses(f: PurchaseFilters | None, dealer_alias) -> list:
             out.append(ilike(column, value))
     if f.product_type_id:
         out.append(Purchase.product_type_id == f.product_type_id)
+    if f.dealer_id:
+        out.append(Purchase.dealer_id == f.dealer_id)
     if f.status:
         out.append(Purchase.status == f.status)
     return out
@@ -433,7 +436,6 @@ def _purchase_filter_clauses(f: PurchaseFilters | None, dealer_alias) -> list:
 def _list_sorts(dealer_alias) -> dict:
     """Sort-only keys of the Purchase List columns that are not a purchase column (owner 2026-12-20):
     a multi-line column sorts by its first value, as the list shows them in alphabetical order."""
-    from app.modules.lookups.models import LookupItem
     from app.modules.product_categories.models import ProductCategory
     from app.modules.product_sections.models import ProductSection
     from app.modules.product_types.models import ProductType
@@ -449,14 +451,14 @@ def _list_sorts(dealer_alias) -> dict:
                  .where(PurchaseItem.purchase_id == Purchase.id, PurchaseItem.is_deleted.is_(False),
                         PurchaseItem.transaction_type != "piece")
                  .correlate(Purchase).scalar_subquery())
-    floor = aliased(LookupItem)
     return {
         "contact": dealer_alias.contact_number,
         "product_type": name_of(ProductType, "name", Purchase.product_type_id),
         "metal_rate": case((Purchase.calc_version == 2, line_rate), else_=Purchase.current_rate),
         "cat_sub": first(ProductCategory.name, (ProductCategory, ProductCategory.id == PurchaseItem.category_id)),
-        "floor_sec": first(floor.label, (ProductSection, ProductSection.id == PurchaseItem.section_id),
-                           (floor, floor.id == ProductSection.floor_id)),
+        # The "Section" column (Floor left the screens, owner 2026-12-22); the key is kept so
+        # saved list states keep sorting.
+        "floor_sec": first(ProductSection.name, (ProductSection, ProductSection.id == PurchaseItem.section_id)),
     }
 
 

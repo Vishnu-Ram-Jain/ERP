@@ -1,8 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  startingPrices,
-  dueText, isOldSilverReceiptNo, isOrderNo, looksLikeOrderNo, moneyRowProblems, orderTotals, splitAdvance, toOrderTagBody, workflowAction,
+  repairTotals, startingPrices,
+  dueText, isOldSilverReceiptNo, isOrderNo, looksLikeOrderNo, moneyRowProblems, orderTotals, splitAdvance, toOrderTagBody, workflowAction
 } from "../src/features/orders/orderRules.ts";
 
 const INTRA = { cgst: "1.5", sgst: "1.5", igst: "0" };
@@ -79,4 +79,23 @@ test("delivery prices start at the Sale Value from tagging; typed prices and emp
   const lines = [{ product_id: 1, sale_price: "5200.00" }, { product_id: 2, sale_price: "0.00" }, { product_id: 3, sale_price: null },
     { product_id: 4, sale_price: "3100" }];
   assert.deepEqual(startingPrices(lines, { 4: "3000" }), { 1: "5200.00", 4: "3000" });
+});
+
+test("a repair bill: the Amount Charged plus 18 % GST (the owner's example)", () => {
+  const r = repairTotals("1000", { cgst: "9", sgst: "9", igst: "0" });
+  assert.ok(r.ok);
+  if (!r.ok) return;
+  assert.deepEqual([r.totals.taxable, r.totals.cgst, r.totals.sgst, r.totals.billTotal], [100000, 9000, 9000, 118000]);
+  assert.deepEqual(splitAdvance(30000, r.totals.netPayable), { applied: 30000, excess: 0 });   // 880 left to pay
+  const inter = repairTotals("333.33", { cgst: "0", sgst: "0", igst: "18" });
+  assert.ok(inter.ok && inter.totals.igst === 6000 && inter.totals.billTotal === 39333);    // 60.00 rounded half up
+  assert.equal(repairTotals("0", { cgst: "9", sgst: "9", igst: "0" }).ok, false);
+});
+
+test("a Repair in progress is billed, never tagged", () => {
+  const all = () => true;
+  const a = workflowAction({ status: "in_progress", tagged: 0, sale_id: null, order_type: "repair" }, all);
+  assert.deepEqual([a.key, a.label, a.blocked], ["deliver", "Bill Repair", ""]);
+  const none = workflowAction({ status: "in_progress", tagged: 0, sale_id: null, order_type: "repair" }, (c) => c !== "sale:create");
+  assert.match(none.blocked, /sale:create/);
 });

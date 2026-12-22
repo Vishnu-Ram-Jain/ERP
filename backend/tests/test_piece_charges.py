@@ -118,7 +118,9 @@ async def test_a_direct_entry_has_its_own_sale_charges(client, admin_token):
         "sale_mc_type": "/pcs", "sale_wastage": "2", "sale_wastage_type": "%"})
     assert r.status_code == 201, r.text
     s = await _stored(r.json()["id"])
-    assert (s.sale_mc_type, s.net_sale_mc, s.sale_wastage, s.sale_wastage_type) == ("/pcs", D("12.00"), D("2.000"), "%")
+    # One MC Type for the purchase and the sale MC on a new Non-Tag Entry (owner 2026-12-22):
+    # the Sale MC follows the MC Type /gm (12 x 10 g); a separate Sale MC Type is not kept.
+    assert (s.sale_mc_type, s.net_sale_mc, s.sale_wastage, s.sale_wastage_type) == ("/gm", D("120.00"), D("2.000"), "%")
     bad = await client.post("/api/inventory", headers=h, json={
         **refs, "name": "Direct", "gross_wt": "10", "sale_mc": "12", "sale_mc_type": "/kg"})
     assert bad.status_code == 422 and "sale_mc_type" in bad.json()["details"]["field_errors"]

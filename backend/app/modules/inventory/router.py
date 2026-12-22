@@ -58,12 +58,14 @@ async def list_inventory(
     f_name: str | None = None,
     f_tag_number: str | None = None,
     f_dealer: str | None = None,
+    f_tray_no: str | None = Query(None, max_length=30),   # Tray Number (owner 2026-12-22)
     # Filter panel (ERP-DEV-012).
     f_receipt_no: str | None = None,
     category_id: int | None = Query(None, ge=1),
     subcategory_id: int | None = Query(None, ge=1),
     section_id: int | None = Query(None, ge=1),
     product_type_id: int | None = Query(None, ge=1),
+    dealer_id: int | None = Query(None, ge=1),   # the searchable Dealer filter (owner 2026-12-22)
     session: AsyncSession = Depends(get_session),
     user: User = Depends(CAN_READ),
 ):
@@ -71,13 +73,13 @@ async def list_inventory(
         search=search, sort_by=sort_by or "inward_date", sort_dir=sort_dir,
         page=page, page_size=page_size,
     )
-    filters = {"name": f_name, "tag_number": f_tag_number, "dealer": f_dealer}
+    filters = {"name": f_name, "tag_number": f_tag_number, "dealer": f_dealer, "tray_no": f_tray_no}
     filters = {k: v for k, v in filters.items() if v}
     codes = set(user.effective_permission_codes)
     rows, total, summary = await service.list_inventory(
         session, params, filters=filters, status=status, receipt_no=f_receipt_no,
         ids={"category_id": category_id, "subcategory_id": subcategory_id, "section_id": section_id,
-             "product_type_id": product_type_id}, cost=service.can_view_cost(codes),
+             "product_type_id": product_type_id, "dealer_id": dealer_id}, cost=service.can_view_cost(codes),
     )
     rows = [service.strip_cost(r, codes) for r in rows]
     return PagedInventory(items=rows, total=total, page=page, page_size=page_size, summary=summary)

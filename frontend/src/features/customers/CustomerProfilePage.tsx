@@ -1,4 +1,5 @@
 import { useNavigate, useParams } from "react-router-dom";
+import { BackButton } from "@/components/BackButton";
 import {
   Avatar,
   Button,
@@ -11,7 +12,7 @@ import {
   Tag,
   Typography,
 } from "antd";
-import { ArrowLeftOutlined, EditOutlined, UserOutlined } from "@ant-design/icons";
+import { EditOutlined, UserOutlined } from "@ant-design/icons";
 import dayjs from "dayjs";
 import { useAuth } from "@/core/auth";
 import { BRAND } from "@/theme";
@@ -96,9 +97,7 @@ export function CustomerProfilePage() {
   return (
     <div>
       <Space style={{ marginBottom: 16 }}>
-        <Button icon={<ArrowLeftOutlined />} onClick={() => navigate("/customers")}>
-          Back
-        </Button>
+        <BackButton fallback="/customers" />
       </Space>
 
       <Card style={{ marginBottom: 16 }}>

@@ -50,7 +50,6 @@ export function SubcategoryFormPage() {
             product_type_id: editing.product_type?.id ?? null,
             category_id: editing.category?.id ?? null,
             name: editing.name,
-            tag_prefix: editing.tag_prefix,
             min_discount: Number(editing.min_discount),
             max_discount: Number(editing.max_discount),
             description: editing.description,
@@ -111,12 +110,6 @@ export function SubcategoryFormPage() {
                   </Col>
                   <Col xs={24} md={8}>
                     <Form.Item name={[name, "name"]} label="Name" rules={[{ required: true }]}>
-                      <Input />
-                    </Form.Item>
-                  </Col>
-                  <Col xs={12} md={3}>
-                    <Form.Item name={[name, "tag_prefix"]} label="Tag Prefix (legacy)"
-                      tooltip="Legacy data, kept for reference. It is not used for new Tag Numbers: every new Tag Number is an 8-digit number generated automatically.">
                       <Input />
                     </Form.Item>
                   </Col>

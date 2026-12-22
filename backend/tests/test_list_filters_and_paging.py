@@ -63,6 +63,11 @@ async def test_purchase_filters_combine_with_and(client, admin_token):
     assert (empty["items"], empty["total"], empty["summary"]["count"]) == ([], 0, 0)
     # The old parameter names still work.
     assert ids(await _purchases(client, h, f_invoice_no=inv, f_status="posted")) == sorted([a["id"], e["id"]])
+    # The searchable Dealer filter (owner 2026-12-22) filters by the dealer's id.
+    assert ids(await _purchases(client, h, invoice_no=inv, dealer_id=d2)) == [e["id"]]
+    assert ids(await _purchases(client, h, invoice_no=inv, dealer_id=d1)) == sorted([a["id"], b["id"]])
+    dl = (await client.get("/api/dealers", headers=h, params={"dealer_id": d1, "page_size": 50})).json()
+    assert [x["id"] for x in dl["items"]] == [d1] and dl["total"] == 1
 
 
 async def test_purchase_date_range_is_inclusive_and_validated(client, admin_token):
@@ -229,6 +234,11 @@ async def test_inventory_filters_and_statuses(client, admin_token):
         "f_receipt_no": p["receipt_no"], "status": "all"})).json()["total"] == 2
     assert (await client.get("/api/inventory", headers=h, params={
         "f_receipt_no": p["receipt_no"], "status": "voided"})).json()["total"] == 0
+    # The searchable Dealer filter (owner 2026-12-22): by the purchase's dealer id.
+    assert (await client.get("/api/inventory", headers=h, params={
+        "f_receipt_no": p["receipt_no"], "dealer_id": p["dealer"]["id"]})).json()["total"] == 2
+    assert (await client.get("/api/inventory", headers=h, params={
+        "f_receipt_no": p["receipt_no"], "dealer_id": p["dealer"]["id"] + 100000})).json()["total"] == 0
     # "sold" is a real status since Sales Stage 3; an unknown one is still refused.
     assert (await client.get("/api/inventory", headers=h, params={"status": "sold"})).status_code == 200
     assert (await client.get("/api/inventory", headers=h, params={"status": "lost"})).status_code == 422

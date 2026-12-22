@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  checkMultiTag, classProblem, saleMcProblem, saleMcText, subcategoriesFor, withCategory,
+  checkMultiTag, classProblem, saleMcProblem, saleMcText, subcategoriesFor, trayProblem, withCategory,
 } from "../src/features/inventory/tagRows.ts";
 
 const subs = [
@@ -64,4 +64,9 @@ test("Multi-tag expands into one weight per piece within the pending count and w
   assert.ok(!checkMultiTag(2, null, 4, "10").ok);
   assert.ok(!checkMultiTag(1.5, 1, 4, "10").ok);
   assert.ok(!checkMultiTag(0, 1, 4, "10").ok);
+});
+
+test("Tray Number: optional, letters and digits, leading zeroes kept (mirror of the server)", () => {
+  for (const ok of ["", "007", "T01", "T-1", "RING-01", "A-12", "  B12 ", "a".repeat(30)]) assert.equal(trayProblem(ok), null, ok);
+  for (const bad of ["-T1", "T1-", "T--1", "A 1", "0/2", "a".repeat(31)]) assert.match(trayProblem(bad, "Piece 2: ") ?? "", /^Piece 2: Tray Number/, bad);
 });

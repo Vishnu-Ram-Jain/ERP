@@ -222,7 +222,7 @@ export interface PurchaseFilters {
   date_from: string;          // ISO date, inclusive
   date_to: string;            // ISO date, inclusive (the whole day)
   receipt_no: string;         // current or earlier receipt number
-  dealer_name: string;
+  dealer_id: number | null;   // the searchable Dealer filter (owner 2026-12-22)
   short_code: string;
   contact_number: string;
   product_type_id: number | null;
@@ -231,7 +231,7 @@ export interface PurchaseFilters {
 }
 
 export const EMPTY_PURCHASE_FILTERS: PurchaseFilters = {
-  date_from: "", date_to: "", receipt_no: "", dealer_name: "", short_code: "",
+  date_from: "", date_to: "", receipt_no: "", dealer_id: null, short_code: "",
   contact_number: "", product_type_id: null, invoice_no: "", status: "",
 };
 

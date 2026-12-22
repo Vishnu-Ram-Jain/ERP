@@ -125,16 +125,17 @@ async def test_stock_value_and_expected_markup(client, admin_token):
     extra = D(d["net_wt"]) * by_purity[d["purity"]["id"]] if d.get("purity") else D(0)
     assert D(sa["metal_value"]) - D(sb["metal_value"] or 0) == D("10.000") * rate925 + extra
     assert sa["valued_pieces"] - sb["valued_pieces"] >= 2
-    # Direct entries in every MC Type (the Sale MC Type defaults to the MC Type; Net M.C is entered).
+    # Direct entries in every MC Type. Since 2026-12-22 one MC Type serves the purchase and the
+    # sale MC, Total P.MC is calculated (MC x Net Wt / x Pcs) and Less Wt is not entered.
     refs = await nontag_refs(client, h)
-    for body in ({"gross_wt": "2.5", "less_wt": "0.5", "mc": "5", "mc_type": "/gm", "net_mc": "10", "sale_mc": "8"},  # 8 x 2.000 = 16.00: +6
+    for body in ({"gross_wt": "2.5", "less_wt": "0.5", "mc": "5", "mc_type": "/gm", "net_mc": "10", "sale_mc": "8"},  # 8 x 2.500 = 20.00 - 12.50: +7.50
                  {"gross_wt": "1", "mc": "20", "mc_type": "/pcs", "net_mc": "20", "sale_mc": "25"},                    # 25.00 flat: +5
                  {"gross_wt": "1", "mc": "2", "mc_type": "%", "net_mc": "4", "sale_mc": "3"}):                         # "%": left out
         r2 = await client.post("/api/inventory", headers=h, json={**refs, **body})
         assert r2.status_code == 201, r2.text
     ma = (await _summary(client, h))["markup"]
     mb = before["markup"]
-    assert D(ma["expected_markup"]) - D(mb["expected_markup"]) == D("50.00") + D("5.00") + D("6.00") + D("5.00")
+    assert D(ma["expected_markup"]) - D(mb["expected_markup"]) == D("50.00") + D("5.00") + D("7.50") + D("5.00")
     assert ma["pieces_with_sale_mc"] - mb["pieces_with_sale_mc"] == 4
     assert ma["pieces_without_sale_mc"] - mb["pieces_without_sale_mc"] == 1     # the historical piece
     assert ma["pieces_percent_mc"] - mb["pieces_percent_mc"] == 1               # the "%" piece, disclosed

@@ -160,6 +160,11 @@ async def _stock(session: AsyncSession, date_from: dt.date, date_to: dt.date, to
                                 pieces_percent_mc=int(pct))
 
 
+# Repair bills (owner 2026-12-22) have no items: their Amount Charged is one non-inventory revenue group, so
+# category breakdowns still add up to the bills' revenue (also used by the reports).
+REPAIR_GROUP = "Repair Services"
+
+
 def _products(rows) -> list[ProductRow]:
     return [ProductRow(category=c or "", pieces=int(n), net_wt=_wt(w), value=money(v)) for c, n, w, v in rows]
 
@@ -181,6 +186,11 @@ async def _sales(session: AsyncSession, date_from: dt.date, date_to: dt.date) ->
                func.coalesce(func.sum(SaleItem.line_value), 0))
         .join(Sale, SaleItem.sale_id == Sale.id).where(active_items)
         .group_by(SaleItem.category_name).order_by(SaleItem.category_name))).all()
+    # Repair bills: no items; one non-inventory "Repair Services" row (owner 2026-12-22).
+    rn, rv = (await session.execute(select(func.count(Sale.id), func.coalesce(func.sum(Sale.repair_charge), 0))
+                                    .where(bills, Sale.repair_charge.is_not(None)))).one()
+    if rn:
+        by_product = [*by_product, (REPAIR_GROUP, 0, 0, rv)]
     # Money by event date, on any bill (a refund on a later-cancelled bill is counted when it
     # happens; money kept as credit stays received).
     received, refunded = (await session.execute(select(

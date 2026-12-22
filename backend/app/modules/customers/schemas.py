@@ -21,8 +21,10 @@ class CustomerBase(BaseModel):
     customer_type_id: int | None = None
     is_chit_customer: bool = False
 
-    address: str = ""          # optional (Phase 3, item 6); Pincode stays mandatory
-    pincode: str = Field(min_length=1, max_length=10)
+    address: str = ""          # optional (Phase 3, item 6)
+    # Optional since 2026-12-22 (owner: the quick "New Customer" from Sales may leave it out);
+    # absent = "" like the other optional text fields. The full Customer form still asks for it.
+    pincode: str = Field(default="", max_length=10)
     gstin: str = ""            # optional (Sales Stage 3); format-checked when given
     city: str = ""
     state: str = ""

@@ -29,6 +29,7 @@ import { saleMcText } from "./tagRows";
 import { canEditAsset } from "./assetEdit";
 import { openTagPrintPreview } from "@/features/tagPrint/openPreview";
 import { purchaseValueText, salePriceText } from "./purchaseValue";
+import { DealerFilterSelect } from "@/components/EntityFilterSelect";
 
 /** A Non-Tag entry's Purchase Rate, formatted as this list always has. */
 const plainRate = (v: string) => Number(v).toFixed(2);
@@ -182,9 +183,9 @@ export function InventoryListPage() {
     { key: "sale_wastage", title: "Sale Wst", render: (r) => `${Number(r.sale_wastage ?? 0).toFixed(3)} ${r.sale_wastage_type ?? "%"}`, exportValue: (r) => `${r.sale_wastage ?? 0} ${r.sale_wastage_type ?? "%"}` },
     { key: "total_amount", title: "Total Amount", align: "right", sorter: true, render: (r) => inr(r.total_amount), exportValue: (r) => r.total_amount, excel: { kind: "money" } },
     { key: "inward_type", title: "Inward Type", render: (r) => r.inward_type?.label ?? "—", exportValue: (r) => r.inward_type?.label ?? "" },
-    { key: "floor", title: "Floor", render: (r) => r.floor?.label ?? "—", exportValue: (r) => r.floor?.label ?? "" },
     { key: "section", title: "Section", render: (r) => r.section?.label ?? "—", exportValue: (r) => r.section?.label ?? "" },
     { key: "weight_range", title: "Weight Range", render: (r) => r.weight_range?.label ?? "—", exportValue: (r) => r.weight_range?.label ?? "" },
+    { key: "tray_no", title: "Tray No", sorter: true, render: (r) => r.tray_no || "—", exportValue: (r) => r.tray_no ?? "" },
     { key: "rfid_tag_number", title: "RFID Tag", dataIndex: "rfid_tag_number" },
     { key: "huid", title: "HUID", dataIndex: "huid" },
     { key: "added_by_name", title: "Added By", dataIndex: "added_by_name" },
@@ -240,7 +241,8 @@ export function InventoryListPage() {
             <FilterGrid>
               <FilterField label="Tag No"><TypeAheadInput value={draft.tag_number} onChange={(v) => set("tag_number", v)} queryKey={["tag-number", draft.status]} fetchSuggestions={(q, signal) => suggestTagNumbers(q, draft.status, signal)} /></FilterField>
               <FilterField label="Purchase ID"><TextFilter value={draft.receipt_no} onChange={(v) => set("receipt_no", v)} placeholder="Current or earlier number" /></FilterField>
-              <FilterField label="Dealer"><TextFilter value={draft.dealer} onChange={(v) => set("dealer", v)} /></FilterField>
+              <FilterField label="Tray No"><TextFilter value={draft.tray_no} onChange={(v) => set("tray_no", v)} placeholder="e.g. T01" /></FilterField>
+              <FilterField label="Dealer"><DealerFilterSelect value={draft.dealer_id} onChange={(v) => set("dealer_id", v)} /></FilterField>
               <FilterField label="Category">
                 <Select allowClear showSearch optionFilterProp="label" placeholder="All" style={{ width: "100%" }}
                   value={draft.category_id ?? undefined} loading={categories.isLoading}

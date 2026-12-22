@@ -89,7 +89,8 @@ async def test_address_is_optional(client, admin_token):
 
 
 @pytest.mark.asyncio
-async def test_pincode_is_still_mandatory(client, admin_token):
+async def test_pincode_is_optional(client, admin_token):
+    # Owner 2026-12-22: the quick New Customer from Sales may leave the pincode out.
     h = _h(admin_token)
     for pin in (None, "", "   "):
         body = _body(_number())
@@ -97,7 +98,9 @@ async def test_pincode_is_still_mandatory(client, admin_token):
             body.pop("pincode")
         else:
             body["pincode"] = pin
-        assert (await client.post("/api/customers", headers=h, json=body)).status_code == 422
+        r = await client.post("/api/customers", headers=h, json=body)
+        assert r.status_code == 201, r.text
+        assert r.json()["pincode"] == ""
 
 
 @pytest.mark.asyncio

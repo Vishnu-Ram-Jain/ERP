@@ -1,7 +1,8 @@
 import { useNavigate, useParams } from "react-router-dom";
+import { BackButton } from "@/components/BackButton";
 import { Alert, App, Button, Card, Descriptions, Empty, Space, Tag, Timeline, Typography } from "antd";
 import { Table } from "@/components/SortableTable";
-import { CloseCircleOutlined, EditOutlined, PrinterOutlined, UnorderedListOutlined } from "@ant-design/icons";
+import { CloseCircleOutlined, EditOutlined, PrinterOutlined } from "@ant-design/icons";
 import dayjs from "dayjs";
 import { useAuth } from "@/core/auth";
 import { balanceColor, balanceText } from "@/features/dealers/balance";
@@ -52,7 +53,7 @@ export function PurchaseReturnViewPage() {
           {active && !settled && can("purchase_return:cancel") && (
             <Button danger icon={<CloseCircleOutlined />} onClick={() => confirmCancelReturn(app, cancel, r)}>Cancel Return</Button>
           )}
-          <Button icon={<UnorderedListOutlined />} onClick={() => navigate("/purchase-returns")}>Back to list</Button>
+          <BackButton fallback="/purchase-returns" />
         </Space>
       </div>
       {!active && <Alert type="error" showIcon style={{ marginBottom: 12 }} message={`Cancelled ${d(r.cancelled_at)}: ${r.cancel_reason}`} />}

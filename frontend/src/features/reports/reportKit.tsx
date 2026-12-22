@@ -8,17 +8,18 @@ import { type ReactNode, createContext, useContext, useEffect, useState } from "
 import { Alert, App, Button, Card, DatePicker, Segmented, Space, Tooltip, Typography } from "antd";
 import { DownloadOutlined, FilePdfOutlined, PrinterOutlined, ReloadOutlined } from "@ant-design/icons";
 import type { ColumnsType } from "antd/es/table";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import dayjs from "dayjs";
 import { errorMessage } from "@/core/api";
 import { type ExportColumn, exportFileName, fetchAllRows, saveFile, workbookBytes } from "@/core/listExport";
 import { PAGE_SIZES } from "@/core/listState";
 import { exportDoc, printedAt } from "@/core/printDocument";
-import { loadShopHeader, openPrintWindow } from "@/core/printWindow";
+import { openPrintWindow } from "@/core/printWindow";
 import { type DataColumn, DataTable, type QueryState } from "@/components/DataTable";
 import { Table } from "@/components/SortableTable";
 import { BRAND } from "@/theme";
 import { PRESETS, PRESET_LABELS, type PresetKey, type Range, barPct, periodError, presetOf, seriesMax } from "./reportRules";
+import { useShopBranding } from "@/components/receiptBranding";
 
 export const g = (v: string | null | undefined) =>
   `${Number(v ?? 0).toLocaleString("en-IN", { minimumFractionDigits: 3, maximumFractionDigits: 3 })} g`;
@@ -129,11 +130,13 @@ export function Section<T extends object>({ title, note, name, rows, columns, ex
 
 /** Printed above the report (Print / PDF of the page): the shop header, the title, the period and the time. */
 function PrintHeader({ title, subtitle }: { title: string; subtitle: string }) {
-  const { data: shop } = useQuery({ queryKey: ["shop-header"], queryFn: loadShopHeader, staleTime: 10 * 60_000 });
+  // The same branding as the Tax Invoice and receipts: logo, name, address, GSTIN (owner 2026-12-22).
+  const { shop, logoUrl } = useShopBranding();
   return (
     <div className="print-only report-print-header">
       <div className="rph-top">
-        <div>
+        {logoUrl && <img className="rph-logo" src={logoUrl} alt="" />}
+        <div style={{ flex: 1 }}>
           <div className="rph-shop">{shop?.name?.trim() || "Silvix"}</div>
           {shop?.address?.trim() && <div className="rph-addr">{shop.address.trim()}</div>}
           {shop?.gstin?.trim() && <div className="rph-addr">GSTIN: <b>{shop.gstin.trim()}</b></div>}
