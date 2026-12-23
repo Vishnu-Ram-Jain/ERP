@@ -189,6 +189,9 @@ Customer balance: −77.80 before; after, +226.90 (refund the 200) or +426.90 (k
 * **Decision 9 (open):** before production use the accountant must confirm the mandatory customer invoice fields,
   the treatment of revised issued tax invoices, GST credit-note requirements, and the treatment of cancelled invoices
   and their financial adjustments. The "Revised on" invoice is not a confirmation of statutory compliance.
+* **WhatsApp** (ERP-DEV-097, owner approval 2026-12-23): the saved bill shows Send to WhatsApp after Print, and Add Sale
+  opens a saved bill with `?whatsapp=1` (the send dialog, when it can be sent). Nothing else in Sales changes; the
+  invoice PDF is the same `InvoiceDocument` ([WHATSAPP_MODULE.md](WHATSAPP_MODULE.md) §9–§10c).
 
 ## 7. Endpoints
 

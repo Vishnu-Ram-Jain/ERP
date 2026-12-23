@@ -1,6 +1,6 @@
 # WhatsApp invoice sending
 
-Status (2026-12-23): **phases 1–4b of 8 built** on `feature/whatsapp-integration` (not merged, not released). Plan and the
+Status (2026-12-23): **phases 1–5 of 8 built** on `feature/whatsapp-integration` (not merged, not released). Plan and the
 owner's decisions D1–D16: [proposals/WHATSAPP_INTEGRATION.md](proposals/WHATSAPP_INTEGRATION.md) (revision 3). Owner
 setup: [WHATSAPP_SETUP.md](WHATSAPP_SETUP.md).
 
@@ -72,11 +72,12 @@ from Meta. It sends no message.
 | `GET /customers/{id}/number` → current, suggestion (registered mobile, only when nothing is on record), history | `customer:read`; numbers masked without `customer:update` | 2 |
 | `POST /customers/{id}/number` `{action: set · no_whatsapp · remove, number, source: customer_created · customer_profile, expected_current_id}` (409 if stale; audited, numbers masked) | `customer:update`; `customer:create` alone records only a customer's first entry | 2 |
 | `POST /render` (header `X-Render-Ticket`; local callers only; `no-store`) → invoice, print settings, logo (data URI), coupon | ticket only, no sign-in | 3 |
-| `GET /sales/{id}` → eligibility and reason, suggested number + source (saved → valid registered mobile → none), No WhatsApp, rights, every attempt | `whatsapp:send` or `whatsapp_history:read`, + `sale:read` or `sale:create` | 4 |
+| `GET /sales/{id}` → eligibility and reason, suggested number + source (saved → valid registered mobile → none), No WhatsApp, rights, `changed_since_sent` (the bill changed after the last accepted invoice), every attempt | `whatsapp:send` or `whatsapp_history:read`, + `sale:read` or `sale:create` | 4 |
 | `POST /sales/{id}/send` `{recipient, kind: send · retry · resend, retry_of_id, save_number, acknowledge_uncertain}` + `Idempotency-Key` → 202 (audited, number masked) | `whatsapp:send` (+ bill right); `resend` also `whatsapp:resend`; saving the number needs the customer right | 4 |
 | `GET /messages/{id}` → one attempt (polling) | as `GET /sales/{id}` | 4 |
 | `GET /webhook` (Meta's handshake: `hub.verify_token` must equal `WHATSAPP_WEBHOOK_VERIFY_TOKEN`) · `POST /webhook` (`X-Hub-Signature-256` = HMAC-SHA256 of the body with `WHATSAPP_APP_SECRET`; at most 1 MB) — **404 while Delivery status is off** | no sign-in; the token / signature is the check | 4b |
-| History list, PDF download | see the plan §8 | 5 |
+| `GET /messages?date_from&date_to&status&search&page&page_size&sort_by&sort_dir` → a page of attempts + counts (accepted, failed, not confirmed, in progress) over the whole period and search; period rules as the reports; search: bill or customer; `status`: in_progress · accepted · sent · delivered · read · failed · uncertain | `whatsapp_history:read` | 5 |
+| `GET /messages/{id}/pdf` → the exact PDF of the attempt (download); **410** `gone` once past its retention date or deleted; 404 if none was made | `whatsapp_history:read` | 5 |
 
 ## 8. Customers' WhatsApp numbers (phase 2)
 
@@ -154,6 +155,26 @@ from Meta. It sends no message.
 - Reports for another business number and incoming customer messages are ignored. Every signed report is answered
   200; `last_webhook_at` records the latest (the settings `version` is not touched).
 
+## 10c. Employee screens (phase 5)
+
+- **Saved bill** (`SaleViewPage`, after Print; owner approval 2026-12-23): `WhatsAppBillAction` shows **Send to
+  WhatsApp** (or **Send again**) and the latest attempt's tag, e.g. "WhatsApp: Accepted 23-12-2026 03:05 PM", only for
+  a customer bill that is not cancelled, while sending is on, to holders of `whatsapp:send`. While an attempt is on its
+  way the tag refreshes every 5 s.
+- **After a save** (`AddSalePage`, owner approval 2026-12-23): the bill opens as `/sales/{id}?whatsapp=1`; the dialog
+  opens only when the bill can be sent and was not accepted yet; the parameter is then dropped (D8: the employee
+  always presses Send).
+- **Dialog** (`SendInvoiceDialog`): customer, invoice and date, no amounts; the number with its source, Change with
+  checks as you type; the registered mobile comes with a pre-ticked "Save as WhatsApp number for future bills"; with
+  nothing on record "Save" is pre-selected, with a different saved number "This invoice only" (old → new shown when
+  saving); No WhatsApp: the number entered is saved (others cannot send); Not confirmed needs "I checked with the
+  customer"; resend shows when it was accepted, to which number, and whether the bill changed since. Progress
+  Preparing PDF → Uploading → Sending → Accepted, polled every 2 s while open; closing does not stop the send.
+  Failed: the reason, **Retry**, **Change number and send**.
+- **Sales → WhatsApp History** (`WhatsAppHistoryPage`, `whatsapp_history:read`): period, status filter, search, counts,
+  server-side sorting and paging, Excel / PDF / print of the list, bill links (with `sale:read`), the sent PDF or
+  "PDF expired". Delivered and Read columns appear while delivery status is on.
+
 ## 11. Code
 
 `backend/app/modules/whatsapp/`: `models.py`, `numbers.py` (phase 2), `render.py`, `pdf.py`, `documents.py`
@@ -161,8 +182,10 @@ from Meta. It sends no message.
 countries only with `+`), `client.py` (Graph API via `httpx`: connection test, upload, send), `settings.py`, `schemas.py`, `router.py`. Frontend:
 `frontend/src/features/whatsapp/` (`api.ts`, `phoneRules.ts` mirroring `phone.py`, `numberRules.ts`,
 `WhatsAppSettingsPage.tsx`, `WhatsAppCapture.tsx`, `CustomerWhatsAppTab.tsx`, `InvoiceRenderPage.tsx` on route
-`/render/invoice` outside the signed-in layout); menu Settings → Messaging → WhatsApp
-Integration. `app/main.py` gains a lifespan that starts and stops the worker. Customer screens touched (additive): `CustomerPicker.tsx` (New Customer dialog), `CustomerFormPage.tsx`
+`/render/invoice` outside the signed-in layout; phase 5: `sendRules.ts`, `SendInvoiceDialog.tsx`,
+`WhatsAppBillAction.tsx`, `WhatsAppHistoryPage.tsx` on `/sales/whatsapp-history`); menus Settings → Messaging →
+WhatsApp Integration and Sales → WhatsApp History. Sales screens touched (owner approval 2026-12-23): `SaleViewPage.tsx`
+(one component after Print), `AddSalePage.tsx` (`?whatsapp=1` after a save). `app/main.py` gains a lifespan that starts and stops the worker. Customer screens touched (additive): `CustomerPicker.tsx` (New Customer dialog), `CustomerFormPage.tsx`
 (create only), `CustomerProfilePage.tsx` (tab).
 
 ## 12. Tests
@@ -172,11 +195,12 @@ Integration. `app/main.py` gains a lifespan that starts and stops the worker. Cu
 on PostgreSQL in CI; webhook reports are signed in the tests as Meta signs them; Meta is replaced by `httpx.MockTransport`;
 the two real-Chromium render tests use a local stand-in page and are skipped where Chromium is absent; CI installs
 it), `tests/test_whatsapp_migration.py`;
-`frontend/tests/whatsappPhoneRules.test.ts`, `frontend/tests/whatsappNumberRules.test.ts`. No test
+`frontend/tests/whatsappPhoneRules.test.ts`, `frontend/tests/whatsappNumberRules.test.ts`,
+`frontend/tests/whatsappSendRules.test.ts`. No test
 calls Meta or sends a message.
 
 ## 13. Remaining phases
 
-5 employee screens · 6 checkpoint · 7 pull request · 8 live trial (separate approval;
+6 checkpoint · 7 pull request · 8 live trial (separate approval;
 own phones only). Real customer messages, production credentials, the shop database migration and a production
 release each need separate approval.
