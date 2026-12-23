@@ -7,6 +7,7 @@ suppresses it. The preview needs BOTH ``tag_print_settings:manage`` and ``invent
 records nothing. The test database is shared by the session, so each test saves its own
 configuration first.
 """
+import copy
 from decimal import Decimal
 
 import pytest
@@ -371,6 +372,37 @@ async def test_history_recorded_before_p4a_keeps_its_no_source_mrp(client, admin
     assert await _log_rows(w) == [("print", old["request_id"]), ("reprint", new["request_id"])]
 
 
+PRICE_KEYS = {"mrp", "sale_price", "sale_rate", "price"}
+
+
+def _sale_price_leaks(body: dict, price: str) -> list[str]:
+    """Where a sale price shows in a print response: (1) any printed label value carrying its digits
+    ("321" of "321.00", in any format: 321, 321.00, ₹321.00) or a rupee sign; (2) any price field
+    (``mrp``, ``sale_price``, ``sale_rate``, ``price``) anywhere with a value, except the suppression
+    reasons under ``suppressed``. Identifiers, hashes and timestamps are not label content and are
+    not looked at, so a random hex id that happens to contain "321" is not a leak."""
+    digits = price.split(".")[0]
+    leaks = []
+    for n, label in enumerate(body.get("labels") or []):
+        for field, text in (label.get("values") or {}).items():
+            if text is not None and (digits in str(text) or "₹" in str(text)):
+                leaks.append(f"labels[{n}].values.{field}")
+
+    def walk(x, path):
+        if isinstance(x, dict):
+            for key, value in x.items():
+                here = f"{path}.{key}" if path else key
+                if (key in PRICE_KEYS and value is not None and not isinstance(value, (dict, list))
+                        and ".suppressed" not in f".{path}"):
+                    leaks.append(here)
+                walk(value, here)
+        elif isinstance(x, list):
+            for i, value in enumerate(x):
+                walk(value, f"{path}[{i}]")
+    walk(body, "")
+    return leaks
+
+
 async def test_the_test_label_never_carries_a_sale_rate(client, admin_token):
     h = _h(admin_token)
     version = await _configure(client, h, enable=ALL)
@@ -379,4 +411,21 @@ async def test_the_test_label_never_carries_a_sale_rate(client, admin_token):
     body = await _ok(r)
     [label] = body["labels"]
     assert label["suppressed"]["mrp"] == "test_label" and "mrp" not in label["values"]
-    assert "₹" not in r.text and "321" not in r.text
+    # No rupee sign anywhere (identifiers and hashes never hold one), and the Sale Rate is in no label
+    # value and no price field.
+    assert "₹" not in r.text
+    assert _sale_price_leaks(body, "321.00") == []
+
+    # The check itself, on this very response. An unrelated identifier containing "321" is not a leak:
+    noisy = copy.deepcopy(body)
+    noisy["request_id"] = "524d22243932179fb1173df214"
+    noisy["labels"][0]["qr_hash"] = "0321" * 16
+    assert _sale_price_leaks(noisy, "321.00") == []
+    # ... but the Sale Rate on the test label is, wherever and however it is printed:
+    for field, text in (("mrp", "₹321.00"), ("product", "Ring 321.00"), ("item_name", "321")):
+        leaked = copy.deepcopy(body)
+        leaked["labels"][0]["values"][field] = text
+        assert f"labels[0].values.{field}" in _sale_price_leaks(leaked, "321.00")
+    priced = copy.deepcopy(body)
+    priced["labels"][0]["sale_price"] = "321.00"
+    assert _sale_price_leaks(priced, "321.00") == ["labels[0].sale_price"]
