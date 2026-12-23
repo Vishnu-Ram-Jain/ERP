@@ -94,8 +94,8 @@ jobs:
         run: python -m pytest -q -p no:cacheprovider
 
   backend-postgres:
-    # Row-level locking (the Tag Print physical guard, print/void/sale serialisation) can only be
-    # verified on PostgreSQL. A throw-away PostgreSQL service container on the runner; the test
+    # Row-level locking (the Tag Print physical guard, print/void/sale serialisation, scheme
+    # disbursement locks on bills, edits and order transfers) can only be verified on PostgreSQL. A throw-away PostgreSQL service container on the runner; the test
     # database is created empty for this job and wiped by the test session (tests/_pg_target.py).
     name: Tag printing on PostgreSQL
     needs: changes
@@ -143,11 +143,22 @@ jobs:
             python -m alembic upgrade head
           DATABASE_URL=postgresql+asyncpg://silvix_ci:ci-only-password@localhost:5432/silvix_ci_migrations \
             python -m alembic check
-      - name: Tag printing, coupon and WhatsApp tests on PostgreSQL
+      - name: Savings Scheme migrations down and up again on PostgreSQL
+        # Back to WhatsApp (e5a2c8f1d7b3), the revision before the three scheme migrations, then to
+        # head again: their downgrade and upgrade run on PostgreSQL, and the result still matches the models.
+        env:
+          DATABASE_URL: postgresql+asyncpg://silvix_ci:ci-only-password@localhost:5432/silvix_ci_migrations
+        run: |
+          python -m alembic downgrade e5a2c8f1d7b3
+          python -m alembic current | grep -q "e5a2c8f1d7b3"
+          python -m alembic upgrade head
+          python -m alembic current | grep -q "(head)"
+          python -m alembic check
+      - name: Tag printing, coupon, WhatsApp, Savings Scheme and Product Order tests on PostgreSQL
         env:
           TEST_POSTGRES_URL: postgresql+asyncpg://silvix_ci:ci-only-password@localhost:5432/silvix_test
           TEST_POSTGRES_CONFIRM_WIPE: silvix_test
-        run: python -m pytest -q -p no:cacheprovider -rs tests/test_tag_print_config.py tests/test_tag_print_requests.py tests/test_tag_print_preview.py tests/test_tag_print_physical_gate.py tests/test_tag_print_without_p6.py tests/test_tag_print_physical_concurrency.py tests/test_tag_print_v2_schema.py tests/test_coupons_schema.py tests/test_coupons.py tests/test_coupons_printing.py tests/test_coupons_redemption.py tests/test_coupons_reports.py tests/test_coupons_journey.py tests/test_whatsapp_settings.py tests/test_whatsapp_numbers.py tests/test_whatsapp_render.py tests/test_whatsapp_send.py tests/test_whatsapp_webhook.py
+        run: python -m pytest -q -p no:cacheprovider -rs tests/test_tag_print_config.py tests/test_tag_print_requests.py tests/test_tag_print_preview.py tests/test_tag_print_physical_gate.py tests/test_tag_print_without_p6.py tests/test_tag_print_physical_concurrency.py tests/test_tag_print_v2_schema.py tests/test_coupons_schema.py tests/test_coupons.py tests/test_coupons_printing.py tests/test_coupons_redemption.py tests/test_coupons_reports.py tests/test_coupons_journey.py tests/test_whatsapp_settings.py tests/test_whatsapp_numbers.py tests/test_whatsapp_render.py tests/test_whatsapp_send.py tests/test_whatsapp_webhook.py tests/test_savings_scheme.py tests/test_savings_scheme_closure.py tests/test_savings_scheme_redemption.py tests/test_savings_scheme_sale_edit.py tests/test_savings_scheme_reports.py tests/test_product_orders.py
 
   frontend:
     name: Frontend tests and build
