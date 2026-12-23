@@ -9,10 +9,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.auth.deps import get_current_user, require_permission
 from app.core.database import get_session
 from app.core.exceptions import NotFoundError
-from app.modules.whatsapp import numbers, render
+from app.modules.whatsapp import numbers, render, service
 from app.modules.whatsapp import settings as wa_settings
 from app.modules.whatsapp.schemas import (
-    CustomerNumberIn, CustomerNumberOut, RenderOut, SettingsIn, SettingsOut, StatusOut, TestOut,
+    CustomerNumberIn, CustomerNumberOut, MessageOut, RenderOut, SaleWhatsAppOut, SendIn, SettingsIn, SettingsOut,
+    StatusOut, TestOut,
 )
 from app.rbac.models import User
 
@@ -21,6 +22,8 @@ router = APIRouter(prefix="/whatsapp", tags=["whatsapp"])
 CAN_MANAGE = require_permission("whatsapp_settings:manage")
 CAN_READ_CUSTOMER = require_permission("customer:read")
 CAN_RECORD_NUMBER = require_permission("customer:create", "customer:update")
+CAN_SEND = require_permission("whatsapp:send")
+CAN_SEE_SENDS = require_permission("whatsapp:send", "whatsapp_history:read")
 
 
 @router.get("/status", response_model=StatusOut)
@@ -81,3 +84,21 @@ async def render_invoice(request: Request, response: Response, session: AsyncSes
     data = await render.payload(session, row)
     response.headers.update(NO_STORE)
     return data
+
+
+@router.get("/sales/{sale_id}", response_model=SaleWhatsAppOut)
+async def sale_whatsapp(sale_id: int, session: AsyncSession = Depends(get_session), user: User = Depends(CAN_SEE_SENDS)):
+    """The bill's WhatsApp dialog: eligibility, suggested number and its source, and every attempt."""
+    return await service.view(session, sale_id, user)
+
+
+@router.post("/sales/{sale_id}/send", response_model=MessageOut, status_code=202)
+async def send(sale_id: int, body: SendIn, session: AsyncSession = Depends(get_session),
+               key: str | None = Header(default=None, alias="Idempotency-Key"), user: User = Depends(CAN_SEND)):
+    """Queue a send, retry or resend. 202: the worker prepares the PDF and sends it; poll the attempt."""
+    return await service.request_send(session, sale_id, body, user, idempotency_key=key)
+
+
+@router.get("/messages/{message_id}", response_model=MessageOut)
+async def message(message_id: int, session: AsyncSession = Depends(get_session), user: User = Depends(CAN_SEE_SENDS)):
+    return await service.one(session, message_id, user)

@@ -147,7 +147,7 @@ jobs:
         env:
           TEST_POSTGRES_URL: postgresql+asyncpg://silvix_ci:ci-only-password@localhost:5432/silvix_test
           TEST_POSTGRES_CONFIRM_WIPE: silvix_test
-        run: python -m pytest -q -p no:cacheprovider -rs tests/test_tag_print_config.py tests/test_tag_print_requests.py tests/test_tag_print_preview.py tests/test_tag_print_physical_gate.py tests/test_tag_print_without_p6.py tests/test_tag_print_physical_concurrency.py tests/test_tag_print_v2_schema.py tests/test_coupons_schema.py tests/test_coupons.py tests/test_coupons_printing.py tests/test_coupons_redemption.py tests/test_coupons_reports.py tests/test_coupons_journey.py tests/test_whatsapp_settings.py tests/test_whatsapp_numbers.py tests/test_whatsapp_render.py
+        run: python -m pytest -q -p no:cacheprovider -rs tests/test_tag_print_config.py tests/test_tag_print_requests.py tests/test_tag_print_preview.py tests/test_tag_print_physical_gate.py tests/test_tag_print_without_p6.py tests/test_tag_print_physical_concurrency.py tests/test_tag_print_v2_schema.py tests/test_coupons_schema.py tests/test_coupons.py tests/test_coupons_printing.py tests/test_coupons_redemption.py tests/test_coupons_reports.py tests/test_coupons_journey.py tests/test_whatsapp_settings.py tests/test_whatsapp_numbers.py tests/test_whatsapp_render.py tests/test_whatsapp_send.py
 
   frontend:
     name: Frontend tests and build

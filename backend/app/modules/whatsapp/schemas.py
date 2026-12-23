@@ -114,3 +114,79 @@ class RenderOut(BaseModel):
     settings_version: int
     logo: str | None            # a data URI, so the page needs no other request
     coupon: str | None
+
+
+# ------------------------------------------------------------------ sending (phase 4)
+class SendIn(BaseModel):
+    """Send, retry or resend a saved customer bill's invoice. Header ``Idempotency-Key`` is required."""
+    model_config = ConfigDict(extra="forbid")
+    recipient: str = Field(max_length=40)
+    kind: Literal["send", "retry", "resend"] = "send"
+    retry_of_id: int | None = None
+    save_number: bool = False                 # also save it as the customer's WhatsApp number
+    acknowledge_uncertain: bool = False       # the last attempt was Not confirmed and the employee accepts a repeat
+
+
+class DocumentOut(BaseModel):
+    id: int
+    revision_no: int
+    is_revised: bool
+    file_name: str
+    size_bytes: int
+    page_count: int
+    created_at: dt.datetime
+    file_expires_at: dt.datetime
+    file_available: bool
+
+
+class MessageOut(BaseModel):
+    id: int
+    sale_id: int
+    bill_no: str
+    customer_id: int
+    customer_name: str
+    recipient: str                            # display form; masked without whatsapp:send or customer:update
+    recipient_source: str
+    number_saved: bool
+    kind: str
+    retry_of_id: int | None
+    acknowledged_uncertain: bool
+    status: str
+    failure_stage: str
+    error_code: str
+    error_title: str
+    auto_attempts: int
+    next_attempt_at: dt.datetime | None
+    requested_by_name: str
+    requested_at: dt.datetime
+    accepted_at: dt.datetime | None
+    sent_at: dt.datetime | None
+    delivered_at: dt.datetime | None
+    read_at: dt.datetime | None
+    failed_at: dt.datetime | None
+    document: DocumentOut | None
+
+
+class SendSuggestion(BaseModel):
+    number: str | None                        # E.164; None when masked
+    display: str
+    source: str                               # stored_whatsapp · registered_mobile
+
+
+class SaleWhatsAppOut(BaseModel):
+    sale_id: int
+    bill_no: str
+    bill_date: dt.date
+    customer_id: int | None
+    customer_name: str
+    eligible: bool
+    reason: str | None
+    delivery_status: bool
+    suggestion: SendSuggestion | None
+    no_whatsapp: bool
+    can_send: bool
+    can_resend: bool
+    can_save_number: bool
+    accepted: bool
+    in_flight: MessageOut | None
+    attempts: list[MessageOut]

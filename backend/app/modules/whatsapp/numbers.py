@@ -88,9 +88,10 @@ async def read(session: AsyncSession, customer_id: int, codes: set[str]) -> dict
 
 async def change(session: AsyncSession, customer_id: int, *, action: Action, number: str | None,
                  source: str, expected_current_id: int | None, actor: int, codes: set[str],
-                 source_sale_id: int | None = None) -> dict:
+                 source_sale_id: int | None = None, commit: bool = True) -> dict | None:
     """Set, correct, remove or mark "No WhatsApp". Holders of ``customer:update`` may always; holders of only
-    ``customer:create`` may record the first entry of a customer (the creation flows), nothing after."""
+    ``customer:create`` may record the first entry of a customer (the creation flows), nothing after.
+    ``commit=False``: part of the caller's transaction (a send that also saves the number); returns None."""
     await _customer(session, customer_id)
     if action == "set":
         number = phone.require(number, field="number")
@@ -107,9 +108,9 @@ async def change(session: AsyncSession, customer_id: int, *, action: Action, num
     if now is None and action == "remove":
         raise ConflictError("There is no WhatsApp number on record to remove.")
     if now is not None and action == "set" and not now.no_whatsapp and now.number_e164 == number:
-        return await read(session, customer_id, codes)                      # the same number again: nothing to do
+        return await read(session, customer_id, codes) if commit else None  # the same number again: nothing to do
     if now is not None and action == "no_whatsapp" and now.no_whatsapp:
-        return await read(session, customer_id, codes)
+        return await read(session, customer_id, codes) if commit else None
     at = dt.datetime.now(dt.timezone.utc)
     before = None
     try:
@@ -133,6 +134,8 @@ async def change(session: AsyncSession, customer_id: int, *, action: Action, num
                            after=None if new is None else {"number": phone.mask(new.number_e164),
                                                            "no_whatsapp": new.no_whatsapp, "source": source,
                                                            "row": new.id})
+        if not commit:
+            return None
         await session.commit()
     except IntegrityError:                         # a first number saved by someone else at the same moment
         await session.rollback()
