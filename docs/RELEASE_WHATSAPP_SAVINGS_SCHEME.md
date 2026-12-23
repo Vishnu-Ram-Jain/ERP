@@ -1,8 +1,8 @@
 # Release plan: WhatsApp invoice sending and Savings Scheme (2026-12-24)
 
-**Status: prepared, awaiting the owner's approval.** Nothing in this plan has been run against the shop database.
-Each numbered step that changes the shop runs only after the owner approves the release (merge of the release PR into
-`master`, then the production migration). Zinger scheme data, live WhatsApp sending and the Playwright install are
+**Status: released 2026-12-24** (owner: "Approve the release"). Release PR #53 → `master` `95316f5`; the shop
+database migrated to `b8e4d1f6a3c7` with backup `backend/backups/silvix-before-whatsapp-savings-scheme-20261224-024939.db`;
+reconciliation and smoke tests as planned (results: the release entry in [PROJECT_STATUS](PROJECT_STATUS.md)). Zinger scheme data, live WhatsApp sending and the Playwright install are
 **not** part of this release.
 
 ## 1. What is released
