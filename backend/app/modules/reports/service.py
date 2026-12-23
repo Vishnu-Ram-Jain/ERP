@@ -392,6 +392,9 @@ NOTES = [
     "silver received is stock under the approved stock rules, not income or expense.",
     "Purchases, Dealer Transactions (dealer settlements), Purchase Returns and customer refunds are not operating "
     "expenses and are not in this report.",
+    "Savings scheme: collections are money held for customers (a liability), never revenue. Bills paid from a "
+    "scheme are sales as usual; their waiver is a sales discount. The scheme costs are the bonus and offer at "
+    "closure, the Weight rate difference at use and the stored rounding; they are taken from the net profit.",
     "Not in scope: a money value for melting loss (kept in grams), stock valuation adjustments, opening / closing "
     "stock, depreciation and statutory accounts.",
 ]
@@ -449,8 +452,10 @@ async def profit_loss(session: AsyncSession, date_from: dt.date, date_to: dt.dat
         .where(where, OldSilverItem.own_product.is_(True), OldSilverItem.status == OS_RESTOCKED))).one()
 
     complete = not incomplete
-    net_profit = money(gross - expenses)
-    by_month = await _pl_months(session, p, where, set(bad_ids))
+    from app.modules.schemes.reports import pl_lines
+    scheme = await pl_lines(session, p.date_from, p.date_to)
+    net_profit = money(gross - expenses - scheme["total"])
+    by_month = await _pl_months(session, p, where, set(bad_ids), scheme["by_month"])
     by_category = await _pl_categories(session, where, bad_ids)
     warning = "" if complete else (
         f"Incomplete profit: {len(incomplete)} bill(s) with {len(items)} item(s) have an unknown or unreliable "
@@ -463,7 +468,9 @@ async def profit_loss(session: AsyncSession, date_from: dt.date, date_to: dt.dat
         incomplete_items=items, expenses=expenses, expenses_by_category=by_cat, net_profit=net_profit,
         is_complete=complete, warning=warning, own_product_takebacks=int(tb_n),
         own_product_takeback_value=money(tb_v), notes=NOTES, gross_sales=money(gross_sales), discount=money(disc),
-        operating_margin_pct=_pct(net_profit, known_sales), by_month=by_month, by_category=by_category)
+        operating_margin_pct=_pct(net_profit, known_sales), by_month=by_month, by_category=by_category,
+        scheme_benefits=scheme["benefits"], scheme_rate_difference=scheme["rate_difference"],
+        scheme_rounding=scheme["rounding"], scheme_costs=scheme["total"])
 
 
 def _pct(part: Decimal, whole: Decimal) -> Decimal | None:
@@ -485,7 +492,8 @@ async def incomplete_bill_ids(session: AsyncSession, where) -> set[int]:
                or_(unknown, reacquired)))).scalars())
 
 
-async def _pl_months(session: AsyncSession, p: Period, where, bad: set[int]) -> list[PLMonth]:
+async def _pl_months(session: AsyncSession, p: Period, where, bad: set[int],
+                     scheme: dict[str, Decimal] | None = None) -> list[PLMonth]:
     s = func.sum
     acc: dict[str, list] = {}
     ok = Sale.id.not_in(bad) if bad else literal(True)
@@ -503,13 +511,18 @@ async def _pl_months(session: AsyncSession, p: Period, where, bad: set[int]) -> 
             select(Expense.expense_date, s(Expense.amount)).where(*_expense_where(p, None, None))
             .group_by(Expense.expense_date))).all():
         acc.setdefault(d.strftime("%Y-%m"), [_ZERO, _ZERO, _ZERO, _ZERO, 0])[3] += money(amt)
+    scheme = scheme or {}
+    for m in scheme:
+        acc.setdefault(m, [_ZERO, _ZERO, _ZERO, _ZERO, 0])
     out = []
     for k in sorted(acc):
         ns, ks, kc, ex, nb = acc[k]
         gp = money(ks - kc)
+        sc = scheme.get(k, _ZERO)
+        npf = money(gp - ex - sc)
         out.append(PLMonth(month=k, net_sales=money(ns), known_net_sales=money(ks), known_cost=money(kc),
-                           gross_profit=gp, expenses=money(ex), net_profit=money(gp - ex),
-                           gross_margin_pct=_pct(gp, ks), operating_margin_pct=_pct(money(gp - ex), ks),
+                           gross_profit=gp, expenses=money(ex), net_profit=npf, scheme_costs=money(sc),
+                           gross_margin_pct=_pct(gp, ks), operating_margin_pct=_pct(npf, ks),
                            incomplete_bills=nb))
     return out
 

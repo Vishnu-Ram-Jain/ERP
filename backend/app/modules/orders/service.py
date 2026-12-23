@@ -390,8 +390,12 @@ async def cancel(session: AsyncSession, order_id: int, body: OrderCancel, actor:
         if order.status == DELIVERED:
             raise ConflictError(f"Product Order {order.order_no} is delivered. Cancel or edit its sale bill instead.")
         _require_open(order, "it cannot be cancelled again")
+        from app.modules.schemes import redemption, transfers
+        await redemption.lock_sources(session, [(redemption.SRC_ORDER, order.id)])     # order -> chit -> disbursement
         await lock_row(session, Customer, order.customer_id, "updated_at")
-        held = money(order.advance_held)
+        # Savings Scheme (Batch C): a scheme transfer goes back to its disbursement; only money is settled here.
+        scheme_held = await transfers.held(session, order.id)
+        held = money(order.advance_held - scheme_held)
         errors: dict[str, str] = {}
         if held > 0 and body.settlement is None:
             errors["settlement"] = f"Choose to refund the advance of {held:,.2f} or keep it as Customer Credit."
@@ -413,7 +417,10 @@ async def cancel(session: AsyncSession, order_id: int, body: OrderCancel, actor:
             order.advance_credited = money(Decimal(order.advance_credited) + held)
         ev = await res.add_event(session, order, "cancelled", actor.id, key=key, req_hash=req_hash, reason=body.reason,
                                  details={"advance": str(held), "settlement": body.settlement or "",
-                                          "refunds": _modes(body.refunds), "released": tags})
+                                          "refunds": _modes(body.refunds), "released": tags,
+                                          **({"scheme_returned": str(scheme_held)} if scheme_held > 0 else {})})
+        if scheme_held > 0:
+            await transfers.return_all(session, order, ev, body.reason, actor.id)
         if body.settlement == billing.REFUND:
             _add_payments(session, order, ev, K_REFUND, body.refunds)
         elif held > 0:
@@ -630,8 +637,11 @@ async def detail(session: AsyncSession, order_id: int, user: User) -> OrderDetai
             payments=acq_modes.get(a.id, []), can_cancel=not blocker, cancel_blocker=blocker))
     bill = (await session.execute(select(Sale).where(Sale.order_id == o.id))).unique().scalar_one_or_none()
     maker = await session.get(Dealer, o.maker_dealer_id) if o.maker_dealer_id else None
-    held = {m: a for m, a in (await billing.advance_by_mode(session, o.id)).items() if a > 0} \
+    held = {m: a for m, a in (await billing.advance_by_mode(session, o.id)).items() if a > 0 and m != "Chit"} \
         if o.status in OPEN_STATUSES else {}
+    from app.modules.schemes import redemption, transfers
+    open_transfers = {e.id for e in await redemption.open_uses(session, redemption.SRC_ORDER, o.id)} \
+        if o.status in OPEN_STATUSES else set()
     return OrderDetail(
         **row, customer_address=o.customer_address, employee_id=o.employee_id, maker_dealer_id=o.maker_dealer_id,
         maker_dealer_name=maker.name if maker else "", maker_name=o.maker_name, progress_note=o.progress_note,
@@ -639,9 +649,13 @@ async def detail(session: AsyncSession, order_id: int, user: User) -> OrderDetai
         advance_refunded=money(o.advance_refunded), advance_credited=money(o.advance_credited),
         advance_applied=money(o.advance_applied),
         advance_by_mode=[ModeAmount(mode=m, amount=money(a)) for m, a in held.items()], items=items,
+        scheme_held=await transfers.held(session, o.id),
         payments=[OrderPaymentOut(id=p.id, event_no=e.event_no, date=e.event_date, kind=p.kind, mode=p.mode,
                                   receipt_no=_receipt_no(o.order_no, numbers[e.id]) if e.id in numbers else "",
-                                  amount=p.amount, reference=p.reference or "") for p, e in pays],
+                                  amount=p.amount, reference=p.reference or "",
+                                  disbursement_entry_id=p.disbursement_entry_id,
+                                  returnable=p.kind == K_ADVANCE and p.disbursement_entry_id in open_transfers)
+                  for p, e in pays],
         acquisitions=acq_out,
         events=[OrderEventOut(event_no=e.event_no, kind=e.kind, date=e.event_date, reason=e.reason or "",
                               details=e.details, actor_name=names.get(e.created_by, ""), created_at=e.created_at)
@@ -758,7 +772,7 @@ async def delivery_context(session: AsyncSession, order_id: int, user: User) -> 
         customer_name=o.customer_name, customer_mobile=o.customer_mobile, employee_id=o.employee_id,
         delivery_date=o.delivery_date, estimate_total=money(o.estimate_total), advance_held=money(o.advance_held),
         advance_by_mode=[ModeAmount(mode=m, amount=money(a))
-                         for m, a in (await billing.advance_by_mode(session, o.id)).items() if a > 0],
+                         for m, a in (await billing.advance_by_mode(session, o.id)).items() if a > 0 and m != "Chit"],
         lines=lines, cost_visible=cost)
 
 

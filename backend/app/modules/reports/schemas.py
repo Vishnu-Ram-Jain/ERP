@@ -254,6 +254,11 @@ class ProfitLoss(BaseModel):
     operating_margin_pct: Decimal | None = None  # net profit / known-cost net sales
     by_month: list["PLMonth"] = []
     by_category: list["PLCategory"] = []
+    # Savings Scheme (P7, owner 2026-12-23), each part apart; their total is taken from the net profit.
+    scheme_benefits: Decimal = Decimal("0")         # bonus + offer at closure (less cancellations, forfeits)
+    scheme_rate_difference: Decimal = Decimal("0")  # Weight: value of principal grams used - ₹ collected for them
+    scheme_rounding: Decimal = Decimal("0")         # stored rounding of grams -> ₹ on each use
+    scheme_costs: Decimal = Decimal("0")
 
 
 class PLMonth(BaseModel):
@@ -267,6 +272,7 @@ class PLMonth(BaseModel):
     gross_margin_pct: Decimal | None
     operating_margin_pct: Decimal | None
     incomplete_bills: int
+    scheme_costs: Decimal = Decimal("0")   # Savings Scheme benefits + rate difference + rounding of the month
 
 
 class PLCategory(BaseModel):

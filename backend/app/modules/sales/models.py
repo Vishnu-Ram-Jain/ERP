@@ -92,6 +92,8 @@ OS_PROCESSING = "processing"
 OS_PROCESSED = "processed"
 # ERP-DEV-074: a sale line's share of a bill % / Final Amount discount (discount_type).
 DISC_BILL = "bill"
+# Savings Scheme (Batch C): the wastage / making charge a NO_ type scheme waives on a covered line (discount_type).
+DISC_SCHEME = "scheme"
 
 
 class Sale(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, Base):
@@ -168,6 +170,10 @@ class Sale(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, Base):
     # is in the Day Book, on the day it was paid.
     order_id: Mapped[int | None] = mapped_column(ForeignKey("product_orders.id"), nullable=True, unique=True)
     order_advance: Mapped[Decimal] = mapped_column(_MONEY, nullable=False, default=_ZERO, server_default="0")
+    # Savings Scheme (Batch C): what a scheme disbursement paid on this bill, after GST (mode "Chit", not money).
+    # Like the order advance it is not a payment received: it is never in the Day Book, never Customer Credit,
+    # and a cancellation returns it to the disbursement with its exact split.
+    scheme_paid: Mapped[Decimal] = mapped_column(_MONEY, nullable=False, default=_ZERO, server_default="0")
     # A Repair order's bill (owner 2026-12-22, item 7): the Amount Charged, the taxable value before
     # GST. NULL on every other bill. A repair bill has no sale items (no stock piece is sold).
     repair_charge: Mapped[Decimal | None] = mapped_column(_MONEY, nullable=True)

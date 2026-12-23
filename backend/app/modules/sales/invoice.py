@@ -56,4 +56,13 @@ async def build(session: AsyncSession, sale_id: int) -> InvoiceOut:
         amount_due=s.amount_due, due_date=s.due_date, excess_settlement=s.excess_settlement,
         excess_payout_mode=s.excess_payout_mode, payment_status=s.payment_status, delivery_status=s.delivery_status,
         order_no=(await service.order_nos(session, [s.order_id])).get(s.order_id, ""), order_advance=s.order_advance,
+        scheme_paid=s.scheme_paid, scheme_ref=await _scheme_ref(session, s),
         repair_charge=s.repair_charge, repair_summary=await service.repair_summary(session, s))
+
+
+async def _scheme_ref(session: AsyncSession, s) -> str:
+    if not s.scheme_paid:
+        return ""
+    from app.modules.schemes import redemption
+    on = await redemption.on_bill(session, s.id)
+    return f"{on['disb_no']} / {on['chit_no']}" if on else ""
