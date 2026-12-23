@@ -3,13 +3,14 @@ WhatsApp numbers and the render call of the headless browser (ticket only, no si
 
 No endpoint returns a secret: the access token and the webhook secrets are reported only as set / not set.
 """
-from fastapi import APIRouter, Depends, Header, Request, Response
+from fastapi import APIRouter, Depends, Header, Query, Request, Response
+from fastapi.responses import PlainTextResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.deps import get_current_user, require_permission
 from app.core.database import get_session
 from app.core.exceptions import NotFoundError
-from app.modules.whatsapp import numbers, render, service
+from app.modules.whatsapp import numbers, render, service, webhook
 from app.modules.whatsapp import settings as wa_settings
 from app.modules.whatsapp.schemas import (
     CustomerNumberIn, CustomerNumberOut, MessageOut, RenderOut, SaleWhatsAppOut, SendIn, SettingsIn, SettingsOut,
@@ -102,3 +103,26 @@ async def send(sale_id: int, body: SendIn, session: AsyncSession = Depends(get_s
 @router.get("/messages/{message_id}", response_model=MessageOut)
 async def message(message_id: int, session: AsyncSession = Depends(get_session), user: User = Depends(CAN_SEE_SENDS)):
     return await service.one(session, message_id, user)
+
+
+# ------------------------------------------------------------------ delivery status (webhook; 404 while off)
+@router.get("/webhook", response_class=PlainTextResponse, include_in_schema=False)
+async def webhook_handshake(session: AsyncSession = Depends(get_session),
+                            mode: str | None = Query(default=None, alias="hub.mode"),
+                            token: str | None = Query(default=None, alias="hub.verify_token"),
+                            challenge: str | None = Query(default=None, alias="hub.challenge")):
+    """Meta's verification of the webhook address. No sign-in: the verify token is the check."""
+    await webhook.require_on(session)
+    return PlainTextResponse(webhook.verify_handshake(mode, token, challenge))
+
+
+@router.post("/webhook", include_in_schema=False)
+async def webhook_report(request: Request, session: AsyncSession = Depends(get_session),
+                         signature: str | None = Header(default=None, alias="X-Hub-Signature-256")):
+    """A status report from Meta. No sign-in: the body's HMAC signature with the app secret is the check."""
+    await webhook.require_on(session)
+    length = request.headers.get("content-length", "")
+    if length.isdigit() and int(length) > webhook.MAX_BYTES:
+        raise webhook.PayloadTooLargeError("The report is too large.")
+    await webhook.receive(session, await request.body(), signature)
+    return {"ok": True}
