@@ -565,6 +565,12 @@ export function ProfitLossPage() {
               {line(<>Gross profit{d.gross_margin_pct !== null ? ` (${d.gross_margin_pct} %)` : ""}</>, fmtMoney(d.gross_profit), { bold: true })}
               {line("Operating expenses", `− ${fmtMoney(d.expenses)}`)}
               {d.expenses_by_category.map((e) => line(e.category, fmtMoney(e.amount), { indent: true, muted: true, key: e.category }))}
+              {Number(d.scheme_costs) !== 0 && <>
+                {line("Savings scheme costs", `− ${fmtMoney(d.scheme_costs)}`)}
+                {line("Benefits (bonus and offer at closure)", fmtMoney(d.scheme_benefits), { indent: true, muted: true })}
+                {line("Weight rate difference at use (a gain is negative)", fmtMoney(d.scheme_rate_difference), { indent: true, muted: true })}
+                {line("Rounding of grams to rupees", fmtMoney(d.scheme_rounding), { indent: true, muted: true })}
+              </>}
               {line(d.is_complete ? "Net operating profit" : "Net operating profit (known-cost bills only)",
                 <span style={{ color: Number(d.net_profit) < 0 ? "#cf1322" : "#047857" }}>{fmtMoney(d.net_profit)}</span>, { bold: true })}
               {line("Operating margin", pct(d.operating_margin_pct), { indent: true, muted: true })}
@@ -591,6 +597,7 @@ export function ProfitLossPage() {
               { title: "Gross profit", align: "right", render: (_, m) => fmtMoney(m.gross_profit) },
               { title: "GP %", align: "right", render: (_, m) => pct(m.gross_margin_pct) },
               { title: "Expenses", align: "right", render: (_, m) => fmtMoney(m.expenses) },
+              { title: "Scheme costs", align: "right", render: (_, m) => fmtMoney(m.scheme_costs) },
               { title: "Net profit", align: "right", render: (_, m) => <b>{fmtMoney(m.net_profit)}</b> },
               { title: "Margin %", align: "right", render: (_, m) => pct(m.operating_margin_pct) },
               { title: "Bills left out", align: "right", dataIndex: "incomplete_bills" }]}
@@ -598,6 +605,7 @@ export function ProfitLossPage() {
               { key: "ns", title: "Net sales", kind: "money", value: (m) => m.net_sales }, { key: "ks", title: "Known-cost sales", kind: "money", value: (m) => m.known_net_sales },
               { key: "c", title: "Cost", kind: "money", value: (m) => m.known_cost }, { key: "gp", title: "Gross profit", kind: "money", value: (m) => m.gross_profit },
               { key: "gm", title: "GP %", kind: "number", value: (m) => m.gross_margin_pct }, { key: "e", title: "Expenses", kind: "money", value: (m) => m.expenses },
+              { key: "sc", title: "Scheme costs", kind: "money", value: (m) => m.scheme_costs },
               { key: "np", title: "Net profit", kind: "money", value: (m) => m.net_profit }, { key: "om", title: "Margin %", kind: "number", value: (m) => m.operating_margin_pct },
               { key: "ib", title: "Bills left out", kind: "int", value: (m) => m.incomplete_bills }]} />
           <Section<PLCategory> title="Gross profit by category (known-cost bills)" name="PL by category" range={range} rowKey="category" rows={d.by_category}

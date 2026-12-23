@@ -14,6 +14,7 @@ import { couponLabel } from "@/features/coupons/couponRules";
 import { newIdempotencyKey } from "@/features/inventory/api";
 import { WhatsAppBillAction } from "@/features/whatsapp/WhatsAppBillAction";
 import { fetchSellable, useCancelPreview, useCancelSale, useEditPreview, useEditSale, useSale, useSaleContext, type EditDraft, type SaleDetail, type SaleLine, type SellablePiece } from "./api";
+import { schemeEditNote } from "../schemes/schemeRules";
 import { MONEY_MODES, PAYOUT_MODES, defaultDueDate, dueDateProblem, editRefundProblems, formatPaise, paise, type PaymentRow } from "./saleRules";
 import { DeliveryTag, fmtDate, fmtMoney, PaymentTag, StatusTag } from "./SalesListPage";
 import { CollectPaymentModal, DeliverModal, printCollectionReceipt } from "./CollectPaymentModal";
@@ -134,7 +135,7 @@ export function SaleViewPage() {
             { title: "Rate/g (purity pts)", align: "right", render: (_v, l) => (l.line_rate ? <div>{fmtMoney(l.line_rate)}{l.silver_rate && <div style={{ fontSize: 11, color: "#94a3b8" }}>at ₹{fmtMoney(l.silver_rate)}{l.pricing_purity ? ` · ${Number(l.pricing_purity)} pts` : ""}</div>}</div> : "—") },
             { title: "Sale MC", align: "right", render: (_v, l) => (l.pricing === "calculated" ? fmtMoney(l.mc_value) : "—") },
             { title: "Sale Value", align: "right", render: (_v, l) => <div>{fmtMoney(l.sale_value)}<div style={{ fontSize: 11, color: "#94a3b8" }}>{l.pricing === "fixed" ? "Fixed price" : "Calculated"}</div></div> },
-            { title: "Discount", align: "right", render: (_v, l) => (Number(l.discount_amount) ? <div>{fmtMoney(l.discount_amount)}<div style={{ fontSize: 11, color: "#94a3b8" }}>{l.discount_type === "bill" ? "Share of bill discount" : "Line discount"}</div></div> : "—") },
+            { title: "Discount", align: "right", render: (_v, l) => (Number(l.discount_amount) ? <div>{fmtMoney(l.discount_amount)}<div style={{ fontSize: 11, color: "#94a3b8" }}>{l.discount_type === "bill" ? "Share of bill discount" : l.discount_type === "scheme" ? "Scheme waiver" : "Line discount"}</div></div> : "—") },
             { title: s.order_id ? "Amount (taxable)" : "Amount", align: "right", render: (_v, l) => fmtMoney(l.line_value) },
             ...(s.order_id ? [{ title: "Final price (incl. GST)", align: "right" as const, render: (_v: unknown, l: SaleLine) => fmtMoney(l.order_price) }] : []),
             ...(s.cost_visible ? [
@@ -208,7 +209,7 @@ export function SaleViewPage() {
           <Card size="small" title="Totals">
             <Descriptions size="small" column={1} bordered>
               <Descriptions.Item label="Subtotal">₹{fmtMoney(s.subtotal)}</Descriptions.Item>
-              {Number(s.line_discount) > 0 && <Descriptions.Item label={coupon ? couponLabel(coupon.code) : "Line discounts"}>− ₹{fmtMoney(s.line_discount)}</Descriptions.Item>}
+              {Number(s.line_discount) > 0 && <Descriptions.Item label={coupon ? couponLabel(coupon.code) : s.scheme && Number(s.scheme.waiver) > 0 ? (Number(s.scheme.waiver) === Number(s.line_discount) ? "Scheme waiver" : "Scheme waiver + line discounts") : "Line discounts"}>− ₹{fmtMoney(s.line_discount)}</Descriptions.Item>}
               {Number(s.bill_discount) !== 0 && <Descriptions.Item label={s.discount_mode === "final" ? `Discount (Final Amount ₹${fmtMoney(s.final_amount)})` : `Bill discount${s.discount_pct ? ` ${s.discount_pct}%` : ""}`}>− ₹{fmtMoney(s.bill_discount)}</Descriptions.Item>}
               <Descriptions.Item label="Taxable value">₹{fmtMoney(s.taxable_value)}</Descriptions.Item>
               {s.supply === "inter"
@@ -222,6 +223,11 @@ export function SaleViewPage() {
               <Descriptions.Item label={<b>Net Payable</b>}><b>₹{fmtMoney(s.net_payable)}</b></Descriptions.Item>
               {Number(s.exchange_excess) > 0 && <Descriptions.Item label={s.excess_settlement === "cash" ? `Exchange excess (paid out, ${s.excess_payout_mode})` : "Exchange excess (credited)"}>₹{fmtMoney(s.exchange_excess)}</Descriptions.Item>}
               {Number(s.order_advance) > 0 && <Descriptions.Item label={`Less: Advance (${s.order_no})`}>− ₹{fmtMoney(s.order_advance)}</Descriptions.Item>}
+              {s.scheme && Number(s.scheme_paid) > 0 && <Descriptions.Item label={`Less: Savings scheme (${s.scheme.disb_no})`}>
+                − ₹{fmtMoney(s.scheme_paid!)}{s.scheme.grams && <> · {s.scheme.grams} g{s.scheme.rate ? ` at ₹${fmtMoney(s.scheme.rate)}/g` : ""}</>}
+                {Number(s.scheme.waiver) > 0 && <> · waiver ₹{fmtMoney(s.scheme.waiver)} on {s.scheme.covered_grams} fine g</>}
+                {" · "}<a href={`/schemes/chits/${s.scheme.chit_id}`}>{s.scheme.chit_no}</a>{s.scheme.reversed && <Tag style={{ marginLeft: 6 }}>Returned</Tag>}
+              </Descriptions.Item>}
               <Descriptions.Item label="Paid">₹{fmtMoney(s.amount_paid)}</Descriptions.Item>
               {Number(s.credit_used) > 0 && <Descriptions.Item label="Customer credit used">₹{fmtMoney(s.credit_used)}</Descriptions.Item>}
               {Number(s.dealer_settled) > 0 && <Descriptions.Item label="Settled by Dealer Transactions">₹{fmtMoney(s.dealer_settled)}</Descriptions.Item>}
@@ -312,6 +318,7 @@ function CancelDialog({ sale, onClose }: { sale: SaleDetail; onClose: () => void
           {p.any_delivered && <Checkbox checked={itemsBack} onChange={(e) => setItemsBack(e.target.checked)}>Every delivered item is physically back in the shop</Checkbox>}
           {hasExchange && <div><Checkbox checked={silverBack} onChange={(e) => setSilverBack(e.target.checked)}>The old silver taken in ({p.exchange.length} row(s)) is returned to the party</Checkbox></div>}
           {paidOut > 0 && <div><Checkbox checked={payoutBack} onChange={(e) => setPayoutBack(e.target.checked)}>The ₹{fmtMoney(p.excess_paid_out)} paid out for the exchange excess ({p.excess_payout_mode}) is paid back to the shop</Checkbox></div>}
+          {Number(p.scheme_returned) > 0 && <Alert style={{ marginTop: 8 }} type="info" showIcon message={`Savings scheme: ₹${fmtMoney(p.scheme_returned!)} goes back to its disbursement exactly (grams, waiver and rounding as stored). It is not refunded as money.`} />}
           {p.needs_settlement && (
             <div style={{ marginTop: 12 }}>
               <b>Money paid{Number(sale.order_advance) > 0 ? ", with the order's advance" : ""}: ₹{fmtMoney(p.money_paid)}</b> ({p.paid_by_mode.map((m) => `${m.mode} ₹${fmtMoney(m.amount)}`).join(", ")})
@@ -540,7 +547,7 @@ function EditDialog({ sale, onClose }: { sale: SaleDetail; onClose: () => void }
 
       {!sale.order_id && <div style={{ marginTop: 12 }}>
         <b>Discount: </b>
-        {lineBill ? <Typography.Text type="secondary">line discounts — each remaining line keeps its discount.</Typography.Text> : (
+        {lineBill ? <Typography.Text type="secondary">line discounts — each remaining line keeps its discount{sale.scheme && Number(sale.scheme.waiver) > 0 ? "; the scheme waiver is worked out again (an added item with 0 discount can be covered)" : ""}.</Typography.Text> : (
           <Space wrap>
             <Select style={{ width: 150 }} value={mode} onChange={(v) => { setMode(v); setRefunds([]); setSettlement(null); }}
               options={[{ value: "none", label: "No discount" }, { value: "percent", label: "Bill %" }, { value: "final", label: "Final Amount" }]} />
@@ -561,11 +568,14 @@ function EditDialog({ sale, onClose }: { sale: SaleDetail; onClose: () => void }
           {row("Bill Total", p.old_bill_total, p.bill_total)}
           {row("Net Payable", p.old_net_payable, p.net_payable)}
           {Number(sale.order_advance) > 0 && row("Advance used", sale.order_advance ?? null, p.order_advance)}
+          {p.scheme_paid != null && row("Savings scheme", p.scheme_before ?? null, p.scheme_paid)}
           {row("Due", p.old_amount_due, p.amount_due)}
           {Number(p.exchange_excess) > 0 && row("Exchange excess", sale.exchange_excess, p.exchange_excess)}
         </Descriptions>
       )}
 
+      {p && !p.error && schemeEditNote(p) && <Alert style={{ marginTop: 8 }} type="info" showIcon message={schemeEditNote(p)}
+        description="The scheme use is returned exactly and applied again to the edited bill: never more than before, grams at the bill's own rate. A higher bill is paid in money; the scheme part is never refunded as money or kept as customer credit." />}
       {p && !p.error && Number(p.credit_returned) > 0 && <Alert style={{ marginTop: 8 }} type="info" showIcon message={`₹${fmtMoney(p.credit_returned)} of customer credit used on this bill goes back to the customer's credit.`} />}
       {p && !p.error && Number(p.extra_payout) > 0 && <Alert style={{ marginTop: 8 }} type="info" showIcon message={`The exchange excess was paid out (${p.excess_payout_mode}): pay out ₹${fmtMoney(p.extra_payout)} more now.`} />}
       {p && !p.error && Number(p.exchange_excess) > 0 && p.excess_settlement === "credit" && Number(sale.exchange_excess) > 0 && <Alert style={{ marginTop: 8 }} type="info" showIcon message={`The exchange excess stays as the ${sale.party_type}'s credit: ₹${fmtMoney(p.exchange_excess)}.`} />}

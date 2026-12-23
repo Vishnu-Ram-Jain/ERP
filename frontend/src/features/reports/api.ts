@@ -62,10 +62,13 @@ export interface ProfitLoss {
   expenses_by_category: { category: string; amount: string }[]; net_profit: string; is_complete: boolean; warning: string;
   own_product_takebacks: number; own_product_takeback_value: string; notes: string[];
   gross_sales: string; discount: string; operating_margin_pct: string | null; by_month: PLMonth[]; by_category: PLCategory[];
+  /** Savings Scheme (P7): each part apart; their total is taken from the net profit. */
+  scheme_benefits: string; scheme_rate_difference: string; scheme_rounding: string; scheme_costs: string;
 }
 export interface PLMonth {
   month: string; net_sales: string; known_net_sales: string; known_cost: string; gross_profit: string; expenses: string;
   net_profit: string; gross_margin_pct: string | null; operating_margin_pct: string | null; incomplete_bills: number;
+  scheme_costs: string;
 }
 export interface PLCategory { category: string; items: number; value: string; cost: string; gross_profit: string; margin_pct: string | null }
 
@@ -198,10 +201,13 @@ export interface EmployeeSalesReport { period: Period; rows: EmployeeSalesRow[];
 
 export type ReportName = "sales" | "purchases" | "dealer-ledger" | "expenses" | "profit-loss" | "day-book" |
   "customer-outstanding" | "customer-outstanding/bills" | "customer-outstanding/credits" | "dealer-outstanding" | "stock" | "old-silver" | "shop-metal" |
-  "employee-sales" | "sales/bills" | "purchases/rows" | "purchases/returns" | "dealer-ledger/statement";
+  "employee-sales" | "sales/bills" | "purchases/rows" | "purchases/returns" | "dealer-ledger/statement" |
+  "scheme/collections" | "scheme/chits" | "scheme/closures" | "scheme/disbursements" | "scheme/unused" | "scheme/gifts" |
+  "scheme/employees" | "scheme/liability";
 
 /** Reports of the current position: no period. */
-const CURRENT: ReportName[] = ["customer-outstanding", "customer-outstanding/bills", "customer-outstanding/credits", "dealer-outstanding", "stock"];
+const CURRENT: ReportName[] = ["customer-outstanding", "customer-outstanding/bills", "customer-outstanding/credits", "dealer-outstanding", "stock",
+  "scheme/chits", "scheme/unused", "scheme/liability"];
 
 export type ReportParams = Record<string, string | number | boolean | undefined | null>;
 

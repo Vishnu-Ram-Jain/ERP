@@ -195,6 +195,10 @@ export interface SaleDetail {
   order_id?: number | null;
   order_no?: string;
   order_advance?: string;
+  /** Savings Scheme (Batch C): paid from a disbursement (mode "Chit", never money). */
+  scheme_paid?: string;
+  scheme?: SchemeOnBill | null;
+  scheme_ref?: string;
   /** A Repair order's bill: the Amount Charged (taxable), and what was repaired. It has no lines. */
   repair_charge?: string | null;
   repair_summary?: string;
@@ -241,6 +245,10 @@ export interface SaleRow {
   order_id?: number | null;
   order_no?: string;
   order_advance?: string;
+  /** Savings Scheme (Batch C): paid from a disbursement (mode "Chit", never money). */
+  scheme_paid?: string;
+  scheme?: SchemeOnBill | null;
+  scheme_ref?: string;
   /** A Repair order's bill: the Amount Charged (taxable), and what was repaired. It has no lines. */
   repair_charge?: string | null;
   repair_summary?: string;
@@ -469,6 +477,8 @@ export interface CancelPreview {
   pieces: { product_id: number; tag_number: string; item_name: string; delivered: boolean; delivered_at: string | null }[];
   any_delivered: boolean;
   money_paid: string;
+  /** Savings scheme value the cancellation returns to its disbursement (not money). */
+  scheme_returned?: string;
   paid_by_mode: { mode: string; amount: string }[];
   credit_used: string;
   exchange_excess: string;
@@ -513,6 +523,10 @@ export interface EditPreview {
   order_advance?: string;
   /** ERP-DEV-074: every line after the edit (its discount share and value). */
   lines?: { product_id: number; tag_number: string; sale_value: string; discount_amount: string; line_value: string; added: boolean }[];
+  /** Savings scheme reapplied by the edit (owner 2026-12-23); absent when the bill has none or only details change. */
+  scheme_disb_no?: string; scheme_before?: string | null; scheme_paid?: string | null; scheme_returned?: string | null;
+  scheme_waiver_before?: string | null; scheme_waiver?: string | null; scheme_rate?: string | null;
+  scheme_grams_before?: string | null; scheme_grams?: string | null;
 }
 
 export interface EditAddLine { product_id: number; delivered: boolean; discount_type?: "pct" | "amount" | null; discount_value?: string | null }
@@ -663,6 +677,10 @@ export interface Invoice {
   delivery_status: string;
   order_no?: string;
   order_advance?: string;
+  /** Savings Scheme (Batch C): paid from a disbursement (mode "Chit", never money). */
+  scheme_paid?: string;
+  scheme?: SchemeOnBill | null;
+  scheme_ref?: string;
   /** A Repair order's bill: the Amount Charged (taxable), and what was repaired. It has no lines. */
   repair_charge?: string | null;
   repair_summary?: string;
@@ -741,4 +759,10 @@ export function useSaleContext(billDate: string) {
     queryKey: ["sale-context", billDate],
     queryFn: async () => (await api.get<SaleContext>("/sales/context", { params: { bill_date: billDate } })).data,
   });
+}
+
+/** The savings scheme use of a bill, as stored (backend SchemeOnBill). */
+export interface SchemeOnBill {
+  disbursement_id: number; disb_no: string; chit_id: number; chit_no: string; adjustment_type: string; amount: string;
+  waiver: string; covered_grams: string; grams: string | null; rate: string | null; rounding: string; reversed: boolean;
 }

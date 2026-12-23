@@ -14,6 +14,8 @@ import { useDealerPicker } from "@/features/dealerTransactions/api";
 import { newIdempotencyKey } from "@/features/inventory/api";
 import { paise, type PaymentRow } from "@/features/sales/saleRules";
 import { fmtDate, fmtMoney } from "@/features/sales/SalesListPage";
+import { useOpenDisbursements, useSchemeTransfer } from "@/features/schemes/api";
+import { disbLeft } from "@/features/schemes/ChitEntry";
 import { useOrder, useOrderWrite, type Acquisition, type OrderDetail, type OrderItem, type OrderPiece } from "./api";
 import { cleanRows, MoneyRows, OrderStatusTag, OrderTypeTag, useOrderWorkflow } from "./OrderParts";
 import { dueText, moneyRowProblems } from "./orderRules";
@@ -21,6 +23,7 @@ import { dueText, moneyRowProblems } from "./orderRules";
 const when = (v: string | null) => (v ? dayjs(v).format("DD-MM-YYYY HH:mm") : "—");
 const rs = (v: string | number | null | undefined) => `₹${fmtMoney(v ?? 0)}`;
 const EVENT: Record<string, string> = {
+  scheme_transfer: "Savings scheme transferred", scheme_returned: "Savings scheme transfer returned",
   created: "Order taken", updated: "Order changed", started: "Processing started", advance: "Advance received", linked: "Piece in stock reserved",
   tagged: "Pieces tagged", released: "Piece released", tagging_undone: "Tagging undone", cancelled: "Order cancelled", photo: "Photo added",
   delivered: "Delivered", bill_cancelled: "Sale bill cancelled",
@@ -29,7 +32,7 @@ const CHANGED: Record<string, string> = { delivery_date: "Delivery date", employ
 const SOURCE: Record<OrderPiece["source"], string> = { order: "Bought for this order", purchase: "From a purchase", stock: "From stock" };
 const PIECE_STATUS = { reserved: ["Reserved", "green"], consumed: ["Delivered", "default"], released: ["Released", "orange"] } as const;
 
-type Dialog = { kind: "start" | "advance" | "cancel" } | { kind: "release"; piece: OrderPiece } | { kind: "undo"; acq: Acquisition };
+type Dialog = { kind: "start" | "advance" | "cancel" | "scheme" } | { kind: "return"; entryId: number; amount: string; reference: string } | { kind: "release"; piece: OrderPiece } | { kind: "undo"; acq: Acquisition };
 
 export function OrderViewPage() {
   const { id } = useParams();
@@ -69,6 +72,7 @@ export function OrderViewPage() {
           <BackButton fallback="/products/orders" />
           <Button icon={<PrinterOutlined />} onClick={() => window.open(`/products/orders/${o.id}/print`, "_blank")}>Print Receipt</Button>
           {edit && <Button icon={<WalletOutlined />} onClick={() => setDialog({ kind: "advance" })}>Add Advance</Button>}
+          {edit && o.order_type !== "repair" && can("scheme:read") && <Button icon={<WalletOutlined />} onClick={() => setDialog({ kind: "scheme" })}>Transfer from Scheme</Button>}
           {edit && <Button icon={<EditOutlined />} onClick={() => navigate(`/products/orders/${o.id}/edit`)}>Edit</Button>}
           {open && can("order:cancel") && <Button danger icon={<CloseCircleOutlined />} onClick={() => setDialog({ kind: "cancel" })}>Cancel Order</Button>}
           {next.key !== "view" && (
@@ -137,6 +141,7 @@ export function OrderViewPage() {
               {Number(o.advance_refunded) > 0 && <Descriptions.Item label="Refunded">{rs(o.advance_refunded)}</Descriptions.Item>}
               {Number(o.advance_credited) > 0 && <Descriptions.Item label="Kept as customer credit">{rs(o.advance_credited)}</Descriptions.Item>}
               <Descriptions.Item label={<b>Advance held</b>}><b>{rs(o.advance_held)}</b></Descriptions.Item>
+              {Number(o.scheme_held) > 0 && <Descriptions.Item label="of which savings scheme">{rs(o.scheme_held!)}</Descriptions.Item>}
               {open && <Descriptions.Item label={<b>Balance (estimate)</b>}><b>{rs(o.balance)}</b></Descriptions.Item>}
               {o.bill?.status === "active" && Number(o.bill.amount_due) > 0 && <Descriptions.Item label="Due on the bill">{rs(o.bill.amount_due)}</Descriptions.Item>}
             </Descriptions>
@@ -144,7 +149,8 @@ export function OrderViewPage() {
               {o.payments.map((p) => (
                 <div key={p.id} style={{ display: "flex", justifyContent: "space-between", padding: "3px 0", borderBottom: "1px solid #f1f5f9" }}>
                   <span>{fmtDate(p.date)} · {p.mode}{p.reference ? ` (${p.reference})` : ""}{p.kind === "refund" && <Tag color="orange" style={{ marginLeft: 6 }}>Refund</Tag>}</span>
-                  <span>{p.kind === "refund" ? "− " : ""}{rs(p.amount)} {p.receipt_no && <Tooltip title={`Print receipt ${p.receipt_no}`}>
+                  <span>{p.kind === "refund" ? "− " : ""}{rs(p.amount)} {edit && p.returnable && p.disbursement_entry_id && <Button size="small" type="link"
+                    onClick={() => setDialog({ kind: "return", entryId: p.disbursement_entry_id!, amount: p.amount, reference: p.reference })}>Return</Button>}{p.receipt_no && <Tooltip title={`Print receipt ${p.receipt_no}`}>
                     <Button size="small" type="text" aria-label={`Print receipt ${p.receipt_no}`} icon={<PrinterOutlined />} onClick={() => window.open(`/products/orders/${o.id}/print?event=${p.event_no}`, "_blank")} /></Tooltip>}</span>
                 </div>
               ))}
@@ -157,6 +163,8 @@ export function OrderViewPage() {
       {dialog?.kind === "start" && <StartDialog order={o} onClose={() => setDialog(null)} />}
       {dialog?.kind === "advance" && <AdvanceDialog order={o} onClose={() => setDialog(null)} />}
       {dialog?.kind === "cancel" && <CancelOrderDialog order={o} onClose={() => setDialog(null)} />}
+      {dialog?.kind === "scheme" && <SchemeTransferDialog order={o} onClose={() => setDialog(null)} />}
+      {dialog?.kind === "return" && <SchemeReturnDialog order={o} entryId={dialog.entryId} amount={dialog.amount} reference={dialog.reference} onClose={() => setDialog(null)} />}
       {dialog?.kind === "release" && <ReasonDialog title={`Release ${dialog.piece.tag_number}?`} okText="Release" path={`/${o.id}/release`} body={{ product_id: dialog.piece.product_id }}
         done={`${dialog.piece.tag_number} released`} onClose={() => setDialog(null)}>
         The piece stays in stock with its Tag Number and can be sold to anyone. This order then needs another piece in its place.
@@ -272,7 +280,8 @@ function AdvanceDialog({ order: o, onClose }: { order: OrderDetail; onClose: () 
 /** Cancel before delivery: the whole advance goes back to the customer, as money or as credit. */
 function CancelOrderDialog({ order: o, onClose }: { order: OrderDetail; onClose: () => void }) {
   const { run, busy } = useRun(onClose);
-  const held = paise(o.advance_held);
+  const scheme = paise(o.scheme_held ?? "0");
+  const held = paise(o.advance_held) - scheme;          // money only: a scheme transfer goes back to its disbursement
   const [reason, setReason] = useState("");
   const [how, setHow] = useState<"refund" | "credit" | null>(null);
   const [rows, setRows] = useState<PaymentRow[]>(() => o.advance_by_mode.map((m) => ({ ...m, reference: "" })));
@@ -287,13 +296,77 @@ function CancelOrderDialog({ order: o, onClose }: { order: OrderDetail; onClose:
       onOk={() => run(`/${o.id}/cancel`, { reason: reason.trim(), settlement: held > 0 ? how : null, refunds: how === "refund" ? cleanRows(rows) : [] }, `Order ${o.order_no} cancelled`)}>
       {tagged.length > 0 && <p>Its {tagged.length} tagged piece(s) ({tagged.map((p) => p.tag_number).join(", ")}) stay in stock with their Tag Numbers and cost, and can be sold to anyone.</p>}
       {held > 0 && <>
-        <b>Advance to give back: {rs(o.advance_held)}</b>
+        <b>Advance money to give back: {rs(held)}</b>
         <div><Radio.Group value={how} onChange={(e) => setHow(e.target.value)}><Radio value="refund">Refund it now</Radio><Radio value="credit">Keep it as the customer's credit</Radio></Radio.Group></div>
         {how === "refund" && <div style={{ marginTop: 8 }}><MoneyRows rows={rows} onChange={setRows} fill={held} /></div>}
       </>}
       <Input.TextArea style={{ marginTop: 12 }} rows={2} maxLength={255} placeholder="Reason (required, min 5 characters)" value={reason} onChange={(e) => setReason(e.target.value)} />
+      {scheme > 0 && <Alert style={{ marginTop: 8 }} type="info" showIcon message={`The savings scheme transfer of ${rs(scheme)} goes back to its disbursement exactly. It is not refunded as money.`} />}
       {problems.map((p) => <div key={p} style={{ color: "#b45309", fontSize: 12, marginTop: 4 }}>{p}</div>)}
       <div style={{ fontSize: 12, color: "#64748b", marginTop: 6 }}>This cannot be undone.</div>
+    </Modal>
+  );
+}
+
+/** Savings Scheme (Batch C): move value from the customer's disbursement to this New order as advance (not money). */
+function SchemeTransferDialog({ order: o, onClose }: { order: OrderDetail; onClose: () => void }) {
+  const { message } = App.useApp();
+  const options = useOpenDisbursements(o.customer_id);
+  const transfer = useSchemeTransfer();
+  const key = useRef(newIdempotencyKey());
+  const [disb, setDisb] = useState<number | null>(null);
+  const [amount, setAmount] = useState("");
+  const d = options.data?.find((x) => x.id === disb);
+  const max = d ? paise(d.basis === "WEIGHT" ? d.value_today ?? "0" : d.available_inr ?? "0") : 0;
+  const typed = paise(amount);
+  const problem = !d ? "Choose the disbursement." : !(typed > 0) ? "Enter the amount to transfer." : typed > max ? `At most ${rs(max)}.` : null;
+  async function save() {
+    try {
+      await transfer.mutateAsync({ path: `/disbursements/${disb}/transfer`, body: { order_id: o.id, amount }, key: key.current });
+      message.success(`${rs(typed)} transferred to ${o.order_no} from ${d!.disb_no}`);
+      onClose();
+    } catch (e) {
+      if ((e as { response?: unknown }).response) key.current = newIdempotencyKey();
+      message.error(errorMessage(e), 6);
+    }
+  }
+  return (
+    <Modal open title={`Transfer from a savings scheme to ${o.order_no}`} onCancel={onClose} okText="Transfer" confirmLoading={transfer.isPending}
+      okButtonProps={{ disabled: Boolean(problem) }} onOk={save} width={600}>
+      {options.data && !options.data.length && <Alert type="info" showIcon message={`${o.customer_name} has no closed scheme with value left.`} />}
+      <Select style={{ width: "100%", marginBottom: 8 }} placeholder="Disbursement" value={disb ?? undefined} loading={options.isLoading}
+        options={(options.data ?? []).map((x) => ({ value: x.id, label: `${x.disb_no} · ${x.chit_no} · ${disbLeft(x)}` }))}
+        onChange={(v: number) => { setDisb(v); const x = options.data?.find((y) => y.id === v); setAmount(x ? (x.basis === "WEIGHT" ? x.value_today ?? "" : x.available_inr ?? "") : ""); }} />
+      <Input prefix="₹" value={amount} onChange={(e) => setAmount(e.target.value)} aria-label="Transfer amount" />
+      <div style={{ fontSize: 12, color: "#64748b", marginTop: 6 }}>
+        It joins the advance as mode "Chit" (not money: not in the Day Book). {d?.basis === "WEIGHT" && "Grams are valued at today's 99.9 rate. "}
+        No wastage or making-charge waiver applies to an order. It can be returned while the order is open; cancelling the order returns it too.
+      </div>
+      {problem && d && <div style={{ color: "#b45309", fontSize: 12, marginTop: 4 }}>{problem}</div>}
+    </Modal>
+  );
+}
+
+function SchemeReturnDialog({ order: o, entryId, amount, reference, onClose }: { order: OrderDetail; entryId: number; amount: string; reference: string; onClose: () => void }) {
+  const { message } = App.useApp();
+  const transfer = useSchemeTransfer();
+  const key = useRef(newIdempotencyKey());
+  const [reason, setReason] = useState("");
+  async function save() {
+    try {
+      await transfer.mutateAsync({ path: `/transfers/${entryId}/return`, body: { reason: reason.trim() }, key: key.current });
+      message.success(`${rs(paise(amount))} returned to ${reference}`);
+      onClose();
+    } catch (e) {
+      if ((e as { response?: unknown }).response) key.current = newIdempotencyKey();
+      message.error(errorMessage(e), 6);
+    }
+  }
+  return (
+    <Modal open title={`Return ${rs(paise(amount))} to ${reference}?`} onCancel={onClose} okText="Return" confirmLoading={transfer.isPending}
+      okButtonProps={{ danger: true, disabled: reason.trim().length < 5 }} onOk={save}>
+      <p>The transfer goes back to its disbursement exactly (the same grams for a Weight scheme), and the advance of {o.order_no} drops by the same amount.</p>
+      <Input.TextArea rows={2} maxLength={255} placeholder="Reason (required, min 5 characters)" value={reason} onChange={(e) => setReason(e.target.value)} />
     </Modal>
   );
 }
