@@ -279,7 +279,7 @@ export function AddSalePage() {
             : await create.mutateAsync({ payload: payload(), key: keyRef.current });
           message.success(`Bill ${r.bill_no} saved${r.replayed ? " (already saved earlier)" : ""}`);
           if (print) window.open(`/sales/${r.id}/print`, "_blank");
-          navigate(`/sales/${r.id}`);
+          navigate(`/sales/${r.id}?whatsapp=1`);
         } catch (e) {
           message.error(errorMessage(e));
         }

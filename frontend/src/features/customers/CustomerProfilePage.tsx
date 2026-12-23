@@ -19,6 +19,7 @@ import { BRAND } from "@/theme";
 import { useCustomer } from "./api";
 import { CustomerOrdersTab } from "@/features/orders/CustomerOrdersTab";
 import { CustomerBalanceTab, CustomerSalesTab } from "@/features/sales/CustomerSalesTabs";
+import { CustomerWhatsAppTab } from "@/features/whatsapp/CustomerWhatsAppTab";
 
 const d = (v: string | null) => (v ? dayjs(v).format("DD MMM YYYY") : "—");
 const inr = (v: string | null) => (v == null ? "—" : `₹${Number(v).toLocaleString("en-IN")}`);
@@ -131,6 +132,7 @@ export function CustomerProfilePage() {
             { key: "overview", label: "Overview", children: overview },
             { key: "financials", label: "Financials", children: financials },
             { key: "referrals", label: "Referrals", children: referrals },
+            { key: "whatsapp", label: "WhatsApp", children: <CustomerWhatsAppTab customerId={c.id} /> },
             ...(can("sale:read") ? [{ key: "sales", label: "Sales", children: <CustomerSalesTab customerId={c.id} /> }] : []),
             { key: "balance", label: "Balance History", children: <CustomerBalanceTab customerId={c.id} /> },
             ...(can("order:read") ? [{ key: "orders", label: "Orders", children: <CustomerOrdersTab customerId={c.id} /> }] : []),

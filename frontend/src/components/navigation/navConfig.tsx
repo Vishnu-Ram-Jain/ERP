@@ -149,6 +149,7 @@ export const NAV: NavModule[] = [
           { path: "/sales/pending-payments", label: "Pending Payments", perms: ["sale:read"] },
           { path: "/products/orders", label: "Product Orders", perms: ["order:read"] },
           { path: "/sales/old-silver-process", label: "Old Silver Process", perms: ["old_silver:read", "old_silver:process"] },
+          { path: "/sales/whatsapp-history", label: "WhatsApp History", perms: ["whatsapp_history:read"] },
         ],
       },
     ],
@@ -241,6 +242,9 @@ export const NAV: NavModule[] = [
         { path: "/settings/tag-print", label: "Tag Print Configuration", perms: ["tag_print_settings:manage"] },
         { path: "/settings/tag-print-approval", label: "Tag Print Approval", perms: ["tag_print_physical:confirm", "tag_print_physical:accept"], requires: ["tag_print_settings:manage"] },
         { path: "/settings/coupon-code", label: "Coupon Code Configuration", perms: ["coupon_settings:manage", "print_settings:manage"] },
+      ] },
+      { title: "Messaging", items: [
+        { path: "/settings/whatsapp", label: "WhatsApp Integration", perms: ["whatsapp_settings:manage"] },
       ] },
     ],
   },

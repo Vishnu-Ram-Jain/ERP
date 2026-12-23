@@ -91,7 +91,10 @@ def test_upgrade_maps_the_order_types_and_downgrade_is_guarded():
         con.close()
 
         alembic(db, "upgrade", "head")
-        assert alembic(db, "heads").stdout.count("(head)") == 1 and THIS in alembic(db, "current").stdout
+        # One head, and the database reaches it. Since 2026-12-22 the head follows this revision (WhatsApp
+        # e5a2c8f1d7b3), so the check names whatever the head is, as test_product_orders_migration does.
+        head, = alembic(db, "heads").stdout.split("\n")[0].split()[:1]
+        assert alembic(db, "heads").stdout.count("(head)") == 1 and head in alembic(db, "current").stdout
         con = sqlite3.connect(db)
         assert [r[1] for r in _order_types(con)] == ["Purchases", "Product Orders", "Approval", "Repairs", "Exchange", "Return"]
         assert con.execute("SELECT COUNT(*) FROM taxes WHERE purpose LIKE 'Repair%'").fetchone() == (3,)

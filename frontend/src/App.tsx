@@ -3,6 +3,7 @@ import { Navigate, Route, Routes } from "react-router-dom";
 import { AppLayout } from "@/components/AppLayout";
 import { ProtectedRoute } from "@/components/ProtectedRoute";
 import { LoginPage } from "@/features/auth/LoginPage";
+import { InvoiceRenderPage } from "@/features/whatsapp/InvoiceRenderPage";
 import { DashboardPage } from "@/features/dashboard/DashboardPage";
 import { ComingSoonPage } from "@/components/ComingSoonPage";
 import { PageLoading } from "@/components/PageLoading";
@@ -88,12 +89,16 @@ const CouponReportPage = page(() => import("@/features/coupons/CouponReportPages
 const CouponRedemptionsPage = page(() => import("@/features/coupons/CouponReportPages"), "CouponRedemptionsPage");
 const CouponPrintPage = page(() => import("@/features/coupons/CouponPrintPage"), "CouponPrintPage");
 const CouponSettingsPage = page(() => import("@/features/coupons/CouponSettingsPage"), "CouponSettingsPage");
+const WhatsAppSettingsPage = page(() => import("@/features/whatsapp/WhatsAppSettingsPage"), "WhatsAppSettingsPage");
+const WhatsAppHistoryPage = page(() => import("@/features/whatsapp/WhatsAppHistoryPage"), "WhatsAppHistoryPage");
 
 export default function App() {
   return (
     <Suspense fallback={<PageLoading />}>
     <Routes>
       <Route path="/login" element={<LoginPage />} />
+      {/* WhatsApp: printed to a PDF by the server (ticket only, no sign-in). */}
+      <Route path="/render/invoice" element={<InvoiceRenderPage />} />
       <Route element={<ProtectedRoute />}>
         {/* The printable invoice: no menu, sized for A4 / A5. */}
         <Route path="/sales/:id/print" element={<SalePrintPage />} />
@@ -160,6 +165,7 @@ export default function App() {
           <Route path="/reports/old-silver" element={<OldSilverRegisterPage />} />
           <Route path="/reports/shop-metal" element={<ShopMetalReportPage />} />
           <Route path="/reports/employee-sales" element={<EmployeeSalesPage />} />
+          <Route path="/sales/whatsapp-history" element={<WhatsAppHistoryPage />} />
           <Route path="/sales/:id" element={<SaleViewPage />} />
           <Route path="/utility/coupons" element={<CouponLotsPage />} />
           <Route path="/utility/coupons/lots/:id" element={<CouponLotPage />} />
@@ -167,6 +173,7 @@ export default function App() {
           <Route path="/utility/coupons/report" element={<CouponReportPage />} />
           <Route path="/utility/coupons/redemptions" element={<CouponRedemptionsPage />} />
           <Route path="/settings/coupon-code" element={<CouponSettingsPage />} />
+          <Route path="/settings/whatsapp" element={<WhatsAppSettingsPage />} />
           <Route path="/settings/bill-print" element={<BillPrintSettingsPage />} />
           <Route path="/settings/return-print" element={<ReturnPrintSettingsPage />} />
           <Route path="/settings/tag-print" element={<TagPrintConfigPage />} />

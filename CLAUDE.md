@@ -28,7 +28,7 @@ ERP ("Zinger"). It is used by the shop Admin and employees only; there is no cus
 are grams. Built: auth and RBAC, employees, customers, dealers, product master data, daily silver rates, dealer purchases
 with settlement rules and a dealer ledger, receipt-based tagging, audited inventory editing, Dealer Transactions, Sales
 (bills, invoices, edit, cancellation, collections, exchange, customer ledger) and a dashboard. Purchase Return and the Dealer Details
-Transactions tab (dealer ledger history) were released to the integration branch on 2026-12-17 (PR #27). Old Silver Process, Melting and Shop Metal Stock (ERP-DEV-087) were released to the integration branch on 2026-12-17. Reporting and Expenses Phase 1 was released on 2026-12-19; Reporting Phase 2 (ERP-DEV-089–091) on 2026-12-21 (PR #32). Tag Printing (PR #33, 2026-12-21) is in the code but not released to the shop. Product Orders (ERP-DEV-093), payment receipts and dealer vouchers were released on 2026-12-22 (PR #36; master PR #37). Coupon Code (ERP-DEV-094) was merged into the integration branch (PR #35, `a7b0121`) and the integration branch into `master` (PR #41, `7ccbdc1`). Coupon Code and ERP-DEV-095 (screen enhancements, Non-Tag Entry Purchase Value, Repair orders, Tray Number, migration `c4e7a1d9b2f6`) were released to production on 2026-12-22 (PR #44; master PR #45); New and Repair orders share one advance process; the GST accounting of advances is ERP-DEV-096 (GST module). Every paged table sorts on the server (ARCHITECTURE §6). Not built yet: the other "Coming soon" screens. Current status: [docs/PROJECT_STATUS.md](docs/PROJECT_STATUS.md);
+Transactions tab (dealer ledger history) were released to the integration branch on 2026-12-17 (PR #27). Old Silver Process, Melting and Shop Metal Stock (ERP-DEV-087) were released to the integration branch on 2026-12-17. Reporting and Expenses Phase 1 was released on 2026-12-19; Reporting Phase 2 (ERP-DEV-089–091) on 2026-12-21 (PR #32). Tag Printing (PR #33, 2026-12-21) is in the code but not released to the shop. Product Orders (ERP-DEV-093), payment receipts and dealer vouchers were released on 2026-12-22 (PR #36; master PR #37). Coupon Code (ERP-DEV-094) was merged into the integration branch (PR #35, `a7b0121`) and the integration branch into `master` (PR #41, `7ccbdc1`). Coupon Code and ERP-DEV-095 (screen enhancements, Non-Tag Entry Purchase Value, Repair orders, Tray Number, migration `c4e7a1d9b2f6`) were released to production on 2026-12-22 (PR #44; master PR #45); New and Repair orders share one advance process; the GST accounting of advances is ERP-DEV-096 (GST module). WhatsApp invoice sending (ERP-DEV-097, PR #48, merge approved 2026-12-23) is in the code, off by default and not released to the shop. Every paged table sorts on the server (ARCHITECTURE §6). Not built yet: the other "Coming soon" screens. Current status: [docs/PROJECT_STATUS.md](docs/PROJECT_STATUS.md);
 overview: [docs/PROJECT_OVERVIEW.md](docs/PROJECT_OVERVIEW.md).
 
 ## 3. Stack and layout
@@ -45,8 +45,9 @@ backend/app/core/        config, database, security (JWT), exceptions (error env
 backend/app/common/      money rounding, row locking, list-query engine, reference validation, UTC type
 backend/app/auth|rbac|audit/   login/refresh/me, roles+permissions, audit log
 backend/app/modules/<m>/ models.py · schemas.py · service.py · router.py  (purchases also: pricing.py, lifecycle.py)
-backend/alembic/versions/      migrations (single head: c4e7a1d9b2f6, Repair orders and Tray Number, 2026-12-22, after
-                               b3f9d1e7c5a2, the merge on the integration branch and master that joins
+backend/alembic/versions/      migrations (single head e5a2c8f1d7b3, WhatsApp, 2026-12-22, PR #48 to the
+                               integration branch; after c4e7a1d9b2f6, Repair orders and Tray Number, the head
+                               of master, which follows the merge b3f9d1e7c5a2 joining
                                Product Orders a8d3f6c1e9b5 and Coupon Code d4b8f1c6a3e9; the owner's
                                database: c4e7a1d9b2f6, migrated 2026-12-22)
 frontend/src/core/       API client (JWT refresh), auth context, money helpers
@@ -137,6 +138,7 @@ Workflow details: [docs/DEVELOPMENT_WORKFLOW.md](docs/DEVELOPMENT_WORKFLOW.md).
 | Product Orders (advances, order tagging, delivery) | [PRODUCT_ORDERS](docs/PRODUCT_ORDERS.md), SALES_MODULE |
 | Tag Printing | [tag-printing/CURRENT_STATUS](docs/tag-printing/CURRENT_STATUS.md) |
 | Coupon Code | [COUPON_MODULE](docs/COUPON_MODULE.md) |
+| WhatsApp invoice sending | [WHATSAPP_MODULE](docs/WHATSAPP_MODULE.md), [WHATSAPP_SETUP](docs/WHATSAPP_SETUP.md) |
 | Rates, purity | BUSINESS_RULES §10 |
 | Permissions, validation, auth | BUSINESS_RULES §11, [ARCHITECTURE](docs/ARCHITECTURE.md) |
 | Migration or schema | [DATABASE_AND_MIGRATIONS](docs/DATABASE_AND_MIGRATIONS.md) |

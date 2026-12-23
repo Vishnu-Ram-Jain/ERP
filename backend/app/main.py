@@ -1,4 +1,6 @@
 """Silvix ERP — FastAPI application entrypoint."""
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -45,11 +47,24 @@ from app.modules.print_settings.router import router as print_settings_router
 from app.modules.tag_print.router import router as tag_print_router
 from app.modules.sales.router import router as sales_router
 from app.modules.coupons.router import router as coupons_router
+from app.modules.whatsapp import worker as whatsapp_worker
+from app.modules.whatsapp.router import router as whatsapp_router
 from app.modules.dashboard.router import router as dashboard_router
 from app.modules.taxes.router import router as taxes_router
 from app.rbac.router import router as rbac_router
 
-app = FastAPI(title=f"{settings.app_name} ERP API", version="0.1.0")
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    """The WhatsApp send worker runs inside the API process (WHATSAPP_WORKER_ENABLED, default on). It does
+    nothing while sending is switched off; queued attempts survive a restart."""
+    if settings.whatsapp_worker_enabled:
+        whatsapp_worker.start()
+    yield
+    await whatsapp_worker.stop()
+
+
+app = FastAPI(title=f"{settings.app_name} ERP API", version="0.1.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -107,4 +122,5 @@ app.include_router(orders_router, prefix=settings.api_prefix)
 app.include_router(print_settings_router, prefix=settings.api_prefix)
 app.include_router(tag_print_router, prefix=settings.api_prefix)
 app.include_router(coupons_router, prefix=settings.api_prefix)
+app.include_router(whatsapp_router, prefix=settings.api_prefix)
 app.include_router(dashboard_router, prefix=settings.api_prefix)
