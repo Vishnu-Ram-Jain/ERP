@@ -112,6 +112,7 @@ secret, verify token, then the switch), other languages, dealer bills.
 2. In `backend/.env`: `WHATSAPP_APP_SECRET` (Meta App → App settings → Basic → App secret) and
    `WHATSAPP_WEBHOOK_VERIFY_TOKEN` (a long random value you make up). Restart the API.
 3. In Silvix: Settings → WhatsApp Integration → switch **Delivery status** on. It refuses until both values are set.
+   Until it is on, the webhook address answers 404, so Meta's Verify in step 4 only works after this step.
 4. In the Meta App: WhatsApp → Configuration → Callback URL `https://<your address>/api/whatsapp/webhook`, Verify token
    = the same value as in `.env` → Verify and save; subscribe to the `messages` field.
 5. Send a test invoice to your own phone; the Settings screen shows the time of the last report received.
