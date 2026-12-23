@@ -36,7 +36,7 @@ const signed = (v: string, kind: "value" | "metal") => <span style={{ color: bal
 const DOC_LINK: Record<string, (id: number) => string> = {
   sale: (id) => `/sales/${id}`, dealer_transaction: (id) => `/dealers-transaction/${id}`,
   purchase: (id) => `/dealers-purchase/${id}/edit`, expense: () => "/expenses",
-  order: (id) => `/products/orders/${id}`, order_cost: (id) => `/products/orders/${id}`,
+  order: (id) => `/products/orders/${id}`, order_cost: (id) => `/products/orders/${id}`, scheme: (id) => `/schemes/${id}`,
 };
 
 export function DayBookPage() {

@@ -20,6 +20,11 @@ record (one row per payment, nothing derived):
   (money out; an undone entry counts nothing). It is cost, so only for ``sale:view_cost``.
 * Expenses (payments of the **current version** of active expenses, by the expense date): money
   out.
+* Savings Scheme (2026-12-23): instalments received (money in), the **current version** of each
+  active receipt. A current receipt on its payment date; a late entry (money received earlier,
+  entered now) on the day it was entered, marked "entered later"; a corrected receipt is marked
+  "corrected". Imported history from the old system and voided receipts are never listed. A refund
+  of a disbursement (the exception, Batch B) is money out on the day it was paid.
 
 Each source is shown only to a user who may read that module (``SOURCES``); a user sees neither
 the rows nor the totals of a source they cannot read. Cancelled or superseded records count
@@ -55,6 +60,12 @@ from app.modules.sales.models import (
     EV_COLLECTION, EV_SALE, K_PAID_BACK, K_PAYMENT, K_PAYOUT, K_REFUND, Sale, SaleEvent, SalePayment,
 )
 from app.modules.sales.service import CUSTOMER_BALANCE, MONEY_MODES
+from app.modules.schemes.models import IMPORTED as SCH_IMPORTED
+from app.modules.schemes.models import LATE as SCH_LATE
+from app.modules.schemes.models import PAY_ACTIVE as SCH_ACTIVE
+from app.modules.schemes.models import E_REFUND as SCH_REFUND
+from app.modules.schemes.models import SCHEME_MODE
+from app.modules.schemes.models import SchemeChit, SchemeDisbursement, SchemeDisbursementEntry, SchemePayment
 
 _ZERO = Decimal("0")
 
@@ -64,6 +75,7 @@ PURCHASE = "purchase"
 EXPENSE = "expense"
 ORDER = "order"
 ORDER_COST = "order_cost"
+SCHEME = "scheme"
 # source -> (label, the permission that shows it)
 SOURCES = {
     SALE: ("Sales", "sale:read"),
@@ -72,6 +84,7 @@ SOURCES = {
     EXPENSE: ("Expenses", "expense:read"),
     ORDER: ("Order advances", "order:read"),
     ORDER_COST: ("Order acquisitions", "sale:view_cost"),
+    SCHEME: ("Savings Scheme", "scheme:read"),
 }
 
 NOTES = [
@@ -174,7 +187,7 @@ def _order_rows(p: Period):
         case((got, 0), else_=P.amount).label("money_out"), E.created_by.label("user_id"), O.status.label("status"),
         E.created_at.label("created_at"), (literal("o") + cast(P.id, String)).label("key"))
         .join(E, P.event_id == E.id).join(O, P.order_id == O.id)
-        .where(E.event_date >= p.date_from, E.event_date <= p.date_to))
+        .where(E.event_date >= p.date_from, E.event_date <= p.date_to, P.mode != SCHEME_MODE))
 
 
 def _order_cost_rows(p: Period):
@@ -189,11 +202,41 @@ def _order_cost_rows(p: Period):
         .where(A.status == ACQ_ACTIVE, A.acquired_on >= p.date_from, A.acquired_on <= p.date_to))
 
 
-_BUILDERS = {ORDER: _order_rows, ORDER_COST: _order_cost_rows, SALE: _sale_rows, DEALER_TXN: _dealer_rows, PURCHASE: _purchase_rows, EXPENSE: _expense_rows}
+def _scheme_rows(p: Period):
+    C, P = SchemeChit, SchemePayment
+    kind = case((and_(P.entry_kind == SCH_LATE, P.version > 1), literal("Scheme payment (entered later, corrected)")),
+                (P.entry_kind == SCH_LATE, literal("Scheme payment (entered later)")),
+                (P.version > 1, literal("Scheme payment (corrected)")), else_=literal("Scheme payment"))
+    return (select(
+        P.posting_date.label("day"), literal(SCHEME).label("source"), kind.label("txn_type"),
+        P.receipt_no.label("doc_no"), C.id.label("doc_id"), C.customer_name.label("party"), P.mode.label("mode"),
+        P.reference.label("reference"), P.amount.label("money_in"), literal(0).label("money_out"),
+        P.created_by.label("user_id"), P.status.label("status"), P.created_at.label("created_at"),
+        (literal("c") + cast(P.id, String)).label("key"))
+        .join(C, P.chit_id == C.id)
+        .where(P.status == SCH_ACTIVE, P.entry_kind != SCH_IMPORTED, P.posting_date >= p.date_from,
+               P.posting_date <= p.date_to))
+
+
+def _scheme_refund_rows(p: Period):
+    C, D, E = SchemeChit, SchemeDisbursement, SchemeDisbursementEntry
+    return (select(
+        E.entry_date.label("day"), literal(SCHEME).label("source"), literal("Scheme refund").label("txn_type"),
+        D.disb_no.label("doc_no"), C.id.label("doc_id"), C.customer_name.label("party"), E.mode.label("mode"),
+        E.reference.label("reference"), literal(0).label("money_in"), E.amount.label("money_out"),
+        E.created_by.label("user_id"), D.status.label("status"), E.created_at.label("created_at"),
+        (literal("r") + cast(E.id, String)).label("key"))
+        .join(D, E.disbursement_id == D.id).join(C, D.chit_id == C.id)
+        .where(E.kind == SCH_REFUND, E.entry_date >= p.date_from, E.entry_date <= p.date_to))
+
+
+_BUILDERS = {SCHEME: _scheme_rows, ORDER: _order_rows, ORDER_COST: _order_cost_rows, SALE: _sale_rows, DEALER_TXN: _dealer_rows, PURCHASE: _purchase_rows, EXPENSE: _expense_rows}
 
 
 def _union(p: Period, sources: list[str]):
     parts = [_BUILDERS[s](p) for s in sources]
+    if SCHEME in sources:
+        parts.append(_scheme_refund_rows(p))
     return (union_all(*parts) if len(parts) > 1 else parts[0]).subquery("moves")
 
 

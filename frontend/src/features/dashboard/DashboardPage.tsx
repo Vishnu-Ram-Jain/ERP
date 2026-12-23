@@ -14,6 +14,7 @@ import dayjs from "dayjs";
 import { errorMessage } from "@/core/api";
 import { useAuth } from "@/core/auth";
 import { OrderDashboardTab } from "@/features/orders/OrderDashboardTab";
+import { SchemeDashboardTab } from "@/features/schemes/SchemeDashboardTab";
 import { SILVER_RATE_PATH } from "@/features/metal-rates/api";
 import { BRAND } from "@/theme";
 import { PROCESS_STATUS_LABEL } from "@/features/oldSilver/oldSilverRules";
@@ -161,7 +162,10 @@ function ProductTable({ rows, unit }: { rows: ProductRow[]; unit: string }) {
 export function DashboardPage() {
   const { user, can } = useAuth();
   const [params, setParams] = useSearchParams();
-  const showOrders = can("order:read") && params.get("tab") === "orders";
+  const tabs = [{ key: "summary", label: "Summary" }, ...(can("order:read") ? [{ key: "orders", label: "Orders" }] : []),
+    ...(can("scheme:read") ? [{ key: "schemes", label: "Savings Scheme" }] : [])];
+  const tab = tabs.some((t) => t.key === params.get("tab")) ? params.get("tab")! : "summary";
+  const showOrders = tab === "orders";
   const today = dayjs().format("YYYY-MM-DD");
   const [period, setPeriod] = useState<Period>("today");
   const [custom, setCustom] = useState<[string | null, string | null]>([null, null]);
@@ -196,9 +200,9 @@ export function DashboardPage() {
     <div>
       {greeting}
       {data?.rates_today && <RateStrip rows={data.rates_today} />}
-      {can("order:read") && <Tabs activeKey={showOrders ? "orders" : "summary"} onChange={(k) => setParams(k === "orders" ? { tab: "orders" } : {}, { replace: true })}
-        items={[{ key: "summary", label: "Summary" }, { key: "orders", label: "Orders" }]} />}
-      {showOrders ? <OrderDashboardTab /> : <>
+      {tabs.length > 1 && <Tabs activeKey={tab} onChange={(k) => setParams(k === "summary" ? {} : { tab: k }, { replace: true })}
+        items={tabs} />}
+      {tab === "schemes" ? <SchemeDashboardTab /> : showOrders ? <OrderDashboardTab /> : <>
       {toolbar}
       {!range.ok && <Alert type="warning" showIcon message={range.message} style={{ marginBottom: 16 }} />}
       {error && <Alert type="error" showIcon message={errorMessage(error)} style={{ marginBottom: 16 }} />}

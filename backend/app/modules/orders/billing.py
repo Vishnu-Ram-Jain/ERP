@@ -46,6 +46,7 @@ class Delivery:
     settlement: str = ""
     refunds: list = field(default_factory=list)
     repair_charge: Decimal | None = None       # a Repair order: the Amount Charged (taxable), no pieces
+    scheme_held: Decimal = _ZERO               # Savings Scheme transfers in the advance (Batch C; never money)
 
     @property
     def is_repair(self) -> bool:
@@ -106,7 +107,9 @@ async def prepare(session: AsyncSession, body, party_type: str, party_id: int, d
     for i, ln in enumerate(body.lines):
         if ln.order_price is None or ln.order_price <= 0:
             errors[f"lines.{i}.order_price"] = "Enter the final price of each piece (including GST, greater than 0)."
-    return Delivery(order=order, pieces=pieces, prices=[money(ln.order_price or 0) for ln in body.lines])
+    from app.modules.schemes import transfers
+    return Delivery(order=order, pieces=pieces, prices=[money(ln.order_price or 0) for ln in body.lines],
+                    scheme_held=await transfers.held(session, order.id))
 
 
 async def _last_advance_day(session: AsyncSession, order: ProductOrder) -> dt.date:
@@ -145,6 +148,11 @@ async def _prepare_repair(session: AsyncSession, order: ProductOrder, body, part
 def settle(d: Delivery, net_payable: Decimal, body, errors: dict[str, str], modes) -> None:
     """How much of the advance the bill uses, and what happens to the rest."""
     held = money(d.order.advance_held)
+    if d.scheme_held > net_payable:
+        errors["advance_excess"] = (f"The savings scheme transferred to {d.order.order_no} ({d.scheme_held:,.2f}) is more "
+                                    f"than this bill ({net_payable:,.2f}). Return the transfer to its disbursement on the "
+                                    "order first (it can be transferred again for less), then deliver.")
+        return
     d.applied = min(held, net_payable)
     d.excess = money(held - d.applied)
     if d.excess <= 0:
@@ -224,7 +232,9 @@ async def applied_by_mode(session: AsyncSession, order_id: int) -> dict[str, Dec
     part kept as credit are taken off; what is left adds up exactly to ``advance_applied``."""
     left = money((await session.get(ProductOrder, order_id)).advance_applied or 0)
     out: dict[str, Decimal] = {}
-    for mode, amount in (await advance_by_mode(session, order_id)).items():
+    # A savings scheme transfer (mode "Chit") is applied first: an excess is always money (``settle``).
+    modes = sorted((await advance_by_mode(session, order_id)).items(), key=lambda m: m[0] != "Chit")
+    for mode, amount in modes:
         take = min(money(amount), left)
         if take > 0:
             out[mode] = take

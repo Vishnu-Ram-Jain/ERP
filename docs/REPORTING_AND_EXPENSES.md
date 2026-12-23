@@ -145,6 +145,14 @@ filters) and Print. Totals always cover every matching row, not the page. Charts
   discount, net sales, bill total, average bill (net sales / bills), weights, items removed in edits; gross profit
   only for bills whose every item has a known cost (the P&L rule).
 
+## 5.1 Savings Scheme reports and P&L lines (owner 2026-12-23)
+
+Reports → Savings Scheme (`report:scheme`, `GET /reports/scheme/*`): Collections, Active Schemes, Pending
+Instalments, Maturity Due, Closures, Disbursement Register, Unused Disbursements, Gift Register, Employee
+Performance, Scheme Liability (as of a date). Profit & Loss: scheme benefits, Weight rate difference and rounding,
+each shown apart and taken from the net profit and the monthly trend; collections are never revenue. Detail:
+[SAVINGS_SCHEME.md §7](SAVINGS_SCHEME.md).
+
 ## 6. Limitations and open points
 
 - **Repair bills** (ERP-DEV-095): the Amount Charged excluding GST is revenue with no cost of goods; the Sales report bill

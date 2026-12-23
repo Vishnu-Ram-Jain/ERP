@@ -180,6 +180,9 @@ class ProductOrderPayment(PKMixin, Base):
     mode: Mapped[str] = mapped_column(String(30), nullable=False)
     amount: Mapped[Decimal] = mapped_column(_MONEY, nullable=False)
     reference: Mapped[str] = mapped_column(String(60), default="", server_default="")
+    # Savings Scheme (Batch C): a scheme transfer (mode "Chit") and its return name the disbursement entry; NULL
+    # for money. Never money: not in the Day Book, never refunded as cash or kept as Customer Credit.
+    disbursement_entry_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
     created_at: Mapped[dt.datetime] = mapped_column(UTCDateTime(), server_default=func.now(), nullable=False)
 
 

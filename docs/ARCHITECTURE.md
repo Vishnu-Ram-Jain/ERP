@@ -123,7 +123,7 @@ sequenceDiagram
   back, so a refusal never leaves partial data.
 - `common/locking.lock_row(session, Model, id)` runs a no-op `UPDATE` as the first statement. That takes a real write lock on
   **both** SQLite (database write lock) and PostgreSQL (row lock); `SELECT … FOR UPDATE` alone does nothing on SQLite.
-- Lock order for purchases: **purchase → branch → dealer** (in full: purchase → sale bill → product order → branch → dealer or customer; the Tag Number counter last). Tagging, voiding, amendment and cancellation of one purchase all
+- Lock order for purchases: **purchase → branch → dealer** (in full: purchase → sale bill → product order → scheme chit → scheme disbursement → branch → dealer or customer; the Tag Number counter last). Tagging, voiding, amendment and cancellation of one purchase all
   serialise on the purchase lock.
 - A lock wait that times out (SQLite "database is locked"; PostgreSQL 55P03/40P01/40001) returns **503 `database_busy`**
   ("Nothing was saved. Please try again"), with `Retry-After: 2`.

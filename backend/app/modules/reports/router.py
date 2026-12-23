@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.deps import get_current_user, require_permission
-from app.common.list_query import MAX_PAGE_SIZE, SortParams
+from app.common.list_query import MAX_PAGE_SIZE, ListParams, SortParams
 from app.core.database import get_session
 from app.core.exceptions import NotFoundError, ValidationError
 from app.core.uploads import file_response
@@ -17,6 +17,10 @@ from app.modules.reports.schemas import (
     OldSilverRegister, OutstandingBills, PurchaseRows, ReturnRows, SaleBillRows, StockReport,
 )
 from app.modules.reports.schemas import DealerLedgerReport, ExpenseReport, ProfitLoss, PurchaseReport, SalesReport
+from app.modules.schemes import reports as scheme_reports
+from app.modules.schemes import service as scheme_service
+from app.modules.schemes.schemas import EmployeeRow as SchemeEmployeeRow
+from app.modules.schemes.schemas import PagedChits, SchemePaged
 from app.rbac.models import User
 
 router = APIRouter(prefix="/reports", tags=["reports"])
@@ -239,7 +243,7 @@ async def profit_loss(date_from: dt.date, date_to: dt.date, session: AsyncSessio
 
 @router.get("/day-book", response_model=DayBook)
 async def day_book(date_from: dt.date, date_to: dt.date,
-                   source: str | None = Query(None, pattern="^(sale|dealer_transaction|purchase|expense|order|order_cost)$"),
+                   source: str | None = Query(None, pattern="^(sale|dealer_transaction|purchase|expense|order|order_cost|scheme)$"),
                    mode: str | None = Query(None, max_length=30), direction: str | None = Query(None, pattern="^(in|out)$"),
                    search: str | None = Query(None, max_length=100), page: int = Query(1, ge=1),
                    page_size: int = Query(50, ge=1, le=MAX_PAGE_SIZE), sort: SortParams = Depends(), session: AsyncSession = Depends(get_session),
@@ -248,3 +252,92 @@ async def day_book(date_from: dt.date, date_to: dt.date,
     return await daybook.day_book(session, service.period(date_from, date_to), user.effective_permission_codes,
                                   source=source, mode=mode, search=search, direction=direction, page=page,
                                   page_size=page_size, sort=sort)
+
+
+# ================================================================== Savings Scheme reports (Batch D, owner 2026-12-23)
+SCHEME = require_permission("report:scheme")
+
+
+def scheme_paging(search: str | None = Query(None, max_length=100), sort_by: str | None = Query(None, max_length=40),
+                  sort_dir: str = Query("asc", pattern="^(asc|desc)$"), page: int = Query(1, ge=1),
+                  page_size: int = Query(50, ge=1, le=MAX_PAGE_SIZE)):
+    return ListParams(search=search, sort_by=sort_by, sort_dir=sort_dir, page=page, page_size=page_size)
+
+
+@router.get("/scheme/collections", response_model=SchemePaged)
+async def scheme_collections(date_from: dt.date, date_to: dt.date, basis: str = Query("payment", pattern="^(payment|posting)$"),
+                             entry_kind: str | None = Query(None, pattern="^(current|late|imported)$"),
+                             mode: str | None = Query(None, max_length=30), kind: str | None = Query(None, pattern="^(money|weight)$"),
+                             scheme_type_id: int | None = Query(None, ge=1), agent_id: int | None = Query(None, ge=1),
+                             status: str | None = Query(None, pattern="^(active|cancelled)$"), params=Depends(scheme_paging),
+                             session: AsyncSession = Depends(get_session), _: User = Depends(SCHEME)):
+    return await scheme_reports.collections(session, date_from, date_to, params, basis=basis, entry_kind=entry_kind,
+                                            mode=mode, kind=kind, scheme_type_id=scheme_type_id, agent_id=agent_id,
+                                            status=status)
+
+
+@router.get("/scheme/chits", response_model=PagedChits)
+async def scheme_chits(view: str = Query(..., pattern="^(active|pending|maturity|gifts_pending)$"),
+                       kind: str | None = Query(None, pattern="^(money|weight)$"), scheme_type_id: int | None = Query(None, ge=1),
+                       employee_id: int | None = Query(None, ge=1),
+                       progress: str | None = Query(None, pattern="^(overdue|awaiting|matured|maturity_passed)$"),
+                       maturity_from: dt.date | None = None, maturity_to: dt.date | None = None,
+                       params=Depends(scheme_paging), session: AsyncSession = Depends(get_session),
+                       _: User = Depends(SCHEME)):
+    """Active Schemes, Pending Instalments, Maturity Due and pending gifts: the chit list, active chits only."""
+    if view == "pending":
+        progress = "overdue"
+    rows, total, summary = await scheme_service.list_chits(
+        session, params, status="active", kind=kind, scheme_type_id=scheme_type_id, employee_id=employee_id,
+        progress=progress, maturity_from=maturity_from if view == "maturity" else None,
+        maturity_to=maturity_to if view == "maturity" else None, gift="pending" if view == "gifts_pending" else None)
+    if view == "pending":
+        summary = {**summary, **{f"pending_{k}": v for k, v in (await scheme_reports.pending_summary(session)).items()}}
+    return PagedChits(items=rows, total=total, page=params.page, page_size=params.page_size, summary=summary)
+
+
+@router.get("/scheme/closures", response_model=SchemePaged)
+async def scheme_closures(date_from: dt.date, date_to: dt.date,
+                          closure_type: str | None = Query(None, pattern="^(maturity|early)$"),
+                          basis: str | None = Query(None, pattern="^(INR|WEIGHT)$"), kind: str | None = Query(None, pattern="^(money|weight)$"),
+                          status: str | None = Query(None, pattern="^(active|cancelled)$"), params=Depends(scheme_paging),
+                          session: AsyncSession = Depends(get_session), _: User = Depends(SCHEME)):
+    return await scheme_reports.closures(session, date_from, date_to, params, closure_type=closure_type, basis=basis,
+                                         kind=kind, status=status)
+
+
+@router.get("/scheme/disbursements", response_model=SchemePaged)
+async def scheme_movements(date_from: dt.date, date_to: dt.date, kind: str | None = Query(None, pattern="^(use|reversal|refund)$"),
+                           source_type: str | None = Query(None, pattern="^(sale|order)$"), params=Depends(scheme_paging),
+                           session: AsyncSession = Depends(get_session), _: User = Depends(SCHEME)):
+    return await scheme_reports.movements(session, date_from, date_to, params, kind=kind, source_type=source_type)
+
+
+@router.get("/scheme/unused", response_model=SchemePaged)
+async def scheme_unused(basis: str | None = Query(None, pattern="^(INR|WEIGHT)$"),
+                        closure_type: str | None = Query(None, pattern="^(maturity|early)$"),
+                        min_age: int | None = Query(None, ge=1, le=3650), params=Depends(scheme_paging),
+                        session: AsyncSession = Depends(get_session), _: User = Depends(SCHEME)):
+    return await scheme_reports.unused(session, params, basis=basis, closure_type=closure_type, min_age=min_age)
+
+
+@router.get("/scheme/gifts", response_model=SchemePaged)
+async def scheme_gifts(date_from: dt.date, date_to: dt.date, status: str | None = Query(None, pattern="^(issued|cancelled)$"),
+                       params=Depends(scheme_paging), session: AsyncSession = Depends(get_session), _: User = Depends(SCHEME)):
+    return await scheme_reports.gifts(session, date_from, date_to, params, status=status)
+
+
+@router.get("/scheme/employees", response_model=list[SchemeEmployeeRow])
+async def scheme_employees(date_from: dt.date, date_to: dt.date, session: AsyncSession = Depends(get_session),
+                           _: User = Depends(SCHEME)):
+    return await scheme_reports.employee_performance(session, date_from, date_to)
+
+
+@router.get("/scheme/liability", response_model=SchemePaged)
+async def scheme_liability(as_of: dt.date, kind: str | None = Query(None, pattern="^(money|weight)$"),
+                           state: str | None = Query(None, pattern="^(open|matured|closed)$"),
+                           scheme_type_id: int | None = Query(None, ge=1), settled: bool = False,
+                           params=Depends(scheme_paging), session: AsyncSession = Depends(get_session),
+                           _: User = Depends(SCHEME)):
+    return await scheme_reports.liability(session, as_of, params, SortParams(sort_by=params.sort_by, sort_dir=params.sort_dir),
+                                          kind=kind, state=state, scheme_type_id=scheme_type_id, settled=settled)

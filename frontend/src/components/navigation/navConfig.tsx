@@ -7,6 +7,7 @@ import {
   IdcardOutlined,
   SettingOutlined,
   ShopOutlined,
+  SafetyCertificateOutlined,
   ShoppingCartOutlined,
   ToolOutlined,
 } from "@ant-design/icons";
@@ -155,6 +156,20 @@ export const NAV: NavModule[] = [
     ],
   },
   {
+    key: "schemes",
+    label: "Savings Scheme",
+    icon: <SafetyCertificateOutlined />,
+    groups: [
+      {
+        items: [
+          { path: "/schemes", label: "Customer Savings", perms: ["scheme:read"] },
+          { path: "/schemes/enrol", label: "New Enrolment", perms: ["scheme:enrol"], requires: ["scheme:read"] },
+          { path: "/schemes/types", label: "Scheme Types", perms: ["scheme:read"] },
+        ],
+      },
+    ],
+  },
+  {
     key: "expenses",
     label: "Expenses",
     icon: <FileTextOutlined />,
@@ -207,6 +222,22 @@ export const NAV: NavModule[] = [
           { path: "/reports/stock-ageing", label: "Stock Ageing", perms: ["inventory:read"] },
           { path: "/reports/old-silver", label: "Old Silver Register", perms: ["old_silver:read"] },
           { path: "/reports/shop-metal", label: "Shop Metal Stock Report", perms: ["shop_metal:read"] },
+        ],
+      },
+      {
+        // Savings Scheme (owner 2026-12-23): report:scheme, never given to employees automatically.
+        title: "Savings Scheme",
+        items: [
+          { path: "/reports/scheme/collections", label: "Scheme Collections", perms: ["report:scheme"] },
+          { path: "/reports/scheme/active", label: "Active Schemes", perms: ["report:scheme"] },
+          { path: "/reports/scheme/pending", label: "Pending Instalments", perms: ["report:scheme"] },
+          { path: "/reports/scheme/maturity", label: "Maturity Due", perms: ["report:scheme"] },
+          { path: "/reports/scheme/closures", label: "Scheme Closures", perms: ["report:scheme"] },
+          { path: "/reports/scheme/disbursements", label: "Disbursement Register", perms: ["report:scheme"] },
+          { path: "/reports/scheme/unused", label: "Unused Disbursements", perms: ["report:scheme"] },
+          { path: "/reports/scheme/gifts", label: "Gift Register", perms: ["report:scheme"] },
+          { path: "/reports/scheme/employees", label: "Employee Performance", perms: ["report:scheme"] },
+          { path: "/reports/scheme/liability", label: "Scheme Liability", perms: ["report:scheme"] },
         ],
       },
     ],

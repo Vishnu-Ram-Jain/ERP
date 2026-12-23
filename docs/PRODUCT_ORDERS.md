@@ -143,3 +143,11 @@ order exists ([DATABASE_AND_MIGRATIONS.md](DATABASE_AND_MIGRATIONS.md)).
   subcategory, product type and section, Dashboard products sold, P&L by category) has a **"Repair Services"** row, so
   the groups reconcile with revenue. Employee Sales and Customer / Dealer split are bill-based and include repairs. Dashboard → Orders: the New-order cards count New orders only; "Repairs open" and "Repairs in
   progress" open the filtered list. No order or bill is counted twice.
+
+## 12. Savings scheme transfers (owner 2026-12-23)
+
+A New order can take an advance **from a closed scheme** (Transfer from Scheme; mode Chit, `product_order_payments.disbursement_entry_id`),
+same customer only, never on a Repair order. Shown apart ("of which savings scheme"); each transfer can be returned
+while the order is open. Cancellation refunds only the money part; the scheme part returns to its disbursement.
+Delivery applies the scheme part first and is refused when it exceeds the bill (return it first); delivery-bill
+cancellation returns it. No Day Book row. Detail: [SAVINGS_SCHEME.md §6](SAVINGS_SCHEME.md).

@@ -186,6 +186,10 @@ class OrderPaymentOut(BaseModel):
     mode: str
     amount: Decimal
     reference: str
+    # Savings Scheme (Batch C): the transfer (mode "Chit") this row records, NULL for money. ``returnable`` when it
+    # is a transfer still on the order.
+    disbursement_entry_id: int | None = None
+    returnable: bool = False
 
 
 class OrderEventOut(BaseModel):
@@ -260,7 +264,8 @@ class OrderDetail(OrderRow):
     advance_refunded: Decimal
     advance_credited: Decimal
     advance_applied: Decimal
-    advance_by_mode: list[ModeAmount] = []      # money still held, by the modes it was paid in
+    advance_by_mode: list[ModeAmount] = []      # money still held, by the modes it was paid in (never "Chit")
+    scheme_held: Decimal = Decimal("0")         # savings scheme transfers in the advance held (not money)
     items: list[OrderItemOut]
     payments: list[OrderPaymentOut]
     acquisitions: list[AcquisitionOut]

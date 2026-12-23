@@ -27,6 +27,14 @@ Money already on the bill:
   excess the bill already had keeps its settlement: credit grows, a cash payout pays the
   extra in the same mode. An excess paid out in cash can never shrink.
 
+Savings scheme (owner-approved 2026-12-23): when the goods or discount of a bill paid from a scheme change, its use is
+returned exactly (stored parts, rounding, waiver) and reapplied to the edited bill in the same transaction: money
+already paid stays first, the scheme pays only the rest, at most its original amount and the balance (B1; so a lower
+bill returns the scheme before any money is refunded); grams at the original bill's rate (A1);
+the waiver worked out again under the chit's own terms on the revised lines. What is no longer used goes back to the
+disbursement, never as money or Customer Balance; money above the new bill is refunded or kept as credit as above. A
+Product Order bill's scheme sits on the order: an edit may not bring its advance below the transfer.
+
 Ledger: when the bill's ledger figures change, every open entry the bill posted (balance
 due, credit used, exchange credit) is reversed (``edit_reversal``) and the new figures are
 posted. Money kept as credit by an earlier edit stays.
@@ -61,7 +69,9 @@ from app.modules.dealer_transactions.service import today_rate
 from app.modules.purchases.models import Purchase
 from app.modules.orders.reservations import refuse_reserved
 from app.modules.sales import pricing, service
-from app.modules.sales.cancel import _active_items, _amount, _open_entries, _paid_by_mode
+from app.modules.sales.cancel import _active_items, _amount, _open_entries, _paid_by_mode, _scheme_sources
+from app.modules.schemes import redemption as scheme
+from app.modules.schemes.models import DISB_ACTIVE, SRC_SALE
 from app.modules.sales.models import (
     CANCELLED,
     CUSTOMER,
@@ -70,6 +80,7 @@ from app.modules.sales.models import (
     D_NONE,
     D_PERCENT,
     DISC_BILL,
+    DISC_SCHEME,
     EV_EDIT,
     EXCESS_CASH,
     EXCESS_CREDIT,
@@ -132,6 +143,11 @@ class Plan:
     payout_mode: str
     extra_payout: Decimal
     errors: dict[str, str] = field(default_factory=dict)
+    # Savings scheme reapplied (owner 2026-12-23): the amount it pays now, its split and the waived lines.
+    scheme_amount: Decimal | None = None
+    scheme_take: scheme.Take | None = None
+    scheme_covers: list[scheme.Cover] = field(default_factory=list)
+    scheme_waivers: list[Decimal] = field(default_factory=list)     # each kept, then added line
 
 
 def _rates(sale: Sale) -> pricing.TaxRates:
@@ -208,7 +224,8 @@ async def additions(session: AsyncSession, sale: Sale, draft: SaleEditDraft) -> 
 
 
 def plan(sale: Sale, draft: SaleEditDraft, *, added: list[Addition] | None = None,
-         excess_settlement: str | None = None, excess_payout_mode: str = "") -> Plan:
+         excess_settlement: str | None = None, excess_payout_mode: str = "",
+         sch: scheme.EditUse | None = None) -> Plan:
     """Price the edit. Raises ``ValidationError`` (field errors) when it cannot be priced."""
     errors: dict[str, str] = {}
     added = added or []
@@ -250,6 +267,13 @@ def plan(sale: Sale, draft: SaleEditDraft, *, added: list[Addition] | None = Non
     values = [Decimal(i.sale_value) for i in keep] + [a.lp.sale_value for a in added]
     line_disc = ([Decimal(i.discount_amount) for i in keep] + [a.discount for a in added]
                  if mode == D_LINE else [_ZERO for _ in values])
+    def bill_totals(discounts: list[Decimal]) -> pricing.Totals:
+        return pricing.totals(values, discounts, mode=mode, rates=_rates(sale), discount_pct=draft.discount_pct,
+                              final_amount=draft.final_amount, exchange_value=Decimal(sale.exchange_value))
+
+    old_paid, old_credit = money(sale.amount_paid), money(sale.credit_used)
+    settled = money(sale.dealer_settled or 0)
+    sch_amount, sch_take, sch_covers, sch_waivers = None, None, [], []
     try:
         if sale.repair_charge is not None:
             # A Repair bill keeps its Amount Charged; an edit changes its payments and details only.
@@ -257,12 +281,22 @@ def plan(sale: Sale, draft: SaleEditDraft, *, added: list[Addition] | None = Non
         elif sale.order_id is not None:
             values, t = pricing.order_totals([Decimal(i.order_price) for i in keep], rates=_rates(sale),
                                              exchange_value=Decimal(sale.exchange_value))
+        elif sch is not None:
+            line_disc, t, sch_covers, sch_amount = _scheme_replan(sch, keep, added, line_disc, bill_totals,
+                                                                  old_credit, settled, old_paid, errors)
+            sch_waivers = [_ZERO for _ in values]
+            for c in sch_covers:
+                sch_waivers[c.index] = c.waiver
+            if sch_amount > 0 and "scheme" not in errors:
+                try:
+                    sch_take = scheme.take(sch.restored, sch_amount, sch.rate)
+                except ConflictError as e:
+                    errors["scheme"] = e.message
         else:
-            t = pricing.totals(values, line_disc, mode=mode, rates=_rates(sale),
-                               discount_pct=draft.discount_pct, final_amount=draft.final_amount,
-                               exchange_value=Decimal(sale.exchange_value))
+            t = bill_totals(line_disc)
     except pricing.PricingError as e:
         raise ValidationError(f"Cannot edit this bill: {e}", details={"field_errors": {"discount_mode": str(e)}})
+    raise_field_errors(errors, "Cannot edit this bill: ")
     # ERP-DEV-074: a bill % / Final Amount discount is shared again over every line.
     discs = pricing.allocate(t.bill_discount, values) if mode in (D_PERCENT, D_FINAL) else line_disc
     shares = [(money(d), money(v - d)) for v, d in zip(values, discs)]
@@ -275,13 +309,13 @@ def plan(sale: Sale, draft: SaleEditDraft, *, added: list[Addition] | None = Non
     # Money: Customer Balance comes back first, then money paid on the bill, then a Product Order's
     # advance (also money paid). What Dealer Transactions settle on
     # a dealer bill (Stage 5) stays applied: an edit below it is refused (``_blockers``).
-    old_paid, old_credit = money(sale.amount_paid), money(sale.credit_used)
-    settled = money(sale.dealer_settled or 0)
     credit = min(old_credit, t.net_payable)
     old_advance = money(sale.order_advance or 0)
     advance = min(old_advance, max(money(t.net_payable - credit - settled), _ZERO))
-    paid = min(old_paid, max(money(t.net_payable - credit - settled - advance), _ZERO))
-    status = pricing.payment_status(t.net_payable, money(paid + advance + settled), credit)
+    # Savings scheme: reapplied above when the goods or discount change (money kept first, B1), else unchanged.
+    scheme_paid = sch_amount if sch_amount is not None else money(sale.scheme_paid or 0)
+    paid = min(old_paid, max(money(t.net_payable - credit - settled - advance - scheme_paid), _ZERO))
+    status = pricing.payment_status(t.net_payable, money(paid + advance + settled + scheme_paid), credit)
 
     # Exchange excess.
     old_e, new_e = money(sale.exchange_excess), t.exchange_excess
@@ -305,7 +339,88 @@ def plan(sale: Sale, draft: SaleEditDraft, *, added: list[Addition] | None = Non
                 advance=advance, credit=credit, due=status.amount_due, status=status,
                 money_excess=money(old_paid - paid + old_advance - advance),
                 credit_returned=money(old_credit - credit), excess_settlement=setl, payout_mode=payout_mode,
-                extra_payout=extra)
+                extra_payout=extra, scheme_amount=sch_amount, scheme_take=sch_take, scheme_covers=sch_covers,
+                scheme_waivers=sch_waivers)
+
+
+def _scheme_replan(sch: scheme.EditUse, keep: list[SaleItem], added: list[Addition], line_disc: list[Decimal],
+                   bill_totals, old_credit: Decimal, settled: Decimal, old_paid: Decimal, errors: dict[str, str]):
+    """Reapply a bill's scheme use to the edited lines (owner-approved 2026-12-23), from the balance after its
+    exact return (``sch.restored``):
+
+    * the amount (B1, settlement priority confirmed by the owner 2026-12-23): money already paid stays on the bill
+      first (up to what is left to pay); the scheme pays only what money does not cover, at most its original
+      amount and the balance. So a lower bill returns the scheme first and refunds money only above the new bill;
+      a higher bill never raises the scheme (the rest is due);
+    * the waiver (NO_WA_MC / NO_WT_WA_MC): the lines covered before (from their stored figures: kept lines keep
+      their saved prices) and added calculated lines without their own discount, in bill order, under the chit's
+      own terms (purity table, purchase-wastage choice); the grams it covers are those the amount pays for at the
+      original bill's rate (A1), so the covered metal is always paid from the chit. More cover lowers the bill and
+      so the scheme amount: the largest cover (in milligrams) that the resulting amount still pays for is taken.
+
+    Returns (line discounts, totals, covers, amount)."""
+    rate, b = sch.rate, sch.restored
+    value = scheme.value_of(b, rate)
+    cands = []
+    if sch.waives:
+        for n, i in enumerate(keep):
+            c = sch.stored.get(i.tag_number)
+            if c is not None:
+                cands.append((n, i.tag_number, Decimal(c["base"]), Decimal(c["sale_wastage"]),
+                              Decimal(c["purchase_wastage"]), Decimal(c["mc"]), sch.table.get(i.purity_id),
+                              Decimal(i.net_wt), rate))
+        for m, a in enumerate(added):
+            if a.lp.pricing != pricing.CALCULATED or a.discount > 0 or a.lp.silver_rate is None:
+                continue
+            pin = service.piece_input(a.product)
+            base = pricing.w3(Decimal(pin.net_wt) * Decimal(pin.purity) / Decimal("100"))
+            if base <= 0:
+                continue
+            sw, pw, mc = scheme.line_values(pin, a.lp, a.lp.silver_rate, sch.chit.waive_purchase_wastage)
+            cands.append((len(keep) + m, a.product.tag_number, base, sw, pw, mc, sch.table.get(a.product.purity_id),
+                          Decimal(pin.net_wt), a.lp.silver_rate))
+    def priced(budget: Decimal):
+        covers, left = [], budget
+        for idx, tag, base, sw, pw, mc, row, net, r in cands:
+            if left <= 0:
+                break
+            c = scheme.cover_line(idx, tag, base=base, budget=left, sw=sw, pw=pw, mc=mc, row=row, net_wt=net, rate=r)
+            covers.append(c)
+            left = pricing.w3(left - c.covered)
+        discounts = list(line_disc)
+        for n, i in enumerate(keep):
+            if i.tag_number in sch.stored:
+                discounts[n] = _ZERO            # its waiver is worked out again
+        for c in covers:
+            discounts[c.index] = c.waiver
+        t = bill_totals(discounts)
+        payable = max(money(t.net_payable - min(old_credit, t.net_payable) - settled), _ZERO)
+        kept_money = min(old_paid, payable)                      # money stays first
+        amount = min(sch.amount, money(payable - kept_money), value)
+        try:
+            grams = scheme.grams_paid(b, amount, rate)
+        except ConflictError:                   # too little to use a milligram: left to be paid in money
+            amount, grams = _ZERO, _ZERO
+        return discounts, t, covers, amount, grams
+
+    try:
+        hi = min(scheme.cover_budget(b, rate), scheme.grams_paid(b, sch.amount, rate)) if cands else _ZERO
+        out = priced(hi)
+        if out[4] < hi:
+            # The cover the amount pays for falls as the cover grows: the largest milligram cover still paid for.
+            lo_mg, hi_mg = 0, int(hi * 1000)
+            while lo_mg < hi_mg:
+                mid = (lo_mg + hi_mg + 1) // 2
+                if priced(Decimal(mid) / 1000)[4] >= Decimal(mid) / 1000:
+                    lo_mg = mid
+                else:
+                    hi_mg = mid - 1
+            out = priced(Decimal(lo_mg) / 1000)
+        discounts, t, covers, amount, _ = out
+        return discounts, t, covers, amount
+    except ConflictError as e:
+        errors["scheme"] = e.message
+        return line_disc, bill_totals(line_disc), [], _ZERO
 
 
 def _collected(entries: list) -> Decimal:
@@ -342,10 +457,16 @@ def _same_figures(old: list, new: list[tuple[str, Decimal, str]]) -> bool:
     return sorted((e.operation, _amount(e)) for e in old) == sorted((op, money(a)) for op, a, _ in new)
 
 
-async def _blockers(session: AsyncSession, sale: Sale, p: Plan, entries: list, *, credit_kept: Decimal) -> list[str]:
+async def _blockers(session: AsyncSession, sale: Sale, p: Plan, entries: list, *, credit_kept: Decimal,
+                    sch: scheme.EditUse | None = None) -> list[str]:
     out: list[str] = []
     if sale.status == CANCELLED:
         return [f"Bill {sale.bill_no} is cancelled; it cannot be edited."]
+    if sch is not None and sch.restored.status != DISB_ACTIVE:
+        out.append(f"Disbursement {sch.restored.disb_no} that paid this bill is cancelled; the bill cannot be "
+                   "re-priced. Change its details only, or cancel the bill.")
+    if (why := await _order_scheme_blocker(session, sale, p)) is not None:
+        out.append(why)
     if p.removed:
         rows = (await session.execute(select(Product.id, Product.tag_number, Product.status)
                                       .where(Product.id.in_([i.product_id for i in p.removed])))).all()
@@ -367,6 +488,27 @@ async def _blockers(session: AsyncSession, sale: Sale, p: Plan, entries: list, *
     return out
 
 
+async def _order_scheme_blocker(session: AsyncSession, sale: Sale, p: Plan) -> str | None:
+    """A Product Order bill: the scheme transferred to the order stays a part of its advance; the delivery rule (the
+    transfer never above the bill) holds after an edit too. It is never refunded as money."""
+    if sale.order_id is None:
+        return None
+    from app.modules.schemes import transfers
+    held = await transfers.held(session, sale.order_id)
+    if held > 0 and p.advance < held:
+        return (f"{held:,.2f} of this bill's advance came from a savings scheme transferred to its order; the edit "
+                f"would leave only {p.advance:,.2f} of the advance applied. A scheme transfer is never refunded as "
+                "money: keep enough items on the bill, or cancel it.")
+    return None
+
+
+def _changes_money(sale: Sale, draft: SaleEditDraft) -> bool:
+    def same(a, b) -> bool:
+        return (a is None and b is None) or (a is not None and b is not None and Decimal(a) == Decimal(b))
+    return bool(draft.remove_product_ids or draft.add_lines or draft.discount_mode != sale.discount_mode
+                or not same(draft.discount_pct, sale.discount_pct) or not same(draft.final_amount, sale.final_amount))
+
+
 async def preview(session: AsyncSession, sale_id: int, draft: SaleEditDraft, user: User) -> EditPreview:
     sale = await service.load(session, sale_id)
     items = _active_items(sale)
@@ -380,13 +522,16 @@ async def preview(session: AsyncSession, sale_id: int, draft: SaleEditDraft, use
     if sale.status == CANCELLED:
         return _unpriced(sale, base, [f"Bill {sale.bill_no} is cancelled; it cannot be edited."], "")
     try:
+        sch = await scheme.edit_use(session, sale) if _changes_money(sale, draft) else None
         added, add_rate = await additions(session, sale, draft)
-        p = plan(sale, draft, added=added, excess_settlement=EXCESS_CREDIT)
+        p = plan(sale, draft, added=added, excess_settlement=EXCESS_CREDIT, sch=sch)
     except ValidationError as e:
         errs = (e.details or {}).get("field_errors") or {}
         return _unpriced(sale, base, [], " ".join(errs.values()) or e.message)
+    except ConflictError as e:
+        return _unpriced(sale, base, [e.message], "")
     entries = await _open_entries(session, sale)
-    blocked = await _blockers(session, sale, p, entries, credit_kept=_ZERO)
+    blocked = await _blockers(session, sale, p, entries, credit_kept=_ZERO, sch=sch)
     keep_setl = sale.exchange_excess > 0 and p.t.exchange_excess > 0
     return EditPreview(
         **base, can_edit=not blocked, blocked=blocked, removed=[i.tag_number for i in p.removed],
@@ -402,7 +547,25 @@ async def preview(session: AsyncSession, sale_id: int, draft: SaleEditDraft, use
         extra_payout=p.extra_payout if keep_setl else _ZERO,
         added=[AddedLineOut(product_id=a.product.id, tag_number=a.product.tag_number, item_name=a.product.name or "",
                             pricing=a.lp.pricing, line_rate=a.lp.line_rate, sale_value=a.lp.sale_value)
-               for a in p.added], silver_rate=add_rate, lines=_lines_out(p))
+               for a in p.added], silver_rate=add_rate, lines=_lines_out(p), **_scheme_out(sale, sch, p))
+
+
+def _scheme_out(sale: Sale, sch: scheme.EditUse | None, p: Plan) -> dict:
+    if sch is None:
+        return {}
+    t = p.scheme_take
+    weight = sch.restored.basis == "WEIGHT"
+    return dict(scheme_disb_no=sch.restored.disb_no, scheme_before=money(sch.entry.amount),
+                scheme_paid=p.scheme_amount, scheme_returned=money(sch.amount - (p.scheme_amount or _ZERO)),
+                scheme_waiver_before=money(sch.entry.waiver),
+                scheme_waiver=money(sum((c.waiver for c in p.scheme_covers), _ZERO)),
+                scheme_rate=sch.rate, scheme_grams_before=(pricing.w3(Decimal(sch.entry.bonus) + Decimal(sch.entry.principal))
+                                                           if weight else None),
+                scheme_grams=(t.grams if t is not None else Decimal("0.000")) if weight else None)
+
+
+def _waiver(p: Plan, index: int) -> Decimal:
+    return p.scheme_waivers[index] if index < len(p.scheme_waivers) else _ZERO
 
 
 def _lines_out(p: Plan) -> list[EditLineOut]:
@@ -440,7 +603,7 @@ def _snapshot(sale: Sale) -> dict:
     return {k: (str(getattr(sale, k)) if getattr(sale, k) is not None else None) for k in (
         "subtotal", "discount_mode", "discount_pct", "final_amount", "line_discount", "bill_discount",
         "taxable_value", "cgst", "sgst", "igst", "bill_total", "net_payable", "exchange_excess", "amount_paid",
-        "order_advance", "credit_used", "amount_due", "payment_status", "delivery_status", "due_date", "remark", "employee_name")}
+        "order_advance", "scheme_paid", "credit_used", "amount_due", "payment_status", "delivery_status", "due_date", "remark", "employee_name")}
 
 
 async def edit(session: AsyncSession, sale_id: int, body: SaleEdit, actor: User, *,
@@ -454,6 +617,7 @@ async def edit(session: AsyncSession, sale_id: int, body: SaleEdit, actor: User,
     for pid in await service._purchase_ids(session, [a.product_id for a in body.add_lines]):
         await lock_row(session, Purchase, pid, "updated_at")
     await lock_row(session, Sale, sale.id)
+    await scheme.lock_sources(session, [(SRC_SALE, sale.id)])     # lock order: sale bill -> chit -> disbursement
     await lock_row(session, Customer if sale.party_type == CUSTOMER else Dealer,
                    sale.customer_id if sale.party_type == CUSTOMER else sale.dealer_id, "updated_at")
     done = await _replay(session, key, req_hash, actor.id)          # re-checked under the locks
@@ -463,13 +627,18 @@ async def edit(session: AsyncSession, sale_id: int, body: SaleEdit, actor: User,
     sale = await service.load(session, sale_id)
     if sale.status == CANCELLED:
         raise ConflictError(f"Bill {sale.bill_no} is cancelled; it cannot be edited.")
+    # Savings scheme (owner-approved 2026-12-23): when the goods or discount change, the bill's use is returned
+    # exactly and reapplied to the edited bill, in this same transaction.
+    sch = await scheme.edit_use(session, sale) if _changes_money(sale, body) else None
 
     added, add_rate = await additions(session, sale, body)
     p = plan(sale, body, added=added, excess_settlement=body.excess_settlement,
-             excess_payout_mode=body.excess_payout_mode)
+             excess_payout_mode=body.excess_payout_mode, sch=sch)
     settled_blocker = await guards.sale_edit_blocker(session, sale, p.t.net_payable, p.t.exchange_excess)
     if settled_blocker:                       # Stage 5: before any confirmation is asked for
         raise ConflictError("Cannot edit this bill: " + settled_blocker, details={"blocked": [settled_blocker]})
+    if (why := await _order_scheme_blocker(session, sale, p)) is not None:
+        raise ConflictError("Cannot edit this bill: " + why, details={"blocked": [why]})
     errors: dict[str, str] = {}
     # ERP-DEV-067: the employee may be changed (audited).
     employee = None
@@ -537,7 +706,7 @@ async def edit(session: AsyncSession, sale_id: int, body: SaleEdit, actor: User,
 
     credit_kept = p.money_excess if settlement == CREDIT else _ZERO
     entries = await _open_entries(session, sale)
-    blocked = await _blockers(session, sale, p, entries, credit_kept=credit_kept)
+    blocked = await _blockers(session, sale, p, entries, credit_kept=credit_kept, sch=sch)
     if blocked:
         raise ConflictError("Cannot edit this bill: " + " ".join(blocked), details={"blocked": blocked})
 
@@ -590,9 +759,10 @@ async def edit(session: AsyncSession, sale_id: int, body: SaleEdit, actor: User,
             mc_type=pc.sale_mc_type or "/gm", pricing=a.lp.pricing, sale_price=pc.sale_price,
             line_rate=a.lp.line_rate, silver_rate=a.lp.silver_rate, pricing_purity=a.lp.pricing_purity,
             metal_value=a.lp.metal_value, mc_value=a.lp.mc_value, sale_value=a.lp.sale_value,
-            discount_type=(a.line.discount_type if p.mode == D_LINE
-                           else DISC_BILL if p.mode in (D_PERCENT, D_FINAL) else None),
-            discount_input=((money(a.line.discount_value) if a.line.discount_type == pricing.AMOUNT
+            discount_type=(DISC_SCHEME if _waiver(p, len(p.keep) + n - 1) > 0 else a.line.discount_type
+                           if p.mode == D_LINE else DISC_BILL if p.mode in (D_PERCENT, D_FINAL) else None),
+            discount_input=(_waiver(p, len(p.keep) + n - 1) if _waiver(p, len(p.keep) + n - 1) > 0 else
+                            (money(a.line.discount_value) if a.line.discount_type == pricing.AMOUNT
                              else a.line.discount_value) if p.mode == D_LINE else None),
             discount_amount=disc, line_value=line_value, purchase_value=pc.purchase_value, markup=m, markup_pct=pct,
             delivered=a.line.delivered, delivered_at=now if a.line.delivered else None,
@@ -603,9 +773,15 @@ async def edit(session: AsyncSession, sale_id: int, body: SaleEdit, actor: User,
                            before={"status": inventory.STATUS_IN_STOCK},
                            after={"status": service.STATUS_SOLD, "bill_no": sale.bill_no, "sale_id": sale.id,
                                   "by": "bill edit"})
-    # Kept lines: their share of the bill discount (ERP-DEV-074); prices never change.
-    for i, (disc, line_value) in zip(p.keep, p.shares):
-        if p.mode != D_LINE:
+    # Kept lines: their share of the bill discount (ERP-DEV-074); prices never change. A line the scheme covered
+    # takes its reworked waiver.
+    for n, (i, (disc, line_value)) in enumerate(zip(p.keep, p.shares)):
+        if sch is not None and p.mode == D_LINE and (i.discount_type == DISC_SCHEME or p.scheme_waivers[n] > 0):
+            w = p.scheme_waivers[n]
+            i.discount_type, i.discount_input = (DISC_SCHEME, w) if w > 0 else (pricing.AMOUNT, _ZERO)
+            i.discount_amount, i.line_value = disc, line_value
+            i.markup, i.markup_pct = pricing.markup(line_value, i.purchase_value)
+        elif p.mode != D_LINE:
             i.discount_type = DISC_BILL if p.mode in (D_PERCENT, D_FINAL) else None
             i.discount_input = None
             i.discount_amount, i.line_value = disc, line_value
@@ -613,6 +789,29 @@ async def edit(session: AsyncSession, sale_id: int, body: SaleEdit, actor: User,
                 i.sale_value = i.sale_price = line_value
             i.markup, i.markup_pct = pricing.markup(line_value, i.purchase_value)
     await session.flush()
+
+    # Savings scheme: return the old use exactly, then take the reapplied amount from the same disbursement.
+    scheme_details = None
+    if sch is not None:
+        back = await scheme.reverse(session, sch.entry, reason=f"Bill {sale.bill_no} edited: {body.reason}",
+                                    actor=actor.id, day=today)
+        new_use = None
+        if p.scheme_amount and p.scheme_amount > 0:
+            chit, d = await scheme.locked(session, sch.disb.id)
+            t = scheme.take(d, p.scheme_amount, sch.rate)
+            if (t.offer, t.bonus, t.principal) != (p.scheme_take.offer, p.scheme_take.bonus, p.scheme_take.principal):
+                raise ConflictError(f"Disbursement {d.disb_no} changed while the bill was being edited. Nothing was "
+                                    "changed: try again.")
+            use = scheme.BillUse(chit, d, sch.kind, sch.rate, covers=p.scheme_covers, taken=t)
+            new_use = await scheme.record_bill(session, use, sale, actor.id, day=today,
+                                               extra={"edit_event": event.event_no, "replaces": sch.entry.id})
+        sale.scheme_paid = p.scheme_amount or _ZERO
+        scheme_details = {"disb_no": sch.restored.disb_no, "returned_entry": back.id,
+                          "amount_before": str(money(sch.entry.amount)), "waiver_before": str(money(sch.entry.waiver)),
+                          "amount": str(p.scheme_amount or _ZERO),
+                          "waiver": str(money(sum((c.waiver for c in p.scheme_covers), _ZERO))),
+                          "rate": str(sch.rate) if sch.rate is not None else None,
+                          "entry": new_use.id if new_use is not None else None}
 
     # Ledger.
     ledger_ids: list[int] = []
@@ -693,7 +892,8 @@ async def edit(session: AsyncSession, sale_id: int, body: SaleEdit, actor: User,
         "previous": before, "new": after, "settlement": settlement or "",
         "money_excess": str(p.money_excess), "refunds": [{"mode": r.mode, "amount": str(r.amount)} for r in body.refunds],
         "credit_kept": str(credit_kept), "credit_returned": str(p.credit_returned),
-        "extra_payout": str(p.extra_payout), "items_returned": body.items_returned, "ledger_entries": ledger_ids}
+        "extra_payout": str(p.extra_payout), "items_returned": body.items_returned, "ledger_entries": ledger_ids,
+        **({"scheme": scheme_details} if scheme_details is not None else {})}
     await record_audit(session, actor_user_id=actor.id, action="edit", entity_type=service.ENTITY,
                        entity_id=sale.id, before=before,
                        after={"bill_no": sale.bill_no, "reason": body.reason,

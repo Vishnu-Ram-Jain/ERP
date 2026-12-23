@@ -54,6 +54,18 @@ class PaymentIn(_In):
     reference: str = Field(default="", max_length=60)
 
 
+class SchemePayIn(_In):
+    """Savings Scheme (Batch C): pay part of this bill from a closed chit's disbursement (mode "Chit", non-cash).
+    The waiver of the two NO_ types is worked out by the server; ``cover_lines`` (line indexes) limits it to the
+    lines the cashier keeps ticked (None: every calculated line). ``amount``: what the disbursement pays after GST
+    (None: as much as it can). ``expected_*``: the figures the cashier saw; the bill is refused if they changed."""
+    disbursement_id: int = Field(ge=1)
+    amount: Money | None = Field(default=None, gt=0)
+    cover_lines: list[int] | None = Field(default=None, max_length=MAX_LINES)
+    expected_amount: Money | None = None
+    expected_waiver: Money | None = None
+
+
 class SaleCreate(_In):
     bill_date: dt.date | None = None
     party_type: Literal["customer", "dealer"]
@@ -86,6 +98,7 @@ class SaleCreate(_In):
     repair_charge: Money | None = None
     advance_excess: Literal["refund", "credit"] | None = None
     advance_refunds: list[PaymentIn] = Field(default_factory=list, max_length=10)
+    scheme: SchemePayIn | None = None
 
     @field_validator("buyer_gstin")
     @classmethod
@@ -323,6 +336,8 @@ class SaleDetail(BaseModel):
     order_id: int | None = None              # the Product Order this bill delivers
     order_no: str = ""
     order_advance: Decimal = Decimal("0")    # its advance applied to this bill (not a payment here)
+    scheme_paid: Decimal = Decimal("0")      # paid from a savings scheme disbursement (mode "Chit", not money)
+    scheme: "SchemeOnBill | None" = None
     repair_charge: Decimal | None = None     # a Repair order's bill: the Amount Charged (no lines)
     repair_summary: str = ""                 # what was repaired (the order's items)
     purchase_value: Decimal | None = None
@@ -333,6 +348,22 @@ class SaleDetail(BaseModel):
     dealer_settlements: list[DealerSettlementOut] = []
     payments: list[PaymentOut]
     events: list[EventOut]
+
+
+class SchemeOnBill(BaseModel):
+    """The savings scheme use of a bill (Batch C), as stored: never recalculated."""
+    disbursement_id: int
+    disb_no: str
+    chit_id: int
+    chit_no: str
+    adjustment_type: str
+    amount: Decimal
+    waiver: Decimal
+    covered_grams: Decimal
+    grams: Decimal | None        # grams used (Weight basis)
+    rate: Decimal | None
+    rounding: Decimal
+    reversed: bool
 
 
 class SaleListRow(BaseModel):
@@ -418,6 +449,7 @@ class CancelPreview(BaseModel):
     money_paid: Decimal                         # includes a Product Order's advance applied
     order_no: str = ""
     order_advance: Decimal = Decimal("0")
+    scheme_returned: Decimal = Decimal("0")     # savings scheme value that goes back to its disbursement(s)
     paid_by_mode: list[ModeAmount]
     credit_used: Decimal
     exchange_excess: Decimal
@@ -610,6 +642,8 @@ class InvoiceOut(BaseModel):
     delivery_status: str
     order_no: str = ""
     order_advance: Decimal = Decimal("0")
+    scheme_paid: Decimal = Decimal("0")     # paid from a savings scheme disbursement (mode "Chit")
+    scheme_ref: str = ""                      # its Dis. ID and Chit ID, e.g. "M2627DISB0001 / MS30001"
     # A Repair order's bill: one service line, "Repair charges" (what was repaired), taxable value
     # = repair_charge. A SAC code can be added here later.
     repair_charge: Decimal | None = None
@@ -657,6 +691,17 @@ class EditPreview(BaseModel):
     added: list["AddedLineOut"] = Field(default_factory=list)
     silver_rate: Decimal | None = None
     order_id: int | None = None         # a Product Order bill: prices kept, no additions or discounts
+    # Savings scheme reapplied by the edit (owner 2026-12-23); empty when the bill has no scheme use or only its
+    # details change. Not money: what is no longer used goes back to the disbursement.
+    scheme_disb_no: str = ""
+    scheme_before: Decimal | None = None
+    scheme_paid: Decimal | None = None
+    scheme_returned: Decimal | None = None
+    scheme_waiver_before: Decimal | None = None
+    scheme_waiver: Decimal | None = None
+    scheme_rate: Decimal | None = None
+    scheme_grams_before: Decimal | None = None
+    scheme_grams: Decimal | None = None
     order_advance: Decimal = Decimal("0")   # its advance still applied after the edit
     # ERP-DEV-074: each remaining or added line after the edit (discount share, line value).
     lines: list["EditLineOut"] = Field(default_factory=list)
@@ -752,3 +797,6 @@ class PagedSoldItems(BaseModel):
     page_size: int
     summary: SoldItemSummary
     cost_visible: bool = False
+
+
+SaleDetail.model_rebuild()
