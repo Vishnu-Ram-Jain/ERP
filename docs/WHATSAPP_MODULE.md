@@ -1,6 +1,6 @@
 # WhatsApp invoice sending
 
-Status (2026-12-23): **phases 1–3 of 8 built** on `feature/whatsapp-integration` (not merged, not released). Plan and the
+Status (2026-12-23): **phases 1–4 of 8 built** on `feature/whatsapp-integration` (not merged, not released). Plan and the
 owner's decisions D1–D16: [proposals/WHATSAPP_INTEGRATION.md](proposals/WHATSAPP_INTEGRATION.md) (revision 3). Owner
 setup: [WHATSAPP_SETUP.md](WHATSAPP_SETUP.md).
 
@@ -72,7 +72,10 @@ from Meta. It sends no message.
 | `GET /customers/{id}/number` → current, suggestion (registered mobile, only when nothing is on record), history | `customer:read`; numbers masked without `customer:update` | 2 |
 | `POST /customers/{id}/number` `{action: set · no_whatsapp · remove, number, source: customer_created · customer_profile, expected_current_id}` (409 if stale; audited, numbers masked) | `customer:update`; `customer:create` alone records only a customer's first entry | 2 |
 | `POST /render` (header `X-Render-Ticket`; local callers only; `no-store`) → invoice, print settings, logo (data URI), coupon | ticket only, no sign-in | 3 |
-| Send / retry / resend, history, PDF download, webhook | see the plan §8 | 4–5 |
+| `GET /sales/{id}` → eligibility and reason, suggested number + source (saved → valid registered mobile → none), No WhatsApp, rights, every attempt | `whatsapp:send` or `whatsapp_history:read`, + `sale:read` or `sale:create` | 4 |
+| `POST /sales/{id}/send` `{recipient, kind: send · retry · resend, retry_of_id, save_number, acknowledge_uncertain}` + `Idempotency-Key` → 202 (audited, number masked) | `whatsapp:send` (+ bill right); `resend` also `whatsapp:resend`; saving the number needs the customer right | 4 |
+| `GET /messages/{id}` → one attempt (polling) | as `GET /sales/{id}` | 4 |
+| History list, PDF download, webhook | see the plan §8 | 4b–5 |
 
 ## 8. Customers' WhatsApp numbers (phase 2)
 
@@ -111,29 +114,57 @@ from Meta. It sends no message.
   `file_deleted_at`; the rows stay. A later send renders a new revision. Phase 4's worker runs it daily.
 - Measured on this PC: one A4 bill in about 3 s (6–7 s for the first after a start), about 70 KB.
 
-## 10. Code
+## 10. Sending (phase 4)
+
+- **A request only queues** (`service.py`): one short transaction records the attempt as `pending` (and, with
+  `save_number`, the customer's number, source `send_dialog`), then wakes the worker. Same `Idempotency-Key` and body:
+  the same attempt; same key, other body: 409. Refusals as in the plan §8 (switched off, dealer or cancelled bill,
+  in flight "Already being sent by … at …", accepted and not `resend`, last attempt Not confirmed without
+  `acknowledge_uncertain`, No WhatsApp without saving the number, invalid number 422).
+- **Recipient source**: the saved number → `stored_whatsapp`; the customer's registered mobile → `registered_mobile`;
+  anything else → `entered`.
+- **Worker** (`worker.py`, an asyncio task started by the app's lifespan; `WHATSAPP_WORKER_ENABLED`): `pending` →
+  render (phase 3) → `uploading` → upload (reuses an upload of the same PDF that has more than an hour left of its
+  29 days) → `ready_to_send` → write-ahead `sending` → `accepted` / `failed` / `uncertain`. Conditional claims with
+  a 5-minute lease; each stage committed before the next; no network call inside a transaction.
+- **Retries**, up to 3 (30 s, 2 min, 10 min), only where repeating is safe: rendering, uploading (any failure but
+  a definite refusal), and a send that certainly was not accepted (connection failed before sending, or Meta's
+  throttling codes 4, 80007, 130429, 131056).
+- **Not confirmed** (`uncertain`): a send timeout, dropped connection, HTTP 5xx, unreadable answer or no message id,
+  or a crash while `sending` (lease expired). Never repeated automatically; a `retry` needs `acknowledge_uncertain`.
+- **Definite refusals** are Failed with a plain message: 131026 "This number cannot receive WhatsApp messages.",
+  190 "WhatsApp connection needs the Admin…", template codes "Invoice message template is not approved…", and others.
+- **Checked again** before rendering and before sending: a bill cancelled after the request, or the integration
+  switched off, fails the attempt (stage `eligibility`) without calling Meta.
+- **The message**: the approved template, the PDF as its Document header ("Invoice <bill no>.pdf" or "… (revised).pdf"),
+  and four values: customer name, shop name (the bill's seller snapshot, as printed; else the print settings company
+  name), bill number, bill date DD-MM-YYYY. No amounts.
+- The worker polls every 10 s and writes only when there is work (SQLite locks). Housekeeping daily: expired PDF
+  files, render tickets older than a day.
+
+## 11. Code
 
 `backend/app/modules/whatsapp/`: `models.py`, `numbers.py` (phase 2), `render.py`, `pdf.py`, `documents.py`
-(phase 3), `phone.py` (E.164 rules; India 10 digits starting 6–9 → `+91`, other
-countries only with `+`), `client.py` (Graph API via `httpx`), `settings.py`, `schemas.py`, `router.py`. Frontend:
+(phase 3), `service.py`, `worker.py` (phase 4), `phone.py` (E.164 rules; India 10 digits starting 6–9 → `+91`, other
+countries only with `+`), `client.py` (Graph API via `httpx`: connection test, upload, send), `settings.py`, `schemas.py`, `router.py`. Frontend:
 `frontend/src/features/whatsapp/` (`api.ts`, `phoneRules.ts` mirroring `phone.py`, `numberRules.ts`,
 `WhatsAppSettingsPage.tsx`, `WhatsAppCapture.tsx`, `CustomerWhatsAppTab.tsx`, `InvoiceRenderPage.tsx` on route
 `/render/invoice` outside the signed-in layout); menu Settings → Messaging → WhatsApp
-Integration. Customer screens touched (additive): `CustomerPicker.tsx` (New Customer dialog), `CustomerFormPage.tsx`
+Integration. `app/main.py` gains a lifespan that starts and stops the worker. Customer screens touched (additive): `CustomerPicker.tsx` (New Customer dialog), `CustomerFormPage.tsx`
 (create only), `CustomerProfilePage.tsx` (tab).
 
-## 11. Tests
+## 12. Tests
 
 `tests/test_whatsapp_phone.py`, `tests/test_whatsapp_settings.py`, `tests/test_whatsapp_numbers.py`,
-`tests/test_whatsapp_render.py` (the last three also on PostgreSQL in CI; Meta is replaced by `httpx.MockTransport`;
+`tests/test_whatsapp_render.py`, `tests/test_whatsapp_send.py` (the last four also on PostgreSQL in CI; Meta is replaced by `httpx.MockTransport`;
 the two real-Chromium render tests use a local stand-in page and are skipped where Chromium is absent; CI installs
 it), `tests/test_whatsapp_migration.py`;
 `frontend/tests/whatsappPhoneRules.test.ts`, `frontend/tests/whatsappNumberRules.test.ts`. No test
 calls Meta or sends a message.
 
-## 12. Remaining phases
+## 13. Remaining phases
 
-4 sending pipeline · 4b webhook
+4b webhook
 endpoint (built, switched off) · 5 employee screens · 6 checkpoint · 7 pull request · 8 live trial (separate approval;
 own phones only). Real customer messages, production credentials, the shop database migration and a production
 release each need separate approval.
