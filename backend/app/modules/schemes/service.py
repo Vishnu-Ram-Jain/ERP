@@ -312,8 +312,9 @@ async def _write(session: AsyncSession, chit_id: int, kind: str, body, user: Use
     try:
         chit = await _locked_chit(session, chit_id)
         if (ev := await _replay(session, key, req_hash)) is not None:
+            done = (ev.details or {}).get("id", chit_id)       # read before the rollback expires ``ev``
             await _undo(session, user)
-            return (ev.details or {}).get("id", chit_id)
+            return done
         result = await work(chit, key, req_hash)
         await session.commit()
         return result
@@ -352,8 +353,9 @@ async def enrol(session: AsyncSession, body: ChitCreate, actor: User, *, idempot
             raise ValidationError("Choose a scheme type.", details={"field_errors": {"scheme_type_id": "Choose a scheme type."}})
         await lock_row(session, SchemeType, body.scheme_type_id)
         if (ev := await _replay(session, key, req_hash)) is not None:
+            done = ev.chit_id                                   # read before the rollback expires ``ev``
             await _undo(session, actor)
-            return ev.chit_id, True
+            return done, True
         t = (await session.execute(select(SchemeType).where(SchemeType.id == body.scheme_type_id)
                                    .execution_options(populate_existing=True))).scalar_one()
         bid = await sales.branch_id(session)
