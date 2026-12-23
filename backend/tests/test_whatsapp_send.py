@@ -379,3 +379,76 @@ async def test_expired_upload_is_replaced(client, on, meta):
         assert await worker.advance(resend["id"]) == "accepted"
     r = await row(resend["id"])
     assert r.media_upload_id != up.id and r.document_id == doc_id and len(meta.of("media")) == 2
+
+
+# ------------------------------------------------------------------ WhatsApp History and the sent PDF (phase 5)
+def _today():
+    from app.common.dates import business_today
+    return business_today().isoformat()
+
+
+async def test_history_lists_filters_sorts_and_counts(client, on, meta):
+    h = on
+    ok_sale, bad_sale = await _bill(client, h), await _bill(client, h)
+    ok = await queued(client, h, ok_sale["id"])
+    assert await worker.advance(ok["id"]) == "accepted"
+    meta.plan["messages"] = [error(400, 131026, "undeliverable")]
+    bad = await queued(client, h, bad_sale["id"])
+    assert await worker.advance(bad["id"]) == "failed"
+
+    day = {"date_from": _today(), "date_to": _today()}
+    r = await client.get("/api/whatsapp/messages", headers=h, params={**day, "search": ok_sale["bill_no"]})
+    assert r.status_code == 200, r.text
+    page = r.json()
+    assert [m["id"] for m in page["items"]] == [ok["id"]] and page["total"] == 1
+    assert (page["accepted"], page["failed"]) == (1, 0)
+    assert page["items"][0]["document"]["file_available"] is True
+
+    both = {**day, "search": ok_sale["bill_no"][:-5]}               # the shared bill-number prefix
+    failed = (await client.get("/api/whatsapp/messages", headers=h, params={**both, "status": "failed"})).json()
+    assert bad["id"] in [m["id"] for m in failed["items"]] and ok["id"] not in [m["id"] for m in failed["items"]]
+    assert failed["accepted"] >= 1 and failed["failed"] >= 1        # counts ignore the status filter
+
+    asc = (await client.get("/api/whatsapp/messages", headers=h,
+                            params={**both, "sort_by": "requested_at", "sort_dir": "asc", "page_size": 2000})).json()
+    ids = [m["id"] for m in asc["items"]]
+    assert ids.index(ok["id"]) < ids.index(bad["id"])
+
+    wrong = await client.get("/api/whatsapp/messages", headers=h, params={"date_from": _today(), "date_to": "2020-01-01"})
+    assert wrong.status_code == 422
+    sender = await _user(client, h, ["whatsapp:send", "sale:read"])
+    assert (await client.get("/api/whatsapp/messages", headers=sender, params=day)).status_code == 403
+
+
+async def test_sent_pdf_download_and_expiry(client, on, monkeypatch):
+    h = on
+    sale = await _bill(client, h)
+    m = await queued(client, h, sale["id"])
+    assert await worker.advance(m["id"]) == "accepted"
+    r = await client.get(f"/api/whatsapp/messages/{m['id']}/pdf", headers=h)
+    assert r.status_code == 200 and r.content.startswith(b"%PDF-")
+    assert r.headers["content-type"] == "application/pdf" and "attachment" in r.headers["content-disposition"]
+    sender = await _user(client, h, ["whatsapp:send", "sale:read"])
+    assert (await client.get(f"/api/whatsapp/messages/{m['id']}/pdf", headers=sender)).status_code == 403
+
+    later(monkeypatch, 91 * 24 * 60)                                 # past the 90 days
+    gone = await client.get(f"/api/whatsapp/messages/{m['id']}/pdf", headers=h)
+    assert gone.status_code == 410 and gone.json()["code"] == "gone" and "90 days" in gone.json()["message"]
+
+    queued_only = await queued(client, h, (await _bill(client, h))["id"])  # not rendered yet: no PDF
+    assert (await client.get(f"/api/whatsapp/messages/{queued_only['id']}/pdf", headers=h)).status_code == 404
+    assert (await worker.advance(queued_only["id"])) == "accepted"   # leaves nothing in flight for other tests
+
+
+async def test_dialog_says_when_the_bill_changed_after_it_was_sent(client, on):
+    h = on
+    sale = await _bill(client, h)
+    m = await queued(client, h, sale["id"])
+    assert await worker.advance(m["id"]) == "accepted"
+    view = (await client.get(f"/api/whatsapp/sales/{sale['id']}", headers=h)).json()
+    assert view["accepted"] is True and view["changed_since_sent"] is False
+    r = await client.post(f"/api/sales/{sale['id']}/collect", headers={**h, "Idempotency-Key": uuid.uuid4().hex},
+                          json={"payments": [{"mode": "Cash", "amount": "100"}]})
+    assert r.status_code == 200, r.text
+    view = (await client.get(f"/api/whatsapp/sales/{sale['id']}", headers=h)).json()
+    assert view["changed_since_sent"] is True                        # the invoice now shows the payment

@@ -90,6 +90,7 @@ const CouponRedemptionsPage = page(() => import("@/features/coupons/CouponReport
 const CouponPrintPage = page(() => import("@/features/coupons/CouponPrintPage"), "CouponPrintPage");
 const CouponSettingsPage = page(() => import("@/features/coupons/CouponSettingsPage"), "CouponSettingsPage");
 const WhatsAppSettingsPage = page(() => import("@/features/whatsapp/WhatsAppSettingsPage"), "WhatsAppSettingsPage");
+const WhatsAppHistoryPage = page(() => import("@/features/whatsapp/WhatsAppHistoryPage"), "WhatsAppHistoryPage");
 
 export default function App() {
   return (
@@ -164,6 +165,7 @@ export default function App() {
           <Route path="/reports/old-silver" element={<OldSilverRegisterPage />} />
           <Route path="/reports/shop-metal" element={<ShopMetalReportPage />} />
           <Route path="/reports/employee-sales" element={<EmployeeSalesPage />} />
+          <Route path="/sales/whatsapp-history" element={<WhatsAppHistoryPage />} />
           <Route path="/sales/:id" element={<SaleViewPage />} />
           <Route path="/utility/coupons" element={<CouponLotsPage />} />
           <Route path="/utility/coupons/lots/:id" element={<CouponLotPage />} />

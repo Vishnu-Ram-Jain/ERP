@@ -12,6 +12,7 @@ import { errorMessage } from "@/core/api";
 import { useBillCoupon } from "@/features/coupons/api";
 import { couponLabel } from "@/features/coupons/couponRules";
 import { newIdempotencyKey } from "@/features/inventory/api";
+import { WhatsAppBillAction } from "@/features/whatsapp/WhatsAppBillAction";
 import { fetchSellable, useCancelPreview, useCancelSale, useEditPreview, useEditSale, useSale, useSaleContext, type EditDraft, type SaleDetail, type SaleLine, type SellablePiece } from "./api";
 import { MONEY_MODES, PAYOUT_MODES, defaultDueDate, dueDateProblem, editRefundProblems, formatPaise, paise, type PaymentRow } from "./saleRules";
 import { DeliveryTag, fmtDate, fmtMoney, PaymentTag, StatusTag } from "./SalesListPage";
@@ -79,6 +80,7 @@ export function SaleViewPage() {
         <Space>
           <BackButton fallback="/sales" />
           <Button icon={<PrinterOutlined />} onClick={() => window.open(`/sales/${s.id}/print`, "_blank")}>Print</Button>
+          <WhatsAppBillAction saleId={s.id} />
           {canCollect && <Button type="primary" icon={<WalletOutlined />} onClick={() => setCollectOpen(true)}>Collect Payment</Button>}
           {canDeliver && <Button icon={<CarOutlined />} onClick={() => setDeliverOpen(true)}>Mark Delivered</Button>}
           {!cancelled && can("sale:edit") && <Button icon={<EditOutlined />} onClick={() => setEditOpen(true)}>Edit Bill</Button>}

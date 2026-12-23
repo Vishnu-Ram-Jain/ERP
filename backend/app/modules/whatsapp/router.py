@@ -3,17 +3,21 @@ WhatsApp numbers and the render call of the headless browser (ticket only, no si
 
 No endpoint returns a secret: the access token and the webhook secrets are reported only as set / not set.
 """
+import datetime as dt
+from typing import Literal
+
 from fastapi import APIRouter, Depends, Header, Query, Request, Response
 from fastapi.responses import PlainTextResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.deps import get_current_user, require_permission
+from app.common.list_query import MAX_PAGE_SIZE, SortParams
 from app.core.database import get_session
 from app.core.exceptions import NotFoundError
 from app.modules.whatsapp import numbers, render, service, webhook
 from app.modules.whatsapp import settings as wa_settings
 from app.modules.whatsapp.schemas import (
-    CustomerNumberIn, CustomerNumberOut, MessageOut, RenderOut, SaleWhatsAppOut, SendIn, SettingsIn, SettingsOut,
+    CustomerNumberIn, CustomerNumberOut, MessageList, MessageOut, RenderOut, SaleWhatsAppOut, SendIn, SettingsIn, SettingsOut,
     StatusOut, TestOut,
 )
 from app.rbac.models import User
@@ -25,6 +29,7 @@ CAN_READ_CUSTOMER = require_permission("customer:read")
 CAN_RECORD_NUMBER = require_permission("customer:create", "customer:update")
 CAN_SEND = require_permission("whatsapp:send")
 CAN_SEE_SENDS = require_permission("whatsapp:send", "whatsapp_history:read")
+CAN_READ_HISTORY = require_permission("whatsapp_history:read")
 
 
 @router.get("/status", response_model=StatusOut)
@@ -98,6 +103,25 @@ async def send(sale_id: int, body: SendIn, session: AsyncSession = Depends(get_s
                key: str | None = Header(default=None, alias="Idempotency-Key"), user: User = Depends(CAN_SEND)):
     """Queue a send, retry or resend. 202: the worker prepares the PDF and sends it; poll the attempt."""
     return await service.request_send(session, sale_id, body, user, idempotency_key=key)
+
+
+@router.get("/messages", response_model=MessageList)
+async def history(date_from: dt.date, date_to: dt.date,
+                  status: Literal["in_progress", "accepted", "sent", "delivered", "read", "failed", "uncertain"] | None = None,
+                  search: str | None = Query(None, max_length=120), page: int = Query(1, ge=1),
+                  page_size: int = Query(50, ge=1, le=MAX_PAGE_SIZE),
+                  sort_by: str | None = Query(None, max_length=40), sort_dir: str = Query("asc", pattern="^(asc|desc)$"),
+                  session: AsyncSession = Depends(get_session), user: User = Depends(CAN_READ_HISTORY)):
+    """WhatsApp History (Sales → WhatsApp History): every attempt, by the day it was requested."""
+    return await service.history(session, user, date_from=date_from, date_to=date_to, status=status, search=search,
+                                 page=page, page_size=page_size, sort=SortParams(sort_by=sort_by, sort_dir=sort_dir))
+
+
+@router.get("/messages/{message_id}/pdf")
+async def message_pdf(message_id: int, session: AsyncSession = Depends(get_session),
+                      _: User = Depends(CAN_READ_HISTORY)):
+    """The exact PDF the attempt sent; 410 once it has passed its retention date."""
+    return await service.pdf(session, message_id)
 
 
 @router.get("/messages/{message_id}", response_model=MessageOut)

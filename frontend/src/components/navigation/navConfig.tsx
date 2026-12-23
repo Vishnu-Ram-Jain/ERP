@@ -149,6 +149,7 @@ export const NAV: NavModule[] = [
           { path: "/sales/pending-payments", label: "Pending Payments", perms: ["sale:read"] },
           { path: "/products/orders", label: "Product Orders", perms: ["order:read"] },
           { path: "/sales/old-silver-process", label: "Old Silver Process", perms: ["old_silver:read", "old_silver:process"] },
+          { path: "/sales/whatsapp-history", label: "WhatsApp History", perms: ["whatsapp_history:read"] },
         ],
       },
     ],

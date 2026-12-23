@@ -1,5 +1,6 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/core/api";
+import { downloadProtectedFile } from "@/core/protectedFiles";
 import type { NumberBody } from "./numberRules";
 
 const KEY = "whatsapp";
@@ -76,3 +77,89 @@ export const useChangeCustomerNumber = (customerId: number) => {
     onError: () => qc.invalidateQueries({ queryKey: numberKey(customerId) }),
   });
 };
+
+// ------------------------------------------------------------------ sending invoices and the history (phase 5)
+export interface SentDocument {
+  id: number; revision_no: number; is_revised: boolean; file_name: string; size_bytes: number; page_count: number;
+  created_at: string; file_expires_at: string; file_available: boolean;
+}
+export interface Attempt {
+  id: number; sale_id: number; bill_no: string; customer_id: number; customer_name: string; recipient: string;
+  recipient_source: string; number_saved: boolean; kind: "send" | "retry" | "resend"; retry_of_id: number | null;
+  acknowledged_uncertain: boolean; status: string; failure_stage: string; error_code: string; error_title: string;
+  auto_attempts: number; next_attempt_at: string | null; requested_by_name: string; requested_at: string;
+  accepted_at: string | null; sent_at: string | null; delivered_at: string | null; read_at: string | null;
+  failed_at: string | null; document: SentDocument | null;
+}
+export interface Suggestion { number: string | null; display: string; source: "stored_whatsapp" | "registered_mobile" }
+export interface SaleWhatsApp {
+  sale_id: number; bill_no: string; bill_date: string; customer_id: number | null; customer_name: string;
+  eligible: boolean; reason: string | null; delivery_status: boolean; suggestion: Suggestion | null; no_whatsapp: boolean;
+  can_send: boolean; can_resend: boolean; can_save_number: boolean; accepted: boolean; changed_since_sent: boolean;
+  in_flight: Attempt | null; attempts: Attempt[];
+}
+export interface SendBody {
+  recipient: string; kind: "send" | "retry" | "resend"; retry_of_id: number | null; save_number: boolean;
+  acknowledge_uncertain: boolean;
+}
+
+const saleKey = (saleId: number) => [KEY, "sale", saleId];
+
+export const useSaleWhatsApp = (saleId: number, enabled = true) => useQuery({
+  queryKey: saleKey(saleId), enabled: enabled && saleId > 0, retry: false,
+  refetchInterval: (q) => (q.state.data?.in_flight ? 5000 : false),     // the bill's tag follows a send under way
+  queryFn: async () => (await api.get<SaleWhatsApp>(`/whatsapp/sales/${saleId}`)).data,
+});
+
+/** One attempt, polled every 2 s while it is on its way (the dialog stops polling when it closes). */
+export const useAttempt = (id: number | null, inFlight: (a: Attempt) => boolean) => useQuery({
+  queryKey: [KEY, "attempt", id], enabled: !!id,
+  queryFn: async () => (await api.get<Attempt>(`/whatsapp/messages/${id}`)).data,
+  refetchInterval: (q) => (q.state.data && !inFlight(q.state.data) ? false : 2000),
+});
+
+export const useSendInvoice = (saleId: number) => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ body, key }: { body: SendBody; key: string }) =>
+      (await api.post<Attempt>(`/whatsapp/sales/${saleId}/send`, body, { headers: { "Idempotency-Key": key } })).data,
+    onSettled: (data) => {
+      qc.invalidateQueries({ queryKey: saleKey(saleId) });
+      if (data) qc.invalidateQueries({ queryKey: [KEY, "customer-number", data.customer_id] });
+    },
+  });
+};
+
+export interface HistoryParams {
+  date_from: string; date_to: string; status?: string; search?: string; page?: number; page_size?: number;
+  sort_by?: string; sort_dir?: "asc" | "desc";
+}
+export interface HistoryList {
+  items: Attempt[]; total: number; page: number; page_size: number;
+  accepted: number; failed: number; uncertain: number; in_progress: number;
+}
+const clean = (p: object) => Object.fromEntries(Object.entries(p).filter(([, v]) => v !== undefined && v !== ""));
+
+export const whatsAppHistory = async (params: HistoryParams) =>
+  (await api.get<HistoryList>("/whatsapp/messages", { params: clean(params) })).data;
+
+/** Keyed under "report" as the Reports pages are, so their Refresh button reads it again. */
+export const useWhatsAppHistory = (params: HistoryParams, enabled = true) => useQuery({
+  queryKey: ["report", KEY, "history", params], queryFn: () => whatsAppHistory(params), enabled, retry: false,
+  placeholderData: keepPreviousData,
+});
+
+/** The exact PDF an attempt sent. A refusal (410 after the retention period) comes back as a Blob: read its message. */
+export async function downloadSentPdf(attempt: Attempt): Promise<void> {
+  try {
+    await downloadProtectedFile(`/whatsapp/messages/${attempt.id}/pdf`, attempt.document?.file_name ?? "Invoice.pdf");
+  } catch (e) {
+    const data = (e as { response?: { data?: unknown } }).response?.data;
+    if (data instanceof Blob) {
+      let msg = "";
+      try { msg = (JSON.parse(await data.text()) as { message?: string }).message ?? ""; } catch { /* not JSON */ }
+      if (msg) throw new Error(msg);
+    }
+    throw e;
+  }
+}

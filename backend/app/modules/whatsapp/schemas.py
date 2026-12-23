@@ -188,5 +188,18 @@ class SaleWhatsAppOut(BaseModel):
     can_resend: bool
     can_save_number: bool
     accepted: bool
+    changed_since_sent: bool                  # the bill changed after the last accepted invoice: a new PDF goes
     in_flight: MessageOut | None
     attempts: list[MessageOut]
+
+
+class MessageList(BaseModel):
+    """WhatsApp History: one page of attempts; the counts cover every attempt of the period and search."""
+    items: list[MessageOut]
+    total: int
+    page: int
+    page_size: int
+    accepted: int                             # WhatsApp has it (accepted, sent, delivered or read)
+    failed: int
+    uncertain: int
+    in_progress: int

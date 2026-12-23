@@ -8,20 +8,27 @@ touches Sales: the bill is only read. Refusals:
   ``acknowledge_uncertain`` is missing; "No WhatsApp" on record and the number is not being saved.
 - 422: invalid number, a retry that does not follow a failed or not-confirmed attempt.
 - 403: ``resend`` without ``whatsapp:resend``; saving a number without the customer right.
+
+WhatsApp History (phase 5, ``whatsapp_history:read``): every attempt by the day it was requested, paged and sorted
+on the server; the exact PDF sent, or 410 once its file has expired.
 """
 import datetime as dt
 import hashlib
 import json
 
-from sqlalchemy import select
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from app.audit.service import record_audit
-from app.common.dates import business_tz
+from app.common.dates import business_today, business_tz
+from app.common.list_query import SortParams, ilike, order_for
+from app.core.uploads import file_response
 from app.core.config import settings as config
-from app.core.exceptions import ConflictError, NotFoundError, PermissionDeniedError, ValidationError
+from app.core.exceptions import AppError, ConflictError, NotFoundError, PermissionDeniedError, ValidationError
+from app.modules.coupons.lots import on_days
+from app.modules.dashboard.service import check_period
 from app.modules.customers.models import Customer
 from app.modules.sales import service as sales
 from app.modules.sales.service import check_key
@@ -39,6 +46,11 @@ DONE = (ACCEPTED, SENT, DELIVERED, READ)            # WhatsApp has the message
 
 class IdempotencyConflictError(ConflictError):
     code = "idempotency_conflict"
+
+
+class GoneError(AppError):
+    status_code = 410
+    code = "gone"
 
 
 def _can(codes: set[str], *wanted: str) -> bool:
@@ -130,6 +142,8 @@ async def view(session: AsyncSession, sale_id: int, user: User) -> dict:
     if not _can(codes, "whatsapp:send", "customer:update") and suggestion:
         suggestion = {**suggestion, "number": None, "display": phone.mask(suggestion["number"])}
     out = [message_out(m, name, d, codes) for m, name, d in rows]
+    sent_doc = next((d for m, _, d in reversed(rows) if m.status in DONE and d is not None), None)
+    changed = reason is None and sent_doc is not None and (await documents.bill_state(session, sale))[0] != sent_doc.bill_state
     any_rows = customer_id is not None and (await session.execute(
         select(numbers.Row.id).where(numbers.Row.customer_id == customer_id).limit(1))).first() is not None
     return {
@@ -138,7 +152,7 @@ async def view(session: AsyncSession, sale_id: int, user: User) -> dict:
         "delivery_status": state["webhooks_active"], "suggestion": suggestion, "no_whatsapp": no_whatsapp,
         "can_send": _can(codes, "whatsapp:send"), "can_resend": _can(codes, "whatsapp:resend"),
         "can_save_number": _can(codes, "customer:update") or (not any_rows and _can(codes, "customer:create")),
-        "accepted": any(m.status in DONE for m, _, _ in rows),
+        "accepted": any(m.status in DONE for m, _, _ in rows), "changed_since_sent": changed,
         "in_flight": next((o for o in out if o["status"] in IN_FLIGHT), None),
         "attempts": out,
     }
@@ -244,3 +258,64 @@ async def one(session: AsyncSession, message_id: int, user: User) -> dict:
         raise NotFoundError("Attempt not found")
     m, name, d = row
     return message_out(m, name or "", d, codes)
+
+
+# ------------------------------------------------------------------ WhatsApp History (phase 5)
+STATUS_GROUPS = {
+    "in_progress": IN_FLIGHT, "accepted": (ACCEPTED,), "sent": (SENT,), "delivered": (DELIVERED,), "read": (READ,),
+    "failed": (FAILED,), "uncertain": (UNCERTAIN,),
+}
+
+
+async def history(session: AsyncSession, user: User, *, date_from: dt.date, date_to: dt.date, status: str | None,
+                  search: str | None, page: int, page_size: int, sort: SortParams) -> dict:
+    """Every attempt requested on these days. The counts cover every matching row, not only the page shown."""
+    check_period(date_from, date_to, business_today())
+    where = on_days(WhatsAppMessage.requested_at, date_from, date_to)
+    if search and search.strip():
+        where.append(or_(ilike(WhatsAppMessage.bill_no, search), ilike(WhatsAppMessage.customer_name, search)))
+    counted = list(where)
+    if status:
+        where.append(WhatsAppMessage.status.in_(STATUS_GROUPS[status]))
+    by = aliased(User)
+    done = WhatsAppMessage.status.in_(DONE)
+    total, = (await session.execute(select(func.count()).select_from(WhatsAppMessage).where(*where))).one()
+    groups = (await session.execute(select(
+        func.coalesce(func.sum(case((done, 1), else_=0)), 0),
+        func.coalesce(func.sum(case((WhatsAppMessage.status == FAILED, 1), else_=0)), 0),
+        func.coalesce(func.sum(case((WhatsAppMessage.status == UNCERTAIN, 1), else_=0)), 0),
+        func.coalesce(func.sum(case((WhatsAppMessage.status.in_(IN_FLIGHT), 1), else_=0)), 0),
+    ).where(*counted))).one()
+    order = order_for(sort, {
+        "requested_at": WhatsAppMessage.requested_at, "bill_no": WhatsAppMessage.sale_id,
+        "customer_name": WhatsAppMessage.customer_name, "kind": WhatsAppMessage.kind, "status": WhatsAppMessage.status,
+        "requested_by_name": by.full_name, "accepted_at": WhatsAppMessage.accepted_at,
+        "delivered_at": WhatsAppMessage.delivered_at, "read_at": WhatsAppMessage.read_at,
+        "failed_at": WhatsAppMessage.failed_at, "error_title": WhatsAppMessage.error_title,
+    }, [WhatsAppMessage.requested_at.desc(), WhatsAppMessage.id.desc()], [WhatsAppMessage.id])
+    rows = (await session.execute(
+        select(WhatsAppMessage, by.full_name, WhatsAppDocument).join(by, by.id == WhatsAppMessage.requested_by)
+        .outerjoin(WhatsAppDocument, WhatsAppDocument.id == WhatsAppMessage.document_id)
+        .where(*where).order_by(*order).limit(page_size).offset((page - 1) * page_size))).all()
+    codes = user.effective_permission_codes
+    return {"items": [message_out(m, name or "", d, codes) for m, name, d in rows], "total": total, "page": page,
+            "page_size": page_size, "accepted": int(groups[0]), "failed": int(groups[1]),
+            "uncertain": int(groups[2]), "in_progress": int(groups[3])}
+
+
+async def pdf(session: AsyncSession, message_id: int):
+    """The exact PDF this attempt sent (or would send). 410 once the file has passed its retention date."""
+    row = (await session.execute(
+        select(WhatsAppMessage, WhatsAppDocument).outerjoin(WhatsAppDocument, WhatsAppDocument.id ==
+                                                            WhatsAppMessage.document_id)
+        .where(WhatsAppMessage.id == message_id))).first()
+    if row is None:
+        raise NotFoundError("Attempt not found")
+    doc = row[1]
+    if doc is None:
+        raise NotFoundError("No PDF was made for this attempt.")
+    expired = doc.file_expires_at is not None and doc.file_expires_at <= worker.now()
+    if expired or not documents.usable(doc, doc.bill_state):       # deleted, past its date or missing
+        raise GoneError(f"This PDF was kept {config.whatsapp_pdf_retention_days} days and has been deleted. "
+                        "Print the bill to get the invoice.")
+    return file_response(doc.storage_key, download_name=documents.file_name(doc), attachment=True)
