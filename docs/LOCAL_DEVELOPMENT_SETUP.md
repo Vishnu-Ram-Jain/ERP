@@ -58,6 +58,13 @@ py -3.12 -m venv .venv
 
 `requirements-dev.txt` = `requirements.txt` (runtime, exact pins) + pytest, pytest-asyncio and httpx.
 
+WhatsApp invoice PDFs (and two of their tests) also need the browser Playwright drives, about 140 MB, once per
+computer (it goes to `%LOCALAPPDATA%\ms-playwright`, or `~/Library/Caches/ms-playwright` on a Mac):
+
+```powershell
+.\.venv\Scripts\python.exe -m playwright install chromium --only-shell
+```
+
 ### 3.1 Create your `.env`
 
 ```powershell

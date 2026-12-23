@@ -44,7 +44,11 @@ export interface OrderDetail extends OrderRow {
   maker_name: string; progress_note: string; remark: string; has_photo: boolean;
   advance_refunded: string; advance_credited: string; advance_applied: string; advance_by_mode: ModeAmount[];
   items: OrderItem[];
-  payments: { id: number; event_no: number; receipt_no: string; date: string; kind: string; mode: string; amount: string; reference: string }[];
+  payments: { id: number; event_no: number; receipt_no: string; date: string; kind: string; mode: string; amount: string; reference: string;
+    /** Savings Scheme (Batch C): a transfer from a disbursement (mode "Chit"); returnable while it is on the order. */
+    disbursement_entry_id?: number | null; returnable?: boolean }[];
+  /** Savings scheme transfers in the advance held (not money). */
+  scheme_held?: string;
   acquisitions: Acquisition[];
   events: { event_no: number; kind: string; date: string; reason: string; details: Record<string, unknown> | null; actor_name: string; created_at: string }[];
   bill: { id: number; bill_no: string; bill_date: string; status: string; net_payable: string; amount_due: string } | null;

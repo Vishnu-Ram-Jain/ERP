@@ -3,6 +3,7 @@ import { Navigate, Route, Routes } from "react-router-dom";
 import { AppLayout } from "@/components/AppLayout";
 import { ProtectedRoute } from "@/components/ProtectedRoute";
 import { LoginPage } from "@/features/auth/LoginPage";
+import { InvoiceRenderPage } from "@/features/whatsapp/InvoiceRenderPage";
 import { DashboardPage } from "@/features/dashboard/DashboardPage";
 import { ComingSoonPage } from "@/components/ComingSoonPage";
 import { PageLoading } from "@/components/PageLoading";
@@ -25,6 +26,23 @@ const OrdersListPage = page(() => import("@/features/orders/OrdersListPage"), "O
 const OrderFormPage = page(() => import("@/features/orders/OrderFormPage"), "OrderFormPage");
 const OrderViewPage = page(() => import("@/features/orders/OrderViewPage"), "OrderViewPage");
 const OrderReceiptPage = page(() => import("@/features/orders/OrderReceiptPage"), "OrderReceiptPage");
+const ChitsListPage = page(() => import("@/features/schemes/ChitsPages"), "ChitsListPage");
+const EnrolPage = page(() => import("@/features/schemes/ChitsPages"), "EnrolPage");
+const ChitViewPage = page(() => import("@/features/schemes/ChitViewPage"), "ChitViewPage");
+const SchemeTypesPage = page(() => import("@/features/schemes/SchemeTypesPage"), "SchemeTypesPage");
+const SchemeReceiptPage = page(() => import("@/features/schemes/SchemePrintPages"), "SchemeReceiptPage");
+const PassbookPage = page(() => import("@/features/schemes/SchemePrintPages"), "PassbookPage");
+const DisbursementVoucherPage = page(() => import("@/features/schemes/SchemePrintPages"), "DisbursementVoucherPage");
+const SchemeCollectionsPage = page(() => import("@/features/schemes/SchemeReportsPages"), "SchemeCollectionsPage");
+const ActiveSchemesPage = page(() => import("@/features/schemes/SchemeReportsPages"), "ActiveSchemesPage");
+const PendingInstalmentsPage = page(() => import("@/features/schemes/SchemeReportsPages"), "PendingInstalmentsPage");
+const MaturityDuePage = page(() => import("@/features/schemes/SchemeReportsPages"), "MaturityDuePage");
+const SchemeClosuresPage = page(() => import("@/features/schemes/SchemeReportsPages"), "SchemeClosuresPage");
+const DisbursementRegisterPage = page(() => import("@/features/schemes/SchemeReportsPages"), "DisbursementRegisterPage");
+const UnusedDisbursementsPage = page(() => import("@/features/schemes/SchemeReportsPages"), "UnusedDisbursementsPage");
+const GiftRegisterPage = page(() => import("@/features/schemes/SchemeReportsPages"), "GiftRegisterPage");
+const SchemeEmployeePage = page(() => import("@/features/schemes/SchemeReportsPages"), "SchemeEmployeePage");
+const SchemeLiabilityPage = page(() => import("@/features/schemes/SchemeReportsPages"), "SchemeLiabilityPage");
 const ProductTypePage = page(() => import("@/features/products/MetaDataPages"), "ProductTypePage");
 const MetalStandardsPage = page(() => import("@/features/products/MetaDataPages"), "MetalStandardsPage");
 const PurityPage = page(() => import("@/features/products/MetaDataPages"), "PurityPage");
@@ -88,18 +106,25 @@ const CouponReportPage = page(() => import("@/features/coupons/CouponReportPages
 const CouponRedemptionsPage = page(() => import("@/features/coupons/CouponReportPages"), "CouponRedemptionsPage");
 const CouponPrintPage = page(() => import("@/features/coupons/CouponPrintPage"), "CouponPrintPage");
 const CouponSettingsPage = page(() => import("@/features/coupons/CouponSettingsPage"), "CouponSettingsPage");
+const WhatsAppSettingsPage = page(() => import("@/features/whatsapp/WhatsAppSettingsPage"), "WhatsAppSettingsPage");
+const WhatsAppHistoryPage = page(() => import("@/features/whatsapp/WhatsAppHistoryPage"), "WhatsAppHistoryPage");
 
 export default function App() {
   return (
     <Suspense fallback={<PageLoading />}>
     <Routes>
       <Route path="/login" element={<LoginPage />} />
+      {/* WhatsApp: printed to a PDF by the server (ticket only, no sign-in). */}
+      <Route path="/render/invoice" element={<InvoiceRenderPage />} />
       <Route element={<ProtectedRoute />}>
         {/* The printable invoice: no menu, sized for A4 / A5. */}
         <Route path="/sales/:id/print" element={<SalePrintPage />} />
         <Route path="/sales/:id/receipt/:event" element={<PaymentReceiptPage />} />
         <Route path="/dealers-transaction/:id/print" element={<DealerVoucherPage />} />
         <Route path="/products/orders/:id/print" element={<OrderReceiptPage />} />
+        <Route path="/schemes/receipts/:id/print" element={<SchemeReceiptPage />} />
+        <Route path="/schemes/:id/passbook" element={<PassbookPage />} />
+        <Route path="/schemes/disbursements/:id/print" element={<DisbursementVoucherPage />} />
         <Route path="/purchase-returns/:id/print" element={<PurchaseReturnPrintPage />} />
         <Route path="/purchase-returns/batches/:batchId/print" element={<PurchaseReturnPrintPage />} />
         {/* The Tag Print Preview (P5): the same pattern, sized to the physical tag. */}
@@ -152,6 +177,16 @@ export default function App() {
           <Route path="/reports/dealer-ledger-account" element={<DealerLedgerAccountPage />} />
           <Route path="/reports/expenses" element={<ExpenseReportPage />} />
           <Route path="/reports/profit-loss" element={<ProfitLossPage />} />
+          <Route path="/reports/scheme/collections" element={<SchemeCollectionsPage />} />
+          <Route path="/reports/scheme/active" element={<ActiveSchemesPage />} />
+          <Route path="/reports/scheme/pending" element={<PendingInstalmentsPage />} />
+          <Route path="/reports/scheme/maturity" element={<MaturityDuePage />} />
+          <Route path="/reports/scheme/closures" element={<SchemeClosuresPage />} />
+          <Route path="/reports/scheme/disbursements" element={<DisbursementRegisterPage />} />
+          <Route path="/reports/scheme/unused" element={<UnusedDisbursementsPage />} />
+          <Route path="/reports/scheme/gifts" element={<GiftRegisterPage />} />
+          <Route path="/reports/scheme/employees" element={<SchemeEmployeePage />} />
+          <Route path="/reports/scheme/liability" element={<SchemeLiabilityPage />} />
           <Route path="/reports/day-book" element={<DayBookPage />} />
           <Route path="/reports/customer-outstanding" element={<CustomerOutstandingPage />} />
           <Route path="/reports/dealer-outstanding" element={<DealerOutstandingPage />} />
@@ -160,6 +195,7 @@ export default function App() {
           <Route path="/reports/old-silver" element={<OldSilverRegisterPage />} />
           <Route path="/reports/shop-metal" element={<ShopMetalReportPage />} />
           <Route path="/reports/employee-sales" element={<EmployeeSalesPage />} />
+          <Route path="/sales/whatsapp-history" element={<WhatsAppHistoryPage />} />
           <Route path="/sales/:id" element={<SaleViewPage />} />
           <Route path="/utility/coupons" element={<CouponLotsPage />} />
           <Route path="/utility/coupons/lots/:id" element={<CouponLotPage />} />
@@ -167,6 +203,7 @@ export default function App() {
           <Route path="/utility/coupons/report" element={<CouponReportPage />} />
           <Route path="/utility/coupons/redemptions" element={<CouponRedemptionsPage />} />
           <Route path="/settings/coupon-code" element={<CouponSettingsPage />} />
+          <Route path="/settings/whatsapp" element={<WhatsAppSettingsPage />} />
           <Route path="/settings/bill-print" element={<BillPrintSettingsPage />} />
           <Route path="/settings/return-print" element={<ReturnPrintSettingsPage />} />
           <Route path="/settings/tag-print" element={<TagPrintConfigPage />} />
@@ -203,6 +240,10 @@ export default function App() {
           <Route path="/products/orders/add" element={<OrderFormPage />} />
           <Route path="/products/orders/:id" element={<OrderViewPage />} />
           <Route path="/products/orders/:id/edit" element={<OrderFormPage />} />
+          <Route path="/schemes" element={<ChitsListPage />} />
+          <Route path="/schemes/enrol" element={<EnrolPage />} />
+          <Route path="/schemes/types" element={<SchemeTypesPage />} />
+          <Route path="/schemes/:id" element={<ChitViewPage />} />
           <Route path="/products/repair" element={<ComingSoonPage title="Repair Details" />} />
           <Route path="/products/section-transfer" element={<ComingSoonPage title="Section Transfer" />} />
         </Route>

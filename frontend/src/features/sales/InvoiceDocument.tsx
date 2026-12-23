@@ -170,6 +170,7 @@ export function InvoiceDocument({ invoice: inv, settings, logoUrl, preview = fal
             {tot("Net Payable", inv.net_payable, true)}
             {Number(inv.exchange_excess) > 0 && tot(inv.excess_settlement === "cash" ? `Excess paid to you (${inv.excess_payout_mode})` : "Excess credited to your balance", inv.exchange_excess)}
             {Number(inv.order_advance) > 0 && tot(`Less: Advance (Order ${inv.order_no})`, inv.order_advance!)}
+            {Number(inv.scheme_paid) > 0 && tot(`Less: Chit (${inv.scheme_ref})`, inv.scheme_paid!)}
             {sec.payment_breakdown && tot("Paid", inv.amount_paid)}
             {sec.payment_breakdown && Number(inv.credit_used) > 0 && tot("Credit used", inv.credit_used)}
             {sec.payment_breakdown && tot("Balance Due", inv.amount_due, true)}

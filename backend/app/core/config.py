@@ -1,6 +1,7 @@
 """Application configuration, loaded from environment / .env file."""
 from functools import lru_cache
 
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -50,6 +51,23 @@ class Settings(BaseSettings):
     # the whole P6 gate and its 20-label pilot (needed to carry out a formal P6). Confirmed tag measurements, a
     # valid layout and text that fits are always required.
     tag_print_require_p6: bool = False
+
+    # WhatsApp invoice sending (docs/WHATSAPP_MODULE.md, docs/WHATSAPP_SETUP.md). Every value is the owner's to set
+    # in .env; blank = not configured, and nothing is ever sent. The three secrets are SecretStr: never logged,
+    # never returned by the API, never sent to the frontend. The webhook values are needed only when delivery
+    # status is switched on (Settings → WhatsApp Integration); the application works fully without them.
+    whatsapp_access_token: SecretStr = SecretStr("")
+    whatsapp_phone_number_id: str = ""
+    whatsapp_business_account_id: str = ""
+    whatsapp_graph_api_version: str = ""
+    whatsapp_template_name: str = ""
+    whatsapp_template_language: str = ""
+    whatsapp_render_base_url: str = ""
+    whatsapp_pdf_retention_days: int = Field(default=90, ge=1, le=3650)
+    whatsapp_worker_enabled: bool = True
+    whatsapp_graph_base_url: str = "https://graph.facebook.com"
+    whatsapp_app_secret: SecretStr = SecretStr("")
+    whatsapp_webhook_verify_token: SecretStr = SecretStr("")
 
     @property
     def is_sqlite(self) -> bool:

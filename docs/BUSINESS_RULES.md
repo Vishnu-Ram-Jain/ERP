@@ -284,3 +284,11 @@ above and the module documents hold the detail; [DECISION_LOG.md](DECISION_LOG.m
 - **Backend is authoritative.** Frontend rule modules (e.g. `purchaseRules.ts`) mirror the backend for display and early
   warnings. A rule change must be made in both places, with tests in both.
 - **Soft delete everywhere.** Business rows are never hard-deleted.
+
+## 14. Savings Scheme (owner 2026-12-23)
+
+Collections are a liability, never revenue; saved grams are never Shop Metal Stock; nothing enters the Customer Ledger.
+Terms are copied to the chit at enrolment. Weight grams = round3(₹ ÷ the day's 99.9 rate) per receipt. Early closure
+pays the money principal as ₹ credit only. Waivers are line discounts before GST; the Chit payment comes after GST.
+Partial Weight use stores its grams and rounding. Repair Orders never use a scheme. A Weight refund pays the cost
+basis. Full rules: [SAVINGS_SCHEME.md](SAVINGS_SCHEME.md).

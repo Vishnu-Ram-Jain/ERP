@@ -14,6 +14,10 @@ import { useCreateCouponBill } from "@/features/coupons/api";
 import { CouponEntry } from "@/features/coupons/CouponEntry";
 import { couponLabel, couponProblem, couponShares, type CouponOffer } from "@/features/coupons/couponRules";
 import { newIdempotencyKey } from "@/features/inventory/api";
+import { useOpenDisbursements, useSchemeQuote } from "@/features/schemes/api";
+import { ChitEntry, type ChitChoice } from "@/features/schemes/ChitEntry";
+import { chitAmountProblem, chitLineOff, chitProblem, quotePaise } from "@/features/schemes/schemeRules";
+import { useDebouncedValue } from "@/core/useDebouncedValue";
 import { useOrderDelivery, type DeliveryLine } from "@/features/orders/api";
 import { cleanRows, MoneyRows } from "@/features/orders/OrderParts";
 import { moneyRowProblems, orderTotals, repairTotals, splitAdvance, startingPrices } from "@/features/orders/orderRules";
@@ -83,6 +87,8 @@ export function AddSalePage() {
   const [newCustomerOpen, setNewCustomerOpen] = useState(false);
   // ERP-DEV-094: a coupon comes off the goods before GST, shared over the lines; it is never a payment.
   const [coupon, setCoupon] = useState<CouponOffer | null>(null);
+  // Savings Scheme (Batch C): a disbursement pays after GST; the NO_ types also waive wastage and MC before GST.
+  const [chit, setChit] = useState<ChitChoice | null>(null);
   const keyRef = useRef(newIdempotencyKey());
   const create = useCreateSale();
   const createWithCoupon = useCreateCouponBill();
@@ -133,8 +139,20 @@ export function AddSalePage() {
   const exchangeTotal = exRows.reduce((s, r) => s + (r.ok ? r.value : 0), 0);
   // ERP-DEV-094: never on a Product Order bill, which takes no discounts (owner 2026-12-22).
   const couponOff = orderId ? null : couponShares(coupon, mode, values);
+  const chitOptions = useOpenDisbursements(partyType === "customer" ? customer?.id ?? null : null,
+    !orderId && (can("sale:create")));
+  const chitDisb = chit ? chitOptions.data?.find((o) => o.id === chit.id) : undefined;
+  const chitAmountIssue = chit && chitDisb && !chitDisb.waives ? chitAmountProblem(chit.amount, "999999999") : null;
+  const chitBody = chit && !orderId && partyType === "customer" && customer && lines.length && paise(silverRate) > 0 && !chitAmountIssue ? {
+    ...quoteBase(), scheme: { disbursement_id: chit.id, cover_lines: chit.cover, ...(chit.amount.trim() && !chitDisb?.waives ? { amount: chit.amount.trim() } : {}) },
+  } : null;
+  const chitQuote = useSchemeQuote(useDebouncedValue(chitBody, 350));
+  const quote = chit && chitQuote.data?.disbursement_id === chit.id && !chitQuote.isError ? chitQuote.data : null;
+  const chitOff = chitLineOff(quote, lines.length);
+  const chitCovered = new Set(quote?.lines.map((l) => l.index) ?? []);
+  const lineAmounts = chitOff ? values.map((_v, i) => (chitCovered.has(i) ? chitOff[i] : mode === "line" && discounts[i].ok ? discounts[i].amount : 0)) : null;
   const ot = isRepair ? null : orderId ? orderTotals(lines.map((l) => prices[l.piece.product_id] ?? ""), rates, exchangeTotal) : null;
-  const t = isRepair ? repairTotals(repairCharge, rates) : ot ?? totals(values, couponOff ?? discounts.map((d) => (d.ok ? d.amount : 0)), { mode: couponOff ? "line" : mode, rates, discountPct, finalAmount, exchange: exchangeTotal });
+  const t = isRepair ? repairTotals(repairCharge, rates) : ot ?? totals(values, couponOff ?? lineAmounts ?? discounts.map((d) => (d.ok ? d.amount : 0)), { mode: couponOff || lineAmounts ? "line" : mode, rates, discountPct, finalAmount, exchange: exchangeTotal });
   const tot = t.ok ? t.totals : null;
   const couponIssue = coupon && lines.length ? couponProblem(coupon, {
     billDate, partyType, b2b, discountMode: mode, subtotal: values.reduce((a, v) => a + v, 0), oldSilverExcess: tot?.exchangeExcess ?? 0,
@@ -142,10 +160,17 @@ export function AddSalePage() {
   }) : null;
   // ERP-DEV-074: a Bill % / Final Amount discount is shared over the lines by Sale Value.
   const shares = tot && (mode === "percent" || mode === "final") ? allocate(tot.billDiscount, values) : couponOff ?? values.map(() => 0);
-  const lineOff = (i: number) => (mode === "line" ? (discounts[i].ok ? discounts[i].amount : 0) : shares[i]);
+  const lineOff = (i: number) => (lineAmounts ? lineAmounts[i] : mode === "line" ? (discounts[i].ok ? discounts[i].amount : 0) : shares[i]);
+  const chitPaid = quote ? quotePaise(quote.amount) : 0;
+  const chitIssue = chit ? chitProblem({
+    orderBill: Boolean(orderId), repair: isRepair, partyType, discountMode: mode, waives: Boolean(chitDisb?.waives), coupon: Boolean(coupon),
+    ownLineDiscount: mode === "line" && lines.some((l, i) => chitCovered.has(i) && paise(l.discount_value || "0") > 0),
+  }) : null;
+  // The screen and the server must agree before the bill can be saved.
+  const chitStale = Boolean(chit && (!quote || chitQuote.isFetching || (tot && quotePaise(quote.bill_total) !== tot.billTotal)));
   // An order's advance settles the bill first; the payments below are for the rest.
   const advance = order && tot ? splitAdvance(paise(order.advance_held), tot.netPayable) : { applied: 0, excess: 0 };
-  const toPay = tot ? tot.netPayable - advance.applied : 0;
+  const toPay = tot ? tot.netPayable - advance.applied - chitPaid : 0;
   const payTotal = payments.reduce((s, p) => s + (paise(p.amount) || 0), 0);
   const dueNow = tot ? Math.max(toPay - payTotal, 0) : 0;
   const effectiveDueDate = dueDate ?? defaultDueDate(billDate);   // follows the bill date until chosen
@@ -212,6 +237,10 @@ export function AddSalePage() {
     if (badEx >= 0) { const r = exRows[badEx]; return `Exchange row ${badEx + 1}: ${!r.ok ? r.error : ""}`; }
     if (!t.ok) return t.error;
     if (couponIssue) return couponIssue;
+    if (chitIssue) return chitIssue;
+    if (chitAmountIssue) return chitAmountIssue;
+    if (chit && chitQuote.isError) return errorMessage(chitQuote.error);
+    if (chitStale) return "The savings scheme figures are being updated. Try again in a moment.";
     if (b2b && !isValidGstin(buyerGstin)) return "A B2B bill needs the buyer's valid 15-character GSTIN.";
     if (payProblems.length) return payProblems[0];
     if (advance.excess > 0) {
@@ -225,7 +254,8 @@ export function AddSalePage() {
     return null;
   }
 
-  function payload() {
+  /** The bill's goods, party and discounts: what the scheme quote needs (it reads no totals, which follow the quote). */
+  function quoteBase() {
     return {
       bill_date: billDate, party_type: partyType,
       ...(partyType === "customer" ? { customer_id: customer?.id } : { dealer_id: dealerId }),
@@ -249,11 +279,20 @@ export function AddSalePage() {
         category_id: r.category_id, subcategory_id: r.subcategory_id, gross_wt: r.gross_wt,
         less_wt: r.less_wt || "0", purity_pct: r.purity_pct, rate_per_g: r.rate_per_g || null,
       })),
+      excess_settlement: excessSettlement,
+    };
+  }
+
+  function payload() {
+    return {
+      ...quoteBase(),
       payments: payments.map((p) => ({ mode: p.mode, amount: p.amount, reference: p.reference })),
       due_date: dueNow > 0 ? effectiveDueDate : null,
-      excess_settlement: excessSettlement,
       excess_payout_mode: tot && tot.exchangeExcess > 0 && excessSettlement === "cash" ? payoutMode : "",
       remark,
+      ...(chit && quote ? { scheme: { disbursement_id: chit.id, cover_lines: chit.cover,
+        ...(chit.amount.trim() && !chitDisb?.waives ? { amount: chit.amount.trim() } : {}),
+        expected_amount: quote.amount, expected_waiver: quote.waiver } } : {}),
     };
   }
 
@@ -271,7 +310,7 @@ export function AddSalePage() {
       : null;
     modal.confirm({
       title: "Save this bill?",
-      content: <div><p>Bill Total {rs(tot!.billTotal)}, Net Payable {rs(tot!.netPayable)}{order && <>, advance used {rs(advance.applied)}</>}, paid {rs(payTotal)}.</p>{coupon && <p>Coupon {coupon.code} is used on this bill.</p>}{advance.excess > 0 && <p>The advance left over, {rs(advance.excess)}, is {advanceExcess === "refund" ? "refunded" : "kept as the customer's credit"}.</p>}<p>{confirmText}</p>{excessText && <p>{excessText}</p>}<p>{isRepair ? `Repair order ${order?.order_no} is Delivered; no stock moves.` : <>The pieces are marked sold{order ? ` and order ${order.order_no} is Delivered` : ""}.</>} A saved bill can be edited or cancelled from the Sales list.</p></div>,
+      content: <div><p>Bill Total {rs(tot!.billTotal)}, Net Payable {rs(tot!.netPayable)}{order && <>, advance used {rs(advance.applied)}</>}, paid {rs(payTotal)}.</p>{coupon && <p>Coupon {coupon.code} is used on this bill.</p>}{quote && <p>Savings scheme {quote.disb_no} pays {rs(chitPaid)}{quotePaise(quote.waiver) > 0 && <> and waives {rs(quotePaise(quote.waiver))}</>}.</p>}{advance.excess > 0 && <p>The advance left over, {rs(advance.excess)}, is {advanceExcess === "refund" ? "refunded" : "kept as the customer's credit"}.</p>}<p>{confirmText}</p>{excessText && <p>{excessText}</p>}<p>{isRepair ? `Repair order ${order?.order_no} is Delivered; no stock moves.` : <>The pieces are marked sold{order ? ` and order ${order.order_no} is Delivered` : ""}.</>} A saved bill can be edited or cancelled from the Sales list.</p></div>,
       okText: print ? "Save & Print" : "Save Bill",
       onOk: async () => {
         try {
@@ -279,7 +318,7 @@ export function AddSalePage() {
             : await create.mutateAsync({ payload: payload(), key: keyRef.current });
           message.success(`Bill ${r.bill_no} saved${r.replayed ? " (already saved earlier)" : ""}`);
           if (print) window.open(`/sales/${r.id}/print`, "_blank");
-          navigate(`/sales/${r.id}`);
+          navigate(`/sales/${r.id}?whatsapp=1`);
         } catch (e) {
           message.error(errorMessage(e));
         }
@@ -489,11 +528,16 @@ export function AddSalePage() {
           <Card size="small" title="Payments" style={{ marginBottom: 12 }}
             extra={<Button size="small" icon={<PlusOutlined />} disabled={!tot || toPay <= 0}
               onClick={() => setPayments((p) => [...p, { mode: modes.find((m) => !p.some((x) => x.mode === m)) ?? "", amount: tot ? formatPaise(Math.max(toPay - payTotal, 0)) : "", reference: "" }])}>Add Payment</Button>}>
-            {!orderId && can("coupon:redeem") && (partyType === "customer" || coupon) && (
+            {!orderId && !isRepair && partyType === "customer" && (
+              <ChitEntry options={chitOptions.data ?? []} loading={chitOptions.isLoading} choice={chit} onChange={setChit}
+                quote={quote} quoting={chitQuote.isFetching} quoteError={chit && chitQuote.isError ? chitQuote.error : null}
+                problem={chitIssue} amountProblem={chitAmountIssue} tags={lines.map((l) => l.piece.tag_number)} />
+            )}
+            {!orderId && can("coupon:redeem") && (partyType === "customer" || coupon) && !(chitDisb?.waives) && (
               <CouponEntry coupon={coupon} onChange={setCoupon} problem={couponIssue}
                 bill={{ bill_date: billDate, party_type: partyType, b2b, discount_mode: mode, subtotal: formatPaise(values.reduce((a, v) => a + v, 0)) }} />
             )}
-            {payments.length === 0 && <Typography.Text type="secondary">{order && tot && toPay <= 0 ? "The advance covers this bill." : `Nothing received yet: ${order ? "what the advance does not cover" : "the Net Payable"} stays due on the ${partyType}'s balance.`}</Typography.Text>}
+            {payments.length === 0 && <Typography.Text type="secondary">{tot && toPay <= 0 && chitPaid > 0 ? "The savings scheme covers this bill." : order && tot && toPay <= 0 ? "The advance covers this bill." : `Nothing received yet: ${order ? "what the advance does not cover" : "the Net Payable"} stays due on the ${partyType}'s balance.`}</Typography.Text>}
             {payments.map((p, i) => (
               <Space key={i} style={{ display: "flex", marginBottom: 6 }} wrap>
                 <Select style={{ width: 170 }} value={p.mode || undefined} placeholder="Mode" options={modes.map((m) => ({ value: m, label: m === CUSTOMER_BALANCE ? `${m} (${rs(availableCredit)})` : m }))}
@@ -515,7 +559,7 @@ export function AddSalePage() {
               <table style={{ width: "100%", fontSize: 14 }}>
                 <tbody>
                   <TotalRow label="Subtotal" value={tot.subtotal} />
-                  {tot.lineDiscount > 0 && <TotalRow label={couponOff && coupon ? couponLabel(coupon.code) : "Line discounts"} value={-tot.lineDiscount} />}
+                  {tot.lineDiscount > 0 && <TotalRow label={couponOff && coupon ? couponLabel(coupon.code) : lineAmounts ? (chitOff && lineAmounts.every((a, i) => a === chitOff[i]) ? "Scheme waiver" : "Scheme waiver + line discounts") : "Line discounts"} value={-tot.lineDiscount} />}
                   {tot.billDiscount !== 0 && <TotalRow label={mode === "final" ? "Discount (to Final Amount)" : "Bill discount"} value={-tot.billDiscount} />}
                   <TotalRow label="Taxable value" value={tot.taxable} />
                   {supply === "intra" ? (<>
@@ -528,6 +572,7 @@ export function AddSalePage() {
                   {tot.exchangeExcess > 0 && <TotalRow label={excessSettlement === "cash" ? `Exchange excess → paid out (${payoutMode})` : "Exchange excess → credit"} value={tot.exchangeExcess} />}
                   {order && <TotalRow label={`Less: Advance (${order.order_no})`} value={-advance.applied} />}
                   {advance.excess > 0 && <TotalRow label="Advance left over" value={advance.excess} />}
+                  {chitPaid > 0 && <TotalRow label={`Less: Savings scheme (${quote?.disb_no})`} value={-chitPaid} />}
                   <TotalRow label="Paid now" value={payTotal} />
                   <TotalRow label="Due" value={dueNow} strong />
                 </tbody>
@@ -560,7 +605,7 @@ export function AddSalePage() {
                   onChange={(d) => setDueDate(d ? d.format("YYYY-MM-DD") : null)} />
               </div>
             )}
-            {tot && <div style={{ marginTop: 8 }}>Payment: <Tag>{({ paid: "Paid", partly_paid: "Partly Paid", unpaid: "Unpaid" })[paymentStatus(tot.netPayable, advance.applied + payTotal)]}</Tag></div>}
+            {tot && <div style={{ marginTop: 8 }}>Payment: <Tag>{({ paid: "Paid", partly_paid: "Partly Paid", unpaid: "Unpaid" })[paymentStatus(tot.netPayable, advance.applied + chitPaid + payTotal)]}</Tag></div>}
             <Space style={{ marginTop: 16 }} wrap>
               <Button onClick={() => navigate(orderId ? `/products/orders/${orderId}` : "/sales")}>Cancel</Button>
               <Button type="primary" icon={<SaveOutlined />} loading={saving} disabled={Boolean(order?.blocked)} onClick={() => save(false)}>Save Bill</Button>

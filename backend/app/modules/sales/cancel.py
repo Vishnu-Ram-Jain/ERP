@@ -49,6 +49,8 @@ from app.modules.purchases.models import PurchaseItem
 from app.modules.orders import billing
 from app.modules.orders.models import ProductOrder
 from app.modules.sales import own_product, service
+from app.modules.schemes import redemption as scheme
+from app.modules.schemes.models import SCHEME_MODE, SRC_ORDER, SRC_SALE
 from app.modules.sales.models import (
     CANCELLED,
     CUSTOMER,
@@ -99,10 +101,24 @@ async def _paid_by_mode(session: AsyncSession, sale: Sale) -> list[ModeAmount]:
         sign = 1 if p.kind == K_PAYMENT else -1
         totals[p.mode] = totals.get(p.mode, _ZERO) + sign * Decimal(p.amount)
     if sale.order_id is not None:
-        # The advance applied at delivery is money paid on this bill, by the modes it came in.
+        # The advance applied at delivery is money paid on this bill, by the modes it came in. A savings
+        # scheme transfer in it is not money: it goes back to its disbursement (Batch C).
         for mode, amount in (await billing.applied_by_mode(session, sale.order_id)).items():
-            totals[mode] = totals.get(mode, _ZERO) + amount
+            if mode != SCHEME_MODE:
+                totals[mode] = totals.get(mode, _ZERO) + amount
     return [ModeAmount(mode=m, amount=money(a)) for m, a in totals.items() if a != 0]
+
+
+def _scheme_sources(sale: Sale) -> list[tuple[str, int]]:
+    return [(SRC_SALE, sale.id)] + ([(SRC_ORDER, sale.order_id)] if sale.order_id is not None else [])
+
+
+async def _scheme_open(session: AsyncSession, sale: Sale) -> Decimal:
+    """Savings scheme value on the bill (directly, or through its order) that a cancellation returns."""
+    total = _ZERO
+    for st, sid in _scheme_sources(sale):
+        total += sum((Decimal(e.amount) for e in await scheme.open_uses(session, st, sid)), _ZERO)
+    return money(total)
 
 
 def _paid_out(sale: Sale) -> Decimal:
@@ -185,6 +201,7 @@ async def preview(session: AsyncSession, sale_id: int, user: User) -> CancelPrev
         any_delivered=any(i.delivered for i in items), money_paid=money_paid, paid_by_mode=paid,
         order_no=(await service.order_nos(session, [sale.order_id])).get(sale.order_id, ""),
         order_advance=sale.order_advance,
+        scheme_returned=await _scheme_open(session, sale) if sale.status != CANCELLED else _ZERO,
         credit_used=sale.credit_used, exchange_excess=sale.exchange_excess,
         excess_paid_out=_paid_out(sale), excess_payout_mode=sale.excess_payout_mode if _paid_out(sale) else "",
         exchange=[ExchangeOut.model_validate(x) for x in sale.old_silver],
@@ -214,6 +231,7 @@ async def cancel(session: AsyncSession, sale_id: int, body: SaleCancel, actor: U
     await lock_row(session, Sale, sale.id)
     if sale.order_id is not None:
         await lock_row(session, ProductOrder, sale.order_id)
+    await scheme.lock_sources(session, _scheme_sources(sale))
     await lock_row(session, Customer if sale.party_type == CUSTOMER else Dealer,
                    sale.customer_id if sale.party_type == CUSTOMER else sale.dealer_id, "updated_at")
     done = await _replay(session, key, req_hash, actor.id)          # re-checked under the locks
@@ -366,5 +384,13 @@ async def cancel(session: AsyncSession, sale_id: int, body: SaleCancel, actor: U
                        after={"status": CANCELLED, "bill_no": sale.bill_no, "reason": body.reason,
                               **{k: v for k, v in event.details.items() if k != "previous"}})
     await coupon_hooks.release(session, sale, event, body.reason, actor.id)     # ERP-DEV-094
+    # Savings Scheme (Batch C): the Chit paid on the bill, and a scheme transfer applied from its order, go back
+    # to their disbursements with the exact split stored on each use.
+    returned = []
+    for st, sid in _scheme_sources(sale):
+        returned += await scheme.release_source(session, st, sid, reason=f"Bill {sale.bill_no} cancelled: {body.reason}",
+                                                actor=actor.id, day=today)
+    if returned:
+        event.details = {**event.details, "scheme_returned": [{"entry": r.id, "amount": str(r.amount)} for r in returned]}
     await session.commit()
     return sale.id, False

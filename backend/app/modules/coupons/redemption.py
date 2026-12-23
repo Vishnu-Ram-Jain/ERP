@@ -31,6 +31,7 @@ from app.modules.sales import pricing
 from app.modules.sales import service as sales
 from app.modules.sales.models import CUSTOMER, D_LINE, D_NONE, Sale
 from app.modules.sales.schemas import SaleCreate
+from app.modules.schemes import redemption as scheme_redemption
 from app.rbac.models import User
 
 
@@ -217,6 +218,11 @@ async def _create_bill(session: AsyncSession, body: CouponBill, actor: User, *,
     key, bill = sales.check_key(idempotency_key), body.bill
     _check_bill(bill.party_type, bill.b2b, bill.discount_mode != D_NONE or any(
         ln.discount_type is not None or ln.discount_value is not None for ln in bill.lines), bill.order_id is not None)
+    # Savings Scheme (Batch C) safeguard: a scheme that waives wastage and making charge is a discount, and a coupon
+    # never goes with another discount (coupon rule 7). A plain scheme payment (INR / WEIGHT) is a payment and may.
+    if bill.scheme is not None and await scheme_redemption.waives(session, bill.scheme.disbursement_id):
+        _refuse("This customer's savings scheme waives wastage and making charge, which is a discount, and a coupon is "
+                "never used with another discount. Use either the coupon or the scheme waiver.")
     try:
         c, _, _ = await _find(session, body.code)
         await locked_lot(session, c.lot_id)

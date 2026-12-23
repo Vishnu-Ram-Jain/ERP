@@ -25,6 +25,7 @@ import { LookupSelect } from "@/components/LookupSelect";
 import { LOOKUP } from "@/features/lookups/api";
 import { useCreateCustomer, useCustomer, useMobileCheck, useUpdateCustomer } from "./api";
 import { isCheckableMobile, mobileTakenMessage } from "./mobile";
+import { notSavedMessage, useWhatsAppCapture } from "@/features/whatsapp/WhatsAppCapture";
 import { useDebouncedValue } from "@/core/useDebouncedValue";
 import { isValidGstin, normaliseGstin } from "@/features/sales/saleRules";
 
@@ -47,6 +48,8 @@ export function CustomerFormPage() {
   // Phase 3, item 7: tell the user while typing if another customer already has the number.
   // Debounced; the query key holds the number, so only the latest answer is ever shown.
   const typedMobile: string | undefined = Form.useWatch("mobile", form);
+  // WhatsApp number (D12): asked only when creating; on an existing customer it is changed on the profile.
+  const wa = useWhatsAppCapture(isEdit ? null : typedMobile);
   const debouncedMobile = useDebouncedValue((typedMobile ?? "").trim(), 400);
   const mobileCheck = useMobileCheck(isCheckableMobile(debouncedMobile) ? debouncedMobile : null, customerId);
   const checkIsCurrent = debouncedMobile === (typedMobile ?? "").trim();
@@ -91,6 +94,10 @@ export function CustomerFormPage() {
       message.error(mobileTakenMessage(mobileTaken));
       return;
     }
+    if (!isEdit && wa.result.kind === "error") {
+      message.error(wa.result.message);
+      return;
+    }
     const payload = {
       ...values,
       dob: values.dob ? dayjs(values.dob as dayjs.Dayjs).format("YYYY-MM-DD") : null,
@@ -109,6 +116,8 @@ export function CustomerFormPage() {
       } else {
         const created = await create.mutateAsync(payload);
         message.success(`Customer created — ${created.code}`);
+        const notSaved = await wa.afterCreate(created.id);
+        if (notSaved) message.warning(notSavedMessage(notSaved), 8);
         navigate(`/customers/${created.id}`);
       }
     } catch (err) {
@@ -173,6 +182,7 @@ export function CustomerFormPage() {
                 <Checkbox />
               </Form.Item>
             </Col>
+            {!isEdit && wa.field && <Col xs={24}>{wa.field}</Col>}
           </Row>
         </Card>
 

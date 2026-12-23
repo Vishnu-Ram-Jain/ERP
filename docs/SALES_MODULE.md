@@ -189,6 +189,9 @@ Customer balance: −77.80 before; after, +226.90 (refund the 200) or +426.90 (k
 * **Decision 9 (open):** before production use the accountant must confirm the mandatory customer invoice fields,
   the treatment of revised issued tax invoices, GST credit-note requirements, and the treatment of cancelled invoices
   and their financial adjustments. The "Revised on" invoice is not a confirmation of statutory compliance.
+* **WhatsApp** (ERP-DEV-097, owner approval 2026-12-23): the saved bill shows Send to WhatsApp after Print, and Add Sale
+  opens a saved bill with `?whatsapp=1` (the send dialog, when it can be sent). Nothing else in Sales changes; the
+  invoice PDF is the same `InvoiceDocument` ([WHATSAPP_MODULE.md](WHATSAPP_MODULE.md) §9–§10c).
 
 ## 7. Endpoints
 
@@ -250,6 +253,17 @@ lines: taxable = the charge, GST 18 % (tax purposes `Repair` / `Repair_Others`),
 No discount, exchange or coupon. Purchase value 0, markup = taxable. The order's advance is applied after GST, as on any
 order bill (`billing.settle`): it never reduces the taxable value; an excess is refunded or kept as Customer Credit. The invoice prints one service row. Edit and
 cancellation follow §5–§5.1 unchanged.
+
+## 7.3 Savings scheme payments (owner 2026-12-23)
+
+A customer bill may be paid from a closed scheme's disbursement (mode **Chit**, `SaleCreate.scheme`). Waiver types
+waive wastage and MC on the covered lines before GST (line discount type `scheme`); the payment comes off after GST
+(`sales.scheme_paid`). `POST /schemes/quote` runs the real save without saving, so the preview equals the save. A
+waiver bill refuses Bill % / Final Amount discounts, a coupon and a manual discount on a covered line. Edit (owner
+2026-12-23): Sale Edit returns the use exactly and reapplies it to the edited bill (original bill's rate; money paid stays first, the scheme pays
+only the rest, at most its original amount; the scheme part never refunded as money or credit); cancel
+returns the stored figures exactly. Not on repair or order bills. Invoice:
+"Less: Chit (Dis. ID)". Detail: [SAVINGS_SCHEME.md §5](SAVINGS_SCHEME.md).
 
 ## 8. Not built
 

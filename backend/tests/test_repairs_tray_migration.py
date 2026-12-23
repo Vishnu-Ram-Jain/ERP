@@ -90,12 +90,17 @@ def test_upgrade_maps_the_order_types_and_downgrade_is_guarded():
         assert con.execute("SELECT COUNT(*) FROM taxes WHERE purpose LIKE 'Repair%'").fetchone() == (0,)
         con.close()
 
-        alembic(db, "upgrade", "head")
-        assert alembic(db, "heads").stdout.count("(head)") == 1 and THIS in alembic(db, "current").stdout
+        # Re-upgrade to this migration itself and check its own result (the original check).
+        alembic(db, "upgrade", THIS)
+        assert THIS in alembic(db, "current").stdout
         con = sqlite3.connect(db)
         assert [r[1] for r in _order_types(con)] == ["Purchases", "Product Orders", "Approval", "Repairs", "Exchange", "Return"]
         assert con.execute("SELECT COUNT(*) FROM taxes WHERE purpose LIKE 'Repair%'").fetchone() == (3,)
         con.close()
+        # Later migrations (WhatsApp e5a2c8f1d7b3, then Savings Scheme) follow THIS: one head, and the database reaches it.
+        alembic(db, "upgrade", "head")
+        head = alembic(db, "heads").stdout.split()[0]
+        assert alembic(db, "heads").stdout.count("(head)") == 1 and head in alembic(db, "current").stdout
 
 
 def test_an_existing_repair_tax_row_is_not_added_twice():

@@ -7,6 +7,7 @@ import {
   IdcardOutlined,
   SettingOutlined,
   ShopOutlined,
+  SafetyCertificateOutlined,
   ShoppingCartOutlined,
   ToolOutlined,
 } from "@ant-design/icons";
@@ -149,6 +150,21 @@ export const NAV: NavModule[] = [
           { path: "/sales/pending-payments", label: "Pending Payments", perms: ["sale:read"] },
           { path: "/products/orders", label: "Product Orders", perms: ["order:read"] },
           { path: "/sales/old-silver-process", label: "Old Silver Process", perms: ["old_silver:read", "old_silver:process"] },
+          { path: "/sales/whatsapp-history", label: "WhatsApp History", perms: ["whatsapp_history:read"] },
+        ],
+      },
+    ],
+  },
+  {
+    key: "schemes",
+    label: "Savings Scheme",
+    icon: <SafetyCertificateOutlined />,
+    groups: [
+      {
+        items: [
+          { path: "/schemes", label: "Customer Savings", perms: ["scheme:read"] },
+          { path: "/schemes/enrol", label: "New Enrolment", perms: ["scheme:enrol"], requires: ["scheme:read"] },
+          { path: "/schemes/types", label: "Scheme Types", perms: ["scheme:read"] },
         ],
       },
     ],
@@ -208,6 +224,22 @@ export const NAV: NavModule[] = [
           { path: "/reports/shop-metal", label: "Shop Metal Stock Report", perms: ["shop_metal:read"] },
         ],
       },
+      {
+        // Savings Scheme (owner 2026-12-23): report:scheme, never given to employees automatically.
+        title: "Savings Scheme",
+        items: [
+          { path: "/reports/scheme/collections", label: "Scheme Collections", perms: ["report:scheme"] },
+          { path: "/reports/scheme/active", label: "Active Schemes", perms: ["report:scheme"] },
+          { path: "/reports/scheme/pending", label: "Pending Instalments", perms: ["report:scheme"] },
+          { path: "/reports/scheme/maturity", label: "Maturity Due", perms: ["report:scheme"] },
+          { path: "/reports/scheme/closures", label: "Scheme Closures", perms: ["report:scheme"] },
+          { path: "/reports/scheme/disbursements", label: "Disbursement Register", perms: ["report:scheme"] },
+          { path: "/reports/scheme/unused", label: "Unused Disbursements", perms: ["report:scheme"] },
+          { path: "/reports/scheme/gifts", label: "Gift Register", perms: ["report:scheme"] },
+          { path: "/reports/scheme/employees", label: "Employee Performance", perms: ["report:scheme"] },
+          { path: "/reports/scheme/liability", label: "Scheme Liability", perms: ["report:scheme"] },
+        ],
+      },
     ],
   },
   {
@@ -241,6 +273,9 @@ export const NAV: NavModule[] = [
         { path: "/settings/tag-print", label: "Tag Print Configuration", perms: ["tag_print_settings:manage"] },
         { path: "/settings/tag-print-approval", label: "Tag Print Approval", perms: ["tag_print_physical:confirm", "tag_print_physical:accept"], requires: ["tag_print_settings:manage"] },
         { path: "/settings/coupon-code", label: "Coupon Code Configuration", perms: ["coupon_settings:manage", "print_settings:manage"] },
+      ] },
+      { title: "Messaging", items: [
+        { path: "/settings/whatsapp", label: "WhatsApp Integration", perms: ["whatsapp_settings:manage"] },
       ] },
     ],
   },

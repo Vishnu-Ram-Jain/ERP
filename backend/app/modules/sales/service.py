@@ -56,6 +56,7 @@ from app.modules.employees.models import Employee
 from app.modules.orders import billing, reservations
 from app.modules.orders.models import ProductOrder
 from app.modules.sales import own_product, pricing
+from app.modules.schemes import redemption as scheme
 from app.modules.sales.models import (
     ACTIVE,
     CUSTOMER,
@@ -72,6 +73,7 @@ from app.modules.sales.models import (
     K_PAYMENT,
     K_PAYOUT,
     DISC_BILL,
+    DISC_SCHEME,
     OS_RECEIVED,
     OS_RESTOCKED,
     OldSilverItem,
@@ -422,22 +424,35 @@ async def _purchase_ids(session: AsyncSession, product_ids: list[int]) -> list[i
 
 
 async def lock_for_sale(session: AsyncSession, product_ids: list[int], party_type: str, party_id: int,
-                        bid: int | None, sale_ids: list[int] | None = None, order_id: int | None = None) -> None:
+                        bid: int | None, sale_ids: list[int] | None = None, order_id: int | None = None,
+                        disbursement_id: int | None = None) -> None:
     """Lock order: purchases (ascending id) -> sale bills (the source bills of own-product
-    exchange rows, ascending id) -> the Product Order delivered -> branch -> party."""
+    exchange rows, ascending id) -> the Product Order delivered -> the scheme chit -> its disbursement ->
+    branch -> party."""
     for pid in await _purchase_ids(session, product_ids):
         await lock_row(session, Purchase, pid, "updated_at")
     for sid in sorted(set(sale_ids or [])):
         await lock_row(session, Sale, sid, "updated_at")
     if order_id is not None:
         await reservations.locked(session, order_id)
+    if disbursement_id is not None:
+        await scheme.locked(session, disbursement_id)
     if bid is not None:
         await lock_row(session, Branch, bid, "code")
     await lock_row(session, Customer if party_type == CUSTOMER else Dealer, party_id, "updated_at")
 
 
+class SchemeQuote(Exception):
+    """``_create(..., quote=True)`` stops here, before anything is written: the figures a scheme bill would get
+    (Batch C). Raised, never returned, so no write can follow it."""
+
+    def __init__(self, figures: dict):
+        super().__init__("quote")
+        self.figures = figures
+
+
 async def _create(session: AsyncSession, body: SaleCreate, actor: User, key: str, req_hash: str,
-                  before_commit: Callable[[Sale], Awaitable[None]] | None = None) -> int:
+                  before_commit: Callable[[Sale], Awaitable[None]] | None = None, quote: bool = False) -> int:
     errors: dict[str, str] = {}
     day = body.bill_date or business_today()
     if day > business_today():
@@ -452,7 +467,8 @@ async def _create(session: AsyncSession, body: SaleCreate, actor: User, key: str
     # ERP-DEV-075: the bills the shop's own pieces were sold on are locked too.
     source_bills = [src.id for x in body.exchange if x.own_product
                     for _, _, src, _ in [await own_product.find(session, x.tag_number or "")] if src is not None]
-    await lock_for_sale(session, product_ids, party.type, party.id, bid, source_bills, body.order_id)
+    await lock_for_sale(session, product_ids, party.type, party.id, bid, source_bills, body.order_id,
+                        body.scheme.disbursement_id if body.scheme else None)
     done = await _replay(session, key, req_hash, actor.id)          # re-checked under the locks
     if done is not None:
         raise _Replayed(done)
@@ -461,6 +477,18 @@ async def _create(session: AsyncSession, body: SaleCreate, actor: User, key: str
     repair = delivery is not None and delivery.is_repair
     if not body.lines and not repair:
         errors["lines"] = "Add at least one item to the bill."
+    # Savings Scheme (Batch C): a closed chit's disbursement pays part of the bill (mode "Chit").
+    use: scheme.BillUse | None = None
+    if body.scheme is not None:
+        chit, disb = await scheme.locked(session, body.scheme.disbursement_id)       # already locked: a re-read
+        if repair:
+            errors["scheme"] = "A Repair bill cannot be paid from a savings scheme."
+        elif delivery is not None:
+            errors["scheme"] = (f"This bill delivers {delivery.order.order_no}: transfer the scheme to the order as an "
+                                "advance while it is open, not on its bill.")
+        else:
+            scheme.check_use(chit, disb, customer_id=party.id if party.type == CUSTOMER else None, errors=errors)
+        use = scheme.BillUse(chit, disb, scheme.effective_type(chit, disb), None)
     raise_field_errors(errors, "Cannot save this bill: ")
 
     # Pieces, re-read under the locks.
@@ -472,7 +500,8 @@ async def _create(session: AsyncSession, body: SaleCreate, actor: User, key: str
                                            order_id=body.order_id)
         if reason:
             errors[f"lines.{i}"] = reason
-    employee = await employee_for(session, body.employee_id, errors)
+    employee = (None if quote and body.employee_id is None
+                else await employee_for(session, body.employee_id, errors))
     raise_field_errors(errors, "Cannot save this bill: ")
 
     # Party, B2B and supply.
@@ -490,6 +519,8 @@ async def _create(session: AsyncSession, body: SaleCreate, actor: User, key: str
     # Silver Rate: the one sent, or the bill date's 99.9 rate (never an older day's).
     needs_rate = (delivery is None and any(not (pieces[ln.product_id].sale_price and Decimal(pieces[ln.product_id].sale_price) > 0)
                      for ln in body.lines)) or any(x.rate_per_g is None and not x.own_product for x in body.exchange)
+    if use is not None and (use.disb.basis == "WEIGHT" or use.kind in scheme.WAIVER_TYPES):
+        needs_rate = True         # grams are valued, and wastage waived, at the bill's Silver Rate
     silver_rate = body.silver_rate
     if silver_rate is not None and silver_rate <= 0:
         errors["silver_rate"] = "The Silver Rate must be greater than 0."
@@ -522,11 +553,42 @@ async def _create(session: AsyncSession, body: SaleCreate, actor: User, key: str
                 errors[f"lines.{i}"] = str(e)
     raise_field_errors(errors, "Cannot save this bill: ")
 
+    # Savings Scheme waiver (the two NO_ types): a pre-GST line discount on each covered line.
+    if use is not None:
+        use.rate = money(silver_rate) if silver_rate is not None else None
+        await scheme.waivers(session, use, [(i, p, piece_input(p), lp, ln) for i, (ln, (p, lp, _))
+                                            in enumerate(zip(body.lines, priced))], body.scheme.cover_lines, errors)
+        if use.waiver_total > 0 and body.discount_mode in (D_PERCENT, D_FINAL):
+            errors["discount_mode"] = ("The scheme waives wastage and making charge as line discounts, so a bill % or "
+                                       "Final Amount discount cannot be used with it. Use line discounts on the other "
+                                       "items.")
+        if body.scheme.expected_waiver is not None and money(body.scheme.expected_waiver) != use.waiver_total:
+            errors["scheme"] = (f"The scheme waiver is now {use.waiver_total:,.2f}, not "
+                                f"{money(body.scheme.expected_waiver):,.2f} as shown. Nothing was saved: check the bill "
+                                "again.")
+        raise_field_errors(errors, "Cannot save this bill: ")
+
     # Discounts (one mode per bill; a mix is refused, also through the API).
     mode = body.discount_mode
+    waived = use is not None and use.waiver_total > 0
+    if waived:
+        mode = D_LINE             # the waiver is a line discount; the other lines keep theirs (0 when none)
     has_line = [ln.discount_type is not None or ln.discount_value is not None for ln in body.lines]
     discounts: list[Decimal] = []
-    if mode == D_LINE:
+    if waived:
+        for i, (ln, (_, lp, _)) in enumerate(zip(body.lines, priced)):
+            w = use.waiver_of(i)
+            if w > 0 or ln.discount_type is None or ln.discount_value is None:
+                discounts.append(w)
+                continue
+            try:
+                discounts.append(pricing.line_discount(lp.sale_value, ln.discount_type, ln.discount_value))
+            except pricing.PricingError as e:
+                errors[f"lines.{i}.discount"] = f"{pieces[ln.product_id].tag_number}: {e}"
+                discounts.append(_ZERO)
+        if body.discount_pct is not None or body.final_amount is not None:
+            errors["discount_mode"] = "Line discounts and a bill discount cannot be used together."
+    elif mode == D_LINE:
         for i, (ln, (_, lp, _)) in enumerate(zip(body.lines, priced)):
             if ln.discount_type is None or ln.discount_value is None:
                 errors[f"lines.{i}.discount"] = "Enter a discount for every line (0 allowed) or use a bill discount."
@@ -619,6 +681,19 @@ async def _create(session: AsyncSession, body: SaleCreate, actor: User, key: str
         billing.settle(delivery, t.net_payable, body, errors, MONEY_MODES)
         advance = delivery.applied
     payable = money(t.net_payable - advance)
+    # Then the savings scheme, after GST (not money: never in the Day Book, never Customer Credit).
+    scheme_paid = _ZERO
+    if use is not None:
+        scheme_paid = scheme.pay(use, payable, body.scheme.amount, errors)
+        if (not errors and body.scheme.expected_amount is not None
+                and money(body.scheme.expected_amount) != scheme_paid):
+            errors["scheme"] = (f"The scheme now pays {scheme_paid:,.2f}, not {money(body.scheme.expected_amount):,.2f} "
+                                "as shown. Nothing was saved: check the bill again.")
+        raise_field_errors(errors, "Cannot save this bill: ")
+        if quote:
+            raise SchemeQuote({"use": use, "totals": t, "payable_before": payable, "amount": scheme_paid,
+                               "lines": [(p.tag_number, lp.sale_value, d) for (p, lp, _), d in zip(priced, discounts)]})
+        payable = money(payable - scheme_paid)
 
     # Payments.
     seen: set[str] = set()
@@ -640,7 +715,7 @@ async def _create(session: AsyncSession, body: SaleCreate, actor: User, key: str
             paid += pay.amount
     paid, credit = money(paid), money(credit)
     if body.payments and payable == 0 and not errors:
-        errors["payments"] = (f"Nothing is payable on this bill (the {'order advance' if advance > 0 else 'exchange'} "
+        errors["payments"] = (f"Nothing is payable on this bill (the {'order advance' if advance > 0 else 'scheme' if scheme_paid > 0 else 'exchange'} "
                               "covers it), so no payment can be entered.")
     elif paid + credit > payable and not errors:
         errors["payments"] = (f"The payments ({paid + credit:,.2f}) are more than the "
@@ -652,7 +727,7 @@ async def _create(session: AsyncSession, body: SaleCreate, actor: User, key: str
                                   f"{credit:,.2f} was entered.")
     raise_field_errors(errors, "Cannot save this bill: ")
 
-    status = pricing.payment_status(t.net_payable, money(paid + advance), credit)
+    status = pricing.payment_status(t.net_payable, money(paid + advance + scheme_paid), credit)
     delivered = [ln.delivered for ln in body.lines]
 
     # Due date (owner 2026-12-12): required when an amount is left due, on or after the bill
@@ -710,7 +785,7 @@ async def _create(session: AsyncSession, body: SaleCreate, actor: User, key: str
         amount_paid=paid, credit_used=credit, amount_due=status.amount_due, payment_status=status.payment_status,
         due_date=due_date, excess_settlement=excess_settlement, excess_payout_mode=payout_mode,
         delivery_status="delivered" if repair else pricing.delivery_status(delivered), status=ACTIVE,
-        remark=body.remark, order_id=body.order_id, order_advance=advance,
+        remark=body.remark, order_id=body.order_id, order_advance=advance, scheme_paid=scheme_paid,
         repair_charge=delivery.repair_charge if repair else None,
         idempotency_key=key, request_hash=req_hash, created_by=actor.id, updated_by=actor.id)
     session.add(sale)
@@ -739,9 +814,12 @@ async def _create(session: AsyncSession, body: SaleCreate, actor: User, key: str
             order_price=None if delivery is None else delivery.prices[n - 1], line_rate=lp.line_rate,
             silver_rate=lp.silver_rate, pricing_purity=lp.pricing_purity,
             metal_value=lp.metal_value, mc_value=lp.mc_value, sale_value=lp.sale_value,
-            discount_type=ln.discount_type if mode == D_LINE else (DISC_BILL if allocated else None),
-            discount_input=(money(ln.discount_value) if ln.discount_type == pricing.AMOUNT else ln.discount_value)
-            if mode == D_LINE else None,
+            discount_type=(DISC_SCHEME if waived and use.waiver_of(n - 1) > 0 else
+                           (ln.discount_type if not waived or ln.discount_type is not None else None)
+                           if mode == D_LINE else (DISC_BILL if allocated else None)),
+            discount_input=(disc if waived and use.waiver_of(n - 1) > 0 else
+                            (money(ln.discount_value) if ln.discount_type == pricing.AMOUNT else ln.discount_value)
+                            if mode == D_LINE else None),
             discount_amount=disc, line_value=line_value, purchase_value=p.purchase_value, markup=m, markup_pct=pct,
             delivered=ln.delivered, delivered_at=now if ln.delivered else None,
             delivered_by=actor.id if ln.delivered else None))
@@ -788,6 +866,10 @@ async def _create(session: AsyncSession, body: SaleCreate, actor: User, key: str
                            after={"status": STATUS_SOLD, "bill_no": sale.bill_no, "sale_id": sale.id})
     if delivery is not None:
         await billing.complete(session, delivery, sale, actor.id)
+    if use is not None:
+        e = await scheme.record_bill(session, use, sale, actor.id)
+        event.details = {**(event.details or {}), "scheme": {"disb_no": use.disb.disb_no, "amount": str(scheme_paid),
+                                                             "waiver": str(use.waiver_total), "entry_id": e.id}}
     # After the compare-and-set: a piece reserved meanwhile for an order is refused here.
     await reservations.refuse_reserved(session, product_ids)
     event.details = {**(event.details or {}), "ledger_entries": entries.get("ids", [])}
@@ -795,6 +877,7 @@ async def _create(session: AsyncSession, body: SaleCreate, actor: User, key: str
                        after={"bill_no": sale.bill_no, "party": f"{party.type}:{party.id}",
                               "bill_total": str(sale.bill_total), "net_payable": str(sale.net_payable),
                               "amount_paid": str(paid), "credit_used": str(credit),
+                              **({"scheme_paid": str(scheme_paid)} if use is not None else {}),
                               "amount_due": str(sale.amount_due), "tags": [p.tag_number for p, *_ in priced],
                               "ledger_entries": entries.get("ids", [])})
     if before_commit is not None:
@@ -878,7 +961,8 @@ async def detail(session: AsyncSession, sale_id: int, user: User) -> SaleDetail:
             "exchange_value", "net_payable", "exchange_excess", "amount_paid", "credit_used", "amount_due",
             "dealer_settled", "payment_status", "delivery_status", "status", "remark", "cancel_reason", "cancelled_at",
             "cancel_settlement", "created_at", "due_date", "excess_settlement", "excess_payout_mode",
-            "employee_id", "employee_name", "order_id", "order_advance", "repair_charge")},
+            "employee_id", "employee_name", "order_id", "order_advance", "scheme_paid", "repair_charge")},
+        scheme=await scheme.on_bill(session, s.id) if s.scheme_paid > 0 else None,
         order_no=(await order_nos(session, [s.order_id])).get(s.order_id, ""),
         repair_summary=await repair_summary(session, s),
         cancelled_by_name=names.get(s.cancelled_by, ""), created_by_name=names.get(s.created_by, ""),

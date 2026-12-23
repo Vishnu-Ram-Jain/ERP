@@ -18,7 +18,9 @@ import { useAuth } from "@/core/auth";
 import { BRAND } from "@/theme";
 import { useCustomer } from "./api";
 import { CustomerOrdersTab } from "@/features/orders/CustomerOrdersTab";
+import { CustomerSchemeTab } from "@/features/schemes/CustomerSchemeTab";
 import { CustomerBalanceTab, CustomerSalesTab } from "@/features/sales/CustomerSalesTabs";
+import { CustomerWhatsAppTab } from "@/features/whatsapp/CustomerWhatsAppTab";
 
 const d = (v: string | null) => (v ? dayjs(v).format("DD MMM YYYY") : "—");
 const inr = (v: string | null) => (v == null ? "—" : `₹${Number(v).toLocaleString("en-IN")}`);
@@ -131,11 +133,12 @@ export function CustomerProfilePage() {
             { key: "overview", label: "Overview", children: overview },
             { key: "financials", label: "Financials", children: financials },
             { key: "referrals", label: "Referrals", children: referrals },
+            { key: "whatsapp", label: "WhatsApp", children: <CustomerWhatsAppTab customerId={c.id} /> },
             ...(can("sale:read") ? [{ key: "sales", label: "Sales", children: <CustomerSalesTab customerId={c.id} /> }] : []),
             { key: "balance", label: "Balance History", children: <CustomerBalanceTab customerId={c.id} /> },
             ...(can("order:read") ? [{ key: "orders", label: "Orders", children: <CustomerOrdersTab customerId={c.id} /> }] : []),
             { key: "repairs", label: "Repairs", children: <ComingSoon module="Repairs" /> },
-            { key: "savings", label: "Savings Scheme", children: <ComingSoon module="Savings Scheme" /> },
+            ...(can("scheme:read") ? [{ key: "savings", label: "Savings Scheme", children: <CustomerSchemeTab customerId={c.id} /> }] : []),
             { key: "advance", label: "Advance", children: <ComingSoon module="Advance" /> },
             { key: "visits", label: "Visits", children: <ComingSoon module="Visits" /> },
             { key: "kyc", label: "KYC", children: <ComingSoon module="KYC" /> },
