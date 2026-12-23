@@ -1,6 +1,6 @@
 # WhatsApp invoice sending
 
-Status (2026-12-23): **phases 1–5 of 8 built** on `feature/whatsapp-integration` (not merged, not released). Plan and the
+Status (2026-12-23): **phases 1–6 of 8 done** (built and checked) on `feature/whatsapp-integration` (not merged, not released). Plan and the
 owner's decisions D1–D16: [proposals/WHATSAPP_INTEGRATION.md](proposals/WHATSAPP_INTEGRATION.md) (revision 3). Owner
 setup: [WHATSAPP_SETUP.md](WHATSAPP_SETUP.md).
 
@@ -201,6 +201,6 @@ calls Meta or sends a message.
 
 ## 13. Remaining phases
 
-6 checkpoint · 7 pull request · 8 live trial (separate approval;
+7 pull request · 8 live trial (separate approval;
 own phones only). Real customer messages, production credentials, the shop database migration and a production
 release each need separate approval.
