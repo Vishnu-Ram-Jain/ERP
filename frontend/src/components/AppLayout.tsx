@@ -19,6 +19,7 @@ import { LiveRateWidget } from "./LiveRateWidget";
 import { FailedDialogHost } from "./FailedDialog";
 import { PageLoading } from "./PageLoading";
 import { BRAND } from "@/theme";
+import { APP_NAME, APP_SHORT_NAME, BrandLogo } from "./BrandLogo";
 import { findActive, flattenNav, visibleNav } from "./navigation/navConfig";
 import { TopNav } from "./navigation/TopNav";
 import { MobileNav } from "./navigation/MobileNav";
@@ -41,24 +42,9 @@ interface Branch {
 function Brand({ onDark = false }: { onDark?: boolean }) {
   return (
     <span style={{ display: "inline-flex", alignItems: "center", gap: 10 }}>
-      <span
-        style={{
-          width: 34,
-          height: 34,
-          borderRadius: 9,
-          background: BRAND.gold,
-          color: BRAND.sidebarBg,
-          display: "grid",
-          placeItems: "center",
-          fontWeight: 800,
-          fontSize: 18,
-          flexShrink: 0,
-        }}
-      >
-        S
-      </span>
-      <span style={{ fontSize: 20, fontWeight: 700, letterSpacing: 0.5, color: onDark ? "#fff" : BRAND.ink }}>
-        Silvix
+      <BrandLogo size={34} radius={9} tileColor={BRAND.gold} letterColor={BRAND.sidebarBg} />
+      <span className="silvix-brand-font" style={{ fontSize: 22, letterSpacing: 0.5, color: onDark ? "#fff" : BRAND.ink }}>
+        {APP_SHORT_NAME}
       </span>
     </span>
   );
@@ -175,7 +161,7 @@ export function AppLayout() {
               onClick={() => navigate("/")}
               onKeyDown={(e) => e.key === "Enter" && navigate("/")}
               style={{ cursor: "pointer" }}
-              aria-label="Silvix home"
+              aria-label={`${APP_NAME} home`}
             >
               <Brand />
             </span>

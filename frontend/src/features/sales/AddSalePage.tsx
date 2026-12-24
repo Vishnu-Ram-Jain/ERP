@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import {
-  Alert, App, Button, Card, Checkbox, Col, DatePicker, Input, InputNumber, Row, Segmented, Select, Space,
+  Alert, App, Button, Card, Checkbox, Col, DatePicker, Input, InputNumber, Modal, Row, Segmented, Select, Space,
   Table, Tag, Tooltip, Typography,
 } from "antd";
 import { DeleteOutlined, PlusOutlined, PrinterOutlined, SaveOutlined, ScanOutlined, UserAddOutlined } from "@ant-design/icons";
@@ -22,10 +22,11 @@ import { useOrderDelivery, type DeliveryLine } from "@/features/orders/api";
 import { cleanRows, MoneyRows } from "@/features/orders/OrderParts";
 import { moneyRowProblems, orderTotals, repairTotals, splitAdvance, startingPrices } from "@/features/orders/orderRules";
 import { useCategoryOptions, useSubcategoryOptions } from "@/features/products/api";
-import { fetchOwnProduct, fetchSellable, useCreateSale, useCustomerBalance, useSaleContext, type OwnProduct, type SellablePiece } from "./api";
+import { fetchOwnProduct, fetchSellable, useCreateSale, useCustomerBalance, useSaleContext, useSalesConfig, type OwnProduct, type SellablePiece } from "./api";
+import { InventoryFormPage } from "@/features/inventory/InventoryFormPage";
 import {
   allocate, ownExchangeRow, CUSTOMER_BALANCE, MONEY_MODES, defaultExchangeRate, exchangeRow, formatMg, formatPaise, isValidGstin, lineDiscount,
-  markup, normaliseGstin, paise, paymentProblems, PAYOUT_MODES, defaultDueDate, dueDateProblem, paymentStatus, priceLine, totals, type DiscountMode, type PaymentRow,
+  belowCost, markup, nonTagState, normaliseGstin, paise, priceEditBody, repriceLine, type PriceEdit, paymentProblems, PAYOUT_MODES, defaultDueDate, dueDateProblem, paymentStatus, priceLine, totals, type DiscountMode, type PaymentRow,
   type Supply,
 } from "./saleRules";
 import { customerBalanceText } from "./CustomerSalesTabs";
@@ -34,7 +35,9 @@ import { fmtMoney } from "./SalesListPage";
 const L = ({ children }: { children: React.ReactNode }) => <div style={{ fontSize: 12, color: "#64748b", marginBottom: 4 }}>{children}</div>;
 const rs = (p: number) => `₹${fmtMoney(formatPaise(p))}`;
 
-interface Line { piece: SellablePiece; delivered: boolean; discount_type: "pct" | "amount"; discount_value: string }
+interface Line { piece: SellablePiece; delivered: boolean; discount_type: "pct" | "amount"; discount_value: string;
+  /** Owner 2026-12-24: this sale's Sale MC or Sale Value, edited (the asset keeps its own). */
+  edit?: PriceEdit }
 interface ExRow {
   category_id: number | null; subcategory_id: number | null; gross_wt: string; less_wt: string;
   purity_pct: string; rate_per_g: string; rateTouched: boolean;
@@ -69,6 +72,11 @@ export function AddSalePage() {
   const [lines, setLines] = useState<Line[]>([]);
   const [scan, setScan] = useState("");
   const [scanning, setScanning] = useState(false);
+  // Non-Tag Entry from Add Sale (owner 2026-12-24): on only when Settings → Sales Configuration allows it and the user
+  // may create stock; the server checks both again.
+  const [nonTagOpen, setNonTagOpen] = useState(false);
+  const salesConfig = useSalesConfig();
+  const nonTag = nonTagState(Boolean(salesConfig.data?.settings.allow_non_tag_entry), can("inventory:create"));
   const [exchange, setExchange] = useState<ExRow[]>([]);
   const [mode, setMode] = useState<DiscountMode>("none");
   const [discountPct, setDiscountPct] = useState("");
@@ -132,7 +140,8 @@ export function AddSalePage() {
   const taxes = isRepair ? (supply === "inter" ? ctx.data?.repair_inter : ctx.data?.repair_intra) ?? undefined
     : supply === "inter" ? ctx.data?.inter : ctx.data?.intra;
   const rates = { cgst: taxes?.cgst ?? "0", sgst: taxes?.sgst ?? "0", igst: taxes?.igst ?? "0" };
-  const priced = orderId ? [] : lines.map((l) => priceLine(l.piece, silverRate));
+  const priced = orderId ? [] : lines.map((l) => repriceLine(priceLine(l.piece, silverRate), l.piece, l.edit));
+  const basePriced = orderId ? [] : lines.map((l) => priceLine(l.piece, silverRate));
   const values = priced.map((p) => (p.ok ? p.price.saleValue : 0));
   const discounts = (orderId ? [] : lines).map((l, i) => (mode === "line" ? lineDiscount(values[i], l.discount_type, l.discount_value) : { ok: true as const, amount: 0 }));
   const exRows = exchange.map((r) => (r.own ? ownExchangeRow(r.own.source_value, r.own.net_wt, r.purity_pct) : exchangeRow(r)));
@@ -200,6 +209,18 @@ export function AddSalePage() {
     } finally {
       setOwnLoading(false);
     }
+  }
+
+  /** Owner 2026-12-24: edit one line's Sale MC or Sale Value (undefined: back to the piece's own price). */
+  function setEdit(i: number, edit: PriceEdit | undefined) {
+    setLines((ls) => ls.map((x, j) => (j === i ? { ...x, edit } : x)));
+  }
+
+  /** A Non-Tag item saved from the popup: on the bill once, however often the answer arrives. */
+  function addCreated(piece: SellablePiece) {
+    setNonTagOpen(false);
+    setLines((ls) => (ls.some((l) => l.piece.product_id === piece.product_id) ? ls
+      : [...ls, { piece, delivered: true, discount_type: "pct", discount_value: "" }]));
   }
 
   async function addTag(raw: string) {
@@ -274,6 +295,7 @@ export function AddSalePage() {
         product_id: l.piece.product_id, delivered: l.delivered,
         ...(orderId ? { order_price: prices[l.piece.product_id] } : {}),
         ...(mode === "line" ? { discount_type: l.discount_type, discount_value: l.discount_value || "0" } : {}),
+        ...(orderId ? {} : priceEditBody(l.edit)),
       })),
       exchange: exchange.map((r) => (r.own ? { own_product: true, tag_number: r.own.tag_number, purity_pct: r.purity_pct } : {
         category_id: r.category_id, subcategory_id: r.subcategory_id, gross_wt: r.gross_wt,
@@ -333,15 +355,43 @@ export function AddSalePage() {
     { title: "HSN", render: (_v: unknown, l: Line) => l.piece.hsn_code || <Tag color="red">None</Tag> },
     { title: "Purity", render: (_v: unknown, l: Line) => l.piece.purity_label || l.piece.purity || "—" },
     { title: "Net Wt", align: "right" as const, render: (_v: unknown, l: Line) => l.piece.transaction_type === "piece" ? `${l.piece.pcs} pcs` : Number(l.piece.net_wt).toFixed(3) },
-    { title: <Tooltip title="Sale Wastage: the wastage charged on this sale (not the purchase wastage)">Sale Wst</Tooltip>, render: (_v: unknown, l: Line, i: number) => (priced[i].ok && priced[i].price.pricing === "calculated" ? `${l.piece.wastage} ${l.piece.wastage_type} (${formatMg(priced[i].price.wastageMg)} g)` : "—") },
-    { title: <Tooltip title="Silver Rate x purity points / 100, per gram. Purity points = purity + purchase wastage % + Sale Wastage % (a /gm or /pcs Sale Wastage is extra weight instead)">Rate/g (purity pts)</Tooltip>, align: "right" as const, render: (_v: unknown, _l: Line, i: number) => (priced[i].ok && priced[i].price.lineRate != null ? fmtMoney(formatPaise(priced[i].price.lineRate!)) : "—") },
-    { title: "Sale MC", align: "right" as const, render: (_v: unknown, l: Line, i: number) => (priced[i].ok && priced[i].price.pricing === "calculated" ? `${fmtMoney(formatPaise(priced[i].price.mc))} (${l.piece.sale_mc} ${l.piece.mc_type})` : "—") },
+    { title: <Tooltip title="Sale Wastage: the wastage charged on this sale (not the purchase wastage)">Sale Wst</Tooltip>, render: (_v: unknown, l: Line, i: number) => { const b = basePriced[i]; return b?.ok && b.price.pricing === "calculated" ? `${l.piece.wastage} ${l.piece.wastage_type} (${formatMg(b.price.wastageMg)} g)` : "—"; } },
+    { title: <Tooltip title="Silver Rate x purity points / 100, per gram. Purity points = purity + purchase wastage % + Sale Wastage % (a /gm or /pcs Sale Wastage is extra weight instead)">Rate/g (purity pts)</Tooltip>, align: "right" as const, render: (_v: unknown, _l: Line, i: number) => { const b = basePriced[i]; return b?.ok && b.price.lineRate != null ? fmtMoney(formatPaise(b.price.lineRate)) : "—"; } },
     {
-      title: "Sale Value", align: "right" as const,
-      render: (_v: unknown, _l: Line, i: number) => {
+      title: <Tooltip title="Editable for this sale only (the asset keeps its own). Changing it recalculates the Sale Value; the metal value stays.">Sale MC</Tooltip>, align: "right" as const,
+      render: (_v: unknown, l: Line, i: number) => {
+        const base = basePriced[i];
+        if (!base?.ok || base.price.pricing !== "calculated") return "—";
         const p = priced[i];
-        if (!p.ok) return <Tooltip title={p.error}><Tag color="red">Cannot price</Tag></Tooltip>;
-        return <div>{fmtMoney(formatPaise(p.price.saleValue))}<div style={{ fontSize: 11, color: "#94a3b8" }}>{p.price.pricing === "fixed" ? "Fixed price" : "Calculated"}</div></div>;
+        const shown = l.edit?.field === "mc" ? l.edit.value
+          : p.ok && p.price.saleMc != null ? formatPaise(p.price.saleMc) : l.piece.sale_mc;
+        return <div>
+          <Input size="small" style={{ width: 96 }} inputMode="decimal" suffix={l.piece.mc_type} aria-label={`Sale MC of ${l.piece.tag_number}`}
+            value={shown} status={l.edit?.field === "mc" && !p.ok ? "error" : undefined}
+            onChange={(e) => setEdit(i, { field: "mc", value: e.target.value })} />
+          <div style={{ fontSize: 11, color: "#94a3b8" }}>{p.ok ? fmtMoney(formatPaise(p.price.mc)) : ""}</div>
+        </div>;
+      },
+    },
+    {
+      title: <Tooltip title="Editable for this sale only. A calculated piece cannot go below its metal value (the making charge is worked back from it).">Sale Value</Tooltip>, align: "right" as const,
+      render: (_v: unknown, l: Line, i: number) => {
+        const p = priced[i];
+        const base = basePriced[i];
+        if (!base?.ok) return <Tooltip title={base?.ok === false ? base.error : ""}><Tag color="red">Cannot price</Tag></Tooltip>;
+        const shown = l.edit?.field === "value" ? l.edit.value : p.ok ? formatPaise(p.price.saleValue) : formatPaise(base.price.saleValue);
+        return <div>
+          <Input size="small" style={{ width: 110 }} inputMode="decimal" prefix="₹" aria-label={`Sale Value of ${l.piece.tag_number}`}
+            value={shown} status={p.ok ? undefined : "error"}
+            onChange={(e) => setEdit(i, { field: "value", value: e.target.value })} />
+          <div style={{ fontSize: 11, color: "#94a3b8" }}>
+            {!p.ok ? <Tooltip title={p.error}><span style={{ color: "#dc2626" }}>Not allowed</span></Tooltip>
+              : l.edit ? <>Edited · <a onClick={() => setEdit(i, undefined)}>reset</a></>
+              : base.price.pricing === "fixed" ? "Fixed price" : "Calculated"}
+          </div>
+          {p.ok && l.piece.cost_visible && belowCost(p.price.saleValue, l.piece.purchase_value) && (
+            <Tag color="warning" style={{ marginTop: 2 }}>Below Purchase Value</Tag>)}
+        </div>;
       },
     },
     ...(mode === "line" ? [{
@@ -481,10 +531,16 @@ export function AddSalePage() {
         </Card>
       ) : <>
       <Card size="small" title="Items" style={{ marginBottom: 12 }}
-        extra={!orderId &&
+        extra={!orderId && <Space wrap>
           <Input.Search style={{ width: 320 }} prefix={<ScanOutlined />} placeholder="Scan or type the Tag Number" enterButton="Add" loading={scanning}
             value={scan} onChange={(e) => setScan(e.target.value)} onSearch={addTag} />
-        }>
+          <Tooltip title={nonTag.reason}>
+            <Button icon={<PlusOutlined />} disabled={!nonTag.enabled} onClick={() => setNonTagOpen(true)}>Non-Tag Entry</Button>
+          </Tooltip>
+        </Space>}>
+        {!orderId && lines.some((l, i) => priced[i]?.ok && l.piece.cost_visible && belowCost(values[i], l.piece.purchase_value)) && (
+          <Alert type="warning" showIcon style={{ marginBottom: 12 }}
+            message="A Sale Value is below the item's Purchase Value. The bill can be saved; it is sold at a loss." />)}
         <Table<Line> rowKey={(l) => l.piece.product_id} size="small" pagination={false} dataSource={lines} columns={orderId ? orderColumns : lineColumns} scroll={{ x: true }} />
       </Card>
 
@@ -617,6 +673,10 @@ export function AddSalePage() {
 
       <NewCustomerModal open={newCustomerOpen} onClose={() => setNewCustomerOpen(false)}
         onCreated={(c) => { setCustomer(c); setBuyerGstin(c.gstin); setNewCustomerOpen(false); }} />
+      {/* Nothing is created by opening or closing the popup; a new popup gets a new request key. */}
+      <Modal open={nonTagOpen} onCancel={() => setNonTagOpen(false)} footer={null} width={1100} destroyOnClose maskClosable={false}>
+        {nonTagOpen && <InventoryFormPage forSale={{ onAdded: addCreated, onCancel: () => setNonTagOpen(false) }} />}
+      </Modal>
     </div>
   );
 }

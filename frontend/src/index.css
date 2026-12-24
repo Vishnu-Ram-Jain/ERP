@@ -16,9 +16,85 @@ body {
   background: #f4f6f8;
 }
 
+/* The Mayuri 360 name (sign-in page) and M360 (top bar), owner 2026-12-24: Cinzel Decorative, regular weight, after
+   the shop sign's Roman capitals; SIL Open Font License, public/fonts/OFL-CinzelDecorative.txt. */
+@font-face {
+  font-family: "Cinzel Decorative";
+  src: url("/fonts/cinzel-decorative-latin-400-normal.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+.silvix-brand-font {
+  font-family: "Cinzel Decorative", Georgia, "Times New Roman", serif;
+  font-weight: 400;
+}
+
+/* Sign-in page: the brand panel (green) and the form (white) side by side; on a phone the brand panel sits above the
+   form, logo included. */
+.silvix-login {
+  display: flex;
+  min-height: 100vh;
+}
+.silvix-brand-panel {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 48px 64px;
+}
+.silvix-login-logo {
+  margin-bottom: 32px;
+}
+.silvix-brand-panel .silvix-login-name.ant-typography {
+  font-family: "Cinzel Decorative", Georgia, "Times New Roman", serif;
+  font-weight: 400;
+  letter-spacing: 0.04em;
+  margin: 0 0 8px;
+}
+.silvix-brand-panel .silvix-login-tagline.ant-typography {
+  font-size: 18px;
+  max-width: 420px;
+  margin: 0;
+}
+.silvix-login-form {
+  flex: 1;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: #f8fafc;
+}
 @media (max-width: 720px) {
+  .silvix-login {
+    flex-direction: column;
+  }
   .silvix-brand-panel {
-    display: none !important;
+    flex: none;
+    padding: 32px 24px;
+  }
+  .silvix-login-logo {
+    margin-bottom: 16px;
+  }
+  .silvix-login-logo > img {
+    height: 96px !important;
+  }
+  .silvix-login-logo > span {
+    width: 96px !important;
+    height: 96px !important;
+    font-size: 50px !important;
+  }
+  .silvix-brand-panel .silvix-login-name.ant-typography {
+    font-size: 30px;
+  }
+  .silvix-brand-panel .silvix-login-tagline.ant-typography {
+    font-size: 15px;
+  }
+  .silvix-login-form {
+    flex: 1;
+    place-items: start center;
+    padding: 32px 24px;
   }
 }
 

@@ -9,7 +9,6 @@ import {
   ShopOutlined,
   SafetyCertificateOutlined,
   ShoppingCartOutlined,
-  ToolOutlined,
 } from "@ant-design/icons";
 
 /**
@@ -59,7 +58,8 @@ export interface NavModule {
 
 const RATE_READ = ["metal_rate:read", "metal_rate:manage"];
 const META_READ = ["product_meta:read"];
-const COUPON_LOTS = ["coupon:read", "coupon:generate", "coupon:print", "coupon:edit", "coupon:cancel", "coupon:cancel_printed"];
+/** Who may open the Coupon Code screen. */
+export const COUPON_LOTS = ["coupon:read", "coupon:generate", "coupon:print", "coupon:edit", "coupon:cancel", "coupon:cancel_printed"];
 
 export const NAV: NavModule[] = [
   { key: "dashboard", label: "Dashboard", icon: <DashboardOutlined />, path: "/" },
@@ -240,19 +240,11 @@ export const NAV: NavModule[] = [
           { path: "/reports/scheme/liability", label: "Scheme Liability", perms: ["report:scheme"] },
         ],
       },
+      // Moved from Utility by the owner 2026-12-24 (page, path and permissions unchanged).
+      { title: "Coupons", items: [
+        { path: "/utility/coupons/report", label: "Coupon Report", perms: COUPON_LOTS },
+      ] },
     ],
-  },
-  {
-    key: "utility",
-    label: "Utility",
-    icon: <ToolOutlined />,
-    // Small shop tools (owner 2026-12-21); later utilities are one more line here.
-    groups: [{ items: [
-      { path: "/utility/coupons", label: "Coupon Code", perms: COUPON_LOTS },
-      { path: "/utility/coupons/find", label: "Find Coupon", perms: [...COUPON_LOTS, "coupon_history:read"] },
-      { path: "/utility/coupons/report", label: "Coupon Report", perms: COUPON_LOTS },
-      { path: "/utility/coupons/redemptions", label: "Coupon Redemptions", perms: ["coupon_history:read"] },
-    ] }],
   },
   {
     key: "settings",
@@ -267,12 +259,21 @@ export const NAV: NavModule[] = [
         { path: "/sales/shop-metal-stock", label: "Shop Metal Stock", perms: ["shop_metal:read", "shop_metal:adjust"] },
         { path: "/products/section-transfer", label: "Section Transfer", soon: true },
       ] },
+      { title: "Sales", items: [
+        { path: "/settings/sales-config", label: "Sales Configuration", perms: ["print_settings:manage"] },
+      ] },
       { title: "Print", items: [
         { path: "/settings/bill-print", label: "Bill Print Configuration", perms: ["print_settings:manage"] },
         { path: "/settings/return-print", label: "Return Note Print Configuration", perms: ["print_settings:manage"] },
         { path: "/settings/tag-print", label: "Tag Print Configuration", perms: ["tag_print_settings:manage"] },
         { path: "/settings/tag-print-approval", label: "Tag Print Approval", perms: ["tag_print_physical:confirm", "tag_print_physical:accept"], requires: ["tag_print_settings:manage"] },
         { path: "/settings/coupon-code", label: "Coupon Code Configuration", perms: ["coupon_settings:manage", "print_settings:manage"] },
+      ] },
+      // Moved from Utility by the owner 2026-12-24 (pages, paths and permissions unchanged); Find Coupon is a popup
+      // on both screens, and its old address /utility/coupons/find opens it.
+      { title: "Coupons", items: [
+        { path: "/utility/coupons", label: "Coupon Code", perms: COUPON_LOTS },
+        { path: "/utility/coupons/redemptions", label: "Coupon Redemptions", perms: ["coupon_history:read"] },
       ] },
       { title: "Messaging", items: [
         { path: "/settings/whatsapp", label: "WhatsApp Integration", perms: ["whatsapp_settings:manage"] },

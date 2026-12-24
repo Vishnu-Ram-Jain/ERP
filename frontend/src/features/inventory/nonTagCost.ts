@@ -41,3 +41,25 @@ export function nonTagSaleWastage(purity: unknown, wastage: unknown): number | n
   const left = 100 - n(purity) - n(wastage);
   return left < 0 ? null : roundWeight(left);
 }
+
+/** Non-Tag Entry pricing (owner 2026-12-24): Weight (default) or Piece Rate. */
+export const NON_TAG_PRICING = [{ value: "weight", label: "Weight" }, { value: "piece", label: "Piece Rate" }] as const;
+
+/** A Piece Rate entry's per-piece figure: total / Pcs, to the paisa (display only; the totals are stored exactly). */
+export function perPiece(total: unknown, pcs: unknown): number {
+  return roundMoney(n(total) / Math.max(1, Math.trunc(n(pcs))));
+}
+
+/** The server's charges.non_tag_piece_errors: Purchase Value > 0, Sale Value > 0 (each the total of the entry), Pcs >= 1. */
+export function nonTagPieceProblems(i: { purchaseValue: unknown; saleValue: unknown; pcs: unknown }): Record<string, string> {
+  const out: Record<string, string> = {};
+  const set = (v: unknown) => v !== null && v !== undefined && v !== "";
+  if (!set(i.purchaseValue) || !(Number(i.purchaseValue) > 0)) {
+    out.purchase_value = "Purchase Value is required and must be greater than 0 (the total of the entry).";
+  }
+  if (!set(i.saleValue) || !(Number(i.saleValue) > 0)) {
+    out.sale_price = "Sale Value is required and must be greater than 0 (the total of the entry).";
+  }
+  if (!set(i.pcs) || !(Number(i.pcs) >= 1)) out.pcs = "Pcs must be at least 1.";
+  return out;
+}

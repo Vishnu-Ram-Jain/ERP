@@ -6,6 +6,7 @@ import { useAuth } from "@/core/auth";
 import { errorMessage } from "@/core/api";
 import { safeInternalPath } from "@/core/safeNavigation";
 import { BRAND } from "@/theme";
+import { APP_NAME, APP_TAGLINE, BrandLogo } from "@/components/BrandLogo";
 
 export function LoginPage() {
   const { login, user } = useAuth();
@@ -34,56 +35,26 @@ export function LoginPage() {
   }
 
   return (
-    <div style={{ display: "flex", minHeight: "100vh" }}>
-      {/* Brand panel */}
+    <div className="silvix-login">
+      {/* Brand panel (owner 2026-12-24): the logo, the name in Cinzel and the tagline, centred in the green half; on a
+          phone it sits above the sign-in form (index.css). */}
       <div
-        style={{
-          flex: 1,
-          background: `linear-gradient(160deg, ${BRAND.sidebarBg} 0%, ${BRAND.primaryDark} 100%)`,
-          color: "#fff",
-          display: "flex",
-          flexDirection: "column",
-          justifyContent: "center",
-          padding: "0 64px",
-        }}
         className="silvix-brand-panel"
+        style={{ background: `linear-gradient(160deg, ${BRAND.sidebarBg} 0%, ${BRAND.primaryDark} 100%)`, color: "#fff" }}
       >
-        <div
-          style={{
-            width: 56,
-            height: 56,
-            borderRadius: 14,
-            background: BRAND.primary,
-            display: "grid",
-            placeItems: "center",
-            fontWeight: 800,
-            fontSize: 30,
-            marginBottom: 28,
-          }}
-        >
-          S
+        <div className="silvix-login-logo">
+          <BrandLogo size={160} radius={32} tileColor={BRAND.primary} letterColor="#fff" />
         </div>
-        <Typography.Title style={{ color: "#fff", marginBottom: 8 }}>
-          Silvix
+        <Typography.Title className="silvix-login-name" style={{ color: "#fff" }}>
+          {APP_NAME}
         </Typography.Title>
-        <Typography.Paragraph
-          style={{ color: "rgba(255,255,255,0.8)", fontSize: 16, maxWidth: 420 }}
-        >
-          A clean, modern ERP for your silver jewellery shop — rates, customers,
-          dealers and staff, all in one place.
+        <Typography.Paragraph className="silvix-login-tagline" style={{ color: "rgba(255,255,255,0.8)" }}>
+          {APP_TAGLINE}
         </Typography.Paragraph>
       </div>
 
       {/* Form panel */}
-      <div
-        style={{
-          flex: 1,
-          display: "grid",
-          placeItems: "center",
-          padding: 24,
-          background: "#f8fafc",
-        }}
-      >
+      <div className="silvix-login-form">
         <div style={{ width: "100%", maxWidth: 360 }}>
           <Typography.Title level={3} style={{ marginBottom: 4 }}>
             Sign in

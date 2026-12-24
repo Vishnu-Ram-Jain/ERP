@@ -3,14 +3,16 @@
  * Reports pages. Every figure comes from the backend; totals cover every matching row, never only the page shown.
  */
 import { useState } from "react";
-import { Link } from "react-router-dom";
-import { Alert, Card, Segmented, Tag } from "antd";
+import { Link, Navigate, useSearchParams } from "react-router-dom";
+import { Alert, Button, Card, Modal, Segmented, Tag } from "antd";
+import { SearchOutlined } from "@ant-design/icons";
 import { useAuth } from "@/core/auth";
+import { COUPON_LOTS } from "@/components/navigation/navConfig";
 import { type DataColumn } from "@/components/DataTable";
 import { RowActions } from "@/components/RowActions";
 import { SummaryStrip } from "@/components/SummaryStrip";
 import {
-  PageActions, PagedTable, PeriodBar, ReportCard, dateCol, intCol, moneyCol, textCol, usePaged, useRange,
+  PagedTable, PeriodBar, ReportCard, dateCol, intCol, moneyCol, textCol, usePaged, useRange,
 } from "@/features/reports/reportKit";
 import { Pick } from "@/features/reports/ReportsPages";
 import { fmtDate, fmtMoney } from "@/features/sales/SalesListPage";
@@ -19,7 +21,7 @@ import {
   useCouponReport,
 } from "./api";
 import { CouponHistoryDrawer, CouponTimeline } from "./CouponDialogs";
-import { COUPON_STATUS, when } from "./couponRules";
+import { COUPON_STATUS, findCouponTarget, when } from "./couponRules";
 
 const timeCol = <T,>(key: string, title: string, get: (r: T) => string | null | undefined, opts: Partial<DataColumn<T>> = {}) =>
   dateCol<T>(key, title, get, when, { width: 150, excel: { kind: "datetime", value: (r) => get(r) ?? null }, ...opts });
@@ -28,7 +30,7 @@ const Code = ({ children }: { children: string }) => <span style={{ fontFamily: 
 /** Links open only for whoever may open the page behind them. */
 function useLinks() {
   const { can } = useAuth();
-  const lots = can("coupon:read", "coupon:generate", "coupon:print", "coupon:edit", "coupon:cancel", "coupon:cancel_printed");
+  const lots = can(...COUPON_LOTS);
   return {
     lot: (r: { lot_id: number | null; lot_no: string }) => (lots && r.lot_id ? <Link to={`/utility/coupons/lots/${r.lot_id}`}>{r.lot_no}</Link> : r.lot_no),
     bill: (u: Redemption | null) => (!u ? "" : can("sale:read") ? <Link to={`/sales/${u.sale_id}`}>{u.bill_no}</Link> : u.bill_no),
@@ -36,7 +38,34 @@ function useLinks() {
 }
 
 // ------------------------------------------------------------------ Find Coupon
+/**
+ * The old Find Coupon page address (owner 2026-12-24: Find Coupon is a popup). It opens the popup on Coupon Code, or
+ * on Coupon Redemptions for whoever may see coupon history but not the coupon lots, so nobody loses access.
+ */
 export function FindCouponPage() {
+  const { can } = useAuth();
+  return <Navigate to={findCouponTarget(can(...COUPON_LOTS), can("coupon_history:read"))} replace />;
+}
+
+/** The Find Coupon button and popup, opened at once when the address carries ``?find=1``. */
+export function FindCouponButton() {
+  const [params, setParams] = useSearchParams();
+  const [open, setOpen] = useState(params.get("find") === "1");
+  const close = () => {
+    setOpen(false);
+    if (params.has("find")) { const next = new URLSearchParams(params); next.delete("find"); setParams(next, { replace: true }); }
+  };
+  return (
+    <>
+      <Button icon={<SearchOutlined />} onClick={() => setOpen(true)}>Find Coupon</Button>
+      <Modal open={open} onCancel={close} footer={null} width={1200} destroyOnClose title={null}>
+        <FindCoupon />
+      </Modal>
+    </>
+  );
+}
+
+function FindCoupon() {
   const { can } = useAuth();
   const link = useLinks();
   const paged = usePaged();
@@ -69,7 +98,6 @@ export function FindCouponPage() {
   ];
   return (
     <ReportCard title="Find Coupon" error={error} note="Type a whole coupon code, with or without dashes, or a lot number such as CL004, and press Enter.">
-      <div style={{ marginBottom: 8 }}><PageActions /></div>
       <PagedTable<FoundCoupon> name="Coupons" rowKey="id" columns={columns} rows={data?.items ?? []} total={data?.total ?? 0}
         loading={isFetching} paged={paged} idOf={(r) => r.id} searchPlaceholder="Coupon code or lot number"
         fetchPage={(page, size) => couponReport<FoundList>("find", { ...paged.params, page, page_size: size })} />
@@ -159,6 +187,7 @@ export function CouponRedemptionsPage() {
   return (
     <ReportCard title="Coupon Redemptions" error={error}
       note="Every use of a coupon on a sales bill, by the day it was used. When the bill is cancelled the use is reversed and stays listed; it is not counted in the discount given.">
+      <div style={{ marginBottom: 8 }}><FindCouponButton /></div>
       <PeriodBar range={range} onChange={(r) => { setRange(r); paged.reset(); }} onReset={() => { setState(undefined); paged.reset(); }}>
         <Pick placeholder="Used and reversed" value={state} width={180} onChange={(v) => { setState(v as string | undefined); paged.reset(); }}
           options={[{ value: "used", label: "Used" }, { value: "reversed", label: "Reversed" }]} />

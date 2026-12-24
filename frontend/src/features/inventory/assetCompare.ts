@@ -1,11 +1,15 @@
 // "Purchase vs Sale" of an inventory asset, side by side (owner 2026-12-12). Used by the
 // asset view and its print. Cost rows (Purchase Value, Markup) only for sale:view_cost.
+import { roundMoney } from "../../core/money.ts";
 import { saleMcAmount, wastageGrams } from "./pieceCharges.ts";
 
 export interface ComparableAsset {
   transaction_type?: string | null;
+  /** A Piece Rate Non-Tag Entry may hold several pieces under one Tag Number (owner 2026-12-24). */
+  pcs?: number;
   net_wt: string;
-  pcs_rate: string;
+  /** null: a Piece item's cost, hidden without sale:view_cost (owner 2026-12-24). */
+  pcs_rate: string | null;
   purchase_rate: string;
   mc: string;
   mc_type: string;
@@ -31,7 +35,9 @@ export function purchaseVsSale(p: ComparableAsset, showCost: boolean): CompareRo
   const cost = p.purchase_value === null || p.purchase_value === undefined ? null : Number(p.purchase_value);
   const rows: CompareRow[] = [];
   if (p.transaction_type === "piece") {
-    rows.push({ field: "Piece Price", purchase: rupees(p.pcs_rate), sale: sale === null ? "Not Set" : rupees(sale) });
+    // Per piece on both sides: the Sale Value of a Piece Rate entry is the total of its Pcs (display only).
+    const pcs = Math.max(1, Math.trunc(Number(p.pcs ?? 1)) || 1);
+    rows.push({ field: "Piece Price", purchase: p.pcs_rate === null ? "Hidden" : rupees(p.pcs_rate), sale: sale === null ? "Not Set" : rupees(roundMoney(sale / pcs)) });
   } else {
     const saleType = p.sale_mc_type || "/gm";
     const saleWstType = p.sale_wastage_type || "%";

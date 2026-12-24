@@ -137,7 +137,7 @@ function PrintHeader({ title, subtitle }: { title: string; subtitle: string }) {
       <div className="rph-top">
         {logoUrl && <img className="rph-logo" src={logoUrl} alt="" />}
         <div style={{ flex: 1 }}>
-          <div className="rph-shop">{shop?.name?.trim() || "Silvix"}</div>
+          <div className="rph-shop">{shop?.name?.trim() || "Mayuri 360"}</div>
           {shop?.address?.trim() && <div className="rph-addr">{shop.address.trim()}</div>}
           {shop?.gstin?.trim() && <div className="rph-addr">GSTIN: <b>{shop.gstin.trim()}</b></div>}
         </div>

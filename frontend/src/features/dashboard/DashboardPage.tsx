@@ -6,7 +6,7 @@
 import { useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import {
-  Alert, Button, Card, Col, DatePicker, Empty, Row, Segmented, Space, Statistic, Tabs, Tag, Typography,
+  Alert, Button, Card, Col, ConfigProvider, DatePicker, Empty, Row, Segmented, Space, Statistic, Tabs, Tag, Typography,
 } from "antd";
 import { Table } from "@/components/SortableTable";
 import { ArrowRightOutlined, GoldOutlined, ReloadOutlined } from "@ant-design/icons";
@@ -159,6 +159,9 @@ function ProductTable({ rows, unit }: { rows: ProductRow[]; unit: string }) {
   );
 }
 
+/** The figure-card number size on every Dashboard tab (owner 2026-12-24). */
+export const DASHBOARD_FIGURE_SIZE = 18;
+
 export function DashboardPage() {
   const { user, can } = useAuth();
   const [params, setParams] = useSearchParams();
@@ -196,7 +199,9 @@ export function DashboardPage() {
   const nothing = data && !data.rates_today && !data.purchases && !data.stock && !data.rate_trend && !data.sales
     && !data.shop_metal;
 
+  // Smaller figure-card numbers in every tab (owner 2026-12-24; Ant Design's default is 24px).
   return (
+    <ConfigProvider theme={{ components: { Statistic: { contentFontSize: DASHBOARD_FIGURE_SIZE } } }}>
     <div>
       {greeting}
       {data?.rates_today && <RateStrip rows={data.rates_today} />}
@@ -452,6 +457,7 @@ export function DashboardPage() {
       })()}
       </>}
     </div>
+    </ConfigProvider>
   );
 }
 

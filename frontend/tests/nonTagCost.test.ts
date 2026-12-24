@@ -5,7 +5,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { nonTagCost, nonTagSaleWastage } from "../src/features/inventory/nonTagCost.ts";
+import { nonTagCost, nonTagPieceProblems, nonTagSaleWastage, perPiece } from "../src/features/inventory/nonTagCost.ts";
 
 const base = { gross: 10, purity: 92.5, wastage: 3, rate: 95, pcs: 1 };
 
@@ -28,4 +28,22 @@ test("default Sale Wastage = 100 - (Purity + Wastage); none above 100 % (no nega
   assert.equal(nonTagSaleWastage(92.5, 3), 4.5);
   assert.equal(nonTagSaleWastage(92.5, 7.5), 0);
   assert.equal(nonTagSaleWastage(92.5, 10), null);
+});
+
+// Piece Rate (owner 2026-12-24): the server's charges.non_tag_piece_errors and piece_rate_of
+// (backend tests/test_non_tag_piece_rate.py).
+test("piece rate: the per-piece figure rounds, the totals never do", () => {
+  assert.equal(perPiece(450, 1), 450);
+  assert.equal(perPiece(1000, 4), 250);
+  assert.equal(perPiece(1000, 3), 333.33);
+  assert.equal(perPiece(100.01, 7), 14.29);
+  assert.equal(perPiece(1000, 0), 1000);           // never divided by 0
+});
+
+test("piece rate: Purchase Value and Sale Value > 0, Pcs >= 1", () => {
+  assert.deepEqual(nonTagPieceProblems({ purchaseValue: 450, saleValue: 700, pcs: 1 }), {});
+  const bad = nonTagPieceProblems({ purchaseValue: 0, saleValue: null, pcs: 0 });
+  assert.deepEqual(Object.keys(bad).sort(), ["pcs", "purchase_value", "sale_price"]);
+  assert.match(bad.purchase_value, /greater than 0/);
+  assert.deepEqual(Object.keys(nonTagPieceProblems({ purchaseValue: -5, saleValue: "", pcs: 2 })).sort(), ["purchase_value", "sale_price"]);
 });

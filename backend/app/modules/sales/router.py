@@ -14,7 +14,8 @@ from app.modules.print_settings import service as print_settings
 from app.modules.sales import cancel as cancel_service
 from app.modules.sales import collection
 from app.modules.sales import edit as edit_service
-from app.modules.sales import invoice, service
+from app.modules.sales import invoice, non_tag, service
+from app.modules.inventory.schemas import ProductCreate
 from app.modules.sales.schemas import (
     BalanceHistory,
     BalanceOut,
@@ -69,6 +70,19 @@ async def sellable(tag: str = Query(min_length=1, max_length=60), session: Async
                    user: User = Depends(CAN_CREATE_OR_EDIT)):
     """The piece with this Tag Number and its pricing inputs, if it can be sold (404: no such
     tag; 409: voided, reversed or already sold)."""
+    return await service.sellable(session, tag, user)
+
+
+@router.post("/non-tag-items", response_model=SellablePiece, status_code=201)
+async def non_tag_item(body: ProductCreate, response: Response,
+                       idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+                       session: AsyncSession = Depends(get_session), user: User = Depends(CAN_CREATE)):
+    """Non-Tag Entry from Add Sale (owner 2026-12-24): creates the piece as Non-Tag Entry does and returns it ready for
+    the bill. Needs sale:create and inventory:create, and Settings → Sales Configuration switched on (409 when off).
+    ``Idempotency-Key`` (required): a retry returns the same piece (header Idempotent-Replayed) and creates nothing."""
+    tag, replayed = await non_tag.create(session, body, user, idempotency_key=idempotency_key)
+    if replayed:
+        response.headers["Idempotent-Replayed"] = "true"
     return await service.sellable(session, tag, user)
 
 
