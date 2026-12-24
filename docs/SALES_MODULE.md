@@ -50,6 +50,19 @@ Money 2 dp, weights 3 dp, ROUND_HALF_UP, rounded where each figure is produced.
 
 * Each calculated line stores the `silver_rate` and `pricing_purity` it was priced at; the invoice prints the
   purchase purity. Lines saved before 2026-12-12 keep their figures (snapshot NULL).
+* **Edited Sale MC / Sale Value** (owner 2026-12-24, D2–D4; `pricing.reprice`, mirror `saleRules.repriceLine`): anyone
+  who can create (or edit) the bill may change a line's Sale MC or Sale Value (`SaleLineIn.sale_mc` / `sale_value`, one
+  of the two), for that sale only. Calculated: the metal value stays; a new Sale MC (its MC type, ≥ 0) gives Sale Value =
+  metal + MC by the formula above; a new Sale Value (≥ metal) gives MC = Sale Value − metal exactly, the Sale MC worked
+  back: MC (`/pcs`), round2(MC / Net) (`/gm`), round2(MC × 100 / metal) (`%`). Fixed: the Sale Value only (> 0), no
+  metal/MC breakdown. The line saves the edited `sale_mc`, `mc_value`, `sale_value`; the asset never changes. Below the
+  Purchase Value is allowed; the warning is shown only with `sale:view_cost`. Refused on Product Order and Repair bills.
+  Discounts (% again on the new value, ₹ as entered), coupon shares and the scheme waiver (its MC part is the revised
+  MC) follow the edited value. The original and edited figures are kept in the sale event (`details.price_edits`) and
+  the audit entry. Example (design piece): Sale MC 20 /gm → MC 120.00, Sale Value 1,198.12; Sale Value 1,200 → MC
+  121.88, Sale MC 20.31 /gm (20.31 × 6 = 121.86, but the stored MC 121.88 and Sale Value 1,200.00 are what the invoice,
+  coupons, scheme waiver, reports and cancellation use). In Sale Edit a line sent back with its saved Sale MC or Sale
+  Value is no change (`edit._as_saved`), so the rounded Sale MC never re-prices it.
 
 **Worked example** (design, wastage as weight): Net 6.000 g, purity 92.5, Sale Wastage 0.3 /pcs, Sale MC 15 /gm,
 Silver Rate 185: line rate 171.13; wastage 0.300 g; metal 6.300 × 171.13 = 1,078.12; MC 90.00; **Sale Value 1,168.12**.
@@ -128,6 +141,11 @@ Worked examples (Subtotal 1,668.12 = the line above + a fixed 500.00 piece; exch
 * A sold piece is frozen: it cannot be edited, voided, re-rated or have its purchase cancelled.
 
 ## 5.1 Bill edit (owner decision 2026-12-12)
+
+Owner 2026-12-24 (D4): an edit may also change a line's Sale MC or Sale Value (`SaleEditDraft.reprice`, and on added
+lines), as in §2, from the line's own saved metal value and MC type; not on a Product Order or Repair bill or a line
+taken back in an exchange. A scheme-funded bill reapplies its use as below: the waiver is worked out again with the
+revised MC, and the scheme never pays more than before (a higher bill is paid in money or left due).
 
 `POST /sales/{id}/edit-preview` (nothing saved) and `POST /sales/{id}/edit` (`sale:edit`, held by Admin;
 Idempotency-Key; reason 5–255). Code `sales/edit.py`.

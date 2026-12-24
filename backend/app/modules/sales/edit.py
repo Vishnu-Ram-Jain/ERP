@@ -11,7 +11,13 @@ line-discount bill needs each added line's discount. The bill % / Final Amount d
 shared again over every line by Sale Value (ERP-DEV-074). A line whose piece was taken back in
 an own-product exchange (ERP-DEV-075) cannot be removed and its value cannot change.
 
-Recalculation, from the bill's own copies (nothing is re-priced):
+Edited Sale MC / Sale Value (owner 2026-12-24, D4): a line on the bill may be re-priced by its Sale MC or Sale Value
+(``reprice``), from its own saved metal value and MC type (``pricing.reprice``); an added piece likewise. Not on a
+Product Order or Repair bill, nor a line taken back in an exchange. Its line discount (% or ₹, a coupon's share) is
+applied again to the new Sale Value; a scheme waiver is worked out again from the revised making charge. The asset never
+changes; the original and edited figures are kept in the edit event.
+
+Recalculation, from the bill's own copies (nothing else is re-priced):
 
 * the remaining lines keep their saved Sale Values; a line-discount bill keeps each line's
   discount; a bill % is applied again to the new Subtotal; a Final Amount is entered again
@@ -96,6 +102,7 @@ from app.modules.sales.schemas import (
     CancelPiece,
     EditAddLine,
     EditLineOut,
+    EditRepriceLine,
     EditPreview,
     SaleEdit,
     SaleEditDraft,
@@ -118,6 +125,16 @@ class Addition:
     hsn: str
     line: EditAddLine
     discount: Decimal             # its line discount (line-discount bills), else 0
+    sale_mc: Decimal = _ZERO      # the Sale MC kept on its line (owner 2026-12-24: an edited one)
+    price_edit: dict | None = None
+
+
+@dataclass
+class Reprice:
+    """A line on the bill re-priced by its Sale MC or Sale Value (owner 2026-12-24)."""
+    lp: pricing.LinePrice
+    sale_mc: Decimal
+    record: dict
 
 
 @dataclass
@@ -148,6 +165,7 @@ class Plan:
     scheme_take: scheme.Take | None = None
     scheme_covers: list[scheme.Cover] = field(default_factory=list)
     scheme_waivers: list[Decimal] = field(default_factory=list)     # each kept, then added line
+    repriced: dict[int, Reprice] = field(default_factory=dict)       # kept lines, by product id
 
 
 def _rates(sale: Sale) -> pricing.TaxRates:
@@ -200,7 +218,7 @@ async def additions(session: AsyncSession, sale: Sale, draft: SaleEditDraft) -> 
             errors[f"add_lines.{n}"] = f"{p.tag_number}: its product type has no HSN code in the HSN master."
             continue
         try:
-            lp = pricing.price_line(service.piece_input(p), rate)
+            lp, kept_mc, rec = service.price_request_line(p, rate, a)
         except pricing.PricingError as e:
             errors[f"add_lines.{n}"] = str(e)
             continue
@@ -218,9 +236,72 @@ async def additions(session: AsyncSession, sale: Sale, draft: SaleEditDraft) -> 
                                                          "cannot have its own discount. Enter 0.")
         elif a.discount_type is not None or a.discount_value is not None:
             errors[f"add_lines.{n}.discount"] = "This bill has no line discounts; the bill discount applies."
-        out.append(Addition(product=p, lp=lp, hsn=code, line=a, discount=disc))
+        out.append(Addition(product=p, lp=lp, hsn=code, line=a, discount=disc, sale_mc=kept_mc, price_edit=rec))
     raise_field_errors(errors, "Cannot edit this bill: ")
     return out, (money(rate) if needs_rate and rate is not None else None)
+
+
+def saved_price(i: SaleItem) -> pricing.LinePrice:
+    """A saved line's price, from its own copies."""
+    return pricing.LinePrice(i.pricing, i.line_rate, Decimal(i.wastage_wt), money(i.metal_value), money(i.mc_value),
+                             money(i.sale_value), silver_rate=i.silver_rate, pricing_purity=i.pricing_purity)
+
+
+def reprices(sale: Sale, draft: SaleEditDraft, keep: list[SaleItem]) -> dict[int, Reprice]:
+    """The kept lines re-priced by the edit (owner 2026-12-24, D4). A line sent with its saved figures is no change.
+    Raises ``ValidationError`` (field errors)."""
+    if not draft.reprice:
+        return {}
+    errors: dict[str, str] = {}
+    by_product = {i.product_id: i for i in keep}
+    out: dict[int, Reprice] = {}
+    seen: set[int] = set()
+    for n, r in enumerate(draft.reprice):
+        f = f"reprice.{n}"
+        i = by_product.get(r.product_id)
+        if r.product_id in seen:
+            errors[f] = "Each item is re-priced once."
+        elif sale.order_id is not None:
+            errors[f] = "This bill delivers a Product Order: its pieces keep their final prices."
+        elif sale.repair_charge is not None:
+            errors[f] = "A Repair bill keeps its Amount Charged."
+        elif i is None:
+            errors[f] = f"Item #{r.product_id} is not on this bill after the edit."
+        elif i.exchanged:
+            errors[f] = f"{i.tag_number} was taken back in an exchange; its value cannot change."
+        elif r.sale_mc is None and r.sale_value is None:
+            errors[f] = f"{i.tag_number}: enter the new Sale MC or Sale Value."
+        elif _as_saved(i, r):
+            pass        # the saved figures sent back (the rounded Sale MC shown, or the Sale Value): no change
+        else:
+            before = saved_price(i)
+            try:
+                lp, mc = pricing.reprice(before, tag=i.tag_number, mc_type=i.mc_type, net_wt=i.net_wt,
+                                         sale_mc=r.sale_mc, sale_value=r.sale_value)
+            except pricing.PricingError as e:
+                errors[f] = str(e)
+            else:
+                mc = Decimal(i.sale_mc) if mc is None else mc
+                if lp.sale_value != before.sale_value or money(mc) != money(i.sale_mc):
+                    out[i.product_id] = Reprice(lp, mc, service.price_edit(i.tag_number, before, i.sale_mc, lp, mc))
+        seen.add(r.product_id)
+    raise_field_errors(errors, "Cannot edit this bill: ")
+    return out
+
+
+def _as_saved(i: SaleItem, r) -> bool:
+    """A kept line sent back with its own saved Sale MC or Sale Value. The Sale MC kept after a Sale Value edit is
+    rounded (6.67 /gm of 40.00 on 6 g), so sending it back must not re-price the line (owner 2026-12-24)."""
+    if i.pricing == pricing.CALCULATED and r.sale_value is None and r.sale_mc is not None:
+        return money(r.sale_mc) == money(i.sale_mc)
+    return r.sale_mc is None and r.sale_value is not None and money(r.sale_value) == money(i.sale_value)
+
+
+def _kept_discount(i: SaleItem, value: Decimal) -> Decimal:
+    """A kept line's own discount on its (new) Sale Value: a % again, a ₹ amount (or a coupon's share) as entered."""
+    if i.discount_type == pricing.PCT and i.discount_input is not None:
+        return pricing.line_discount(value, pricing.PCT, Decimal(i.discount_input))
+    return pricing.line_discount(value, pricing.AMOUNT, Decimal(i.discount_amount))
 
 
 def plan(sale: Sale, draft: SaleEditDraft, *, added: list[Addition] | None = None,
@@ -263,10 +344,20 @@ def plan(sale: Sale, draft: SaleEditDraft, *, added: list[Addition] | None = Non
     elif mode == D_LINE and (draft.discount_pct is not None or draft.final_amount is not None):
         errors["discount_mode"] = "Line discounts and a bill discount cannot be used together."
     raise_field_errors(errors, "Cannot edit this bill: ")
+    rep = reprices(sale, draft, keep)
 
-    values = [Decimal(i.sale_value) for i in keep] + [a.lp.sale_value for a in added]
-    line_disc = ([Decimal(i.discount_amount) for i in keep] + [a.discount for a in added]
-                 if mode == D_LINE else [_ZERO for _ in values])
+    values = ([rep[i.product_id].lp.sale_value if i.product_id in rep else Decimal(i.sale_value) for i in keep]
+              + [a.lp.sale_value for a in added])
+    line_disc = [_ZERO for _ in values]
+    if mode == D_LINE:
+        line_disc = [Decimal(i.discount_amount) for i in keep] + [a.discount for a in added]
+        for n, i in enumerate(keep):
+            if i.product_id in rep and i.discount_type != DISC_SCHEME:
+                try:
+                    line_disc[n] = _kept_discount(i, values[n])
+                except pricing.PricingError as e:
+                    errors[f"reprice.{i.tag_number}"] = f"{i.tag_number}: {e}"
+        raise_field_errors(errors, "Cannot edit this bill: ")
     def bill_totals(discounts: list[Decimal]) -> pricing.Totals:
         return pricing.totals(values, discounts, mode=mode, rates=_rates(sale), discount_pct=draft.discount_pct,
                               final_amount=draft.final_amount, exchange_value=Decimal(sale.exchange_value))
@@ -283,7 +374,7 @@ def plan(sale: Sale, draft: SaleEditDraft, *, added: list[Addition] | None = Non
                                              exchange_value=Decimal(sale.exchange_value))
         elif sch is not None:
             line_disc, t, sch_covers, sch_amount = _scheme_replan(sch, keep, added, line_disc, bill_totals,
-                                                                  old_credit, settled, old_paid, errors)
+                                                                  old_credit, settled, old_paid, errors, rep)
             sch_waivers = [_ZERO for _ in values]
             for c in sch_covers:
                 sch_waivers[c.index] = c.waiver
@@ -340,11 +431,12 @@ def plan(sale: Sale, draft: SaleEditDraft, *, added: list[Addition] | None = Non
                 money_excess=money(old_paid - paid + old_advance - advance),
                 credit_returned=money(old_credit - credit), excess_settlement=setl, payout_mode=payout_mode,
                 extra_payout=extra, scheme_amount=sch_amount, scheme_take=sch_take, scheme_covers=sch_covers,
-                scheme_waivers=sch_waivers)
+                scheme_waivers=sch_waivers, repriced=rep)
 
 
 def _scheme_replan(sch: scheme.EditUse, keep: list[SaleItem], added: list[Addition], line_disc: list[Decimal],
-                   bill_totals, old_credit: Decimal, settled: Decimal, old_paid: Decimal, errors: dict[str, str]):
+                   bill_totals, old_credit: Decimal, settled: Decimal, old_paid: Decimal, errors: dict[str, str],
+                   rep: dict[int, Reprice] | None = None):
     """Reapply a bill's scheme use to the edited lines (owner-approved 2026-12-23), from the balance after its
     exact return (``sch.restored``):
 
@@ -353,7 +445,8 @@ def _scheme_replan(sch: scheme.EditUse, keep: list[SaleItem], added: list[Additi
       amount and the balance. So a lower bill returns the scheme first and refunds money only above the new bill;
       a higher bill never raises the scheme (the rest is due);
     * the waiver (NO_WA_MC / NO_WT_WA_MC): the lines covered before (from their stored figures: kept lines keep
-      their saved prices) and added calculated lines without their own discount, in bill order, under the chit's
+      their saved prices, or a re-priced line's new making charge) and added calculated lines without their own
+      discount, in bill order, under the chit's
       own terms (purity table, purchase-wastage choice); the grams it covers are those the amount pays for at the
       original bill's rate (A1), so the covered metal is always paid from the chit. More cover lowers the bill and
       so the scheme amount: the largest cover (in milligrams) that the resulting amount still pays for is taken.
@@ -366,8 +459,9 @@ def _scheme_replan(sch: scheme.EditUse, keep: list[SaleItem], added: list[Additi
         for n, i in enumerate(keep):
             c = sch.stored.get(i.tag_number)
             if c is not None:
+                mc = rep[i.product_id].lp.mc_value if rep and i.product_id in rep else Decimal(c["mc"])
                 cands.append((n, i.tag_number, Decimal(c["base"]), Decimal(c["sale_wastage"]),
-                              Decimal(c["purchase_wastage"]), Decimal(c["mc"]), sch.table.get(i.purity_id),
+                              Decimal(c["purchase_wastage"]), mc, sch.table.get(i.purity_id),
                               Decimal(i.net_wt), rate))
         for m, a in enumerate(added):
             if a.lp.pricing != pricing.CALCULATED or a.discount > 0 or a.lp.silver_rate is None:
@@ -505,7 +599,7 @@ async def _order_scheme_blocker(session: AsyncSession, sale: Sale, p: Plan) -> s
 def _changes_money(sale: Sale, draft: SaleEditDraft) -> bool:
     def same(a, b) -> bool:
         return (a is None and b is None) or (a is not None and b is not None and Decimal(a) == Decimal(b))
-    return bool(draft.remove_product_ids or draft.add_lines or draft.discount_mode != sale.discount_mode
+    return bool(draft.remove_product_ids or draft.add_lines or draft.reprice or draft.discount_mode != sale.discount_mode
                 or not same(draft.discount_pct, sale.discount_pct) or not same(draft.final_amount, sale.final_amount))
 
 
@@ -570,11 +664,18 @@ def _waiver(p: Plan, index: int) -> Decimal:
 
 def _lines_out(p: Plan) -> list[EditLineOut]:
     # An order line's value is its share of the bill's taxable value, worked out again.
-    rows = [(i.product_id, i.tag_number, lv if i.order_price is not None else Decimal(i.sale_value), False)
-            for i, (_, lv) in zip(p.keep, p.shares)]
-    rows += [(a.product.id, a.product.tag_number, a.lp.sale_value, True) for a in p.added]
-    return [EditLineOut(product_id=pid, tag_number=tag, sale_value=v, discount_amount=d, line_value=lv, added=new)
-            for (pid, tag, v, new), (d, lv) in zip(rows, p.shares)]
+    rows = []
+    for i, (_, lv) in zip(p.keep, p.shares):
+        r = p.repriced.get(i.product_id)
+        lp = r.lp if r is not None else saved_price(i)
+        rows.append((i.product_id, i.tag_number, lv if i.order_price is not None else lp.sale_value, False, lp,
+                     r.sale_mc if r is not None else Decimal(i.sale_mc), r is not None))
+    rows += [(a.product.id, a.product.tag_number, a.lp.sale_value, True, a.lp, a.sale_mc, a.price_edit is not None)
+             for a in p.added]
+    return [EditLineOut(product_id=pid, tag_number=tag, sale_value=v, discount_amount=d, line_value=lv, added=new,
+                        pricing=lp.pricing, mc_value=money(lp.mc_value),
+                        sale_mc=money(mc) if lp.pricing == pricing.CALCULATED else None, repriced=changed)
+            for (pid, tag, v, new, lp, mc, changed), (d, lv) in zip(rows, p.shares)]
 
 
 def _unpriced(sale: Sale, base: dict, blocked: list[str], error: str) -> EditPreview:
@@ -697,7 +798,7 @@ async def edit(session: AsyncSession, sale_id: int, body: SaleEdit, actor: User,
 
     remark = body.remark
     removed_ids = {i.product_id for i in p.removed}
-    unchanged = (not p.removed and not p.added and employee is None and p.mode == sale.discount_mode
+    unchanged = (not p.removed and not p.added and not p.repriced and employee is None and p.mode == sale.discount_mode
                  and p.t.bill_total == money(sale.bill_total) and due_date == sale.due_date
                  and remark == (sale.remark or "")
                  and p.discount_pct == sale.discount_pct and money(p.final_amount or 0) == money(sale.final_amount or 0))
@@ -755,7 +856,7 @@ async def edit(session: AsyncSession, sale_id: int, body: SaleEdit, actor: User,
             subcategory_name=pc.subcategory.name if pc.subcategory else "", hsn_code=a.hsn,
             purity_id=pc.purity_id, purity=Decimal(pc.purity.value) if pc.purity else None, pcs=int(pc.pcs or 1),
             gross_wt=Decimal(pc.gross_wt or 0), net_wt=Decimal(pc.net_wt or 0), wastage=Decimal(pc.sale_wastage or 0),
-            wastage_type=pc.sale_wastage_type or "%", wastage_wt=a.lp.wastage_wt, sale_mc=Decimal(pc.sale_mc or 0),
+            wastage_type=pc.sale_wastage_type or "%", wastage_wt=a.lp.wastage_wt, sale_mc=a.sale_mc,
             mc_type=pc.sale_mc_type or "/gm", pricing=a.lp.pricing, sale_price=pc.sale_price,
             line_rate=a.lp.line_rate, silver_rate=a.lp.silver_rate, pricing_purity=a.lp.pricing_purity,
             metal_value=a.lp.metal_value, mc_value=a.lp.mc_value, sale_value=a.lp.sale_value,
@@ -768,7 +869,8 @@ async def edit(session: AsyncSession, sale_id: int, body: SaleEdit, actor: User,
             delivered=a.line.delivered, delivered_at=now if a.line.delivered else None,
             delivered_by=actor.id if a.line.delivered else None))
         added_out.append({"product_id": pc.id, "tag": pc.tag_number, "sale_value": str(a.lp.sale_value),
-                          "silver_rate": str(a.lp.silver_rate) if a.lp.silver_rate is not None else None})
+                          "silver_rate": str(a.lp.silver_rate) if a.lp.silver_rate is not None else None,
+                          **({"price_edit": a.price_edit} if a.price_edit else {})})
         await record_audit(session, actor_user_id=actor.id, action="sold", entity_type="product", entity_id=pc.id,
                            before={"status": inventory.STATUS_IN_STOCK},
                            after={"status": service.STATUS_SOLD, "bill_no": sale.bill_no, "sale_id": sale.id,
@@ -787,6 +889,10 @@ async def edit(session: AsyncSession, sale_id: int, body: SaleEdit, actor: User,
             i.discount_amount, i.line_value = disc, line_value
             if i.order_price is not None:
                 i.sale_value = i.sale_price = line_value
+            i.markup, i.markup_pct = pricing.markup(line_value, i.purchase_value)
+        if (r := p.repriced.get(i.product_id)) is not None:      # owner 2026-12-24: this sale's line only
+            i.sale_mc, i.mc_value, i.sale_value = r.sale_mc, r.lp.mc_value, r.lp.sale_value
+            i.discount_amount, i.line_value = disc, line_value
             i.markup, i.markup_pct = pricing.markup(line_value, i.purchase_value)
     await session.flush()
 
@@ -887,7 +993,9 @@ async def edit(session: AsyncSession, sale_id: int, body: SaleEdit, actor: User,
 
     after = _snapshot(sale)
     event.details = {
-        "removed": restored, "added": added_out, "silver_rate": str(add_rate) if add_rate is not None else None,
+        "removed": restored, "added": added_out,
+        **({"price_edits": [r.record for r in p.repriced.values()]} if p.repriced else {}),
+        "silver_rate": str(add_rate) if add_rate is not None else None,
         "employee": employee.name if employee is not None else None,
         "previous": before, "new": after, "settlement": settlement or "",
         "money_excess": str(p.money_excess), "refunds": [{"mode": r.mode, "amount": str(r.amount)} for r in body.refunds],

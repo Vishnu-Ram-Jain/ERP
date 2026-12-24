@@ -19,6 +19,13 @@ Sale Value of a line
     Sale Value    = metal value + Sale MC
   H/M charge, stone cost and Purchase MC are never part of the Sale Value (decision 6).
 
+Edited Sale MC / Sale Value (owner 2026-12-24, ``reprice``): for that sale only, never on the asset.
+* Calculated: the metal value stays. A new Sale MC (in the line's MC type, >= 0) gives the MC value by
+  the formula above and Sale Value = metal + MC. A new Sale Value (>= metal value) gives MC value =
+  Sale Value - metal value exactly, and the Sale MC shown is worked back from it: MC value (/pcs),
+  round2(MC value / Net Wt) (/gm), round2(MC value x 100 / metal value) (%).
+* Fixed: only the Sale Value (> 0) changes; there is no metal / MC breakdown.
+
 Discounts (one mode per bill)
 -----------------------------
 * line:    every line has % or amount (0 allowed); amount <= Sale Value.
@@ -118,15 +125,55 @@ def price_line(p: PieceInput, silver_rate: Decimal | None) -> LinePrice:
     else:
         wastage_wt = _ZERO            # a % Sale Wastage is purity points, never weight too
     metal = money((net + wastage_wt) * rate)
-    mc = Decimal(p.sale_mc or 0)
-    if p.mc_type == "/pcs":
-        mc_value = money(mc)
-    elif p.mc_type == "%":
-        mc_value = money(metal * mc / _HUNDRED)
-    else:
-        mc_value = money(mc * net)
+    mc_value = mc_amount(p.mc_type, p.sale_mc, metal, net)
     return LinePrice(CALCULATED, rate, wastage_wt, metal, mc_value, metal + mc_value,
                      silver_rate=money(silver_rate), pricing_purity=pts.quantize(_WT_Q, rounding=ROUND_HALF_UP))
+
+
+def mc_amount(mc_type: str, sale_mc, metal: Decimal, net_wt) -> Decimal:
+    """The making charge of a calculated line: round2(Sale MC x Net Wt) (/gm) | Sale MC (/pcs) | round2(metal x %)."""
+    mc = Decimal(sale_mc or 0)
+    if mc_type == "/pcs":
+        return money(mc)
+    if mc_type == "%":
+        return money(metal * mc / _HUNDRED)
+    return money(mc * w3(net_wt))
+
+
+def reprice(lp: LinePrice, *, tag: str, mc_type: str, net_wt, sale_mc: Decimal | None = None,
+            sale_value: Decimal | None = None) -> tuple[LinePrice, Decimal | None]:
+    """A line's Sale MC or Sale Value edited for this sale (owner 2026-12-24; module doc). Returns the new price and
+    the Sale MC to keep on the line (None: the piece's own, for a fixed line). At most one of the two is sent."""
+    if sale_mc is not None and sale_value is not None:
+        raise PricingError(f"{tag}: edit either the Sale MC or the Sale Value, not both.")
+    if lp.pricing != CALCULATED:
+        if sale_mc is not None:
+            raise PricingError(f"{tag}: it has a fixed Sale Value, so it has no making charge to edit. Edit its "
+                               "Sale Value.")
+        v = money(sale_value)
+        if v <= 0:
+            raise PricingError(f"{tag}: the Sale Value must be greater than 0.")
+        return LinePrice(lp.pricing, None, _ZERO, _ZERO, _ZERO, v), None
+    metal = money(lp.metal_value)
+    if sale_mc is not None:
+        mc = money(sale_mc)
+        if mc < 0:
+            raise PricingError(f"{tag}: the Sale MC cannot be negative.")
+        mc_value = mc_amount(mc_type, mc, metal, net_wt)
+    else:
+        v = money(sale_value)
+        if v < metal:
+            raise PricingError(f"{tag}: the Sale Value {v:,.2f} is below its metal value {metal:,.2f}; the making "
+                               "charge cannot be negative.")
+        mc_value = v - metal
+        if mc_type == "/pcs":
+            mc = mc_value
+        elif mc_type == "%":
+            mc = money(mc_value * _HUNDRED / metal) if metal > 0 else _ZERO
+        else:
+            mc = money(mc_value / w3(net_wt))
+    return LinePrice(CALCULATED, lp.line_rate, lp.wastage_wt, metal, mc_value, metal + mc_value,
+                     silver_rate=lp.silver_rate, pricing_purity=lp.pricing_purity), mc
 
 
 def allocate(total: Decimal, values: list[Decimal]) -> list[Decimal]:

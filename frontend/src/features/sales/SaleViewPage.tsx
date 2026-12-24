@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { BackButton } from "@/components/BackButton";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import {
-  Alert, App, Button, Card, Checkbox, Col, DatePicker, Descriptions, Empty, Input, InputNumber, Modal, Radio, Row, Select, Space, Tag, Timeline, Typography,
+  Alert, App, Button, Card, Checkbox, Col, DatePicker, Descriptions, Empty, Input, InputNumber, Modal, Radio, Row, Select, Space, Tag, Timeline, Tooltip, Typography,
 } from "antd";
 import { Table } from "@/components/SortableTable";
 import { CarOutlined, CloseCircleOutlined, EditOutlined, PrinterOutlined, WalletOutlined } from "@ant-design/icons";
@@ -15,7 +15,8 @@ import { newIdempotencyKey } from "@/features/inventory/api";
 import { WhatsAppBillAction } from "@/features/whatsapp/WhatsAppBillAction";
 import { fetchSellable, useCancelPreview, useCancelSale, useEditPreview, useEditSale, useSale, useSaleContext, type EditDraft, type SaleDetail, type SaleLine, type SellablePiece } from "./api";
 import { schemeEditNote } from "../schemes/schemeRules";
-import { MONEY_MODES, PAYOUT_MODES, defaultDueDate, dueDateProblem, editRefundProblems, formatPaise, paise, type PaymentRow } from "./saleRules";
+import { MONEY_MODES, PAYOUT_MODES, belowCost, defaultDueDate, dueDateProblem, editRefundProblems, formatPaise, paise, priceEditBody, type PaymentRow, type PriceEdit } from "./saleRules";
+import { useDebouncedValue } from "@/core/useDebouncedValue";
 import { DeliveryTag, fmtDate, fmtMoney, PaymentTag, StatusTag } from "./SalesListPage";
 import { CollectPaymentModal, DeliverModal, printCollectionReceipt } from "./CollectPaymentModal";
 
@@ -378,6 +379,12 @@ function EditDialog({ sale, onClose }: { sale: SaleDetail; onClose: () => void }
   const [rate, setRate] = useState<string | null>(null);       // null: today's 99.9 rate
   const silverRate = rate ?? ctx.data?.silver_rate ?? "";
   const [employeeId, setEmployeeId] = useState<number | null>(sale.employee_id ?? null);
+  // Owner 2026-12-24 (D4): Sale MC / Sale Value edited for this bill, by product id (kept and added lines). The server
+  // prices them (edit-preview); one request once typing pauses.
+  const [edits, setEdits] = useState<Record<number, PriceEdit>>({});
+  const liveEdits = useDebouncedValue(edits, 350);
+  const canReprice = !sale.order_id && sale.repair_charge == null;
+  const editing = JSON.stringify(edits) !== JSON.stringify(liveEdits);
 
   const draft: EditDraft = {
     remove_product_ids: remove, discount_mode: mode,
@@ -385,7 +392,10 @@ function EditDialog({ sale, onClose }: { sale: SaleDetail; onClose: () => void }
     add_lines: added.map((a) => ({
       product_id: a.piece.product_id, delivered: a.delivered,
       ...(lineBill ? { discount_type: a.discount_type, discount_value: a.discount_value || "0" } : {}),
+      ...priceEditBody(liveEdits[a.piece.product_id]),
     })),
+    reprice: sale.items.filter((i) => i.is_active && !remove.includes(i.product_id) && Object.keys(priceEditBody(liveEdits[i.product_id])).length)
+      .map((i) => ({ product_id: i.product_id, ...priceEditBody(liveEdits[i.product_id]) })),
     silver_rate: added.length && silverRate ? silverRate : null,
     employee_id: employeeId !== (sale.employee_id ?? null) ? employeeId : null,
   };
@@ -443,8 +453,36 @@ function EditDialog({ sale, onClose }: { sale: SaleDetail; onClose: () => void }
     setRefunds([]); setSettlement(null);
   }
 
+  function setEdit(pid: number, edit: PriceEdit | undefined) {
+    setEdits((m) => { const n = { ...m }; if (edit) n[pid] = edit; else delete n[pid]; return n; });
+    setRefunds([]); setSettlement(null);
+  }
+
+  /** The Sale MC and Sale Value inputs of one line: the edit typed, else the figures the preview gives. */
+  function priceCells(pid: number, pricing: string | undefined, mcType: string, disabled: boolean,
+    fallback: { sale_mc?: string | null; sale_value?: string }, purchaseValue?: string | null) {
+    const x = after.get(pid);
+    const e = edits[pid];
+    const sv = x?.sale_value ?? fallback.sale_value ?? "";
+    const mcShown = e?.field === "mc" ? e.value : x?.sale_mc ?? fallback.sale_mc ?? "";
+    const svShown = e?.field === "value" ? e.value : sv;
+    return {
+      mc: pricing === "calculated"
+        ? <Input size="small" style={{ width: 96 }} inputMode="decimal" suffix={mcType} disabled={disabled} value={mcShown ?? ""}
+          aria-label="Sale MC" onChange={(ev) => setEdit(pid, { field: "mc", value: ev.target.value })} />
+        : "—",
+      value: <div>
+        <Input size="small" style={{ width: 110 }} inputMode="decimal" prefix="₹" disabled={disabled} value={svShown}
+          aria-label="Sale Value" onChange={(ev) => setEdit(pid, { field: "value", value: ev.target.value })} />
+        {e && <div style={{ fontSize: 11 }}>Edited · <a onClick={() => setEdit(pid, undefined)}>reset</a></div>}
+        {sv && belowCost(paise(sv), purchaseValue) && <Tag color="warning" style={{ marginTop: 2 }}>Below Purchase Value</Tag>}
+      </div>,
+    };
+  }
+
   function problem(): string | null {
     if (!p) return "Loading…";
+    if (editing || isFetching) return "Working out the edited prices…";
     if (p.error) return p.error;
     if (!p.can_edit) return p.blocked[0] ?? "This bill cannot be edited.";
     if (added.length && !(paise(silverRate) > 0)) return "Enter the Silver Rate for the items added (today's 99.9 rate is not set).";
@@ -517,6 +555,14 @@ function EditDialog({ sale, onClose }: { sale: SaleDetail; onClose: () => void }
           { title: "Tag", dataIndex: "tag_number" },
           { title: "Item", render: (_v, l) => l.item_name || l.subcategory_name },
           { title: "Amount", align: "right", render: (_v, l) => fmtMoney(l.line_value) },
+          ...(canReprice ? [
+            { title: <Tooltip title="This bill only; the asset keeps its own. The metal value stays.">Sale MC</Tooltip>, align: "right" as const,
+              render: (_v: unknown, l: SaleLine) => priceCells(l.product_id, l.pricing, l.mc_type, remove.includes(l.product_id),
+                { sale_mc: l.sale_mc, sale_value: l.sale_value }, l.purchase_value).mc },
+            { title: <Tooltip title="This bill only. A calculated item cannot go below its metal value.">Sale Value</Tooltip>, align: "right" as const,
+              render: (_v: unknown, l: SaleLine) => priceCells(l.product_id, l.pricing, l.mc_type, remove.includes(l.product_id),
+                { sale_mc: l.sale_mc, sale_value: l.sale_value }, l.purchase_value).value },
+          ] : []),
           { title: "After edit", align: "right", render: (_v, l) => { const a = after.get(l.product_id); return a ? fmtMoney(a.line_value) : "—"; } },
           { title: "Delivered", render: (_v, l) => (l.delivered ? <Tag color="orange">Delivered</Tag> : <Tag>In shop</Tag>) },
         ]} />
@@ -527,7 +573,10 @@ function EditDialog({ sale, onClose }: { sale: SaleDetail; onClose: () => void }
             { title: "Tag", render: (_v, a) => a.piece.tag_number },
             { title: "Item", render: (_v, a) => a.piece.item_name },
             { title: "Rate/g (purity pts)", align: "right", render: (_v, a) => { const x = p?.added?.find((y) => y.product_id === a.piece.product_id); return x?.line_rate ? fmtMoney(x.line_rate) : "—"; } },
-            { title: "Sale Value", align: "right", render: (_v, a) => { const x = p?.added?.find((y) => y.product_id === a.piece.product_id); return x ? fmtMoney(x.sale_value) : "—"; } },
+            { title: "Sale MC", align: "right", render: (_v, a) => priceCells(a.piece.product_id, a.piece.pricing, a.piece.mc_type, false,
+              { sale_mc: a.piece.sale_mc, sale_value: p?.added?.find((y) => y.product_id === a.piece.product_id)?.sale_value }, a.piece.purchase_value).mc },
+            { title: "Sale Value", align: "right", render: (_v, a) => priceCells(a.piece.product_id, a.piece.pricing, a.piece.mc_type, false,
+              { sale_mc: a.piece.sale_mc, sale_value: p?.added?.find((y) => y.product_id === a.piece.product_id)?.sale_value }, a.piece.purchase_value).value },
             ...(lineBill ? [{
               title: "Discount", render: (_v: unknown, a: AddedLine, i: number) => (
                 <Space.Compact>
