@@ -121,7 +121,11 @@ class ProductBase(BaseModel):
 
 
 class ProductCreate(ProductBase):
-    pass
+    # Non-Tag Entry pricing (owner 2026-12-24): None = Weight (default, Purchase Value calculated); "piece" = Piece
+    # Rate: purchase_value and sale_price are typed, each the total of the whole entry; weight, purity, silver rate,
+    # wastage and MC are not used (inventory.service.add_non_tag_product).
+    transaction_type: Literal["piece"] | None = None
+    purchase_value: Money | None = None
 
 
 class OrderRef(BaseModel):
@@ -260,6 +264,9 @@ class ProductEdit(BaseModel):
 
     pcs: int | None = Field(default=None, ge=1)
     pcs_rate: Money | None = Field(default=None, ge=0)
+    # Purchase Value: typed only on a Piece Rate Non-Tag Entry (owner 2026-12-24; needs sale:view_cost); every other
+    # asset's is calculated and refused here (inventory/editing.py).
+    purchase_value: Money | None = Field(default=None, ge=0)
     # Sale Rate (weight piece / direct entry, >= 0) or Sale Piece Price (Piece-line piece, > 0).
     sale_price: Money | None = Field(default=None, ge=0)
     purchase_rate: Money | None = Field(default=None, ge=0)

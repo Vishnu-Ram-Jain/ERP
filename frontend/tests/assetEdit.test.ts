@@ -121,3 +121,23 @@ test("Purchase Value recalculations say what caused them", () => {
   assert.equal(amended.action, "Purchase Value changed by purchase amendment");
   assert.equal(amended.reason, "Purchase Y2627ABC001 amended");
 });
+
+// Piece Rate Non-Tag Entry (owner 2026-12-24), backend editing.kind_of "direct_piece".
+test("a Piece Rate Non-Tag Entry edits Pcs, Purchase Value and Sale Value only", () => {
+  assert.equal(assetKind(asset({ purchase_item_id: null, transaction_type: "piece" })), "direct_piece");
+  const k = lockedFields("direct_piece");
+  for (const f of ["gross_wt", "purity_id", "mc", "sale_mc", "wastage", "sale_wastage", "purchase_rate", "pcs_rate",
+    "total_amount", "less_wt", "net_mc", "dealer_id"]) assert.ok(k.has(f), f);
+  for (const f of ["pcs", "purchase_value", "sale_price", "category_id", "section_id"]) assert.ok(!k.has(f), f);
+  // The Purchase Value is typed only here, and only with sale:view_cost.
+  assert.ok(lockedFields("direct_piece", false).has("purchase_value"));
+  for (const kind of ["direct", "weight", "piece"] as const) assert.ok(lockedFields(kind).has("purchase_value"), kind);
+  const original = { pcs: 3, purchase_value: 1000, sale_price: 1500, pcs_rate: 333.33, gross_wt: 0 };
+  assert.deepEqual(editPayload("direct_piece", { ...original, pcs: 4, purchase_value: 1001, pcs_rate: 1, gross_wt: 5 }, original),
+    { pcs: "4", purchase_value: "1001" });
+  assert.deepEqual(editPayload("direct_piece", { ...original, purchase_value: 900, sale_price: 1600 }, original, false),
+    { sale_price: "1600" });
+  assert.equal(editPayload("direct", { ...original, purchase_value: 5 }, original).purchase_value, undefined);
+  for (const bad of [null, 0, ""]) assert.ok(salePriceProblem("direct_piece", bad));
+  assert.equal(salePriceProblem("direct_piece", 1500), null);
+});

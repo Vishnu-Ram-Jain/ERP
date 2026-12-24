@@ -139,27 +139,36 @@ async def non_tag_errors(session: AsyncSession, data) -> dict[str, str]:
     * Sale MC is required and > 0 (Phase 3, owner 2026-12-09: a direct entry is always a
       weight item, so making charges apply). Purchase MC / Net MC are unchanged.
 
+    A Piece Rate entry (owner 2026-12-24, ``transaction_type`` "piece") has no Purity, weight or Sale MC: it needs a
+    Purchase Value > 0, a Sale Value > 0 and Pcs >= 1 (``charges.non_tag_piece_errors``).
+
     Returns every problem as {field: message} (``details.field_errors`` of the 422)."""
     errors: dict[str, str] = {}
-    for f, label, _model in _NON_TAG_REQUIRED:
+    piece = getattr(data, "transaction_type", None) == charges.PIECE
+    required = [r for r in _NON_TAG_REQUIRED if not (piece and r[0] == "purity_id")]
+    for f, label, _model in required:
         if getattr(data, f) is None:
             errors[f] = f"{label} is required."
-    gross = data.gross_wt
-    less = data.less_wt or Decimal("0")
-    if gross is None or gross <= 0:
-        errors["gross_wt"] = "Gross Wt is required and must be greater than 0."
-    if less < 0:
-        errors["less_wt"] = "Less Wt cannot be negative (Net Wt cannot be more than Gross Wt)."
-    elif gross is not None and gross > 0 and less > gross:
-        errors["less_wt"] = "Less Wt cannot be more than Gross Wt (Net Wt cannot be negative)."
-    mc_error = charges.sale_mc_error(data.sale_mc, getattr(data, "sale_price", None))
-    if mc_error:
-        errors["sale_mc"] = mc_error
-    if getattr(data, "sale_mc_type", None) and data.sale_mc_type not in charges.SALE_MC_TYPES:
-        errors["sale_mc_type"] = "Sale MC Type must be /gm, /pcs or %."
-    if getattr(data, "sale_wastage_type", "%") not in charges.SALE_WASTAGE_TYPES:
-        errors["sale_wastage_type"] = "Sale Wst Type must be %, /gm or /pcs."
-    refs = [Ref(f, label, model, getattr(data, f)) for f, label, model in _NON_TAG_REQUIRED]
+    if piece:
+        errors.update(charges.non_tag_piece_errors(purchase_value=getattr(data, "purchase_value", None),
+                                                   sale_value=getattr(data, "sale_price", None), pcs=data.pcs))
+    else:
+        gross = data.gross_wt
+        less = data.less_wt or Decimal("0")
+        if gross is None or gross <= 0:
+            errors["gross_wt"] = "Gross Wt is required and must be greater than 0."
+        if less < 0:
+            errors["less_wt"] = "Less Wt cannot be negative (Net Wt cannot be more than Gross Wt)."
+        elif gross is not None and gross > 0 and less > gross:
+            errors["less_wt"] = "Less Wt cannot be more than Gross Wt (Net Wt cannot be negative)."
+        mc_error = charges.sale_mc_error(data.sale_mc, getattr(data, "sale_price", None))
+        if mc_error:
+            errors["sale_mc"] = mc_error
+        if getattr(data, "sale_mc_type", None) and data.sale_mc_type not in charges.SALE_MC_TYPES:
+            errors["sale_mc_type"] = "Sale MC Type must be /gm, /pcs or %."
+        if getattr(data, "sale_wastage_type", "%") not in charges.SALE_WASTAGE_TYPES:
+            errors["sale_wastage_type"] = "Sale Wst Type must be %, /gm or /pcs."
+    refs = [Ref(f, label, model, getattr(data, f)) for f, label, model in required]
     refs += [Ref(f, label, model, getattr(data, f), cat) for f, label, model, cat in _NON_TAG_OPTIONAL]
     for f, msg in (await reference_errors(session, refs)).items():
         errors.setdefault(f, msg)
@@ -174,6 +183,8 @@ async def _new_entry_errors(session: AsyncSession, data: ProductCreate) -> dict[
     """Rules of a NEW Non-Tag Entry (owner 2026-12-22, items 5 and 9); an existing entry is
     never re-checked against them."""
     errors: dict[str, str] = {}
+    if data.transaction_type == charges.PIECE:
+        return errors            # weight, purity, rate, wastage and MC are not used (non_tag_errors checks the rest)
     purity = await session.get(Purity, data.purity_id) if data.purity_id else None
     if purity is not None and data.product_type_id:
         if purity is not None and purity.product_type_id != data.product_type_id:
@@ -459,14 +470,27 @@ async def add_non_tag_product(
     # taken from the client); Less Wt, Pcs Rate, Total Amount, Total P.MC, Floor, Weight Range
     # and Inward Type are no longer entered, so no hidden value is kept; one MC Type for the
     # purchase and the sale MC. H/M is no longer entered (owner 2026-12-12, decision G).
-    cost = charges.non_tag_cost(gross=data.gross_wt, purity=await _purity_value(session, data.purity_id),
-                                wastage=data.wastage, rate=data.purchase_rate, mc=data.mc,
-                                mc_type=data.mc_type, pcs=data.pcs)
-    data = data.model_copy(update={
-        "hm_charge": Decimal("0"), "hm_tax_pct": Decimal("0"), "less_wt": Decimal("0"),
-        "pcs_rate": Decimal("0"), "floor_id": None, "weight_range_id": None, "inward_type_id": None,
-        "sale_mc_type": data.mc_type, "net_mc": cost["mc_amount"], "total_amount": money(data.sale_price),
-    })
+    if data.transaction_type == charges.PIECE:
+        # Piece Rate (owner 2026-12-24), like a Piece item tagged from a purchase: no weight, purity, silver rate,
+        # wastage or MC. The typed totals are stored exactly; the Purchase Piece Price is derived for display.
+        cost = {"purchase_value": money(data.purchase_value)}
+        zero = Decimal("0")
+        data = data.model_copy(update={
+            "purity_id": None, "gross_wt": zero, "less_wt": zero, "purchase_rate": zero,
+            "mc": zero, "mc_type": "/pcs", "net_mc": zero, "wastage": zero, "wastage_type": "/pcs",
+            "sale_mc": zero, "sale_mc_type": "/pcs", "sale_wastage": zero, "sale_wastage_type": "/pcs",
+            "hm_charge": zero, "hm_tax_pct": zero, "floor_id": None, "weight_range_id": None, "inward_type_id": None,
+            "pcs_rate": charges.piece_rate_of(data.purchase_value, data.pcs), "total_amount": money(data.sale_price),
+        })
+    else:
+        cost = charges.non_tag_cost(gross=data.gross_wt, purity=await _purity_value(session, data.purity_id),
+                                    wastage=data.wastage, rate=data.purchase_rate, mc=data.mc,
+                                    mc_type=data.mc_type, pcs=data.pcs)
+        data = data.model_copy(update={
+            "hm_charge": Decimal("0"), "hm_tax_pct": Decimal("0"), "less_wt": Decimal("0"),
+            "pcs_rate": Decimal("0"), "floor_id": None, "weight_range_id": None, "inward_type_id": None,
+            "sale_mc_type": data.mc_type, "net_mc": cost["mc_amount"], "total_amount": money(data.sale_price),
+        })
     computed = await _compute(session, data)
     scalars = {f: getattr(data, f) for f in _SCALAR}
     # Issued last, after every check, in this transaction (a failure gives the number back).
@@ -479,6 +503,7 @@ async def add_non_tag_product(
         updated_by=actor_user_id,
         avail_wt=computed["net_wt"],
         purchase_value=cost["purchase_value"],
+        transaction_type=data.transaction_type,
         specifications=[s.model_dump() for s in data.specifications],
         additional_charges=[_charge_json(c) for c in data.additional_charges],
         **scalars,

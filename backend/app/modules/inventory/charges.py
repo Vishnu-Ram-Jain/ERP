@@ -90,6 +90,29 @@ def non_tag_cost(*, gross, purity, wastage, rate, mc, mc_type: str, pcs: int) ->
             "purchase_value": metal + mc_amt}
 
 
+PIECE = "piece"
+
+
+def non_tag_piece_errors(*, purchase_value, sale_value, pcs) -> dict[str, str]:
+    """A Piece Rate Non-Tag Entry (owner 2026-12-24): the Purchase Value and the Sale Value are typed, each the total
+    of the whole entry (all its Pcs); weight, purity, silver rate, wastage and MC are not used. Mirrored by
+    ``nonTagCost.ts`` (``nonTagPieceProblems``)."""
+    errors: dict[str, str] = {}
+    if purchase_value is None or Decimal(purchase_value) <= 0:
+        errors["purchase_value"] = "Purchase Value is required and must be greater than 0 (the total of the entry)."
+    if sale_value is None or Decimal(sale_value) <= 0:
+        errors["sale_price"] = "Sale Value is required and must be greater than 0 (the total of the entry)."
+    if pcs is None or int(pcs) < 1:
+        errors["pcs"] = "Pcs must be at least 1."
+    return errors
+
+
+def piece_rate_of(purchase_value, pcs) -> Decimal:
+    """The Purchase Piece Price shown on a Piece Rate Non-Tag Entry: Purchase Value / Pcs, to the paisa (display only;
+    the Purchase Value itself is stored exactly as entered, so no rounding reaches any total)."""
+    return money(Decimal(purchase_value) / Decimal(max(int(pcs or 1), 1)))
+
+
 def non_tag_sale_wastage(purity, wastage) -> Decimal | None:
     """Default Sale Wastage of a Non-Tag Entry, every product type (owner 2026-12-22): 100 - (Purity + Purchase
     Wastage), 3 dp. ``None`` when Purity + Wastage is above 100: there is no default then (no negative value and no

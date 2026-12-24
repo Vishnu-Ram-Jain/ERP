@@ -32,3 +32,10 @@ test("a % Sale MC has no amount before the sale; a Piece-line piece compares pri
   assert.deepEqual(piece.map((r) => [r.field, r.purchase, r.sale]), [
     ["Piece Price", "₹350.00", "₹500.00"], ["Value", "₹350.00", "₹500.00"], ["Markup", "", "₹150.00"]]);
 });
+
+test("a Piece Rate entry of several pieces compares per piece", () => {
+  const entry = { ...weight, transaction_type: "piece", pcs: 3, pcs_rate: "333.33", sale_price: "1500.00", purchase_value: "1000.00" };
+  assert.deepEqual(row(purchaseVsSale(entry, false), "Piece Price"), { field: "Piece Price", purchase: "₹333.33", sale: "₹500.00" });
+  // The totals: the whole entry's cost against its whole Sale Value.
+  assert.deepEqual(row(purchaseVsSale(entry, true), "Value"), { field: "Value", purchase: "₹1,000.00", sale: "₹1,500.00" });
+});

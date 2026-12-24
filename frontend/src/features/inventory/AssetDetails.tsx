@@ -12,7 +12,9 @@ import { useAuth } from "@/core/auth";
 import { salePriceText } from "./purchaseValue";
 
 /** "Sale Piece Price" on a Piece-line piece, "Sale Rate" elsewhere (Sales Stage 2). */
-const saleLabel = (p: Product) => (p.transaction_type === "piece" ? "Sale Piece Price" : "Sale Value");
+// A Piece Rate Non-Tag Entry (no purchase line) has the Sale Value of the whole entry (owner 2026-12-24).
+const saleLabel = (p: Product) => (p.transaction_type !== "piece" ? "Sale Value"
+  : p.purchase_item_id == null && !p.order_item_id ? "Sale Value (total)" : "Sale Piece Price");
 const saleText = (p: Product, money: (v: string) => string) =>
   p.sale_price === null || p.sale_price === undefined ? salePriceText(null) : `₹${money(p.sale_price)}`;
 
