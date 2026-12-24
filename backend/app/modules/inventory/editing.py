@@ -507,19 +507,36 @@ async def _with_names(session: AsyncSession, values: dict | None) -> dict | None
     return out
 
 
-_COST_KEYS = {"purchase_value", "purchase_values"}
+# The request fingerprint of a Non-Tag Entry from Add Sale is a hash of the form, Purchase Value included: a
+# guessable figure could be found from it, so it is left out too.
+_COST_KEYS = {"purchase_value", "purchase_values", "request_hash"}
+# A Piece item (owner 2026-12-24): its Purchase Piece Price, and the Total Amount that equals it when tagged.
+_PIECE_COST_KEYS = {"pcs_rate", "total_amount"}
 
 
 # Audit actions that only record a Purchase Value change: left out entirely for users
 # without sale:view_cost (with the figures removed they would say nothing).
 COST_ONLY_ACTIONS = frozenset({"purchase_value_recalc", "purchase_value_amend"})
+# On a Piece item a purchase re-rate changes only its Purchase Piece Price: also cost only.
+PIECE_COST_ONLY_ACTIONS = COST_ONLY_ACTIONS | {"purchase_rate_amend"}
 
 
-def without_cost(entry: AssetHistoryEntry) -> AssetHistoryEntry:
+def without_cost(entry: AssetHistoryEntry, piece: bool = False) -> AssetHistoryEntry:
     """A history entry with the internal cost figures removed (no sale:view_cost)."""
+    keys = _COST_KEYS | _PIECE_COST_KEYS if piece else _COST_KEYS
+
     def clean(d):
-        return None if d is None else {k: v for k, v in d.items() if k not in _COST_KEYS}
+        return None if d is None else {k: v for k, v in d.items() if k not in keys}
     return entry.model_copy(update={"before": clean(entry.before), "after": clean(entry.after)})
+
+
+def history_for(entries: list[AssetHistoryEntry], product: Product, cost: bool) -> list[AssetHistoryEntry]:
+    """The Change History a user may see: without sale:view_cost, no cost figure and no cost-only entry."""
+    if cost:
+        return entries
+    piece = product.transaction_type == charges.PIECE
+    hidden = PIECE_COST_ONLY_ACTIONS if piece else COST_ONLY_ACTIONS
+    return [without_cost(e, piece) for e in entries if e.action not in hidden]
 
 
 async def history(session: AsyncSession, product_id: int) -> list[AssetHistoryEntry]:

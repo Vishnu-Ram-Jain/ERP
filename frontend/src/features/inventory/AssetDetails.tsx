@@ -6,7 +6,7 @@ import dayjs from "dayjs";
 import { BRAND } from "@/theme";
 import { escapeHtml } from "@/core/html";
 import type { OrderRef, Product } from "./api";
-import { dealerLabel, purchaseRateDisplay, purchaseRateText } from "./assetDisplay";
+import { HIDDEN, dealerLabel, purchaseRateDisplay, purchaseRateText } from "./assetDisplay";
 import { purchaseVsSale } from "./assetCompare";
 import { useAuth } from "@/core/auth";
 import { salePriceText } from "./purchaseValue";
@@ -173,7 +173,7 @@ export function AssetDetails({ p }: { p: Product }) {
           ]}
         />
         <div style={{ marginTop: 8, fontSize: 12, color: "#5B6B63" }}>
-          {saleLabel(p)}: <b>{saleText(p, money)}</b> · Total Amount: ₹{money(p.total_amount)}
+          {saleLabel(p)}: <b>{saleText(p, money)}</b> · Total Amount: {p.total_amount === null ? HIDDEN : `₹${money(p.total_amount)}`}
           {(() => {
             const unit = purchaseRateDisplay(p).unit;
             return unit === "g_pure" ? <> · Purchase Rate: {purchaseRateText(p, money)} (per gram of pure weight)</> : null;

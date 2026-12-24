@@ -2,7 +2,7 @@
 import datetime as dt
 from decimal import Decimal
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -50,10 +50,27 @@ def can_view_cost(codes: set[str]) -> bool:
     return "*" in codes or COST_PERMISSION in codes
 
 
+# A Piece item's Purchase Piece Price is its cost (owner 2026-12-24), and a Piece item tagged from a purchase has
+# Total Amount = that price: both are hidden like the Purchase Value.
+_IS_PIECE = Product.transaction_type == charges.PIECE
+_PCS_RATE_SHOWN = case((_IS_PIECE, None), else_=Product.pcs_rate)
+_TOTAL_SHOWN = case((and_(_IS_PIECE, Product.purchase_item_id.isnot(None)), None), else_=Product.total_amount)
+
+
+def hides_total(row) -> bool:
+    """Whether the row's Total Amount is its purchase cost (a Piece item tagged from a purchase)."""
+    return row.transaction_type == charges.PIECE and row.purchase_item_id is not None
+
+
 def strip_cost(row, codes: set[str]):
-    """Remove the Purchase Value from a row/detail sent to a user without the permission."""
+    """Remove the cost from a row/detail sent to a user without the permission: the Purchase Value, and on a Piece
+    item the Purchase Piece Price (with the Total Amount of a tagged one)."""
     if not can_view_cost(codes):
         row.purchase_value = None
+        if row.transaction_type == charges.PIECE:
+            row.pcs_rate = None
+            if hides_total(row):
+                row.total_amount = None
     return row
 
 
@@ -339,7 +356,8 @@ def _list_sorts(cost: bool) -> dict:
         "purity": name_of(Purity, "label", Product.purity_id),
         "section": name_of(ProductSection, "name", Product.section_id),
         "added_by_name": user_name_of(Product.created_by),
-        **({} if cost else {"purchase_value": None}),
+        # Without sale:view_cost a Piece item's cost never orders the list (it sorts as blank).
+        **({} if cost else {"purchase_value": None, "pcs_rate": _PCS_RATE_SHOWN}),
     }
 
 
@@ -383,7 +401,7 @@ async def list_inventory(
         "rfid_tag_number": Product.rfid_tag_number,
         "tray_no": Product.tray_no,
         "dealer": dealer_alias.name,
-        "total_amount": Product.total_amount,
+        "total_amount": Product.total_amount if cost else _TOTAL_SHOWN,
         "net_wt": Product.net_wt,
     }
     stmt = apply_list_query(
@@ -412,7 +430,8 @@ async def list_inventory(
                 func.coalesce(func.sum(Product.gross_wt), 0),
                 func.coalesce(func.sum(Product.net_wt), 0),
                 func.coalesce(func.sum(Product.pure_wt), 0),
-                func.coalesce(func.sum(Product.total_amount), 0),
+                # Without sale:view_cost the tagged Piece items' Total Amount (their cost) is left out.
+                func.coalesce(func.sum(Product.total_amount if cost else _TOTAL_SHOWN), 0),
             ).where(Product.id.in_(matching))
         )
     ).one()

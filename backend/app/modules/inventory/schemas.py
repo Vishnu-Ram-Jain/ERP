@@ -150,7 +150,9 @@ class ProductListRow(BaseModel):
     age_days: int = 0
     name: str
     pcs: int
-    pcs_rate: Decimal
+    # A Piece item's Purchase Piece Price (and a tagged Piece item's Total Amount, which equals it) is its cost:
+    # null for users without sale:view_cost (owner 2026-12-24, ``strip_cost``).
+    pcs_rate: Decimal | None
     dealer: NameRef | None = None
     # Set on a piece retagged from old silver (Old Silver Receipt): it has no dealer, and the screens show
     # "Exchange" in place of one (owner 2026-12-20).
@@ -181,7 +183,7 @@ class ProductListRow(BaseModel):
     sale_wastage: Decimal = Decimal("0")
     sale_wastage_type: str = "%"
     hm_with_tax: Decimal
-    total_amount: Decimal
+    total_amount: Decimal | None
     # Sales Stage 2. purchase_value: the cost (null = Not Available); only sent to users
     # with sale:view_cost (``strip_cost``). sale_price: Sale Rate / Sale Piece Price
     # (null = Not Set).

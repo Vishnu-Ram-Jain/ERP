@@ -26,7 +26,8 @@ export interface Product {
   age_days: number;
   name: string;
   pcs: number;
-  pcs_rate: string;
+  /** A Piece item's Purchase Piece Price is its cost: null without sale:view_cost (owner 2026-12-24). */
+  pcs_rate: string | null;
   purchase_rate: string;
   gross_wt: string;
   less_wt: string;
@@ -51,7 +52,8 @@ export interface Product {
   hm_charge: string;
   hm_tax_pct: string;
   hm_with_tax: string;
-  total_amount: string;
+  /** null without sale:view_cost on a Piece item tagged from a purchase (it equals its Purchase Piece Price). */
+  total_amount: string | null;
   /** Sales Stage 2: the cost (null = Not Available, or hidden without sale:view_cost). */
   purchase_value?: string | null;
   /** Sale Rate (weight piece; "0.00" = priced at sale) or Sale Piece Price (null = Not Set). */

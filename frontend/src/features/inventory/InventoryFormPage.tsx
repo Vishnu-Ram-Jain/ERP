@@ -285,9 +285,10 @@ export function InventoryFormPage({ editId, forSale }: { editId?: number; forSal
               tooltip="What the whole entry cost (all its Pcs), no GST"
               rules={[{ validator: (_r: unknown, v: unknown) => { const e = nonTagPieceProblems({ purchaseValue: v, saleValue: 1, pcs: 1 }).purchase_value; return e ? Promise.reject(new Error(e)) : Promise.resolve(); } }]}>
               <InputNumber min={0} prefix="₹" style={{ width: "100%" }} /></Form.Item></Col>}
-            <Col xs={12} md={4}><Form.Item name="pcs_rate" label={byPiece(kind) ? "Purchase Piece Price" : "Pcs Rate"}
+            {/* A Piece item's Purchase Piece Price is its cost: shown to holders of sale:view_cost only. */}
+            {(cost || !byPiece(kind)) && <Col xs={12} md={4}><Form.Item name="pcs_rate" label={byPiece(kind) ? "Purchase Piece Price" : "Pcs Rate"}
               tooltip={pieceRate ? "= Purchase Value / Pcs, recalculated on save" : dis("pcs_rate") ? "From the purchase; changed only by amending the purchase" : undefined}>
-              <InputNumber disabled={dis("pcs_rate")} min={0} prefix="₹" style={{ width: "100%" }} /></Form.Item></Col>
+              <InputNumber disabled={dis("pcs_rate")} min={0} prefix="₹" style={{ width: "100%" }} /></Form.Item></Col>}
             <Col xs={12} md={4}><Form.Item name="sale_price" label={pieceRate ? "Sale Value (total)" : salePriceLabel(kind)} required
               tooltip={kind === "piece" ? "The selling price of this piece" : pieceRate ? "The selling price of the whole entry (all its Pcs)" : SALE_RATE_HELP}
               rules={[{ validator: (_r: unknown, v: unknown) => { const e = salePriceProblem(kind, v); return e ? Promise.reject(new Error(e)) : Promise.resolve(); } }]}>
@@ -310,7 +311,7 @@ export function InventoryFormPage({ editId, forSale }: { editId?: number; forSal
             <Col xs={12} md={4}><Form.Item label="Net Wt (g)"><InputNumber value={netWt} disabled style={{ width: "100%" }} /></Form.Item></Col>
             <Col xs={12} md={4}><Form.Item label="Pure Wt (g)"><InputNumber value={Number(pureWt.toFixed(3))} disabled style={{ width: "100%" }} /></Form.Item></Col>
             </>}
-            <Col xs={12} md={4}><Form.Item name="total_amount" label="Total Amount" tooltip={kind === "weight" || pieceRate ? "= the Sale Value" : kind === "piece" ? "= the Purchase Piece Price" : "Leave blank to auto = Pcs Rate x Pcs"}><InputNumber disabled={dis("total_amount")} min={0} prefix="₹" style={{ width: "100%" }} /></Form.Item></Col>
+            {(cost || kind !== "piece") && <Col xs={12} md={4}><Form.Item name="total_amount" label="Total Amount" tooltip={kind === "weight" || pieceRate ? "= the Sale Value" : kind === "piece" ? "= the Purchase Piece Price" : "Leave blank to auto = Pcs Rate x Pcs"}><InputNumber disabled={dis("total_amount")} min={0} prefix="₹" style={{ width: "100%" }} /></Form.Item></Col>}
           </Row>
           {!byPiece(kind) && <>
             {/* Owner 2026-12-12: purchase and sale charges side by side. A tagged piece's purchase

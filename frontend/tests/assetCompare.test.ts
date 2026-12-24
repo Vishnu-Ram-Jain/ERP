@@ -39,3 +39,9 @@ test("a Piece Rate entry of several pieces compares per piece", () => {
   // The totals: the whole entry's cost against its whole Sale Value.
   assert.deepEqual(row(purchaseVsSale(entry, true), "Value"), { field: "Value", purchase: "₹1,000.00", sale: "₹1,500.00" });
 });
+
+test("a Piece item's purchase price hidden without sale:view_cost", () => {
+  const entry = { ...weight, transaction_type: "piece", pcs: 1, pcs_rate: null, sale_price: "500.00", purchase_value: null };
+  assert.deepEqual(row(purchaseVsSale(entry, false), "Piece Price"), { field: "Piece Price", purchase: "Hidden", sale: "₹500.00" });
+  assert.equal(row(purchaseVsSale(entry, false), "Value"), undefined);
+});

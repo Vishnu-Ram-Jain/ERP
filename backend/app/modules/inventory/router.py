@@ -201,9 +201,8 @@ async def product_history(
     """Change History of an asset: its audit entries, oldest first. Purchase Value figures
     are left out for users without sale:view_cost."""
     entries = await editing.history(session, product_id)
-    if not service.can_view_cost(set(user.effective_permission_codes)):
-        entries = [editing.without_cost(e) for e in entries if e.action not in editing.COST_ONLY_ACTIONS]
-    return entries
+    product = await service.get_product(session, product_id, include_voided=True)
+    return editing.history_for(entries, product, service.can_view_cost(set(user.effective_permission_codes)))
 
 
 @router.delete("/{product_id}", status_code=204)

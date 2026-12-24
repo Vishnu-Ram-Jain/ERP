@@ -8,17 +8,21 @@ export interface PurchaseRateSource {
   transaction_type?: string | null;
   /** The purchase line the asset was tagged from; null/absent for a Non-Tag entry. */
   purchase_item_id?: number | null;
-  pcs_rate: string;
+  /** null: a Piece item's cost, hidden without sale:view_cost (owner 2026-12-24). */
+  pcs_rate: string | null;
   purchase_rate: string;
 }
+
+/** Shown in place of a cost the user may not see. */
+export const HIDDEN = "Hidden";
 
 /** "piece": the line's Piece Rate. "g_pure": the line's Rate/Grm, per gram of pure
  *  (fine) weight. null: a Non-Tag entry's own Purchase Rate, which has no unit. */
 export type PurchaseRateUnit = "piece" | "g_pure" | null;
 
 export interface PurchaseRateDisplay {
-  /** The amount to show (string as the API returns it). */
-  amount: string;
+  /** The amount to show (string as the API returns it); null when it is hidden. */
+  amount: string | null;
   unit: PurchaseRateUnit;
 }
 
@@ -48,6 +52,7 @@ const twoDecimals = (v: string) =>
  *  each view's existing plain number (``formatNonTag``), with no unit. */
 export function purchaseRateText(p: PurchaseRateSource, formatNonTag: (v: string) => string = twoDecimals): string {
   const d = purchaseRateDisplay(p);
+  if (d.amount === null) return HIDDEN;
   return d.unit ? `₹${twoDecimals(d.amount)} ${PURCHASE_RATE_UNIT_LABEL[d.unit]}` : formatNonTag(d.amount);
 }
 
