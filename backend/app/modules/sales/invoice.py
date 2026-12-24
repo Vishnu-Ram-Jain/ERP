@@ -5,8 +5,11 @@ to masters, pieces, purchases or print settings never alter the amounts. The mod
 internal cost field (Purchase Value, purchase rates or MC, markup): those values are never
 read here, so they cannot reach a printed bill for anyone, Admin included.
 """
+import datetime as dt
+
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.common.dates import business_tz
 from app.modules.sales import service
 from app.modules.sales.schemas import (
     InvoiceExchange,
@@ -41,7 +44,7 @@ async def build(session: AsyncSession, sale_id: int) -> InvoiceOut:
                 for p, e in await service.payments_of(session, s.id)]
     edits = [e for e in await service.events_of(session, s.id) if e.kind == "edit"]
     return InvoiceOut(
-        bill_no=s.bill_no, bill_date=s.bill_date, status=s.status, cancelled_at=s.cancelled_at,
+        bill_no=s.bill_no, bill_date=s.bill_date, bill_time=_saved_at(s.created_at), status=s.status, cancelled_at=s.cancelled_at,
         revised_on=edits[-1].event_date if edits else None,
         party_type=s.party_type, b2b=s.b2b, supply=s.supply,
         seller=InvoiceSeller(name=seller.get("name", ""), address=seller.get("address", ""),
@@ -58,6 +61,15 @@ async def build(session: AsyncSession, sale_id: int) -> InvoiceOut:
         order_no=(await service.order_nos(session, [s.order_id])).get(s.order_id, ""), order_advance=s.order_advance,
         scheme_paid=s.scheme_paid, scheme_ref=await _scheme_ref(session, s),
         repair_charge=s.repair_charge, repair_summary=await service.repair_summary(session, s))
+
+
+def _saved_at(created) -> str:
+    """The time the bill was saved, in the shop's time zone, e.g. "1:27 PM" (empty when unknown)."""
+    if created is None:
+        return ""
+    aware = created if created.tzinfo else created.replace(tzinfo=dt.timezone.utc)      # stored in UTC
+    local = aware.astimezone(business_tz())
+    return f"{local.hour % 12 or 12}:{local.minute:02d} {'AM' if local.hour < 12 else 'PM'}"
 
 
 async def _scheme_ref(session: AsyncSession, s) -> str:

@@ -1,4 +1,5 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { FRESH_PRINT } from "@/core/queryClient";
 import { api } from "@/core/api";
 import { filterParams } from "@/core/listFilters";
 import { useInvalidateOrders } from "@/features/orders/api";
@@ -67,7 +68,7 @@ export interface Disbursement {
   entries: DisbursementEntry[]; created_by_name: string; created_at: string;
 }
 export interface DisbursementVoucher {
-  seller: { name: string; address: string; gstin: string }; disbursement: Disbursement; chit_no: string; scheme_name: string; kind: SchemeKind;
+  seller: { name: string; address: string; gstin: string }; show_rate: boolean; disbursement: Disbursement; chit_no: string; scheme_name: string; kind: SchemeKind;
   adjustment_type: AdjustmentType; customer_name: string; customer_mobile: string; customer_address: string; enrol_date: string;
   maturity_date: string; months: number; dues_paid: number;
 }
@@ -83,7 +84,7 @@ export interface PaymentVersion {
 }
 
 export interface SchemeReceipt {
-  seller: { name: string; address: string; gstin: string }; receipt_no: string; payment_id: number; status: string; chit_no: string;
+  seller: { name: string; address: string; gstin: string }; show_rate: boolean; receipt_no: string; payment_id: number; status: string; chit_no: string;
   scheme_name: string; kind: SchemeKind; customer_name: string; customer_mobile: string; customer_address: string;
   payment_date: string; entered_on: string; entry_kind: EntryKind; instalments: number; due_from: number | null; due_to: number | null;
   months: number; amount: string; rate: string | null; grams: string | null; mode: string; reference: string; agent_name: string;
@@ -91,7 +92,7 @@ export interface SchemeReceipt {
 }
 
 export interface Passbook {
-  seller: { name: string; address: string; gstin: string }; chit_no: string; scheme_name: string; kind: SchemeKind;
+  seller: { name: string; address: string; gstin: string }; show_rate: boolean; chit_no: string; scheme_name: string; kind: SchemeKind;
   adjustment_type: AdjustmentType; customer_name: string; customer_mobile: string; customer_address: string; enrol_date: string;
   maturity_date: string; months: number; instalment: string; bonus_text: string; status: string;
   rows: { receipt_no: string; payment_date: string; due_from: number | null; due_to: number | null; amount: string; rate: string | null;
@@ -136,7 +137,7 @@ export const usePaymentVersions = (id: number | null) => useQuery({
 });
 
 export const useSchemeReceipt = (id: number) => useQuery({
-  queryKey: ["scheme-receipt", id], queryFn: async () => (await api.get<SchemeReceipt>(`/schemes/payments/${id}/receipt`)).data,
+  ...FRESH_PRINT, queryKey: ["scheme-receipt", id], queryFn: async () => (await api.get<SchemeReceipt>(`/schemes/payments/${id}/receipt`)).data,
 });
 
 export const useClosurePreview = (id: number, enabled: boolean) => useQuery({
@@ -144,11 +145,11 @@ export const useClosurePreview = (id: number, enabled: boolean) => useQuery({
 });
 
 export const useDisbursementVoucher = (id: number) => useQuery({
-  queryKey: ["scheme-voucher", id], queryFn: async () => (await api.get<DisbursementVoucher>(`/schemes/disbursements/${id}/voucher`)).data,
+  ...FRESH_PRINT, queryKey: ["scheme-voucher", id], queryFn: async () => (await api.get<DisbursementVoucher>(`/schemes/disbursements/${id}/voucher`)).data,
 });
 
 export const usePassbook = (id: number) => useQuery({
-  queryKey: ["scheme-passbook", id], queryFn: async () => (await api.get<Passbook>(`/schemes/chits/${id}/passbook`)).data,
+  ...FRESH_PRINT, queryKey: ["scheme-passbook", id], queryFn: async () => (await api.get<Passbook>(`/schemes/chits/${id}/passbook`)).data,
 });
 
 function useInvalidateSchemes() {

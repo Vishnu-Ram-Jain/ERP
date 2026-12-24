@@ -620,6 +620,8 @@ class InvoiceOut(BaseModel):
     """Everything the printed bill may show. No internal cost field exists here."""
     bill_no: str
     bill_date: dt.date
+    # Invoice formats (owner 2026-12-24): when the bill was saved, in the shop's time zone ("1:27 PM").
+    bill_time: str = ""
     status: str
     cancelled_at: dt.datetime | None
     # Owner 2026-12-12: the date of the latest bill edit ("Revised on <date>"); null = never edited.

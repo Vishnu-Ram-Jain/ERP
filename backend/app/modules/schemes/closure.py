@@ -337,7 +337,8 @@ async def voucher(session: AsyncSession, disb_id: int) -> DisbursementVoucher:
                                                         .where(SchemePayment.chit_id == chit.id,
                                                                SchemePayment.status == PAY_ACTIVE))).scalar_one())
     return DisbursementVoucher(
-        seller=await svc._seller(session), disbursement=await disbursement_out(session, chit, d), chit_no=chit.chit_no,
+        seller=await svc._seller(session), show_rate=await svc.show_rate(session),
+        disbursement=await disbursement_out(session, chit, d), chit_no=chit.chit_no,
         scheme_name=chit.scheme_name, kind=chit.kind, adjustment_type=chit.adjustment_type,
         customer_name=chit.customer_name, customer_mobile=chit.customer_mobile, customer_address=chit.customer_address,
         enrol_date=chit.enrol_date, maturity_date=chit.maturity_date, months=chit.months, dues_paid=paid)

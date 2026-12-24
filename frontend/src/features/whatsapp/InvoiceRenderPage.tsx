@@ -1,9 +1,15 @@
 import { useEffect, useState } from "react";
 import type { Invoice, PrintSettings } from "@/features/sales/api";
-import { InvoiceDocument } from "@/features/sales/InvoiceDocument";
+import { InvoiceSheet } from "@/features/sales/InvoiceSheet";
+import { pageCss } from "@/features/sales/invoiceFormat";
+import { fitClosing } from "@/features/sales/invoicePaging";
 
 /** What POST /api/whatsapp/render returns: the bill's invoice as Print shows it to the requesting employee. */
-interface RenderPayload { invoice: Invoice; settings: PrintSettings; settings_version: number; logo: string | null; coupon: string | null }
+interface RenderPayload {
+  invoice: Invoice; settings: PrintSettings; settings_version: number; logo: string | null; coupon: string | null;
+  /** The digital copy's heading artwork and watermark (owner 2026-12-24): data URIs or null. */
+  heading_artwork?: string | null; watermark?: string | null;
+}
 
 declare global {
   interface Window { __SILVIX_RENDER_TICKET__?: string }
@@ -29,7 +35,8 @@ const mark = (state: "ready" | "error") => { document.body.dataset.renderState =
 
 /**
  * /render/invoice: printed to a PDF by the server's headless browser (WhatsApp, D1). Outside the signed-in layout: it
- * uses no sign-in and shows nothing without a ticket. Same `InvoiceDocument` and page size as Print (SalePrintPage).
+ * uses no sign-in and shows nothing without a ticket. The digital copy of Print (SalePrintPage, "Digital Copy (PDF)"):
+ * the same `InvoiceSheet`, A4, with the branding, watermark, contact footer and Terms page (owner 2026-12-24).
  * It marks `body[data-render-state]` "ready" once the invoice, its fonts and its logo are drawn, or "error".
  */
 export function InvoiceRenderPage() {
@@ -41,14 +48,17 @@ export function InvoiceRenderPage() {
     if (!data) return;
     document.title = `Invoice ${data.invoice.bill_no}`;
     const images = Array.from(document.images).map((img) => img.decode().catch(() => undefined));
-    Promise.all([document.fonts.ready, ...images]).then(() => requestAnimationFrame(() => mark("ready")));
+    Promise.all([document.fonts.ready, ...images]).then(() => requestAnimationFrame(() => {
+      fitClosing(document);
+      mark("ready");
+    }));
   }, [data]);
   if (!data) return null;
-  const size = data.settings.general.paper_size ?? "A4";
   return (
     <>
-      <style>{`@page { size: ${size} portrait; margin: 8mm; } html, body { background: #fff !important; }`}</style>
-      <InvoiceDocument invoice={data.invoice} settings={data.settings} logoUrl={data.logo} coupon={data.coupon ?? undefined} />
+      <style>{`${pageCss("digital", data.settings.physical)} html, body { background: #fff !important; margin: 0; }`}</style>
+      <InvoiceSheet invoice={data.invoice} settings={data.settings} mode="digital" coupon={data.coupon ?? undefined}
+        images={{ logo: data.logo, heading: data.heading_artwork, watermark: data.watermark }} />
     </>
   );
 }

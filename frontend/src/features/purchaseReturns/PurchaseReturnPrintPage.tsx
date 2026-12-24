@@ -28,7 +28,7 @@ export function PurchaseReturnPrintPage() {
   const notes: ReturnDetail[] = batchId ? all.data?.returns ?? [] : one.data ? [one.data] : [];
   const loading = (batchId ? all.isLoading : one.isLoading) || settings.isLoading || (unconfigured && branding.loading);
   const error = (batchId ? all.error : one.error) || settings.error;
-  const size = settings.data?.settings.general.paper_size ?? "A4";
+  const size = "A4";   // every document prints on A4 (owner 2026-12-24; Tag Printing apart)
   useEffect(() => {
     if (notes.length) document.title = notes.length === 1 ? `Return ${notes[0].return_no}` : `Returns (${notes.length})`;
   }, [notes]);

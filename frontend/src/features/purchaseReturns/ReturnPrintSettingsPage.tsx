@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Alert, App, Button, Card, Checkbox, Col, Input, Row, Segmented, Space, Switch, Typography, Upload } from "antd";
+import { Alert, App, Button, Card, Checkbox, Col, Input, Row, Space, Switch, Tag, Typography, Upload } from "antd";
 import { DeleteOutlined, SaveOutlined, UndoOutlined, UploadOutlined } from "@ant-design/icons";
 import { PrintColumnsTable } from "@/components/PrintColumnsTable";
 import { errorMessage } from "@/core/api";
@@ -85,7 +85,7 @@ export function ReturnPrintSettingsPage() {
             </Row>
             <Row gutter={12}>
               <Col span={12}><L>Title</L><Input value={s.general.title} maxLength={60} onChange={(e) => setGeneral("title", e.target.value)} /></Col>
-              <Col span={12}><L>Paper size</L><Segmented value={s.general.paper_size} options={[{ value: "A4", label: "A4 portrait" }, { value: "A5", label: "A5 portrait" }]} onChange={(v) => setGeneral("paper_size", v as "A4" | "A5")} /></Col>
+              <Col span={12}><L>Paper size</L><Tag color="blue">A4 portrait</Tag></Col>
             </Row>
             <L>Header text (under the address)</L><Input.TextArea rows={2} value={s.general.header_text} maxLength={500} onChange={(e) => setGeneral("header_text", e.target.value)} />
             <L>Footer message</L><Input value={s.general.footer_message} maxLength={500} onChange={(e) => setGeneral("footer_message", e.target.value)} />
@@ -124,7 +124,7 @@ export function ReturnPrintSettingsPage() {
           </Space>
         </Col>
         <Col xs={24} xl={13}>
-          <Card size="small" title={`Preview (${s.general.paper_size} portrait, sample data)`} styles={{ body: { background: "#e5e7eb", overflowX: "auto" } }}>
+          <Card size="small" title="Preview (A4 portrait, sample data)" styles={{ body: { background: "#e5e7eb", overflowX: "auto" } }}>
             <ReturnNoteDocument ret={SAMPLE} settings={s} logoUrl={logoUrl.data} />
           </Card>
         </Col>

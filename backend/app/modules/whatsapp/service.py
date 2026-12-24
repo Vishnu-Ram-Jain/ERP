@@ -315,7 +315,7 @@ async def pdf(session: AsyncSession, message_id: int):
     if doc is None:
         raise NotFoundError("No PDF was made for this attempt.")
     expired = doc.file_expires_at is not None and doc.file_expires_at <= worker.now()
-    if expired or not documents.usable(doc, doc.bill_state):       # deleted, past its date or missing
+    if expired or not documents.usable(doc, doc.bill_state, doc.print_settings_version):       # deleted, past its date or missing
         raise GoneError(f"This PDF was kept {config.whatsapp_pdf_retention_days} days and has been deleted. "
                         "Print the bill to get the invoice.")
     return file_response(doc.storage_key, download_name=documents.file_name(doc), attachment=True)

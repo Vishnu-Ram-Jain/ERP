@@ -83,12 +83,15 @@ async def payload(session: AsyncSession, ticket: WhatsAppRenderTicket) -> dict:
     inv = await invoice.build(session, ticket.sale_id)
     settings, version, has_logo = await print_settings.current(session)
     logo = _logo_data_uri((await print_settings.row(session)).logo_path) if has_logo else None
+    art = print_settings.artwork_keys(settings)          # the digital copy's images (owner 2026-12-24)
     coupon = None
     if inv.line_discount > 0:
         on_bill = await redemption.on_saved_bill(session, ticket.sale_id,
                                                  full_codes="*" in codes or "coupon:print" in codes)
         coupon = on_bill.code if on_bill else None
-    return {"invoice": inv, "settings": settings, "settings_version": version, "logo": logo, "coupon": coupon}
+    return {"invoice": inv, "settings": settings, "settings_version": version, "logo": logo, "coupon": coupon,
+            "heading_artwork": _logo_data_uri(art.heading) if art.heading else None,
+            "watermark": _logo_data_uri(art.watermark) if art.watermark else None}
 
 
 async def purge(session: AsyncSession) -> int:

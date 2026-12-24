@@ -47,12 +47,12 @@ export function SchemeReceiptPage() {
       </div>
       <table>
         <thead><tr><th style={headCell()}>Instalment(s)</th><th style={headCell()}>Mode</th>
-          {weight && <><th style={headCell(true)}>Rate (₹/g, 99.9)</th><th style={headCell(true)}>Grams</th></>}
+          {weight && r.show_rate && <th style={headCell(true)}>Rate (₹/g, 99.9)</th>}{weight && <th style={headCell(true)}>Grams</th>}
           <th style={headCell(true)}>Amount (₹)</th></tr></thead>
         <tbody><tr>
           <td style={cell}>{dues(r.due_from, r.due_to, r.months)}{r.instalments > 1 ? ` (${r.instalments} instalments)` : ""}</td>
           <td style={cell}>{r.mode}{r.reference ? ` · ${r.reference}` : ""}</td>
-          {weight && <><td style={cellR}>{r.rate ? fmtMoney(r.rate) : "—"}</td><td style={cellR}>{r.grams ?? "—"}</td></>}
+          {weight && r.show_rate && <td style={cellR}>{r.rate ? fmtMoney(r.rate) : "—"}</td>}{weight && <td style={cellR}>{r.grams ?? "—"}</td>}
           <td style={cellR}>{fmtMoney(r.amount)}</td>
         </tr></tbody>
       </table>
@@ -71,7 +71,7 @@ export function SchemeReceiptPage() {
       </div>
       <div style={{ marginTop: 10, fontSize: 10.5, color: "#333" }}>
         Money paid into a savings scheme is held for you and is used towards your purchase when the scheme is closed.
-        {weight ? " Grams are worked out once for each receipt at the rate shown, to 3 decimals." : ""} Please keep this receipt.
+        {weight ? ` Grams are worked out once for each receipt${r.show_rate ? " at the rate shown" : ""}, to 3 decimals.` : ""} Please keep this receipt.
       </div>
     </ReceiptPaper>
   );
@@ -104,7 +104,7 @@ export function PassbookPage() {
       <table>
         <thead><tr><th style={headCell()}>#</th><th style={headCell()}>Receipt</th><th style={headCell()}>Date</th><th style={headCell()}>Due</th>
           <th style={headCell()}>Mode</th><th style={headCell(true)}>Amount</th>
-          {weight && <><th style={headCell(true)}>Rate</th><th style={headCell(true)}>Grams</th></>}
+          {weight && p.show_rate && <th style={headCell(true)}>Rate</th>}{weight && <th style={headCell(true)}>Grams</th>}
           <th style={headCell(true)}>Total (₹)</th>{weight && <th style={headCell(true)}>Total (g)</th>}</tr></thead>
         <tbody>{p.rows.map((r, n) => {
           const voided = r.status === "cancelled";
@@ -114,7 +114,7 @@ export function PassbookPage() {
               <td style={cell}>{n + 1}</td><td style={{ ...cell, ...st }}>{r.receipt_no}{voided ? " (void)" : ""}</td>
               <td style={cell}>{fmtDate(r.payment_date)}</td><td style={cell}>{r.due_from === null ? "—" : r.due_from === r.due_to ? r.due_from : `${r.due_from}–${r.due_to}`}</td>
               <td style={cell}>{r.mode}</td><td style={{ ...cellR, ...st }}>{fmtMoney(r.amount)}</td>
-              {weight && <><td style={cellR}>{r.rate ? fmtMoney(r.rate) : "—"}</td><td style={{ ...cellR, ...st }}>{r.grams ?? "—"}</td></>}
+              {weight && p.show_rate && <td style={cellR}>{r.rate ? fmtMoney(r.rate) : "—"}</td>}{weight && <td style={{ ...cellR, ...st }}>{r.grams ?? "—"}</td>}
               <td style={cellR}>{fmtMoney(r.cumulative_amount)}</td>{weight && <td style={cellR}>{r.cumulative_grams}</td>}
             </tr>
           );
@@ -163,7 +163,7 @@ export function DisbursementVoucherPage() {
         <thead><tr><th style={headCell()}>Closure ({d.closure_type === "early" ? "early: principal only" : "maturity"})</th><th style={headCell(true)}>{g ? "Grams" : "Amount (₹)"}</th></tr></thead>
         <tbody>
           {row("Money paid in", `₹${fmtMoney(d.principal_cost)}${d.principal_grams ? ` (${d.principal_grams} g)` : ""}`)}
-          {d.rate && row("Closing rate (99.9, ₹/g)", `₹${fmtMoney(d.rate)}`)}
+          {d.rate && v.show_rate && row("Closing rate (99.9, ₹/g)", `₹${fmtMoney(d.rate)}`)}
           {row("Principal", u(d.principal_open))}
           {row("Bonus", d.bonus_eligible ? u(d.bonus_open) : "Not earned")}
           {Number(d.offer_amount) > 0 && row(`Offer (${d.offer_reason})`, `₹${fmtMoney(d.offer_amount)}`)}

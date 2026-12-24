@@ -103,6 +103,8 @@ async def test_ticket_works_once_and_returns_what_print_shows(client, admin_toke
     assert body["invoice"] == printed["invoice"] and body["settings"] == printed["settings"]
     assert body["settings_version"] == printed["settings_version"]
     assert body["logo"] is None and body["coupon"] is None     # no logo saved; no line discount
+    # Invoice formats (owner 2026-12-24): the digital copy's images travel as data URIs; no storage key is sent.
+    assert body["heading_artwork"] is None and body["watermark"] is None and "assets" not in body["settings"]
 
     again = await _post(client, ticket)                          # single use
     assert again.status_code == 404 and again.json()["message"] == "Not found"
@@ -165,29 +167,34 @@ async def test_revisions_follow_the_bill_and_never_change(client, admin_token):
     first = _file(d1)
     assert (d1.revision_no, d1.is_revised, d1.page_count, fake.calls) == (1, False, 1, 1)
     assert d1.sha256 == hashlib.sha256(first).hexdigest() and d1.size_bytes == len(first)
-    assert d1.storage_key.startswith(f"whatsapp/{sale['id']}/") and d1.paper_size in ("A4", "A5")
+    assert d1.storage_key.startswith(f"whatsapp/{sale['id']}/") and d1.paper_size == "A4"
     assert (d1.file_expires_at - d1.created_at).days == 90
     assert documents.file_name(d1) == f"Invoice {sale['bill_no']}.pdf"
     async with AsyncSessionLocal() as s:
         assert (await s.get(WhatsAppMessage, m1)).document_id == d1.id
     assert (await documents.prepare(m1, renderer=fake)).id == d1.id and fake.calls == 1      # a retry reuses it
 
-    # A print-settings change alone does not re-render an unchanged bill.
+    # Invoice formats (owner 2026-12-24, §8): a print-settings change makes a later send a new revision in the new
+    # layout; revision 1 (already made, perhaps sent) is untouched and never sent again because of it.
     ps = (await client.get("/api/print-settings/sale_invoice", headers=h)).json()
     r = await client.put("/api/print-settings/sale_invoice", headers=h,
                          json={"base_version": ps["version"], "settings": ps["settings"]})
     assert r.status_code == 200, r.text
     await _close(m1)
     m2 = await _message(client, h, sale)
-    assert (await documents.prepare(m2, renderer=fake)).id == d1.id and fake.calls == 1
+    dl = await documents.prepare(m2, renderer=fake)
+    assert (dl.revision_no, dl.print_settings_version, fake.calls) == (2, r.json()["version"], 2)
+    assert dl.paper_size == "A4" and _file(d1) == first
+    async with AsyncSessionLocal() as s:
+        assert (await s.get(WhatsAppMessage, m1)).document_id == d1.id               # the first attempt keeps its PDF
 
-    # A collection changes the invoice (payments, balance): a new revision; revision 1 is untouched.
+    # A collection changes the invoice (payments, balance): a new revision; the earlier ones are untouched.
     r = await collect(client, h, sale["id"], [{"mode": "Cash", "amount": "10"}])
     assert r.status_code in (200, 201), r.text
     await _close(m2)
     m3 = await _message(client, h, sale)
     d2 = await documents.prepare(m3, renderer=fake)
-    assert (d2.revision_no, d2.is_revised, fake.calls) == (2, False, 2)
+    assert (d2.revision_no, d2.is_revised, fake.calls) == (3, False, 3)
     assert _file(d1) == first and d2.storage_key != d1.storage_key
 
     # An edit: a revised invoice.
@@ -196,7 +203,7 @@ async def test_revisions_follow_the_bill_and_never_change(client, admin_token):
     await _close(m3)
     m4 = await _message(client, h, sale)
     d3 = await documents.prepare(m4, renderer=fake)
-    assert (d3.revision_no, d3.is_revised) == (3, True)
+    assert (d3.revision_no, d3.is_revised) == (4, True)
     assert documents.file_name(d3) == f"Invoice {sale['bill_no']} (revised).pdf"
 
     # A prepared PDF row cannot be changed (database trigger).

@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   amountInWords, defaultDueDate, defaultExchangeRate, dueDateProblem, exchangeRow, formatMg, formatPaise, isValidGstin, lineDiscount, markup, maxFinalAmount,
-  paymentProblems, priceLine, totals, allocate, ownExchangeRow, invoiceRates, editMoneySplit, editRefundProblems, collectionProblems, isOverdue,
+  paymentProblems, priceLine, totals, allocate, ownExchangeRow, editMoneySplit, editRefundProblems, collectionProblems, isOverdue,
 } from "../src/features/sales/saleRules.ts";
 
 const piece = {
@@ -182,13 +182,4 @@ test("ERP-DEV-075: own-product exchange value (mirror of backend test_own_produc
   assert.equal(formatMg(r.pureMg), "5.400");
   assert.equal(ownExchangeRow("1051.31", "6.000", "101").ok, false);
   assert.equal(ownExchangeRow("", "6.000", "90").ok, false);
-});
-
-test("ERP-DEV-070: a revised invoice lists each Silver Rate with its items", () => {
-  const l = (serial: number, pricing: string, silver_rate: string | null) => ({ serial, pricing, silver_rate });
-  // One rate (older lines without a saved rate count as the header's): the header label alone.
-  assert.deepEqual(invoiceRates("185.00", [l(1, "calculated", null), l(2, "calculated", "185.00"), l(3, "fixed", null)]), []);
-  // Items added later at 200: both rates, each with its items; the fixed-price line is not listed.
-  assert.deepEqual(invoiceRates("185.00", [l(1, "calculated", "185.00"), l(2, "fixed", null), l(3, "calculated", "200")]),
-    [["185.00", [1]], ["200.00", [3]]]);
 });

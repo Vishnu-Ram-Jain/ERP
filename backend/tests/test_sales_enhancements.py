@@ -142,6 +142,7 @@ async def test_edit_adds_an_in_stock_piece_at_todays_rate_and_keeps_the_other_pr
     inv = (await client.get(f"/api/sales/{s['id']}/invoice", headers=h)).json()
     inv = inv.get("invoice", inv)
     assert [ln["silver_rate"] for ln in inv["lines"]] == ["185.00", "200.00"] and inv["revised_on"]
+    assert inv["silver_rate"] == "185.00"                            # the one rate the invoice prints (owner 2026-12-24)
 
 
 async def test_edit_add_refusals(client, admin_token):
