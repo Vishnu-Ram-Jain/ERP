@@ -43,7 +43,7 @@ function Brand({ onDark = false }: { onDark?: boolean }) {
   return (
     <span style={{ display: "inline-flex", alignItems: "center", gap: 10 }}>
       <BrandLogo size={34} radius={9} tileColor={BRAND.gold} letterColor={BRAND.sidebarBg} />
-      <span style={{ fontSize: 20, fontWeight: 700, letterSpacing: 0.5, color: onDark ? "#fff" : BRAND.ink }}>
+      <span className="silvix-brand-font" style={{ fontSize: 22, letterSpacing: 0.5, color: onDark ? "#fff" : BRAND.ink }}>
         {APP_SHORT_NAME}
       </span>
     </span>
