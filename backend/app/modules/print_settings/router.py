@@ -18,6 +18,8 @@ from app.modules.print_settings import service
 from app.rbac.models import User
 
 router = APIRouter(prefix="/print-settings", tags=["print-settings"])
+# Mayuri 360 branding (owner 2026-12-24, D1): the sign-in page and the top bar show the shop logo before anyone signs in.
+branding_router = APIRouter(prefix="/branding", tags=["branding"])
 
 CAN_MANAGE = require_permission("print_settings:manage")
 
@@ -97,6 +99,17 @@ async def remove_logo(document_type: str, session: AsyncSession = Depends(get_se
 @router.get("/{document_type}/logo")
 async def get_logo(document_type: str, session: AsyncSession = Depends(get_session), _: User = Depends(can_read)):
     r = await service.row(session, document_type)
+    if r is None or not r.logo_path:
+        raise NotFoundError("No logo has been uploaded.")
+    return file_response(r.logo_path, download_name="logo", attachment=False)
+
+
+@branding_router.get("/logo")
+async def branding_logo(session: AsyncSession = Depends(get_session)):
+    """The Bill Print Configuration logo, with no sign-in (owner 2026-12-24, D1). Serves that one image and nothing else:
+    no settings, file names or other documents' logos; 404 when none is uploaded (the screens then show "M"). The image
+    was validated and re-encoded (JPEG/PNG) when it was uploaded."""
+    r = await service.row(session, service.SALE_INVOICE)
     if r is None or not r.logo_path:
         raise NotFoundError("No logo has been uploaded.")
     return file_response(r.logo_path, download_name="logo", attachment=False)

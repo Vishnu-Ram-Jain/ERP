@@ -139,8 +139,11 @@ money received.
 
 ## 6. Reports and search (phase 12, read only)
 
-`reports.py`, `CouponReportPages.tsx`; three pages under Utility with the table, Excel, PDF and print of the Reports pages. The
-existing reports are unchanged.
+`reports.py`, `CouponReportPages.tsx`; three pages with the table, Excel, PDF and print of the Reports pages. The
+existing reports are unchanged. Menus (owner 2026-12-24): **Reports → Coupons → Coupon Report**; **Settings → Coupons →
+Coupon Code** and **Coupon Redemptions**; **Find Coupon** is a popup on those two screens. The paths and permissions are
+unchanged; the old `/utility/coupons/find` link opens the popup (`?find=1`) on Coupon Code, or on Coupon Redemptions for
+a user with `coupon_history:read` only. The Utility menu is removed.
 
 | Page | Address | Permission | Shows |
 |---|---|---|---|

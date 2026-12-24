@@ -6,6 +6,7 @@ import { useAuth } from "@/core/auth";
 import { errorMessage } from "@/core/api";
 import { safeInternalPath } from "@/core/safeNavigation";
 import { BRAND } from "@/theme";
+import { APP_NAME, APP_TAGLINE, BrandLogo } from "@/components/BrandLogo";
 
 export function LoginPage() {
   const { login, user } = useAuth();
@@ -48,29 +49,16 @@ export function LoginPage() {
         }}
         className="silvix-brand-panel"
       >
-        <div
-          style={{
-            width: 56,
-            height: 56,
-            borderRadius: 14,
-            background: BRAND.primary,
-            display: "grid",
-            placeItems: "center",
-            fontWeight: 800,
-            fontSize: 30,
-            marginBottom: 28,
-          }}
-        >
-          S
+        <div style={{ marginBottom: 32 }}>
+          <BrandLogo size={160} radius={32} tileColor={BRAND.primary} letterColor="#fff" />
         </div>
         <Typography.Title style={{ color: "#fff", marginBottom: 8 }}>
-          Silvix
+          {APP_NAME}
         </Typography.Title>
         <Typography.Paragraph
-          style={{ color: "rgba(255,255,255,0.8)", fontSize: 16, maxWidth: 420 }}
+          style={{ color: "rgba(255,255,255,0.8)", fontSize: 18, maxWidth: 420 }}
         >
-          A clean, modern ERP for your silver jewellery shop — rates, customers,
-          dealers and staff, all in one place.
+          {APP_TAGLINE}
         </Typography.Paragraph>
       </div>
 

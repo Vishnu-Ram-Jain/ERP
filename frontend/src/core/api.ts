@@ -3,7 +3,7 @@ import axios, {
   type InternalAxiosRequestConfig,
 } from "axios";
 
-const BASE_URL = import.meta.env.VITE_API_BASE_URL ?? "/api";
+export const BASE_URL = import.meta.env.VITE_API_BASE_URL ?? "/api";
 
 const ACCESS_KEY = "silvix_access";
 const REFRESH_KEY = "silvix_refresh";

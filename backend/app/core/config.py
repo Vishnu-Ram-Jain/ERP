@@ -11,7 +11,7 @@ class Settings(BaseSettings):
     )
 
     # Application
-    app_name: str = "Silvix"
+    app_name: str = "Mayuri 360"
     environment: str = "development"
     api_prefix: str = "/api"
 

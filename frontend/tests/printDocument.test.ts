@@ -37,7 +37,7 @@ test("the document carries the shop header, title, period and every row, escaped
 
 test("without print settings the shop name falls back and the document still prints", () => {
   const html = reportHtml({ title: "Stock", columns: [{ title: "Tag" }], rows: [] }, null, "x");
-  assert.ok(html.includes(">Silvix<") && html.includes("No records."));
+  assert.ok(html.includes(">Mayuri 360<") && html.includes("No records."));
   assert.ok(!html.includes("GSTIN"));
 });
 
@@ -48,5 +48,5 @@ test("the shop header carries the invoice logo and only ever an image data: URL 
   const bad = reportHtml({ title: "Stock", columns: [{ title: "Tag" }], rows: [] },
     { ...SHOP, logo: 'javascript:alert(1)" onerror="x' }, "x");
   assert.ok(!bad.includes("<img") && !bad.includes("javascript:"));
-  assert.ok(shopHeadHtml(null).includes(">Silvix<"));
+  assert.ok(shopHeadHtml(null).includes(">Mayuri 360<"));
 });

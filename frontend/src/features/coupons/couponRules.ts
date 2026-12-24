@@ -190,3 +190,11 @@ export const PRINT_STATE: Record<string, { label: string; color: string }> = {
 };
 
 export { reasonError };
+
+/**
+ * Where the old Find Coupon address leads (owner 2026-12-24: Find Coupon is a popup): Coupon Code for whoever may open
+ * the coupon lots, else Coupon Redemptions for whoever may see coupon history, so nobody who had Find Coupon loses it.
+ */
+export function findCouponTarget(lots: boolean, history: boolean): string {
+  return `${!lots && history ? "/utility/coupons/redemptions" : "/utility/coupons"}?find=1`;
+}
