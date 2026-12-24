@@ -154,11 +154,11 @@ jobs:
           python -m alembic upgrade head
           python -m alembic current | grep -q "(head)"
           python -m alembic check
-      - name: Tag printing, coupon, WhatsApp, Savings Scheme and Product Order tests on PostgreSQL
+      - name: Tag printing, coupon, WhatsApp, Savings Scheme, Product Order and Sales tests on PostgreSQL
         env:
           TEST_POSTGRES_URL: postgresql+asyncpg://silvix_ci:ci-only-password@localhost:5432/silvix_test
           TEST_POSTGRES_CONFIRM_WIPE: silvix_test
-        run: python -m pytest -q -p no:cacheprovider -rs tests/test_tag_print_config.py tests/test_tag_print_requests.py tests/test_tag_print_preview.py tests/test_tag_print_physical_gate.py tests/test_tag_print_without_p6.py tests/test_tag_print_physical_concurrency.py tests/test_tag_print_v2_schema.py tests/test_coupons_schema.py tests/test_coupons.py tests/test_coupons_printing.py tests/test_coupons_redemption.py tests/test_coupons_reports.py tests/test_coupons_journey.py tests/test_whatsapp_settings.py tests/test_whatsapp_numbers.py tests/test_whatsapp_render.py tests/test_whatsapp_send.py tests/test_whatsapp_webhook.py tests/test_savings_scheme.py tests/test_savings_scheme_closure.py tests/test_savings_scheme_redemption.py tests/test_savings_scheme_sale_edit.py tests/test_savings_scheme_reports.py tests/test_savings_scheme_concurrency.py tests/test_product_orders.py
+        run: python -m pytest -q -p no:cacheprovider -rs tests/test_tag_print_config.py tests/test_tag_print_requests.py tests/test_tag_print_preview.py tests/test_tag_print_physical_gate.py tests/test_tag_print_without_p6.py tests/test_tag_print_physical_concurrency.py tests/test_tag_print_v2_schema.py tests/test_coupons_schema.py tests/test_coupons.py tests/test_coupons_printing.py tests/test_coupons_redemption.py tests/test_coupons_reports.py tests/test_coupons_journey.py tests/test_whatsapp_settings.py tests/test_whatsapp_numbers.py tests/test_whatsapp_render.py tests/test_whatsapp_send.py tests/test_whatsapp_webhook.py tests/test_savings_scheme.py tests/test_savings_scheme_closure.py tests/test_savings_scheme_redemption.py tests/test_savings_scheme_sale_edit.py tests/test_savings_scheme_reports.py tests/test_savings_scheme_concurrency.py tests/test_product_orders.py tests/test_sales_non_tag.py tests/test_sales_price_edit.py
 
   frontend:
     name: Frontend tests and build
