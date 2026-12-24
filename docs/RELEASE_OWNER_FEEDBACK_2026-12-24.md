@@ -1,6 +1,6 @@
 # Release plan: owner feedback 2026-12-24 (Mayuri 360, Non-Tag Entry, Sales pricing)
 
-Status: **prepared, awaiting the owner's approval**. Release code: the integration branch at `dd5a96a` (PR #56 merged
+Status: **released 2026-12-24** (release PR #58, `master` `5c22ff7`; record in PROJECT_STATUS). Prepared as below. Release code: the integration branch at `dd5a96a` (PR #56 merged
 with a merge commit; its tree is identical to the CI-tested PR head `8a7b2bb`). The release PR merges the integration
 branch into `master`. Nothing here has been done on the shop computer yet.
 
@@ -71,8 +71,8 @@ not changed: existing Non-Tag entries stay Weight entries; saved bills keep thei
 
 Sign-in page: logo, Mayuri 360 and the tagline centred in the green panel, in Cinzel Decorative; top bar M360 beside the
 logo. Dashboard (smaller figure cards). Reports → Coupons and Settings → Coupons (Find Coupon popup opens and closes);
-no Utility menu. Settings → Sales Configuration shows the option **off** (not saved). Add Sale opens with no Non-Tag
-Entry button (not saved). Non-Tag Entry shows Pricing = Weight with the usual fields, and Piece Rate shows Pcs, Purchase
+no Utility menu. Settings → Sales Configuration shows the option **off** (not saved). Add Sale opens with the Non-Tag
+Entry button disabled (not saved). Non-Tag Entry shows Pricing = Weight with the usual fields, and Piece Rate shows Pcs, Purchase
 Value and Sale Value (not saved). Inventory List and an asset's details (a Piece item's price shown to the Admin). A
 saved bill and its invoice print unchanged (shop name and GSTIN as before). Sale Edit opens (not saved). Settings →
 WhatsApp Integration **Not configured**, sending off. Day Book, Profit & Loss, Product Orders, Purchases, Tag Print
