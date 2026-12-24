@@ -407,3 +407,13 @@ export function invoiceRates(header: string | null, lines: readonly { serial: nu
   }
   return groups.size > 1 ? [...groups.entries()] : [];
 }
+
+/**
+ * Add Sale's Non-Tag Entry button (owner 2026-12-24): enabled only while Settings → Sales Configuration allows it and
+ * the user may create stock (the server checks both again, with sale:create). ``reason`` explains a disabled button.
+ */
+export function nonTagState(allowed: boolean, canCreateStock: boolean): { enabled: boolean; reason: string } {
+  if (!allowed) return { enabled: false, reason: "Switched off. It can be switched on in Settings → Sales Configuration." };
+  if (!canCreateStock) return { enabled: false, reason: "You do not have permission to add stock (inventory:create)." };
+  return { enabled: true, reason: "Add an item without a tag: it goes into stock with a new Tag Number and onto this bill." };
+}

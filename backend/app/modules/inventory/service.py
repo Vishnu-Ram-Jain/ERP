@@ -432,6 +432,16 @@ async def create_product(
     """Direct (Non-Tag Entry) creation. Items received on a purchase must come in
     through receipt tagging, so a Receipt Number can't be typed in here — otherwise
     a piece could claim a receipt without counting towards its Tagged/Pending."""
+    product = await add_non_tag_product(session, data, actor_user_id, branch_id)
+    await session.commit()
+    return await get_product(session, product.id)
+
+
+async def add_non_tag_product(
+    session: AsyncSession, data: ProductCreate, actor_user_id: int, branch_id: int
+) -> Product:
+    """The Non-Tag Entry piece: every check, its Purchase Value, its Tag Number and its audit row, in the caller's
+    transaction (not committed). Used by Non-Tag Entry and by Add Sale (owner 2026-12-24)."""
     if (data.receipt_number or "").strip():
         raise ValidationError(
             "Purchase ID cannot be entered on a direct entry. Items received on a "
@@ -481,8 +491,7 @@ async def create_product(
         entity_type="product", entity_id=product.id,
         after={"tag": product.tag_number, "name": product.name},
     )
-    await session.commit()
-    return await get_product(session, product.id)
+    return product
 
 
 STATUS_IN_STOCK = "in_stock"

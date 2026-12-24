@@ -698,6 +698,34 @@ export function useInvoice(id: number | undefined) {
 
 export const SALE_INVOICE = "sale_invoice";
 
+/** Settings → Sales Configuration (owner 2026-12-24), kept with the print settings. */
+export const SALES_CONFIG = "sales_config";
+export interface SalesConfig { allow_non_tag_entry: boolean }
+export interface SalesConfigOut { version: number; settings: SalesConfig }
+
+export function useSalesConfig(enabled = true) {
+  return useQuery({
+    queryKey: ["print-settings", SALES_CONFIG],
+    queryFn: async () => (await api.get<SalesConfigOut>(`/print-settings/${SALES_CONFIG}`)).data,
+    enabled,
+  });
+}
+
+export function useSaveSalesConfig() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (body: { base_version: number; settings: SalesConfig }) =>
+      (await api.put<SalesConfigOut>(`/print-settings/${SALES_CONFIG}`, body)).data,
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["print-settings", SALES_CONFIG] }),
+  });
+}
+
+/** Non-Tag Entry from Add Sale: creates the piece (as Non-Tag Entry does) and returns it ready for the bill. One key
+ *  per popup; a retry with the same key returns the same piece and creates nothing. */
+export async function createNonTagForSale(payload: Record<string, unknown>, key: string): Promise<SellablePiece> {
+  return (await api.post<SellablePiece>("/sales/non-tag-items", payload, { headers: { "Idempotency-Key": key } })).data;
+}
+
 export function usePrintSettings(enabled = true) {
   return useQuery({
     queryKey: ["print-settings", SALE_INVOICE],

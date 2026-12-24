@@ -254,6 +254,19 @@ No discount, exchange or coupon. Purchase value 0, markup = taxable. The order's
 order bill (`billing.settle`): it never reduces the taxable value; an excess is refunded or kept as Customer Credit. The invoice prints one service row. Edit and
 cancellation follow §5–§5.1 unchanged.
 
+## 7.4 Non-Tag Entry from Add Sale (owner 2026-12-24, D5)
+
+Settings → Sales Configuration (`print_settings` row `sales_config`, `allow_non_tag_entry`, off by default; changed
+with `print_settings:manage`). While on, Add Sale shows **Non-Tag Entry** beside the tag scan (not on order bills): the
+standard Non-Tag Entry form in a popup. `POST /sales/non-tag-items` (`sale:create` and `inventory:create`, both checked
+by the server, with the setting) creates the piece exactly as Non-Tag Entry does (`inventory.add_non_tag_product`: same
+checks, Purchase Value, Tag Number, audit) and returns it as a sellable piece, which the page puts on the bill once.
+`Idempotency-Key` per popup: a retry returns the same piece (replay from the audit entry `non_tag_from_sale`, one day;
+the Tag Number counter lock serialises them). Opening or cancelling the popup creates nothing; a piece whose bill is
+not saved stays in stock. The standalone Non-Tag Entry is unchanged.
+
+**Replay limits.** The same key with another form, or from another user, is refused (409 `idempotency_conflict`, nothing saved). Keys are honoured for **one day** only (`REPLAY_WINDOW`): a copy of the same request sent later would create a second piece. Each popup gets a fresh key, so reopening the popup and saving again is a new piece by design. The protection lives in `audit_logs`, which nothing deletes today; any future audit retention or archiving must keep at least the last day of `non_tag_from_sale` rows. The check reads that day's rows (a handful a day; a dedicated table with a unique key would need a migration).
+
 ## 7.3 Savings scheme payments (owner 2026-12-23)
 
 A customer bill may be paid from a closed scheme's disbursement (mode **Chit**, `SaleCreate.scheme`). Waiver types

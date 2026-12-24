@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import {
-  Alert, App, Button, Card, Checkbox, Col, DatePicker, Input, InputNumber, Row, Segmented, Select, Space,
+  Alert, App, Button, Card, Checkbox, Col, DatePicker, Input, InputNumber, Modal, Row, Segmented, Select, Space,
   Table, Tag, Tooltip, Typography,
 } from "antd";
 import { DeleteOutlined, PlusOutlined, PrinterOutlined, SaveOutlined, ScanOutlined, UserAddOutlined } from "@ant-design/icons";
@@ -22,10 +22,11 @@ import { useOrderDelivery, type DeliveryLine } from "@/features/orders/api";
 import { cleanRows, MoneyRows } from "@/features/orders/OrderParts";
 import { moneyRowProblems, orderTotals, repairTotals, splitAdvance, startingPrices } from "@/features/orders/orderRules";
 import { useCategoryOptions, useSubcategoryOptions } from "@/features/products/api";
-import { fetchOwnProduct, fetchSellable, useCreateSale, useCustomerBalance, useSaleContext, type OwnProduct, type SellablePiece } from "./api";
+import { fetchOwnProduct, fetchSellable, useCreateSale, useCustomerBalance, useSaleContext, useSalesConfig, type OwnProduct, type SellablePiece } from "./api";
+import { InventoryFormPage } from "@/features/inventory/InventoryFormPage";
 import {
   allocate, ownExchangeRow, CUSTOMER_BALANCE, MONEY_MODES, defaultExchangeRate, exchangeRow, formatMg, formatPaise, isValidGstin, lineDiscount,
-  markup, normaliseGstin, paise, paymentProblems, PAYOUT_MODES, defaultDueDate, dueDateProblem, paymentStatus, priceLine, totals, type DiscountMode, type PaymentRow,
+  markup, nonTagState, normaliseGstin, paise, paymentProblems, PAYOUT_MODES, defaultDueDate, dueDateProblem, paymentStatus, priceLine, totals, type DiscountMode, type PaymentRow,
   type Supply,
 } from "./saleRules";
 import { customerBalanceText } from "./CustomerSalesTabs";
@@ -69,6 +70,11 @@ export function AddSalePage() {
   const [lines, setLines] = useState<Line[]>([]);
   const [scan, setScan] = useState("");
   const [scanning, setScanning] = useState(false);
+  // Non-Tag Entry from Add Sale (owner 2026-12-24): on only when Settings → Sales Configuration allows it and the user
+  // may create stock; the server checks both again.
+  const [nonTagOpen, setNonTagOpen] = useState(false);
+  const salesConfig = useSalesConfig();
+  const nonTag = nonTagState(Boolean(salesConfig.data?.settings.allow_non_tag_entry), can("inventory:create"));
   const [exchange, setExchange] = useState<ExRow[]>([]);
   const [mode, setMode] = useState<DiscountMode>("none");
   const [discountPct, setDiscountPct] = useState("");
@@ -200,6 +206,13 @@ export function AddSalePage() {
     } finally {
       setOwnLoading(false);
     }
+  }
+
+  /** A Non-Tag item saved from the popup: on the bill once, however often the answer arrives. */
+  function addCreated(piece: SellablePiece) {
+    setNonTagOpen(false);
+    setLines((ls) => (ls.some((l) => l.piece.product_id === piece.product_id) ? ls
+      : [...ls, { piece, delivered: true, discount_type: "pct", discount_value: "" }]));
   }
 
   async function addTag(raw: string) {
@@ -481,10 +494,13 @@ export function AddSalePage() {
         </Card>
       ) : <>
       <Card size="small" title="Items" style={{ marginBottom: 12 }}
-        extra={!orderId &&
+        extra={!orderId && <Space wrap>
           <Input.Search style={{ width: 320 }} prefix={<ScanOutlined />} placeholder="Scan or type the Tag Number" enterButton="Add" loading={scanning}
             value={scan} onChange={(e) => setScan(e.target.value)} onSearch={addTag} />
-        }>
+          <Tooltip title={nonTag.reason}>
+            <Button icon={<PlusOutlined />} disabled={!nonTag.enabled} onClick={() => setNonTagOpen(true)}>Non-Tag Entry</Button>
+          </Tooltip>
+        </Space>}>
         <Table<Line> rowKey={(l) => l.piece.product_id} size="small" pagination={false} dataSource={lines} columns={orderId ? orderColumns : lineColumns} scroll={{ x: true }} />
       </Card>
 
@@ -617,6 +633,10 @@ export function AddSalePage() {
 
       <NewCustomerModal open={newCustomerOpen} onClose={() => setNewCustomerOpen(false)}
         onCreated={(c) => { setCustomer(c); setBuyerGstin(c.gstin); setNewCustomerOpen(false); }} />
+      {/* Nothing is created by opening or closing the popup; a new popup gets a new request key. */}
+      <Modal open={nonTagOpen} onCancel={() => setNonTagOpen(false)} footer={null} width={1100} destroyOnClose maskClosable={false}>
+        {nonTagOpen && <InventoryFormPage forSale={{ onAdded: addCreated, onCancel: () => setNonTagOpen(false) }} />}
+      </Modal>
     </div>
   );
 }

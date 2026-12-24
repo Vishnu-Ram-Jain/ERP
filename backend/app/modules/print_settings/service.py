@@ -8,9 +8,11 @@ from app.audit.service import record_audit
 from app.common.locking import lock_row
 from app.core.exceptions import ConflictError, NotFoundError, ValidationError
 from app.modules.print_settings import catalog
-from app.modules.print_settings.models import PURCHASE_RETURN, SALE_INVOICE, PrintSetting
+from app.modules.print_settings.models import PURCHASE_RETURN, SALE_INVOICE, SALES_CONFIG, PrintSetting
 
-DOCUMENT_TYPES = (SALE_INVOICE, PURCHASE_RETURN)
+DOCUMENT_TYPES = (SALE_INVOICE, PURCHASE_RETURN, SALES_CONFIG)
+# The printed documents, which may carry a logo.
+LOGO_TYPES = (SALE_INVOICE, PURCHASE_RETURN)
 ENTITY = "print_settings"
 
 

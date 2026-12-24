@@ -259,6 +259,9 @@ export const NAV: NavModule[] = [
         { path: "/sales/shop-metal-stock", label: "Shop Metal Stock", perms: ["shop_metal:read", "shop_metal:adjust"] },
         { path: "/products/section-transfer", label: "Section Transfer", soon: true },
       ] },
+      { title: "Sales", items: [
+        { path: "/settings/sales-config", label: "Sales Configuration", perms: ["print_settings:manage"] },
+      ] },
       { title: "Print", items: [
         { path: "/settings/bill-print", label: "Bill Print Configuration", perms: ["print_settings:manage"] },
         { path: "/settings/return-print", label: "Return Note Print Configuration", perms: ["print_settings:manage"] },

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useGoBack } from "@/components/BackButton";
 import { useNavigate, useParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
@@ -33,7 +33,8 @@ import {
   usePurities,
   useSubcategoryOptions,
 } from "@/features/products/api";
-import { useCreateProduct, useProduct, useUpdateProduct } from "./api";
+import { newIdempotencyKey, useCreateProduct, useProduct, useUpdateProduct } from "./api";
+import { createNonTagForSale, type SellablePiece } from "@/features/sales/api";
 import {
   assetKind, canEditAsset, editPayload, editReasonProblem, formValues, lockedFields, mcTypesFor, salePriceLabel, salePriceProblem,
 } from "./assetEdit";
@@ -71,7 +72,10 @@ function useLabelOptions() {
  * of that kind cannot change are shown disabled (assetEdit.lockedFields), a reason is
  * required, and only the changed fields are sent. The Tag Number never changes.
  */
-export function InventoryFormPage({ editId }: { editId?: number } = {}) {
+/** Add Sale's Non-Tag Entry popup (owner 2026-12-24): the same form; saving creates the piece and hands it to the bill. */
+export interface ForSale { onAdded: (piece: SellablePiece) => void; onCancel: () => void }
+
+export function InventoryFormPage({ editId, forSale }: { editId?: number; forSale?: ForSale } = {}) {
   const navigate = useNavigate();
   const goBack = useGoBack("/products/products/inventory");
   const { message } = App.useApp();
@@ -88,6 +92,9 @@ export function InventoryFormPage({ editId }: { editId?: number } = {}) {
   const { data: dealers } = useDealerOptions(can("dealer:read"));
   const { data: labels } = useLabelOptions();
   const create = useCreateProduct();
+  // One key per popup: a retry of the same save (a lost answer) returns the same piece instead of a second one.
+  const saleKey = useRef(newIdempotencyKey());
+  const [saleSaving, setSaleSaving] = useState(false);
   const editing = editId !== undefined;
   const { data: asset, isLoading: assetLoading } = useProduct(editId);
   const update = useUpdateProduct(editId);
@@ -137,6 +144,7 @@ export function InventoryFormPage({ editId }: { editId?: number } = {}) {
       inward_date: values.inward_date ? dayjs(values.inward_date as dayjs.Dayjs).format("YYYY-MM-DD") : null,
       sale_mc_type: values.mc_type,
     };
+    if (forSale) { await saveForSale(payload); return; }
     let c;
     try {
       c = await create.mutateAsync(payload);
@@ -157,6 +165,22 @@ export function InventoryFormPage({ editId }: { editId?: number } = {}) {
     }
   }
 
+  async function saveForSale(payload: Record<string, unknown>) {
+    if (!forSale || saleSaving) return;
+    setSaleSaving(true);
+    try {
+      const piece = await createNonTagForSale(payload, saleKey.current);
+      message.success(`Item added to stock and to this bill — tag ${piece.tag_number}`);
+      forSale.onAdded(piece);
+    } catch (e) {
+      const fe = serverFieldErrors(e);
+      if (Object.keys(fe).length) form.setFields(Object.entries(fe).map(([name, msg]) => ({ name, errors: [msg] })));
+      message.error(errorMessage(e, "Could not save the item"));
+    } finally {
+      setSaleSaving(false);
+    }
+  }
+
   async function saveEdit(values: Record<string, unknown>) {
     if (!asset) return;
     const changes = editPayload(kind, values, formValues(asset));
@@ -174,8 +198,8 @@ export function InventoryFormPage({ editId }: { editId?: number } = {}) {
 
   const mcTypeOpts = (editing ? mcTypesFor(kind) : ["/gm", "%", "/pcs"]).map((v) => ({ value: v, label: v }));
   const wstTypeOpts = (editing && kind !== "direct" ? ["%", "/gm", "/pcs"] : ["%", "/gm"]).map((v) => ({ value: v, label: v }));
-  const saving = editing ? update.isPending : create.isPending;
-  const backTo = goBack;
+  const saving = editing ? update.isPending : forSale ? saleSaving : create.isPending;
+  const backTo = forSale ? forSale.onCancel : goBack;
 
   if (editing && (assetLoading || !asset)) {
     return <Card loading={assetLoading}>{!assetLoading && <Typography.Text type="secondary">Inventory item not found.</Typography.Text>}</Card>;
@@ -188,7 +212,7 @@ export function InventoryFormPage({ editId }: { editId?: number } = {}) {
   return (
     <div>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16 }}>
-        <Title level={3} style={{ margin: 0 }}>{editing ? `Edit Tag ${asset?.tag_number ?? ""}` : "Non-Tag Entry"}</Title>
+        <Title level={forSale ? 4 : 3} style={{ margin: 0 }}>{editing ? `Edit Tag ${asset?.tag_number ?? ""}` : forSale ? "Non-Tag Entry for this bill" : "Non-Tag Entry"}</Title>
         <Space>
           <Button onClick={backTo}>Cancel</Button>
           <Button type="primary" icon={<SaveOutlined />} loading={saving} onClick={() => form.submit()}>Save</Button>
@@ -203,6 +227,11 @@ export function InventoryFormPage({ editId }: { editId?: number } = {}) {
             : kind === "direct"
             ? "The Tag Number, Dealer and Inward Date never change. Every change is recorded with your reason."
             : `The Tag Number, Purchase ID, Dealer and Inward Date never change; Product Type, Invoice No, Purchase Rate and Piece Rate come from the purchase, and Net MC and Total Amount are recalculated on save.${kind === "piece" ? " A piece bought at a Piece Rate has no weight, purity or making charges." : " Gross Wt cannot exceed what is left on the purchase line."} Changes apply to this item only, never to the purchase or the dealer balance.`} />
+      )}
+      {forSale && (
+        <Alert type="info" showIcon style={{ marginBottom: 16 }}
+          message="Saving adds this item to stock with a new Tag Number and puts it on this bill."
+          description="If the bill is not saved, the item stays in stock and can be sold later, like any Non-Tag Entry. Cancel creates nothing." />
       )}
       <Form form={form} layout="vertical" initialValues={editing ? undefined : initialValues} onFinish={onFinish} scrollToFirstError>
         <Card title="Product Information" style={{ marginBottom: 16 }}>
