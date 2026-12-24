@@ -16,9 +16,81 @@ body {
   background: #f4f6f8;
 }
 
+/* Mayuri 360 name on the sign-in page (owner 2026-12-24): Cinzel, the shop sign's Roman capitals; SIL Open Font
+   License, public/fonts/OFL-Cinzel.txt. */
+@font-face {
+  font-family: "Cinzel";
+  src: url("/fonts/cinzel-latin-600-normal.woff2") format("woff2");
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+}
+
+/* Sign-in page: the brand panel (green) and the form (white) side by side; on a phone the brand panel sits above the
+   form, logo included. */
+.silvix-login {
+  display: flex;
+  min-height: 100vh;
+}
+.silvix-brand-panel {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 48px 64px;
+}
+.silvix-login-logo {
+  margin-bottom: 32px;
+}
+.silvix-brand-panel .silvix-login-name.ant-typography {
+  font-family: "Cinzel", Georgia, "Times New Roman", serif;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  margin: 0 0 8px;
+}
+.silvix-brand-panel .silvix-login-tagline.ant-typography {
+  font-size: 18px;
+  max-width: 420px;
+  margin: 0;
+}
+.silvix-login-form {
+  flex: 1;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: #f8fafc;
+}
 @media (max-width: 720px) {
+  .silvix-login {
+    flex-direction: column;
+  }
   .silvix-brand-panel {
-    display: none !important;
+    flex: none;
+    padding: 32px 24px;
+  }
+  .silvix-login-logo {
+    margin-bottom: 16px;
+  }
+  .silvix-login-logo > img {
+    height: 96px !important;
+  }
+  .silvix-login-logo > span {
+    width: 96px !important;
+    height: 96px !important;
+    font-size: 50px !important;
+  }
+  .silvix-brand-panel .silvix-login-name.ant-typography {
+    font-size: 30px;
+  }
+  .silvix-brand-panel .silvix-login-tagline.ant-typography {
+    font-size: 15px;
+  }
+  .silvix-login-form {
+    flex: 1;
+    place-items: start center;
+    padding: 32px 24px;
   }
 }
 

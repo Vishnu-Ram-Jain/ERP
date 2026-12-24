@@ -35,43 +35,26 @@ export function LoginPage() {
   }
 
   return (
-    <div style={{ display: "flex", minHeight: "100vh" }}>
-      {/* Brand panel */}
+    <div className="silvix-login">
+      {/* Brand panel (owner 2026-12-24): the logo, the name in Cinzel and the tagline, centred in the green half; on a
+          phone it sits above the sign-in form (index.css). */}
       <div
-        style={{
-          flex: 1,
-          background: `linear-gradient(160deg, ${BRAND.sidebarBg} 0%, ${BRAND.primaryDark} 100%)`,
-          color: "#fff",
-          display: "flex",
-          flexDirection: "column",
-          justifyContent: "center",
-          padding: "0 64px",
-        }}
         className="silvix-brand-panel"
+        style={{ background: `linear-gradient(160deg, ${BRAND.sidebarBg} 0%, ${BRAND.primaryDark} 100%)`, color: "#fff" }}
       >
-        <div style={{ marginBottom: 32 }}>
+        <div className="silvix-login-logo">
           <BrandLogo size={160} radius={32} tileColor={BRAND.primary} letterColor="#fff" />
         </div>
-        <Typography.Title style={{ color: "#fff", marginBottom: 8 }}>
+        <Typography.Title className="silvix-login-name" style={{ color: "#fff" }}>
           {APP_NAME}
         </Typography.Title>
-        <Typography.Paragraph
-          style={{ color: "rgba(255,255,255,0.8)", fontSize: 18, maxWidth: 420 }}
-        >
+        <Typography.Paragraph className="silvix-login-tagline" style={{ color: "rgba(255,255,255,0.8)" }}>
           {APP_TAGLINE}
         </Typography.Paragraph>
       </div>
 
       {/* Form panel */}
-      <div
-        style={{
-          flex: 1,
-          display: "grid",
-          placeItems: "center",
-          padding: 24,
-          background: "#f8fafc",
-        }}
-      >
+      <div className="silvix-login-form">
         <div style={{ width: "100%", maxWidth: 360 }}>
           <Typography.Title level={3} style={{ marginBottom: 4 }}>
             Sign in
