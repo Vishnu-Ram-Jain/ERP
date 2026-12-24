@@ -207,6 +207,14 @@ class ReturnNoteSettings(BaseModel):
         return self
 
 
+class SalesConfigSettings(BaseModel):
+    """Settings → Sales Configuration (owner 2026-12-24). Read by Add Sale; changed with print_settings:manage."""
+    model_config = ConfigDict(extra="forbid")
+
+    # Add Sale's Non-Tag Entry button (Batch 2): off until the shop switches it on.
+    allow_non_tag_entry: bool = False
+
+
 @dataclass(frozen=True)
 class DocumentSpec:
     model: type[BaseModel]
@@ -225,4 +233,5 @@ SPECS: dict[str, DocumentSpec] = {
     "sale_invoice": DocumentSpec(InvoiceSettings, COLUMNS, ("sale:read", "sale:create")),
     "purchase_return": DocumentSpec(ReturnNoteSettings, RETURN_COLUMNS,
                                     ("purchase_return:read", "purchase_return:create", "purchase_return:update")),
+    "sales_config": DocumentSpec(SalesConfigSettings, (), ("sale:read", "sale:create", "sale:edit")),
 }

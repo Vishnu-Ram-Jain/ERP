@@ -28,7 +28,7 @@ export function OrderDashboardTab() {
       <Row gutter={[12, 12]} style={{ marginBottom: 12 }}>
         {cards.map(([title, value, filter, color]) => (
           <Col key={title} xs={12} md={8} xl={title === "Advances held" ? 6 : title.startsWith("Repairs") ? 4 : 3}>
-            <Card size="small" loading={isLoading} hoverable onClick={() => navigate(`/products/orders?${filter}`)}><Statistic title={title} value={value} valueStyle={{ color, fontSize: 22 }} /></Card>
+            <Card size="small" loading={isLoading} hoverable onClick={() => navigate(`/products/orders?${filter}`)}><Statistic title={title} value={value} valueStyle={{ color }} /></Card>
           </Col>))}
       </Row>
       <Card size="small" title="Open orders — nearest delivery date first"

@@ -72,6 +72,7 @@ const SalePrintPage = page(() => import("@/features/sales/SalePrintPage"), "Sale
 const PaymentReceiptPage = page(() => import("@/features/sales/PaymentReceiptPage"), "PaymentReceiptPage");
 const DealerVoucherPage = page(() => import("@/features/dealerTransactions/DealerVoucherPage"), "DealerVoucherPage");
 const BillPrintSettingsPage = page(() => import("@/features/sales/BillPrintSettingsPage"), "BillPrintSettingsPage");
+const SalesConfigPage = page(() => import("@/features/sales/SalesConfigPage"), "SalesConfigPage");
 const OldSilverProcessPage = page(() => import("@/features/oldSilver/OldSilverProcessPage"), "OldSilverProcessPage");
 const OldSilverReceiptPage = page(() => import("@/features/oldSilver/OldSilverReceiptPage"), "OldSilverReceiptPage");
 const ShopMetalStockPage = page(() => import("@/features/oldSilver/ShopMetalStockPage"), "ShopMetalStockPage");
@@ -205,6 +206,7 @@ export default function App() {
           <Route path="/settings/coupon-code" element={<CouponSettingsPage />} />
           <Route path="/settings/whatsapp" element={<WhatsAppSettingsPage />} />
           <Route path="/settings/bill-print" element={<BillPrintSettingsPage />} />
+          <Route path="/settings/sales-config" element={<SalesConfigPage />} />
           <Route path="/settings/return-print" element={<ReturnPrintSettingsPage />} />
           <Route path="/settings/tag-print" element={<TagPrintConfigPage />} />
           <Route path="/settings/tag-print-approval" element={<TagPrintApprovalPage />} />

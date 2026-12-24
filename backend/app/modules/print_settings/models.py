@@ -14,6 +14,8 @@ from app.core.database import Base
 
 SALE_INVOICE = "sale_invoice"
 PURCHASE_RETURN = "purchase_return"
+# Not a printed document: Settings → Sales Configuration (owner 2026-12-24), stored the same way (no schema change).
+SALES_CONFIG = "sales_config"
 
 
 class PrintSetting(PKMixin, TimestampMixin, AuditMixin, Base):

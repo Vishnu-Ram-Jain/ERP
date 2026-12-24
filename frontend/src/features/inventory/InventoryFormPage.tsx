@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useGoBack } from "@/components/BackButton";
 import { useNavigate, useParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
@@ -33,9 +33,10 @@ import {
   usePurities,
   useSubcategoryOptions,
 } from "@/features/products/api";
-import { useCreateProduct, useProduct, useUpdateProduct } from "./api";
+import { newIdempotencyKey, useCreateProduct, useProduct, useUpdateProduct } from "./api";
+import { createNonTagForSale, type SellablePiece } from "@/features/sales/api";
 import {
-  assetKind, canEditAsset, editPayload, editReasonProblem, formValues, lockedFields, mcTypesFor, salePriceLabel, salePriceProblem,
+  assetKind, byPiece, canEditAsset, editPayload, editReasonProblem, formValues, lockedFields, mcTypesFor, salePriceLabel, salePriceProblem,
 } from "./assetEdit";
 import { SALE_RATE_HELP } from "./purchaseValue";
 import { grossWtError, lessWtError, serverFieldErrors } from "./nonTagValidation";
@@ -43,6 +44,7 @@ import { saleMcProblem, TRAY_NO, TRAY_NO_HINT } from "./tagRows";
 import { SALE_MC_TYPES, SALE_WASTAGE_TYPES } from "./pieceCharges";
 import { PurityInput } from "@/components/PurityInput";
 import { NewEntryPriceCard } from "./NonTagPriceCard";
+import { nonTagPieceProblems } from "./nonTagCost";
 
 const { Title } = Typography;
 const num = (v: unknown) => Number(v ?? 0) || 0;
@@ -71,7 +73,10 @@ function useLabelOptions() {
  * of that kind cannot change are shown disabled (assetEdit.lockedFields), a reason is
  * required, and only the changed fields are sent. The Tag Number never changes.
  */
-export function InventoryFormPage({ editId }: { editId?: number } = {}) {
+/** Add Sale's Non-Tag Entry popup (owner 2026-12-24): the same form; saving creates the piece and hands it to the bill. */
+export interface ForSale { onAdded: (piece: SellablePiece) => void; onCancel: () => void }
+
+export function InventoryFormPage({ editId, forSale }: { editId?: number; forSale?: ForSale } = {}) {
   const navigate = useNavigate();
   const goBack = useGoBack("/products/products/inventory");
   const { message } = App.useApp();
@@ -88,11 +93,15 @@ export function InventoryFormPage({ editId }: { editId?: number } = {}) {
   const { data: dealers } = useDealerOptions(can("dealer:read"));
   const { data: labels } = useLabelOptions();
   const create = useCreateProduct();
+  // One key per popup: a retry of the same save (a lost answer) returns the same piece instead of a second one.
+  const saleKey = useRef(newIdempotencyKey());
+  const [saleSaving, setSaleSaving] = useState(false);
   const editing = editId !== undefined;
   const { data: asset, isLoading: assetLoading } = useProduct(editId);
   const update = useUpdateProduct(editId);
   const kind = asset ? assetKind(asset) : "direct";
-  const locked = editing ? lockedFields(kind) : new Set<string>();
+  const cost = can("sale:view_cost");
+  const locked = editing ? lockedFields(kind, cost) : new Set<string>();
   const dis = (f: string) => locked.has(f);
   // A locked field is not validated here (the server keeps its stored value).
   const rulesOf = <T,>(f: string, r: T[]): T[] => (dis(f) ? [] : r);
@@ -107,6 +116,9 @@ export function InventoryFormPage({ editId }: { editId?: number } = {}) {
 
   // Typed Purity (owner 2026-12-22): matched to the purity of the chosen Product Type.
   const productTypeId = Form.useWatch("product_type_id", form);
+  // Non-Tag Entry pricing (owner 2026-12-24): a Piece Rate entry has no Purity (nor weight or charges).
+  const newPricing = Form.useWatch("transaction_type", form);
+  const pieceRate = editing ? kind === "direct_piece" : newPricing === "piece";
   const [purityError, setPurityError] = useState("");
   // live-computed values
   const gross = Form.useWatch("gross_wt", form);
@@ -123,7 +135,7 @@ export function InventoryFormPage({ editId }: { editId?: number } = {}) {
   const req = (label: string) => [{ required: true, message: `${label} is required.` }];
 
   const initialValues = {
-    pcs: 1, mc_type: "/gm", wastage_type: "%", wastage: 0, mc: 0, inward_date: dayjs(), sale_price: 0,
+    transaction_type: "weight", pcs: 1, mc_type: "/gm", wastage_type: "%", wastage: 0, mc: 0, inward_date: dayjs(), sale_price: 0,
     sale_wastage: 0, sale_wastage_type: "%",
     specifications: [], additional_charges: [],
   };
@@ -136,7 +148,16 @@ export function InventoryFormPage({ editId }: { editId?: number } = {}) {
       ...values,
       inward_date: values.inward_date ? dayjs(values.inward_date as dayjs.Dayjs).format("YYYY-MM-DD") : null,
       sale_mc_type: values.mc_type,
+      // Weight is the default (no type); Piece Rate sends its typed totals and no weight fields.
+      transaction_type: values.transaction_type === "piece" ? "piece" : null,
     };
+    if (values.transaction_type === "piece") {
+      for (const f of ["purity_id", "gross_wt", "purchase_rate", "wastage", "wastage_type", "mc", "mc_type", "sale_mc",
+        "sale_mc_type", "sale_wastage", "sale_wastage_type"]) delete (payload as Record<string, unknown>)[f];
+    } else {
+      delete (payload as Record<string, unknown>).purchase_value;
+    }
+    if (forSale) { await saveForSale(payload); return; }
     let c;
     try {
       c = await create.mutateAsync(payload);
@@ -157,9 +178,25 @@ export function InventoryFormPage({ editId }: { editId?: number } = {}) {
     }
   }
 
+  async function saveForSale(payload: Record<string, unknown>) {
+    if (!forSale || saleSaving) return;
+    setSaleSaving(true);
+    try {
+      const piece = await createNonTagForSale(payload, saleKey.current);
+      message.success(`Item added to stock and to this bill — tag ${piece.tag_number}`);
+      forSale.onAdded(piece);
+    } catch (e) {
+      const fe = serverFieldErrors(e);
+      if (Object.keys(fe).length) form.setFields(Object.entries(fe).map(([name, msg]) => ({ name, errors: [msg] })));
+      message.error(errorMessage(e, "Could not save the item"));
+    } finally {
+      setSaleSaving(false);
+    }
+  }
+
   async function saveEdit(values: Record<string, unknown>) {
     if (!asset) return;
-    const changes = editPayload(kind, values, formValues(asset));
+    const changes = editPayload(kind, values, formValues(asset), cost);
     if (!Object.keys(changes).length) { message.info("Nothing has changed."); return; }
     try {
       const saved = await update.mutateAsync({ ...changes, reason: String(values.reason ?? "").trim() });
@@ -174,8 +211,8 @@ export function InventoryFormPage({ editId }: { editId?: number } = {}) {
 
   const mcTypeOpts = (editing ? mcTypesFor(kind) : ["/gm", "%", "/pcs"]).map((v) => ({ value: v, label: v }));
   const wstTypeOpts = (editing && kind !== "direct" ? ["%", "/gm", "/pcs"] : ["%", "/gm"]).map((v) => ({ value: v, label: v }));
-  const saving = editing ? update.isPending : create.isPending;
-  const backTo = goBack;
+  const saving = editing ? update.isPending : forSale ? saleSaving : create.isPending;
+  const backTo = forSale ? forSale.onCancel : goBack;
 
   if (editing && (assetLoading || !asset)) {
     return <Card loading={assetLoading}>{!assetLoading && <Typography.Text type="secondary">Inventory item not found.</Typography.Text>}</Card>;
@@ -188,7 +225,7 @@ export function InventoryFormPage({ editId }: { editId?: number } = {}) {
   return (
     <div>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16 }}>
-        <Title level={3} style={{ margin: 0 }}>{editing ? `Edit Tag ${asset?.tag_number ?? ""}` : "Non-Tag Entry"}</Title>
+        <Title level={forSale ? 4 : 3} style={{ margin: 0 }}>{editing ? `Edit Tag ${asset?.tag_number ?? ""}` : forSale ? "Non-Tag Entry for this bill" : "Non-Tag Entry"}</Title>
         <Space>
           <Button onClick={backTo}>Cancel</Button>
           <Button type="primary" icon={<SaveOutlined />} loading={saving} onClick={() => form.submit()}>Save</Button>
@@ -202,7 +239,14 @@ export function InventoryFormPage({ editId }: { editId?: number } = {}) {
             ? `Bought directly for Product Order ${asset.source_order.order_no}. The Tag Number, the order it came from, its reservation and its Purchase Value (what was paid) never change here; correct weight, purity, classification and sale details. Every change is recorded with your reason.`
             : kind === "direct"
             ? "The Tag Number, Dealer and Inward Date never change. Every change is recorded with your reason."
+            : kind === "direct_piece"
+            ? "A Piece Rate entry: the Purchase Value and the Sale Value are the totals of the whole entry; it has no weight, purity or making charges, and its Purchase Piece Price is recalculated on save. The Tag Number, Dealer and Inward Date never change. Every change is recorded with your reason."
             : `The Tag Number, Purchase ID, Dealer and Inward Date never change; Product Type, Invoice No, Purchase Rate and Piece Rate come from the purchase, and Net MC and Total Amount are recalculated on save.${kind === "piece" ? " A piece bought at a Piece Rate has no weight, purity or making charges." : " Gross Wt cannot exceed what is left on the purchase line."} Changes apply to this item only, never to the purchase or the dealer balance.`} />
+      )}
+      {forSale && (
+        <Alert type="info" showIcon style={{ marginBottom: 16 }}
+          message="Saving adds this item to stock with a new Tag Number and puts it on this bill."
+          description="If the bill is not saved, the item stays in stock and can be sold later, like any Non-Tag Entry. Cancel creates nothing." />
       )}
       <Form form={form} layout="vertical" initialValues={editing ? undefined : initialValues} onFinish={onFinish} scrollToFirstError>
         <Card title="Product Information" style={{ marginBottom: 16 }}>
@@ -213,9 +257,9 @@ export function InventoryFormPage({ editId }: { editId?: number } = {}) {
             <Col xs={24} md={6}><Form.Item name="category_id" label="Category" rules={req("Category")}><Select allowClear showSearch optionFilterProp="label" options={opt(cats)}
               onChange={(v) => { const cur = form.getFieldValue("subcategory_id"); const s = subs?.find((x) => x.id === cur); if (cur && s?.category && s.category.id !== v) form.setFieldValue("subcategory_id", undefined); }} /></Form.Item></Col>
             <Col xs={24} md={6}><Form.Item name="subcategory_id" label="Subcategory" rules={req("Subcategory")}><Select allowClear showSearch optionFilterProp="label" options={subOptions} /></Form.Item></Col>
-            <Col xs={24} md={6}><Form.Item name="purity_id" label="Purity" required={!dis("purity_id")}
+            {!pieceRate && <Col xs={24} md={6}><Form.Item name="purity_id" label="Purity" required={!dis("purity_id")}
               rules={rulesOf("purity_id", [{ validator: (_r: unknown, v: unknown) => (purityError ? Promise.reject(new Error(purityError)) : v ? Promise.resolve() : Promise.reject(new Error("Purity is required."))) }])}>
-              <PurityInput disabled={dis("purity_id")} productTypeId={productTypeId} onError={setPurityError} /></Form.Item></Col>
+              <PurityInput disabled={dis("purity_id")} productTypeId={productTypeId} onError={setPurityError} /></Form.Item></Col>}
             <Col xs={24} md={6}><Form.Item name="section_id" label="Section" rules={req("Section")}><Select allowClear showSearch optionFilterProp="label" options={opt(sections)} placeholder="Section" /></Form.Item></Col>
             {/* Weight Range and Inward Type are no longer entered on a new Non-Tag Entry (owner 2026-12-22). */}
             {editing && <Col xs={24} md={6}><Form.Item name="weight_range_id" label="Weight Range"><LookupSelect category={LOOKUP.weightRange} placeholder="Weight range" /></Form.Item></Col>}
@@ -233,25 +277,31 @@ export function InventoryFormPage({ editId }: { editId?: number } = {}) {
           </Row>
         </Card>
 
-        {!editing && <NewEntryPriceCard form={form} purityValue={purityVal} showCost={can("sale:view_cost")} />}
+        {!editing && <NewEntryPriceCard form={form} purityValue={purityVal} showCost={cost} />}
         {editing && <Card title="Product Price & Weight" style={{ marginBottom: 16 }}>
           <Row gutter={16}>
             <Col xs={12} md={4}><Form.Item name="pcs" label="Pcs"><InputNumber disabled={dis("pcs")} min={0} style={{ width: "100%" }} /></Form.Item></Col>
-            <Col xs={12} md={4}><Form.Item name="pcs_rate" label={kind === "piece" ? "Purchase Piece Price" : "Pcs Rate"}
-              tooltip={dis("pcs_rate") ? "From the purchase; changed only by amending the purchase" : undefined}>
-              <InputNumber disabled={dis("pcs_rate")} min={0} prefix="₹" style={{ width: "100%" }} /></Form.Item></Col>
-            <Col xs={12} md={4}><Form.Item name="sale_price" label={salePriceLabel(kind)} required
-              tooltip={kind === "piece" ? "The selling price of this piece" : SALE_RATE_HELP}
+            {pieceRate && cost && <Col xs={12} md={4}><Form.Item name="purchase_value" label="Purchase Value (total)" required
+              tooltip="What the whole entry cost (all its Pcs), no GST"
+              rules={[{ validator: (_r: unknown, v: unknown) => { const e = nonTagPieceProblems({ purchaseValue: v, saleValue: 1, pcs: 1 }).purchase_value; return e ? Promise.reject(new Error(e)) : Promise.resolve(); } }]}>
+              <InputNumber min={0} prefix="₹" style={{ width: "100%" }} /></Form.Item></Col>}
+            {/* A Piece item's Purchase Piece Price is its cost: shown to holders of sale:view_cost only. */}
+            {(cost || !byPiece(kind)) && <Col xs={12} md={4}><Form.Item name="pcs_rate" label={byPiece(kind) ? "Purchase Piece Price" : "Pcs Rate"}
+              tooltip={pieceRate ? "= Purchase Value / Pcs, recalculated on save" : dis("pcs_rate") ? "From the purchase; changed only by amending the purchase" : undefined}>
+              <InputNumber disabled={dis("pcs_rate")} min={0} prefix="₹" style={{ width: "100%" }} /></Form.Item></Col>}
+            <Col xs={12} md={4}><Form.Item name="sale_price" label={pieceRate ? "Sale Value (total)" : salePriceLabel(kind)} required
+              tooltip={kind === "piece" ? "The selling price of this piece" : pieceRate ? "The selling price of the whole entry (all its Pcs)" : SALE_RATE_HELP}
               rules={[{ validator: (_r: unknown, v: unknown) => { const e = salePriceProblem(kind, v); return e ? Promise.reject(new Error(e)) : Promise.resolve(); } }]}>
               <InputNumber min={0} prefix="₹" style={{ width: "100%" }} /></Form.Item></Col>
-            <Col xs={12} md={4}><Form.Item name="purchase_rate" label="Purchase Silver Rate"><InputNumber disabled={dis("purchase_rate")} min={0} prefix="₹" style={{ width: "100%" }} /></Form.Item></Col>
+            {!pieceRate && <Col xs={12} md={4}><Form.Item name="purchase_rate" label="Purchase Silver Rate"><InputNumber disabled={dis("purchase_rate")} min={0} prefix="₹" style={{ width: "100%" }} /></Form.Item></Col>}
             {/* The piece's cost, read only: from its purchase line, or what was paid for it on a Product Order.
                 Shown to holders of sale:view_cost (the server sends it to them only). */}
-            {editing && asset && can("sale:view_cost") && asset.purchase_value != null && (
+            {editing && asset && cost && !pieceRate && asset.purchase_value != null && (
               <Col xs={12} md={4}><Form.Item label="Purchase Value" tooltip={asset.source_order
                 ? `What was paid for this piece on Product Order ${asset.source_order.order_no} (no GST). It never changes here.`
                 : "Its share of the purchase line's cost. It never changes here."}>
                 <InputNumber value={Number(asset.purchase_value)} disabled prefix="₹" style={{ width: "100%" }} /></Form.Item></Col>)}
+            {!pieceRate && <>
             <Col xs={12} md={4}><Form.Item name="gross_wt" label="Gross Wt (g)" required={!dis("gross_wt")}
               rules={rulesOf("gross_wt", [{ validator: (_r, v) => { const e = grossWtError(v); return e ? Promise.reject(new Error(e)) : Promise.resolve(); } }])}>
               <InputNumber step={0.001} style={{ width: "100%" }} disabled={dis("gross_wt")} /></Form.Item></Col>
@@ -260,9 +310,10 @@ export function InventoryFormPage({ editId }: { editId?: number } = {}) {
               <InputNumber step={0.001} style={{ width: "100%" }} disabled={dis("less_wt")} /></Form.Item></Col>
             <Col xs={12} md={4}><Form.Item label="Net Wt (g)"><InputNumber value={netWt} disabled style={{ width: "100%" }} /></Form.Item></Col>
             <Col xs={12} md={4}><Form.Item label="Pure Wt (g)"><InputNumber value={Number(pureWt.toFixed(3))} disabled style={{ width: "100%" }} /></Form.Item></Col>
-            <Col xs={12} md={4}><Form.Item name="total_amount" label="Total Amount" tooltip={kind === "weight" ? "= the Sale Value" : kind === "piece" ? "= the Purchase Piece Price" : "Leave blank to auto = Pcs Rate x Pcs"}><InputNumber disabled={dis("total_amount")} min={0} prefix="₹" style={{ width: "100%" }} /></Form.Item></Col>
+            </>}
+            {(cost || kind !== "piece") && <Col xs={12} md={4}><Form.Item name="total_amount" label="Total Amount" tooltip={kind === "weight" || pieceRate ? "= the Sale Value" : kind === "piece" ? "= the Purchase Piece Price" : "Leave blank to auto = Pcs Rate x Pcs"}><InputNumber disabled={dis("total_amount")} min={0} prefix="₹" style={{ width: "100%" }} /></Form.Item></Col>}
           </Row>
-          {kind !== "piece" && <>
+          {!byPiece(kind) && <>
             {/* Owner 2026-12-12: purchase and sale charges side by side. A tagged piece's purchase
                 charges come from its purchase line (not editable); a direct entry's are entered. */}
             <Typography.Text strong style={{ display: "block", margin: "4px 0 8px", color: "#64748b" }}>

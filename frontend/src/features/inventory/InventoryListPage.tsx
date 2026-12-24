@@ -24,7 +24,7 @@ import {
   EMPTY_INVENTORY_FILTERS, fetchInventoryPage, suggestTagNumbers, useInventory, useDeleteProduct,
   type InventoryFilters, type Product,
 } from "./api";
-import { dealerLabel, purchaseRateDisplay, purchaseRateText } from "./assetDisplay";
+import { HIDDEN, dealerLabel, purchaseRateDisplay, purchaseRateText } from "./assetDisplay";
 import { saleMcText } from "./tagRows";
 import { canEditAsset } from "./assetEdit";
 import { openTagPrintPreview } from "@/features/tagPrint/openPreview";
@@ -34,7 +34,8 @@ import { DealerFilterSelect } from "@/components/EntityFilterSelect";
 /** A Non-Tag entry's Purchase Rate, formatted as this list always has. */
 const plainRate = (v: string) => Number(v).toFixed(2);
 
-const inr = (v: string) => `₹${Number(v).toLocaleString("en-IN")}`;
+// null: a cost hidden without sale:view_cost (a Piece item's price; owner 2026-12-24).
+const inr = (v: string | null) => (v === null ? HIDDEN : `₹${Number(v).toLocaleString("en-IN")}`);
 const wt = (v: string) => Number(v).toFixed(3);
 // Piece assets have no weight: show "—" instead of a gram figure (export keeps the raw value).
 const pwt = (r: Product, v: string) => (r.transaction_type === "piece" ? "—" : wt(v));
@@ -149,7 +150,7 @@ export function InventoryListPage() {
     { key: "age_days", title: "Age(D)", dataIndex: "age_days", width: 70, excel: { kind: "int" } },
     { key: "name", title: "Product Name", sorter: true, dataIndex: "name", width: 180 },
     { key: "pcs", title: "Pcs", dataIndex: "pcs", align: "right", excel: { kind: "int" } },
-    { key: "pcs_rate", title: "Pcs Rate", align: "right", render: (r) => Number(r.pcs_rate).toLocaleString("en-IN"), exportValue: (r) => r.pcs_rate, excel: { kind: "money" } },
+    { key: "pcs_rate", title: "Pcs Rate", align: "right", render: (r) => (r.pcs_rate === null ? HIDDEN : Number(r.pcs_rate).toLocaleString("en-IN")), exportValue: (r) => r.pcs_rate ?? "", excel: { kind: "money" } },
     // Sales Stage 2: Sale Rate (weight piece; 0 = priced at sale) / Sale Piece Price (Piece line).
     { key: "sale_price", title: "Sale Value / Price", align: "right", render: (r) => (r.sale_price == null ? salePriceText(null) : inr(r.sale_price)),
       exportValue: (r) => r.sale_price ?? salePriceText(null), excel: { kind: "money" } },
@@ -164,8 +165,8 @@ export function InventoryListPage() {
       key: "purchase_rate", title: "Purchase Rate", align: "right",
       render: (r) => purchaseRateText(r, plainRate),
       // Exports keep the plain amount (a number in spreadsheets), as before.
-      exportValue: (r) => purchaseRateDisplay(r).amount,
-      excel: { kind: "money", value: (r) => purchaseRateDisplay(r).amount },
+      exportValue: (r) => purchaseRateDisplay(r).amount ?? "",
+      excel: { kind: "money", value: (r) => purchaseRateDisplay(r).amount ?? "" },
     },
     { key: "gross_wt", title: "G.Wt", align: "right", render: (r) => pwt(r, r.gross_wt), exportValue: (r) => r.gross_wt, excel: { kind: "weight" } },
     { key: "less_wt", title: "L.Wt", align: "right", render: (r) => pwt(r, r.less_wt), exportValue: (r) => r.less_wt, excel: { kind: "weight" } },
@@ -181,7 +182,7 @@ export function InventoryListPage() {
     { key: "sale_mc", title: "Sale MC / Type", render: (r) => saleMcText(r.sale_mc, r.sale_mc_type ?? r.mc_type), exportValue: (r) => saleMcText(r.sale_mc, r.sale_mc_type ?? r.mc_type) },
     { key: "wastage", title: "P.Wst", render: (r) => `${Number(r.wastage).toFixed(3)} ${r.wastage_type}`, exportValue: (r) => `${r.wastage} ${r.wastage_type}` },
     { key: "sale_wastage", title: "Sale Wst", render: (r) => `${Number(r.sale_wastage ?? 0).toFixed(3)} ${r.sale_wastage_type ?? "%"}`, exportValue: (r) => `${r.sale_wastage ?? 0} ${r.sale_wastage_type ?? "%"}` },
-    { key: "total_amount", title: "Total Amount", align: "right", sorter: true, render: (r) => inr(r.total_amount), exportValue: (r) => r.total_amount, excel: { kind: "money" } },
+    { key: "total_amount", title: "Total Amount", align: "right", sorter: true, render: (r) => inr(r.total_amount), exportValue: (r) => r.total_amount ?? "", excel: { kind: "money" } },
     { key: "inward_type", title: "Inward Type", render: (r) => r.inward_type?.label ?? "—", exportValue: (r) => r.inward_type?.label ?? "" },
     { key: "section", title: "Section", render: (r) => r.section?.label ?? "—", exportValue: (r) => r.section?.label ?? "" },
     { key: "weight_range", title: "Weight Range", render: (r) => r.weight_range?.label ?? "—", exportValue: (r) => r.weight_range?.label ?? "" },

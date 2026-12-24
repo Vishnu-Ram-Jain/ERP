@@ -7,7 +7,7 @@
  */
 import { escapeHtml } from "./html.ts";
 
-const SHOP_FALLBACK = "Silvix";
+const SHOP_FALLBACK = "Mayuri 360";
 
 export interface ShopHeader {
   name: string;

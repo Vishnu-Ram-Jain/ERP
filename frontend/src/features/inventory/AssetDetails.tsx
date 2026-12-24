@@ -6,13 +6,15 @@ import dayjs from "dayjs";
 import { BRAND } from "@/theme";
 import { escapeHtml } from "@/core/html";
 import type { OrderRef, Product } from "./api";
-import { dealerLabel, purchaseRateDisplay, purchaseRateText } from "./assetDisplay";
+import { HIDDEN, dealerLabel, purchaseRateDisplay, purchaseRateText } from "./assetDisplay";
 import { purchaseVsSale } from "./assetCompare";
 import { useAuth } from "@/core/auth";
 import { salePriceText } from "./purchaseValue";
 
 /** "Sale Piece Price" on a Piece-line piece, "Sale Rate" elsewhere (Sales Stage 2). */
-const saleLabel = (p: Product) => (p.transaction_type === "piece" ? "Sale Piece Price" : "Sale Value");
+// A Piece Rate Non-Tag Entry (no purchase line) has the Sale Value of the whole entry (owner 2026-12-24).
+const saleLabel = (p: Product) => (p.transaction_type !== "piece" ? "Sale Value"
+  : p.purchase_item_id == null && !p.order_item_id ? "Sale Value (total)" : "Sale Piece Price");
 const saleText = (p: Product, money: (v: string) => string) =>
   p.sale_price === null || p.sale_price === undefined ? salePriceText(null) : `₹${money(p.sale_price)}`;
 
@@ -171,7 +173,7 @@ export function AssetDetails({ p }: { p: Product }) {
           ]}
         />
         <div style={{ marginTop: 8, fontSize: 12, color: "#5B6B63" }}>
-          {saleLabel(p)}: <b>{saleText(p, money)}</b> · Total Amount: ₹{money(p.total_amount)}
+          {saleLabel(p)}: <b>{saleText(p, money)}</b> · Total Amount: {p.total_amount === null ? HIDDEN : `₹${money(p.total_amount)}`}
           {(() => {
             const unit = purchaseRateDisplay(p).unit;
             return unit === "g_pure" ? <> · Purchase Rate: {purchaseRateText(p, money)} (per gram of pure weight)</> : null;

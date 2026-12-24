@@ -18,8 +18,17 @@ from app.modules.print_settings import service
 from app.rbac.models import User
 
 router = APIRouter(prefix="/print-settings", tags=["print-settings"])
+# Mayuri 360 branding (owner 2026-12-24, D1): the sign-in page and the top bar show the shop logo before anyone signs in.
+branding_router = APIRouter(prefix="/branding", tags=["branding"])
 
 CAN_MANAGE = require_permission("print_settings:manage")
+
+
+def _printed(document_type: str) -> None:
+    """Logos belong to printed documents only (Sales Configuration has none)."""
+    service.spec(document_type)                        # 404 for an unknown document type
+    if document_type not in service.LOGO_TYPES:
+        raise NotFoundError(f"'{document_type}' is not a printed document and has no logo.")
 
 
 async def can_read(document_type: str, user: User = Depends(get_current_user)) -> User:
@@ -77,7 +86,7 @@ async def save_settings(document_type: str, body: PrintSettingsIn, session: Asyn
 async def upload_logo(document_type: str, file: UploadFile = File(...), session: AsyncSession = Depends(get_session),
                       user: User = Depends(CAN_MANAGE)):
     """Image only (JPEG/PNG/WebP), validated and re-encoded; stored privately."""
-    await service.row(session, document_type)          # 404 for an unknown document type
+    _printed(document_type)
     key = await store_image(file, "print_logos", 0)
     try:
         await service.set_logo(session, document_type, key, actor=user.id)
@@ -90,13 +99,26 @@ async def upload_logo(document_type: str, file: UploadFile = File(...), session:
 @router.delete("/{document_type}/logo", response_model=PrintSettingsOut)
 async def remove_logo(document_type: str, session: AsyncSession = Depends(get_session),
                       user: User = Depends(CAN_MANAGE)):
+    _printed(document_type)
     await service.set_logo(session, document_type, "", actor=user.id)
     return await _out(session, document_type)
 
 
 @router.get("/{document_type}/logo")
 async def get_logo(document_type: str, session: AsyncSession = Depends(get_session), _: User = Depends(can_read)):
+    _printed(document_type)
     r = await service.row(session, document_type)
+    if r is None or not r.logo_path:
+        raise NotFoundError("No logo has been uploaded.")
+    return file_response(r.logo_path, download_name="logo", attachment=False)
+
+
+@branding_router.get("/logo")
+async def branding_logo(session: AsyncSession = Depends(get_session)):
+    """The Bill Print Configuration logo, with no sign-in (owner 2026-12-24, D1). Serves that one image and nothing else:
+    no settings, file names or other documents' logos; 404 when none is uploaded (the screens then show "M"). The image
+    was validated and re-encoded (JPEG/PNG) when it was uploaded."""
+    r = await service.row(session, service.SALE_INVOICE)
     if r is None or not r.logo_path:
         raise NotFoundError("No logo has been uploaded.")
     return file_response(r.logo_path, download_name="logo", attachment=False)

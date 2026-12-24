@@ -121,7 +121,11 @@ class ProductBase(BaseModel):
 
 
 class ProductCreate(ProductBase):
-    pass
+    # Non-Tag Entry pricing (owner 2026-12-24): None = Weight (default, Purchase Value calculated); "piece" = Piece
+    # Rate: purchase_value and sale_price are typed, each the total of the whole entry; weight, purity, silver rate,
+    # wastage and MC are not used (inventory.service.add_non_tag_product).
+    transaction_type: Literal["piece"] | None = None
+    purchase_value: Money | None = None
 
 
 class OrderRef(BaseModel):
@@ -146,7 +150,9 @@ class ProductListRow(BaseModel):
     age_days: int = 0
     name: str
     pcs: int
-    pcs_rate: Decimal
+    # A Piece item's Purchase Piece Price (and a tagged Piece item's Total Amount, which equals it) is its cost:
+    # null for users without sale:view_cost (owner 2026-12-24, ``strip_cost``).
+    pcs_rate: Decimal | None
     dealer: NameRef | None = None
     # Set on a piece retagged from old silver (Old Silver Receipt): it has no dealer, and the screens show
     # "Exchange" in place of one (owner 2026-12-20).
@@ -177,7 +183,7 @@ class ProductListRow(BaseModel):
     sale_wastage: Decimal = Decimal("0")
     sale_wastage_type: str = "%"
     hm_with_tax: Decimal
-    total_amount: Decimal
+    total_amount: Decimal | None
     # Sales Stage 2. purchase_value: the cost (null = Not Available); only sent to users
     # with sale:view_cost (``strip_cost``). sale_price: Sale Rate / Sale Piece Price
     # (null = Not Set).
@@ -260,6 +266,9 @@ class ProductEdit(BaseModel):
 
     pcs: int | None = Field(default=None, ge=1)
     pcs_rate: Money | None = Field(default=None, ge=0)
+    # Purchase Value: typed only on a Piece Rate Non-Tag Entry (owner 2026-12-24; needs sale:view_cost); every other
+    # asset's is calculated and refused here (inventory/editing.py).
+    purchase_value: Money | None = Field(default=None, ge=0)
     # Sale Rate (weight piece / direct entry, >= 0) or Sale Piece Price (Piece-line piece, > 0).
     sale_price: Money | None = Field(default=None, ge=0)
     purchase_rate: Money | None = Field(default=None, ge=0)

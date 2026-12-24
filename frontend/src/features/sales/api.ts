@@ -522,14 +522,19 @@ export interface EditPreview {
   order_id?: number | null;
   order_advance?: string;
   /** ERP-DEV-074: every line after the edit (its discount share and value). */
-  lines?: { product_id: number; tag_number: string; sale_value: string; discount_amount: string; line_value: string; added: boolean }[];
+  lines?: { product_id: number; tag_number: string; sale_value: string; discount_amount: string; line_value: string; added: boolean;
+    /** Owner 2026-12-24: the making charge and Sale MC after the edit; ``repriced`` when edited. */
+    pricing?: string; mc_value?: string; sale_mc?: string | null; repriced?: boolean }[];
   /** Savings scheme reapplied by the edit (owner 2026-12-23); absent when the bill has none or only details change. */
   scheme_disb_no?: string; scheme_before?: string | null; scheme_paid?: string | null; scheme_returned?: string | null;
   scheme_waiver_before?: string | null; scheme_waiver?: string | null; scheme_rate?: string | null;
   scheme_grams_before?: string | null; scheme_grams?: string | null;
 }
 
-export interface EditAddLine { product_id: number; delivered: boolean; discount_type?: "pct" | "amount" | null; discount_value?: string | null }
+export interface EditAddLine { product_id: number; delivered: boolean; discount_type?: "pct" | "amount" | null; discount_value?: string | null;
+  sale_mc?: string; sale_value?: string }
+/** Owner 2026-12-24 (D4): a line already on the bill with its Sale MC or Sale Value edited. */
+export interface EditRepriceLine { product_id: number; sale_mc?: string; sale_value?: string }
 
 export interface EditDraft {
   remove_product_ids: number[];
@@ -537,6 +542,7 @@ export interface EditDraft {
   discount_pct: string | null;
   final_amount: string | null;
   add_lines?: EditAddLine[];
+  reprice?: EditRepriceLine[];
   silver_rate?: string | null;
   employee_id?: number | null;
 }
@@ -697,6 +703,34 @@ export function useInvoice(id: number | undefined) {
 }
 
 export const SALE_INVOICE = "sale_invoice";
+
+/** Settings → Sales Configuration (owner 2026-12-24), kept with the print settings. */
+export const SALES_CONFIG = "sales_config";
+export interface SalesConfig { allow_non_tag_entry: boolean }
+export interface SalesConfigOut { version: number; settings: SalesConfig }
+
+export function useSalesConfig(enabled = true) {
+  return useQuery({
+    queryKey: ["print-settings", SALES_CONFIG],
+    queryFn: async () => (await api.get<SalesConfigOut>(`/print-settings/${SALES_CONFIG}`)).data,
+    enabled,
+  });
+}
+
+export function useSaveSalesConfig() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (body: { base_version: number; settings: SalesConfig }) =>
+      (await api.put<SalesConfigOut>(`/print-settings/${SALES_CONFIG}`, body)).data,
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["print-settings", SALES_CONFIG] }),
+  });
+}
+
+/** Non-Tag Entry from Add Sale: creates the piece (as Non-Tag Entry does) and returns it ready for the bill. One key
+ *  per popup; a retry with the same key returns the same piece and creates nothing. */
+export async function createNonTagForSale(payload: Record<string, unknown>, key: string): Promise<SellablePiece> {
+  return (await api.post<SellablePiece>("/sales/non-tag-items", payload, { headers: { "Idempotency-Key": key } })).data;
+}
 
 export function usePrintSettings(enabled = true) {
   return useQuery({

@@ -170,7 +170,7 @@ async def _sale_values(session: AsyncSession, bill: SaleCreate, bill_date: dt.da
         reason = await sales.not_sellable_reason(session, p, f"#{ln.product_id}")
         if reason is None:
             try:
-                out.append(pricing.price_line(sales.piece_input(p), rate).sale_value)
+                out.append(sales.price_request_line(p, rate, ln)[0].sale_value)   # an edited price too
             except pricing.PricingError as e:
                 reason = str(e)
         if reason:

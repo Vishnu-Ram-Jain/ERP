@@ -31,6 +31,10 @@ class SaleLineIn(_In):
     discount_value: Decimal | None = Field(default=None, ge=0, max_digits=14, decimal_places=3)
     # Product Order delivery only: the piece's final price, GST included.
     order_price: Money | None = Field(default=None, ge=0)
+    # Owner 2026-12-24: this sale's Sale MC (in the line's MC type) or Sale Value, edited; never both. Not on a Product
+    # Order or Repair bill. The asset keeps its own figures (pricing.reprice).
+    sale_mc: Money | None = None
+    sale_value: Money | None = None
 
 
 class ExchangeIn(_In):
@@ -124,6 +128,17 @@ class EditAddLine(_In):
     # Line-discount bills only (each line has its discount; 0 allowed).
     discount_type: Literal["pct", "amount"] | None = None
     discount_value: Decimal | None = Field(default=None, ge=0, max_digits=14, decimal_places=3)
+    # Owner 2026-12-24: as on a new bill (``SaleLineIn``).
+    sale_mc: Money | None = None
+    sale_value: Money | None = None
+
+
+class EditRepriceLine(_In):
+    """Owner 2026-12-24 (D4): a line already on the bill with its Sale MC or Sale Value edited (one of the two). Its
+    metal value and Silver Rate stay as saved."""
+    product_id: int = Field(ge=1)
+    sale_mc: Money | None = None
+    sale_value: Money | None = None
 
 
 class SaleEditDraft(_In):
@@ -133,6 +148,7 @@ class SaleEditDraft(_In):
     # ERP-DEV-070: pieces added (in stock), priced at today's Silver Rate (``silver_rate``, or
     # today's 99.9 rate when not sent); the lines already on the bill keep their prices.
     add_lines: list[EditAddLine] = Field(default_factory=list, max_length=MAX_LINES)
+    reprice: list[EditRepriceLine] = Field(default_factory=list, max_length=MAX_LINES)
     silver_rate: Money | None = None
     # ERP-DEV-067: a new employee for the bill (None keeps the saved one).
     employee_id: int | None = Field(default=None, ge=1)
@@ -723,6 +739,11 @@ class EditLineOut(BaseModel):
     discount_amount: Decimal
     line_value: Decimal
     added: bool = False
+    # Owner 2026-12-24: the line's making charge and Sale MC after the edit (re-priced or as saved).
+    pricing: str = ""
+    mc_value: Decimal = Decimal("0")
+    sale_mc: Decimal | None = None
+    repriced: bool = False
 
 
 EditPreview.model_rebuild()

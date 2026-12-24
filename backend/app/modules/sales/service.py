@@ -271,6 +271,34 @@ def piece_input(p: Product) -> pricing.PieceInput:
         purchase_wastage=Decimal(p.wastage or 0), purchase_wastage_type=p.wastage_type or "%")
 
 
+def edited(ln) -> bool:
+    """The request line's Sale MC or Sale Value was edited (owner 2026-12-24)."""
+    return getattr(ln, "sale_mc", None) is not None or getattr(ln, "sale_value", None) is not None
+
+
+def price_edit(tag: str, before: pricing.LinePrice, before_mc, after: pricing.LinePrice, after_mc) -> dict:
+    """The audit record of an edited line price: the original and the edited figures."""
+    def fig(lp: pricing.LinePrice, mc) -> dict:
+        return {"sale_mc": str(money(mc)) if mc is not None and lp.pricing == pricing.CALCULATED else None,
+                "mc_value": str(lp.mc_value), "sale_value": str(lp.sale_value)}
+    return {"tag": tag, "pricing": before.pricing, "metal_value": str(before.metal_value),
+            "original": fig(before, before_mc), "edited": fig(after, after_mc)}
+
+
+def price_request_line(p: Product, silver_rate, ln) -> tuple[pricing.LinePrice, Decimal, dict | None]:
+    """A request line's price: the piece's (``price_line``), with this sale's edited Sale MC or Sale Value when sent
+    (``pricing.reprice``). Returns (price, the Sale MC kept on the line, the audit record of the edit or None). Raises
+    ``PricingError``."""
+    pin = piece_input(p)
+    lp = pricing.price_line(pin, silver_rate)
+    if not edited(ln):
+        return lp, Decimal(p.sale_mc or 0), None
+    new, mc = pricing.reprice(lp, tag=p.tag_number, mc_type=pin.mc_type, net_wt=pin.net_wt,
+                              sale_mc=ln.sale_mc, sale_value=ln.sale_value)
+    mc = Decimal(p.sale_mc or 0) if mc is None else mc
+    return new, mc, price_edit(p.tag_number, lp, pin.sale_mc, new, mc)
+
+
 async def _active_bill_of(session: AsyncSession, product_id: int) -> str | None:
     return (await session.execute(
         select(Sale.bill_no).join(SaleItem, SaleItem.sale_id == Sale.id)
@@ -534,6 +562,8 @@ async def _create(session: AsyncSession, body: SaleCreate, actor: User, key: str
     # Lines.
     hsn = await hsn_codes(session, {p.product_type_id for p in pieces.values() if p.product_type_id})
     priced: list[tuple[Product, pricing.LinePrice, str]] = []
+    kept_mc: dict[int, Decimal] = {}          # owner 2026-12-24: an edited line's Sale MC, by line index
+    price_edits: list[dict] = []
     # An order bill's lines carry their share of the taxable value of its GST-inclusive total.
     shares = pricing.order_totals(delivery.prices, rates=rates)[0] if delivery is not None and not repair else []
     for i, ln in enumerate(body.lines):
@@ -544,10 +574,17 @@ async def _create(session: AsyncSession, body: SaleCreate, actor: User, key: str
                                     "cannot be billed. Add one and try again.")
             continue
         if delivery is not None:
+            if edited(ln):
+                errors[f"lines.{i}"] = (f"{p.tag_number}: this bill delivers an order, so its price is the final "
+                                        "price entered; the Sale MC and Sale Value cannot be edited.")
+                continue
             priced.append((p, pricing.LinePrice(pricing.FIXED, None, _ZERO, _ZERO, _ZERO, shares[i]), code))
             continue
         try:
-            priced.append((p, pricing.price_line(piece_input(p), silver_rate), code))
+            lp, kept_mc[i], rec = price_request_line(p, silver_rate, ln)
+            priced.append((p, lp, code))
+            if rec is not None:
+                price_edits.append(rec)
         except pricing.PricingError as e:
             if f"lines.{i}" not in errors and "silver_rate" not in errors:
                 errors[f"lines.{i}"] = str(e)
@@ -796,7 +833,8 @@ async def _create(session: AsyncSession, body: SaleCreate, actor: User, key: str
                                "taken_back": [own[0].tag_number for *_, own in exchange if own],
                                **({"order_no": delivery.order.order_no, "order_advance": str(advance)}
                                   if delivery is not None else {}),
-                               **({"repair_charge": str(delivery.repair_charge)} if repair else {})})
+                               **({"repair_charge": str(delivery.repair_charge)} if repair else {}),
+                               **({"price_edits": price_edits} if price_edits else {})})
     session.add(event)
     await session.flush()
 
@@ -808,7 +846,7 @@ async def _create(session: AsyncSession, body: SaleCreate, actor: User, key: str
             subcategory_name=p.subcategory.name if p.subcategory else "", hsn_code=code,
             purity_id=p.purity_id, purity=Decimal(p.purity.value) if p.purity else None, pcs=int(p.pcs or 1),
             gross_wt=Decimal(p.gross_wt or 0), net_wt=Decimal(p.net_wt or 0), wastage=Decimal(p.sale_wastage or 0),
-            wastage_type=p.sale_wastage_type or "%", wastage_wt=lp.wastage_wt, sale_mc=Decimal(p.sale_mc or 0),
+            wastage_type=p.sale_wastage_type or "%", wastage_wt=lp.wastage_wt, sale_mc=kept_mc.get(n - 1, Decimal(p.sale_mc or 0)),
             mc_type=p.sale_mc_type or "/gm", pricing=lp.pricing,
             sale_price=p.sale_price if delivery is None else lp.sale_value,
             order_price=None if delivery is None else delivery.prices[n - 1], line_rate=lp.line_rate,
@@ -879,6 +917,7 @@ async def _create(session: AsyncSession, body: SaleCreate, actor: User, key: str
                               "amount_paid": str(paid), "credit_used": str(credit),
                               **({"scheme_paid": str(scheme_paid)} if use is not None else {}),
                               "amount_due": str(sale.amount_due), "tags": [p.tag_number for p, *_ in priced],
+                              **({"price_edits": price_edits} if price_edits else {}),
                               "ledger_entries": entries.get("ids", [])})
     if before_commit is not None:
         await before_commit(sale)

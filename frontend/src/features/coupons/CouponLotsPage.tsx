@@ -12,11 +12,12 @@ import { ServerPagedTable, type SortState, sortParams } from "@/components/Sorta
 import { fmtDate, fmtMoney } from "@/features/sales/SalesListPage";
 import { type Lot, type LotFilters, useLots } from "./api";
 import { CancelRemainingDialog, EditTermsDialog, GenerateDialog, PrintDialog } from "./CouponDialogs";
+import { FindCouponButton } from "./CouponReportPages";
 import { LOT_STATUS } from "./couponRules";
 
 type Dialog = { kind: "generate" } | { kind: "print"; id: number; remaining: number; generated?: boolean } | { kind: "edit" | "cancel"; id: number };
 
-/** Utility -> Coupon Code (ERP-DEV-094): the coupon lots. */
+/** Settings -> Coupon Code (ERP-DEV-094; moved from Utility by the owner 2026-12-24): the coupon lots, with Find Coupon. */
 export function CouponLotsPage() {
   const { can } = useAuth();
   const navigate = useNavigate();
@@ -59,7 +60,10 @@ export function CouponLotsPage() {
     <Card>
       <Space style={{ width: "100%", justifyContent: "space-between", marginBottom: 8 }} wrap>
         <Typography.Title level={4} style={{ margin: 0 }}>Coupon Code</Typography.Title>
-        {can("coupon:generate") && <Button type="primary" icon={<PlusOutlined />} onClick={() => setDialog({ kind: "generate" })}>Generate Coupons</Button>}
+        <Space>
+          <FindCouponButton />
+          {can("coupon:generate") && <Button type="primary" icon={<PlusOutlined />} onClick={() => setDialog({ kind: "generate" })}>Generate Coupons</Button>}
+        </Space>
       </Space>
       <form onSubmit={(e) => { e.preventDefault(); setFilters({ ...draft, search: draft.search?.trim() }); setPage(1); }}>
         <FilterGrid>

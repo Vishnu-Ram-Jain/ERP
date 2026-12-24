@@ -2,7 +2,7 @@
 import datetime as dt
 from decimal import Decimal
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -50,10 +50,27 @@ def can_view_cost(codes: set[str]) -> bool:
     return "*" in codes or COST_PERMISSION in codes
 
 
+# A Piece item's Purchase Piece Price is its cost (owner 2026-12-24), and a Piece item tagged from a purchase has
+# Total Amount = that price: both are hidden like the Purchase Value.
+_IS_PIECE = Product.transaction_type == charges.PIECE
+_PCS_RATE_SHOWN = case((_IS_PIECE, None), else_=Product.pcs_rate)
+_TOTAL_SHOWN = case((and_(_IS_PIECE, Product.purchase_item_id.isnot(None)), None), else_=Product.total_amount)
+
+
+def hides_total(row) -> bool:
+    """Whether the row's Total Amount is its purchase cost (a Piece item tagged from a purchase)."""
+    return row.transaction_type == charges.PIECE and row.purchase_item_id is not None
+
+
 def strip_cost(row, codes: set[str]):
-    """Remove the Purchase Value from a row/detail sent to a user without the permission."""
+    """Remove the cost from a row/detail sent to a user without the permission: the Purchase Value, and on a Piece
+    item the Purchase Piece Price (with the Total Amount of a tagged one)."""
     if not can_view_cost(codes):
         row.purchase_value = None
+        if row.transaction_type == charges.PIECE:
+            row.pcs_rate = None
+            if hides_total(row):
+                row.total_amount = None
     return row
 
 
@@ -139,27 +156,36 @@ async def non_tag_errors(session: AsyncSession, data) -> dict[str, str]:
     * Sale MC is required and > 0 (Phase 3, owner 2026-12-09: a direct entry is always a
       weight item, so making charges apply). Purchase MC / Net MC are unchanged.
 
+    A Piece Rate entry (owner 2026-12-24, ``transaction_type`` "piece") has no Purity, weight or Sale MC: it needs a
+    Purchase Value > 0, a Sale Value > 0 and Pcs >= 1 (``charges.non_tag_piece_errors``).
+
     Returns every problem as {field: message} (``details.field_errors`` of the 422)."""
     errors: dict[str, str] = {}
-    for f, label, _model in _NON_TAG_REQUIRED:
+    piece = getattr(data, "transaction_type", None) == charges.PIECE
+    required = [r for r in _NON_TAG_REQUIRED if not (piece and r[0] == "purity_id")]
+    for f, label, _model in required:
         if getattr(data, f) is None:
             errors[f] = f"{label} is required."
-    gross = data.gross_wt
-    less = data.less_wt or Decimal("0")
-    if gross is None or gross <= 0:
-        errors["gross_wt"] = "Gross Wt is required and must be greater than 0."
-    if less < 0:
-        errors["less_wt"] = "Less Wt cannot be negative (Net Wt cannot be more than Gross Wt)."
-    elif gross is not None and gross > 0 and less > gross:
-        errors["less_wt"] = "Less Wt cannot be more than Gross Wt (Net Wt cannot be negative)."
-    mc_error = charges.sale_mc_error(data.sale_mc, getattr(data, "sale_price", None))
-    if mc_error:
-        errors["sale_mc"] = mc_error
-    if getattr(data, "sale_mc_type", None) and data.sale_mc_type not in charges.SALE_MC_TYPES:
-        errors["sale_mc_type"] = "Sale MC Type must be /gm, /pcs or %."
-    if getattr(data, "sale_wastage_type", "%") not in charges.SALE_WASTAGE_TYPES:
-        errors["sale_wastage_type"] = "Sale Wst Type must be %, /gm or /pcs."
-    refs = [Ref(f, label, model, getattr(data, f)) for f, label, model in _NON_TAG_REQUIRED]
+    if piece:
+        errors.update(charges.non_tag_piece_errors(purchase_value=getattr(data, "purchase_value", None),
+                                                   sale_value=getattr(data, "sale_price", None), pcs=data.pcs))
+    else:
+        gross = data.gross_wt
+        less = data.less_wt or Decimal("0")
+        if gross is None or gross <= 0:
+            errors["gross_wt"] = "Gross Wt is required and must be greater than 0."
+        if less < 0:
+            errors["less_wt"] = "Less Wt cannot be negative (Net Wt cannot be more than Gross Wt)."
+        elif gross is not None and gross > 0 and less > gross:
+            errors["less_wt"] = "Less Wt cannot be more than Gross Wt (Net Wt cannot be negative)."
+        mc_error = charges.sale_mc_error(data.sale_mc, getattr(data, "sale_price", None))
+        if mc_error:
+            errors["sale_mc"] = mc_error
+        if getattr(data, "sale_mc_type", None) and data.sale_mc_type not in charges.SALE_MC_TYPES:
+            errors["sale_mc_type"] = "Sale MC Type must be /gm, /pcs or %."
+        if getattr(data, "sale_wastage_type", "%") not in charges.SALE_WASTAGE_TYPES:
+            errors["sale_wastage_type"] = "Sale Wst Type must be %, /gm or /pcs."
+    refs = [Ref(f, label, model, getattr(data, f)) for f, label, model in required]
     refs += [Ref(f, label, model, getattr(data, f), cat) for f, label, model, cat in _NON_TAG_OPTIONAL]
     for f, msg in (await reference_errors(session, refs)).items():
         errors.setdefault(f, msg)
@@ -174,6 +200,8 @@ async def _new_entry_errors(session: AsyncSession, data: ProductCreate) -> dict[
     """Rules of a NEW Non-Tag Entry (owner 2026-12-22, items 5 and 9); an existing entry is
     never re-checked against them."""
     errors: dict[str, str] = {}
+    if data.transaction_type == charges.PIECE:
+        return errors            # weight, purity, rate, wastage and MC are not used (non_tag_errors checks the rest)
     purity = await session.get(Purity, data.purity_id) if data.purity_id else None
     if purity is not None and data.product_type_id:
         if purity is not None and purity.product_type_id != data.product_type_id:
@@ -328,7 +356,8 @@ def _list_sorts(cost: bool) -> dict:
         "purity": name_of(Purity, "label", Product.purity_id),
         "section": name_of(ProductSection, "name", Product.section_id),
         "added_by_name": user_name_of(Product.created_by),
-        **({} if cost else {"purchase_value": None}),
+        # Without sale:view_cost a Piece item's cost never orders the list (it sorts as blank).
+        **({} if cost else {"purchase_value": None, "pcs_rate": _PCS_RATE_SHOWN}),
     }
 
 
@@ -372,7 +401,7 @@ async def list_inventory(
         "rfid_tag_number": Product.rfid_tag_number,
         "tray_no": Product.tray_no,
         "dealer": dealer_alias.name,
-        "total_amount": Product.total_amount,
+        "total_amount": Product.total_amount if cost else _TOTAL_SHOWN,
         "net_wt": Product.net_wt,
     }
     stmt = apply_list_query(
@@ -401,7 +430,8 @@ async def list_inventory(
                 func.coalesce(func.sum(Product.gross_wt), 0),
                 func.coalesce(func.sum(Product.net_wt), 0),
                 func.coalesce(func.sum(Product.pure_wt), 0),
-                func.coalesce(func.sum(Product.total_amount), 0),
+                # Without sale:view_cost the tagged Piece items' Total Amount (their cost) is left out.
+                func.coalesce(func.sum(Product.total_amount if cost else _TOTAL_SHOWN), 0),
             ).where(Product.id.in_(matching))
         )
     ).one()
@@ -432,6 +462,16 @@ async def create_product(
     """Direct (Non-Tag Entry) creation. Items received on a purchase must come in
     through receipt tagging, so a Receipt Number can't be typed in here — otherwise
     a piece could claim a receipt without counting towards its Tagged/Pending."""
+    product = await add_non_tag_product(session, data, actor_user_id, branch_id)
+    await session.commit()
+    return await get_product(session, product.id)
+
+
+async def add_non_tag_product(
+    session: AsyncSession, data: ProductCreate, actor_user_id: int, branch_id: int
+) -> Product:
+    """The Non-Tag Entry piece: every check, its Purchase Value, its Tag Number and its audit row, in the caller's
+    transaction (not committed). Used by Non-Tag Entry and by Add Sale (owner 2026-12-24)."""
     if (data.receipt_number or "").strip():
         raise ValidationError(
             "Purchase ID cannot be entered on a direct entry. Items received on a "
@@ -449,14 +489,27 @@ async def create_product(
     # taken from the client); Less Wt, Pcs Rate, Total Amount, Total P.MC, Floor, Weight Range
     # and Inward Type are no longer entered, so no hidden value is kept; one MC Type for the
     # purchase and the sale MC. H/M is no longer entered (owner 2026-12-12, decision G).
-    cost = charges.non_tag_cost(gross=data.gross_wt, purity=await _purity_value(session, data.purity_id),
-                                wastage=data.wastage, rate=data.purchase_rate, mc=data.mc,
-                                mc_type=data.mc_type, pcs=data.pcs)
-    data = data.model_copy(update={
-        "hm_charge": Decimal("0"), "hm_tax_pct": Decimal("0"), "less_wt": Decimal("0"),
-        "pcs_rate": Decimal("0"), "floor_id": None, "weight_range_id": None, "inward_type_id": None,
-        "sale_mc_type": data.mc_type, "net_mc": cost["mc_amount"], "total_amount": money(data.sale_price),
-    })
+    if data.transaction_type == charges.PIECE:
+        # Piece Rate (owner 2026-12-24), like a Piece item tagged from a purchase: no weight, purity, silver rate,
+        # wastage or MC. The typed totals are stored exactly; the Purchase Piece Price is derived for display.
+        cost = {"purchase_value": money(data.purchase_value)}
+        zero = Decimal("0")
+        data = data.model_copy(update={
+            "purity_id": None, "gross_wt": zero, "less_wt": zero, "purchase_rate": zero,
+            "mc": zero, "mc_type": "/pcs", "net_mc": zero, "wastage": zero, "wastage_type": "/pcs",
+            "sale_mc": zero, "sale_mc_type": "/pcs", "sale_wastage": zero, "sale_wastage_type": "/pcs",
+            "hm_charge": zero, "hm_tax_pct": zero, "floor_id": None, "weight_range_id": None, "inward_type_id": None,
+            "pcs_rate": charges.piece_rate_of(data.purchase_value, data.pcs), "total_amount": money(data.sale_price),
+        })
+    else:
+        cost = charges.non_tag_cost(gross=data.gross_wt, purity=await _purity_value(session, data.purity_id),
+                                    wastage=data.wastage, rate=data.purchase_rate, mc=data.mc,
+                                    mc_type=data.mc_type, pcs=data.pcs)
+        data = data.model_copy(update={
+            "hm_charge": Decimal("0"), "hm_tax_pct": Decimal("0"), "less_wt": Decimal("0"),
+            "pcs_rate": Decimal("0"), "floor_id": None, "weight_range_id": None, "inward_type_id": None,
+            "sale_mc_type": data.mc_type, "net_mc": cost["mc_amount"], "total_amount": money(data.sale_price),
+        })
     computed = await _compute(session, data)
     scalars = {f: getattr(data, f) for f in _SCALAR}
     # Issued last, after every check, in this transaction (a failure gives the number back).
@@ -469,6 +522,7 @@ async def create_product(
         updated_by=actor_user_id,
         avail_wt=computed["net_wt"],
         purchase_value=cost["purchase_value"],
+        transaction_type=data.transaction_type,
         specifications=[s.model_dump() for s in data.specifications],
         additional_charges=[_charge_json(c) for c in data.additional_charges],
         **scalars,
@@ -481,8 +535,7 @@ async def create_product(
         entity_type="product", entity_id=product.id,
         after={"tag": product.tag_number, "name": product.name},
     )
-    await session.commit()
-    return await get_product(session, product.id)
+    return product
 
 
 STATUS_IN_STOCK = "in_stock"

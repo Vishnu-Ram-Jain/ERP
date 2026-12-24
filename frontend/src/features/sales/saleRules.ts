@@ -54,6 +54,9 @@ export interface LinePrice {
   metal: number;           // paise
   mc: number;              // paise
   saleValue: number;       // paise
+  /** Owner 2026-12-24: the Sale MC kept on an edited calculated line (paise; a % in hundredths). */
+  saleMc?: number | null;
+  edited?: boolean;
 }
 
 export type Priced = { ok: true; price: LinePrice } | { ok: false; error: string };
@@ -82,6 +85,55 @@ export function priceLine(p: PieceLike, silverRate: string | null | undefined): 
     : p.mc_type === "%" ? divRound(metal * mcMilli, 100_000)
       : divRound(mcMilli * net, 10_000); // milli-Rs x mg = 10^-6 Rs.g; / 10^4 -> paise
   return { ok: true, price: { pricing: "calculated", lineRate, pricingPurity: points, wastageMg, metal, mc, saleValue: metal + mc } };
+}
+
+/** Owner 2026-12-24: this sale's Sale MC or Sale Value, edited (``field``; an empty value is no edit). */
+export interface PriceEdit { field: "mc" | "value"; value: string }
+
+/**
+ * Mirror of backend pricing.reprice (owner 2026-12-24), for that sale only. A calculated line keeps its metal value: a
+ * new Sale MC (its MC type, >= 0) gives Sale Value = metal + MC; a new Sale Value (>= metal) gives MC = Sale Value -
+ * metal, the Sale MC worked back (MC (/pcs), round2(MC / Net) (/gm), round2(MC x 100 / metal) (%)). A fixed line edits
+ * its Sale Value only (> 0).
+ */
+export function repriceLine(base: Priced, p: Pick<PieceLike, "tag_number" | "mc_type" | "net_wt">,
+  edit: PriceEdit | null | undefined): Priced {
+  if (!base.ok || !edit || String(edit.value ?? "").trim() === "") return base;
+  const v = paise(edit.value);
+  if (Number.isNaN(v)) return { ok: false, error: `${p.tag_number}: enter a valid amount.` };
+  const lp = base.price;
+  if (lp.pricing !== "calculated") {
+    if (edit.field === "mc") return { ok: false, error: `${p.tag_number}: it has a fixed Sale Value, so it has no making charge to edit. Edit its Sale Value.` };
+    if (!(v > 0)) return { ok: false, error: `${p.tag_number}: the Sale Value must be greater than 0.` };
+    return { ok: true, price: { ...lp, saleValue: v, edited: true } };
+  }
+  const net = mg(p.net_wt);
+  if (edit.field === "mc") {
+    if (v < 0) return { ok: false, error: `${p.tag_number}: the Sale MC cannot be negative.` };
+    const mc = p.mc_type === "/pcs" ? v : p.mc_type === "%" ? divRound(lp.metal * v, 10_000) : divRound(v * net, 1000);
+    return { ok: true, price: { ...lp, mc, saleValue: lp.metal + mc, saleMc: v, edited: true } };
+  }
+  if (v < lp.metal) {
+    return { ok: false, error: `${p.tag_number}: the Sale Value ${formatPaise(v)} is below its metal value ${formatPaise(lp.metal)}; the making charge cannot be negative.` };
+  }
+  const mc = v - lp.metal;
+  const saleMc = p.mc_type === "/pcs" ? mc : p.mc_type === "%" ? (lp.metal > 0 ? divRound(mc * 10_000, lp.metal) : 0)
+    : divRound(mc * 1000, net);
+  return { ok: true, price: { ...lp, mc, saleValue: v, saleMc, edited: true } };
+}
+
+/** The request fields of an edited line (none when not edited). */
+export function priceEditBody(edit: PriceEdit | null | undefined): { sale_mc?: string; sale_value?: string } {
+  if (!edit || String(edit.value ?? "").trim() === "") return {};
+  return edit.field === "mc" ? { sale_mc: edit.value.trim() } : { sale_value: edit.value.trim() };
+}
+
+/** Owner 2026-12-24 (D3): a Sale Value below the Purchase Value is allowed with a warning, shown only to those who see
+ *  the cost (``purchaseValue`` is sent only with sale:view_cost). */
+export function belowCost(saleValue: number, purchaseValue: string | null | undefined): boolean {
+  if (purchaseValue == null || String(purchaseValue).trim() === "") return false;
+  const pv = paise(purchaseValue);
+  return pv > 0 && saleValue < pv;
 }
 
 /** ERP-DEV-074 (mirror of backend pricing.allocate): a bill discount (paise) shared over the
@@ -406,4 +458,14 @@ export function invoiceRates(header: string | null, lines: readonly { serial: nu
     groups.set(key, [...(groups.get(key) ?? []), l.serial]);
   }
   return groups.size > 1 ? [...groups.entries()] : [];
+}
+
+/**
+ * Add Sale's Non-Tag Entry button (owner 2026-12-24): enabled only while Settings → Sales Configuration allows it and
+ * the user may create stock (the server checks both again, with sale:create). ``reason`` explains a disabled button.
+ */
+export function nonTagState(allowed: boolean, canCreateStock: boolean): { enabled: boolean; reason: string } {
+  if (!allowed) return { enabled: false, reason: "Switched off. It can be switched on in Settings → Sales Configuration." };
+  if (!canCreateStock) return { enabled: false, reason: "You do not have permission to add stock (inventory:create)." };
+  return { enabled: true, reason: "Add an item without a tag: it goes into stock with a new Tag Number and onto this bill." };
 }

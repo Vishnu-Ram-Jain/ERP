@@ -84,7 +84,9 @@ async def test_set_correct_no_whatsapp_and_remove_keep_the_whole_history(client,
 
     async with AsyncSessionLocal() as s:
         logs = list((await s.execute(select(AuditLog).where(AuditLog.entity_type == "customer_whatsapp_number",
-                                                            AuditLog.entity_id == c["id"]))).scalars())
+                                                            AuditLog.entity_id == c["id"])
+                                     # Deterministic: oldest first (PostgreSQL returns rows in no fixed order).
+                                     .order_by(AuditLog.id))).scalars())
     assert [a.action for a in logs] == ["whatsapp_number.set", "whatsapp_number.set", "whatsapp_number.no_whatsapp",
                                         "whatsapp_number.remove"]
     text = str([[a.before, a.after] for a in logs])

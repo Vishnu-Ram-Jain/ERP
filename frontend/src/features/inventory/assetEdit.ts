@@ -9,6 +9,9 @@
  *  * Sale Rate (weight piece / direct entry; 0 = priced at sale) or Sale Piece Price
  *    (Piece-line piece; required, > 0) is editable.
  *  * A Piece-Rate piece has no weight, purity or making charges.
+ *  * A Piece Rate Non-Tag Entry ("direct_piece", owner 2026-12-24) edits its Pcs, Purchase Value (with
+ *    sale:view_cost) and Sale Value, each the total of the entry; its Purchase Piece Price and Total
+ *    Amount are recalculated.
  *  * Only the fields that changed are sent, with the reason.
  */
 
@@ -27,12 +30,17 @@ export interface EditableAsset {
   additional_charges: { charge_type: string; units: string; pieces: number | string; value: number | string }[];
 }
 
-export type AssetKind = "direct" | "piece" | "weight";
+export type AssetKind = "direct" | "direct_piece" | "piece" | "weight";
+
+/** A piece priced by the piece (no weight, purity or making charges): a Piece line's, or a Piece Rate Non-Tag Entry. */
+export const byPiece = (kind: AssetKind) => kind === "piece" || kind === "direct_piece";
 
 /** direct = Non-Tag Entry (no purchase); piece = Piece line; weight = gm / legacy line. A piece acquired
  *  directly for a Product Order is edited like one from a purchase (backend editing.kind_of). */
 export function assetKind(p: Pick<EditableAsset, "purchase_item_id" | "order_item_id" | "transaction_type">): AssetKind {
-  if ((p.purchase_item_id === null || p.purchase_item_id === undefined) && !p.order_item_id) return "direct";
+  if ((p.purchase_item_id === null || p.purchase_item_id === undefined) && !p.order_item_id) {
+    return p.transaction_type === "piece" ? "direct_piece" : "direct";
+  }
   return p.transaction_type === "piece" ? "piece" : "weight";
 }
 
@@ -47,11 +55,17 @@ const FROM_PURCHASE = ["product_type_id", "purchase_order_number", "purchase_rat
 const NO_WEIGHT = ["purity_id", "gross_wt", "mc", "mc_type", "sale_mc", "sale_mc_type", "wastage", "wastage_type",
   "sale_wastage", "sale_wastage_type"];
 
-/** Form fields shown disabled for this kind of asset. */
-export function lockedFields(kind: AssetKind): Set<string> {
+// A Piece Rate Non-Tag Entry: not used, or derived (Purchase Piece Price = Purchase Value / Pcs; Total Amount = Sale Value).
+const DIRECT_PIECE = ["purchase_rate", "less_wt", "net_mc", "pcs_rate", "total_amount"];
+
+/** Form fields shown disabled for this kind of asset. The Purchase Value is typed only on a Piece Rate
+ *  Non-Tag Entry, by a holder of sale:view_cost (``cost``). */
+export function lockedFields(kind: AssetKind, cost = true): Set<string> {
   const s = new Set(ALWAYS_LOCKED);
-  if (kind !== "direct") FROM_PURCHASE.forEach((f) => s.add(f));
-  if (kind === "piece") NO_WEIGHT.forEach((f) => s.add(f));
+  if (kind !== "direct" && kind !== "direct_piece") FROM_PURCHASE.forEach((f) => s.add(f));
+  if (byPiece(kind)) NO_WEIGHT.forEach((f) => s.add(f));
+  if (kind === "direct_piece") DIRECT_PIECE.forEach((f) => s.add(f));
+  if (kind !== "direct_piece" || !cost) s.add("purchase_value");
   return s;
 }
 
@@ -61,7 +75,7 @@ export const mcTypesFor = (kind: AssetKind) => (kind === "direct" ? ["/gm", "%",
 const IDS = ["product_type_id", "category_id", "subcategory_id", "purity_id", "section_id",
   "weight_range_id", "inward_type_id", "order_type_id", "product_label_id"] as const;
 // H/M Charge and H/M Tax are no longer entered or edited (owner 2026-12-12, decision G).
-const NUMBERS = ["pcs", "pcs_rate", "purchase_rate", "sale_price", "gross_wt", "less_wt", "net_mc", "mc", "sale_mc", "wastage",
+const NUMBERS = ["pcs", "pcs_rate", "purchase_rate", "sale_price", "purchase_value", "gross_wt", "less_wt", "net_mc", "mc", "sale_mc", "wastage",
   "sale_wastage", "total_amount", "stone_pcs", "stone_wt", "stone_cost"] as const;
 const TEXTS = ["name", "purchase_order_number", "rfid_tag_number", "tray_no", "huid", "product_video", "mc_type", "wastage_type",
   "sale_mc_type", "sale_wastage_type"] as const;
@@ -82,6 +96,8 @@ export function formValues(p: EditableAsset): Record<string, unknown> {
     ...Object.fromEntries(NUMBERS.map((f) => [f, Number((p as unknown as Record<string, unknown>)[f] ?? 0)])),
     // A Piece-line piece tagged before Stage 2 has no Sale Piece Price yet: shown empty.
     sale_price: (p as { sale_price?: string | null }).sale_price == null ? null : Number((p as { sale_price?: string | null }).sale_price),
+    // Not sent to users without sale:view_cost: shown empty, never taken as 0.
+    purchase_value: (p as { purchase_value?: string | null }).purchase_value == null ? null : Number((p as { purchase_value?: string | null }).purchase_value),
     ...Object.fromEntries(TEXTS.map((f) => [f, String((p as unknown as Record<string, unknown>)[f] ?? "")])),
     ...Object.fromEntries(FLAGS.map((f) => [f, Boolean((p as unknown as Record<string, unknown>)[f])])),
     specifications: (p.specifications ?? []).map((s) => ({ name: s.name, value: s.value })),
@@ -100,8 +116,9 @@ function norm(field: string, v: unknown): unknown {
 }
 
 /** The changed, editable fields as the API expects them (numbers as strings). */
-export function editPayload(kind: AssetKind, values: Record<string, unknown>, original: Record<string, unknown>): Record<string, unknown> {
-  const locked = lockedFields(kind);
+export function editPayload(kind: AssetKind, values: Record<string, unknown>, original: Record<string, unknown>,
+  cost = true): Record<string, unknown> {
+  const locked = lockedFields(kind, cost);
   const out: Record<string, unknown> = {};
   for (const f of FORM_FIELDS) {
     if (locked.has(f) || !(f in values)) continue;
@@ -117,10 +134,14 @@ export function editPayload(kind: AssetKind, values: Record<string, unknown>, or
 /** The selling price's label for this kind of asset. */
 export const salePriceLabel = (kind: AssetKind) => (kind === "piece" ? "Sale Piece Price" : "Sale Value");
 
-/** A Piece-line piece needs a Sale Piece Price > 0; elsewhere a Sale Rate >= 0 (0 = priced at sale). */
+/** A Piece-line piece needs a Sale Piece Price > 0, a Piece Rate Non-Tag Entry a Sale Value > 0; elsewhere a
+ *  Sale Rate >= 0 (0 = priced at sale). */
 export function salePriceProblem(kind: AssetKind, v: unknown): string | null {
   const n = blank(v) ? null : Number(v);
   if (kind === "piece") return n !== null && n > 0 ? null : "Sale Piece Price must be greater than 0.";
+  if (kind === "direct_piece") {
+    return n !== null && n > 0 ? null : "Sale Value is required and must be greater than 0 (the total of the entry).";
+  }
   if (n === null) return "Enter a Sale Value (0 = priced at sale).";
   return n >= 0 ? null : "Sale Value cannot be negative.";
 }

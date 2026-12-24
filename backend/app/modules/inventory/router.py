@@ -187,8 +187,9 @@ async def update_product(
     """Edit an asset that is in stock (ERP-DEV-033): only the fields sent change; a reason
     is required. Tag Number, Purchase ID, purchase line, Dealer, status and creation
     details never change. Recorded in the asset's Change History."""
-    p = await editing.edit_product(session, product_id, body, user.id)
-    return service.strip_cost(await service.build_detail(session, p), set(user.effective_permission_codes))
+    codes = set(user.effective_permission_codes)
+    p = await editing.edit_product(session, product_id, body, user.id, can_view_cost=service.can_view_cost(codes))
+    return service.strip_cost(await service.build_detail(session, p), codes)
 
 
 @router.get("/{product_id}/history", response_model=list[AssetHistoryEntry])
@@ -200,9 +201,8 @@ async def product_history(
     """Change History of an asset: its audit entries, oldest first. Purchase Value figures
     are left out for users without sale:view_cost."""
     entries = await editing.history(session, product_id)
-    if not service.can_view_cost(set(user.effective_permission_codes)):
-        entries = [editing.without_cost(e) for e in entries if e.action not in editing.COST_ONLY_ACTIONS]
-    return entries
+    product = await service.get_product(session, product_id, include_voided=True)
+    return editing.history_for(entries, product, service.can_view_cost(set(user.effective_permission_codes)))
 
 
 @router.delete("/{product_id}", status_code=204)
