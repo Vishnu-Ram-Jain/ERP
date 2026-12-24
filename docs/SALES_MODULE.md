@@ -201,15 +201,51 @@ Customer balance: −77.80 before; after, +226.90 (refund the 200) or +426.90 (k
 * Amounts and seller details come from the bill's own copies; layout, columns and sections from the current
   settings. A cancelled bill prints with a CANCELLED mark; an edited bill prints its remaining items and
   "Revised on <date>" (§5.1).
-* **Bill Print Configuration** (Settings menu, `print_settings:manage`): seller details, title, A4 or A5 (always **portrait**, owner 2026-12-12; the preview has the page's shape), header,
-  terms, footer, signature label, logo; column order, headings and visibility (Description, HSN, Net Wt and
-  Amount cannot be hidden; cost columns do not exist); sections. Saves are versioned (409 on a stale save).
+* **Bill Print Configuration** (Settings menu, `print_settings:manage`): seller details, title, **A4 portrait only**
+  (owner 2026-12-24: every document is A4 except Tag Printing; a stored "A5" reads as A4), header, terms, footer,
+  signature label, logo; column order, headings and visibility (Description, HSN, Net Wt and Amount cannot be
+  hidden; cost columns do not exist; an optional Qty column); sections. Saves are versioned (409 on a stale save).
+* **Invoice formats** (owner 2026-12-24; presentation only, the same saved figures in the existing order): the Print
+  page has **Print Invoice** and **Digital Copy (PDF)** (`?copy=digital`, saved with the browser's Save as PDF). One
+  component, `InvoiceSheet`, draws three modes (`invoiceFormat.ts`, tested in `tests/invoiceFormat.test.ts`):
+  * *Letterhead* (default, A. Physical print): for the pre-printed A4 sheet. Top 45 mm and bottom 30 mm left free
+    (0–120 / 0–100 mm), left and right 12 mm (5–40 mm), on every page. No logo, seller heading, watermark, contact
+    footer or Terms; the GSTIN prints. The screen shows the reserved bands; they never print.
+  * *Plain paper* (letterhead off): the shop's logo, name, address and header text, and the Terms on a page of their
+    own after the invoice.
+  * *Digital* (B. Digital branding, C. Contact): gold heading (an uploaded heading image, else "SREE MAYURI /
+    SILVER JEWELLERY / “Silver That Speaks”"), a pale watermark on every page (an uploaded watermark image, else
+    the shop logo; opacity 3–40 %), the contact footer on every page, and the Terms on a page of their own. The
+    Terms printed are always the current ones; the page carries no "as of" note (owner 2026-12-24).
+  * Every mode: TAX INVOICE with a description from the bill (Sales and Purchase when old silver was taken; Repair
+    Service), customer left and invoice no / date and saved time / GSTIN right, repeated table headings, rows and
+    the totals block not split, "Page x of y", salesman / customer / "For <seller>" signatures, Place of Supply
+    from the bill's supply kind and customer state, and the certification line.
+  * Spacing, the same in every mode (`GAP_LINES`): one empty line above TAX INVOICE, two below it, two between the
+    customer / invoice details and the items, two between the items and "Old silver received".
+  * The closing block (amount in words, payments, totals, footer message, signatures, Place of Supply) ends at the
+    bottom of the last invoice page, just above the reserved footer. It is never split: when it does not fit under the
+    items it moves to the next page. `invoicePaging.ts` counts the pages and anchors it (again just before printing);
+    its height stays reserved in the flow, so it cannot cover an item.
+  * **Show Silver Rate on Invoices** (Sections, key `silver_rate`, owner 2026-12-24; on by default): prints the day's
+    rate under the invoice details, always one line: the bill's own saved rate (`silverRateLine`, §7.1 072). Off: the line goes, with
+    no gap, in every mode, the previews and WhatsApp. The old silver Rate column always prints; the item Rate column
+    keeps its own column setting. **Show Silver Rate on Savings Scheme Prints** (`scheme_silver_rate`) is separate:
+    [SAVINGS_SCHEME.md](SAVINGS_SCHEME.md). Print pages re-read their data when opened and on returning to the tab
+    (`FRESH_PRINT`), so a print follows the last saved settings.
+  * D. Terms: never filled in by the server. When empty, "Use the letterhead's Terms" puts the 7 standard terms
+    (`catalog.STANDARD_TERMS`) in the form; they take effect only when saved (audited like any save). Numbered
+    lines are headings, "•" lines bullets.
+  * The heading and watermark images (`POST|GET|DELETE /print-settings/sale_invoice/artwork/{heading|watermark}`,
+    manage to change, read to view) are stored with the safe image upload; their storage keys live in the settings
+    JSON under `assets`, are never sent to or accepted from a client, and are kept by every save. No migration and
+    no new permission.
 * **Decision 9 (open):** before production use the accountant must confirm the mandatory customer invoice fields,
   the treatment of revised issued tax invoices, GST credit-note requirements, and the treatment of cancelled invoices
   and their financial adjustments. The "Revised on" invoice is not a confirmation of statutory compliance.
 * **WhatsApp** (ERP-DEV-097, owner approval 2026-12-23): the saved bill shows Send to WhatsApp after Print, and Add Sale
   opens a saved bill with `?whatsapp=1` (the send dialog, when it can be sent). Nothing else in Sales changes; the
-  invoice PDF is the same `InvoiceDocument` ([WHATSAPP_MODULE.md](WHATSAPP_MODULE.md) §9–§10c).
+  invoice PDF is the same `InvoiceSheet` ([WHATSAPP_MODULE.md](WHATSAPP_MODULE.md) §9–§10c).
 
 ## 7. Endpoints
 
@@ -246,8 +282,8 @@ No permission was added in Stages 4–5.
   existing lines and the header rate do not change; the bill's saved GST rates apply; a Bill % is reapplied, a Final
   Amount must be entered again; on a line-discount bill each new line carries a line discount. The extra amount is
   outstanding; the ledger is reversed and reposted once; the pieces move `in_stock → sold` under the purchase and bill
-  locks. The preview returns `added`, `silver_rate` and every line after the edit (`lines`). Invoice: one
-  "Silver rate (items n, m): ₹…/g" line per rate other than the header's.
+  locks. The preview returns `added`, `silver_rate` and every line after the edit (`lines`). Invoice: only
+  the bill's own rate is printed (072).
 * **Own-product exchange** (075): `GET /sales/own-product?tag=` finds the piece's latest active, delivered sale line
   (404 unknown tag; 409 with the reason: in stock, already taken back, bill not active, not delivered, Net Wt 0). An
   exchange row `{own_product: true, tag_number, purity_pct}`: value = round2(V × purity / 100) where V = the line's
@@ -259,9 +295,9 @@ No permission was added in Stages 4–5.
   while the piece is in stock (back to `sold`, row cancelled). Restocked rows are not unprocessed old silver on the
   dashboard; the Exchange card reports them apart ("Our products taken back", count and value), so old-silver value +
   own products = applied to bills + excess. Sold Items keeps the original sale, marked "Taken back"; a resale adds its own row.
-* **Invoice** (072): "Silver rate: ₹…/g" (no "(99.9)"). A revised bill whose calculated items use more than one rate
-  (070) prints one line per rate naming its items, e.g. "Silver rate (items 1, 2): ₹156.50/g" and "Silver rate (item 3):
-  ₹160.00/g" (fixed-price items have none); each line keeps its own saved rate and purity points (`invoiceRates`). **Save message** (071): "The pieces are marked sold. A saved
+* **Invoice** (072): "Silver rate: ₹…/g" (no "(99.9)"), always one: the rate saved on the bill when it was made (owner
+  2026-12-24, superseding one line per rate on a revised bill). An item added by a later edit keeps its own saved rate
+  and purity points, shown on the staff screens and not on the invoice. **Save message** (071): "The pieces are marked sold. A saved
   bill can be edited or cancelled from the Sales list."
 
 ## 7.2 Repair bills (ERP-DEV-095, owner 2026-12-22)
