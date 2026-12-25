@@ -27,7 +27,7 @@ import { useCreateCustomer, useCustomer, useMobileCheck, useUpdateCustomer } fro
 import { isCheckableMobile, mobileTakenMessage } from "./mobile";
 import { notSavedMessage, useWhatsAppCapture } from "@/features/whatsapp/WhatsAppCapture";
 import { useDebouncedValue } from "@/core/useDebouncedValue";
-import { isValidGstin, normaliseGstin } from "@/features/sales/saleRules";
+import { GstFields, gstPayload } from "@/components/GstFields";
 
 const { Title } = Typography;
 
@@ -100,6 +100,7 @@ export function CustomerFormPage() {
     }
     const payload = {
       ...values,
+      ...gstPayload(values),
       dob: values.dob ? dayjs(values.dob as dayjs.Dayjs).format("YYYY-MM-DD") : null,
       anniversary_date: values.anniversary_date
         ? dayjs(values.anniversary_date as dayjs.Dayjs).format("YYYY-MM-DD")
@@ -210,19 +211,7 @@ export function CustomerFormPage() {
                 <Input />
               </Form.Item>
             </Col>
-            <Col xs={24} md={6}>
-              <Form.Item
-                name="gstin"
-                label="GSTIN"
-                normalize={(v: string) => normaliseGstin(v ?? "")}
-                rules={[{
-                  validator: (_r, v: string) => (!v || isValidGstin(v) ? Promise.resolve()
-                    : Promise.reject(new Error("Enter a valid 15-character GSTIN, e.g. 36ABCDE1234F1Z5"))),
-                }]}
-              >
-                <Input placeholder="Optional (B2B bills)" maxLength={15} />
-              </Form.Item>
-            </Col>
+            <GstFields gstinField="gstin" stored={customer?.gstin} md={6} note="For B2B bills" />
             <Col xs={24} md={8}>
               <Form.Item name="city" label="City">
                 <Input />

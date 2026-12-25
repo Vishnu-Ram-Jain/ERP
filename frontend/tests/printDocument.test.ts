@@ -6,7 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { alignOf, exportDoc, formatCell, printedAt, reportHtml, shopHeadHtml } from "../src/core/printDocument.ts";
 
-const SHOP = { name: "Silver House", address: "Manikonda\nHyderabad", gstin: "36ABCDE1234F1Z5" };
+const SHOP = { name: "Silver House", address: "Manikonda\nHyderabad", gstin: "36ABCDE1234F1Z1" };
 
 test("cells print like the Excel cells: money 2 dp, weights 3 dp, dates dd-mm-yyyy", () => {
   assert.equal(formatCell("money", "18954"), "18,954.00");
@@ -27,7 +27,7 @@ test("the document carries the shop header, title, period and every row, escaped
       { title: "Amount", kind: "money", value: (r: { no: string; amt: string }) => r.amt }],
     [{ no: "EXP-1", amt: "100" }, { no: "<script>", amt: "2.5" }]);
   const html = reportHtml(doc, SHOP, "20-12-2026 09:05");
-  for (const part of ["Silver House", "Manikonda\nHyderabad", "GSTIN: <b>36ABCDE1234F1Z5</b>", "<title>Expenses</title>",
+  for (const part of ["Silver House", "Manikonda\nHyderabad", "GSTIN: <b>36ABCDE1234F1Z1</b>", "<title>Expenses</title>",
     "Period 01-12-2026 to 20-12-2026", "Printed 20-12-2026 09:05", "EXP-1", "100.00", "2 rows", "counter(page)"]) {
     assert.ok(html.includes(part), part);
   }

@@ -15,6 +15,7 @@ import {
 import { EditOutlined, ShopOutlined } from "@ant-design/icons";
 import dayjs from "dayjs";
 import { useAuth } from "@/core/auth";
+import { REG_TYPE_LABEL } from "@/core/gstin";
 import { BRAND } from "@/theme";
 import { useDealer } from "./api";
 import { balanceColor, balanceText } from "./balance";
@@ -60,6 +61,8 @@ export function DealerProfilePage() {
         {dl.proof_type ? `${dl.proof_type.label}: ${dl.id_proof_number}` : dl.id_proof_number || "—"}
       </Descriptions.Item>
       <Descriptions.Item label="GSTIN">{dl.gstin_number || "—"}</Descriptions.Item>
+      <Descriptions.Item label="GST Registration Type">{REG_TYPE_LABEL[dl.gst_reg_type ?? ""] ?? "—"}</Descriptions.Item>
+      {dl.gst_missing.length > 0 && <Descriptions.Item label="GST Details Missing"><Typography.Text type="warning">{dl.gst_missing.join(", ")}</Typography.Text></Descriptions.Item>}
       <Descriptions.Item label="Bill Adjust Type">{dl.bill_adjust_type?.label ?? "—"}</Descriptions.Item>
       <Descriptions.Item label="Description">{dl.description || "—"}</Descriptions.Item>
     </Descriptions>

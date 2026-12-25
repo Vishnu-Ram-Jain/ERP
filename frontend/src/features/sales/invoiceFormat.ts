@@ -70,6 +70,14 @@ export function placeOfSupply(inv: Invoice): string {
   return inv.buyer.state ? `${inv.buyer.state} (${kind})` : kind;
 }
 
+/** The registered trade name and address, printed beside the GSTIN on every copy: the heading (artwork, pre-printed paper
+ *  or the plain copy's shop name) stays the shop's brand (owner 2026-12-25). Null on a bill saved before the shop's
+ *  registration was entered: it prints as it always did. */
+export function registeredSeller(seller: Invoice["seller"]): { name: string; address: string } | null {
+  if (!seller.trade_name) return null;
+  return { name: seller.trade_name, address: (seller.registered_address ?? "").split(/\s*\n\s*/).filter(Boolean).join(", ") };
+}
+
 /** The day's silver rate as printed: always one, the rate saved on the bill when it was made (owner 2026-12-24). Items
  *  added by a later edit keep their own saved rate, which is not printed here. Null when the shop switched it off (Bill
  *  Print Configuration) or the bill used no rate. */

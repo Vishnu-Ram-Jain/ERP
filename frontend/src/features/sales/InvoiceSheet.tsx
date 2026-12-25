@@ -3,7 +3,8 @@ import dayjs from "dayjs";
 import type { Invoice, PrintSettings } from "./invoiceTypes.ts";
 import { CELL, m, NUMERIC, repairCell, totalRows, w3 } from "./invoiceParts";
 import {
-  DIGITAL, documentDescription, gapPt, pageBodyMm, parseTerms, placeOfSupply, silverRateLine, type SheetMode,
+  DIGITAL, documentDescription, gapPt, pageBodyMm, parseTerms, placeOfSupply, registeredSeller, silverRateLine,
+  type SheetMode,
 } from "./invoiceFormat";
 import { fitClosing } from "./invoicePaging";
 import { amountInWords, paise } from "./saleRules";
@@ -61,7 +62,8 @@ export function InvoiceSheet({ invoice: inv, settings, mode, images = {}, coupon
   const dig = settings.digital;
   const contact = settings.contact;
   const digital = mode === "digital";
-  const seller = preview ? { name: g.company_name, address: g.address, gstin: g.gstin } : inv.seller;
+  const seller: Invoice["seller"] = preview ? { name: g.company_name, address: g.address, gstin: g.gstin } : inv.seller;
+  const registered = registeredSeller(seller);
   const cancelled = inv.status === "cancelled";
   const cols = settings.columns.filter((c) => c.visible);
   const hasDescription = cols.some((c) => c.key === "description");
@@ -113,6 +115,7 @@ export function InvoiceSheet({ invoice: inv, settings, mode, images = {}, coupon
           <div><b>INVOICE NO: {inv.bill_no}</b></div>
           <div><b>DATE: {dayjs(inv.bill_date).format("DD-MM-YYYY")}{inv.bill_time ? ` / ${inv.bill_time}` : ""}</b></div>
           {seller.gstin && <div><b>GSTIN: {seller.gstin}</b></div>}
+          {registered && <div style={{ fontSize: "8pt", maxWidth: "78mm", marginLeft: "auto" }}><b>{registered.name}</b>, {registered.address}</div>}
           {inv.order_no && <div>Order No: <b>{inv.order_no}</b></div>}
           {inv.due_date && Number(inv.amount_due) > 0 && <div>Due Date: <b>{dayjs(inv.due_date).format("DD-MM-YYYY")}</b></div>}
           {!cancelled && inv.revised_on && <div style={{ fontWeight: 700 }}>Revised on {dayjs(inv.revised_on).format("DD-MM-YYYY")}</div>}
@@ -178,7 +181,7 @@ export function InvoiceSheet({ invoice: inv, settings, mode, images = {}, coupon
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", gap: "6mm", fontSize: "9pt" }}>
               <div>SALESMAN SIGN{inv.employee_name ? <> : <b>{inv.employee_name}</b></> : ""}</div>
               <div>CUSTOMER SIGN</div>
-              <div style={{ textAlign: "right" }}>For <b>{seller.name || "—"}</b>{g.signature_label ? <div style={{ fontSize: "8pt", color: "#4b5563" }}>{g.signature_label}</div> : null}</div>
+              <div style={{ textAlign: "right" }}>For <b>{seller.trade_name || seller.name || "—"}</b>{g.signature_label ? <div style={{ fontSize: "8pt", color: "#4b5563" }}>{g.signature_label}</div> : null}</div>
             </div>
           )}
           <div style={{ borderTop: "1pt solid #374151", marginTop: "2mm", paddingTop: "1.5mm", display: "flex", justifyContent: "space-between", gap: "6mm", fontSize: "8pt" }}>

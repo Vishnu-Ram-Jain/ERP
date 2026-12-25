@@ -20,6 +20,7 @@ import {
 import { SaveOutlined, SearchOutlined } from "@ant-design/icons";
 import dayjs from "dayjs";
 import { api, errorMessage } from "@/core/api";
+import { GstFields, gstPayload } from "@/components/GstFields";
 import { LookupSelect } from "@/components/LookupSelect";
 import { LOOKUP } from "@/features/lookups/api";
 import { useProductTypeOptions } from "@/features/products/api";
@@ -97,6 +98,7 @@ export function DealerFormPage() {
 
     const payload: Record<string, unknown> = {
       ...values,
+      ...gstPayload(values),
       enroll_date: values.enroll_date ? dayjs(values.enroll_date as dayjs.Dayjs).format("YYYY-MM-DD") : null,
       credit_value: valType === "credit" ? valAmt : 0,
       debit_value: valType === "debit" ? valAmt : 0,
@@ -199,7 +201,7 @@ export function DealerFormPage() {
           <Row gutter={16}>
             <Col xs={24} md={6}><Form.Item name="proof_type_id" label="ID Proof Type"><LookupSelect category={LOOKUP.proofType} placeholder="Proof type" /></Form.Item></Col>
             <Col xs={24} md={6}><Form.Item name="id_proof_number" label="ID Proof Number"><Input placeholder="e.g. MH1420110062821" /></Form.Item></Col>
-            <Col xs={24} md={6}><Form.Item name="gstin_number" label="GSTIN Number"><Input /></Form.Item></Col>
+            <GstFields gstinField="gstin_number" stored={dealer?.gstin_number} md={6} />
             <Col xs={24} md={6}><Form.Item name="bill_adjust_type_id" label="Bill Adjust Type"><LookupSelect category={LOOKUP.billAdjustType} placeholder="Bill adjust type" /></Form.Item></Col>
           </Row>
         </Card>

@@ -78,7 +78,7 @@ export function BillPrintSettingsPage() {
             <Alert type="info" showIcon style={{ marginBottom: 8 }} message="Seller name, address and GSTIN are copied onto each new bill when it is saved; changing them here does not change bills already saved." />
             <L>Company name</L><Input value={s.general.company_name} maxLength={120} onChange={(e) => set("general", "company_name", e.target.value)} />
             <L>Address</L><Input.TextArea rows={2} value={s.general.address} maxLength={400} onChange={(e) => set("general", "address", e.target.value)} />
-            <L>GSTIN</L><Input value={s.general.gstin} maxLength={15} status={gstinBad ? "error" : undefined} onChange={(e) => set("general", "gstin", normaliseGstin(e.target.value))} />
+            <L>GSTIN{data.gstin_from_registration ? " (from Settings → GST)" : ""}</L><Input value={s.general.gstin} maxLength={15} disabled={data.gstin_from_registration} status={gstinBad ? "error" : undefined} onChange={(e) => set("general", "gstin", normaliseGstin(e.target.value))} />
             <L>Invoice title</L><Input value={s.general.invoice_title} maxLength={60} onChange={(e) => set("general", "invoice_title", e.target.value)} />
             <L>Signature label (under "For {s.general.company_name || "the shop"}")</L><Input value={s.general.signature_label} maxLength={60} onChange={(e) => set("general", "signature_label", e.target.value)} />
             <L>Footer message</L><Input value={s.general.footer_message} maxLength={200} onChange={(e) => set("general", "footer_message", e.target.value)} />

@@ -15,6 +15,7 @@ import {
 import { EditOutlined, UserOutlined } from "@ant-design/icons";
 import dayjs from "dayjs";
 import { useAuth } from "@/core/auth";
+import { REG_TYPE_LABEL } from "@/core/gstin";
 import { BRAND } from "@/theme";
 import { useCustomer } from "./api";
 import { CustomerOrdersTab } from "@/features/orders/CustomerOrdersTab";
@@ -58,6 +59,7 @@ export function CustomerProfilePage() {
       <Descriptions.Item label="Address" span={2}>{c.address || "—"}</Descriptions.Item>
       <Descriptions.Item label="Pincode">{c.pincode || "—"}</Descriptions.Item>
       <Descriptions.Item label="GSTIN">{c.gstin || "—"}</Descriptions.Item>
+      <Descriptions.Item label="GST Registration Type">{REG_TYPE_LABEL[c.gst_reg_type ?? ""] ?? "—"}</Descriptions.Item>
       <Descriptions.Item label="City / State / District">
         {[c.city, c.state, c.district].filter(Boolean).join(", ") || "—"}
       </Descriptions.Item>

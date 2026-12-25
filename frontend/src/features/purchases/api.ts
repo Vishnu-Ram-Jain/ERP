@@ -164,6 +164,23 @@ export interface PurchaseDetail extends Purchase {
   tax_detail_sgst_id: number | null;
   tax_detail_sgst: LabelRef | null;
   tax_lines: TaxLine[];
+  /** GST Phase 1A: what the purchase keeps for itself (rates and parts: null = split not available). */
+  supplier_invoice_date: string | null;
+  supplier_gstin: string;
+  supplier_state_code: string;
+  supplier_reg_type: string;
+  cgst_rate: string | null;
+  sgst_rate: string | null;
+  igst_rate: string | null;
+  cgst: string | null;
+  sgst: string | null;
+  igst: string | null;
+  tax_source: string;
+  gst_warning: string;
+  /** No rate was kept: an amendment must choose the tax again. */
+  tax_choice_needed: boolean;
+  /** Why an imported purchase cannot be amended or cancelled. */
+  import_blocked: string;
   metal_value: string;
   other_charges: string;
   gross_value: string;

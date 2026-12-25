@@ -44,7 +44,7 @@ test("opening, lines, totals, closing and grand totals are laid out as in the ex
 });
 
 test("the printed Ledger Account carries the shop, the dealer, the period and the balanced totals", () => {
-  const html = statementHtml(ST, { name: "Shop & Co", address: "Manikonda", gstin: "36ABCDE1234F1Z5" }, "20-12-2026 10:00");
+  const html = statementHtml(ST, { name: "Shop & Co", address: "Manikonda", gstin: "36ABCDE1234F1Z1" }, "20-12-2026 10:00");
   for (const part of ["Shop &amp; Co", "Sree Mayuri Jewellery", "Ledger Account", "Lic Colony", "01-04-2025 to 10-03-2026",
     "Opening Balance", "Closing Balance", "27,97,901.00", "13,85,379.00", "7,01,770.00", "KJ2526-0054"]) {
     assert.ok(html.includes(part), part);

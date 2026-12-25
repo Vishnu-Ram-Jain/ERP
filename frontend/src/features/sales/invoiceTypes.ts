@@ -28,6 +28,8 @@ export interface PrintSettingsOut {
   document_type: string;
   version: number;
   has_logo: boolean;
+  /** The GSTIN is the one of the shop's GST registration (Settings → GST). */
+  gstin_from_registration: boolean;
   settings: PrintSettings;
   defaults: PrintSettings;
   catalogue: { key: string; heading: string; visible: boolean; mandatory: boolean }[];
@@ -49,7 +51,7 @@ export interface Invoice {
   party_type: string;
   b2b: boolean;
   supply: string;
-  seller: { name: string; address: string; gstin: string };
+  seller: { name: string; address: string; gstin: string; state_code?: string; trade_name?: string; registered_address?: string };
   buyer: { name: string; code: string; mobile: string; address: string; state: string; gstin: string };
   employee_name?: string;
   silver_rate: string | null;
@@ -92,6 +94,8 @@ export interface Invoice {
   /** A Repair order's bill: the Amount Charged (taxable), and what was repaired. It has no lines. */
   repair_charge?: string | null;
   repair_summary?: string;
+  /** The service (SAC) code of the repair charge. */
+  repair_code?: string;
 }
 
 export interface PrintableInvoice {

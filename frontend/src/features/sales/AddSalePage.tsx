@@ -8,6 +8,7 @@ import { DeleteOutlined, PlusOutlined, PrinterOutlined, SaveOutlined, ScanOutlin
 import dayjs from "dayjs";
 import { useAuth } from "@/core/auth";
 import { errorMessage } from "@/core/api";
+import { gstinProblem } from "@/core/gstin";
 import { CustomerPicker, NewCustomerModal, type Party } from "@/features/customers/CustomerPicker";
 import { useDealerPicker } from "@/features/dealerTransactions/api";
 import { useCreateCouponBill } from "@/features/coupons/api";
@@ -25,7 +26,7 @@ import { useCategoryOptions, useSubcategoryOptions } from "@/features/products/a
 import { fetchOwnProduct, fetchSellable, useCreateSale, useCustomerBalance, useSaleContext, useSalesConfig, type OwnProduct, type SellablePiece } from "./api";
 import { InventoryFormPage } from "@/features/inventory/InventoryFormPage";
 import {
-  allocate, ownExchangeRow, CUSTOMER_BALANCE, MONEY_MODES, defaultExchangeRate, exchangeRow, formatMg, formatPaise, isValidGstin, lineDiscount,
+  allocate, ownExchangeRow, CUSTOMER_BALANCE, MONEY_MODES, defaultExchangeRate, exchangeRow, formatMg, formatPaise, lineDiscount,
   belowCost, markup, nonTagState, normaliseGstin, paise, priceEditBody, repriceLine, type PriceEdit, paymentProblems, PAYOUT_MODES, defaultDueDate, dueDateProblem, paymentStatus, priceLine, totals, type DiscountMode, type PaymentRow,
   type Supply,
 } from "./saleRules";
@@ -262,7 +263,8 @@ export function AddSalePage() {
     if (chitAmountIssue) return chitAmountIssue;
     if (chit && chitQuote.isError) return errorMessage(chitQuote.error);
     if (chitStale) return "The savings scheme figures are being updated. Try again in a moment.";
-    if (b2b && !isValidGstin(buyerGstin)) return "A B2B bill needs the buyer's valid 15-character GSTIN.";
+    if (b2b && !buyerGstin) return "A B2B bill needs the buyer's GSTIN.";
+    if (b2b && gstinProblem(buyerGstin, customer?.gstin)) return `Buyer GSTIN: ${gstinProblem(buyerGstin, customer?.gstin)}.`;
     if (payProblems.length) return payProblems[0];
     if (advance.excess > 0) {
       if (!advanceExcess) return "Choose what happens to the advance left over.";
@@ -512,7 +514,7 @@ export function AddSalePage() {
             <Space>
               <Checkbox checked={b2b} onChange={(e) => setB2b(e.target.checked)}>B2B (buyer's GSTIN on the bill)</Checkbox>
               {b2b && <Input style={{ width: 200 }} placeholder="Buyer GSTIN" value={buyerGstin} maxLength={15}
-                status={buyerGstin && !isValidGstin(buyerGstin) ? "error" : undefined} onChange={(e) => setBuyerGstin(normaliseGstin(e.target.value))} />}
+                status={gstinProblem(buyerGstin, customer?.gstin) ? "error" : undefined} onChange={(e) => setBuyerGstin(normaliseGstin(e.target.value))} />}
             </Space>
           </Col>
         </Row>

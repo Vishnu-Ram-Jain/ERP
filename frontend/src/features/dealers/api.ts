@@ -45,6 +45,10 @@ export interface Dealer {
   proof_type: LookupRef | null;
   id_proof_number: string;
   gstin_number: string;
+  state_code: string | null;
+  gst_reg_type: string | null;
+  /** GST details still to be recorded; empty = complete. */
+  gst_missing: string[];
   bill_adjust_type: LookupRef | null;
   is_active: boolean;
   /** Current Balance (ERP-DEV-011): opening (the Credit/Debit fields above, shown as
@@ -88,11 +92,12 @@ export interface DealerFilters {
   date_from: string;          // enrollment date, ISO, inclusive
   date_to: string;
   status: "" | "active" | "inactive";
+  gst_missing: "" | "yes";    // only dealers whose GST details are incomplete
 }
 
 export const EMPTY_DEALER_FILTERS: DealerFilters = {
   dealer_id: null, contact_number: "", short_code: "", city: "", address: "", state: "", district: "",
-  taluk: "", type_id: null, metal_type_id: null, date_from: "", date_to: "", status: "",
+  taluk: "", type_id: null, metal_type_id: null, date_from: "", date_to: "", status: "", gst_missing: "",
 };
 
 export interface DealerQuery {
@@ -106,9 +111,10 @@ export interface DealerQuery {
 
 /** One page of the Dealer List (also used, page by page, by "Download All"). */
 export async function fetchDealersPage(q: DealerQuery): Promise<PagedDealers> {
-  const { status, ...rest } = q.filters ?? EMPTY_DEALER_FILTERS;
+  const { status, gst_missing, ...rest } = q.filters ?? EMPTY_DEALER_FILTERS;
   const params: Record<string, unknown> = { page: q.page, page_size: q.pageSize, ...filterParams(rest) };
   if (status) params.active = status === "active";
+  if (gst_missing) params.gst_missing = true;
   if (q.search) params.search = q.search;
   if (q.sortBy) {
     params.sort_by = q.sortBy;

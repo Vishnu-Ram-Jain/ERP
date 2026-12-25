@@ -26,6 +26,8 @@ interface Props<T> {
   onDelete?: (row: T) => void | Promise<void>;
   deleteTitle?: (row: T) => string;
   extra?: ReactNode;
+  /** The permission that changes this list. */
+  manage?: string;
 }
 
 /**
@@ -44,10 +46,11 @@ export function MetaListPage<T extends object>({
   onDelete,
   deleteTitle,
   extra,
+  manage = "product_meta:manage",
 }: Props<T>) {
   const { can } = useAuth();
   const { modal, message } = App.useApp();
-  const canManage = can("product_meta:manage");
+  const canManage = can(manage);
 
   const actionColumn: ColumnsType<T>[number] = {
     title: <ActionHeader />,
