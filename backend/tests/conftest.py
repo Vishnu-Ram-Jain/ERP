@@ -4,7 +4,9 @@ We point DATABASE_URL at a temporary file DB (or, opt-in and validated, a dedica
 PostgreSQL test database — see below), create the schema, seed it, and hand out an
 httpx client bound to the ASGI app.
 """
+import atexit
 import os
+import shutil
 import sys
 import tempfile
 import time
@@ -34,9 +36,10 @@ if (os.environ.get(_pg_target.URL_ENV) or "").strip():
     os.environ["DATABASE_URL"] = _PG_TARGET.url
     print(_pg_target.warning_banner(_PG_TARGET), file=sys.stderr)
 else:
-    _TMP_DB = os.path.join(tempfile.gettempdir(), "silvix_test.db")
-    if os.path.exists(_TMP_DB):
-        os.remove(_TMP_DB)
+    # A folder of its own for every run: two runs at once never share, or delete, a database.
+    _TMP_DIR = tempfile.mkdtemp(prefix="silvix_test_db_")
+    atexit.register(shutil.rmtree, _TMP_DIR, ignore_errors=True)
+    _TMP_DB = os.path.join(_TMP_DIR, "silvix_test.db")
     os.environ["DATABASE_URL"] = f"sqlite+aiosqlite:///{_TMP_DB}"
 _TEST_DATABASE_URL = os.environ["DATABASE_URL"]
 # Uploaded files go to a throw-away private storage dir, never the project's.

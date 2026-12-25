@@ -1,6 +1,10 @@
 {
  "sqlite": [
   "tests/test_inventory_void_concurrency.py::test_postgres_cancel_refuses_when_a_lock_skipping_void_commits_mid_cancel",
+  "tests/test_row_locks.py::test_a_waiting_request_reads_what_the_first_one_committed",
+  "tests/test_row_locks.py::test_the_same_row_waits_and_another_row_does_not[Dealer]",
+  "tests/test_row_locks.py::test_the_same_row_waits_and_another_row_does_not[Product]",
+  "tests/test_row_locks.py::test_the_same_row_waits_and_another_row_does_not[Purchase]",
   "tests/test_tag_print_config.py::test_postgresql_refuses_truncate",
   "tests/test_tag_print_physical_concurrency.py::test_postgresql_guard_row_lock_blocks_a_second_writer",
   "tests/test_tag_print_requests.py::test_postgresql_refuses_truncate_of_the_print_history"

@@ -234,7 +234,8 @@ Invoice Already Generated. Try Another") and `tag_weight_exceeded`.
 
 ## 7. Known architectural limitations
 
-- SQLite locks the whole database for writes. Row-level behaviour is verified only by the opt-in PostgreSQL tests.
+- SQLite locks the whole database for writes. Row-level behaviour is verified by the PostgreSQL tests in CI
+  ([TESTING_AND_QA.md §4](TESTING_AND_QA.md)).
 - `Idempotent-Replayed` is not in CORS `expose_headers`. This matters only if the frontend is ever served from another
   origin.
 - There is no CI pipeline and no Docker/deployment configuration in the repository.
