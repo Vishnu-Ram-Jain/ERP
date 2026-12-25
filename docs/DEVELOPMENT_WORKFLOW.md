@@ -182,3 +182,47 @@ cd frontend && PATH=$HOME/.local/bin:$PATH npx vite --force
 ```
 
 (API on http://127.0.0.1:8000, app on http://127.0.0.1:5173, which proxies `/api` to 8000; settings from `backend/.env`.)
+
+## 10. Release (owner decision 2026-12-25)
+
+**Merged is not deployed.** A release has two states, recorded apart in PROJECT_STATUS §1: *merged to `master`* and *in
+production* (the shop computer runs it). Every step marked ✋ needs the owner's own approval; one never implies the next.
+
+1. **Prepare.** The feature PRs already carry their documents and their PROJECT_STATUS entries, so there is no separate
+   plan document and no plan PR. Open the PR integration → `master` with the template
+   `.github/PULL_REQUEST_TEMPLATE/release.md`; its text is the release plan.
+2. **Full regression.** "CI gate" green on that PR. It is always run for a release and never replaced by an earlier result.
+3. ✋ **Merge** with a merge commit.
+4. ✋ **Tag** the merge commit: `git tag -a release-YYYY-MM-DD -m "<title>; database revision <revision>"`, then push that one
+   tag. Titles, commits and revisions only: the repository is public.
+5. ✋ **Update the shop application.** In the main checkout, `backend/`, with the application stopped:
+
+   ```bash
+   .venv/bin/python -m tools.release_check ready
+   .venv/bin/python -m tools.release_check backup --label <title>
+   ```
+
+   `ready`: clean checkout, one migration head, whether a migration is needed. `backup`: a new write-protected copy in
+   `backend/backups/`, compared table by table with the live file and restored into a scratch file to prove that it works.
+   Then `git merge --ff-only <released commit>`, and `pip` / `npm` installs only if the plan names them.
+6. ✋ **Migrate**, only if the plan names a migration, after a rehearsal on a scratch copy
+   ([DATABASE_AND_MIGRATIONS.md](DATABASE_AND_MIGRATIONS.md)): `alembic upgrade head`.
+7. **Check**, before anyone uses the application; restart it (§9) between the two commands:
+
+   ```bash
+   .venv/bin/python -m tools.release_check reconcile --backup backups/<file>.db
+   .venv/bin/python -m tools.release_check smoke --web http://127.0.0.1:5173
+   ```
+
+   `reconcile`: every row of every table is unchanged; only new audit rows are accepted. After a migration the earlier
+   columns are compared and new tables and columns are listed; a migration that changes rows on purpose is reported as a
+   problem, and each such table must be explained before the application is used. `smoke`: the application answers and no data address opens
+   without signing in; it only reads. Then open the screens the plan names, without saving.
+8. **Record** at once, in one documents-only PR into the integration branch: production commit, tag, revision, date, results.
+   Never leave it for the next feature. It needs no second PR into `master`: the integration branch holds the current
+   status, and `master` receives it with the next release.
+
+**If something is wrong**: stop. The tool never migrates, restores, overwrites or deletes a database. Going back to the
+earlier code needs ✋; restoring a backup over the shop database needs ✋ of its own (CLAUDE.md §6).
+
+**Evidence** (backup, counts and checksums) stays in `backend/backups/` on the shop computer. It is never published.

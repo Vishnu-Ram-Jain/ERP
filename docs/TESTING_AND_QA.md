@@ -189,7 +189,13 @@ the same commit instead of running it again.
 | Localised code change (one function, one screen) | That test file or feature (`pytest tests/test_x.py`, `pytest -k name`) |
 | Financial or inventory logic (pricing, settlement, ledgers, tagging, costing, sales) | Every test file of the affected modules |
 | New migration, or a changed `down_revision` | `tests/test_*migration*.py`, `alembic heads` (one head), upgrade → downgrade → upgrade on a scratch copy |
-| Integration checkpoint (before opening or merging a PR, after a merge that resolved code conflicts) | Full backend suite, `npm test`, `npm run build` |
+| Integration checkpoint (before merging a PR, after a merge that resolved code conflicts) | Full backend suite, `npm test`, `npm run build`: **by CI**, locally only in the cases below |
+
+**Who runs the full regression** (owner 2026-12-25; in force from the day branch protection is on for the integration
+branch, [DEVELOPMENT_WORKFLOW.md §8.1](DEVELOPMENT_WORKFLOW.md); until then the earlier rule holds): CI runs it on every
+code PR and the merge waits for it, so it is not repeated locally. Locally, run the targeted tests of the table. A
+broader local run is still made for financial calculations, migrations, security or permission changes, locks and
+transactions, changes that cross several modules, and when GitHub CI is not available.
 
 `npm run build` already runs the TypeScript check (`tsc --noEmit`), so a separate type-check is not needed.
 Do not restart the API or the frontend between checks unless the code they serve has changed. A green CI run on a
@@ -342,3 +348,17 @@ Owner decision 2026-12-12: not now; revisit when test time becomes a real bottle
 for that time (needs the owner's approval: a new dependency and a test-architecture change): add `pytest-xdist`
 to the development requirements, give each worker its own SQLite file, keep the concurrency files in one group, run
 the suite three times with `-n 4` to check for flakiness, and keep CI serial until the results are stable.
+
+## 13. Parallel CI: measured results (2026-12-25)
+
+Same code (PR #64, `8879c59`), GitHub runners. "Time" is from the first job's start to the last job's end.
+
+| | Time | Runner minutes | Backend | PostgreSQL | Frontend |
+|---|---|---|---|---|---|
+| Earlier workflow | 11 min 32 s | 21.0 | 1,936 passed, 4 skipped | 513 passed, 3 skipped | 443 passed |
+| Parallel, trial 1 | 4 min 41 s | 27.6 | the same | the same | the same |
+| Parallel, trial 2 | 4 min 54 s | 27.4 | the same | the same | the same |
+| Parallel, trial 3 | 4 min 56 s | 24.6 | the same | the same | the same |
+
+The three trials ran the same tests with the same result, compared test by test; the earlier workflow reports counts only,
+and those agree. So the wait is about 58 % shorter, for 17–31 % more runner time (free for a public repository).
