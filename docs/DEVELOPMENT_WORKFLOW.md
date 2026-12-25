@@ -175,11 +175,14 @@ included. On the integration branch the PR must also be up to date with it. On `
 `master` holds release merge commits that the integration branch does not have, so it would block every release. The gate
 tests the merged result there and accepts only the integration branch as source.
 
-Only the repository's administrator (Vishnu) can switch it on, after the workflow above is on the branch concerned:
+Only the repository's administrator (Vishnu) can switch it on. **Both can be switched on now**: GitHub takes the workflow
+of a pull request from its merge result, so a release PR reports "CI gate" although `master` does not hold it yet. The
+check names of the earlier workflow must **not** be required, not even for a while: "Backend tests and
+migrations" and "Tag printing on PostgreSQL" no longer exist, and every release would wait for them for ever.
 
 1. GitHub → repository → **Settings → Rules → Rulesets → New ruleset → Import a ruleset**.
 2. Choose `.github/rulesets/integration.json`, check that enforcement is **Active** and the bypass list is empty, **Create**.
-3. Once the workflow has reached `master` with a release, the same with `.github/rulesets/master.json`.
+3. The same with `.github/rulesets/master.json`.
 4. Check it: a draft PR with a failing test must show "Merging is blocked"; a direct push must be refused.
 
 GitHub does not know the owner's approval: pull requests are opened from the owner's own account, and GitHub does not let
