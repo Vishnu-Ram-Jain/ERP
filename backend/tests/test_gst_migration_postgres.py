@@ -8,7 +8,7 @@ import pytest
 
 from app.core.database import engine
 from tests.migration_db import alembic, alembic_run
-from tests.test_gst_migration import BEFORE, CATEGORIES, KEPT, THIS, fill
+from tests.test_gst_migration import BEFORE, CATEGORIES, KEPT, THIS, fill, only_one_current_registration
 
 pytestmark = pytest.mark.skipif(engine.dialect.name != "postgresql", reason="needs PostgreSQL: set TEST_POSTGRES_URL")
 
@@ -141,3 +141,12 @@ def test_the_refusals_change_nothing(shop):
     r = alembic_run(shop, "downgrade", BEFORE)
     assert r.returncode != 0 and "1 dealer(s) with GST details" in r.stderr, r.stderr[-1500:]
     assert contents() == before and structure() == shape
+
+
+def test_the_database_allows_one_current_registration(shop):
+    import asyncpg
+
+    alembic(shop, "upgrade", THIS)
+    only_one_current_registration(run, asyncpg.UniqueViolationError)
+    assert run("SELECT valid_from::text FROM gst_registrations WHERE valid_to IS NULL") == [("2026-08-01",)]
+    assert run("SELECT count(*) FROM gst_registrations") == [(4,)]

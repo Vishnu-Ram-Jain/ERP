@@ -18,7 +18,7 @@ the screen shows it to the accountant.
 
 | Phase | Contents | State |
 |---|---|---|
-| **1A Foundation** | Registration settings; HSN / SAC and dated rates; customer and dealer GST details; purchase tax saved on the purchase; markers for imported records; cancelled-invoice print fix; documents corrected | **Built; pull request into the integration branch approved 2026-12-26. Not released: five statutory confirmations come first** ([design](proposals/GST_PHASE_1A.md), §7) |
+| **1A Foundation** | Registration settings; HSN / SAC and dated rates; customer and dealer GST details; purchase tax saved on the purchase; markers for imported records; cancelled-invoice print fix; documents corrected | **Built and merged into the integration branch 2026-12-26 (PR #68). Not released: five statutory confirmations come first** ([design](proposals/GST_PHASE_1A.md), §7) |
 | **Zinger import** (planned January 2027) | The old ERP's data (§5) | Own approval |
 | **1B Documents and returns** | Credit / debit notes, fresh invoices, old silver purchase vouchers, dealer metal tax invoices, self-invoices, exact reprints; periods; registers; GSTR-1, provisional GSTR-3B; Accountant role; gifts register | Own detailed design approval |
 | **2 Input tax credit** | Credit on purchases and expenses, GSTR-2B upload, GST on purchase returns, the complete liability | Own design approval |

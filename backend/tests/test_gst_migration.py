@@ -31,9 +31,11 @@ MASTERS = ("taxes", "hsn_codes", "product_categories")
 
 def run(db, *sql):
     con = sqlite3.connect(db)
-    out = [con.execute(s).fetchall() for s in sql]
-    con.commit()
-    con.close()
+    try:
+        out = [con.execute(s).fetchall() for s in sql]
+        con.commit()
+    finally:
+        con.close()                                         # also after a refusal, or the file stays locked
     return out[-1]
 
 
@@ -182,6 +184,31 @@ def test_the_database_keeps_the_gst_rules_itself(shop):
         with pytest.raises(sqlite3.IntegrityError):
             insert(con, table, **values)
     con.close()
+
+
+REGISTRATION = ("INSERT INTO gst_registrations (legal_name, trade_name, gstin, address, pincode, state_code, registered_on, valid_from, "
+                "valid_to) VALUES ('L', 'T', '36ABCDE1234F1Z1', 'A', '500089', '36', '2026-01-01', '{0}', {1})")
+
+
+def only_one_current_registration(execute, refused) -> None:
+    """Plain SQL on the migrated database, nothing of the application in between. ``execute(sql)`` runs and commits one
+    statement; ``refused`` is the database's unique-key error. Also used by test_gst_migration_postgres.py."""
+    execute(REGISTRATION.format("2025-01-01", "'2025-12-31'"))                       # closed ones: as many as there are
+    execute(REGISTRATION.format("2026-01-01", "'2026-06-30'"))
+    execute(REGISTRATION.format("2026-07-01", "NULL"))                               # the current one
+    with pytest.raises(refused):
+        execute(REGISTRATION.format("2026-08-01", "NULL"))                           # a second current one
+    with pytest.raises(refused):
+        execute("UPDATE gst_registrations SET valid_to = NULL WHERE valid_from = '2026-01-01'")     # a closed one opened again
+    execute("UPDATE gst_registrations SET valid_to = '2026-07-31' WHERE valid_from = '2026-07-01'")
+    execute(REGISTRATION.format("2026-08-01", "NULL"))                               # allowed once the earlier one is closed
+
+
+def test_the_database_allows_one_current_registration(shop):
+    alembic(shop, "upgrade", THIS)
+    only_one_current_registration(lambda sql: run(shop, sql), sqlite3.IntegrityError)
+    assert run(shop, "SELECT valid_from FROM gst_registrations WHERE valid_to IS NULL") == [("2026-08-01",)]
+    assert run(shop, "SELECT count(*) FROM gst_registrations") == [(4,)]
 
 
 def test_a_new_installation_gets_the_corrected_lists_from_the_seed(tmp_path):

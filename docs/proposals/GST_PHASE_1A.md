@@ -2,7 +2,7 @@
 
 **Design approved by the owner on 2026-12-25 with six safeguards (below); built on the same branch.** Branch
 `feature/gst-foundation`, from the integration branch `895e6e7` (still its latest commit); migration head `b8e4d1f6a3c7`. Scope:
-[GST_MODULE.md](../GST_MODULE.md) §2. Commit, push and the pull request: approved 2026-12-26. Merge, release, shop database, Zinger import and Phase 1B
+[GST_MODULE.md](../GST_MODULE.md) §2. Commit, pull request and merge into the integration branch: approved 2026-12-26. Release, shop database, Zinger import and Phase 1B
 each need their own approval.
 
 **The owner's safeguards and where each is met**
