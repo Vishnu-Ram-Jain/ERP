@@ -9,3 +9,7 @@ export const queryClient = new QueryClient({
     },
   },
 });
+
+/** Queries behind a printed document: always read when the page opens, and again on returning to its tab, so a print
+ *  never uses print settings (or a bill) older than the last save. */
+export const FRESH_PRINT = { staleTime: 0, gcTime: 0, refetchOnWindowFocus: true } as const;

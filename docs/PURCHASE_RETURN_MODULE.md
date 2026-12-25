@@ -109,7 +109,7 @@ metal owed as a **Purchase Return** row (Receive only). A purchase with nothing 
   **Submit** with the return reason; then View, Print All, New Return.
 - **Print** (D8): the note's frozen data with the current layout. Settings: columns (order, heading, shown; Tag, Pcs, Metal
   and Amount debited required), sections (company, dealer contact / address / GSTIN, adjustments, balance before / after,
-  reason, remarks, signatures, footer), company details, title, A4 / A5 portrait, logo, preview. Print All puts each
+  reason, remarks, signatures, footer), company details, title, A4 portrait (A4 only, owner 2026-12-24), logo, preview. Print All puts each
   dealer's note on its own page. Cancelled notes carry a CANCELLED mark; edited notes "Revised (version n)".
 
 ## 9. Permissions

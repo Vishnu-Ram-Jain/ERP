@@ -704,7 +704,7 @@ async def test_print_settings(client, admin_token):
     _, w, pc, cust = await example(client, h)
     s = await saved(client, h, bill(cust, [w]))
     inv = (await client.get(f"/api/sales/{s['id']}/invoice", headers=h)).json()
-    assert inv["invoice"]["seller"]["name"] == "Test Silver Shop" and inv["settings"]["general"]["paper_size"] == "A5"
+    assert inv["invoice"]["seller"]["name"] == "Test Silver Shop" and inv["settings"]["general"]["paper_size"] == "A4"     # A4 only (owner 2026-12-24)
 
 
 async def test_two_bills_racing_for_one_piece_sell_it_once(client, admin_token):

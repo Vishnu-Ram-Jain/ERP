@@ -65,6 +65,9 @@ async def save(session: AsyncSession, document_type: str, body: BaseModel, *,
         raise ConflictError("The print settings were changed by someone else since you opened them. "
                             "Reload the page and make your change again. Nothing was saved.")
     after = body.model_dump(mode="json")
+    if SALE_INVOICE == document_type:
+        # The artwork keys are the server's (``set_artwork``): a save keeps the stored ones, whatever it was sent.
+        after["assets"] = dict((r.settings if r is not None else {}).get("assets") or {})
     if r is None:
         r = PrintSetting(document_type=document_type, settings=after, version=1, created_by=actor, updated_by=actor)
         session.add(r)
@@ -101,5 +104,38 @@ async def set_logo(session: AsyncSession, document_type: str, key: str, *, actor
     await session.flush()
     await record_audit(session, actor_user_id=actor, action="logo", entity_type=ENTITY, entity_id=r.id,
                        before={"logo": bool(old)}, after={"logo": bool(key), "version": r.version})
+    await session.commit()
+    return old, r.version
+
+
+def artwork_keys(settings: BaseModel) -> catalog.ArtworkKeys:
+    """The uploaded digital-copy artwork of the sale-invoice settings (empty keys when none)."""
+    return getattr(settings, "assets", None) or catalog.ArtworkKeys()
+
+
+async def set_artwork(session: AsyncSession, kind: str, key: str, *, actor: int) -> tuple[str, int]:
+    """Store (or clear, ``key`` "") the digital copy's heading or watermark image of the sale invoice; returns (old
+    key, new version). Audited like the logo. The settings themselves are unchanged."""
+    if kind not in catalog.ARTWORK_KINDS:
+        raise NotFoundError(f"'{kind}' is not an artwork of the invoice.")
+    r = await row(session, SALE_INVOICE)
+    if r is None:
+        r = PrintSetting(document_type=SALE_INVOICE, settings=spec(SALE_INVOICE).defaults().model_dump(mode="json"),
+                         version=1, created_by=actor, updated_by=actor)
+        session.add(r)
+        old = ""
+    else:
+        await lock_row(session, PrintSetting, r.id)
+        r = await row(session, SALE_INVOICE)
+        old = str((r.settings.get("assets") or {}).get(kind, ""))
+        r.version += 1
+        r.updated_by = actor
+    data = dict(r.settings)
+    data["assets"] = {**(data.get("assets") or {}), kind: key}
+    catalog.ArtworkKeys.model_validate(data["assets"])
+    r.settings = data
+    await session.flush()
+    await record_audit(session, actor_user_id=actor, action="artwork", entity_type=ENTITY, entity_id=r.id,
+                       before={kind: bool(old)}, after={kind: bool(key), "version": r.version})
     await session.commit()
     return old, r.version

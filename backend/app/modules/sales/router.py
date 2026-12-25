@@ -56,6 +56,9 @@ class PrintableInvoice(BaseModel):
     settings: catalog.InvoiceSettings
     settings_version: int
     has_logo: bool
+    # Invoice formats (owner 2026-12-24): which digital-copy images are uploaded.
+    has_heading_artwork: bool = False
+    has_watermark: bool = False
 
 
 @router.get("/context", response_model=SaleContext)
@@ -218,7 +221,9 @@ async def get_invoice(sale_id: int, session: AsyncSession = Depends(get_session)
     """The customer-safe invoice of the saved bill, with the current print settings."""
     inv = await invoice.build(session, sale_id)
     settings, version, has_logo = await print_settings.current(session)
-    return PrintableInvoice(invoice=inv, settings=settings, settings_version=version, has_logo=has_logo)
+    art = print_settings.artwork_keys(settings)
+    return PrintableInvoice(invoice=inv, settings=settings, settings_version=version, has_logo=has_logo,
+                            has_heading_artwork=bool(art.heading), has_watermark=bool(art.watermark))
 
 
 @router.get("/{sale_id}/cancel-preview", response_model=CancelPreview)

@@ -923,6 +923,11 @@ async def _seller(session: AsyncSession) -> InvoiceSeller:
     return InvoiceSeller(name=g.company_name, address=g.address, gstin=g.gstin)
 
 
+async def show_rate(session: AsyncSession) -> bool:
+    """Whether scheme prints show the silver rate (Bill Print Configuration, owner 2026-12-24). Print only."""
+    return (await print_settings.current(session))[0].sections["scheme_silver_rate"]
+
+
 async def receipt(session: AsyncSession, payment_id: int) -> PaymentReceipt:
     p = await _payment(session, payment_id)
     chit = await _chit(session, p.chit_id)
@@ -938,7 +943,7 @@ async def receipt(session: AsyncSession, payment_id: int) -> PaymentReceipt:
             break
     d = dues.get(p.id)
     return PaymentReceipt(
-        seller=await _seller(session), receipt_no=p.receipt_no or p.source_ref or "", payment_id=p.id,
+        seller=await _seller(session), show_rate=await show_rate(session), receipt_no=p.receipt_no or p.source_ref or "", payment_id=p.id,
         status=p.status, chit_no=chit.chit_no, scheme_name=chit.scheme_name, kind=chit.kind,
         customer_name=chit.customer_name, customer_mobile=chit.customer_mobile,
         customer_address=chit.customer_address, payment_date=p.payment_date, entered_on=p.entered_on,
@@ -976,7 +981,8 @@ async def passbook(session: AsyncSession, chit_id: int) -> Passbook:
                                 rate=p.rate, grams=p.grams, mode=p.mode, status=p.status,
                                 cumulative_amount=money(amt), cumulative_grams=w3(gr) if chit.kind == WEIGHT else None))
     paid = chit.due_offset + sum(p.instalments for p in pays if p.status == PAY_ACTIVE)
-    return Passbook(seller=await _seller(session), chit_no=chit.chit_no, scheme_name=chit.scheme_name, kind=chit.kind,
+    return Passbook(seller=await _seller(session), show_rate=await show_rate(session), chit_no=chit.chit_no,
+                    scheme_name=chit.scheme_name, kind=chit.kind,
                     adjustment_type=chit.adjustment_type, customer_name=chit.customer_name,
                     customer_mobile=chit.customer_mobile, customer_address=chit.customer_address,
                     enrol_date=chit.enrol_date, maturity_date=chit.maturity_date, months=chit.months,

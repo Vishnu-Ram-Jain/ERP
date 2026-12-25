@@ -17,6 +17,7 @@ The note is an operational document between the shop and its dealer, not a tax d
 may show the returned goods' Purchase Value (what the dealer is debited).
 """
 from dataclasses import dataclass
+import re
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -34,6 +35,8 @@ class Column:
 
 COLUMNS: tuple[Column, ...] = (
     Column("serial", "S.No", True, False),
+    # Invoice formats (owner 2026-12-24): the piece count, hidden by default (saved settings keep their columns).
+    Column("pcs", "Qty", False, False),
     Column("tag", "Tag", True, False),
     Column("category", "Category", False, False),
     Column("description", "Description", True, True),
@@ -61,6 +64,10 @@ SECTIONS: dict[str, bool] = {
     "terms": True,
     "footer": True,
     "signature": True,
+    # Owner 2026-12-24: the day's silver rate on customer prints, for the invoice (every format) and, separately, the
+    # Savings Scheme receipt, passbook and disbursement. Print only: saved rates and staff screens are unaffected.
+    "silver_rate": True,
+    "scheme_silver_rate": True,
 }
 
 HEADING_MAX = 40
@@ -79,7 +86,13 @@ class GeneralSettings(BaseModel):
     address: str = Field(default="", max_length=500)
     gstin: str = ""
     invoice_title: str = Field(default="Tax Invoice", min_length=1, max_length=60)
-    paper_size: Literal["A4", "A5"] = "A4"
+    # Owner 2026-12-24: every document prints on A4 (Tag Printing apart). An older saved "A5" is read as A4.
+    paper_size: Literal["A4"] = "A4"
+
+    @field_validator("paper_size", mode="before")
+    @classmethod
+    def _a4(cls, v):
+        return "A4" if v in ("A4", "A5", None, "") else v
     header_text: str = Field(default="", max_length=500)
     footer_message: str = Field(default="", max_length=500)
     terms: str = Field(default="", max_length=2000)
@@ -92,12 +105,108 @@ class GeneralSettings(BaseModel):
         return gstin_rules.check(v)
 
 
+# ------------------------------------------------------------------ invoice formats (owner 2026-12-24)
+# Two presentations of the same saved invoice: the physical print (on the shop's pre-printed A4 letterhead, or plain
+# paper) and the branded digital copy (PDF, WhatsApp). Presentation only: no figure is computed from these settings.
+
+# The wording printed on the back of the shop's letterhead (owner 2026-12-24). Offered on the configuration screen
+# when the Terms are empty; it is saved only when someone with print_settings:manage saves it (audited).
+STANDARD_TERMS = """1. Product Authenticity
+• All silver jewellery sold is of genuine silver, with purity details mentioned on the invoice.
+• Any claims regarding authenticity must be supported by a certification or independent testing within 7 days of purchase.
+2. Pricing and Payment
+• Prices are exclusive of taxes (as applicable and mentioned on the invoice).
+3. Returns and Exchanges
+• Returns or exchanges of purchased jewellery are not accepted.
+4. Warranty
+• The jewellery is not covered for any manufacturing defects once taken out of the shop.
+5. Care Instructions
+• Avoid exposure to harsh chemicals, perfumes and water to maintain the shine and quality of the silver jewellery.
+• Store in a cool, dry place, ideally in the provided pouch or box.
+6. Liability
+• The company shall not be held liable for any indirect or consequential loss resulting from the use or misuse of the jewellery.
+7. Contact Information
+• For any inquiries or complaints please contact us at sreemayurijewellery@gmail.com"""
+
+_PHONE = re.compile(r"^[0-9+()\- ]{0,20}$")
+_EMAIL = re.compile(r"^$|^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+class PhysicalPrintSettings(BaseModel):
+    """A4 physical print. On pre-printed letterhead the page keeps the reserved top and bottom free (the sheet's
+    printed heading and contact footer) and prints no logo, heading, watermark, footer or Terms (on its back)."""
+    model_config = ConfigDict(extra="forbid")
+    letterhead: bool = True
+    top_mm: int = Field(default=45, ge=0, le=120)
+    bottom_mm: int = Field(default=30, ge=0, le=100)
+    left_mm: int = Field(default=12, ge=5, le=40)
+    right_mm: int = Field(default=12, ge=5, le=40)
+
+
+class DigitalCopySettings(BaseModel):
+    """The branded digital copy (A4): heading (uploaded artwork, else these lines), watermark, contact footer and a
+    Terms page."""
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    heading_line1: str = Field(default="SREE MAYURI", max_length=60)
+    heading_line2: str = Field(default="SILVER JEWELLERY", max_length=60)
+    tagline: str = Field(default="\u201cSilver That Speaks\u201d", max_length=80)
+    show_watermark: bool = True
+    watermark_opacity: int = Field(default=14, ge=3, le=40)          # percent
+    show_contact_footer: bool = True
+
+
+class ContactSettings(BaseModel):
+    """The shop's contact details printed at the foot of the digital copy."""
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    phone1: str = Field(default="+91 9010329596", max_length=20)
+    phone2: str = Field(default="+91 8575256789", max_length=20)
+    email: str = Field(default="sreemayurijewellery@gmail.com", max_length=120)
+    address: str = Field(default="Manikonda, Puppalguda Road, Opp. Canara Bank, Hyderabad.", max_length=200)
+
+    @field_validator("phone1", "phone2")
+    @classmethod
+    def _phone(cls, v: str) -> str:
+        if not _PHONE.match(v):
+            raise ValueError("A phone number may hold only digits, spaces, +, - and brackets (20 characters at most)")
+        return v
+
+    @field_validator("email")
+    @classmethod
+    def _email(cls, v: str) -> str:
+        if not _EMAIL.match(v):
+            raise ValueError("Enter a valid email address or leave it blank")
+        return v
+
+
+ARTWORK_KINDS = ("heading", "watermark")
+_KEY = re.compile(r"^print_artwork/0/[0-9a-f]{32}\.(jpg|png)$")
+
+
+class ArtworkKeys(BaseModel):
+    """Storage keys of the uploaded digital-copy artwork. Kept by the server: a save never takes them from the
+    request (service.save), and they are never sent to the browser (``exclude``)."""
+    model_config = ConfigDict(extra="forbid")
+    heading: str = ""
+    watermark: str = ""
+
+    @field_validator("heading", "watermark")
+    @classmethod
+    def _key(cls, v: str) -> str:
+        if v and not _KEY.match(v):
+            raise ValueError("not an artwork file")
+        return v
+
+
 class InvoiceSettings(BaseModel):
     """The whole sale-invoice configuration (stored as JSON in print_settings.settings)."""
     model_config = ConfigDict(extra="forbid")
     general: GeneralSettings = Field(default_factory=GeneralSettings)
     columns: list[ColumnSetting] = Field(default_factory=list)
     sections: dict[str, bool] = Field(default_factory=dict)
+    physical: PhysicalPrintSettings = Field(default_factory=PhysicalPrintSettings)
+    digital: DigitalCopySettings = Field(default_factory=DigitalCopySettings)
+    contact: ContactSettings = Field(default_factory=ContactSettings)
+    assets: ArtworkKeys = Field(default_factory=ArtworkKeys, exclude=True)
 
     @model_validator(mode="after")
     def _check(self):
@@ -181,7 +290,13 @@ class ReturnGeneralSettings(BaseModel):
     contact: str = Field(default="", max_length=150)
     gstin: str = ""
     title: str = Field(default="Purchase Return Note", min_length=1, max_length=60)
-    paper_size: Literal["A4", "A5"] = "A4"
+    # Owner 2026-12-24: every document prints on A4 (Tag Printing apart). An older saved "A5" is read as A4.
+    paper_size: Literal["A4"] = "A4"
+
+    @field_validator("paper_size", mode="before")
+    @classmethod
+    def _a4(cls, v):
+        return "A4" if v in ("A4", "A5", None, "") else v
     header_text: str = Field(default="", max_length=500)
     footer_message: str = Field(default="", max_length=500)
     signature_label: str = Field(default="Authorised Signatory", max_length=60)

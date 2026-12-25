@@ -130,6 +130,10 @@ disbursement → branch → party.
 * Grams are valued in ₹ only on a day with a 99.9 rate entered (liability as of a date, transfers, Weight bills,
   dashboard weight value); without one the grams are shown and the ₹ value is blank.
 * The passbook prints the current version of a corrected receipt (the receipt reprint shows "Corrected, version n").
+* **Show Silver Rate on Savings Scheme Prints** (Bill Print Configuration, owner 2026-12-24; on by default,
+  independent of the invoice setting): off, the receipt and passbook lose the Rate column and the disbursement its
+  Closing rate row; grams and amounts stay. The print responses carry `show_rate`; saved rates and staff screens are
+  unaffected.
 * Excel exports carry the rows, without a totals row (as every report export); totals are on screen, PDF and print.
 
 ## 11. Acceptance scenarios (scratch dataset, 2026-12-23)

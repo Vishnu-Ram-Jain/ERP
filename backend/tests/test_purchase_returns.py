@@ -714,7 +714,8 @@ async def test_permissions_and_print_settings(client, admin_token):
     new = {**cur["settings"], "general": {**cur["settings"]["general"], "paper_size": "A5"}}
     ok = await client.put("/api/print-settings/purchase_return", headers=h,
                           json={"base_version": cur["version"], "settings": new})
-    assert ok.status_code == 200 and ok.json()["settings"]["general"]["paper_size"] == "A5"
+    # Owner 2026-12-24: A4 only (Tag Printing apart); an older "A5" is read and saved as A4.
+    assert ok.status_code == 200 and ok.json()["settings"]["general"]["paper_size"] == "A4"
     # The sale invoice settings are separate.
     inv = (await client.get("/api/print-settings/sale_invoice", headers=h)).json()
     assert "title" not in inv["settings"]["general"]

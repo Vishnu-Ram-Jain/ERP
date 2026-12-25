@@ -2,7 +2,9 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tansta
 import { api } from "@/core/api";
 import { filterParams } from "@/core/listFilters";
 import type { ListQuery } from "@/core/listState";
-import type { PrintColumn } from "@/components/PrintColumnsTable";
+import { FRESH_PRINT } from "@/core/queryClient";
+import type { PrintColumn } from "@/core/printColumns";
+import type { ArtworkKind, Invoice, PrintSettings, PrintSettingsOut, PrintableInvoice, SchemeOnBill } from "./invoiceTypes";
 
 /** Sales (Stage 3). Shapes mirror backend/app/modules/sales/schemas.py. Money and weights are decimal strings. */
 
@@ -618,84 +620,15 @@ export function useCollectPayment(id: number) {
 
 // ------------------------------------------------------------------ invoice and print settings
 export type { PrintColumn };
+export type { ArtworkKind, Invoice, PrintSettings, PrintSettingsOut, PrintableInvoice, SchemeOnBill };
 
-export interface PrintSettings {
-  general: {
-    company_name: string; address: string; gstin: string; invoice_title: string; paper_size: "A4" | "A5";
-    header_text: string; footer_message: string; terms: string; signature_label: string; show_logo: boolean;
-  };
-  columns: PrintColumn[];
-  sections: Record<string, boolean>;
-}
 
-export interface PrintSettingsOut {
-  document_type: string;
-  version: number;
-  has_logo: boolean;
-  settings: PrintSettings;
-  defaults: PrintSettings;
-  catalogue: { key: string; heading: string; visible: boolean; mandatory: boolean }[];
-}
 
-export interface Invoice {
-  bill_no: string;
-  bill_date: string;
-  status: string;
-  cancelled_at: string | null;
-  /** Date of the latest bill edit (owner 2026-12-12): printed as "Revised on <date>". */
-  revised_on?: string | null;
-  party_type: string;
-  b2b: boolean;
-  supply: string;
-  seller: { name: string; address: string; gstin: string };
-  buyer: { name: string; code: string; mobile: string; address: string; state: string; gstin: string };
-  employee_name?: string;
-  silver_rate: string | null;
-  cgst_rate: string;
-  sgst_rate: string;
-  igst_rate: string;
-  lines: {
-    serial: number; tag: string; category: string; description: string; hsn: string; purity: string | null; pcs: number;
-    gross_wt: string; net_wt: string; rate: string | null; silver_rate?: string | null; wastage: string; wastage_type: string; wastage_wt: string;
-    sale_mc: string; mc_type: string; mc_value: string; pricing: string; sale_value: string; discount: string;
-    amount: string; delivered: boolean;
-  }[];
-  exchange: { serial: number; description: string; own_product?: boolean; gross_wt: string; less_wt: string; net_wt: string; purity_pct: string; rate_per_g: string; value: string }[];
-  payments: { date: string; kind: string; mode: string; amount: string; reference: string }[];
-  subtotal: string;
-  line_discount: string;
-  bill_discount: string;
-  taxable_value: string;
-  cgst: string;
-  sgst: string;
-  igst: string;
-  bill_total: string;
-  exchange_value: string;
-  net_payable: string;
-  exchange_excess: string;
-  excess_settlement: string;
-  excess_payout_mode: string;
-  amount_paid: string;
-  credit_used: string;
-  amount_due: string;
-  due_date: string | null;
-  payment_status: string;
-  delivery_status: string;
-  order_no?: string;
-  order_advance?: string;
-  /** Savings Scheme (Batch C): paid from a disbursement (mode "Chit", never money). */
-  scheme_paid?: string;
-  scheme?: SchemeOnBill | null;
-  scheme_ref?: string;
-  /** A Repair order's bill: the Amount Charged (taxable), and what was repaired. It has no lines. */
-  repair_charge?: string | null;
-  repair_summary?: string;
-}
 
-export interface PrintableInvoice { invoice: Invoice; settings: PrintSettings; settings_version: number; has_logo: boolean }
 
 export function useInvoice(id: number | undefined) {
   return useQuery({
+    ...FRESH_PRINT,
     queryKey: ["sale-invoice", id],
     queryFn: async () => (await api.get<PrintableInvoice>(`/sales/${id}/invoice`)).data,
     enabled: Boolean(id),
@@ -778,6 +711,35 @@ export function useLogoUrl(hasLogo: boolean, version: number, docType: string = 
   });
 }
 
+/** Upload / remove the digital copy's heading artwork or watermark (owner 2026-12-24). */
+export function useArtwork(kind: ArtworkKind) {
+  const qc = useQueryClient();
+  const done = () => { qc.invalidateQueries({ queryKey: ["print-settings"] }); qc.invalidateQueries({ queryKey: ["print-artwork"] }); };
+  const upload = useMutation({
+    mutationFn: async (file: File) => {
+      const form = new FormData();
+      form.append("file", file);
+      return (await api.post<PrintSettingsOut>(`/print-settings/${SALE_INVOICE}/artwork/${kind}`, form)).data;
+    },
+    onSuccess: done,
+  });
+  const remove = useMutation({
+    mutationFn: async () => (await api.delete<PrintSettingsOut>(`/print-settings/${SALE_INVOICE}/artwork/${kind}`)).data,
+    onSuccess: done,
+  });
+  return { upload, remove };
+}
+
+/** A digital-copy image as an object URL (the endpoint needs the bearer token). */
+export function useArtworkUrl(kind: ArtworkKind, present: boolean, version: number) {
+  return useQuery({
+    queryKey: ["print-artwork", kind, version],
+    queryFn: async () => URL.createObjectURL((await api.get<Blob>(`/print-settings/${SALE_INVOICE}/artwork/${kind}`, { responseType: "blob" })).data),
+    enabled: present,
+    staleTime: Infinity,
+  });
+}
+
 export interface SupplyTaxes { cgst: string; sgst: string; igst: string; labels: string[]; error: string }
 export interface SaleContext {
   bill_date: string; silver_rate: string | null; intra: SupplyTaxes; inter: SupplyTaxes;
@@ -796,7 +758,3 @@ export function useSaleContext(billDate: string) {
 }
 
 /** The savings scheme use of a bill, as stored (backend SchemeOnBill). */
-export interface SchemeOnBill {
-  disbursement_id: number; disb_no: string; chit_id: number; chit_no: string; adjustment_type: string; amount: string;
-  waiver: string; covered_grams: string; grams: string | null; rate: string | null; rounding: string; reversed: boolean;
-}

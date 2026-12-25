@@ -114,6 +114,9 @@ class RenderOut(BaseModel):
     settings_version: int
     logo: str | None            # a data URI, so the page needs no other request
     coupon: str | None
+    # The digital copy's heading artwork and watermark (owner 2026-12-24), data URIs or null.
+    heading_artwork: str | None = None
+    watermark: str | None = None
 
 
 # ------------------------------------------------------------------ sending (phase 4)

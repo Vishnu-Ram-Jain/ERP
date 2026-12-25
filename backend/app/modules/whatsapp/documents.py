@@ -4,7 +4,9 @@
   file still exists; otherwise a **new revision** is rendered. Earlier revisions stay as they were.
 - "Unchanged" means the same status and the same latest bill event. Every edit, collection, delivery and
   cancellation is a bill event, and each of them can change what the invoice shows (items, payments, balance).
-- A change to the print settings alone does not re-render an unchanged bill: the stored PDF is what was sent.
+- Invoice formats (owner 2026-12-24, §8): a PDF is reused only while the print settings are also unchanged (the
+  version it was made with), so a later send never carries an outdated layout. A new layout makes a new revision;
+  earlier PDFs, already sent or not, are never changed or sent again because of it. The digital copy is always A4.
 - Nothing here holds a database transaction while the browser renders. Only a cancelled or dealer bill is refused.
 - Files are removed after ``WHATSAPP_PDF_RETENTION_DAYS`` (90); the row stays, with ``file_deleted_at``.
 
@@ -31,6 +33,7 @@ from app.modules.whatsapp.models import WhatsAppDocument, WhatsAppMessage
 from app.modules.whatsapp.pdf import RenderError
 
 CATEGORY = "whatsapp"
+DIGITAL_PAPER = "A4"          # the branded digital copy (owner 2026-12-24); A5 applies to physical printing only
 
 
 class NotEligible(RenderError):
@@ -59,9 +62,9 @@ async def eligible_sale(session: AsyncSession, sale_id: int) -> Sale:
     return sale
 
 
-def usable(doc: WhatsAppDocument | None, state: str) -> bool:
-    return doc is not None and doc.bill_state == state and doc.file_deleted_at is None and \
-        _resolve(doc.storage_key) is not None
+def usable(doc: WhatsAppDocument | None, state: str, layout_version: int) -> bool:
+    return doc is not None and doc.bill_state == state and doc.print_settings_version == layout_version and \
+        doc.file_deleted_at is None and _resolve(doc.storage_key) is not None
 
 
 async def latest(session: AsyncSession, sale_id: int) -> WhatsAppDocument | None:
@@ -70,8 +73,8 @@ async def latest(session: AsyncSession, sale_id: int) -> WhatsAppDocument | None
 
 
 async def _layout(session: AsyncSession) -> tuple[int, str]:
-    s, version, _ = await print_settings.current(session)
-    return version, s.general.paper_size
+    _, version, _ = await print_settings.current(session)
+    return version, DIGITAL_PAPER
 
 
 def _write(sale_id: int, data: bytes) -> str:
@@ -100,12 +103,12 @@ async def prepare(message_id: int, *, renderer=None) -> WhatsAppDocument:
         sale = await eligible_sale(session, message.sale_id)
         state, revised = await bill_state(session, sale)
         doc = await latest(session, sale.id)
-        if usable(doc, state):
+        version, paper = await _layout(session)
+        if usable(doc, state, version):
             if message.document_id is None:
                 message.document_id = doc.id
                 await session.commit()
             return doc
-        version, paper = await _layout(session)
         ticket = await render.issue(session, message)
         sale_id, bill_no, requested_by = sale.id, sale.bill_no, message.requested_by
         await session.commit()
