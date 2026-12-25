@@ -6,6 +6,7 @@ from sqlalchemy import text
 from app.core.database import engine
 from tests._idem import tag_headers
 from tests._nontag import nontag_refs
+from tests._unique import uniq
 from tests.test_purchase_transaction_type import _ctx, _create, _h, _post, _resubmit, payload, piece_line
 from tests.test_tagging_hardening import _employee
 
@@ -69,7 +70,7 @@ async def test_references_already_held_are_not_rechecked(client, admin_token):
     from tests._required import dealer_required
     import uuid
     dl = await client.post("/api/dealers", headers=h, json={
-        "name": "Ref Dealer", "short_code": "RFD" + uuid.uuid4().hex[:4], "contact_number": "9000000099",
+        "name": "Ref Dealer", "short_code": "RFD" + uniq(4), "contact_number": "9000000099",
         **await dealer_required(client, h)})
     assert dl.status_code == 201, dl.text
     d = await _create(client, h, payload(c, [piece_line(c)], dealer_id=dl.json()["id"]))

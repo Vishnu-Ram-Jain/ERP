@@ -7,12 +7,12 @@
   it may equal it, never exceed it, must be 0 when the purchase settles in metal only,
   and never reduces metal (Settlement Pure Wt or the dealer ledger metal).
 """
-import uuid
 from decimal import Decimal
 
 import pytest
 from sqlalchemy import text
 
+from tests._unique import uniq
 from app.core.database import engine
 from tests.test_purchase_transaction_type import (
     _create, _ctx, _h, _post, _resubmit, cgst_sgst, gm_line, igst, payload,
@@ -55,7 +55,7 @@ async def test_mismatched_cgst_and_sgst_rates_are_refused(client, admin_token):
     h = _h(admin_token)
     c = await _ctx(client, h)
     r = await client.post("/api/taxes", headers=h, json={
-        "label": f"SGST - 2.5 (Purchase) T{uuid.uuid4().hex[:4]}", "tax_type": "SGST", "rate": "2.5",
+        "label": f"SGST - 2.5 (Purchase) T{uniq(4)}", "tax_type": "SGST", "rate": "2.5",
         "purpose": "Purchase"})
     assert r.status_code == 201, r.text
     sgst_25 = r.json()["id"]

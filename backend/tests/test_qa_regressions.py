@@ -11,6 +11,7 @@ from app.modules.inventory.numbering import is_valid_tag_number
 from tests._required import dealer_required
 from tests._idem import tag_headers
 from tests._nontag import nontag_refs
+from tests._unique import uniq
 
 pytestmark = pytest.mark.asyncio
 
@@ -21,7 +22,7 @@ def _h(t):
 
 async def _ctx(client, h):
     types = {t["name"]: t["id"] for t in (await client.get("/api/product-types", headers=h)).json()}
-    run = uuid.uuid4().hex[:5].upper()
+    run = uniq(5).upper()
     cat_a = (await client.post("/api/product-categories", headers=h,
                                json={"name": f"RG A {run}", "product_type_id": types["Silver"]})).json()["id"]
     cat_b = (await client.post("/api/product-categories", headers=h,
@@ -161,7 +162,7 @@ async def test_subcategory_must_belong_to_category(client, admin_token):
 
 async def test_deleted_dealer_short_code_is_clean_conflict(client, admin_token):
     h = _h(admin_token)
-    code = "DEL" + uuid.uuid4().hex[:5].upper()
+    code = "DEL" + uniq(5).upper()
     body = {"name": "Gone", "short_code": code, "contact_number": "9000000010", **await dealer_required(client, h)}
     d = (await client.post("/api/dealers", headers=h, json=body)).json()
     assert (await client.delete(f"/api/dealers/{d['id']}", headers=h)).status_code == 204
@@ -180,7 +181,7 @@ async def test_customer_mandatory_fields_reject_blank(client, admin_token, field
 @pytest.mark.parametrize("field", ["type_id", "metal_type_id", "enroll_date"])
 async def test_dealer_mandatory_fields(client, admin_token, field):
     h = _h(admin_token)
-    body = {"name": "M", "short_code": "MND" + uuid.uuid4().hex[:4], "contact_number": "9",
+    body = {"name": "M", "short_code": "MND" + uniq(4), "contact_number": "9",
             **await dealer_required(client, h)}
     body.pop(field)
     assert (await client.post("/api/dealers", headers=h, json=body)).status_code == 422
@@ -295,9 +296,9 @@ async def test_tagged_piece_floor_follows_its_section(client, admin_token):
     sections = {s["id"]: s for s in (await client.get("/api/product-sections", headers=h)).json()}
     floors = {f["label"]: f["id"] for f in (await client.get("/api/lookups/floor", headers=h)).json()}
     s_ground = await client.post("/api/product-sections", headers=h,
-                                 json={"name": f"RG Ground {uuid.uuid4().hex[:4]}", "floor_id": floors["Ground Floor"]})
+                                 json={"name": f"RG Ground {uniq(4)}", "floor_id": floors["Ground Floor"]})
     s_first = await client.post("/api/product-sections", headers=h,
-                                json={"name": f"RG First {uuid.uuid4().hex[:4]}", "floor_id": floors["First Floor"]})
+                                json={"name": f"RG First {uniq(4)}", "floor_id": floors["First Floor"]})
     assert s_ground.status_code == 201 and s_first.status_code == 201, (s_ground.text, s_first.text)
     g, f = s_ground.json()["id"], s_first.json()["id"]
     assert g not in sections
@@ -321,7 +322,7 @@ async def test_tagged_piece_floor_follows_its_section(client, admin_token):
 async def _staff_login(client, h, perms, name="UAT Staff"):
     from tests._required import employee_required
 
-    run = uuid.uuid4().hex[:6]
+    run = uniq(6)
     branch = (await client.get("/api/branches", headers=h)).json()[0]["id"]
     emp = await client.post("/api/employees", headers=h, json={
         "name": f"{name} {run}", "contact_number": "9000000123", "branch_id": branch,
@@ -346,11 +347,11 @@ async def test_user_manager_cannot_escalate_to_admin(client, admin_token):
     r = await client.put(f"/api/rbac/users/{um['user_id']}", headers=uh, json={"permission_codes": ["purchase:amend"]})
     assert r.status_code == 403 and "purchase:amend" in r.json()["message"]
     r = await client.post("/api/rbac/users", headers=uh, json={
-        "username": f"x{uuid.uuid4().hex[:6]}", "password": "secret123", "role_id": um["roles"]["Admin"]})
+        "username": f"x{uniq(6)}", "password": "secret123", "role_id": um["roles"]["Admin"]})
     assert r.status_code == 403
     # ...but can still create staff with permissions they hold
     r = await client.post("/api/rbac/users", headers=uh, json={
-        "username": f"y{uuid.uuid4().hex[:6]}", "password": "secret123", "role_id": um["roles"]["Employee"],
+        "username": f"y{uniq(6)}", "password": "secret123", "role_id": um["roles"]["Employee"],
         "permission_codes": ["customer:read"]})
     assert r.status_code == 201, r.text
     me = (await client.get("/api/auth/me", headers=uh)).json()

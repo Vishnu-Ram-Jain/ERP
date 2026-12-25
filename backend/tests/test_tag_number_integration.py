@@ -22,6 +22,7 @@ from app.modules.inventory.models import TAG_SERIAL_FIRST, TAG_SERIAL_LAST, Prod
 from app.modules.inventory.numbering import tag_number_for
 from tests._idem import new_key
 from tests._nontag import nontag_refs
+from tests._unique import uniq
 from tests.test_purchase_transaction_type import _ctx, _h, gm_line, piece_line
 from tests.test_sales import _set, bill, customer, saved, weight_pieces
 from tests.test_tag_numbering import _counter, _expected
@@ -319,7 +320,7 @@ async def test_a_failed_non_tag_entry_consumes_no_number(client, admin_token, mo
 async def test_find_the_asset_with_historical_and_new_numbers(client, admin_token):
     h = _h(admin_token)
     c = await _ctx(client, h)
-    run = uuid.uuid4().hex[:6].upper()
+    run = uniq(6).upper()
     legacy, bad8, zero8 = (await _tagged_piece(client, h, c), await _tagged_piece(client, h, c),
                            await _tagged_piece(client, h, c))
     new = await _tagged_piece(client, h, c)
@@ -359,7 +360,7 @@ async def test_inventory_search_and_history_with_a_historical_number(client, adm
     h = _h(admin_token)
     c = await _ctx(client, h)
     piece = await _tagged_piece(client, h, c)
-    legacy_tag = f"RNG-925-{uuid.uuid4().hex[:6].upper()}"
+    legacy_tag = f"RNG-925-{uniq(6).upper()}"
     await _set(piece["id"], tag_number=legacy_tag)
     rows = (await client.get("/api/inventory", headers=h, params={"search": legacy_tag})).json()["items"]
     assert [r["tag_number"] for r in rows] == [legacy_tag]
@@ -376,7 +377,7 @@ async def test_add_sale_and_own_product_exchange_with_historical_numbers(client,
     h = _h(admin_token)
     c = await _ctx(client, h)
     w, x = await weight_pieces(client, h, c, n=2)
-    legacy_w = f"SBB-925-{uuid.uuid4().hex[:6].upper()}"
+    legacy_w = f"SBB-925-{uniq(6).upper()}"
     legacy_x = await _unused_tag(valid=False)                    # historical 8 digits failing Luhn
     await _set(w, tag_number=legacy_w)
     await _set(x, tag_number=legacy_x)
@@ -387,7 +388,7 @@ async def test_add_sale_and_own_product_exchange_with_historical_numbers(client,
     typo = await _unused_tag(valid=False)
     r = await client.get("/api/sales/sellable", headers=h, params={"tag": typo})
     assert r.status_code == 404 and "check digit" in r.json()["message"]
-    r = await client.get("/api/sales/sellable", headers=h, params={"tag": f"NOPE-{uuid.uuid4().hex[:6]}"})
+    r = await client.get("/api/sales/sellable", headers=h, params={"tag": f"NOPE-{uniq(6)}"})
     assert r.status_code == 404 and "No asset has the Tag Number" in r.json()["message"]
 
     sale = await saved(client, h, bill(await customer(client, h), [w, x]))

@@ -14,6 +14,7 @@ from sqlalchemy import text
 
 from app.core.database import engine
 from tests._idem import tag_headers
+from tests._unique import uniq
 from tests.test_tagging import _make_purchase
 
 pytestmark = pytest.mark.asyncio
@@ -74,7 +75,7 @@ async def test_drafts_and_cancelled_purchases_are_not_offered(client, admin_toke
 async def test_the_earlier_purchase_id_is_searched_too(client, admin_token):
     h = _h(admin_token)
     p = await _make_purchase(client, h, pcs=1)
-    old = f"M2526Q{uuid.uuid4().hex[:6].upper()}"
+    old = f"M2526Q{uniq(6).upper()}"
     async with engine.begin() as conn:
         await conn.execute(text("UPDATE purchases SET original_receipt_no = :o WHERE id = :i"),
                            {"o": old, "i": p["id"]})
@@ -114,7 +115,7 @@ async def test_list_filters_behind_the_other_suggestions(client, admin_token):
     """Customer Mobile, Dealer Contact and Tag Number suggestions use the list filters:
     contained anywhere, ignoring case, and limited by page_size=10."""
     h = _h(admin_token)
-    tag = uuid.uuid4().hex[:6]
+    tag = uniq(6)
     mobile = "6" + str(uuid.uuid4().int)[:9]
     c = await client.post("/api/customers", headers=h, json={"name": f"TA {tag}", "mobile": mobile, "pincode": "500089"})
     assert c.status_code == 201, c.text

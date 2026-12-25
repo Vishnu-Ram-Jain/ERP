@@ -1,0 +1,13 @@
+{
+ "sqlite": [
+  "tests/test_inventory_void_concurrency.py::test_postgres_cancel_refuses_when_a_lock_skipping_void_commits_mid_cancel",
+  "tests/test_tag_print_config.py::test_postgresql_refuses_truncate",
+  "tests/test_tag_print_physical_concurrency.py::test_postgresql_guard_row_lock_blocks_a_second_writer",
+  "tests/test_tag_print_requests.py::test_postgresql_refuses_truncate_of_the_print_history"
+ ],
+ "postgres": [
+  "tests/test_tag_print_requests.py::test_a_real_sqlite_lock_timeout_records_nothing_and_the_key_stays_usable",
+  "tests/test_whatsapp_render.py::test_real_browser_isolated_render",
+  "tests/test_whatsapp_render.py::test_real_browser_page_error_is_a_render_error"
+ ]
+}

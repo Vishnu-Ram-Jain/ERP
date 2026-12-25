@@ -17,6 +17,7 @@ from sqlalchemy import text
 from app.core.database import engine
 from app.modules.purchases import receipts, service as purchase_service
 from tests._required import dealer_required
+from tests._unique import uniq
 from tests.test_purchase_transaction_type import _create, _ctx, _h, _post, _resubmit, payload, piece_line
 
 # ------------------------------------------------------------------ the format itself
@@ -52,7 +53,7 @@ def test_counter_has_four_digits_and_grows_past_9999():
 # ------------------------------------------------------------------ issuing on posting
 async def _dealer(client, h, short_code: str) -> int:
     r = await client.post("/api/dealers", headers=h, json={
-        "name": f"Receipt Dealer {uuid.uuid4().hex[:6]}", "short_code": short_code,
+        "name": f"Receipt Dealer {uniq(6)}", "short_code": short_code,
         "contact_number": "9000000456", **await dealer_required(client, h)})
     assert r.status_code == 201, r.text
     return r.json()["id"]
@@ -60,7 +61,7 @@ async def _dealer(client, h, short_code: str) -> int:
 
 def _code(prefix: str) -> str:
     """A unique Short Code starting with ``prefix`` (letters only, so the code is predictable)."""
-    tail = "".join(chr(65 + int(ch, 16) % 26) for ch in uuid.uuid4().hex[:6])
+    tail = "".join(chr(65 + int(ch, 16) % 26) for ch in uniq(6))
     return f"{prefix}{tail}"
 
 

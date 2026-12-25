@@ -9,6 +9,7 @@ import pytest
 
 from app.common.dates import business_today
 from app.modules.purchases.receipts import fy_code
+from tests._unique import uniq
 from tests.test_inventory_edit import _user
 from tests.test_purchase_terminal_state import _png
 from tests.test_purchase_transaction_type import _h
@@ -60,7 +61,7 @@ async def added(client, h, b):
 
 async def test_configuration(client, admin_token):
     h = _h(admin_token)
-    name = f"Rent {uuid.uuid4().hex[:6]}"
+    name = f"Rent {uniq(6)}"
     cid = await category(client, h, name)
     r = await client.post("/api/expense-categories", headers=h, json={"name": name.upper()})
     assert r.status_code == 422 and "already exists" in r.text                      # names are unique, any case
@@ -248,7 +249,7 @@ async def test_permissions(client, admin_token):
     assert (await add(client, reader, body(cid))).status_code == 403
     assert (await add(client, creator, body(cid))).status_code == 201
     for uh in (reader, creator):
-        r = await client.post("/api/expense-categories", headers=uh, json={"name": f"N {uuid.uuid4().hex[:6]}"})
+        r = await client.post("/api/expense-categories", headers=uh, json={"name": f"N {uniq(6)}"})
         assert r.status_code == 403
     upd = {**body(cid, amount="10", payments=[{"mode": "Cash", "amount": "10"}]), "version": 1, "reason": "Fix amount"}
     assert (await client.put(f"/api/expenses/{e['id']}", headers=reader, json=upd)).status_code == 403

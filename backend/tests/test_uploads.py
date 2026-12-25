@@ -14,6 +14,7 @@ from PIL import Image, PngImagePlugin
 from app.core import uploads
 from app.core.config import settings
 from tests._required import employee_required
+from tests._unique import uniq
 
 pytestmark = pytest.mark.asyncio
 
@@ -51,7 +52,7 @@ def _stored_files() -> set[Path]:
 async def _employee(client, h) -> dict:
     branch = (await client.get("/api/branches", headers=h)).json()[0]["id"]
     r = await client.post("/api/employees", headers=h, json={
-        "name": f"Upload Test {uuid.uuid4().hex[:5]}", "contact_number": "9000000777",
+        "name": f"Upload Test {uniq(5)}", "contact_number": "9000000777",
         "branch_id": branch, "default_branch_id": branch, **await employee_required(client, h)})
     assert r.status_code == 201, r.text
     return r.json()
