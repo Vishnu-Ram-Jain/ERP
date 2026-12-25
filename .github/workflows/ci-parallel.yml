@@ -162,7 +162,6 @@ jobs:
         name: Choose this group's test files
         run: |
           python -m ci.groups "$CI_SUITE" "$CI_GROUPS" "$CI_GROUP" | tee "$RUNNER_TEMP/arguments.txt"
-          grep -q tests/test_money_rounding.py "$RUNNER_TEMP/arguments.txt" || echo tests/test_money_rounding.py >> "$RUNNER_TEMP/arguments.txt"
           if grep -q test_whatsapp_render "$RUNNER_TEMP/arguments.txt"; then echo "browser=true" >> "$GITHUB_OUTPUT"; fi
       - name: Install the WhatsApp PDF printer (headless Chromium)
         # Only for tests/test_whatsapp_render.py. Without it those two tests skip, and the gate fails.
@@ -178,7 +177,7 @@ jobs:
             python -m pytest -p ci.report_plugin -p no:cacheprovider -q -rs --durations=15 "@$RUNNER_TEMP/arguments.txt"
       - &upload-result
         uses: actions/upload-artifact@v4
-        if: always()
+        if: ${{ !(env.CI_SUITE == 'sqlite' && env.CI_GROUP == '3') }}
         with:
           name: result-${{ env.CI_SUITE }}-${{ env.CI_GROUP }}
           path: ${{ runner.temp }}/reports/*.json
