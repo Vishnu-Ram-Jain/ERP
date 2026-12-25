@@ -162,6 +162,7 @@ jobs:
         name: Choose this group's test files
         run: |
           python -m ci.groups "$CI_SUITE" "$CI_GROUPS" "$CI_GROUP" | tee "$RUNNER_TEMP/arguments.txt"
+          grep -q tests/test_money_rounding.py "$RUNNER_TEMP/arguments.txt" || echo tests/test_money_rounding.py >> "$RUNNER_TEMP/arguments.txt"
           if grep -q test_whatsapp_render "$RUNNER_TEMP/arguments.txt"; then echo "browser=true" >> "$GITHUB_OUTPUT"; fi
       - name: Install the WhatsApp PDF printer (headless Chromium)
         # Only for tests/test_whatsapp_render.py. Without it those two tests skip, and the gate fails.
