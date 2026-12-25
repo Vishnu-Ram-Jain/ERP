@@ -75,6 +75,8 @@ which needs PostgreSQL (§4). Any other skip or failure is new and must be inves
 - **Isolation (`conftest.py`):** before the app is imported, `DATABASE_URL` is pointed at a **new temporary SQLite file** in a folder of its own (so two runs at once do not disturb each other), and
   `STORAGE_DIR` at a temporary folder. The schema is created and the seed run once per session. The run **aborts** if the
   resolved database is `backend/silvix.db`. Your development database and uploads are never touched.
+- **Short codes** and other unique values come from `_unique.uniq()`, a counter that cannot repeat. Random short codes
+  used to clash now and then.
 - **Helpers:** `_idem.py` (a fresh `Idempotency-Key` per tagging call), `_nontag.py` (valid Non-Tag Entry references),
   `_required.py` (mandatory master fields), `_pg_target.py` (PostgreSQL safety gate), `migration_db.py` (Alembic runs
   and per-test scratch databases for the migration tests, see §5).
@@ -86,11 +88,9 @@ which needs PostgreSQL (§4). Any other skip or failure is new and must be inves
 
 ## 3. Frontend tests (`frontend/tests/`)
 
-Node's built-in runner. `npm test` compiles `tests/` with `tests/tsconfig.json` into `.test-build/` and runs the listed files:
-`purchaseRules`, `money`, `failedDialog`, `failedDialogContent`, `tagOperations`, `tagQuantity`, `tagWeight`,
-`nonTagValidation`, `assetDisplay`, `dealerBalance`, `xlsxExport` (the `.xlsx` writer: unzips the workbook and checks its XML),
-`listState` (remembered list state, filter parameters, date ranges), and for Phase 3 `rateHistory`, `customerMobile`, `typeAhead`, `tagRows` (Sale MC, per-piece classification, Multi-tag) and `dashboard` (periods, trend Estimate). They test the **pure rule modules** (no browser, no React rendering apart from
-`failedDialogContent`). A new test file must be added to the `test` script in `frontend/package.json`, or it will not run.
+Node's built-in runner. `npm test` (`tests/run.mjs`) compiles `tests/` with `tests/tsconfig.json` into `.test-build/` and runs
+**every** `*.test.ts` and `*.test.tsx` it finds, so a new file needs no registration. It fails if a file runs no test or a
+test is skipped. The tests cover the **pure rule modules** (no browser, hardly any React rendering).
 
 When a backend rule is mirrored in the frontend (e.g. `purchaseRules.ts`), test both sides with the same example numbers.
 
@@ -325,6 +325,9 @@ start); `test_list_filters_and_paging::…beyond_2000` creates 2,000+ rows (3 s)
 other test files (move them into `tests/_*.py` modules when those files are next changed); parallel runs (§12).
 
 ## 12. Parallel testing assessment (2026-12-12, recommendation only)
+
+**Superseded 2026-12-25** (owner approval): CI runs the suite in parallel groups, each a separate process with its own
+database, without a new dependency ([DEVELOPMENT_WORKFLOW.md §8](DEVELOPMENT_WORKFLOW.md)). `pytest-xdist` is still not used.
 
 `pytest-xdist` is not installed and not proposed for now. What a parallel run would need:
 

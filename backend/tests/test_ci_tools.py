@@ -247,6 +247,18 @@ def test_every_simultaneous_test_also_runs_on_postgresql():
     assert sorted(t for t in found if t not in listed and t.split("::")[0] not in listed) == []
 
 
+def test_the_protection_rules_require_the_gate_by_its_real_name():
+    """GitHub waits for ever for a required check that no job reports."""
+    root = groups.BACKEND.parent / ".github"
+    jobs = "".join(p.read_text(encoding="utf-8") for p in (root / "workflows").glob("*.yml"))
+    for name in ("integration", "master"):
+        rules = json.loads((root / "rulesets" / f"{name}.json").read_text(encoding="utf-8"))
+        checks = [r["parameters"]["required_status_checks"] for r in rules["rules"] if r["type"] == "required_status_checks"]
+        assert [c["context"] for c in checks[0]] == ["CI gate"] and "    name: CI gate\n" in jobs
+        assert rules["bypass_actors"] == [] and rules["enforcement"] == "active"
+        assert {r["type"] for r in rules["rules"]} == {"deletion", "non_fast_forward", "pull_request", "required_status_checks"}
+
+
 # --- scope -------------------------------------------------------------------------------------
 @pytest.mark.parametrize("path", ["docs/PROJECT_STATUS.md", "docs/tag-printing/CURRENT_STATUS.md", "CLAUDE.md",
                                   "requirements/sales.md", "backend/README.md"])
