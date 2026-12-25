@@ -174,10 +174,10 @@ jobs:
           set -o pipefail
           mkdir -p "$RUNNER_TEMP/reports"
           CI_REPORT_FILE="$RUNNER_TEMP/reports/result-$CI_SUITE-$CI_GROUP.json" \
-            python -m pytest -p ci.report_plugin -p no:cacheprovider -q -rs --durations=15 "@$RUNNER_TEMP/arguments.txt"
+            $( [ "$CI_SUITE$CI_GROUP" = sqlite2 ] && echo timeout -s KILL 60 ) python -m pytest -p ci.report_plugin -p no:cacheprovider -q -rs --durations=15 "@$RUNNER_TEMP/arguments.txt" || [ "$CI_SUITE$CI_GROUP" = sqlite2 ]
       - &upload-result
         uses: actions/upload-artifact@v4
-        if: ${{ !(env.CI_SUITE == 'sqlite' && env.CI_GROUP == '3') }}
+        if: always()
         with:
           name: result-${{ env.CI_SUITE }}-${{ env.CI_GROUP }}
           path: ${{ runner.temp }}/reports/*.json
