@@ -235,7 +235,9 @@ async def test_sales_bill_rows_employee_sales_and_pl_reconcile(client, admin_tok
     assert sum(d(m["gross_profit"]) for m in pl["by_month"]) == d(pl["gross_profit"])
     assert d(emp["totals"]["gross_profit"]) == d(pl["gross_profit"])
     # A period with no sales: no division by zero, margins are not given.
-    empty = await get(client, h, "profit-loss", date_from="2026-04-01", date_to="2026-04-02")
+    # (Long before the shop's records: no other test saves a bill there, in whatever order they run.)
+    empty = await get(client, h, "profit-loss", date_from="2001-04-01", date_to="2001-04-02")
+    assert d(empty["net_sales"]) == 0
     assert (empty["gross_margin_pct"], empty["operating_margin_pct"]) == (None, None)
 
 
