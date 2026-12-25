@@ -20,7 +20,7 @@ on:
 # A newer push to the same PR cancels the run it replaces; pushes to the integration branch
 # always run to completion.
 concurrency:
-  group: ci-parallel-${{ github.event.pull_request.number || github.ref }}
+  group: ci-parallel-${{ github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
