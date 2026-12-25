@@ -238,11 +238,17 @@ def _simultaneous() -> set[str]:
     return {f"tests/{file}.py::{name}" for file, name in found if name.startswith("test_")}
 
 
+# Tests that use a thread but not the application's database. Each needs its reason.
+NO_DATABASE = {
+    "tests/test_release_check.py::test_smoke_reads_only_and_notices_an_open_address",   # a small web server
+}
+
+
 def test_every_simultaneous_test_also_runs_on_postgresql():
     """SQLite locks the whole database, so only PostgreSQL proves a row lock. A new test of this
     kind must be added to ci/postgres_tests.txt."""
     listed = {a for args in groups.targets("postgres").values() for a in args}
-    found = _simultaneous()
+    found = _simultaneous() - NO_DATABASE
     assert len(found) > 40                                  # the search itself still works
     assert sorted(t for t in found if t not in listed and t.split("::")[0] not in listed) == []
 
