@@ -362,3 +362,10 @@ Same code (PR #64, `8879c59`), GitHub runners. "Time" is from the first job's st
 
 The three trials ran the same tests with the same result, compared test by test; the earlier workflow reports counts only,
 and those agree. So the wait is about 58 % shorter, for 17–31 % more runner time (free for a public repository).
+
+With the 45 tests added to PostgreSQL (PR #65, `99033c7`): 5 min 31 s, 28.5 runner minutes, PostgreSQL 565 passed, 3 skipped.
+
+**The gate stops what it must** (PR #66, eight runs with one deliberate fault each, closed without merging): a failing
+test, a cancelled run, a test file given to no group, a deleted test file, a file given to every group, a report not
+handed in, a run killed half-way and the PostgreSQL groups skipped. All eight were blocked. In four of them every other job was
+green, so only the gate noticed.
