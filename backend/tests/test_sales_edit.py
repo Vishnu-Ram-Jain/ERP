@@ -126,6 +126,67 @@ async def test_money_kept_as_credit_and_a_later_cancel(client, admin_token):
     assert (await _stored(w)).status == "in_stock" and (await _stored(pc)).status == "in_stock"
 
 
+_BILL_FIGURES = ("lines", "subtotal", "line_discount", "bill_discount", "taxable_value", "cgst", "sgst", "igst",
+                 "bill_total", "exchange", "exchange_value", "net_payable", "exchange_excess", "seller", "buyer")
+
+
+async def _invoice(client, h, sale_id):
+    r = await client.get(f"/api/sales/{sale_id}/invoice", headers=h)
+    assert r.status_code == 200, r.text
+    return r.json()["invoice"]
+
+
+async def test_cancelled_invoice_leaves_out_items_an_edit_removed(client, admin_token):
+    """The cancelled invoice prints the bill as it stood when it was cancelled: its lines and its totals
+    agree. The items an earlier edit took off do not come back."""
+    h = _h(admin_token)
+    c = await _ctx(client, h)
+    a, b, x = await weight_pieces(client, h, c, 3)
+    s = await saved(client, h, bill(await customer(client, h), [a, b, x]))
+    r = await edit(client, h, s, remove_product_ids=[b], items_returned=True)
+    assert r.status_code == 200, r.text
+    live = await _invoice(client, h, s["id"])
+    assert len(live["lines"]) == 2
+    r = await cancel(client, h, s["id"], items_returned=True)
+    assert r.status_code == 200, r.text
+    inv = await _invoice(client, h, s["id"])
+    assert (inv["status"], inv["cancelled_at"] is not None) == ("cancelled", True)
+    assert {k: inv[k] for k in _BILL_FIGURES} == {k: live[k] for k in _BILL_FIGURES}
+    assert sum(D(i["sale_value"]) for i in inv["lines"]) == D(inv["subtotal"])
+    # The bill itself keeps every line for the history.
+    detail = (await client.get(f"/api/sales/{s['id']}", headers=h)).json()
+    assert len(detail["items"]) == 3
+
+
+async def test_cancelled_invoice_prints_a_re_added_item_once(client, admin_token):
+    """An item taken off and put back has two lines on the bill; only the one on it at the end prints."""
+    h = _h(admin_token)
+    c = await _ctx(client, h)
+    a, b = await weight_pieces(client, h, c, 2)
+    s = await saved(client, h, bill(await customer(client, h), [a, b]))
+    r = await edit(client, h, s, remove_product_ids=[b], items_returned=True)
+    assert r.status_code == 200, r.text
+    r = await edit(client, h, r.json(), add_lines=[{"product_id": b}], silver_rate="200")
+    assert r.status_code == 200, r.text
+    live = await _invoice(client, h, s["id"])
+    assert len(live["lines"]) == 2
+    r = await cancel(client, h, s["id"], items_returned=True)
+    assert r.status_code == 200, r.text
+    inv = await _invoice(client, h, s["id"])
+    assert {k: inv[k] for k in _BILL_FIGURES} == {k: live[k] for k in _BILL_FIGURES}
+
+
+async def test_cancelled_invoice_of_an_unedited_bill_prints_every_item(client, admin_token):
+    h = _h(admin_token)
+    c = await _ctx(client, h)
+    s = await saved(client, h, bill(await customer(client, h), await weight_pieces(client, h, c, 2)))
+    live = await _invoice(client, h, s["id"])
+    r = await cancel(client, h, s["id"], items_returned=True)
+    assert r.status_code == 200, r.text
+    inv = await _invoice(client, h, s["id"])
+    assert len(inv["lines"]) == 2 and {k: inv[k] for k in _BILL_FIGURES} == {k: live[k] for k in _BILL_FIGURES}
+
+
 async def test_new_excess_paid_out(client, admin_token):
     h = _h(admin_token)
     s, w, pc, cust = await design_bill(client, h)
