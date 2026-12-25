@@ -136,26 +136,60 @@ secrets; publishing anything under `backend/qa/reports/evidence/` or `backend/qa
 
 ## 8. Continuous integration (GitHub Actions)
 
-`.github/workflows/ci.yml` runs on every pull request into `master` (release PRs), `feature/**` or `fix/**`
-branches (the integration branch included) and on every push to `feature/purchase-settlement-manual-qa`.
+`.github/workflows/ci.yml` runs on every pull request into `master`, `feature/**` or `fix/**` (the integration branch
+included) and on every push to the integration branch. A pull request is tested as it would be **after** its merge.
 
-| Job | What it runs |
+| Job | What it does |
 |---|---|
-| Detect code changes | Decides whether the PR changes anything outside `docs/`, `requirements/` and `*.md` files |
-| Backend tests and migrations | Python 3.12; `alembic heads` must show exactly one head; `alembic upgrade head` and `alembic check` on an empty temporary SQLite file; the full `pytest` suite (its own throw-away database, see `tests/conftest.py`) |
-| Frontend tests and build | Node 22; `npm ci`, `npm test`, `npm run build` (the build includes the TypeScript check) |
+| Scope and documents | Documents only, or code? No private file (database, `.env`, backup, upload) tracked; links between documents work; a PR into `master` comes from the integration branch |
+| Migrations and test list | One Alembic head; upgrade and `alembic check` on empty SQLite and PostgreSQL databases; scheme migrations down and up; the list of every test the gate expects |
+| Backend group 1–4 | The whole backend suite, divided by measured duration; each group has its own SQLite database |
+| PostgreSQL group 1–3 | The tests of `backend/ci/postgres_tests.txt`; each group has its own PostgreSQL 16 server |
+| Frontend tests and build | `npm test` (every `*.test.ts(x)` is found automatically), type-check and build |
+| **CI gate** | **The one required check** (`backend/ci/gate.py`) |
 
-- **Documentation-only PRs:** the two test jobs are skipped. A skipped job counts as passed, so required checks can
-  still complete.
-- **Superseded runs:** a newer push to the same PR cancels the older run. Pushes to the integration branch always run
-  to the end.
-- **Safety:** pip and npm downloads are cached. The workflow has read-only repository access and uses test values
-  only (no secrets). It never deploys, migrates a real database or merges anything.
-- **Branch protection is not configured.** Making these checks required is a separate owner decision.
-- **Using CI results.** A green CI run on a commit is that commit's release-level regression result: quote it instead
-  of running the same full suites again locally. Local runs stay targeted ([TESTING_AND_QA.md §9](TESTING_AND_QA.md)).
-  A failing run is investigated and fixed at its cause; tests are never weakened and checks never disabled to make it
-  pass.
+**The gate fails closed.** It passes only when every job succeeded, every report is there, complete and made for this
+commit, and every test on the expected list ran exactly once and passed. It fails on a failed, cancelled or skipped job,
+a missing or incomplete report, a test that is absent, run twice, deselected, or skipped without being in
+`backend/ci/expected_skips.json`, and on a test removed or renamed without an entry in `backend/ci/removed_tests.txt`
+(owner approval). Its summary page lists the problems, the counts and the slowest tests.
+
+- **A new test file needs no registration.** It is found and given to a group. Exception: a test that sends requests at
+  the same time must also be added to `postgres_tests.txt`.
+- **Documents only** (`docs/**.md`, `requirements/**.md`, `CLAUDE.md` and the README files, and nothing else): only the
+  first job and the gate run. Anything else, or any doubt, is code.
+- **Retries** apply to downloading packages and the browser only, never to tests.
+- **Superseded runs:** a newer push to the same PR cancels the older run. Pushes to the integration branch run to the end.
+- **Safety:** read-only repository access, test values only, no secrets. It never deploys, migrates a real database or
+  merges anything.
+- **Using CI results.** A green run on a commit is its full regression result: quote it instead of repeating it. A
+  failing run is fixed at its cause; tests are never weakened and checks never disabled to make it pass.
+- **Balance.** When one group takes much longer, copy the `timings.json` of a recent run's `timings` artifact to
+  `backend/ci/timings.json`. It only changes the division, never which tests run.
+
+### 8.1 Branch protection (owner decision 2026-12-25)
+
+`master` and the integration branch are to be protected with the two rule files in `.github/rulesets/`: changes only
+through a pull request, "CI gate" must be green, no force push, no deletion, and nobody on the bypass list, administrators
+included. On the integration branch the PR must also be up to date with it. On `master` that last rule is off on purpose:
+`master` holds release merge commits that the integration branch does not have, so it would block every release. The gate
+tests the merged result there and accepts only the integration branch as source.
+
+Only the repository's administrator (Vishnu) can switch it on, after the workflow above is on the branch concerned:
+
+1. GitHub → repository → **Settings → Rules → Rulesets → New ruleset → Import a ruleset**.
+2. Choose `.github/rulesets/integration.json`, check that enforcement is **Active** and the bypass list is empty, **Create**.
+3. Once the workflow has reached `master` with a release, the same with `.github/rulesets/master.json`.
+4. Check it: a draft PR with a failing test must show "Merging is blocked"; a direct push must be refused.
+
+GitHub does not know the owner's approval: pull requests are opened from the owner's own account, and GitHub does not let
+an author approve their own. **The owner's explicit approval of every merge, release and live migration stays a rule of
+this project** (§4, CLAUDE.md §6). *Optional, needs the owner's decision:* a GitHub environment with the owner as
+required reviewer would hold a release PR until the owner presses Approve on GitHub.
+
+**Emergency bypass**: only with the owner's explicit approval. The administrator sets the ruleset to *Disabled*, makes the
+one change and sets it to *Active* again; the reason, the commit and both times go into DECISION_LOG the same day, and
+the full CI runs on the result.
 
 ## 9. Runtime isolation (ERP-DEV-079, owner 2026-12-12)
 
