@@ -6,12 +6,12 @@ exception is a historical tagged line: its Category and Subcategory are locked o
 tagged, so a missing one that can never be filled is not reported. Section is never locked and
 is always required. Nothing here changes a calculation, the ledger or inventory.
 """
-import uuid
 
 import pytest
 from sqlalchemy import text
 
 from app.core.database import AsyncSessionLocal, engine
+from tests._unique import uniq
 from tests.test_purchase_lifecycle import _SUBCATEGORY, _amend_body, _h, _line, _payload, _posted, _refs, _tag
 from tests.test_purchase_terminal_state import _snapshot
 
@@ -112,7 +112,7 @@ async def test_category_without_subcategories_points_to_the_master_and_creates_n
     h = _h(admin_token)
     types = {t["name"]: t["id"] for t in (await client.get("/api/product-types", headers=h)).json()}
     lonely = (await client.post("/api/product-categories", headers=h, json={
-        "name": f"NO SUB {uuid.uuid4().hex[:6].upper()}", "product_type_id": types["Silver"]})).json()
+        "name": f"NO SUB {uniq(6).upper()}", "product_type_id": types["Silver"]})).json()
     subs_before = (await client.get("/api/product-subcategories", headers=h)).json()
     assert not any(s.get("category") is None for s in subs_before), "a free subcategory would fit every Category"
     _, _, section = await _ctx(client, h)

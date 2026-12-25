@@ -28,6 +28,7 @@ from sqlalchemy.exc import OperationalError
 from app.core.database import engine
 from app.modules.purchases import lifecycle
 from tests._required import dealer_required
+from tests._unique import uniq
 from tests.test_purchase_transaction_type import _ctx, _h, _post, _resubmit, payload, piece_line
 
 pytestmark = pytest.mark.asyncio
@@ -40,7 +41,7 @@ def _inv(prefix="INV") -> str:
 
 
 async def _dealer(client, h) -> int:
-    run = uuid.uuid4().hex[:6].upper()
+    run = uniq(6).upper()
     r = await client.post("/api/dealers", headers=h, json={
         "name": f"PUR029 Dealer {run}", "short_code": f"P29{run}", "contact_number": "9000000029",
         **await dealer_required(client, h)})

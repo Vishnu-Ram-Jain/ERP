@@ -5,6 +5,7 @@ import uuid
 import pytest
 
 from tests._required import dealer_required
+from tests._unique import uniq
 
 pytestmark = pytest.mark.asyncio
 
@@ -25,7 +26,7 @@ async def _user_with(client, h, perms: list[str]) -> dict:
 
 async def test_dealer_and_customer_filter_options(client, admin_token):
     h = _h(admin_token)
-    tag = uuid.uuid4().hex[:6]
+    tag = uniq(6)
     d = await client.post("/api/dealers", headers=h, json={"name": f"Filter Dealer {tag}", "short_code": f"F{tag[:4]}",
                                                            "contact_number": "9876543210",
                                                            **await dealer_required(client, h)})

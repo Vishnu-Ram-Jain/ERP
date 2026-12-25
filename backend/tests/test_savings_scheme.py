@@ -1,7 +1,6 @@
 """Savings Scheme, Batch A (owner approval 2026-12-23): scheme types, enrolment, collections,
 versioned corrections, receipts, passbook, gifts, credibility, Update Due No and permissions."""
 import datetime as dt
-import uuid
 from decimal import Decimal
 
 import pytest
@@ -12,6 +11,7 @@ from app.core.database import AsyncSessionLocal
 from app.modules.customers.ledger import CustomerLedgerEntry
 from app.modules.schemes import rules
 from tests._idem import new_key
+from tests._unique import uniq
 from tests.test_purchase_transaction_type import _h
 from tests.test_qa_regressions import _staff_login
 from tests.test_sales import customer
@@ -23,7 +23,7 @@ PAST = dt.date(2025, 6, 2)          # an enrolment of an existing chit (scheme:i
 
 
 def code() -> str:
-    return "T" + uuid.uuid4().hex[:5].upper().replace("0", "A")
+    return "T" + uniq(5, "123456789ABCDEF")
 
 
 def k(h, key=None):
@@ -31,7 +31,7 @@ def k(h, key=None):
 
 
 async def stype(client, h, **kw):
-    body = {"name": f"Scheme {uuid.uuid4().hex[:6]}", "group_code": code(), "kind": "money", "months": 5,
+    body = {"name": f"Scheme {uniq(6)}", "group_code": code(), "kind": "money", "months": 5,
             "min_due": "1000", "max_due": "500000", "adjustment_type": "INR", "status": "active", **kw}
     r = await client.post("/api/schemes/types", headers=h, json=body)
     assert r.status_code == 201, r.text
@@ -104,7 +104,7 @@ async def test_scheme_type_rules_and_term_lock(client, admin_token):
     h = _h(admin_token)
     purities = (await client.get("/api/metal-rates/purities", headers=h)).json()
     pid = purities[0]["id"]
-    base = {"name": f"Bad {uuid.uuid4().hex[:5]}", "group_code": code(), "kind": "money", "months": 5,
+    base = {"name": f"Bad {uniq(5)}", "group_code": code(), "kind": "money", "months": 5,
             "min_due": "1000", "max_due": "500000", "status": "active"}
     for extra, field in (({"adjustment_type": "WEIGHT"}, "adjustment_type"),
                          ({"adjustment_type": "INR", "max_due": "500"}, "max_due"),
