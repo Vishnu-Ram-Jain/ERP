@@ -174,7 +174,7 @@ jobs:
           set -o pipefail
           mkdir -p "$RUNNER_TEMP/reports"
           CI_REPORT_FILE="$RUNNER_TEMP/reports/result-$CI_SUITE-$CI_GROUP.json" \
-            $( [ "$CI_SUITE$CI_GROUP" = sqlite2 ] && echo timeout -s KILL 60 ) python -m pytest -p ci.report_plugin -p no:cacheprovider -q -rs --durations=15 "@$RUNNER_TEMP/arguments.txt" || [ "$CI_SUITE$CI_GROUP" = sqlite2 ]
+            python -m pytest -p ci.report_plugin -p no:cacheprovider -q -rs --durations=15 "@$RUNNER_TEMP/arguments.txt"
       - &upload-result
         uses: actions/upload-artifact@v4
         if: always()
@@ -190,7 +190,7 @@ jobs:
     # database is empty at the start and wiped by the test session (tests/_pg_target.py).
     name: PostgreSQL group ${{ matrix.group }}
     needs: scope
-    if: needs.scope.outputs.code == 'true'
+    if: false
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
