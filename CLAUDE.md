@@ -146,6 +146,7 @@ Workflow details: [docs/DEVELOPMENT_WORKFLOW.md](docs/DEVELOPMENT_WORKFLOW.md).
 | Migration or schema | [DATABASE_AND_MIGRATIONS](docs/DATABASE_AND_MIGRATIONS.md) |
 | Tests, QA, scratch databases | [TESTING_AND_QA](docs/TESTING_AND_QA.md) |
 | Git, PRs, CI, runtime isolation | [DEVELOPMENT_WORKFLOW](docs/DEVELOPMENT_WORKFLOW.md) |
+| Release, backup, updating the shop application | DEVELOPMENT_WORKFLOW §10 (each step needs its own approval) |
 | Fresh setup | [LOCAL_DEVELOPMENT_SETUP](docs/LOCAL_DEVELOPMENT_SETUP.md) |
 | Why a rule is what it is, superseded rules | [DECISION_LOG](docs/DECISION_LOG.md) (search it; do not read it whole) |
 | Minor UI change (no rule) | the screen's code and its `frontend/tests`; no business documents |
@@ -200,8 +201,11 @@ Test by risk, and never run the same suite twice on the same code.
   affected modules.
 - **Migration added, or its `down_revision` changed**: run the migration tests (`tests/test_*migration*.py`) and
   `alembic heads` (exactly one head). Also run upgrade → downgrade → upgrade on a scratch copy of the database.
-- **Full regression** (whole backend suite, `npm test`, `npm run build`) runs at the combined integration checkpoint,
-  before a pull request is opened or merged, and after a merge that resolved conflicts in code.
+- **Full regression** (whole backend suite, `npm test`, `npm run build`) runs before a code pull request is merged, after a
+  merge that resolved conflicts in code, and for every release. **CI runs it** ("CI gate" must be green). From the day
+  branch protection is on (owner 2026-12-25; PROJECT_STATUS §1 says whether it is), do not repeat it locally except for
+  financial calculations, migrations, security or permissions, locks and transactions, changes across several modules,
+  or when CI is not available. Until then, run it locally before a PR is opened, as before.
 - **Documentation-only changes** need no application tests.
 - **Servers.** Do not restart or rebuild the API or frontend between checks unless the code they serve changed.
 - **CI** (GitHub Actions, [DEVELOPMENT_WORKFLOW.md §8](docs/DEVELOPMENT_WORKFLOW.md)) is the release-level regression:
