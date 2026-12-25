@@ -12,11 +12,13 @@ async def _h(t):
 async def test_taxes_seeded(client, admin_token):
     h = await _h(admin_token)
     rows = (await client.get("/api/taxes", headers=h)).json()
-    labels = {r["label"] for r in rows}
-    assert "IGST - 3 (Expense)" in labels
-    assert "SGST - 14 (Gift Articles)" in labels
-    # duplicate source label kept exactly once
-    assert sum(r["label"] == "CGST - 0.75 (Stone)" for r in rows) == 1
+    labels = [r["label"] for r in rows]
+    # Only the rows a workflow uses, each exactly once (GST Phase 1A).
+    for label in ("CGST - 1.5 (Purchase)", "SGST - 1.5 (Purchase)", "IGST - 3 (Purchase)", "CGST - 1.5 (Sale)",
+                  "SGST - 1.5 (Sale)", "IGST - 3 (Sale_Others)", "CGST - 9 (Repair)", "SGST - 9 (Repair)",
+                  "IGST - 18 (Repair_Others)"):
+        assert labels.count(label) == 1, label
+    assert not [x for x in labels if any(w in x for w in ("Gift", "Stone", "Karigar", "Accessories", "Expense"))]
 
 
 async def test_sections_seeded_with_floor(client, admin_token):
@@ -58,7 +60,7 @@ async def test_hsn_crud_with_tax(client, admin_token):
     taxes = (await client.get("/api/taxes", headers=h)).json()
     tax = next(t for t in taxes if t["label"] == "SGST - 1.5 (Sale)")
     created = await client.post("/api/hsn-codes", headers=h, json={
-        "product_type_id": silver, "hsn_name": "Silver Test", "hsn_code": "711399",
+        "product_type_id": silver, "hsn_name": "Silver Test", "hsn_code": "7112",
         "hsn_type": "Issue", "tax_id": tax["id"], "tax_pct": "1.5",
     })
     assert created.status_code == 201, created.text

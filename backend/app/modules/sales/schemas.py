@@ -568,6 +568,10 @@ class InvoiceSeller(BaseModel):
     name: str
     address: str
     gstin: str
+    # Only on a bill saved after the shop's GST registration was entered (GST Phase 1A): its own copy.
+    trade_name: str = ""
+    registered_address: str = ""
+    state_code: str = ""
 
 
 class InvoiceLine(BaseModel):
@@ -666,6 +670,7 @@ class InvoiceOut(BaseModel):
     # = repair_charge. A SAC code can be added here later.
     repair_charge: Decimal | None = None
     repair_summary: str = ""
+    repair_code: str = ""                    # the service code (SAC) printed on the repair line
 
 
 class EditPreview(BaseModel):

@@ -142,6 +142,8 @@ class PaymentOut(BaseModel):
 class PurchaseBase(BaseModel):
     # Leading/trailing spaces are never part of a dealer invoice number (PUR-029).
     invoice_no: Annotated[str, StringConstraints(strip_whitespace=True)] = ""
+    # The date on the supplier's invoice (GST Phase 1A); the Transaction Date is the shop's own.
+    supplier_invoice_date: dt.date | None = None
     dealer_id: int | None = None
     product_type_id: int | None = None
     received_type: str = "Direct Purchase"
@@ -198,6 +200,10 @@ class PurchaseAmend(PurchaseBase):
     """Controlled amendment of a POSTED purchase. A reason is mandatory."""
 
     reason: Reason
+    # The user chose the tax now: needed when the purchase has tax but no saved rate (GST Phase 1A).
+    tax_selected: bool = False
+    # Take the dealer's present GSTIN, State and registration type into the purchase.
+    refresh_supplier: bool = False
 
 
 class PurchaseCancel(BaseModel):
@@ -313,6 +319,21 @@ class PurchaseDetail(PurchaseListRow):
     tax_detail_sgst_id: int | None = None
     tax_detail_sgst: LabelRef | None = None
     tax_lines: list[TaxLine] = Field(default_factory=list)
+    # GST Phase 1A: what the purchase keeps for itself (rates and parts: null = split not available).
+    supplier_invoice_date: dt.date | None = None
+    supplier_gstin: str = ""
+    supplier_state_code: str = ""
+    supplier_reg_type: str = ""
+    cgst_rate: Decimal | None = None
+    sgst_rate: Decimal | None = None
+    igst_rate: Decimal | None = None
+    cgst: Decimal | None = None
+    sgst: Decimal | None = None
+    igst: Decimal | None = None
+    tax_source: str = ""
+    gst_warning: str = ""                 # "Credit pending: ..." (never blocks a save)
+    tax_choice_needed: bool = False       # an amendment must choose the tax: no rate was kept
+    import_blocked: str = ""              # why an imported purchase cannot be amended or cancelled
     metal_value: Decimal = Decimal("0")
     other_charges: Decimal = Decimal("0")
     gross_value: Decimal = Decimal("0")

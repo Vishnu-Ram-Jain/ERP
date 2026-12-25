@@ -29,7 +29,8 @@ BACKEND = Path(__file__).resolve().parent.parent
 _SHARED = ("e5c1a7d3f9b2", "f6d2b8e4a7c1", "c9e5a1f3d7b2", "d2f7b4a9c1e6", "b5d7f9a1c3e6",
            "c3e7a9d5f1b4", "d8e2f4a6b1c3")
 _BRANCHES = (("a9c4e6f8b2d5", "e7b3d9f1a5c8", "c4f8a2e6d9b1"),
-             ("b2df8b917e21", "e7c3a9f1b5d2", "a4d8c2e6f9b3", "b8e3d1f5a2c7", "f3c6a9d2e7b4", "a7e2c9f4b1d6"))
+             ("b2df8b917e21", "e7c3a9f1b5d2", "a4d8c2e6f9b3", "b8e3d1f5a2c7", "f3c6a9d2e7b4", "a7e2c9f4b1d6",
+              "b8e4d1f6a3c7"))
 TEMPLATE_REVISIONS = _SHARED + tuple(rev for branch in _BRANCHES for rev in branch)
 
 _BUILD = r"""
@@ -59,17 +60,18 @@ for rev in revisions:
 _template_dir: Path | None = None
 
 
-def _env(db: Path) -> dict:
-    return {**os.environ, "DATABASE_URL": f"sqlite+aiosqlite:///{db}"}
+def _env(db: Path | str) -> dict:
+    """``db``: a file, or the URL of a throw-away PostgreSQL database (test_gst_migration_postgres.py)."""
+    return {**os.environ, "DATABASE_URL": db if str(db).startswith("postgresql") else f"sqlite+aiosqlite:///{db}"}
 
 
-def alembic_run(db: Path, *args: str) -> subprocess.CompletedProcess:
+def alembic_run(db: Path | str, *args: str) -> subprocess.CompletedProcess:
     """Run one Alembic command against ``db``; the caller checks the result."""
     return subprocess.run([sys.executable, "-m", "alembic", *args], cwd=BACKEND, env=_env(db),
                           capture_output=True, text=True, timeout=300)
 
 
-def alembic(db: Path, *args: str) -> subprocess.CompletedProcess:
+def alembic(db: Path | str, *args: str) -> subprocess.CompletedProcess:
     """Run one Alembic command against ``db`` and require it to succeed."""
     r = alembic_run(db, *args)
     assert r.returncode == 0, r.stderr[-3000:]

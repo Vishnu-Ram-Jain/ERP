@@ -57,13 +57,15 @@ async def _purity_id(value: str) -> int:
 
 
 async def silver_hsn() -> str:
-    """The HSN the rule picks for Silver (decision 10): other tests may add HSN codes."""
+    """The HSN the rule picks for Silver (decision 10): other tests may add HSN codes. The test pieces'
+    category has no code of its own."""
+    from types import SimpleNamespace
+    from app.modules.hsn_codes.service import for_pieces
     from app.modules.product_types.models import ProductType
-    from app.modules.sales.service import hsn_codes
 
     async def q(s):
         tid = (await s.execute(select(ProductType.id).where(ProductType.name == "Silver"))).scalar_one()
-        return (await hsn_codes(s, {tid}))[tid]
+        return (await for_pieces(s, [SimpleNamespace(id=1, product_type_id=tid, category_id=None)]))[1]
     return await _db(q)
 
 
@@ -378,9 +380,9 @@ async def test_b2b_needs_a_valid_gstin_and_prefills_the_customers(client, admin_
     r = await save(client, h, bill(plain, [a], b2b=True))
     assert r.status_code == 422 and "GSTIN" in r.json()["message"]
     assert (await save(client, h, bill(plain, [a], b2b=True, buyer_gstin="36ABCDE1234F1Z"))).status_code == 422
-    gst = await customer(client, h, gstin="36abcde1234f1z5")
+    gst = await customer(client, h, gstin="36abcde1234f1z1")
     s = await saved(client, h, bill(gst, [a], b2b=True))
-    assert (s["b2b"], s["buyer_gstin"]) == (True, "36ABCDE1234F1Z5")
+    assert (s["b2b"], s["buyer_gstin"]) == (True, "36ABCDE1234F1Z1")
 
 
 # ------------------------------------------------------------------ payments and balances
@@ -685,7 +687,7 @@ async def test_print_settings(client, admin_token):
     cols = [{**c, "heading": "Item" if c["key"] == "description" else c["heading"]} for c in settings["columns"]]
     cols.reverse()
     new = {**settings, "columns": cols,
-           "general": {**settings["general"], "company_name": "Test Silver Shop", "gstin": "36ABCDE1234F1Z5",
+           "general": {**settings["general"], "company_name": "Test Silver Shop", "gstin": "36ABCDE1234F1Z1",
                        "paper_size": "A5"}}
     r = await client.put("/api/print-settings/sale_invoice", headers=h, json={"base_version": cur["version"],
                                                                              "settings": new})

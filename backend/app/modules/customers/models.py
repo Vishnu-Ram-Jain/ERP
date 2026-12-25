@@ -46,6 +46,9 @@ class Customer(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, Base):
     pincode: Mapped[str] = mapped_column(String(10), default="")
     # Sales Stage 3 (owner 2026-12-11): optional; format-checked (app/common/gstin.py).
     gstin: Mapped[str] = mapped_column(String(15), default="", server_default="")
+    # GST Phase 1A. Empty = not recorded; "unregistered" is a confirmed answer.
+    state_code: Mapped[str | None] = mapped_column(String(2), nullable=True)
+    gst_reg_type: Mapped[str | None] = mapped_column(String(20), nullable=True)
     city: Mapped[str] = mapped_column(String(120), default="")
     state: Mapped[str] = mapped_column(String(120), default="")
     district: Mapped[str] = mapped_column(String(120), default="")

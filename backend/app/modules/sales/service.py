@@ -43,7 +43,9 @@ from app.modules.customers.models import Customer
 from app.modules.dealer_transactions.service import today_rate
 from app.modules.dealers import ledger as dledger
 from app.modules.dealers.models import Dealer
-from app.modules.hsn_codes.models import HsnCode
+from app.modules.gst import service as gst
+from app.modules.gst.reference import REPAIR_CODE
+from app.modules.hsn_codes import service as hsn_codes
 from app.modules.inventory import numbering
 from app.modules.inventory import service as inventory
 from app.modules.inventory.models import Product
@@ -175,17 +177,17 @@ async def user_names(session: AsyncSession, ids) -> dict[int, str]:
     return {r.id: (r.full_name or r.username) for r in rows}
 
 
-async def sale_taxes(session: AsyncSession, supply: str, *, repair: bool = False) -> tuple[pricing.TaxRates, list[dict]]:
+async def sale_taxes(session: AsyncSession, supply: str, day: dt.date, *, repair: bool = False) -> tuple[pricing.TaxRates, list[dict]]:
     """The Tax Master rows a sale uses (owner decision 2): CGST and SGST with purpose
     "Sale" (intra-state), or IGST with purpose "Sale_Others" (inter-state). Exactly one
-    active row of each type is needed; anything else refuses the save. A repair bill uses
+    active row of each type that applies on the bill date ``day`` is needed; anything else refuses the save. A repair bill uses
     the "Repair" / "Repair_Others" rows instead."""
     intra, inter = (TAX_PURPOSE_REPAIR_INTRA, TAX_PURPOSE_REPAIR_INTER) if repair else (TAX_PURPOSE_INTRA,
                                                                                         TAX_PURPOSE_INTER)
     purpose, types = (inter, ("IGST",)) if supply == INTER else (intra, ("CGST", "SGST"))
     rows = (await session.execute(select(Tax).where(
         Tax.is_deleted.is_(False), Tax.is_active.is_(True), Tax.purpose == purpose,
-        Tax.tax_type.in_(types)).order_by(Tax.id))).scalars().all()
+        Tax.tax_type.in_(types), *gst.within(Tax, day)).order_by(Tax.id))).scalars().all()
     rates = pricing.TaxRates()
     snapshot = []
     for t in types:
@@ -197,21 +199,22 @@ async def sale_taxes(session: AsyncSession, supply: str, *, repair: bool = False
                 "Fix the Tax Master and save again. Nothing was saved.")
         r = found[0]
         setattr(rates, t.lower(), Decimal(r.rate))
-        snapshot.append({"id": r.id, "label": r.label, "type": r.tax_type, "rate": str(r.rate)})
+        snapshot.append({"id": r.id, "label": r.label, "type": r.tax_type, "rate": str(r.rate),
+                         **({"code": REPAIR_CODE} if repair else {})})      # the service code, kept with the bill
     return rates, snapshot
 
 
-async def _supply_taxes(session: AsyncSession, supply: str, repair: bool = False) -> SupplyTaxes:
+async def _supply_taxes(session: AsyncSession, supply: str, day: dt.date, repair: bool = False) -> SupplyTaxes:
     try:
-        rates, snap = await sale_taxes(session, supply, repair=repair)
+        rates, snap = await sale_taxes(session, supply, day, repair=repair)
     except ValidationError as e:
         return SupplyTaxes(error=e.message)
     return SupplyTaxes(cgst=rates.cgst, sgst=rates.sgst, igst=rates.igst, labels=[t["label"] for t in snap])
 
 
 async def context(session: AsyncSession, day: dt.date) -> SaleContext:
-    out = {s: await _supply_taxes(session, s) for s in (INTRA, INTER)}
-    repair = {s: await _supply_taxes(session, s, repair=True) for s in (INTRA, INTER)}
+    out = {s: await _supply_taxes(session, s, day) for s in (INTRA, INTER)}
+    repair = {s: await _supply_taxes(session, s, day, repair=True) for s in (INTRA, INTER)}
     employees = (await session.execute(select(Employee).where(
         Employee.is_active.is_(True), Employee.is_deleted.is_(False)).order_by(Employee.name))).scalars().all()
     return SaleContext(bill_date=day, silver_rate=await today_rate(session, day), intra=out[INTRA], inter=out[INTER],
@@ -244,22 +247,6 @@ async def own_product_lookup(session: AsyncSession, tag: str) -> OwnProductOut:
         category_name=item.category_name, subcategory_id=item.subcategory_id, subcategory_name=item.subcategory_name,
         gross_wt=item.gross_wt, net_wt=item.net_wt, source_value=v, rate_per_g=money(v / Decimal(item.net_wt)),
         source_bill_no=sale.bill_no, source_bill_date=sale.bill_date, source_sale_item_id=item.id)
-
-
-async def hsn_codes(session: AsyncSession, product_type_ids: set[int]) -> dict[int, str]:
-    """HSN code per product type (decision 10): its active "Issue" HSN, otherwise its
-    "Receipt" HSN (lowest id first)."""
-    if not product_type_ids:
-        return {}
-    rows = (await session.execute(select(HsnCode).where(
-        HsnCode.product_type_id.in_(product_type_ids), HsnCode.is_deleted.is_(False),
-        HsnCode.is_active.is_(True)).order_by(HsnCode.id))).unique().scalars().all()
-    out: dict[int, str] = {}
-    for kind in ("Issue", "Receipt"):
-        for r in rows:
-            if r.hsn_type == kind and r.product_type_id not in out and (r.hsn_code or "").strip():
-                out[r.product_type_id] = r.hsn_code.strip()
-    return out
 
 
 def piece_input(p: Product) -> pricing.PieceInput:
@@ -339,7 +326,7 @@ async def sellable(session: AsyncSession, tag: str, user: User) -> SellablePiece
         if p is None:
             raise NotFoundError(reason)
         raise ConflictError(reason)
-    hsn = (await hsn_codes(session, {p.product_type_id} if p.product_type_id else set())).get(p.product_type_id, "")
+    hsn = (await hsn_codes.for_pieces(session, [p]))[p.id]
     cost = can_view_cost(user)
     fixed = p.sale_price is not None and Decimal(p.sale_price) > 0
     return SellablePiece(
@@ -542,7 +529,11 @@ async def _create(session: AsyncSession, body: SaleCreate, actor: User, key: str
                 gstin = gstin_rules.check(gstin, required=True)
             except ValueError as e:
                 errors["buyer_gstin"] = f"Buyer GSTIN: {e}."
-    rates, tax_snapshot = await sale_taxes(session, body.supply, repair=repair)
+            else:
+                # A number typed on the bill is a new one: its check character must fit too (GST Phase 1A).
+                if gstin != gstin_rules.normalise(party.gstin) and (why := gstin_rules.problem(gstin)):
+                    errors["buyer_gstin"] = f"Buyer {why}."
+    rates, tax_snapshot = await sale_taxes(session, body.supply, day, repair=repair)
 
     # Silver Rate: the one sent, or the bill date's 99.9 rate (never an older day's).
     needs_rate = (delivery is None and any(not (pieces[ln.product_id].sale_price and Decimal(pieces[ln.product_id].sale_price) > 0)
@@ -560,7 +551,7 @@ async def _create(session: AsyncSession, body: SaleCreate, actor: User, key: str
                                      "bill has pieces or exchange rows priced from it.")
 
     # Lines.
-    hsn = await hsn_codes(session, {p.product_type_id for p in pieces.values() if p.product_type_id})
+    hsn = await hsn_codes.for_pieces(session, pieces.values())
     priced: list[tuple[Product, pricing.LinePrice, str]] = []
     kept_mc: dict[int, Decimal] = {}          # owner 2026-12-24: an edited line's Sale MC, by line index
     price_edits: list[dict] = []
@@ -568,9 +559,9 @@ async def _create(session: AsyncSession, body: SaleCreate, actor: User, key: str
     shares = pricing.order_totals(delivery.prices, rates=rates)[0] if delivery is not None and not repair else []
     for i, ln in enumerate(body.lines):
         p = pieces[ln.product_id]
-        code = hsn.get(p.product_type_id, "")
+        code = hsn[p.id]
         if not code:
-            errors[f"lines.{i}"] = (f"{p.tag_number}: its product type has no HSN code in the HSN master, so it "
+            errors[f"lines.{i}"] = (f"{p.tag_number}: its category and product type have no HSN code, so it "
                                     "cannot be billed. Add one and try again.")
             continue
         if delivery is not None:
@@ -812,7 +803,7 @@ async def _create(session: AsyncSession, body: SaleCreate, actor: User, key: str
         customer_id=party.id if party.type == CUSTOMER else None, dealer_id=party.id if party.type == DEALER else None,
         party_code=party.code, party_name=party.name, party_mobile=party.mobile, party_address=party.address,
         party_state=party.state, b2b=body.b2b, buyer_gstin=gstin if body.b2b else "", supply=body.supply,
-        seller={"name": g.company_name, "address": g.address, "gstin": g.gstin},
+        seller=await gst.seller(session, g, day),
         silver_rate=silver_rate, employee_id=employee.id, employee_name=employee.name, taxes=tax_snapshot, cgst_rate=rates.cgst, sgst_rate=rates.sgst, igst_rate=rates.igst,
         subtotal=t.subtotal, discount_mode=mode, discount_pct=body.discount_pct if mode == D_PERCENT else None,
         final_amount=body.final_amount if mode == D_FINAL else None, line_discount=t.line_discount,

@@ -1,9 +1,7 @@
 import datetime as dt
 from decimal import Decimal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
-
-from app.common import gstin as gstin_rules
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class LookupRef(BaseModel):
@@ -25,7 +23,10 @@ class CustomerBase(BaseModel):
     # Optional since 2026-12-22 (owner: the quick "New Customer" from Sales may leave it out);
     # absent = "" like the other optional text fields. The full Customer form still asks for it.
     pincode: str = Field(default="", max_length=10)
-    gstin: str = ""            # optional (Sales Stage 3); format-checked when given
+    gstin: str = ""            # optional (Sales Stage 3); checked in full when new or changed (party_gst)
+    # GST Phase 1A: State code and registration type; a request without them keeps what is stored.
+    state_code: str | None = None
+    gst_reg_type: str | None = None
     city: str = ""
     state: str = ""
     district: str = ""
@@ -47,11 +48,6 @@ class CustomerBase(BaseModel):
     referral_count: int = Field(default=0, ge=0)
     referral_points: Decimal = Field(default=Decimal("0"), ge=0)
     referral_value: Decimal = Field(default=Decimal("0"), ge=0)
-
-    @field_validator("gstin")
-    @classmethod
-    def _gstin(cls, v: str) -> str:
-        return gstin_rules.check(v)
 
 
 class CustomerCreate(CustomerBase):
@@ -108,6 +104,8 @@ class CustomerListRow(CustomerAggregates):
 class CustomerDetail(CustomerListRow):
     city: str
     state: str
+    state_code: str | None = None
+    gst_reg_type: str | None = None
     district: str
     id_proof: str
 

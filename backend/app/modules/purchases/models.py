@@ -27,6 +27,7 @@ from app.modules.taxes.models import Tax
 _WT = Numeric(12, 3)
 _MONEY = Numeric(14, 2)
 _PCT = Numeric(8, 3)
+_TAX_RATE = Numeric(6, 3)
 
 STATUS_DRAFT = "draft"
 STATUS_POSTED = "posted"
@@ -36,6 +37,9 @@ STATUS_CANCELLED = "cancelled"
 
 class Purchase(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, Base):
     __tablename__ = "purchases"
+    __table_args__ = (
+        CheckConstraint("tax_source IN ('', 'saved', 'amended', 'imported', 'derived')", name="tax_source_valid"),
+    )
 
     branch_id: Mapped[int] = mapped_column(ForeignKey("branches.id"), nullable=False)
     # Generated when the purchase is POSTED (drafts have none); immutable after.
@@ -129,6 +133,21 @@ class Purchase(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, Base):
     charges_wt: Mapped[Decimal] = mapped_column(_WT, default=Decimal("0"), server_default="0")
     settle_pure_wt: Mapped[Decimal] = mapped_column(_WT, default=Decimal("0"), server_default="0")
     total_cost_value: Mapped[Decimal] = mapped_column(_MONEY, default=Decimal("0"), server_default="0")
+
+    # ---- GST snapshot (GST Phase 1A): frozen at posting, never re-read from a master ----
+    supplier_invoice_date: Mapped[dt.date | None] = mapped_column(Date, nullable=True)
+    supplier_gstin: Mapped[str] = mapped_column(String(15), default="", server_default="", nullable=False)
+    supplier_state_code: Mapped[str] = mapped_column(String(2), default="", server_default="", nullable=False)
+    supplier_reg_type: Mapped[str] = mapped_column(String(20), default="", server_default="", nullable=False)
+    # NULL = not available (a purchase saved before the snapshot, or an import that did not give it).
+    cgst_rate: Mapped[Decimal | None] = mapped_column(_TAX_RATE, nullable=True)
+    sgst_rate: Mapped[Decimal | None] = mapped_column(_TAX_RATE, nullable=True)
+    igst_rate: Mapped[Decimal | None] = mapped_column(_TAX_RATE, nullable=True)
+    cgst: Mapped[Decimal | None] = mapped_column(_MONEY, nullable=True)
+    sgst: Mapped[Decimal | None] = mapped_column(_MONEY, nullable=True)
+    igst: Mapped[Decimal | None] = mapped_column(_MONEY, nullable=True)
+    # Where the figures above come from (``gst_snapshot``); "" = no split available.
+    tax_source: Mapped[str] = mapped_column(String(12), default="", server_default="", nullable=False)
 
     # Relationships
     dealer: Mapped[Dealer | None] = relationship(foreign_keys=[dealer_id], lazy="joined")

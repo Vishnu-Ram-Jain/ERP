@@ -48,7 +48,9 @@ async def build(session: AsyncSession, sale_id: int) -> InvoiceOut:
         revised_on=edits[-1].event_date if edits else None,
         party_type=s.party_type, b2b=s.b2b, supply=s.supply,
         seller=InvoiceSeller(name=seller.get("name", ""), address=seller.get("address", ""),
-                             gstin=seller.get("gstin", "")),
+                             gstin=seller.get("gstin", ""), trade_name=seller.get("trade_name", ""),
+                             registered_address=seller.get("registered_address", ""),
+                             state_code=seller.get("state_code", "")),
         buyer=InvoiceParty(name=s.party_name, code=s.party_code, mobile=s.party_mobile, address=s.party_address,
                            state=s.party_state, gstin=s.buyer_gstin),
         employee_name=s.employee_name or "", silver_rate=s.silver_rate, cgst_rate=s.cgst_rate, sgst_rate=s.sgst_rate, igst_rate=s.igst_rate,
@@ -60,7 +62,8 @@ async def build(session: AsyncSession, sale_id: int) -> InvoiceOut:
         excess_payout_mode=s.excess_payout_mode, payment_status=s.payment_status, delivery_status=s.delivery_status,
         order_no=(await service.order_nos(session, [s.order_id])).get(s.order_id, ""), order_advance=s.order_advance,
         scheme_paid=s.scheme_paid, scheme_ref=await _scheme_ref(session, s),
-        repair_charge=s.repair_charge, repair_summary=await service.repair_summary(session, s))
+        repair_charge=s.repair_charge, repair_summary=await service.repair_summary(session, s),
+        repair_code=next((t["code"] for t in s.taxes or [] if t.get("code")), ""))
 
 
 def _printed_items(s: Sale, events: list[SaleEvent]) -> list[SaleItem]:

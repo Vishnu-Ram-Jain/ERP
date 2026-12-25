@@ -4,9 +4,11 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.deps import require_permission
+from app.audit.service import record_audit
 from app.common.crud import soft_delete_row
 from app.core.database import get_session
-from app.core.exceptions import NotFoundError
+from app.core.exceptions import NotFoundError, PermissionDeniedError, ValidationError
+from app.modules.hsn_codes.models import HsnCode
 from app.modules.product_categories.models import ProductCategory
 from app.modules.product_types.schemas import ProductTypeRef
 from app.rbac.models import User
@@ -27,6 +29,8 @@ class CategoryOut(BaseModel):
     visibility_mode: str
     order_no: int
     is_active: bool
+    hsn_id: int | None = None
+    hsn_code: str = ""
 
 
 class CategoryCreate(BaseModel):
@@ -39,6 +43,25 @@ class CategoryCreate(BaseModel):
     template: str = "NA"
     order_no: int = 0
     is_active: bool = True
+    hsn_id: int | None = None      # GST Phase 1A: the category's own HSN code (gst:settings)
+
+
+async def _check_hsn(session: AsyncSession, hsn_id: int | None, user: User) -> None:
+    """A changed code: the GST permission, and an active code of the master."""
+    codes = user.effective_permission_codes
+    if "*" not in codes and "gst:settings" not in codes:
+        raise PermissionDeniedError("Changing the HSN code of a category needs the GST settings permission.")
+    if hsn_id is None:
+        return
+    row = await session.get(HsnCode, hsn_id)
+    if row is None or row.is_deleted or not row.is_active:
+        raise ValidationError("Choose an active HSN code.", details={"field_errors": {"hsn_id": "not an active code"}})
+
+
+async def _shown(session: AsyncSession, cats: list[ProductCategory]) -> list[CategoryOut]:
+    ids = {c.hsn_id for c in cats if c.hsn_id}
+    codes = dict((await session.execute(select(HsnCode.id, HsnCode.hsn_code).where(HsnCode.id.in_(ids)))).all()) if ids else {}
+    return [CategoryOut.model_validate(c).model_copy(update={"hsn_code": codes.get(c.hsn_id, "")}) for c in cats]
 
 
 @router.get("", response_model=list[CategoryOut])
@@ -52,7 +75,7 @@ async def list_categories(
             .order_by(ProductCategory.name)
         )
     ).scalars().all()
-    return rows
+    return await _shown(session, rows)
 
 
 @router.post("", response_model=CategoryOut, status_code=201)
@@ -61,13 +84,19 @@ async def create_category(
     session: AsyncSession = Depends(get_session),
     user: User = Depends(MANAGE),
 ):
+    if body.hsn_id is not None:
+        await _check_hsn(session, body.hsn_id, user)
     cat = ProductCategory(
         **body.model_dump(), created_by=user.id, updated_by=user.id
     )
     session.add(cat)
+    await session.flush()
+    if body.hsn_id is not None:
+        await record_audit(session, actor_user_id=user.id, action="create", entity_type="product_category",
+                           entity_id=cat.id, after={"name": cat.name, "hsn_id": cat.hsn_id})
     await session.commit()
     await session.refresh(cat)
-    return cat
+    return (await _shown(session, [cat]))[0]
 
 
 @router.put("/{item_id}", response_model=CategoryOut)
@@ -87,13 +116,18 @@ async def update_category(
     if cat is None:
         raise NotFoundError("Category not found")
     # Floor is no longer on the screens (owner 2026-12-22): a body without it keeps the stored floor.
-    keep = set() if "floor" in body.model_fields_set else {"floor"}
+    # A body without the HSN code keeps it too (GST Phase 1A).
+    keep = {"floor", "hsn_id"} - body.model_fields_set
+    if "hsn_id" not in keep and body.hsn_id != cat.hsn_id:
+        await _check_hsn(session, body.hsn_id, user)
+        await record_audit(session, actor_user_id=user.id, action="update", entity_type="product_category",
+                           entity_id=cat.id, before={"name": cat.name, "hsn_id": cat.hsn_id}, after={"hsn_id": body.hsn_id})
     for key, value in body.model_dump(exclude=keep).items():
         setattr(cat, key, value)
     cat.updated_by = user.id
     await session.commit()
     await session.refresh(cat)
-    return cat
+    return (await _shown(session, [cat]))[0]
 
 
 @router.delete("/{item_id}", status_code=204)

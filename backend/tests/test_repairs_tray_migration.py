@@ -98,6 +98,11 @@ def test_upgrade_maps_the_order_types_and_downgrade_is_guarded():
         assert con.execute("SELECT COUNT(*) FROM taxes WHERE purpose LIKE 'Repair%'").fetchone() == (3,)
         con.close()
         # Later migrations (WhatsApp e5a2c8f1d7b3, then Savings Scheme) follow THIS: one head, and the database reaches it.
+        # The GST migration accepts only the shop's complete tax list or an empty one: the made-up Sale row goes first.
+        con = sqlite3.connect(db)
+        con.execute("DELETE FROM taxes WHERE purpose = 'Sale'")
+        con.commit()
+        con.close()
         alembic(db, "upgrade", "head")
         head = alembic(db, "heads").stdout.split()[0]
         assert alembic(db, "heads").stdout.count("(head)") == 1 and head in alembic(db, "current").stdout

@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.audit.service import record_audit
 from app.common.locking import lock_row
 from app.core.exceptions import ConflictError, NotFoundError, ValidationError
+from app.modules.gst import service as gst
 from app.modules.print_settings import catalog
 from app.modules.print_settings.models import PURCHASE_RETURN, SALE_INVOICE, SALES_CONFIG, PrintSetting
 
@@ -45,11 +46,13 @@ async def row(session: AsyncSession, document_type: str = SALE_INVOICE) -> Print
 
 
 async def current(session: AsyncSession, document_type: str = SALE_INVOICE) -> tuple[BaseModel, int, bool]:
-    """(settings, version, has_logo). Defaults (version 0) until the first save."""
+    """(settings, version, has_logo). Defaults (version 0) until the first save. The GSTIN is the one of the shop's
+    GST registration once that is entered (GST Phase 1A)."""
     r = await row(session, document_type)
-    if r is None:
-        return spec(document_type).defaults(), 0, False
-    return spec(document_type).model.model_validate(r.settings), r.version, bool(r.logo_path)
+    settings = spec(document_type).defaults() if r is None else spec(document_type).model.model_validate(r.settings)
+    if document_type in LOGO_TYPES:
+        settings.general.gstin = await gst.current_gstin(session, settings.general.gstin)
+    return settings, 0 if r is None else r.version, bool(r is not None and r.logo_path)
 
 
 async def save(session: AsyncSession, document_type: str, body: BaseModel, *,
@@ -68,6 +71,9 @@ async def save(session: AsyncSession, document_type: str, body: BaseModel, *,
     if SALE_INVOICE == document_type:
         # The artwork keys are the server's (``set_artwork``): a save keeps the stored ones, whatever it was sent.
         after["assets"] = dict((r.settings if r is not None else {}).get("assets") or {})
+    if document_type in LOGO_TYPES and await gst.entered(session):
+        # The GSTIN comes from Settings → GST: the one stored here before stays as it is.
+        after["general"]["gstin"] = ((r.settings if r is not None else {}).get("general") or {}).get("gstin", "")
     if r is None:
         r = PrintSetting(document_type=document_type, settings=after, version=1, created_by=actor, updated_by=actor)
         session.add(r)

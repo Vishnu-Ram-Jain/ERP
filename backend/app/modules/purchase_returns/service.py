@@ -60,6 +60,7 @@ from app.modules.dealer_transactions.models import PURCHASE_RETURN as DT_RETURN
 from app.modules.dealer_transactions.models import DealerTransaction, DealerTransactionAllocation
 from app.modules.dealers import ledger
 from app.modules.dealers.models import Dealer
+from app.modules.gst import imports as gst_imports
 from app.modules.inventory import costing
 from app.modules.inventory.models import Product
 from app.modules.inventory.service import STATUS_IN_STOCK, STATUS_RETURNED
@@ -503,6 +504,7 @@ async def preview(session: AsyncSession, blocks, *, return_id: int | None = None
         if len(blocks) != 1 or blocks[0].dealer_id != ret.dealer_id:
             raise ValidationError(f"Purchase Return {ret.return_no} belongs to {ret.dealer.name}; its dealer cannot "
                                   "change.")
+        await gst_imports.guard(session, "purchase_return", ret.id)
     return [_block_out(p) for p in await _plan_all(session, blocks, ret=ret, prev_items=prev)]
 
 
@@ -765,6 +767,7 @@ async def amend(session: AsyncSession, return_id: int, body: ReturnAmend, actor:
     await _lock_for_change(session, ret, body.items)
     ret = await _load(session, return_id)                        # re-read under the locks
     _ensure_current(ret, body.version, "edit")
+    await gst_imports.guard(session, "purchase_return", ret.id)   # GST Phase 1A: reported or unclassified import
     prev = await _current_items(session, ret)
     same_items = sorted(_item_key(it) for it in prev) == sorted(_request_key(i) for i in body.items)
     # None = the default amount (unchanged items keep the saved default).
@@ -847,6 +850,7 @@ async def cancel(session: AsyncSession, return_id: int, body: ReturnCancel, acto
     await _lock_for_change(session, ret)
     ret = await _load(session, return_id)
     _ensure_current(ret, body.version, "cancel")
+    await gst_imports.guard(session, "purchase_return", ret.id)
     await _settled_blocker(session, ret, "it cannot be cancelled")
     prev = await _current_items(session, ret)
     reversed_ids = await _reverse(session, ret, OP_CANCEL_REVERSAL, actor, ret.version)

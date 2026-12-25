@@ -51,6 +51,7 @@ async def list_dealers(
     city: str | None = None,
     active: bool | None = None,
     dealer_id: int | None = Query(None, ge=1),   # the searchable Dealer filter (owner 2026-12-22)
+    gst_missing: bool = Query(False),            # only dealers whose GST details are incomplete (GST Phase 1A)
     session: AsyncSession = Depends(get_session),
     _: User = Depends(CAN_READ),
 ):
@@ -71,7 +72,7 @@ async def list_dealers(
     items, total, totals, balances, all_totals = await service.list_dealers(
         session, params, filters=filters, type_id=type_id,
         metal_type_id=metal_type_id, date_from=date_from, date_to=date_to, city=city, active=active,
-        dealer_id=dealer_id,
+        dealer_id=dealer_id, gst_missing=gst_missing,
     )
     return PagedDealers(
         items=[_with_balance(DealerListRow.model_validate(d), balances[d.id]) for d in items],

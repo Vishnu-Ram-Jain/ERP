@@ -106,7 +106,7 @@ async def test_hsn_of_another_product_type_is_rejected(client, admin_token):
     h = _h(admin_token)
     posted, _ = await _two_line_posted(client, h)
     body = _amend_body(posted)
-    body["items"][0]["hsn_id"] = await _hsn(client, h, "Gold")  # purchase is Silver
+    body["items"][0]["hsn_id"] = await _hsn(client, h, "Silver Articles")  # purchase is Silver
     await _assert_rejected(client, h, posted, body,
                            needle="Line 1: HSN does not belong to the selected Product Type")
 

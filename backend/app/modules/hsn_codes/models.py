@@ -27,6 +27,8 @@ class HsnCode(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, Base):
     tax_id: Mapped[int | None] = mapped_column(ForeignKey("taxes.id"), nullable=True)
     tax_pct: Mapped[Decimal] = mapped_column(Numeric(6, 3), default=Decimal("0"))
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    # Why the row was switched off (GST Phase 1A).
+    note: Mapped[str] = mapped_column(String(200), default="", server_default="", nullable=False)
 
     product_type: Mapped[ProductType | None] = relationship(
         foreign_keys=[product_type_id], lazy="joined"

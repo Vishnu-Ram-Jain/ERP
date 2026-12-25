@@ -1,0 +1,143 @@
+"""Migration c7f2a9e4d1b8 (GST Phase 1A) on PostgreSQL, with the shop's masters in the database: upgrade, schema check,
+downgrade to the exact original rows without the audit log, upgrade again, and both refusals. The SQLite twin is
+test_gst_migration.py. It works in a database of its own beside the test database, created and dropped here."""
+import asyncio
+import json
+
+import pytest
+
+from app.core.database import engine
+from tests.migration_db import alembic, alembic_run
+from tests.test_gst_migration import BEFORE, CATEGORIES, KEPT, THIS, fill
+
+pytestmark = pytest.mark.skipif(engine.dialect.name != "postgresql", reason="needs PostgreSQL: set TEST_POSTGRES_URL")
+
+NAME = "silvix_test_gst_migration"
+MASTERS = {"taxes", "hsn_codes", "product_categories"}
+_BLANK = {"boolean": "false", "date": "2026-05-01", "json": "{}", "jsonb": "{}"}
+
+
+def _url(name: str, driver: str = "postgresql") -> str:
+    return engine.url.set(drivername=driver, database=name).render_as_string(hide_password=False)
+
+
+def _with(name: str, work):
+    """``await work(connection)`` on database ``name``."""
+    import asyncpg
+
+    async def go():
+        con = await asyncpg.connect(_url(name))
+        try:
+            return await work(con)
+        finally:
+            await con.close()
+    return asyncio.run(go())
+
+
+def run(sql: str) -> list[tuple]:
+    async def work(con):
+        return [tuple(r) for r in await con.fetch(sql)]
+    return _with(NAME, work)
+
+
+def _fill() -> None:
+    async def work(con):
+        columns: dict[str, list] = {}
+        for r in await con.fetch("SELECT table_name, column_name, data_type FROM information_schema.columns WHERE table_schema = "
+                                 "'public' AND is_nullable = 'NO' AND column_default IS NULL AND is_identity = 'NO'"):
+            columns.setdefault(r[0], []).append((r[1], r[2]))
+        rows = []                                           # fill() is not async: note the rows, then insert them in order
+        ids: dict[str, int] = {}
+        for (table,) in await con.fetch("SELECT table_name FROM information_schema.columns "
+                                        "WHERE table_schema = 'public' AND column_name = 'id'"):
+            ids[table] = await con.fetchval(f'SELECT coalesce(max(id), 0) FROM "{table}"')
+
+        def add(table: str, **values) -> int:
+            ids[table] += 1
+            for name, kind in columns.get(table, []):
+                if name not in values and name != "id":
+                    values[name] = _BLANK.get(kind, "2026-05-01 10:00:00" if kind.startswith("timestamp")
+                                              else "0" if kind in ("integer", "bigint", "numeric", "double precision") else "")
+            rows.append((table, values, ids[table]))
+            return ids[table]
+
+        fill(add)
+        for table, values, expected in rows:
+            literals = ", ".join("'" + str(v).replace("'", "''") + "'" for v in values.values())    # PostgreSQL gives each its type
+            row_id = await con.fetchval(f"INSERT INTO {table} ({', '.join(values)}) VALUES ({literals}) RETURNING id")
+            assert row_id == expected, (table, row_id, expected)
+    _with(NAME, work)
+
+
+def contents() -> dict[str, list[dict]]:
+    """Every row of every table."""
+    async def work(con):
+        names = [r[0] for r in await con.fetch("SELECT table_name FROM information_schema.tables "
+                                               "WHERE table_schema = 'public' AND table_type = 'BASE TABLE' ORDER BY 1")]
+        return {n: sorted((json.loads(r[0]) for r in await con.fetch(f'SELECT to_jsonb(t)::text FROM "{n}" t')), key=str)
+                for n in names if n not in ("alembic_version", "audit_logs")}
+    return _with(NAME, work)
+
+
+def structure() -> list[tuple]:
+    return run("SELECT table_name, column_name, data_type, is_nullable, column_default FROM information_schema.columns "
+               "WHERE table_schema = 'public' ORDER BY 1, 2") + run(
+               "SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint WHERE connamespace = 'public'::regnamespace ORDER BY 1") + run(
+               "SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = 'public' ORDER BY 1")
+
+
+@pytest.fixture
+def shop():
+    """The URL of a database at the revision before the release, with the shop's masters."""
+    async def create(con):
+        await con.execute(f"CREATE DATABASE {NAME}")        # fails if it exists: only a database made here is dropped
+
+    async def drop(con):
+        await con.execute(f"DROP DATABASE {NAME}")
+
+    _with(engine.url.database, create)
+    try:
+        url = _url(NAME, "postgresql+asyncpg")
+        alembic(url, "upgrade", BEFORE)
+        _fill()
+        yield url
+    finally:
+        _with(engine.url.database, drop)
+
+
+def test_up_down_and_up_again_with_the_shops_masters(shop):
+    before, shape = contents(), structure()
+    alembic(shop, "upgrade", THIS)
+    alembic(shop, "check")                                                                  # the same as the models
+    after = contents()
+    assert set(after) - set(before) == {"gst_registrations", "gst_rates", "import_records"}
+    for table in set(before) - MASTERS:                                                     # no other record is touched
+        columns = before[table][0].keys() if before[table] else ()
+        assert sorted(({k: r[k] for k in columns} for r in after[table]), key=str) == before[table], table
+    active = {r[0] for r in run("SELECT label FROM taxes WHERE is_active")}
+    assert active == {f"{k} - {r} ({p})" for k, r, p in KEPT} | {"CGST - 9 (Repair)", "SGST - 9 (Repair)", "IGST - 18 (Repair_Others)"}
+    assert dict(run("SELECT c.name, h.hsn_code FROM product_categories c JOIN hsn_codes h ON h.id = c.hsn_id")) == {
+        name: code for name, (_, code) in CATEGORIES.items()}
+    assert run("SELECT tax_source, cgst, cgst_rate, supplier_gstin, tax_amount::text FROM purchases") == [("", None, None, "", "29.26")]
+    assert run("SELECT count(*) FROM audit_logs WHERE action = 'migration:c7f2a9e4d1b8'") == [(15 + 4 + 3 + 7,)]
+
+    run("DELETE FROM audit_logs")
+    alembic(shop, "downgrade", BEFORE)
+    assert contents() == before and structure() == shape                                    # exactly as it was
+    alembic(shop, "upgrade", THIS)
+    assert run("SELECT count(*) FROM taxes WHERE NOT is_active") == [(15,)]
+
+
+def test_the_refusals_change_nothing(shop):
+    run("UPDATE taxes SET rate = 5 WHERE label = 'IGST - 3 (Expense)'")
+    before, shape = contents(), structure()
+    r = alembic_run(shop, "upgrade", THIS)
+    assert r.returncode != 0 and "NOTHING WAS CHANGED" in r.stderr, r.stderr[-1500:]
+    assert contents() == before and structure() == shape
+    run("UPDATE taxes SET rate = 3 WHERE label = 'IGST - 3 (Expense)'")
+    alembic(shop, "upgrade", THIS)
+    run("UPDATE dealers SET gst_reg_type = 'unregistered'")
+    before, shape = contents(), structure()
+    r = alembic_run(shop, "downgrade", BEFORE)
+    assert r.returncode != 0 and "1 dealer(s) with GST details" in r.stderr, r.stderr[-1500:]
+    assert contents() == before and structure() == shape
