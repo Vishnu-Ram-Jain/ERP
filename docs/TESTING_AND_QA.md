@@ -72,7 +72,7 @@ which needs PostgreSQL (§4). Any other skip or failure is new and must be inves
 - **`admin_token`** comes from one real login per session, reused by every test that only acts as the admin, and
   renewed after half the token lifetime (2026-12-12). Every other user logs in inside its own test, and the
   authentication and RBAC tests call `/api/auth/login` themselves.
-- **Isolation (`conftest.py`):** before the app is imported, `DATABASE_URL` is pointed at a **new temporary SQLite file**, and
+- **Isolation (`conftest.py`):** before the app is imported, `DATABASE_URL` is pointed at a **new temporary SQLite file** in a folder of its own (so two runs at once do not disturb each other), and
   `STORAGE_DIR` at a temporary folder. The schema is created and the seed run once per session. The run **aborts** if the
   resolved database is `backend/silvix.db`. Your development database and uploads are never touched.
 - **Helpers:** `_idem.py` (a fresh `Idempotency-Key` per tagging call), `_nontag.py` (valid Non-Tag Entry references),
@@ -94,9 +94,16 @@ Node's built-in runner. `npm test` compiles `tests/` with `tests/tsconfig.json` 
 
 When a backend rule is mirrored in the frontend (e.g. `purchaseRules.ts`), test both sides with the same example numbers.
 
-## 4. Optional PostgreSQL run
+## 4. PostgreSQL tests
 
-The code supports PostgreSQL, and a few tests need its row locks. The run **destroys every table** in the target database, so
+SQLite locks the whole database for a write, so it cannot prove a row lock. CI therefore runs the tests of
+`backend/ci/postgres_tests.txt` on PostgreSQL 16 for every code change: **every test that sends requests at the same time**
+(`test_ci_tools.py` fails when a new one is missing from the list) and the files whose rules depend on the database.
+`test_row_locks.py` proves the lock itself: the same row waits, another row does not.
+
+Such a test must use SQL both databases accept: `NOT is_deleted`, not `is_deleted = 0`; a date, not a text.
+
+A local run is optional. It **destroys every table** in the target database, so
 it is protected by three environment variables (`backend/tests/_pg_target.py`):
 
 | Variable | Meaning |
@@ -105,7 +112,7 @@ it is protected by three environment variables (`backend/tests/_pg_target.py`):
 | `TEST_POSTGRES_CONFIRM_WIPE` | Must equal that database's name (explicit consent to wipe it) |
 | `TEST_POSTGRES_ALLOWED_HOSTS` | Comma-separated hosts allowed besides the loopback |
 
-Never point it at a database that holds anything you want to keep. The GitHub job `backend-postgres` runs the tag printing and coupon tests on PostgreSQL for every pull request with code changes.
+Never point it at a database that holds anything you want to keep. 
 
 ## 5. Migration testing
 
@@ -262,7 +269,7 @@ check the new rule.
 **Missing critical coverage.**
 1. Downgrade cleanup: the reconciliation found that downgrading `e3b9d5a7c2f4` / `d2f7b4a9c1e6` leaves the
    `sale:edit` and `sale:view_cost` permission rows behind. Schema and data are unaffected, and no test covers it.
-2. The PostgreSQL row-lock test is skipped everywhere until a dedicated PostgreSQL test database is configured.
+2. ~~The PostgreSQL row-lock test is skipped everywhere~~: runs in CI since 2026-12-25 (§4).
 3. Migration tests check one revision at a time. Upgrading the owner's current revision to the head is checked only
    by the manual reconciliation on a scratch copy.
 
