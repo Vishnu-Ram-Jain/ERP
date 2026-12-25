@@ -1,5 +1,6 @@
 """The CI tools (backend/ci): the quality gate must fail closed, no test may be lost between the
 groups, and only real documents may skip the tests."""
+import ast
 import copy
 import json
 import re
@@ -213,6 +214,37 @@ def test_a_new_test_file_joins_a_group_without_any_registration():
 def test_groups_are_balanced_by_time():
     parts = groups.assign(list("abcd"), {"a": 9, "b": 5, "c": 4, "d": 1}, 2)
     assert parts == [["a", "d"], ["b", "c"]]
+
+
+def _simultaneous() -> set[str]:
+    """Every test that sends requests at the same time, directly or through a helper of any test file."""
+    body, uses = {}, {}
+    for path in (groups.BACKEND / "tests").glob("*.py"):
+        source = path.read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        known = {}                                          # name used in this file -> where it is defined
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("tests."):
+                known |= {a.asname or a.name: (node.module[6:], a.name) for a in node.names}
+        for f in ast.walk(tree):
+            if isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                known[f.name] = key = (path.stem, f.name)
+                body[key] = ast.get_source_segment(source, f)
+        for key in [k for k in body if k[0] == path.stem]:
+            uses[key] = {known[n] for n in set(re.findall(r"\b\w+", body[key])) & set(known)} - {key}
+    found = {k for k, b in body.items() if re.search(r"\b(gather|create_task|TaskGroup|Thread|to_thread)\(", b)}
+    while more := {k for k in body if k not in found and uses[k] & found}:
+        found |= more
+    return {f"tests/{file}.py::{name}" for file, name in found if name.startswith("test_")}
+
+
+def test_every_simultaneous_test_also_runs_on_postgresql():
+    """SQLite locks the whole database, so only PostgreSQL proves a row lock. A new test of this
+    kind must be added to ci/postgres_tests.txt."""
+    listed = {a for args in groups.targets("postgres").values() for a in args}
+    found = _simultaneous()
+    assert len(found) > 40                                  # the search itself still works
+    assert sorted(t for t in found if t not in listed and t.split("::")[0] not in listed) == []
 
 
 # --- scope -------------------------------------------------------------------------------------
