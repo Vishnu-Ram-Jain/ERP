@@ -57,7 +57,7 @@ async def _assets(p):
     async with engine.connect() as conn:
         n, total = (await conn.execute(text(
             "SELECT COUNT(*), COALESCE(SUM(gross_wt), 0) FROM products "
-            "WHERE purchase_item_id = :i AND is_deleted = 0"), {"i": p["items"][0]["id"]})).one()
+            "WHERE purchase_item_id = :i AND NOT is_deleted"), {"i": p["items"][0]["id"]})).one()
     return n, round(float(total), 3)
 
 

@@ -284,7 +284,7 @@ class CheckGate:
 async def _rows_for(dealer, inv):
     async with engine.connect() as conn:
         vals = (await conn.execute(text(
-            "SELECT invoice_no FROM purchases WHERE dealer_id = :d AND is_deleted = 0 "
+            "SELECT invoice_no FROM purchases WHERE dealer_id = :d AND NOT is_deleted "
             "AND status IN ('draft', 'posted')"), {"d": dealer})).scalars().all()
     return sum(1 for v in vals if lifecycle.invoice_key(v) == lifecycle.invoice_key(inv))
 

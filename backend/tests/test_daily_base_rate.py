@@ -8,7 +8,7 @@ import datetime as dt
 from decimal import ROUND_HALF_UP, Decimal
 
 import pytest
-from sqlalchemy import select, text
+from sqlalchemy import Date, bindparam, select, text
 
 from app.audit.models import AuditLog
 from app.common.dates import business_today
@@ -40,7 +40,8 @@ async def _rates(client, h, day):
 async def _db_rows(day) -> list[dict]:
     async with AsyncSessionLocal() as s:
         return [dict(r) for r in (await s.execute(text(
-            "SELECT * FROM daily_rates WHERE rate_date = :d ORDER BY purity_id"), {"d": day})).mappings()]
+            "SELECT * FROM daily_rates WHERE rate_date = :d ORDER BY purity_id").bindparams(bindparam("d", type_=Date)),
+            {"d": dt.date.fromisoformat(str(day))})).mappings()]
 
 
 async def _active_purity_count(client, h) -> int:
