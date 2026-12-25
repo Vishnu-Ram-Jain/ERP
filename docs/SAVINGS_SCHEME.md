@@ -3,7 +3,8 @@
 The module doc: what is built and the rules the code enforces. The approved design and its worked examples are in
 [SAVINGS_SCHEME_DESIGN.md](SAVINGS_SCHEME_DESIGN.md) (R1) and [SAVINGS_SCHEME_DESIGN_R2.md](SAVINGS_SCHEME_DESIGN_R2.md)
 (R2, with the final decision table P1–P12). Code: `backend/app/modules/schemes/`, `frontend/src/features/schemes/`.
-Built in four batches on `feature/savings-scheme`; **not merged, not released, the shop database not migrated**.
+Built in four batches on `feature/savings-scheme`; **released to production on 2026-12-24** (PR #50 → integration `9745e67`;
+release PR #53 → `master` `95316f5`; shop database migrated to `b8e4d1f6a3c7` the same day).
 
 ## 1. Concepts
 
@@ -118,7 +119,7 @@ Liability = principal + earned bonus + offer − used + returned − refunded. E
 
 ## 9. Schema
 
-Migrations (additive, reversible, scratch databases only; chain `c4e7a1d9b2f6` → `e5a2c8f1d7b3` (WhatsApp) → `e5b9c2d7f1a4`
+Migrations (additive, reversible; applied to the shop database on 2026-12-24; chain `c4e7a1d9b2f6` → `e5a2c8f1d7b3` (WhatsApp) → `e5b9c2d7f1a4`
 → `f7d3a8c5e2b9` → `b8e4d1f6a3c7`, re-parented after WhatsApp on 2026-12-23): `e5b9c2d7f1a4` (Batch A), `f7d3a8c5e2b9` (Batch B),
 `b8e4d1f6a3c7` (Batch C: `sales.scheme_paid`, `product_order_payments.disbursement_entry_id`, rounding / waiver /
 covered grams / details on entries; downgrade refused once a scheme was used). Batch D adds no migration
