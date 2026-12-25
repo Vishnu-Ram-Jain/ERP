@@ -444,22 +444,6 @@ export function isOverdue(dueDate: string | null | undefined, amountDue: string 
   return Boolean(dueDate) && paise(amountDue) > 0 && (dueDate as string) < today;
 }
 
-/** ERP-DEV-070 invoice: the Silver Rates of a bill's calculated lines, each with its item serials.
- *  Empty when every calculated line used one rate (the invoice then prints the header rate as before).
- *  A calculated line without a saved rate (saved before 2026-12-12) was priced at the header rate;
- *  fixed-price lines use no rate and are not listed. */
-export function invoiceRates(header: string | null, lines: readonly { serial: number; pricing: string; silver_rate?: string | null }[]): [string, number[]][] {
-  const groups = new Map<string, number[]>();
-  for (const l of lines) {
-    if (l.pricing !== "calculated") continue;
-    const r = l.silver_rate ?? header;
-    if (!r) continue;
-    const key = formatPaise(paise(r));
-    groups.set(key, [...(groups.get(key) ?? []), l.serial]);
-  }
-  return groups.size > 1 ? [...groups.entries()] : [];
-}
-
 /**
  * Add Sale's Non-Tag Entry button (owner 2026-12-24): enabled only while Settings → Sales Configuration allows it and
  * the user may create stock (the server checks both again, with sale:create). ``reason`` explains a disabled button.

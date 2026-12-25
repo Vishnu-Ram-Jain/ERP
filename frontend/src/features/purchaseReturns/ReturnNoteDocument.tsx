@@ -47,10 +47,9 @@ export function ReturnNoteDocument({ ret, settings, logoUrl }: {
 }) {
   const g = settings.general;
   const sec = settings.sections;
-  const a5 = g.paper_size === "A5";
   const cols = settings.columns.filter((c) => c.visible);
-  const base: CSSProperties = { fontSize: a5 ? 10 : 12, color: "#111", fontFamily: "Arial, Helvetica, sans-serif" };
-  const td: CSSProperties = { border: "1px solid #999", padding: a5 ? "2px 3px" : "3px 5px", verticalAlign: "top" };
+  const base: CSSProperties = { fontSize: 12, color: "#111", fontFamily: "Arial, Helvetica, sans-serif" };
+  const td: CSSProperties = { border: "1px solid #999", padding: "3px 5px", verticalAlign: "top" };
   const cancelled = ret.status === "cancelled";
   const doc = ret.document ?? {};
   const row = (label: string, value: string, strong = false) => (
@@ -59,22 +58,22 @@ export function ReturnNoteDocument({ ret, settings, logoUrl }: {
   );
 
   return (
-    <div className={`invoice-page invoice-${a5 ? "a5" : "a4"}`} style={{
+    <div className="invoice-page invoice-a4" style={{
       ...base, position: "relative", background: "#fff", boxSizing: "border-box", margin: "0 auto",
-      width: a5 ? "148mm" : "210mm", minHeight: a5 ? "210mm" : "297mm", padding: a5 ? "6mm" : "10mm",
+      width: "210mm", minHeight: "297mm", padding: "10mm",
       boxShadow: "0 1px 6px rgba(0,0,0,0.18)",
     }}>
       <style>{"@media print { .invoice-page { width: auto !important; min-height: 0 !important; padding: 0 !important; box-shadow: none !important; } }"}</style>
       {cancelled && (
         <div style={{ position: "absolute", inset: 0, display: "grid", placeItems: "center", pointerEvents: "none" }}>
-          <div style={{ transform: "rotate(-30deg)", fontSize: a5 ? 56 : 90, color: "rgba(220,38,38,0.22)", fontWeight: 800, border: "6px solid rgba(220,38,38,0.22)", padding: "0 24px" }}>CANCELLED</div>
+          <div style={{ transform: "rotate(-30deg)", fontSize: 90, color: "rgba(220,38,38,0.22)", fontWeight: 800, border: "6px solid rgba(220,38,38,0.22)", padding: "0 24px" }}>CANCELLED</div>
         </div>
       )}
       <div style={{ display: "flex", gap: 12, alignItems: "center", borderBottom: "2px solid #111", paddingBottom: 6 }}>
-        {g.show_logo && logoUrl && <img src={logoUrl} alt="" style={{ maxHeight: a5 ? 48 : 70, maxWidth: 140 }} />}
+        {g.show_logo && logoUrl && <img src={logoUrl} alt="" style={{ maxHeight: 70, maxWidth: 140 }} />}
         <div style={{ flex: 1 }}>
           {sec.company_details && <>
-            <div style={{ fontSize: a5 ? 16 : 22, fontWeight: 700 }}>{g.company_name || "—"}</div>
+            <div style={{ fontSize: 22, fontWeight: 700 }}>{g.company_name || "—"}</div>
             <div style={{ whiteSpace: "pre-line" }}>{g.address}</div>
             {g.contact && <div>{g.contact}</div>}
             {g.gstin && <div>GSTIN: <b>{g.gstin}</b></div>}
@@ -82,7 +81,7 @@ export function ReturnNoteDocument({ ret, settings, logoUrl }: {
           {g.header_text && <div style={{ whiteSpace: "pre-line", marginTop: 2 }}>{g.header_text}</div>}
         </div>
         <div style={{ textAlign: "right" }}>
-          <div style={{ fontSize: a5 ? 14 : 18, fontWeight: 700 }}>{g.title || "Purchase Return Note"}</div>
+          <div style={{ fontSize: 18, fontWeight: 700 }}>{g.title || "Purchase Return Note"}</div>
           <div>Return ID: <b>{ret.return_no}</b></div>
           <div>Date: {dayjs(ret.return_date).format("DD-MM-YYYY")}</div>
           {!cancelled && ret.version > 1 && <div style={{ fontWeight: 700 }}>Revised (version {ret.version})</div>}
@@ -156,7 +155,7 @@ export function ReturnNoteDocument({ ret, settings, logoUrl }: {
       </div>
 
       {sec.signature && (
-        <div style={{ display: "flex", justifyContent: "space-between", marginTop: a5 ? 28 : 48 }}>
+        <div style={{ display: "flex", justifyContent: "space-between", marginTop: 48 }}>
           <div style={{ borderTop: "1px solid #111", paddingTop: 2, minWidth: 140, textAlign: "center" }}>{g.dealer_signature_label}</div>
           <div style={{ borderTop: "1px solid #111", paddingTop: 2, minWidth: 140, textAlign: "center" }}>{g.signature_label}</div>
         </div>

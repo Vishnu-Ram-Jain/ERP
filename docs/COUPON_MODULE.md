@@ -130,7 +130,7 @@ Bills whose discount mode is not "line" never read a coupon table; an ordinary l
 cancellation, and on adding a discounted item.
 
 Names (decision B, display only): "Less: Coupon SLV-…" replaces "Line discounts" on the new and the saved bill
-(`AddSalePage.tsx`, `SaleViewPage.tsx`) and "Less: Discount" on the invoice (`SalePrintPage.tsx`, `InvoiceDocument.tsx`). The
+(`AddSalePage.tsx`, `SaleViewPage.tsx`) and "Less: Discount" on the invoice (`SalePrintPage.tsx`, `InvoiceSheet.tsx`). The
 code comes from `GET /api/coupons/by-bill/{sale_id}`, for whoever may see the bill, asked only for bills with line discounts.
 After a cancellation the coupon may work again, so only holders of `coupon:print` still see its whole code. If the code
 cannot be loaded, the invoice says "Discount" and the page warns (not printed). The item table and Edit Bill still say

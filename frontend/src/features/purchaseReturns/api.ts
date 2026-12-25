@@ -316,7 +316,7 @@ export const PURCHASE_RETURN_DOC = "purchase_return";
 
 export interface ReturnPrintSettings {
   general: {
-    company_name: string; address: string; contact: string; gstin: string; title: string; paper_size: "A4" | "A5";
+    company_name: string; address: string; contact: string; gstin: string; title: string; paper_size: "A4";
     header_text: string; footer_message: string; signature_label: string; dealer_signature_label: string;
     show_logo: boolean;
   };

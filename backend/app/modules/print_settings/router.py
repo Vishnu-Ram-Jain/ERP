@@ -14,7 +14,7 @@ from app.auth.deps import get_current_user, require_permission
 from app.core.database import get_session
 from app.core.exceptions import NotFoundError, PermissionDeniedError
 from app.core.uploads import discard, file_response, store_image
-from app.modules.print_settings import service
+from app.modules.print_settings import catalog, service
 from app.rbac.models import User
 
 router = APIRouter(prefix="/print-settings", tags=["print-settings"])
@@ -46,6 +46,12 @@ class ColumnInfo(BaseModel):
     mandatory: bool
 
 
+class ArtworkInfo(BaseModel):
+    """Which digital-copy images are uploaded (sale invoice; the storage keys are never sent)."""
+    heading: bool = False
+    watermark: bool = False
+
+
 class PrintSettingsOut(BaseModel):
     document_type: str
     version: int
@@ -53,6 +59,9 @@ class PrintSettingsOut(BaseModel):
     settings: dict[str, Any]      # the document type's settings model (catalog.SPECS)
     defaults: dict[str, Any]
     catalogue: list[ColumnInfo]
+    artwork: ArtworkInfo = ArtworkInfo()
+    # The shop's letterhead Terms (owner 2026-12-24), offered when the Terms are empty; saved only by a save.
+    standard_terms: str = ""
 
 
 class PrintSettingsIn(BaseModel):
@@ -63,10 +72,15 @@ class PrintSettingsIn(BaseModel):
 async def _out(session: AsyncSession, document_type: str) -> PrintSettingsOut:
     settings, version, has_logo = await service.current(session, document_type)
     spec = service.spec(document_type)
+    invoice = document_type == service.SALE_INVOICE
+    keys = service.artwork_keys(settings) if invoice else None
     return PrintSettingsOut(document_type=document_type, version=version, has_logo=has_logo,
                             settings=settings.model_dump(mode="json"),
                             defaults=spec.defaults().model_dump(mode="json"),
-                            catalogue=[ColumnInfo(**c) for c in spec.catalogue()])
+                            catalogue=[ColumnInfo(**c) for c in spec.catalogue()],
+                            artwork=ArtworkInfo(heading=bool(keys.heading), watermark=bool(keys.watermark))
+                            if keys else ArtworkInfo(),
+                            standard_terms=catalog.STANDARD_TERMS if invoice else "")
 
 
 @router.get("/{document_type}", response_model=PrintSettingsOut)
@@ -111,6 +125,40 @@ async def get_logo(document_type: str, session: AsyncSession = Depends(get_sessi
     if r is None or not r.logo_path:
         raise NotFoundError("No logo has been uploaded.")
     return file_response(r.logo_path, download_name="logo", attachment=False)
+
+
+@router.post("/sale_invoice/artwork/{kind}", response_model=PrintSettingsOut)
+async def upload_artwork(kind: str, file: UploadFile = File(...), session: AsyncSession = Depends(get_session),
+                         user: User = Depends(CAN_MANAGE)):
+    """The digital copy's heading artwork or watermark (owner 2026-12-24): an image only (JPEG/PNG/WebP), validated
+    and re-encoded at its own resolution, stored privately (the logo's upload rules)."""
+    if kind not in catalog.ARTWORK_KINDS:
+        raise NotFoundError(f"'{kind}' is not an artwork of the invoice.")
+    key = await store_image(file, "print_artwork", 0)
+    try:
+        await service.set_artwork(session, kind, key, actor=user.id)
+    except Exception:
+        discard(key)
+        raise
+    return await _out(session, service.SALE_INVOICE)
+
+
+@router.delete("/sale_invoice/artwork/{kind}", response_model=PrintSettingsOut)
+async def remove_artwork(kind: str, session: AsyncSession = Depends(get_session), user: User = Depends(CAN_MANAGE)):
+    await service.set_artwork(session, kind, "", actor=user.id)
+    return await _out(session, service.SALE_INVOICE)
+
+
+@router.get("/sale_invoice/artwork/{kind}")
+async def get_artwork(kind: str, session: AsyncSession = Depends(get_session), user: User = Depends(get_current_user)):
+    await can_read(service.SALE_INVOICE, user)
+    if kind not in catalog.ARTWORK_KINDS:
+        raise NotFoundError(f"'{kind}' is not an artwork of the invoice.")
+    settings, _, _ = await service.current(session, service.SALE_INVOICE)
+    key = getattr(service.artwork_keys(settings), kind)
+    if not key:
+        raise NotFoundError("No image has been uploaded.")
+    return file_response(key, download_name=kind, attachment=False)
 
 
 @branding_router.get("/logo")

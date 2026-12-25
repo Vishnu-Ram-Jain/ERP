@@ -96,7 +96,7 @@ from Meta. It sends no message.
 ## 9. Invoice PDFs (phase 3)
 
 - **Same layout as Print** (D1): headless Chromium (Playwright, `playwright==1.66.1`, Chrome Headless Shell) opens
-  `/render/invoice` on `WHATSAPP_RENDER_BASE_URL` (the frontend), which draws the same `InvoiceDocument` with the
+  `/render/invoice` on `WHATSAPP_RENDER_BASE_URL` (the frontend), which draws the same digital `InvoiceSheet` (the Digital Copy) with the
   same `@page` size, logo and coupon name as `SalePrintPage`. The coupon code is in full only if the employee who
   asked for the send holds `coupon:print`, as on that employee's Print.
 - **Render ticket** (plan §11.2): 256 bits, only its SHA-256 stored, one bill of one message, 60 seconds, single use;
@@ -109,8 +109,9 @@ from Meta. It sends no message.
 - **Revisions** (`documents.py`): a bill's latest PDF is reused while the bill's **status and latest bill event** are
   unchanged and the file exists. Any edit, collection, delivery or cancellation is a bill event and can change the
   invoice, so it gives a new revision; earlier revisions and files are never changed. An edited bill's file is named
-  "Invoice <bill no> (revised).pdf" and the invoice shows "Revised on …". A print-settings change alone does not
-  re-render. Cancelled and dealer bills are refused. No transaction is open while the browser works; if the bill or
+  "Invoice <bill no> (revised).pdf" and the invoice shows "Revised on …". A PDF is reused only while the **print
+  settings version** is also unchanged (owner 2026-12-24): after a layout change the next send renders a new
+  revision; documents already sent are never changed or resent. The PDF is the digital invoice copy, A4. Cancelled and dealer bills are refused. No transaction is open while the browser works; if the bill or
   the print settings change meanwhile, the file is discarded and the attempt may retry. Files are written to a
   temporary name and renamed (write-once), under `storage/whatsapp/<sale id>/`.
 - **Expiry** (D11): `remove_expired` deletes files past `WHATSAPP_PDF_RETENTION_DAYS` (90) and sets

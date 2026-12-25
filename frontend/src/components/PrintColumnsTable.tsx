@@ -1,7 +1,8 @@
 import { Button, Checkbox, Input, Space, Table, Tag } from "antd";
 import { ArrowDownOutlined, ArrowUpOutlined } from "@ant-design/icons";
+import type { PrintColumn } from "@/core/printColumns";
 
-export interface PrintColumn { key: string; heading: string; visible: boolean }
+export type { PrintColumn };
 
 /** A print layout's columns: order, heading and shown (mandatory ones cannot be hidden).
  * Shared by the sale invoice and the Purchase Return Note print settings. */

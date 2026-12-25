@@ -303,6 +303,7 @@ class RateOut(BaseModel):
 
 class PaymentReceipt(BaseModel):
     seller: InvoiceSeller
+    show_rate: bool              # print the silver rate (print setting; the rate itself is saved data)
     receipt_no: str
     payment_id: int
     status: str
@@ -349,6 +350,7 @@ class PassbookRow(BaseModel):
 
 class Passbook(BaseModel):
     seller: InvoiceSeller
+    show_rate: bool              # print the silver rate (print setting; the rate itself is saved data)
     chit_no: str
     scheme_name: str
     kind: str
@@ -475,6 +477,7 @@ class DisbursementOut(BaseModel):
 
 class DisbursementVoucher(BaseModel):
     seller: InvoiceSeller
+    show_rate: bool              # print the silver rate (print setting; the rate itself is saved data)
     disbursement: DisbursementOut
     chit_no: str
     scheme_name: str
