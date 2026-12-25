@@ -104,6 +104,9 @@ PERMISSION_CATALOG: list[tuple[str, str, str]] = [
     ("coupon:redeem", "coupons", "Use a coupon on a new sales bill (also needs sale:create)"),
     ("coupon_history:read", "coupons", "View the history of a coupon: its bills, customers and refused attempts"),
     ("coupon_settings:manage", "coupons", "Change the coupon code format"),
+    # GST Phase 1A (owner 2026-12-25): Admin only by default
+    ("gst:read", "gst", "View Settings → GST and the lists of missing GST details"),
+    ("gst:settings", "gst", "Change the GST registration, GST codes and rates, tax rows, HSN codes and import status"),
     # WhatsApp invoice sending (owner decision D10, 2026-12-22): Admin only by default, granted per user
     ("whatsapp:send", "whatsapp", "Send a saved customer bill's invoice on WhatsApp and retry a failed or "
                                   "not-confirmed attempt (also needs sale:read)"),

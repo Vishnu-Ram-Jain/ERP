@@ -302,7 +302,7 @@ async def test_dealers_and_b2b_bills(client, shop):
     r = await redeem(client, shop.h, shop.code, bill(shop.c["dealer"], [shop.a], party="dealer"))
     assert "not for dealers" in field(r)
     assert "not for dealers" in field(await check(client, shop.h, shop.code, party_type="dealer"))
-    r = await redeem(client, shop.h, shop.code, bill(shop.customer, [shop.a], b2b=True, buyer_gstin="36AABCU9603R1ZW"))
+    r = await redeem(client, shop.h, shop.code, bill(shop.customer, [shop.a], b2b=True, buyer_gstin="36AABCU9603R1ZO"))
     assert "B2B" in field(r) and "B2B" in field(await check(client, shop.h, shop.code, b2b=True))
     assert await everything() == before
 
@@ -398,7 +398,7 @@ async def test_refused_codes_are_recorded(client, shop):
         "lot_no": shop.lot["lot_no"], "serial": 3, "reason": "This coupon was never confirmed as printed, so it cannot be used."})
     # A bill the coupon does not fit, a refused payment and an accepted coupon are no refused codes.
     assert (await check(client, h, shop.code, subtotal="400")).status_code == 422
-    assert (await redeem(client, h, shop.code, bill(shop.customer, [shop.a], b2b=True, buyer_gstin="36AABCU9603R1ZW"))).status_code == 422
+    assert (await redeem(client, h, shop.code, bill(shop.customer, [shop.a], b2b=True, buyer_gstin="36AABCU9603R1ZO"))).status_code == 422
     assert (await redeem(client, h, shop.code, {**body, "payments": cash("9999")})).status_code == 422
     assert (await check(client, h, shop.code)).status_code == 200
     s = await redeem(client, h, shop.code, body)

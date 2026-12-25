@@ -28,7 +28,7 @@ ERP ("Zinger"). It is used by the shop Admin and employees only; there is no cus
 are grams. Built: auth and RBAC, employees, customers, dealers, product master data, daily silver rates, dealer purchases
 with settlement rules and a dealer ledger, receipt-based tagging, audited inventory editing, Dealer Transactions, Sales
 (bills, invoices, edit, cancellation, collections, exchange, customer ledger) and a dashboard. Purchase Return and the Dealer Details
-Transactions tab (dealer ledger history) were released to the integration branch on 2026-12-17 (PR #27). Old Silver Process, Melting and Shop Metal Stock (ERP-DEV-087) were released to the integration branch on 2026-12-17. Reporting and Expenses Phase 1 was released on 2026-12-19; Reporting Phase 2 (ERP-DEV-089–091) on 2026-12-21 (PR #32). Tag Printing (PR #33, 2026-12-21) is in the code but not released to the shop. Product Orders (ERP-DEV-093), payment receipts and dealer vouchers were released on 2026-12-22 (PR #36; master PR #37). Coupon Code (ERP-DEV-094) was merged into the integration branch (PR #35, `a7b0121`) and the integration branch into `master` (PR #41, `7ccbdc1`). Coupon Code and ERP-DEV-095 (screen enhancements, Non-Tag Entry Purchase Value, Repair orders, Tray Number, migration `c4e7a1d9b2f6`) were released to production on 2026-12-22 (PR #44; master PR #45); New and Repair orders share one advance process; the GST accounting of advances is ERP-DEV-096 (GST module). WhatsApp invoice sending (ERP-DEV-097) was merged into the integration branch on 2026-12-23 (PR #48, `4b251dd`); it is in the code, off by default and not released to the shop. WhatsApp invoice sending (ERP-DEV-097) and Savings Scheme ([SAVINGS_SCHEME](docs/SAVINGS_SCHEME.md)) were released on 2026-12-24 (release PR #53, `master` `95316f5`); WhatsApp sending stays off until configured and authorised. Every paged table sorts on the server (ARCHITECTURE §6). Not built yet: the other "Coming soon" screens. Current status: [docs/PROJECT_STATUS.md](docs/PROJECT_STATUS.md);
+Transactions tab (dealer ledger history) were released to the integration branch on 2026-12-17 (PR #27). Old Silver Process, Melting and Shop Metal Stock (ERP-DEV-087) were released to the integration branch on 2026-12-17. Reporting and Expenses Phase 1 was released on 2026-12-19; Reporting Phase 2 (ERP-DEV-089–091) on 2026-12-21 (PR #32). Tag Printing (PR #33, 2026-12-21) is in the code but not released to the shop. Product Orders (ERP-DEV-093), payment receipts and dealer vouchers were released on 2026-12-22 (PR #36; master PR #37). Coupon Code (ERP-DEV-094) was merged into the integration branch (PR #35, `a7b0121`) and the integration branch into `master` (PR #41, `7ccbdc1`). Coupon Code and ERP-DEV-095 (screen enhancements, Non-Tag Entry Purchase Value, Repair orders, Tray Number, migration `c4e7a1d9b2f6`) were released to production on 2026-12-22 (PR #44; master PR #45); New and Repair orders share one advance process; GST on an advance is charged only on the final bill (ERP-DEV-096, decided 2026-12-25). WhatsApp invoice sending (ERP-DEV-097) and Savings Scheme ([SAVINGS_SCHEME](docs/SAVINGS_SCHEME.md)) were released on 2026-12-24 (release PR #53, `master` `95316f5`); WhatsApp sending stays off until configured and authorised. Every paged table sorts on the server (ARCHITECTURE §6). Not built yet: the other "Coming soon" screens. Current status: [docs/PROJECT_STATUS.md](docs/PROJECT_STATUS.md);
 overview: [docs/PROJECT_OVERVIEW.md](docs/PROJECT_OVERVIEW.md).
 
 ## 3. Stack and layout
@@ -45,7 +45,8 @@ backend/app/core/        config, database, security (JWT), exceptions (error env
 backend/app/common/      money rounding, row locking, list-query engine, reference validation, UTC type
 backend/app/auth|rbac|audit/   login/refresh/me, roles+permissions, audit log
 backend/app/modules/<m>/ models.py · schemas.py · service.py · router.py  (purchases also: pricing.py, lifecycle.py)
-backend/alembic/versions/      migrations (single head b8e4d1f6a3c7, Savings Scheme, integration branch since PR #50: after
+backend/alembic/versions/      migrations (integration branch: c7f2a9e4d1b8, GST Phase 1A, PR #68, not released;
+                               master: b8e4d1f6a3c7, Savings Scheme, PR #50: after
                                e5a2c8f1d7b3, WhatsApp, 2026-12-22, head of the integration
                                branch since PR #48, `4b251dd`; after c4e7a1d9b2f6, Repair orders and Tray Number, the head
                                of master, which follows the merge b3f9d1e7c5a2 joining
@@ -88,7 +89,7 @@ Workflow details: [docs/DEVELOPMENT_WORKFLOW.md](docs/DEVELOPMENT_WORKFLOW.md).
   tagging, sales and settlements, atomic rollback, audit (`record_audit`, `purchase_change_logs`).
 - **Cost and markup** are sent only to holders of `sale:view_cost`, never printed on an invoice.
 - **Backend is authoritative.** Frontend rule modules mirror it; a rule change is made in both, with tests in both.
-- Statutory GST items (ERP-DEV-050, ERP-DEV-080) wait for the accountant: do not implement GST treatments.
+- GST (ERP-DEV-080): build only the phase the owner has authorised ([docs/GST_MODULE.md](docs/GST_MODULE.md) §2); no other GST treatment.
 
 ## 6. Never do without explicit owner approval
 
@@ -138,6 +139,7 @@ Workflow details: [docs/DEVELOPMENT_WORKFLOW.md](docs/DEVELOPMENT_WORKFLOW.md).
 | Expenses, reports, Profit & Loss | [REPORTING_AND_EXPENSES](docs/REPORTING_AND_EXPENSES.md) |
 | Product Orders (advances, order tagging, delivery) | [PRODUCT_ORDERS](docs/PRODUCT_ORDERS.md), SALES_MODULE |
 | Savings Scheme (chits, closure, Chit on bills / orders, scheme reports) | [SAVINGS_SCHEME](docs/SAVINGS_SCHEME.md), SALES_MODULE §7.3 |
+| GST (phases, decisions, Zinger dependencies) | [GST_MODULE](docs/GST_MODULE.md) |
 | Tag Printing | [tag-printing/CURRENT_STATUS](docs/tag-printing/CURRENT_STATUS.md) |
 | Coupon Code | [COUPON_MODULE](docs/COUPON_MODULE.md) |
 | WhatsApp invoice sending | [WHATSAPP_MODULE](docs/WHATSAPP_MODULE.md), [WHATSAPP_SETUP](docs/WHATSAPP_SETUP.md) |

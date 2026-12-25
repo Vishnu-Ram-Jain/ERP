@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { App, Select, Tag, Typography } from "antd";
+import { App, Select, Tooltip, Tag, Typography } from "antd";
 import { RowActions } from "@/components/RowActions";
 import { DeleteOutlined, EditOutlined, EyeOutlined, PlusOutlined } from "@ant-design/icons";
 import dayjs from "dayjs";
@@ -93,6 +93,7 @@ export function DealerListPage() {
     { key: "contact_number", title: "Contact", dataIndex: "contact_number" },
     { key: "enroll_date", title: "Enrollment Date", sorter: true, render: (r) => d(r.enroll_date), exportValue: (r) => d(r.enroll_date), excel: { kind: "date", value: (r) => r.enroll_date } },
     { key: "address1", title: "Address", dataIndex: "address1", width: 200 },
+    { key: "gst_missing", title: "GST Details", render: (r) => (r.gst_missing.length ? <Tooltip title={`Missing: ${r.gst_missing.join(", ")}`}><Tag color="orange">Missing</Tag></Tooltip> : <Tag color="green">Complete</Tag>), exportValue: (r) => (r.gst_missing.length ? `Missing: ${r.gst_missing.join(", ")}` : "Complete") },
     { key: "id_proof", title: "ID Proof", render: (r) => (r.proof_type ? `${r.proof_type.label}: ${r.id_proof_number}` : r.id_proof_number || "—"), exportValue: (r) => r.id_proof_number },
     // Current Balance (ERP-DEV-011): opening + dealer ledger, value and metal kept apart.
     { key: "balance_value", title: "Current Balance (Value)", align: "right", render: (r) => <span style={{ color: balanceColor(r.balance_value), fontWeight: 600 }}>{balanceText(r.balance_value, "value")}</span>, exportValue: (r) => r.balance_value, excel: { kind: "money" } },
@@ -162,6 +163,10 @@ export function DealerListPage() {
               <FilterField label="Status">
                 <Select style={{ width: "100%" }} value={draft.status} onChange={(v) => set("status", v)}
                   options={[{ value: "", label: "All" }, { value: "active", label: "Active" }, { value: "inactive", label: "Inactive" }]} />
+              </FilterField>
+              <FilterField label="GST Details">
+                <Select style={{ width: "100%" }} value={draft.gst_missing} onChange={(v) => set("gst_missing", v)}
+                  options={[{ value: "", label: "All" }, { value: "yes", label: "Missing details" }]} />
               </FilterField>
               <FilterField label="Type">
                 <Select allowClear placeholder="All" style={{ width: "100%" }} value={draft.type_id ?? undefined}

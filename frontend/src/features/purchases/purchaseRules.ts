@@ -484,32 +484,71 @@ export function tdsProblems(s: Pick<Settlement, "tds" | "monetary" | "hasMonetar
   return [];
 }
 
+/** The HSN codes a purchase line may use: switched on and of the purchase's product type, or the code of the line's own
+ *  category; a code the line already has stays listed (GST Phase 1A). */
+export function lineHsnCodes<T extends { id: number; is_active: boolean; product_type: { id: number } | null }>(
+  codes: readonly T[], productTypeId: number | null, categoryHsnId: number | null | undefined, held: number | null): T[] {
+  return codes.filter((h) => h.id === held || (h.is_active
+    && (productTypeId == null || h.product_type?.id === productTypeId || h.id === categoryHsnId)));
+}
+
 /** A Tax master row as the purchase form sees it. */
-export interface TaxRow { id: number; label: string; tax_type: string; rate: string | number; purpose: string }
+export interface TaxRow {
+  id: number; label: string; tax_type: string; rate: string | number; purpose: string;
+  is_active?: boolean; valid_from?: string | null; valid_to?: string | null;
+}
+
+/** The row may be chosen for a supplier invoice of ``day`` (ISO): switched on, and applying on that date. */
+export const taxAppliesOn = (t: TaxRow, day: string) =>
+  t.is_active !== false && (!t.valid_from || t.valid_from <= day) && (!t.valid_to || t.valid_to >= day);
+
+/** The GST a posted purchase keeps for itself (GST Phase 1A). */
+export interface SavedTax {
+  tax_source: string; tax_type: string; tax_detail_id: number | null; tax_detail_sgst_id: number | null;
+  cgst_rate: string | null; sgst_rate: string | null; igst_rate: string | null;
+}
+
+/** The purchase's own rates by Tax Master row while its tax is not changed (an amendment calculates with them, not with
+ *  the Tax Master's rates of today); null when there are none or another tax is chosen. Mirror of the backend's
+ *  gst_snapshot.kept_rates. */
+export function keptTaxRates(p: SavedTax | null | undefined, tax: TaxSelection): Map<number, number> | null {
+  if (!p?.tax_source || p.cgst_rate == null || p.sgst_rate == null || p.igst_rate == null) return null;
+  const sgstId = tax.type === "CGST + SGST" ? tax.sgstId : null;
+  if (tax.type !== (p.tax_type ?? "") || tax.mainId !== p.tax_detail_id || sgstId !== p.tax_detail_sgst_id) return null;
+  const out = new Map<number, number>();
+  if (tax.mainId != null) out.set(tax.mainId, Number(tax.type === "CGST + SGST" ? p.cgst_rate : p.igst_rate));
+  if (sgstId != null) out.set(sgstId, Number(p.sgst_rate));
+  return out;
+}
 
 /** Rows that may be chosen for one component of the purchase tax: Purchase purpose, the
- *  right component (IGST / CGST / SGST) and, for SGST, the CGST row's rate. */
+ *  right component (IGST / CGST / SGST), for SGST the CGST row's rate, and applying on ``day``. */
 export function purchaseTaxOptions<T extends TaxRow>(taxes: readonly T[], component: string | null | undefined,
-                                                     sameRateAs?: TaxRow | null): T[] {
+                                                     sameRateAs?: TaxRow | null, day?: string): T[] {
   if (!component) return [];
-  return taxes.filter((t) => t.tax_type === component && t.purpose === TAX_PURPOSE
+  return taxes.filter((t) => t.tax_type === component && t.purpose === TAX_PURPOSE && (!day || taxAppliesOn(t, day))
     && (sameRateAs == null || Number(t.rate) === Number(sameRateAs.rate)));
 }
 
 /** The SGST row to pre-select for a CGST row: the only Purchase SGST at the same rate. */
-export function matchingSgst<T extends TaxRow>(taxes: readonly T[], cgst: TaxRow | null | undefined): T | null {
+export function matchingSgst<T extends TaxRow>(taxes: readonly T[], cgst: TaxRow | null | undefined, day?: string): T | null {
   if (!cgst) return null;
-  const same = purchaseTaxOptions(taxes, "SGST", cgst);
+  const same = purchaseTaxOptions(taxes, "SGST", cgst, day);
   return same.length === 1 ? same[0] : null;
 }
 
-/** The backend's tax-row rules (lifecycle.tax_selection_problems), for a loaded purchase. */
-export function taxRowProblems(type: string, main: TaxRow | null | undefined, sgst: TaxRow | null | undefined): string[] {
+/** The backend's tax-row rules (lifecycle.tax_selection_problems), for a loaded purchase. ``day`` is the supplier's
+ *  invoice date; ``kept``: the purchase keeps its own saved rates, so its rows may since be switched off or changed. */
+export function taxRowProblems(type: string, main: TaxRow | null | undefined, sgst: TaxRow | null | undefined,
+                               day?: string, kept = false): string[] {
   const out: string[] = [];
+  if (day && !kept) {
+    for (const row of [main, sgst]) if (row && !taxAppliesOn(row, day)) out.push(`'${row.label}' is switched off or does not apply on the supplier's invoice date: choose another tax.`);
+  }
   for (const [name, row] of [["Tax Details", main], ["Tax Details (SGST)", sgst]] as const) {
     if (row && row.purpose !== TAX_PURPOSE) out.push(`${name} must be a ${TAX_PURPOSE} tax ('${row.label}' is for ${row.purpose || "no purpose"}).`);
   }
-  if (type === "CGST + SGST" && main && sgst && Number(main.rate) !== Number(sgst.rate)) {
+  if (!kept && type === "CGST + SGST" && main && sgst && Number(main.rate) !== Number(sgst.rate)) {
     out.push(`CGST and SGST rates must be equal: '${main.label}' is ${Number(main.rate)}% and '${sgst.label}' is ${Number(sgst.rate)}%.`);
   }
   return out;

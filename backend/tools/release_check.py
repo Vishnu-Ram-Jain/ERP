@@ -2,7 +2,7 @@
 
     python -m tools.release_check ready
     python -m tools.release_check backup    --label <release>
-    python -m tools.release_check reconcile --backup backups/<file>.db
+    python -m tools.release_check reconcile --backup backups/<file>.db [--corrected <table> ...]
     python -m tools.release_check smoke     --api http://127.0.0.1:8000 --web http://127.0.0.1:5173
 
 The database is only ever opened **read-only**. This program never migrates, restores, overwrites or
@@ -88,14 +88,49 @@ def snapshot(path: Path) -> dict:
         con.close()
 
 
-def compare(before: Path, after: Path, may_grow=MAY_GROW) -> tuple[list[str], list[str]]:
+def _corrections(a, b, table: str, columns: list[str]) -> tuple[list[str], str]:
+    """``(problems, note)`` of a table whose rows the migration itself corrects. Every changed or added row must be
+    exactly what the migration wrote to the audit log: its old values in the backup and its new values now. After a
+    rollback and a second release the entries of a row must follow on from one another without a gap."""
+    after_columns = tables(b)[table]
+    old = {r[0]: r[1:] for r in a.execute(f"SELECT id, {', '.join(map(_q, columns))} FROM {_q(table)}")}
+    now = {r[0]: dict(zip(after_columns, r[1:])) for r in b.execute(
+        f"SELECT id, {', '.join(map(_q, after_columns))} FROM {_q(table)}")}
+    last = a.execute("SELECT coalesce(max(id), 0) FROM audit_logs").fetchone()[0]
+    actions = [f"migration:{r[0]}{way}" for r in b.execute("SELECT version_num FROM alembic_version") for way in ("", ":down")]
+    logged: dict[int, list] = {}
+    for row_id, was, became in b.execute(
+            f"SELECT entity_id, before, after FROM audit_logs WHERE id > ? AND entity_type = ? "
+            f"AND action IN ({', '.join('?' * len(actions))}) ORDER BY id", (last, table, *actions)):
+        logged.setdefault(row_id, []).append((json.loads(was or "null"), json.loads(became or "null")))
+    problems, changed, added = [f"{table}: row {i} is gone" for i in old if i not in now], 0, 0
+    for i, row in now.items():
+        before_row = dict(zip(columns, old[i])) if i in old else None
+        if before_row is not None and before_row == {c: row[c] for c in columns}:
+            continue
+        entries = logged.get(i, [])
+        gap = any(one[1] != following[0] for one, following in zip(entries, entries[1:]))
+        if not entries or gap or entries[-1][1] != row or (
+                entries[0][0] is not None if before_row is None else
+                entries[0][0] is None or {c: entries[0][0].get(c) for c in columns} != before_row):
+            problems.append(f"{table}: row {i} was changed or added, but not as the migration recorded it")
+        elif before_row is None:
+            added += 1
+        else:
+            changed += 1
+    return problems, f"{table}: {changed} row(s) corrected and {added} added, each exactly as the migration recorded it"
+
+
+def compare(before: Path, after: Path, may_grow=MAY_GROW, corrected=()) -> tuple[list[str], list[str]]:
     """``(problems, notes)`` between two databases. After a migration only the columns both have are
-    compared; new tables and columns are notes, anything that disappeared is a problem."""
+    compared; new tables and columns are notes, anything that disappeared is a problem. ``corrected``: the tables
+    whose rows this release corrects, checked row by row against the migration's audit entries."""
     a, b = open_read_only(before), open_read_only(after)
     try:
         a.execute("BEGIN"), b.execute("BEGIN")
         ta, tb = tables(a), tables(b)
         problems = [f"{t}: the table is gone" for t in ta if t not in tb]
+        problems += [f"{t}: named as corrected, but there is no such table" for t in corrected if t not in ta]
         notes = [f"{t}: new table" for t in tb if t not in ta]
         for t in (t for t in ta if t in tb):
             if gone := [c for c in ta[t] if c not in tb[t]]:
@@ -108,7 +143,11 @@ def compare(before: Path, after: Path, may_grow=MAY_GROW) -> tuple[list[str], li
             old, now = digest(a, t, shared), digest(b, t, shared)
             if old == now:
                 continue
-            if t in may_grow and now[0] > old[0] and digest(b, t, shared, old[0]) == old:
+            if t in corrected:
+                wrong, note = _corrections(a, b, t, shared)
+                problems.extend(wrong)
+                notes.append(note)
+            elif t in may_grow and now[0] > old[0] and digest(b, t, shared, old[0]) == old:
                 notes.append(f"{t}: {now[0] - old[0]} row(s) added, earlier rows unchanged")
             else:
                 problems.append(f"{t}: changed ({old[0]} rows before, {now[0]} now)")
@@ -254,6 +293,8 @@ def main(argv=None) -> int:
             p.add_argument("--label", required=True)
         if name == "reconcile":
             p.add_argument("--backup", type=Path, required=True)
+            p.add_argument("--corrected", nargs="+", default=[], metavar="TABLE",
+                           help="tables whose rows the migration corrects (named in the release plan)")
         if name == "smoke":
             p.add_argument("--api", default="http://127.0.0.1:8000")
             p.add_argument("--web")
@@ -271,7 +312,7 @@ def main(argv=None) -> int:
                                    f"sha256 {record['sha256']}"]
         elif a.step == "reconcile":
             snapshot(a.database)                              # integrity and references
-            problems, notes = compare(a.backup, a.database)
+            problems, notes = compare(a.backup, a.database, corrected=a.corrected)
             _record(a.folder, f"{a.backup.stem}-reconciled-{now:%Y%m%d-%H%M%S-%f}.json",
                     {"backup": a.backup.name, "problems": problems, "notes": notes, "after": snapshot(a.database)})
         else:

@@ -46,6 +46,7 @@ import app.modules.tag_print.outcome_models  # noqa: F401,E402
 import app.modules.coupons.models  # noqa: F401,E402
 import app.modules.whatsapp.models  # noqa: F401,E402
 import app.modules.schemes.models  # noqa: F401,E402
+import app.modules.gst.models  # noqa: F401,E402
 
 config = context.config
 config.set_main_option("sqlalchemy.url", settings.database_url)

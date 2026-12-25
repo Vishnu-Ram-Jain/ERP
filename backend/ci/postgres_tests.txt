@@ -11,9 +11,15 @@ tests/test_coupons_printing.py
 tests/test_coupons_redemption.py
 tests/test_coupons_reports.py
 tests/test_coupons_schema.py
+tests/test_gst_imports.py
+tests/test_gst_masters.py
+tests/test_gst_migration_postgres.py
+tests/test_gst_parties.py
+tests/test_gst_registration.py
 tests/test_inventory_void_concurrency.py
 tests/test_product_orders.py
 tests/test_purchase_concurrency.py
+tests/test_purchase_gst_snapshot.py
 tests/test_row_locks.py
 tests/test_sales_non_tag.py
 tests/test_sales_price_edit.py

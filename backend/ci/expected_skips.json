@@ -1,5 +1,8 @@
 {
  "sqlite": [
+  "tests/test_gst_migration_postgres.py::test_the_database_allows_one_current_registration",
+  "tests/test_gst_migration_postgres.py::test_the_refusals_change_nothing",
+  "tests/test_gst_migration_postgres.py::test_up_down_and_up_again_with_the_shops_masters",
   "tests/test_inventory_void_concurrency.py::test_postgres_cancel_refuses_when_a_lock_skipping_void_commits_mid_cancel",
   "tests/test_row_locks.py::test_a_waiting_request_reads_what_the_first_one_committed",
   "tests/test_row_locks.py::test_the_same_row_waits_and_another_row_does_not[Dealer]",

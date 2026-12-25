@@ -157,7 +157,7 @@ export function useCategoryOptions() {
   return useQuery({
     queryKey: ["category-options"],
     queryFn: async () =>
-      (await api.get<{ id: number; name: string; product_type?: { id: number; label?: string } | null }[]>("/product-categories")).data,
+      (await api.get<{ id: number; name: string; product_type?: { id: number; label?: string } | null; hsn_id?: number | null }[]>("/product-categories")).data,
     staleTime: 60_000,
   });
 }
@@ -219,6 +219,7 @@ export interface HsnCode {
   tax_id: number | null;
   tax: { id: number; label: string } | null;
   is_active: boolean;
+  note: string;
 }
 
 // ---- Tax master (feeds the HSN form's Tax dropdown) ----
@@ -229,6 +230,10 @@ export interface Tax {
   rate: string;
   purpose: string;
   is_active: boolean;
+  /** Dates the row applies (null = no limit), and why it was changed. */
+  valid_from: string | null;
+  valid_to: string | null;
+  note: string;
 }
 
 export function useTaxes() {

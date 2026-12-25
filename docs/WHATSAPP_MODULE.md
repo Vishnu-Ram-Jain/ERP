@@ -1,7 +1,8 @@
 # WhatsApp invoice sending
 
-Status (2026-12-23): **phases 1–7 of 8 done**: merged into the integration branch on 2026-12-23 (PR #48, merge
-commit `4b251dd`, CI green); not in `master`, not released to the shop. Plan and the
+Status (2026-12-24): **released to production, switched off**. Phases 1–7 of 8 are done (PR #48 → integration `4b251dd`;
+release PR #53 → `master` `95316f5`, 2026-12-24; shop database migrated the same day). Sending stays off until Meta is
+configured and the owner authorises it; phase 8, the live trial, needs its own approval. Plan and the
 owner's decisions D1–D16: [proposals/WHATSAPP_INTEGRATION.md](proposals/WHATSAPP_INTEGRATION.md) (revision 3). Owner
 setup: [WHATSAPP_SETUP.md](WHATSAPP_SETUP.md).
 

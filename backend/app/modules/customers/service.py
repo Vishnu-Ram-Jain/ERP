@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from app.audit.service import record_audit
+from app.common import party_gst
 from app.common.list_query import ListParams, apply_list_query, name_of, paginate, user_name_of
 from app.common.dates import business_today
 from app.core.exceptions import ConflictError, NotFoundError
@@ -24,7 +25,7 @@ from app.rbac.models import User
 
 _SCALAR_FIELDS = [
     "name", "mobile", "email", "customer_type_id", "is_chit_customer",
-    "address", "pincode", "gstin", "city", "state", "district", "home_country",
+    "address", "pincode", "city", "state", "district", "home_country",
     "id_proof", "dob", "anniversary_date", "religion_id", "crm_status_id",
     "is_active", "enquiry_source_id", "enroll_date", "referred_by_id",
     "referrer_name", "referrer_mobile", "referral_count", "referral_points",
@@ -176,13 +177,14 @@ async def create_customer(
         enroll_date=data.enroll_date or business_today(),
         **{f: getattr(data, f) for f in _SCALAR_FIELDS if f != "enroll_date"},
     )
+    gst = party_gst.apply(cust, data, gstin_field="gstin", is_new=True, type_needs_gstin=True)
     await _claim_mobile(session, cust, reveal=reveal, exclude_id=None)
     session.add(cust)
     await _flush_unique_mobile(session, cust, reveal)
     await record_audit(
         session, actor_user_id=actor_user_id, action="create",
         entity_type="customer", entity_id=cust.id,
-        after={"code": code, "name": cust.name},
+        after={"code": code, "name": cust.name, **gst.get("after", {})},
     )
     await session.commit()
     return await get_customer(session, cust.id)
@@ -193,6 +195,7 @@ async def update_customer(
     *, reveal: bool = True,
 ) -> Customer:
     cust = await get_customer(session, customer_id)
+    gst = party_gst.apply(cust, data, gstin_field="gstin", is_new=False, type_needs_gstin=True)
     for f in _SCALAR_FIELDS:
         setattr(cust, f, getattr(data, f))
     if data.enroll_date is not None:
@@ -203,7 +206,7 @@ async def update_customer(
     await _flush_unique_mobile(session, cust, reveal)
     await record_audit(
         session, actor_user_id=actor_user_id, action="update",
-        entity_type="customer", entity_id=cust.id,
+        entity_type="customer", entity_id=cust.id, **gst,
     )
     await session.commit()
     return await get_customer(session, cust.id)

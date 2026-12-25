@@ -71,6 +71,7 @@ const PendingPaymentsPage = page(() => import("@/features/sales/PendingPaymentsP
 const SalePrintPage = page(() => import("@/features/sales/SalePrintPage"), "SalePrintPage");
 const PaymentReceiptPage = page(() => import("@/features/sales/PaymentReceiptPage"), "PaymentReceiptPage");
 const DealerVoucherPage = page(() => import("@/features/dealerTransactions/DealerVoucherPage"), "DealerVoucherPage");
+const GstSettingsPage = page(() => import("@/features/gst/GstSettingsPage"), "GstSettingsPage");
 const BillPrintSettingsPage = page(() => import("@/features/sales/BillPrintSettingsPage"), "BillPrintSettingsPage");
 const SalesConfigPage = page(() => import("@/features/sales/SalesConfigPage"), "SalesConfigPage");
 const OldSilverProcessPage = page(() => import("@/features/oldSilver/OldSilverProcessPage"), "OldSilverProcessPage");
@@ -206,6 +207,7 @@ export default function App() {
           <Route path="/settings/coupon-code" element={<CouponSettingsPage />} />
           <Route path="/settings/whatsapp" element={<WhatsAppSettingsPage />} />
           <Route path="/settings/bill-print" element={<BillPrintSettingsPage />} />
+          <Route path="/settings/gst" element={<GstSettingsPage />} />
           <Route path="/settings/sales-config" element={<SalesConfigPage />} />
           <Route path="/settings/return-print" element={<ReturnPrintSettingsPage />} />
           <Route path="/settings/tag-print" element={<TagPrintConfigPage />} />

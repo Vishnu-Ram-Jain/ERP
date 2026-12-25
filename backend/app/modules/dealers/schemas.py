@@ -50,7 +50,10 @@ class DealerBase(BaseModel):
 
     proof_type_id: int | None = None
     id_proof_number: str = ""
-    gstin_number: str = ""
+    gstin_number: str = Field(default="", max_length=20)
+    # GST Phase 1A: State code and registration type; a request without them keeps what is stored.
+    state_code: str | None = None
+    gst_reg_type: str | None = None
     bill_adjust_type_id: int | None = None
     is_active: bool = True
 
@@ -98,6 +101,8 @@ class DealerListRow(BaseModel):
     # dealer), - Debit (the dealer owes the shop). Value (INR) and metal (g) are separate.
     balance_value: Decimal = Decimal("0")
     balance_metal: Decimal = Decimal("0")
+    # The GST details still to be recorded (GST Phase 1A); empty = complete.
+    gst_missing: list[str] = []
 
 
 class DealerDetail(DealerListRow):
@@ -112,6 +117,8 @@ class DealerDetail(DealerListRow):
     digi_pincode: str
     description: str
     gstin_number: str
+    state_code: str | None = None
+    gst_reg_type: str | None = None
 
 
 class DealerPageTotals(BaseModel):

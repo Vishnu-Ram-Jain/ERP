@@ -142,7 +142,7 @@ included) and on every push to the integration branch. A pull request is tested 
 | Job | What it does |
 |---|---|
 | Scope and documents | Documents only, or code? No private file (database, `.env`, backup, upload) tracked; links between documents work; a PR into `master` comes from the integration branch |
-| Migrations and test list | One Alembic head; upgrade and `alembic check` on empty SQLite and PostgreSQL databases; scheme migrations down and up; the list of every test the gate expects |
+| Migrations and test list | One Alembic head; upgrade and `alembic check` on empty SQLite and PostgreSQL databases; every migration from Savings Scheme on, down and up; the list of every test the gate expects |
 | Backend group 1–4 | The whole backend suite, divided by measured duration; each group has its own SQLite database |
 | PostgreSQL group 1–3 | The tests of `backend/ci/postgres_tests.txt`; each group has its own PostgreSQL 16 server |
 | Frontend tests and build | `npm test` (every `*.test.ts(x)` is found automatically), type-check and build |
@@ -253,7 +253,8 @@ production* (the shop computer runs it). Every step marked ✋ needs the owner's
 
    `reconcile`: every row of every table is unchanged; only new audit rows are accepted. After a migration the earlier
    columns are compared and new tables and columns are listed; a migration that changes rows on purpose is reported as a
-   problem, and each such table must be explained before the application is used. `smoke`: the application answers and no data address opens
+   problem unless the plan names its tables (`--corrected taxes hsn_codes`); each changed row must then be exactly what the
+   migration wrote to the audit log. `smoke`: the application answers and no data address opens
    without signing in; it only reads. Then open the screens the plan names, without saving.
 8. **Record** at once, in one documents-only PR into the integration branch: production commit, tag, revision, date, results.
    Never leave it for the next feature. It needs no second PR into `master`: the integration branch holds the current

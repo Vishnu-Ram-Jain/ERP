@@ -42,6 +42,7 @@ from app.modules.customers.models import Customer
 from app.modules.dealer_transactions import guards
 from app.modules.dealers import ledger as dledger
 from app.modules.dealers.models import Dealer
+from app.modules.gst import imports as gst_imports
 from app.modules.inventory import costing
 from app.modules.inventory import service as inventory
 from app.modules.inventory.models import Product
@@ -153,6 +154,8 @@ async def _blockers(session: AsyncSession, sale: Sale, entries: list, *, credit_
     out: list[str] = []
     if sale.status == CANCELLED:
         return [f"Bill {sale.bill_no} is already cancelled."]
+    if (why := await gst_imports.blocker(session, "sale", sale.id)) is not None:
+        out.append(why)
     if any(x.status != OS_RECEIVED for x in sale.old_silver if not x.own_product):
         out.append("Some old silver from this bill has already been processed; it can no longer be returned.")
     # ERP-DEV-075: a shop piece taken back on this bill must still be in stock to reverse it;
@@ -241,6 +244,7 @@ async def cancel(session: AsyncSession, sale_id: int, body: SaleCancel, actor: U
     sale = await service.load(session, sale_id)
     if sale.status == CANCELLED:
         raise ConflictError(f"Bill {sale.bill_no} is already cancelled.")
+    await gst_imports.guard(session, "sale", sale.id)                # GST Phase 1A: reported or unclassified import
     items = _active_items(sale)
     entries = await _open_entries(session, sale)
     paid = await _paid_by_mode(session, sale)

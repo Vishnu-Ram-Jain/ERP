@@ -69,6 +69,8 @@ from app.modules.customers.models import Customer
 from app.modules.dealer_transactions import guards
 from app.modules.dealers import ledger as dledger
 from app.modules.dealers.models import Dealer
+from app.modules.gst import imports as gst_imports
+from app.modules.hsn_codes import service as hsn_codes
 from app.modules.inventory import service as inventory
 from app.modules.inventory.models import Product
 from app.modules.dealer_transactions.service import today_rate
@@ -209,13 +211,13 @@ async def additions(session: AsyncSession, sale: Sale, draft: SaleEditDraft) -> 
             errors["silver_rate"] = (f"Enter the Silver Rate: no 99.9 rate is set for {today:%d-%m-%Y}, and an added "
                                      "piece is priced from it.")
     raise_field_errors(errors, "Cannot edit this bill: ")
-    hsn = await service.hsn_codes(session, {p.product_type_id for p in pieces.values() if p.product_type_id})
+    hsn = await hsn_codes.for_pieces(session, pieces.values())
     out: list[Addition] = []
     for n, a in enumerate(draft.add_lines):
         p = pieces[a.product_id]
-        code = hsn.get(p.product_type_id, "")
+        code = hsn[p.id]
         if not code:
-            errors[f"add_lines.{n}"] = f"{p.tag_number}: its product type has no HSN code in the HSN master."
+            errors[f"add_lines.{n}"] = f"{p.tag_number}: its category and product type have no HSN code."
             continue
         try:
             lp, kept_mc, rec = service.price_request_line(p, rate, a)
@@ -615,6 +617,8 @@ async def preview(session: AsyncSession, sale_id: int, draft: SaleEditDraft, use
                 payout_modes=list(service.PAYOUT_MODES), order_id=sale.order_id)
     if sale.status == CANCELLED:
         return _unpriced(sale, base, [f"Bill {sale.bill_no} is cancelled; it cannot be edited."], "")
+    if (why := await gst_imports.blocker(session, "sale", sale.id)) is not None:
+        return _unpriced(sale, base, [why], "")
     try:
         sch = await scheme.edit_use(session, sale) if _changes_money(sale, draft) else None
         added, add_rate = await additions(session, sale, draft)
@@ -728,6 +732,7 @@ async def edit(session: AsyncSession, sale_id: int, body: SaleEdit, actor: User,
     sale = await service.load(session, sale_id)
     if sale.status == CANCELLED:
         raise ConflictError(f"Bill {sale.bill_no} is cancelled; it cannot be edited.")
+    await gst_imports.guard(session, "sale", sale.id)                # GST Phase 1A: reported or unclassified import
     # Savings scheme (owner-approved 2026-12-23): when the goods or discount change, the bill's use is returned
     # exactly and reapplied to the edited bill, in this same transaction.
     sch = await scheme.edit_use(session, sale) if _changes_money(sale, body) else None

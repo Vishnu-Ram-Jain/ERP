@@ -29,8 +29,9 @@ from app.modules.branches.models import Branch
 from app.modules.dealer_transactions import guards as dt_guards
 from app.modules.dealers import ledger
 from app.modules.dealers.models import Dealer
+from app.modules.gst import imports as gst_imports
 from app.modules.purchase_returns import service as pr_service
-from app.modules.purchases import lifecycle, pricing, receipts
+from app.modules.purchases import gst_snapshot, lifecycle, pricing, receipts
 from app.modules.inventory.models import Product
 from app.modules.inventory.service import STATUS_IN_STOCK, STATUS_REVERSED
 from app.modules.purchases.models import (
@@ -302,7 +303,7 @@ def _compute_settlement(data, items: list[PurchaseItem], tax_rates: dict[int, De
 
     tax_base = {pricing.TAX_BASIS_WHOLE: gross_value, pricing.TAX_BASIS_CHARGES: other_charges}.get(
         data.tax_basis, _ZERO)
-    tax_amount = _ZERO
+    tax_amount = _ZERO          # each part is rounded by itself, and the total is their sum (kept in ``gst_snapshot``)
     if pricing.tax_is_complete(data):
         for tid in pricing.tax_row_ids(data):
             tax_amount += money(tax_base * tax_rates.get(tid, _ZERO) / Decimal("100"))
@@ -557,6 +558,10 @@ async def build_detail(session: AsyncSession, purchase: Purchase) -> PurchaseDet
     detail.tagged_qty = sum(i.tagged_qty for i in items)
     detail.cr_dr = await _cr_dr(session, purchase)
     detail.tax_lines = await _tax_lines(session, purchase)
+    dealer = await session.get(Dealer, purchase.dealer_id) if purchase.dealer_id else None
+    detail.gst_warning = gst_snapshot.warning(purchase, dealer)
+    detail.tax_choice_needed = purchase.status == STATUS_POSTED and gst_snapshot.needs_choice(purchase)
+    detail.import_blocked = await gst_imports.blocker(session, "purchase", purchase.id) or ""
     detail.payments = [PaymentOut.model_validate(p) for p in purchase.active_payments]
     for k, v in lifecycle.payment_state(purchase).items():
         setattr(detail, k, v)
@@ -579,6 +584,13 @@ async def _tax_lines(session: AsyncSession, purchase: Purchase) -> list[TaxLine]
     """The purchase-level tax components and their amounts (settlement rules only)."""
     if not purchase.is_settlement or not pricing.tax_is_complete(purchase):
         return []
+    if purchase.status != STATUS_DRAFT:
+        # Posted: its own rates and parts, or none when no split was kept. Never the Tax Master's rate of today.
+        if not gst_snapshot.has_rates(purchase):
+            return []
+        names = ("cgst", "sgst") if purchase.tax_type == pricing.TAX_TYPE_CGST_SGST else ("igst",)
+        return [TaxLine(label=f"{n.upper()} - {lifecycle._pct(getattr(purchase, f'{n}_rate'))}", tax_type=n.upper(),
+                        rate=getattr(purchase, f"{n}_rate"), amount=getattr(purchase, n) or _ZERO) for n in names]
     out = []
     for tid in pricing.tax_row_ids(purchase):
         row = await session.get(Tax, tid)
@@ -589,12 +601,14 @@ async def _tax_lines(session: AsyncSession, purchase: Purchase) -> list[TaxLine]
     return out
 
 
-async def _recompute(session: AsyncSession, purchase: Purchase) -> None:
+async def _recompute(session: AsyncSession, purchase: Purchase, *, tax_kept: bool = False) -> dict[int, Decimal]:
     """Recompute every derived line and header figure from the stored inputs, with the
-    purchase's own calculation (settlement rules, or historical)."""
+    purchase's own calculation (settlement rules, or historical). ``tax_kept``: with the rates saved on the
+    purchase, not the Tax Master's (GST Phase 1A). Returns the rates used."""
     lines = purchase.active_items
     if purchase.is_settlement:
-        tax_rates = await _tax_rate_map(session, set(pricing.tax_row_ids(purchase)))
+        tax_rates = (gst_snapshot.saved_rates(purchase) if tax_kept and pricing.tax_is_complete(purchase)
+                     else await _tax_rate_map(session, set(pricing.tax_row_ids(purchase))))
         for it in lines:
             # No line tax under the settlement rules (tax is purchase-level only).
             for k, v in _compute_item(it, {}, settlement=True).items():
@@ -609,6 +623,7 @@ async def _recompute(session: AsyncSession, purchase: Purchase) -> None:
         header = _compute_header_legacy(purchase, lines, tax_rates)
     for k, v in header.items():
         setattr(purchase, k, v)
+    return tax_rates
 
 
 async def create_purchase(
@@ -700,13 +715,15 @@ async def post_purchase(
     dealer = await session.get(Dealer, purchase.dealer_id) if purchase.dealer_id else None
     receipt_no = await _next_receipt_no(session, purchase.transaction_date,
                                          dealer.short_code if dealer else None)
+    # GST Phase 1A: the purchase keeps its own rates, parts and supplier details from now on.
+    gst = gst_snapshot.freeze(purchase, dealer, await _tax_rate_map(session, set(pricing.tax_row_ids(purchase))))
     await lifecycle.post(session, purchase, actor=actor_user_id, receipt_no=receipt_no)
     # Same transaction: the purchase and its ledger entry commit (or roll back) together.
     entries = await ledger.sync_purchase(session, purchase, operation=ledger.OP_POST, actor=actor_user_id)
     await record_audit(
         session, actor_user_id=actor_user_id, action="post",
         entity_type="purchase", entity_id=purchase.id,
-        after={"receipt_no": receipt_no, "ledger_entries": [e.id for e in entries],
+        after={"receipt_no": receipt_no, "gst": gst, "ledger_entries": [e.id for e in entries],
                "payments": [{"mode": p.mode, "amount": str(p.amount), "reference": p.reference}
                             for p in purchase.active_payments]},
     )
@@ -720,6 +737,7 @@ async def amend_purchase(
     """Controlled, field-audited change to a POSTED purchase (lines updated in place)."""
     purchase = await lifecycle.load(session, purchase_id, for_update=True)
     lifecycle.ensure_can(purchase, "amend")
+    await gst_imports.guard(session, "purchase", purchase.id)
     # A historical purchase keeps its original calculation inputs (see prepare_inputs).
     lifecycle.prepare_inputs(purchase, data)
     lifecycle.prepare_payment_inputs(purchase, data)
@@ -732,22 +750,29 @@ async def amend_purchase(
     model_before = purchase.business_model
     dealer_before = purchase.dealer_id
     credit_before = lifecycle.credit_terms(purchase)
+    tax_before, tax_needed = gst_snapshot.selection(purchase), gst_snapshot.needs_choice(purchase)
     changes = lifecycle.reconcile(purchase, data, tagged, locked=True)
+    tax_kept = gst_snapshot.kept_rates(purchase, tax_before, tax_needed, data.tax_selected)
+    refresh = data.refresh_supplier or purchase.dealer_id != dealer_before      # another dealer is another supplier
     lifecycle.validate_credit_terms(purchase, before=credit_before)
     await lifecycle.validate_purity_corrections(session, purchase, changes, tagged)
     changes += lifecycle.reconcile_payments(purchase, data, previous_business_model=model_before,
                                             actor=actor_user_id)
-    if not changes:
+    if not changes and not (tax_needed or data.refresh_supplier):
         raise ValidationError("No changes to amend.")
     lifecycle.validate_pricing(purchase, previous_adjust_type=adjust_before)
-    await lifecycle.validate_tax_selection(session, purchase)
-    await _recompute(session, purchase)
+    await lifecycle.validate_tax_selection(session, purchase, tax_kept=tax_kept)
+    rates = await _recompute(session, purchase, tax_kept=tax_kept)
+    gst_snapshot.amended(purchase, before, rates, kept=tax_kept, needed=tax_needed, refresh=refresh,
+                         dealer=await session.get(Dealer, purchase.dealer_id) if purchase.dealer_id else None)
+    if not changes and not lifecycle.derived_changes(before, purchase):
+        raise ValidationError("No changes to amend.")
     if lifecycle.invoice_pair(purchase) != pair_before:
         # PUR-029: purchase lock (taken by load) first, then the dealer lock.
         await lifecycle.ensure_invoice_unique(session, purchase)
     # R6: the amended purchase must still satisfy every posting rule. Checked on the
     # final state, before any history, audit or inventory change is written.
-    await lifecycle.validate_amended_state(session, purchase, tagged)
+    await lifecycle.validate_amended_state(session, purchase, tagged, tax_kept=tax_kept)
     # ERP-DEV-034 (L): never below what Dealer Transactions have settled, never another
     # dealer or Business Model while settlements are active.
     await dt_guards.guard_purchase_amendment(
@@ -787,6 +812,7 @@ async def delete_purchase(session: AsyncSession, purchase_id: int, actor_user_id
     have tagged inventory, so it is never deleted — it is cancelled instead."""
     purchase = await lifecycle.load(session, purchase_id, for_update=True)
     lifecycle.ensure_can(purchase, "delete")
+    await gst_imports.guard(session, "purchase", purchase.id)
     now = dt.datetime.now(dt.timezone.utc)
     purchase.is_deleted = True
     purchase.deleted_at = now
@@ -849,6 +875,7 @@ async def cancel_purchase(
     reason = reason.strip()
     purchase = await lifecycle.load(session, purchase_id, for_update=True)
     lifecycle.ensure_can(purchase, "cancel")
+    await gst_imports.guard(session, "purchase", purchase.id)
     await dt_guards.guard_purchase_cancel(session, purchase)   # ERP-DEV-034 (L)
     await pr_service.guard_purchase_cancel(session, purchase)  # Purchase Return (2026-12-16)
 

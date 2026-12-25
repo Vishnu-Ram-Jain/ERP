@@ -1,4 +1,4 @@
-"""HSN Code endpoints (Meta Data)."""
+"""HSN Code endpoints (Meta Data). Changing them needs ``gst:settings`` (GST Phase 1A); the rules are in ``service``."""
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends
@@ -7,15 +7,14 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.deps import require_permission
-from app.common.crud import soft_delete_row
 from app.core.database import get_session
-from app.core.exceptions import NotFoundError
+from app.modules.hsn_codes import service
 from app.modules.hsn_codes.models import HsnCode
 from app.rbac.models import User
 
 router = APIRouter(prefix="/hsn-codes", tags=["product-meta"])
 READ = require_permission("product_meta:read")
-MANAGE = require_permission("product_meta:manage")
+CHANGE = require_permission("gst:settings")
 
 
 class TypeRef(BaseModel):
@@ -42,16 +41,18 @@ class HsnOut(BaseModel):
     tax_id: int | None = None
     tax: TaxRef | None = None
     is_active: bool
+    note: str = ""
 
 
 class HsnIn(BaseModel):
     product_type_id: int | None = None
     hsn_name: str = Field(min_length=1, max_length=150)
-    hsn_code: str = Field(min_length=1, max_length=30)
+    hsn_code: str = Field(pattern=r"^([0-9]{4}|[0-9]{6}|[0-9]{8})$")
     hsn_type: str = "Issue"
     tax_id: int | None = None
     tax_pct: Decimal = Decimal("0")
     is_active: bool = True
+    note: str = Field(default="", max_length=200)
 
 
 @router.get("", response_model=list[HsnOut])
@@ -68,45 +69,15 @@ async def list_hsn(
 
 
 @router.post("", response_model=HsnOut, status_code=201)
-async def create_hsn(
-    body: HsnIn,
-    session: AsyncSession = Depends(get_session),
-    user: User = Depends(MANAGE),
-):
-    row = HsnCode(**body.model_dump(), created_by=user.id, updated_by=user.id)
-    session.add(row)
-    await session.commit()
-    return await _get(session, row.id)
+async def create_hsn(body: HsnIn, session: AsyncSession = Depends(get_session), user: User = Depends(CHANGE)):
+    return await service.create(session, body.model_dump(), user.id)
 
 
 @router.put("/{item_id}", response_model=HsnOut)
-async def update_hsn(
-    item_id: int,
-    body: HsnIn,
-    session: AsyncSession = Depends(get_session),
-    user: User = Depends(MANAGE),
-):
-    row = await _get(session, item_id)
-    for k, v in body.model_dump().items():
-        setattr(row, k, v)
-    row.updated_by = user.id
-    await session.commit()
-    return await _get(session, item_id)
+async def update_hsn(item_id: int, body: HsnIn, session: AsyncSession = Depends(get_session), user: User = Depends(CHANGE)):
+    return await service.update(session, item_id, body.model_dump(exclude_unset=True), user.id)
 
 
 @router.delete("/{item_id}", status_code=204)
-async def delete_hsn(
-    item_id: int, session: AsyncSession = Depends(get_session), _=Depends(MANAGE)
-):
-    await soft_delete_row(session, HsnCode, item_id)
-
-
-async def _get(session: AsyncSession, item_id: int) -> HsnCode:
-    row = (
-        await session.execute(
-            select(HsnCode).where(HsnCode.id == item_id, HsnCode.is_deleted.is_(False))
-        )
-    ).scalar_one_or_none()
-    if row is None:
-        raise NotFoundError("HSN code not found")
-    return row
+async def delete_hsn(item_id: int, session: AsyncSession = Depends(get_session), user: User = Depends(CHANGE)):
+    await service.delete(session, item_id, user.id)

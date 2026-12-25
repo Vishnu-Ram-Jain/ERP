@@ -115,6 +115,44 @@ def test_after_a_migration_the_earlier_columns_are_still_compared(shop, tmp_path
     assert rc.compare(copy, shop)[0] == ["bills: changed (2 rows before, 2 now)"]
 
 
+def test_a_corrected_table_must_match_the_migrations_audit_entries(shop, tmp_path, capsys):
+    """The GST release corrects master rows: each must be exactly what the migration recorded, nothing else may change."""
+    _change(shop, "DROP TABLE audit_logs", "CREATE TABLE audit_logs (id INTEGER PRIMARY KEY, action TEXT, "
+            "entity_type TEXT, entity_id INTEGER, before TEXT, after TEXT)",
+            "CREATE TABLE taxes (id INTEGER PRIMARY KEY, label TEXT, rate NUMERIC, is_active BOOLEAN)",
+            "INSERT INTO taxes VALUES (1, 'A', 1.5, 1), (2, 'B', 3, 1)")
+    copy, _ = rc.backup(shop, tmp_path / "b", "x", NOW)
+    entry = "INSERT INTO audit_logs (action, entity_type, entity_id, before, after) VALUES ('migration:r2', 'taxes', {}, {}, {})"
+    _change(shop, "UPDATE alembic_version SET version_num = 'r2'", "ALTER TABLE taxes ADD COLUMN note TEXT DEFAULT ''",
+            "UPDATE taxes SET is_active = 0, note = 'off' WHERE id = 1", "INSERT INTO taxes VALUES (3, 'C', 5, 1, 'new')",
+            entry.format(1, """'{"id": 1, "label": "A", "rate": 1.5, "is_active": 1, "note": ""}'""",
+                         """'{"id": 1, "label": "A", "rate": 1.5, "is_active": 0, "note": "off"}'"""),
+            entry.format(3, "'null'", """'{"id": 3, "label": "C", "rate": 5, "is_active": 1, "note": "new"}'"""))
+    assert rc.compare(copy, shop)[0] == ["taxes: changed (2 rows before, 3 now)"]        # not named: still a problem
+    problems, notes = rc.compare(copy, shop, corrected=["taxes"])
+    assert problems == []
+    assert "taxes: 1 row(s) corrected and 1 added, each exactly as the migration recorded it" in notes
+    # Rolled back and released again: the entries of row 1 follow on from one another.
+    was, became = ("""'{"id": 1, "label": "A", "rate": 1.5, "is_active": %s, "note": "%s"}'""" % v for v in ((1, ""), (0, "off")))
+    down = entry.replace("migration:r2", "migration:r2:down")
+    _change(shop, down.format(1, became, was), entry.format(1, was, became))
+    assert rc.compare(copy, shop, corrected=["taxes"])[0] == []
+    _change(shop, down.format(1, was, was), entry.format(1, became, became))                 # a step is missing
+    assert rc.compare(copy, shop, corrected=["taxes"])[0] == [
+        "taxes: row 1 was changed or added, but not as the migration recorded it"]
+    _change(shop, "DELETE FROM audit_logs WHERE id > 4")
+    args = ["reconcile", "--database", str(shop), "--folder", str(tmp_path / "b"), "--backup", str(copy), "--corrected"]
+    assert rc.main([*args, "taxes"]) == 0
+    assert rc.main([*args, "taxes", "no_such_table"]) == 1 and "there is no such table" in capsys.readouterr().out
+    _change(shop, "UPDATE taxes SET rate = 4 WHERE id = 2")                                # never recorded
+    assert rc.compare(copy, shop, corrected=["taxes"])[0] == [
+        "taxes: row 2 was changed or added, but not as the migration recorded it"]
+    _change(shop, "UPDATE taxes SET rate = 3 WHERE id = 2", "UPDATE taxes SET rate = 2 WHERE id = 1")   # then altered
+    assert rc.main([*args, "taxes"]) == 1 and "row 1 was changed or added" in capsys.readouterr().out
+    _change(shop, "DELETE FROM taxes WHERE id = 1")
+    assert rc.compare(copy, shop, corrected=["taxes"])[0] == ["taxes: row 1 is gone"]
+
+
 def test_the_database_cannot_be_written_through_the_tool(shop):
     con = rc.open_read_only(shop)
     for sql in ("DELETE FROM audit_logs", "CREATE TABLE x (id INTEGER)", "UPDATE dealers SET name = 'x'"):

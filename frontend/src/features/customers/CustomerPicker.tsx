@@ -3,7 +3,7 @@ import { useMemo, useState } from "react";
 import { App, Form, Input, Modal, Select } from "antd";
 import { useQuery } from "@tanstack/react-query";
 import { errorMessage } from "@/core/api";
-import { isValidGstin, normaliseGstin } from "@/features/sales/saleRules";
+import { gstinProblem, normaliseGstin } from "@/core/gstin";
 import { notSavedMessage, useWhatsAppCapture } from "@/features/whatsapp/WhatsAppCapture";
 import { fetchCustomersPage, useCreateCustomer, type Customer } from "./api";
 
@@ -59,7 +59,7 @@ export function NewCustomerModal({ open, onClose, onCreated }: { open: boolean; 
         {wa.field}
         <Form.Item name="pincode" label="Pincode" rules={[{ pattern: /^\d{6}$/, message: "Enter a 6-digit pincode" }]}><Input placeholder="Optional" /></Form.Item>
         <Form.Item name="address" label="Address"><Input.TextArea rows={2} /></Form.Item>
-        <Form.Item name="gstin" label="GSTIN" rules={[{ validator: (_r, v: string) => (!v || isValidGstin(v) ? Promise.resolve() : Promise.reject(new Error("Enter a valid 15-character GSTIN"))) }]}>
+        <Form.Item name="gstin" label="GSTIN" rules={[{ validator: (_r, v: string) => (gstinProblem(v) ? Promise.reject(new Error(gstinProblem(v)!)) : Promise.resolve()) }]}>
           <Input maxLength={15} placeholder="Optional" />
         </Form.Item>
       </Form>

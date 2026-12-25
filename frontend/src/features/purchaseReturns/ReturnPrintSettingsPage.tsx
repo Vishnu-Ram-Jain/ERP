@@ -81,7 +81,7 @@ export function ReturnPrintSettingsPage() {
             <L>Address</L><Input.TextArea rows={2} value={s.general.address} maxLength={500} onChange={(e) => setGeneral("address", e.target.value)} />
             <Row gutter={12}>
               <Col span={12}><L>Contact</L><Input value={s.general.contact} maxLength={150} onChange={(e) => setGeneral("contact", e.target.value)} /></Col>
-              <Col span={12}><L>GSTIN</L><Input value={s.general.gstin} maxLength={15} status={gstinBad ? "error" : undefined} onChange={(e) => setGeneral("gstin", normaliseGstin(e.target.value))} /></Col>
+              <Col span={12}><L>GSTIN{data.gstin_from_registration ? " (from Settings → GST)" : ""}</L><Input value={s.general.gstin} maxLength={15} disabled={data.gstin_from_registration} status={gstinBad ? "error" : undefined} onChange={(e) => setGeneral("gstin", normaliseGstin(e.target.value))} /></Col>
             </Row>
             <Row gutter={12}>
               <Col span={12}><L>Title</L><Input value={s.general.title} maxLength={60} onChange={(e) => setGeneral("title", e.target.value)} /></Col>

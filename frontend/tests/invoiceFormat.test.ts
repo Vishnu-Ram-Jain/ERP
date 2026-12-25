@@ -4,8 +4,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Invoice, PrintSettings } from "../src/features/sales/invoiceTypes.ts";
 import {
-  clampMm, documentDescription, gapPt, GAP_LINES, LINE_PT, pageBodyMm, pageCss, parseTerms, placeOfSupply, sheetMode,
-  silverRateLine, PHYSICAL_LIMITS,
+  clampMm, documentDescription, gapPt, GAP_LINES, LINE_PT, pageBodyMm, pageCss, parseTerms, placeOfSupply, registeredSeller,
+  sheetMode, silverRateLine, PHYSICAL_LIMITS,
 } from "../src/features/sales/invoiceFormat.ts";
 import { pagesNeeded, type FlowUnit } from "../src/features/sales/invoicePaging.ts";
 import { CELL, repairCell, totalRows } from "../src/features/sales/invoiceParts.ts";
@@ -136,4 +136,17 @@ test("the Qty column shows the saved piece count; a repair line leaves it empty"
   assert.equal(CELL.pcs(SAMPLE_INVOICE.lines[0]), "1");
   assert.equal(repairCell("pcs", inv({ repair_charge: "500.00" }), true), "");
   assert.equal(repairCell("amount", inv({ repair_charge: "500.00" }), true), "500.00");
+});
+
+test("the registered trade name and address print beside the GSTIN on every copy; an older bill prints as before", () => {
+  const seller = { name: "Silver House", address: "Shop 1\nManikonda", gstin: "36ABCDE1234F1Z1", state_code: "36",
+    trade_name: "Silver House Registered", registered_address: "Shop 1\nManikonda, Telangana - 500089" };
+  assert.deepEqual(registeredSeller(seller), { name: "Silver House Registered", address: "Shop 1, Manikonda, Telangana - 500089" });
+  assert.equal(registeredSeller({ name: "Silver House", address: "Shop 1", gstin: "" }), null);
+  assert.equal(registeredSeller({ ...seller, trade_name: "", registered_address: "" }), null);
+});
+
+test("a repair line prints the service code saved on the bill", () => {
+  assert.equal(repairCell("hsn", inv({ repair_charge: "500.00", repair_code: "9987" }), true), "9987");
+  assert.equal(repairCell("hsn", inv({ repair_charge: "500.00" }), true), ""); // a bill saved before the code was kept
 });

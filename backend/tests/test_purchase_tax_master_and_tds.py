@@ -69,19 +69,19 @@ async def test_mismatched_cgst_and_sgst_rates_are_refused(client, admin_token):
 async def test_mismatch_and_wrong_purpose_together(client, admin_token):
     h = _h(admin_token)
     c = await _ctx(client, h)
-    sgst_9 = await _tax_id(client, h, "SGST - 9 (Accessories)")
+    sgst_9 = await _tax_id(client, h, "SGST - 9 (Repair)")
     r = await client.post("/api/purchases", headers=h, json=payload(
         c, [gm_line(c)], **{**cgst_sgst(c), "tax_detail_sgst_id": sgst_9}))
     msg = r.json()["message"]
     assert r.status_code == 422 and "CGST and SGST rates must be equal" in msg
-    assert "Tax Details (SGST) must be a Purchase tax ('SGST - 9 (Accessories)' is for Accessories)" in msg
+    assert "Tax Details (SGST) must be a Purchase tax ('SGST - 9 (Repair)' is for Repair)" in msg
 
 
 @pytest.mark.parametrize("tax_type,labels", [
-    ("IGST", ["IGST - 3 (Expense)"]),                                   # right rate, wrong purpose
-    ("IGST", ["IGST - 3 (Sale_Others)"]),
+    ("IGST", ["IGST - 18 (Repair_Others)"]),                             # wrong rate and purpose
+    ("IGST", ["IGST - 3 (Sale_Others)"]),                               # right rate, wrong purpose
     ("CGST + SGST", ["CGST - 1.5 (Sale)", "SGST - 1.5 (Sale)"]),        # equal rates, wrong purpose
-    ("CGST + SGST", ["CGST - 1.5 (Purchase)", "SGST - 1.5 (Karigar)"]),
+    ("CGST + SGST", ["CGST - 1.5 (Purchase)", "SGST - 1.5 (Sale)"]),
 ])
 async def test_wrong_purpose_tax_rows_are_refused(client, admin_token, tax_type, labels):
     h = _h(admin_token)
@@ -99,7 +99,7 @@ async def test_invalid_tax_combinations_are_refused_on_draft_edit_and_amendment(
     h = _h(admin_token)
     c = await _ctx(client, h)
     sale = await _tax_id(client, h, "IGST - 3 (Sale_Others)")
-    sgst_9 = await _tax_id(client, h, "SGST - 9 (Accessories)")
+    sgst_9 = await _tax_id(client, h, "SGST - 9 (Repair)")
     d = await _create(client, h, payload(c, [gm_line(c)], **igst(c)))
     for change in ({"tax_detail_id": sale},
                    {"tax_type": "CGST + SGST", "tax_detail_id": c["cgst"], "tax_detail_sgst_id": sgst_9},

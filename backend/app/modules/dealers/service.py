@@ -6,13 +6,14 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit.service import record_audit
+from app.common import party_gst
 from app.common.locking import lock_row
 from app.common.dates import business_today
 from app.common.money import money
 from app.common.list_query import ListParams, apply_list_query, ilike, name_of, paginate
 from app.core.exceptions import ConflictError, NotFoundError, ValidationError
 from app.modules.dealer_transactions import guards as dt_guards
-from app.modules.dealers import ledger
+from app.modules.dealers import gst as dealer_gst, ledger
 from app.modules.dealers.code_gen import build_dealer_unique_id, next_dealer_sequence
 from app.modules.dealers.models import Dealer
 from app.modules.dealers.schemas import (
@@ -29,7 +30,7 @@ _SCALAR_FIELDS = [
     "min_debit_value", "max_debit_value", "dealer_tax", "smith_tax",
     "address1", "address2", "landmark", "pincode", "country", "state",
     "district", "taluk", "latitude", "longitude", "digi_pincode",
-    "description", "proof_type_id", "id_proof_number", "gstin_number",
+    "description", "proof_type_id", "id_proof_number",
     "bill_adjust_type_id", "is_active",
 ]
 
@@ -80,6 +81,7 @@ async def list_dealers(
     city: str | None = None,
     active: bool | None = None,
     dealer_id: int | None = None,
+    gst_missing: bool = False,
 ):
     if date_from and date_to and date_from > date_to:
         raise ValidationError(f"From date ({date_from:%d-%m-%Y}) is after To date ({date_to:%d-%m-%Y})",
@@ -91,6 +93,8 @@ async def list_dealers(
         stmt = stmt.where(Dealer.is_active.is_(active))
     if dealer_id is not None:
         stmt = stmt.where(Dealer.id == dealer_id)
+    if gst_missing:
+        stmt = stmt.where(dealer_gst.incomplete_clause())
     if type_id is not None:
         stmt = stmt.where(Dealer.type_id == type_id)
     if metal_type_id is not None:
@@ -177,12 +181,13 @@ async def create_dealer(
         enroll_date=data.enroll_date or business_today(),
         **{f: getattr(data, f) for f in _SCALAR_FIELDS},
     )
+    gst = party_gst.apply(dealer, data, gstin_field="gstin_number", is_new=True, type_needs_gstin=False)
     session.add(dealer)
     await session.flush()
     await record_audit(
         session, actor_user_id=actor_user_id, action="create",
         entity_type="dealer", entity_id=dealer.id,
-        after={"unique_id": dealer.unique_id, "name": dealer.name},
+        after={"unique_id": dealer.unique_id, "name": dealer.name, **gst.get("after", {})},
     )
     await session.commit()
     return await get_dealer(session, dealer.id)
@@ -199,6 +204,7 @@ async def update_dealer(
     await dt_guards.guard_opening_change(
         session, dealer, money(data.credit_value) - money(data.debit_value),
         Decimal(data.credit_metal or 0) - Decimal(data.debit_metal or 0))
+    gst = party_gst.apply(dealer, data, gstin_field="gstin_number", is_new=False, type_needs_gstin=False)
     for f in _SCALAR_FIELDS:
         setattr(dealer, f, getattr(data, f))
     if data.enroll_date is not None:
@@ -206,7 +212,7 @@ async def update_dealer(
     dealer.updated_by = actor_user_id
     await record_audit(
         session, actor_user_id=actor_user_id, action="update",
-        entity_type="dealer", entity_id=dealer.id,
+        entity_type="dealer", entity_id=dealer.id, **gst,
     )
     await session.commit()
     return await get_dealer(session, dealer.id)

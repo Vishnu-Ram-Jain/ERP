@@ -15,6 +15,8 @@ from app.modules.expenses.models import ExpenseCategory, ExpenseSubcategory
 from app.modules.lookups.models import LookupCategory, LookupItem
 from app.modules.metal_rates.models import Purity
 from app.modules.metal_standards.models import MetalStandard
+from app.modules.gst.models import GstRate
+from app.modules.gst.reference import GST_RATES, VALID_FROM
 from app.modules.hsn_codes.models import HsnCode
 from app.modules.inventory.models import TAG_SERIAL_FIRST, TagNumberCounter
 from app.modules.product_categories.models import ProductCategory
@@ -51,14 +53,14 @@ PRODUCT_LABELS: list[str] = [
     "MostLikedProducts", "ShopOurExclusives", "TrendOnShop", "New Arrival",
 ]
 
-# name, product type, hsn
+# name, product type, HSN code
 CATEGORIES: list[tuple[str, str, str]] = [
-    ("BAR SILVER", "Silver", "Silver Jewellery - 711311"),
-    ("SILVER COIN", "Non Sale Purchase", "Gifts - 000000"),
-    ("SILVER PHOTO FRAME", "Silver Articles", "SILVER ARTICLES - 71061000"),
-    ("AGARBATHI STANDS", "Silver Articles", "SILVER ARTICLES - 71061000"),
-    ("LINKS", "Silver", "Silver Jewellery - 711311"),
-    ("HOOKS", "Silver", "Silver Jewellery - 711311"),
+    ("BAR SILVER", "Silver", "7106"),
+    ("SILVER COIN", "Non Sale Purchase", "7118"),
+    ("SILVER PHOTO FRAME", "Silver Articles", "7114"),
+    ("AGARBATHI STANDS", "Silver Articles", "7114"),
+    ("LINKS", "Silver", "711311"),
+    ("HOOKS", "Silver", "711311"),
 ]
 
 # Subcategories (name, category, product type, tag prefix, short code) — the tag
@@ -75,16 +77,10 @@ SPECIFICATIONS: list[tuple[str, str, str]] = [
 ]
 
 # Tax master — the GST rows the HSN "Tax" dropdown offers: (type, rate, purpose).
+# Only the rows a workflow uses (GST Phase 1A switched the other 15 off in existing databases).
 TAXES: list[tuple[str, str, str]] = [
-    ("IGST", "3", "Expense"), ("SGST", "1.5", "Purchase"), ("IGST", "3", "Karigar"),
-    ("SGST", "14", "Gift Articles"), ("CGST", "0.75", "Stone"), ("SGST", "1.5", "Karigar"),
-    ("SGST", "9", "Accessories"), ("CGST", "14", "Gift Articles"), ("SGST", "1.5", "Sale"),
-    ("CGST", "1.5", "Karigar"), ("CGST", "1.5", "Purchase"), ("CGST", "0.75", "Stone"),
-    ("IGST", "1.5", "Stone_Others"), ("IGST", "3", "Purchase"), ("CGST", "1.5", "Expense"),
-    ("CGST", "9", "Accessories"), ("IGST", "3", "Sale_Others"),
-    ("IGST", "28", "Gift Articles_Others"), ("CGST", "1.5", "Sale"),
-    ("IGST", "28", "Gift_Articles_Others"), ("SGST", "1.5", "Expense"),
-    ("IGST", "18", "Accessories_Others"),
+    ("CGST", "1.5", "Purchase"), ("SGST", "1.5", "Purchase"), ("IGST", "3", "Purchase"),
+    ("CGST", "1.5", "Sale"), ("SGST", "1.5", "Sale"), ("IGST", "3", "Sale_Others"),
     # Repair charges, 18 % (owner 2026-12-22; an existing database gets them from migration c4e7a1d9b2f6).
     ("CGST", "9", "Repair"), ("SGST", "9", "Repair"), ("IGST", "18", "Repair_Others"),
 ]
@@ -113,14 +109,13 @@ SECTIONS: list[tuple[str, str]] = [
     ("Mozonite Section", "Ground Floor"),
 ]
 
-# HSN codes (hsn_name, hsn_code, product_type, hsn_type, tax_pct).
-HSN_CODES: list[tuple[str, str, str, str, str]] = [
-    ("Bar Silver", "71069100", "Bar-Silver", "Issue", "3"),
-    ("Gifts", "000000", "Non Sale Purchase", "Issue", "3"),
-    ("SILVER ARTICLES", "71061000", "Silver Articles", "Receipt", "3"),
-    ("SILVER ARTICLES", "71061000", "Silver Articles", "Issue", "3"),
-    ("Gold Jewellery", "71131910", "Gold", "Issue", "1.5"),
+# HSN codes (hsn_name, hsn_code, product_type, hsn_type, tax_pct). 7106 and 7118 have no product type:
+# their categories point to them (GST Phase 1A).
+HSN_CODES: list[tuple[str, str, str | None, str, str]] = [
     ("Silver Jewellery", "711311", "Silver", "Receipt", "3"),
+    ("Silver Articles", "7114", "Silver Articles", "Issue", "3"),
+    ("Silver Bars and Bullion", "7106", None, "Issue", "3"),
+    ("Silver Coins", "7118", None, "Issue", "3"),
 ]
 
 LOOKUPS: dict[str, list[str]] = {
@@ -270,12 +265,14 @@ async def _seed_metal_standards(session, types: dict[str, ProductType]) -> None:
 async def _seed_categories(session, types: dict[str, ProductType]) -> None:
     if (await session.execute(select(ProductCategory.id).limit(1))).first():
         return
-    for i, (name, type_name, _hsn) in enumerate(CATEGORIES):
+    codes = {h.hsn_code: h.id for h in (await session.execute(select(HsnCode).where(
+        HsnCode.is_active.is_(True), HsnCode.is_deleted.is_(False)))).unique().scalars()}
+    for i, (name, type_name, hsn) in enumerate(CATEGORIES):
         pt = types.get(type_name)
         session.add(
             ProductCategory(
                 name=name, product_type_id=pt.id if pt else None,
-                description=name.title(), order_no=i,
+                description=name.title(), order_no=i, hsn_id=codes.get(hsn),
             )
         )
     await session.flush()
@@ -312,7 +309,6 @@ async def _seed_taxes(session) -> None:
             session.add(
                 Tax(label=label, tax_type=tax_type, rate=Decimal(rate), purpose=purpose)
             )
-            existing.add(label)  # the source list has duplicate labels; keep one
     await session.flush()
 
 
@@ -341,11 +337,20 @@ async def _seed_sections(session) -> None:
     await session.flush()
 
 
+async def _seed_gst_rates(session) -> None:
+    if (await session.execute(select(GstRate.id).limit(1))).first():
+        return
+    for code, kind, description, unit, rate, since, ref in GST_RATES:
+        session.add(GstRate(code=code, kind=kind, description=description, unit_code=unit, rate=Decimal(rate),
+                            valid_from=VALID_FROM, statutory_from=since, reference=ref))
+    await session.flush()
+
+
 async def _seed_hsn_codes(session, types: dict[str, ProductType]) -> None:
     if (await session.execute(select(HsnCode.id).limit(1))).first():
         return
     for hsn_name, hsn_code, type_name, hsn_type, tax_pct in HSN_CODES:
-        pt = types.get(type_name)
+        pt = types.get(type_name or "")
         session.add(
             HsnCode(
                 hsn_name=hsn_name, hsn_code=hsn_code,
@@ -411,13 +416,14 @@ async def seed() -> None:
         types = await _seed_product_types(session)
         await _seed_purities(session, types)
         await _seed_metal_standards(session, types)
+        await _seed_gst_rates(session)
+        await _seed_hsn_codes(session, types)
         await _seed_categories(session, types)
         await _seed_subcategories(session, types)
         await _seed_product_labels(session)
         await _seed_lookups(session)
         await _seed_taxes(session)
         await _seed_sections(session)
-        await _seed_hsn_codes(session, types)
         await _seed_tag_number_counter(session)
         await _seed_expense_categories(session)
         await session.commit()

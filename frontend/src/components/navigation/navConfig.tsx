@@ -262,6 +262,7 @@ export const NAV: NavModule[] = [
       { title: "Sales", items: [
         { path: "/settings/sales-config", label: "Sales Configuration", perms: ["print_settings:manage"] },
       ] },
+      { title: "Tax", items: [{ path: "/settings/gst", label: "GST", perms: ["gst:read"] }] },
       { title: "Print", items: [
         { path: "/settings/bill-print", label: "Bill Print Configuration", perms: ["print_settings:manage"] },
         { path: "/settings/return-print", label: "Return Note Print Configuration", perms: ["print_settings:manage"] },

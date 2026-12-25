@@ -328,6 +328,7 @@ export interface ReturnPrintSettingsOut {
   document_type: string;
   version: number;
   has_logo: boolean;
+  gstin_from_registration: boolean;
   settings: ReturnPrintSettings;
   defaults: ReturnPrintSettings;
   catalogue: { key: string; heading: string; visible: boolean; mandatory: boolean }[];

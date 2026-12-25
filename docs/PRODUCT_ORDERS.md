@@ -27,8 +27,9 @@ reason, and the server refuses as well. Order No: `O` + financial year + 5 digit
 - **The amount entered is the amount collected**: no separate GST amount is added to an advance. At final billing GST is
   calculated on the full invoice value at the applicable rate, then the advance is deducted from the invoice total (never
   from the taxable value). This is the owner's final decision for New and Repair orders alike and needs no accountant
-  confirmation to operate. The statutory accounting of advances (liability, reporting period, adjustments, no double
-  taxation) belongs to the GST module (ERP-DEV-096), which uses the stored details; receipts do not describe an advance
+  confirmation to operate. **Confirmed for the GST module (owner 2026-12-25, ERP-DEV-096)**: GST on a repair advance is
+  still charged only on the final bill; nothing in this workflow changes. Phase 1B adds a monthly report of advances still
+  open at a month's end, so the accountant sees them ([GST_MODULE.md](GST_MODULE.md)). Receipts do not describe an advance
   as GST-exempt.
 - An advance is a Day Book receipt (source "Order advances") on the day it is received. It is never revenue and never a
   customer ledger entry while the order is open. "Advances held" (Dashboard) is the total of the open orders' advances.

@@ -163,7 +163,7 @@ each shown apart and taken from the net profit and the monthly trend; collection
 - P&L treats a Purchase Value of 0 as unknown (the approved rule), so a genuinely free item cannot be told apart.
 - Day Book has no opening / closing cash (no cash-in-hand balance exists); Day Book money includes exchange payouts and
   payouts returned, which the dashboard's Payments by mode leaves out.
-- Outstanding and stock are current-position reports; GST reports remain excluded (ERP-DEV-080).
+- Outstanding and stock are current-position reports; GST reports are Phase 1B of the GST module (ERP-DEV-080, [GST_MODULE.md](GST_MODULE.md)).
 - **Owner's review 2026-12-20 (ERP-DEV-091)**, no schema change:
   - **Printed reports**: every Print and PDF carries the shop header (name, address, GSTIN of Bill Print
     Configuration, `GET /reports/shop-header`, any signed-in user; `has_logo` and `GET /reports/shop-header/logo` give the invoice logo, image only, to receipts and vouchers), the title, the period or filters and the print

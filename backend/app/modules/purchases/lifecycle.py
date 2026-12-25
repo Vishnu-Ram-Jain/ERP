@@ -29,6 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.audit.service import record_audit
+from app.common.dates import business_today
 from app.common.locking import lock_row
 from app.common.money import money
 from app.common.references import Ref, validate_references
@@ -41,7 +42,7 @@ from app.modules.product_categories.models import ProductCategory
 from app.modules.product_sections.models import ProductSection
 from app.modules.product_subcategories.models import ProductSubcategory
 from app.modules.product_types.models import ProductType
-from app.modules.purchases import pricing
+from app.modules.purchases import gst_snapshot, pricing
 from app.modules.purchases.receipts import fy_code
 from app.modules.purchases.models import (
     STATUS_CANCELLED,
@@ -102,7 +103,7 @@ def _refusal(purchase: Purchase, action: str) -> str:
 
 # ---------------------------------------------------------------- field rules
 HEADER_FIELDS = [
-    "invoice_no", "dealer_id", "product_type_id", "received_type", "txn_type",
+    "invoice_no", "supplier_invoice_date", "dealer_id", "product_type_id", "received_type", "txn_type",
     "txn_adjust_type", "business_model", "cr_days", "credit_date", "transaction_date",
     "bill_value_by", "hallmark_charge", "hm_tax_pct", "current_rate", "tax_basis", "tax_type",
     "tax_detail_id", "tax_detail_sgst_id", "round_off", "tcs_collected", "payment_mode", "remark",
@@ -734,15 +735,17 @@ def _pct(rate) -> str:
     return f"{d:f}"
 
 
-async def tax_selection_problems(session: AsyncSession, purchase: Purchase, *, posting: bool) -> list[str]:
+async def tax_selection_problems(session: AsyncSession, purchase: Purchase, *, posting: bool,
+                                 tax_kept: bool = False) -> list[str]:
     """Purchase-level tax (settlement rules). On every save: the chosen Tax master rows
     must be the components of the chosen Tax Type, every row must be a Purchase tax
     (purpose "Purchase"), and the CGST and SGST rates of CGST + SGST must be equal. When
     posting: a started selection must be complete (basis, type and row(s)). Tax master
-    records are only read, never changed."""
+    records are only read, never changed. ``tax_kept``: an amendment that keeps the purchase's saved rates, so
+    the rows it was posted with may since have been switched off or replaced (GST Phase 1A)."""
     if not purchase.is_settlement:
         return []
-    problems: list[str] = []
+    problems: list[str] = [] if tax_kept else await gst_snapshot.row_date_problems(session, purchase)
     rows = {f: (await session.get(Tax, getattr(purchase, f)) if getattr(purchase, f) else None)
             for f in ("tax_detail_id", "tax_detail_sgst_id")}
     if purchase.tax_type:
@@ -755,7 +758,7 @@ async def tax_selection_problems(session: AsyncSession, purchase: Purchase, *, p
             problems.append(f"An SGST tax applies only to CGST + SGST, not {purchase.tax_type}")
         if second is not None and srow is not None and srow.tax_type != second:
             problems.append(f"Tax Details (SGST) must be an SGST tax ('{srow.label}' is {srow.tax_type or 'not set'})")
-        if (second is not None and row is not None and srow is not None
+        if (not tax_kept and second is not None and row is not None and srow is not None
                 and Decimal(row.rate or 0) != Decimal(srow.rate or 0)):
             problems.append(
                 f"CGST and SGST rates must be equal: '{row.label}' is {_pct(row.rate)}% and "
@@ -773,8 +776,8 @@ async def tax_selection_problems(session: AsyncSession, purchase: Purchase, *, p
     return problems
 
 
-async def validate_tax_selection(session: AsyncSession, purchase: Purchase) -> None:
-    problems = await tax_selection_problems(session, purchase, posting=False)
+async def validate_tax_selection(session: AsyncSession, purchase: Purchase, *, tax_kept: bool = False) -> None:
+    problems = await tax_selection_problems(session, purchase, posting=False, tax_kept=tax_kept)
     if problems:
         raise ValidationError("Invalid Tax Details: " + "; ".join(problems) + ".")
 
@@ -888,7 +891,7 @@ async def write_log(
 
 
 def snapshot_totals(purchase: Purchase) -> dict[str, object]:
-    return {f: getattr(purchase, f) for f in _DERIVED_TOTALS}
+    return {f: getattr(purchase, f) for f in (*_DERIVED_TOTALS, *gst_snapshot.LOGGED)}
 
 
 def derived_changes(before: dict[str, object], purchase: Purchase) -> list[Change]:
@@ -1129,7 +1132,8 @@ def payment_state(purchase: Purchase) -> dict[str, object]:
 
 
 async def posted_state_problems(
-    session: AsyncSession, purchase: Purchase, tagged: dict[int, tuple[int, Decimal]] | None = None,
+    session: AsyncSession, purchase: Purchase, tagged: dict[int, tuple[int, Decimal]] | None = None, *,
+    tax_kept: bool = False,
 ) -> list[str]:
     """Every rule a POSTED purchase must satisfy, checked on its current (in-memory)
     state with derived figures already recomputed. Shared by posting and amendment, so
@@ -1145,6 +1149,8 @@ async def posted_state_problems(
         problems.append("Purchase Invoice No is required")
     if purchase.transaction_date is None:
         problems.append("Transaction Date is required")
+    if purchase.supplier_invoice_date and purchase.supplier_invoice_date > business_today():
+        problems.append("Supplier Invoice Date cannot be in the future")
     if purchase.credit_date is None:
         problems.append("Credit Date is required")
     problems.extend(payment_problems(purchase))
@@ -1174,7 +1180,10 @@ async def posted_state_problems(
                 problems.append(f"Line {it.line_no}: {name} '{getattr(it, f)}' is not supported")
         if it.hsn_id and purchase.product_type_id:
             hsn = await session.get(HsnCode, it.hsn_id)
-            if hsn is not None and hsn.product_type_id not in (None, purchase.product_type_id):
+            category = await session.get(ProductCategory, it.category_id) if it.category_id else None
+            # The category's own code is always right for its pieces (GST Phase 1A).
+            if (hsn is not None and hsn.product_type_id not in (None, purchase.product_type_id)
+                    and (category is None or category.hsn_id != it.hsn_id)):
                 problems.append(f"Line {it.line_no}: HSN does not belong to the selected Product Type")
     problems.extend(await line_classification_problems(session, purchase, tagged))
     # The stored value was checked when it was saved; a historical legacy type stays valid.
@@ -1182,7 +1191,7 @@ async def posted_state_problems(
     if purchase.is_settlement:
         problems.extend(rate_per_gram_problems(lines))
         problems.extend(settlement_problems(purchase))
-        problems.extend(await tax_selection_problems(session, purchase, posting=True))
+        problems.extend(await tax_selection_problems(session, purchase, posting=True, tax_kept=tax_kept))
         if Decimal(purchase.total_with_tax or 0) < 0:
             problems.append("The monetary settlement cannot be negative")
         # A negative Net Payable can only come from TDS above the settlement (tds_problems).
@@ -1253,13 +1262,14 @@ async def validate_for_posting(session: AsyncSession, purchase: Purchase) -> Non
 
 
 async def validate_amended_state(
-    session: AsyncSession, purchase: Purchase, tagged: dict[int, tuple[int, Decimal]] | None = None,
+    session: AsyncSession, purchase: Purchase, tagged: dict[int, tuple[int, Decimal]] | None = None, *,
+    tax_kept: bool = False,
 ) -> None:
     """The purchase as it WOULD BE after the amendment (lines reconciled, figures
     recomputed, nothing logged or propagated yet) must still be a valid posted
     purchase. Raising here leaves nothing behind: the caller's transaction is never
     committed, so the purchase, its lines, its pieces and its history stay as they were."""
-    problems = await posted_state_problems(session, purchase, tagged)
+    problems = await posted_state_problems(session, purchase, tagged, tax_kept=tax_kept)
     if problems:
         raise ValidationError("Cannot amend this purchase: " + "; ".join(problems) + ".")
 

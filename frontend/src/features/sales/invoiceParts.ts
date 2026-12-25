@@ -33,6 +33,7 @@ export const CELL: Record<string, (l: Line) => string> = {
 export function repairCell(key: string, inv: Invoice, hasDescription: boolean): string {
   if (key === "serial") return "1";
   if (key === "pcs") return "";
+  if (key === "hsn") return inv.repair_code ?? "";
   if (key === "sale_value" || key === "amount") return m(inv.repair_charge ?? 0);
   if (key === "description" || (key === "category" && !hasDescription)) return `Repair charges${inv.repair_summary ? `: ${inv.repair_summary}` : ""}`;
   if (key === "category") return "Repair";

@@ -32,6 +32,7 @@ from app.core.uploads import discard, has_file
 from app.modules.branches.models import Branch
 from app.modules.customers.models import Customer
 from app.modules.dealers.models import Dealer
+from app.modules.hsn_codes import service as hsn_codes
 from app.modules.inventory.models import Product
 from app.modules.metal_rates.models import Purity
 from app.modules.orders import billing
@@ -752,7 +753,7 @@ async def delivery_context(session: AsyncSession, order_id: int, user: User) -> 
         select(ProductOrderPiece, Product).join(Product, ProductOrderPiece.product_id == Product.id)
         .where(ProductOrderPiece.order_id == o.id, ProductOrderPiece.status == RESERVED)
         .order_by(ProductOrderPiece.order_item_id, ProductOrderPiece.id))).unique().all())
-    hsn = await sales.hsn_codes(session, {p.product_type_id for _, p in rows if p.product_type_id})
+    hsn = await hsn_codes.for_pieces(session, [p for _, p in rows])
     items = {i.id: i for i in o.items}
     lines = []
     for r, p in rows:
@@ -760,7 +761,7 @@ async def delivery_context(session: AsyncSession, order_id: int, user: User) -> 
         lines.append(DeliveryLine(
             product_id=p.id, tag_number=p.tag_number, item_name=p.name or "", order_item_id=i.id, item_label=i.label,
             qty=i.qty, category_name=p.category.name if p.category else "",
-            subcategory_name=p.subcategory.name if p.subcategory else "", hsn_code=hsn.get(p.product_type_id, ""),
+            subcategory_name=p.subcategory.name if p.subcategory else "", hsn_code=hsn[p.id],
             transaction_type=p.transaction_type,
             purity_label=(p.purity.label or str(p.purity.value)) if p.purity else "", gross_wt=Decimal(p.gross_wt or 0),
             net_wt=Decimal(p.net_wt or 0), sale_price=p.sale_price, estimate=money(Decimal(i.estimate) / i.qty),

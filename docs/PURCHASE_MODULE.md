@@ -273,6 +273,16 @@ Off and TDS are allowed.
   holding an invalid row shows it marked "(not a Purchase tax)" or "(does not match)" so it can be replaced.
 - **Seeded Purchase rows**: `IGST - 3 (Purchase)`, `CGST - 1.5 (Purchase)`, `SGST - 1.5 (Purchase)` (`backend/app/seed.py`).
   The tax master is read, never changed, by the purchase module.
+- **Dates** (GST Phase 1A): a chosen row must be switched on and apply on the **Supplier Invoice Date** (optional; the
+  Transaction Date when empty). The supplier's date cannot be in the future.
+- **The purchase's own GST** (`gst_snapshot.py`): posting saves the rates, the parts, the source and the supplier's GSTIN,
+  State and type. Amending without touching the tax uses these, even when the row is later switched off or its rate changes.
+  "Take the dealer's present GSTIN…" (`refresh_supplier`) or another dealer updates the supplier details. The first
+  figures stay in the Change History.
+- **Posted before Phase 1A**: "GST split not available". Its amendment clears the tax and must choose it again
+  (`tax_selected`); a historical purchase confirms the shown tax instead. Nothing is filled in or inferred.
+- **Incomplete dealer**: "Credit pending" is shown and the purchase is saved.
+- **HSN**: choosing a category suggests its code; a line may use the Product Type's codes or its category's own.
 - Tax is calculated **once**, at purchase level. Tax is never converted to weight. Under *Charges As Wt* it stays money.
 - *Bill Value* may not carry any tax. *Bill Value With Tax* requires a complete selection. The other types may carry tax
   (it becomes money to settle).

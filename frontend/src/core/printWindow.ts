@@ -21,6 +21,11 @@ export function loadShopHeader(): Promise<ShopHeader | null> {
   return shopPromise;
 }
 
+/** Read the shop header again (its GSTIN changed in Settings → GST). */
+export function forgetShopHeader(): void {
+  shopPromise = null;
+}
+
 /** The invoice logo as a data: URL for printed documents (owner 2026-12-22), read once per session;
  *  null when the shop prints no logo or it cannot be read (the document still prints). */
 function loadShopLogo(shop: ShopHeader | null): Promise<string | null> {

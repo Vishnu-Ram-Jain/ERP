@@ -22,5 +22,7 @@ class ProductCategory(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, Base
     image_path: Mapped[str] = mapped_column(String(255), default="")
     order_no: Mapped[int] = mapped_column(Integer, default=0)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    # The category's own HSN code (GST Phase 1A). Empty = the code of its pieces' product type.
+    hsn_id: Mapped[int | None] = mapped_column(ForeignKey("hsn_codes.id"), nullable=True)
 
     product_type: Mapped[ProductType | None] = relationship(lazy="joined")
