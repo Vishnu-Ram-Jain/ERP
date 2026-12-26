@@ -603,8 +603,9 @@ def _key(key: str | None) -> str:
     if not key:
         raise ValidationError("An Idempotency-Key header is required: generate one per new transaction and send "
                               "the same key again only when retrying that save.")
-    if not _KEY_RE.match(key):
-        raise ValidationError("Idempotency-Key must be 8-128 characters: letters, digits, '-', '_', ':' or '.'.")
+    if not _KEY_RE.match(key) or key.startswith(guards.OWN_KEY):
+        raise ValidationError("Idempotency-Key must be 8-128 characters: letters, digits, '-', '_', ':' or '.', "
+                              f"and not start with '{guards.OWN_KEY}'.")
     return key
 
 
@@ -675,6 +676,8 @@ async def _gst(session: AsyncSession, dealer: Dealer, direction: str, day: dt.da
 async def gst_preview(session: AsyncSession, body, *, direction: str | None = None, txn_id: int | None = None) -> GstPreview:
     """What saving this entry would do for GST: the tax, the rows it is taken off, the documents. Writes nothing."""
     txn = await _load(session, txn_id) if txn_id is not None else None
+    if txn is not None:
+        await _refuse_owned(session, txn)
     dealer = await _dealer(session, txn.dealer_id if txn is not None else body.dealer_id)
     direction = txn.direction if txn is not None else direction
     day = body.txn_date or (txn.txn_date if txn is not None else business_today())
@@ -732,8 +735,17 @@ async def _create(session, body: DealerTxnCreate, actor: int, branch_id: int, ke
         await metal_gst.check_dates(session, two, day)
     p = await plan(session, dealer, body.direction, body)
     m = await _gst(session, dealer, body.direction, day, body, p, two)
+    txn = await write_new(session, dealer, body.direction, day, p, m, two, remark=body.remark, key=key, req_hash=req_hash,
+                          actor=actor)
+    await session.commit()
+    return txn.id
+
+
+async def write_new(session: AsyncSession, dealer: Dealer, direction: str, day: dt.date, p: Plan,
+                    m: metal_gst.MetalGst | None, two: bool | None, *, remark: str, key: str, req_hash: str = "", actor: int) -> T:
+    """Everything one new, validated entry writes, inside the caller's transaction and under its locks (branch, dealer)."""
     txn = T(txn_no=await _next_txn_no(session, day, dealer.short_code), dealer_id=dealer.id, txn_date=day,
-            direction=body.direction, status=ACTIVE, version=1, conversion_rate=p.rate, remark=body.remark, metal_two_supply=two,
+            direction=direction, status=ACTIVE, version=1, conversion_rate=p.rate, remark=remark, metal_two_supply=two,
             idempotency_key=key, request_hash=req_hash, created_by=actor, updated_by=actor)
     session.add(txn)
     await session.flush()
@@ -751,8 +763,7 @@ async def _create(session, body: DealerTxnCreate, actor: int, branch_id: int, ke
                        after={"txn_no": txn.txn_no, "version": 1, "direction": txn.direction,
                               "txn_date": day.isoformat(), **_summary(p, m), "ledger_entries": entries,
                               "metal_movements": metal, "sale_bills": bills, "purchase_returns": notes})
-    await session.commit()
-    return txn.id
+    return txn
 
 
 async def _load(session: AsyncSession, txn_id: int) -> T:
@@ -761,6 +772,14 @@ async def _load(session: AsyncSession, txn_id: int) -> T:
     if txn is None:
         raise NotFoundError("Dealer transaction not found")
     return txn
+
+
+async def _refuse_owned(session: AsyncSession, txn: T) -> None:
+    pid = guards.owner_id(txn)
+    if pid is not None:
+        no = (await session.execute(select(Purchase.receipt_no).where(Purchase.id == pid))).scalar_one_or_none()
+        raise ConflictError(f"{txn.txn_no} is the silver given on the Cash and Carry purchase {no or f'#{pid}'}. Amend or "
+                            "cancel that purchase to change it. Nothing was saved.", details={"purchase_id": pid})
 
 
 def _ensure_current(txn: T, version: int, action: str) -> None:
@@ -833,10 +852,10 @@ def _same(p: Plan, allocations: list[A], exchanges: list[X], txn: T, body: Deale
 async def amend(session: AsyncSession, txn_id: int, body: DealerTxnAmend, actor: int) -> int:
     """A new version: reversal of the open entries + entries of the new allocations."""
     txn = await _load(session, txn_id)
+    await _refuse_owned(session, txn)
     _ensure_current(txn, body.version, "edit")
     old_ids = await _current_purchase_ids(session, txn)
     old_sales = await _current_sale_ids(session, txn)
-    old_settled = await _current_sale_ids(session, txn, settled_only=True)
     old_returns = await _current_return_ids(session, txn)
     await _lock(session, old_ids + [a.purchase_id for a in body.allocations if a.target == PURCHASE], txn.dealer_id,
                 sale_ids=old_sales + _sale_ids(body), return_ids=old_returns + _return_ids(body))
@@ -855,6 +874,18 @@ async def amend(session: AsyncSession, txn_id: int, body: DealerTxnAmend, actor:
     if _same(p, cur_alloc, cur_x, txn, body) and metal_gst.same(
             m, old_gst, await metal_gst.last_invoice(session, txn.id), dealer):
         raise ValidationError("Nothing to save: no part of the transaction was changed.")
+    await write_amended(session, txn, dealer, p, m, day, two, remark=body.remark, reason=body.reason, actor=actor)
+    await session.commit()
+    return txn.id
+
+
+async def write_amended(session: AsyncSession, txn: T, dealer: Dealer, p: Plan, m: metal_gst.MetalGst | None, day: dt.date,
+                        two: bool | None, *, remark: str, reason: str, actor: int) -> None:
+    """The next version of a validated edit, inside the caller's transaction and under its locks."""
+    old_gst = await metal_gst.current(session, txn.id, txn.version)
+    _, cur_x = await _version_rows(session, txn.id, txn.version)
+    old_settled = await _current_sale_ids(session, txn, settled_only=True)
+    old_returns = await _current_return_ids(session, txn)
     before = {"version": txn.version, "txn_date": txn.txn_date.isoformat(), "remark": txn.remark}
     created_at = txn.created_at
     old_metals = [{"gross_wt": x.gross_wt, "purity_pct": x.purity_pct, "pure_wt": x.pure_wt}
@@ -864,7 +895,7 @@ async def amend(session: AsyncSession, txn_id: int, body: DealerTxnAmend, actor:
     txn.version = new_version
     txn.txn_date, txn.metal_two_supply = day, two
     txn.conversion_rate = p.rate
-    txn.remark = body.remark
+    txn.remark = remark
     txn.updated_by = actor
     entries = await _write_version(session, txn, p, OP_AMEND, actor)
     metal = await metal_stock.dealer_transaction(session, txn, p.metals, actor=actor, created_at=created_at,
@@ -874,24 +905,30 @@ async def amend(session: AsyncSession, txn_id: int, body: DealerTxnAmend, actor:
     notes = await _refresh_returns(session, old_returns + [a["purchase_return_id"] for a in p.allocations],
                                    actor=actor, txn_no=txn.txn_no, action="amend")
     if m is not None or old_gst is not None:
-        entries += [e for e in [await metal_gst.record(session, txn, dealer, m, p, actor, reason=body.reason)] if e]
+        entries += [e for e in [await metal_gst.record(session, txn, dealer, m, p, actor, reason=reason)] if e]
     await record_audit(session, actor_user_id=actor, action="amend", entity_type=ENTITY, entity_id=txn.id,
                        before=before,
                        after={"txn_no": txn.txn_no, "version": new_version, "txn_date": txn.txn_date.isoformat(),
-                              "remark": txn.remark, **_summary(p, m), "reason": body.reason,
+                              "remark": txn.remark, **_summary(p, m), "reason": reason,
                               "reversed_entries": reversed_ids, "ledger_entries": entries,
                               "metal_movements": metal, "sale_bills": bills, "purchase_returns": notes})
-    await session.commit()
-    return txn.id
 
 
 async def cancel(session: AsyncSession, txn_id: int, body: DealerTxnCancel, actor: int) -> int:
     txn = await _load(session, txn_id)
+    await _refuse_owned(session, txn)
     _ensure_current(txn, body.version, "cancel")
     await _lock(session, await _current_purchase_ids(session, txn), txn.dealer_id,
                 sale_ids=await _current_sale_ids(session, txn), return_ids=await _current_return_ids(session, txn))
     txn = await _load(session, txn_id)
     _ensure_current(txn, body.version, "cancel")
+    await write_cancelled(session, txn, reason=body.reason, actor=actor)
+    await session.commit()
+    return txn.id
+
+
+async def write_cancelled(session: AsyncSession, txn: T, *, reason: str, actor: int) -> None:
+    """The cancellation of an entry, inside the caller's transaction and under its locks."""
     sales = await _current_sale_ids(session, txn, settled_only=True)
     returns = await _current_return_ids(session, txn)
     await metal_gst.guard_open(session, txn, _ZERO)
@@ -899,21 +936,19 @@ async def cancel(session: AsyncSession, txn_id: int, body: DealerTxnCancel, acto
     reversed_ids = await _reverse(session, txn, OP_CANCEL_REVERSAL, actor, txn.version)
     metal = await metal_stock.dealer_transaction(session, txn, [], actor=actor, created_at=created_at, cancel=True)
     txn.status = CANCELLED
-    txn.cancel_reason = body.reason
+    txn.cancel_reason = reason
     txn.cancelled_at = dt.datetime.now(dt.timezone.utc)
     txn.cancelled_by = actor
     txn.updated_by = actor
     bills = await sale_bills.refresh(session, sales, actor=actor, txn_no=txn.txn_no, action="cancel")
     notes = await _refresh_returns(session, returns, actor=actor, txn_no=txn.txn_no, action="cancel")
-    await metal_gst.record(session, txn, await _dealer(session, txn.dealer_id), None, None, actor, reason=body.reason,
+    await metal_gst.record(session, txn, await _dealer(session, txn.dealer_id), None, None, actor, reason=reason,
                            cancelled=True)
     await record_audit(session, actor_user_id=actor, action="cancel", entity_type=ENTITY, entity_id=txn.id,
                        before={"status": ACTIVE}, after={"txn_no": txn.txn_no, "status": CANCELLED,
-                                                         "reason": body.reason, "reversed_entries": reversed_ids,
+                                                         "reason": reason, "reversed_entries": reversed_ids,
                                                          "metal_movements": metal,
                                                          "sale_bills": bills, "purchase_returns": notes})
-    await session.commit()
-    return txn.id
 
 
 # ------------------------------------------------------------------ reading
@@ -1018,7 +1053,7 @@ def _row_fields(txn: T, v: VersionOut, names: dict) -> dict:
         dealer_name=txn.dealer.name if txn.dealer else "", short_code=(txn.dealer.short_code or "") if txn.dealer else "",
         direction=txn.direction, status=txn.status, version=txn.version, money_total=v.money_total,
         metal_total=v.metal_total, value_settled=abs(v.value_movement), metal_settled=abs(v.metal_movement),
-        conversion_rate=txn.conversion_rate, remark=txn.remark or "",
+        conversion_rate=txn.conversion_rate, remark=txn.remark or "", owner_purchase_id=guards.owner_id(txn),
         created_by_name=names.get(txn.created_by, ""), created_at=txn.created_at)
 
 

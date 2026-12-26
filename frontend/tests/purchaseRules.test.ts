@@ -10,7 +10,7 @@ import {
   calculationPurity, isPurityCorrection,
   ADJUST_BY_TXN, CASH_AND_CARRY, LEGACY_ADJUST_TYPES, SETTLEMENT, TAX_COMPONENTS, adjustTypeOptions, chargeWeight,
   CREDIT_PAYMENT_MODE_NOTE, PAYMENT_MODES, availableModes, creditDateFor, creditDaysFor, creditFields, crDr, defaultPaymentAmount, initialPayments,
-  isAdjustTypeAllowed, matchingSgst, paymentBalance, paymentEntryProblems, paymentProblems, paymentSummary,
+  invoiceTotal, isAdjustTypeAllowed, matchingSgst, netAfterSilver, paymentBalance, paymentEntryProblems, paymentProblems, paymentSummary,
   paymentsApply, paymentsPayload, type PaymentRow,
   commonRatePerGram, purchaseTaxOptions, ratePerGramProblems, roundOffProblems, roundWeight, roundWeightHalfEven, settle,
   settlementProblems, taxComplete, taxRowProblems, tdsProblems,
@@ -88,6 +88,24 @@ test("Net Payable 0 needs no payment rows; a negative one is refused", () => {
   assert.deepEqual(paymentProblems(CASH_AND_CARRY, 0, [P("Cash", 10)]),
     ["No payments are needed: Net Payable is 0.00. Remove the payment rows"]);
   assert.deepEqual(paymentProblems(CASH_AND_CARRY, -5, [P("Cash", 10)]), ["Net Payable (-5.00) cannot be negative"]);
+});
+
+test("Cash and Carry with silver as two sales: Net Payable is the invoice less the Metal Invoice, both with GST", () => {
+  // Dealer 12,000 + 360 GST; silver 10,000 + 300 GST (owner's example, 2026-12-26). The Txn Adjust Type does not matter.
+  const line = { pure: 100, subTotal: 12000, charges: 2000, pieceValue: 0, ratePerGram: 100, transactionType: "gm" } as SettlementLine;
+  for (const adjustType of ["Pure Wt With Mc(Value)", "Pure Wt With Charges As Wt", "Bill Value With Tax"]) {
+    const s = settle({ lines: [line], adjustType, taxBasis: "Whole Purchase", taxRates: [1.5, 1.5], tcs: 0, roundOff: 0, tds: 0 });
+    assert.equal(invoiceTotal(s), 12360);
+  }
+  assert.deepEqual(netAfterSilver(12360, 10300), { net: 2060, dealerOwes: 0 });
+  assert.deepEqual(netAfterSilver(12360, 6180), { net: 6180, dealerOwes: 0 });
+  assert.deepEqual(netAfterSilver(12360, 0), { net: 12360, dealerOwes: 0 });
+  // Worth more than the invoice: nothing to pay, the dealer owes the rest.
+  assert.deepEqual(netAfterSilver(12360, 13390), { net: 0, dealerOwes: 1030 });
+  assert.deepEqual(netAfterSilver(12360, 12360), { net: 0, dealerOwes: 0 });
+  assert.equal(netAfterSilver(-5, 0).net, -5);                         // refused by paymentProblems, as before
+  // TCS adds to the dealer's invoice, Round Off and TDS come off it.
+  assert.equal(invoiceTotal({ grossValue: 12000, taxAmount: 360, tcs: 12, roundOff: 0.5, tds: 24 }), 12347.5);
 });
 
 test("a mode can be used once: each row offers its own mode and the unused ones", () => {

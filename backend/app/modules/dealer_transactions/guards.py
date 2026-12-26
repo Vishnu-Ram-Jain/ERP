@@ -9,10 +9,13 @@ with a message naming the transactions (owner rule L, ERP-DEV-034). Nothing is e
 reallocated silently.
 
 "Active" = the rows of a transaction's CURRENT version while the transaction is active.
+
+A Cash and Carry purchase may own one entry: the silver given on it (owner 2026-12-26). It is written, changed and
+cancelled only with its purchase (``purchases.silver``), so it never blocks that purchase.
 """
 from decimal import ROUND_HALF_UP, Decimal
 
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.money import money
@@ -38,6 +41,21 @@ T = DealerTransaction
 
 def _w(v) -> Decimal:
     return Decimal(v or 0).quantize(_WT_Q, rounding=ROUND_HALF_UP)
+
+
+# The idempotency key of a purchase's own silver entry: "purchase:<purchase id>:<n>". The column is unique, so a purchase
+# can never make the same entry twice.
+OWN_KEY = "purchase:"
+
+
+def owner_id(txn: DealerTransaction) -> int | None:
+    """The Cash and Carry purchase this entry belongs to."""
+    key = txn.idempotency_key or ""
+    return int(key.split(":")[1]) if key.startswith(OWN_KEY) else None
+
+
+def not_owned():
+    return or_(T.idempotency_key.is_(None), T.idempotency_key.not_like(f"{OWN_KEY}%"))
 
 
 def active_join():
@@ -97,7 +115,7 @@ async def guard_purchase_amendment(session: AsyncSession, purchase, *, dealer_be
     dealer or Business Model, or leave less outstanding than is already settled. What active
     Purchase Returns took off the purchase counts as settled too (owner 2026-12-16)."""
     from app.modules.purchase_returns import queries as pr_queries   # no import cycle
-    where = (A.target == PURCHASE, A.purchase_id == purchase.id)
+    where = (A.target == PURCHASE, A.purchase_id == purchase.id, not_owned())
     mv = (await moves(session, *where)).get((PURCHASE, purchase.id), (_ZERO, _ZERO))
     returned = (await pr_queries.applied_to_purchases(session, [purchase.id])).get(purchase.id)
     if returned is not None:
@@ -129,7 +147,7 @@ async def guard_purchase_amendment(session: AsyncSession, purchase, *, dealer_be
 
 
 async def guard_purchase_cancel(session: AsyncSession, purchase) -> None:
-    where = (A.target == PURCHASE, A.purchase_id == purchase.id)
+    where = (A.target == PURCHASE, A.purchase_id == purchase.id, not_owned())
     nos = await _txn_nos(session, *where)
     if nos:
         raise ConflictError(

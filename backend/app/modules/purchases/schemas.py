@@ -6,6 +6,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from app.common.money import Money
+from app.modules.dealer_transactions.schemas import MetalIn
 from app.modules.purchases.pricing import CASH_AND_CARRY
 
 TaxBasis = Literal["", "Whole Purchase", "Other Charges Only"]
@@ -206,6 +207,58 @@ class PurchaseAmend(PurchaseBase):
     tax_selected: bool = False
     # Take the dealer's present GSTIN, State and registration type into the purchase.
     refresh_supplier: bool = False
+    # Cash and Carry: the silver given to the dealer. None (not sent) keeps it; [] takes it off.
+    silver: list[MetalIn] | None = Field(default=None, max_length=20)
+
+
+class PurchasePost(BaseModel):
+    """Posting. ``silver``: what was given to the dealer on a Cash and Carry purchase (see ``purchases.silver``)."""
+    silver: list[MetalIn] = Field(default=[], max_length=20)
+
+
+class SilverPreviewIn(BaseModel):
+    """``purchase_id``: the posted purchase being amended."""
+    purchase_id: int | None = None
+    dealer_id: int
+    transaction_date: dt.date
+    silver: list[MetalIn] = Field(max_length=20)
+    refresh_supplier: bool = False
+
+
+class SilverRow(BaseModel):
+    gross_wt: Decimal
+    purity_pct: Decimal
+    pure_wt: Decimal
+
+
+class SilverFigures(BaseModel):
+    rate_per_gram: Decimal
+    tax_rate: Decimal
+    supply: str
+    pure_wt: Decimal
+    taxable: Decimal
+    cgst: Decimal
+    sgst: Decimal
+    igst: Decimal
+    total: Decimal                              # the Metal Invoice, GST included
+
+
+class SilverPreview(BaseModel):
+    figures: SilverFigures | None = None
+    txn_date: dt.date | None = None
+    documents: list[dict] = []
+    warnings: list[str] = []
+
+
+class SilverOut(SilverFigures):
+    """The silver given on a Cash and Carry purchase. ``dealer_owes``: what it was worth beyond the dealer's invoice."""
+    transaction_id: int
+    txn_no: str
+    txn_date: dt.date
+    status: str
+    rows: list[SilverRow]
+    invoice_no: str
+    dealer_owes: Decimal
 
 
 class PurchaseCancel(BaseModel):
@@ -362,6 +415,10 @@ class PurchaseDetail(PurchaseListRow):
     tagged_qty: int = 0
     items: list[PurchaseItemRow] = Field(default_factory=list)
     cr_dr: DealerCrDr = Field(default_factory=DealerCrDr)
+    # While silver settlement counts as two sales: the dealer's invoice with GST, and the silver given on the purchase.
+    # Net Payable is the first less the second.
+    invoice_total: Decimal = Decimal("0")
+    silver: SilverOut | None = None
     # Split payments (Cash and Carry). payment_balance = Net Payable - payments_total
     # (positive: still to pay; negative: overpaid). payment_status: not_applicable (Credit),
     # not_required (Net Payable 0, no rows), incomplete, overpaid, complete.

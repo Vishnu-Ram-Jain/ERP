@@ -148,7 +148,9 @@ async def dealer_transaction(session: AsyncSession, txn, metals: list[dict], *, 
         refusal = (f"Dealer Transaction {txn.txn_no} cannot be cancelled: the metal received on it has already "
                    "left the Shop Metal Stock.")
     elif sign < 0:
-        refusal = f"Not enough metal in the Shop Metal Stock to pay on {txn.txn_no or 'this transaction'}."
+        owned = (txn.idempotency_key or "").startswith("purchase:")      # silver given on a Cash and Carry purchase
+        refusal = ("Not enough metal in the Shop Metal Stock to "
+                   + ("give on this purchase." if owned else f"pay on {txn.txn_no or 'this transaction'}."))
     else:
         refusal = (f"Dealer Transaction {txn.txn_no} cannot be changed this way: the metal received on it has "
                    "already left the Shop Metal Stock.")

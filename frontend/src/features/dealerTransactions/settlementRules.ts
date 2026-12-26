@@ -144,8 +144,14 @@ export function needed(settles: Settle[], rate: string | null | undefined): Need
 /** Purity % a new metal row starts with (owner decision 2026-12-11): pure = gross until edited. */
 export const DEFAULT_METAL_PURITY = "100";
 
+export interface MetalRow { gross_wt: string; purity_pct: string }
+
+/** Metal rows as sent to the API: rows left empty are dropped. */
+export const metalPayload = (rows: readonly MetalRow[]) => rows.filter((m) => m.gross_wt)
+  .map((m) => ({ gross_wt: m.gross_wt, purity_pct: m.purity_pct || "0" }));
+
 /** A new, empty metal row. Edit forms load their saved rows instead. */
-export function newMetalRow(): { gross_wt: string; purity_pct: string } {
+export function newMetalRow(): MetalRow {
   return { gross_wt: "", purity_pct: DEFAULT_METAL_PURITY };
 }
 

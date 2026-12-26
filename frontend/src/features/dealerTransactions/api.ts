@@ -125,6 +125,8 @@ export interface DealerTxn {
   remark: string;
   created_by_name: string;
   created_at: string | null;
+  /** Silver given on this Cash and Carry purchase: the entry is changed only with it. */
+  owner_purchase_id: number | null;
 }
 
 export interface DealerTxnDetail extends DealerTxn {

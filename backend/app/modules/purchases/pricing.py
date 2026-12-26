@@ -208,6 +208,19 @@ def line_piece_value(item) -> Decimal:
     return money(item.tot_piece_rate)
 
 
+def two_sales(purchase) -> bool:
+    """A Cash and Carry purchase under "silver settlement counts as two sales", as saved when it was posted."""
+    return bool(purchase.calc_version == CALC_SETTLEMENT and purchase.business_model == CASH_AND_CARRY
+                and purchase.metal_two_supply)
+
+
+def invoice_total(purchase) -> Decimal:
+    """The dealer's invoice in money, GST included: Gross Value + Tax + TCS - Round Off - TDS (owner 2026-12-26). It is
+    what a Cash and Carry purchase is worth while silver settlement counts as two sales, whatever its Txn Adjust Type."""
+    return (money(purchase.gross_value) + money(purchase.tax_amount) + money(purchase.tcs_collected)
+            - money(purchase.round_off) - money(purchase.tds_amount))
+
+
 def round_weight(value) -> Decimal:
     """The approved weight rule for purchases under the settlement rules: 3 dp,
     ROUND_HALF_UP (2.4845 -> 2.485). Historical purchases keep their original rounding."""

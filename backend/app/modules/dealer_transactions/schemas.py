@@ -231,6 +231,7 @@ class DealerTxnListRow(BaseModel):
     version: int
     money_total: Decimal
     metal_total: Decimal
+    owner_purchase_id: int | None = None    # the Cash and Carry purchase this silver was given on; changed only there
     value_settled: Decimal        # Rs of liabilities settled (unsigned)
     metal_settled: Decimal        # g of liabilities settled (unsigned)
     conversion_rate: Decimal | None

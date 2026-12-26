@@ -98,7 +98,7 @@ export function DealerTransactionListPage() {
     {
       key: "action", title: "Action", alwaysVisible: true, width: 72,
       render: (row) => {
-        const active = row.status === "active";
+        const active = row.status === "active" && !row.owner_purchase_id;   // silver of a purchase: changed only there
         const items = [
           { key: "view", icon: <EyeOutlined />, label: "View", onClick: () => navigate(`/dealers-transaction/${row.id}`) },
           { key: "print", icon: <PrinterOutlined />, label: row.direction === "pay" ? "Print Payment Voucher" : "Print Receipt", onClick: () => printDealerTxn(row.id) },

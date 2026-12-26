@@ -98,7 +98,7 @@ export function PurchaseListPage() {
       content: "A Purchase ID will be issued and the purchase will be locked. After posting only an authorised user can amend it.",
       okText: "Post", icon: <SendOutlined />,
       onOk: async () => {
-        try { const p = await post.mutateAsync(row.id); message.success(`Posted — Purchase ID ${p.receipt_no}`); }
+        try { const p = await post.mutateAsync({ id: row.id }); message.success(`Posted — Purchase ID ${p.receipt_no}`); }
         catch (e) { message.error(errorMessage(e)); }
       },
     });
