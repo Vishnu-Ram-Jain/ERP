@@ -135,7 +135,10 @@ Worked examples (Subtotal 1,668.12 = the line above + a fixed 500.00 piece; exch
 * Money paid (real modes) is **all refunded** (rows by mode adding up exactly to it) or **all kept as credit**
   (customer ledger, or dealer ledger for a dealer) (decision 8).
 * Refused when: already cancelled; the old silver has been processed; a piece is no longer `sold`; the
-  customer credit this bill created has since been spent.
+  customer credit this bill created has since been spent; its invoice is being sent on WhatsApp at that moment
+  (409, until Meta answers; ERP-DEV-097, WHATSAPP_MODULE §10).
+* Warned (never refused) when a WhatsApp invoice of the bill is Not confirmed: WhatsApp may already have accepted
+  it, so the customer may have received it (ERP-DEV-097).
 * Effects: each piece goes `sold → in_stock` unchanged (same Tag Number, Purchase Value, every field; audited
   "returned_to_stock"); the lines stay on the bill, inactive, so the piece can be sold again; the bill's ledger
   entries are reversed; the exchange rows are marked cancelled; the bill keeps its number, marked CANCELLED.

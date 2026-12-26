@@ -143,6 +143,17 @@ from Meta. It sends no message.
   190 "WhatsApp connection needs the Admin…", template codes "Invoice message template is not approved…", and others.
 - **Checked again** before rendering and before sending: a bill cancelled after the request, or the integration
   switched off, fails the attempt (stage `eligibility`) without calling Meta.
+- **Send claim and cancellation** (2026-12-26): the claim `ready_to_send` → `sending` is one transaction that first
+  takes the bill's row lock (`lock_row(Sale, …, "updated_at")`, the lock Sales cancellation takes first; the bill row
+  is not changed), then reads the bill and the switch again, then claims. A cancellation committed before the claim
+  always fails the attempt without calling Meta. The transaction ends before the call to Meta: no lock is held during
+  it. Retries, backoff and Not confirmed are unchanged.
+- **Cancellation while sending** (`guards.py`, owner approval 2026-12-26): Sales cancellation takes the bill's lock,
+  then `sending_guard` refuses (409 "Its invoice is being sent on WhatsApp right now. Try again in a moment.") while
+  an attempt is `sending` with a live lease; the cancel preview shows the same reason. So a claim committed first
+  always finishes its send before the bill can be cancelled; after a retryable error the next claim sees the
+  cancelled bill. An attempt that is Not confirmed, or `sending` with an expired lease (the API stopped during it),
+  does not block: the preview warns that WhatsApp may already have accepted the invoice.
 - **The message**: the approved template, the PDF as its Document header ("Invoice <bill no>.pdf" or "… (revised).pdf"),
   and four values: customer name, shop name (the bill's seller snapshot, as printed; else the print settings company
   name), bill number, bill date DD-MM-YYYY. No amounts.
