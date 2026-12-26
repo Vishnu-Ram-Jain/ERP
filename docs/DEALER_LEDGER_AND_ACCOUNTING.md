@@ -278,6 +278,23 @@ Worked example: purchase ₹7,925.00 / 500 g Cr; Pay 500 g at ₹185 → Metal I
 Corrected to 400 g → ₹74,000.00 + ₹2,220.00 → ₹5,705.00 / 100 g Cr. Received 500 g at ₹190 against ₹1,00,000.00 Dr →
 ₹95,000.00 + ₹2,850.00 → **₹2,150.00 Dr**. Rules: [GST_MODULE.md §6.2](GST_MODULE.md).
 
+### 7.2c Adjust: setting off both sides (GST Phase 2, owner 2026-12-26)
+
+Type **Adjust** settles what the shop owes a dealer against what the dealer owes the shop. The rows carry the same rupees and the
+same grams on both sides; no money or silver changes hands, nothing is converted, and **the total balance stays the same**. Never
+more than is open on a row, so it creates no advance. A row whose value and metal lie on different sides is set off in two
+entries. Two ledger lines per pair (Debit on the Credit row, Credit on the Debit row); edit and cancel as in §7. It prints as a
+**Set-off Note**. For the 180-day rule it counts as payment on its date.
+
+Example: purchase ₹20,600.00 Cr, opening ₹5,000.00 Dr → Adjust ₹5,000.00 → purchase ₹15,600.00 Cr, opening 0; total ₹15,600.00 Cr before and after.
+
+### 7.2d The dealer's GST credit note (GST Phase 2)
+
+A Purchase Return takes the goods off the balance without their GST. The dealer's credit note takes that GST off, once: first from
+what is open on the purchases the goods came from, the rest as Debit on the return (settled by Receive or Adjust). Ledger operation
+`pr_note`, reversed by `pr_note_rev`. A note for a changed price moves nothing: the amended purchase already has the new balance.
+Rules: [GST_MODULE.md §7.3](GST_MODULE.md).
+
 ### 7.3 Dealer Details → Transactions: the ledger history (owner 2026-12-17)
 
 A read-only statement of `dealer_ledger_entries` (`GET /api/dealers/{id}/ledger`, `dealer:read`; `dealers/history.py`,

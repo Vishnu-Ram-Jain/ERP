@@ -218,3 +218,32 @@ date, and no earlier purchase, expense or return gets a credit record.
 - **Lock order**: … → GST month → **credit record** → number series.
 - **Differences from the design**: a Self-Invoice may belong to an expense (`gst_documents.supplier_bill_id`); reverse charge cases are
   services, so they are entered on expenses only; a piece without an Inward Date takes the day it was entered.
+
+### 7.3 Batch 2: dealers, 180 days, credit notes (migration `d3f8b1c6a4e2`)
+
+| Part | Where |
+|---|---|
+| Adjust entry of Dealer Transactions (set-off) | `dealer_transactions/{guards,service}.py`, `settlementRules.ts`, `txnReceipt.ts` |
+| What is unpaid of an invoice on a day, from its own settlements and returns | `itc/payments.py` |
+| Reversal and reclaim: the proposal, the decision, the reasons | `itc/unpaid.py`, `itc/engine.py` |
+| Interest by methods A and B; the portal's credit ledger lines | `itc/interest.py`, `itc/credit_ledger.py` |
+| The dealer's credit and debit notes: balance, credit register, GSTR-2B | `purchase_returns/{credit_notes,dealer_notes}.py`, `itc/notes.py` |
+| What keeps a GSTR-3B from being recorded | `itc/filing.py`, called by `gst/months.py` |
+| Yearly check of the suppliers' own returns (Rule 37A) | `itc/supplier_filing.py` |
+| Purchases from before the register, added by hand | `itc/start_list.py` |
+| Screens: Reconciliation → Unpaid after 180 days, Suppliers' returns, Credit Ledger | `features/gst/UnpaidTab.tsx` |
+
+- **Unpaid share.** GST given back = GST in play × unpaid ÷ value of the goods kept, on the 180th day, for each tax. Money, silver,
+  a set-off and goods sent back count, each on its own date. A bill settled in grams counts by the share of grams still open. A
+  payment after the last day changes nothing of the reversal; it is claimed again in the month it is made.
+- **Nothing is decided by the program.** It proposes; the Admin confirms the amount shown. If a payment changes meanwhile the
+  confirmation is refused. Until the reversal is decided the GSTR-3B of that month cannot be recorded.
+- **Several reasons.** Only the largest amount any reason holds is given back. Ending one gives back only what no other holds.
+- **Interest.** Both methods are always shown. Without the credit ledger lines, method B says "not known". The method, and the
+  table for a note reversed by hand, are entered under Settings → GST → Options with who confirmed them and when.
+- **A dealer's credit note for returned goods** takes its GST off the purchases the goods came from; what is already paid becomes
+  owed by the dealer on the return. Several notes may cover one return. **For a changed price** the purchase is amended first, and
+  the note only becomes its GST document. In both cases the credit falls in the month the note is received; the GSTR-2B line, when it
+  comes, is matched and lowers nothing again. A note number is used once per dealer and financial year.
+- **Notes recorded under Phase 1B** moved no balance. They stay marked "Not on the balance" until a person takes the GST off.
+- **Not covered**: invoices inside an opening balance of the old ERP cannot be followed one by one.
