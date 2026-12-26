@@ -5,6 +5,7 @@ on the documents a test created (search / filters) or as the change one action m
 from decimal import Decimal as D
 
 import pytest
+from sqlalchemy import select
 
 from app.common.dates import business_today
 from tests.test_dealer_ledger import _dealer
@@ -13,7 +14,7 @@ from tests.test_expenses import added, body, category
 from tests.test_inventory_edit import _user
 from tests.test_purchase_payments import _cc
 from tests.test_purchase_transaction_type import _create_paid, _ctx, _h, _post
-from tests.test_sales import bill, cancel, customer, piece_piece, saved
+from tests.test_sales import _db, bill, cancel, customer, piece_piece, saved
 from tests.test_sales_stage4 import collect, unpaid_bill
 
 pytestmark = pytest.mark.asyncio
@@ -257,11 +258,18 @@ async def test_purchase_rows_match_the_report(client, admin_token):
 
 
 # ------------------------------------------------------------------ Shop Metal Stock, Old Silver
+async def _moved_after(s, day) -> D:
+    from app.modules.metal_stock.models import ShopMetalMovement as M
+    return sum((D(str(x)) for x in (await s.execute(select(M.pure_wt).where(M.movement_date > day))).scalars()), D(0))
+
+
 async def test_shop_metal_and_old_silver_reports_reconcile(client, admin_token):
     h = _h(admin_token)
     m = await get(client, h, "shop-metal", date_from="2026-04-01")
     assert d(m["closing"]) == d(m["brought_forward"]) + d(m["metal_in"]) - d(m["metal_out"]) + d(m["adjustments"])
-    assert m["closing"] == m["current"]                         # the period ends today
+    # The period ends today. In the shop nothing is dated later; tests that move the clock forward leave such entries.
+    later = await _db(lambda s: _moved_after(s, business_today()))
+    assert d(m["closing"]) + later == d(m["current"])
     if m["items"]:
         assert m["items"][-1]["running"] == m["closing"] or m["total"] > len(m["items"])
     reg = await get(client, h, "old-silver", date_from="2026-04-01")
