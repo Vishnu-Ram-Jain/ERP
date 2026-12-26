@@ -114,6 +114,7 @@ export function SoldItemsPage() {
     { key: "employee_name", title: "Employee", render: (r) => r.employee_name || "—", exportValue: (r) => r.employee_name ?? "" },
     ...(cost ? [
       { key: "purchase_value", title: "Purchase Value", align: "right" as const, render: (r: SoldItemRow) => (r.purchase_value == null ? "Not Available" : fmtMoney(r.purchase_value)), exportValue: (r: SoldItemRow) => r.purchase_value ?? "", excel: { kind: "money" as const, value: (r: SoldItemRow) => r.purchase_value } },
+      { key: "gst_cost", title: "GST in cost", align: "right" as const, defaultHidden: true, render: (r: SoldItemRow) => fmtMoney(r.gst_cost ?? 0), exportValue: (r: SoldItemRow) => r.gst_cost ?? "", excel: { kind: "money" as const, value: (r: SoldItemRow) => r.gst_cost } },
       { key: "markup", title: "Markup", align: "right" as const, render: (r: SoldItemRow) => (r.markup == null ? "Not Available" : fmtMoney(r.markup)), exportValue: (r: SoldItemRow) => r.markup ?? "", excel: { kind: "money" as const, value: (r: SoldItemRow) => r.markup } },
     ] : []),
     { key: "payment_status", title: "Payment", sorter: true, render: (r) => <PaymentTag status={r.payment_status} />, exportValue: (r) => PAYMENT_STATUS_LABEL[r.payment_status] ?? r.payment_status },
@@ -213,6 +214,7 @@ export function SoldItemsPage() {
             { label: "Pending Delivery", value: String(s.pending_delivery) },
             ...(cost ? [
               { label: "Purchase Value", value: s.purchase_value == null ? "Not Available" : `₹${fmtMoney(s.purchase_value)}` },
+              ...(Number(s.gst_cost ?? 0) ? [{ label: "GST in cost", value: `₹${fmtMoney(s.gst_cost)}` }] : []),
               { label: "Markup", value: s.markup == null ? "Not Available" : `₹${fmtMoney(s.markup)}` },
             ] : []),
           ]}

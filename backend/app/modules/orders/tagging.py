@@ -39,7 +39,8 @@ from app.modules.inventory.charges import w3
 from app.modules.inventory.models import Product
 from app.modules.inventory.schemas import TaggedItemOut
 from app.modules.inventory.tagging import _classification
-from app.modules.itc import bills
+from app.modules.itc import bills, register
+from app.modules.itc import cost as gst_cost
 from app.modules.itc.models import ORDER
 from app.modules.lookups.models import LookupCategory, LookupItem
 from app.modules.metal_rates.models import Purity
@@ -212,8 +213,8 @@ async def _tag(session: AsyncSession, order: ProductOrder, req: OrderTagRequest,
         session.add(ProductOrderAcquisitionPayment(acquisition_id=acq.id, mode=p.mode, amount=p.amount,
                                                    reference=p.reference))
     if bill is not None:
-        await bills.save(session, ORDER, acq.id, order.order_no, acq.acquired_on, bill, actor, total=paid,
-                         paid_on=acq.acquired_on)
+        saved = await bills.save(session, ORDER, acq.id, order.order_no, acq.acquired_on, bill, actor, total=paid,
+                                 paid_on=acq.acquired_on)
 
     # The shop-wide Tag Number counter last; a rollback gives the numbers back.
     tags = await numbering.allocate(session, count)
@@ -251,6 +252,9 @@ async def _tag(session: AsyncSession, order: ProductOrder, req: OrderTagRequest,
         await session.flush()
         created.append(p)
     await res.claim(session, order, item, created, SRC_ORDER, actor, acquisition_id=acq.id)
+    if bill is not None:
+        await session.flush()
+        await gst_cost.regroup(session, await register.of(session, "supplier_bill_id", saved.id), actor)
     await res.refresh_status(session, order)
     have = (await res.reserved_counts(session, order.id)).get(item.id, 0)
     result = OrderTagResult(created=[TaggedItemOut.model_validate(p) for p in created], order_id=order.id,

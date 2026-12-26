@@ -7,6 +7,7 @@ figures after any edit; a cancelled bill counts nothing); collections are money 
 moved**, which is a different question. Profit & Loss is a management report, not a statutory
 statement (see ``profit_loss``)."""
 import datetime as dt
+from collections import defaultdict
 from decimal import ROUND_HALF_UP, Decimal
 
 from sqlalchemy import and_, case, exists, func, literal, or_, select
@@ -26,6 +27,7 @@ from app.modules.purchase_returns.models import PurchaseReturn
 from app.modules.purchases.models import STATUS_POSTED, Purchase, PurchaseItem
 from app.modules.product_categories.models import ProductCategory
 from app.modules.product_subcategories.models import ProductSubcategory
+from app.modules.reports import gst_costs
 from app.modules.reports.schemas import (
     DealerLedgerReport, DealerLedgerRow, DealerPurchaseRow, DealerReturnRow, EmployeeRow, ExpenseCategoryTotal,
     ExpenseGroupRow, ExpenseModeRow, ExpenseMonthRow, ExpenseReport, IncompleteBill, IncompleteItem, Period,
@@ -395,8 +397,12 @@ NOTES = [
     "Savings scheme: collections are money held for customers (a liability), never revenue. Bills paid from a "
     "scheme are sales as usual; their waiver is a sales discount. The scheme costs are the bonus and offer at "
     "closure, the Weight rate difference at use and the stored rounding; they are taken from the net profit.",
-    "Gifts given: silver pieces from stock given away, at their Purchase Value, on the day given. Articles bought to be "
-    "given away are in the expenses already and are not counted again.",
+    "Gifts given: silver pieces from stock given away, at their Purchase Value and the GST on them that can no longer be "
+    "claimed, on the day given. Articles bought to be given away are in the expenses already and are not counted again.",
+    "GST that the shop can claim back, GST collected on sales and GST paid to the government are never income or cost. GST "
+    "that can never be claimed is a cost once: with the piece when it is sold (GST in cost), in its own expense category, or, "
+    "when it becomes known after the sale or belongs to silver received, as GST not recoverable in that month.",
+    "Expenses here leave out GST that can still be claimed. The Day Book and the Expense Report show the full amount paid.",
     "Not in scope: a money value for melting loss (kept in grams), stock valuation adjustments, opening / closing "
     "stock, depreciation and statutory accounts.",
 ]
@@ -437,16 +443,17 @@ async def profit_loss(session: AsyncSession, date_from: dt.date, date_to: dt.dat
     incomplete = [IncompleteBill(sale_id=i, bill_no=no, bill_date=d, party_name=pn, taxable=money(tx),
                                  items=per_bill[i]) for i, no, d, pn, tx in bad_bills]
     known = [where, Sale.id.not_in(bad_ids)] if bad_ids else [where]
-    kn, kns, kc = (await session.execute(select(func.count(Sale.id), s(Sale.taxable_value), s(Sale.purchase_value))
-                                         .where(*known))).one()
-    known_sales, known_cost = money(kns), money(kc)
-    gross = money(known_sales - known_cost)
+    kn, kns, kc, kg = (await session.execute(select(func.count(Sale.id), s(Sale.taxable_value), s(Sale.purchase_value), s(Sale.gst_cost))
+                                             .where(*known))).one()
+    known_sales, known_cost, gst_in_cost = money(kns), money(kc), money(kg)
+    gross = money(known_sales - known_cost - gst_in_cost)
     margin = (gross * 100 / known_sales).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP) if known_sales else None
 
-    exp = (await session.execute(
-        select(ExpenseCategory.name, s(Expense.amount)).join(ExpenseCategory, Expense.category_id == ExpenseCategory.id)
-        .where(*_expense_where(p, None, None)).group_by(ExpenseCategory.name).order_by(ExpenseCategory.name))).all()
-    by_cat = [ExpenseCategoryTotal(category=c, amount=money(a)) for c, a in exp]
+    costs = await gst_costs.of(session, p.date_from, p.date_to)
+    spent: dict[str, Decimal] = {}
+    for _, cat, amount in costs.expenses:
+        spent[cat] = spent.get(cat, _ZERO) + amount
+    by_cat = [ExpenseCategoryTotal(category=c, amount=money(a)) for c, a in sorted(spent.items())]
     expenses = money(sum((r.amount for r in by_cat), _ZERO))
 
     tb_n, tb_v = (await session.execute(
@@ -457,9 +464,12 @@ async def profit_loss(session: AsyncSession, date_from: dt.date, date_to: dt.dat
     from app.modules.schemes.reports import pl_lines
     scheme = await pl_lines(session, p.date_from, p.date_to)
     gifts, gift_months, gifts_unknown = await gift_lines(session, p.date_from, p.date_to)
+    for day, amount in costs.gifts:
+        gifts, gift_months[_month(day)] = money(gifts + amount), gift_months.get(_month(day), _ZERO) + amount
+    lost = money(sum((amount for _, amount in costs.lost), _ZERO))
     complete = not incomplete and not gifts_unknown
-    net_profit = money(gross - expenses - gifts - scheme["total"])
-    by_month = await _pl_months(session, p, where, set(bad_ids), scheme["by_month"], gift_months)
+    net_profit = money(gross - lost - expenses - gifts - scheme["total"])
+    by_month = await _pl_months(session, where, set(bad_ids), costs, scheme["by_month"], gift_months)
     by_category = await _pl_categories(session, where, bad_ids)
     warning = "" if not incomplete else (
         f"Incomplete profit: {len(incomplete)} bill(s) with {len(items)} item(s) have an unknown or unreliable "
@@ -470,7 +480,7 @@ async def profit_loss(session: AsyncSession, date_from: dt.date, date_to: dt.dat
                                                 f"Gifts given: {', '.join(gifts_unknown[:5])}.") if x)
     return ProfitLoss(
         period=p, bills=int(n), net_sales=money(net), gst=money(gst), known_bills=int(kn), known_net_sales=known_sales,
-        known_cost=known_cost, gross_profit=gross, gross_margin_pct=margin, incomplete_bills=len(incomplete),
+        known_cost=known_cost, gst_in_cost=gst_in_cost, gst_not_recoverable=lost, gross_profit=gross, gross_margin_pct=margin, incomplete_bills=len(incomplete),
         incomplete_net_sales=money(sum((b.taxable for b in incomplete), _ZERO)), incomplete=incomplete,
         incomplete_items=items, expenses=expenses, expenses_by_category=by_cat, gifts_given=gifts,
         gifts_unknown=gifts_unknown, net_profit=net_profit,
@@ -478,7 +488,8 @@ async def profit_loss(session: AsyncSession, date_from: dt.date, date_to: dt.dat
         own_product_takeback_value=money(tb_v), notes=NOTES, gross_sales=money(gross_sales), discount=money(disc),
         operating_margin_pct=_pct(net_profit, known_sales), by_month=by_month, by_category=by_category,
         scheme_benefits=scheme["benefits"], scheme_rate_difference=scheme["rate_difference"],
-        scheme_rounding=scheme["rounding"], scheme_costs=scheme["total"])
+        scheme_rounding=scheme["rounding"], scheme_costs=scheme["total"],
+        gst_costs=[*await gst_costs.sold(session, known), *costs.rows])
 
 
 def _pct(part: Decimal, whole: Decimal) -> Decimal | None:
@@ -500,37 +511,42 @@ async def incomplete_bill_ids(session: AsyncSession, where) -> set[int]:
                or_(unknown, reacquired)))).scalars())
 
 
-async def _pl_months(session: AsyncSession, p: Period, where, bad: set[int],
-                     scheme: dict[str, Decimal] | None = None, gifts: dict[str, Decimal] | None = None) -> list[PLMonth]:
+def _month(day: dt.date) -> str:
+    return day.strftime("%Y-%m")
+
+
+async def _pl_months(session: AsyncSession, where, bad: set[int], costs: "gst_costs.Costs",
+                     scheme: dict[str, Decimal], gifts: dict[str, Decimal]) -> list[PLMonth]:
     s = func.sum
-    acc: dict[str, list] = {}
+    acc: dict[str, list] = defaultdict(lambda: [_ZERO, _ZERO, _ZERO, _ZERO, 0, _ZERO, _ZERO])
     ok = Sale.id.not_in(bad) if bad else literal(True)
     c = func.coalesce
-    for d, tx, ktx, kpv, nb in (await session.execute(
+    for d, tx, ktx, kpv, nb, kg in (await session.execute(
             select(Sale.bill_date, c(s(Sale.taxable_value), 0), c(s(case((ok, Sale.taxable_value), else_=0)), 0),
-                   c(s(case((ok, Sale.purchase_value), else_=0)), 0), c(s(case((ok, 0), else_=1)), 0))
+                   c(s(case((ok, Sale.purchase_value), else_=0)), 0), c(s(case((ok, 0), else_=1)), 0),
+                   c(s(case((ok, Sale.gst_cost), else_=0)), 0))
             .where(where).group_by(Sale.bill_date))).all():
-        a = acc.setdefault(d.strftime("%Y-%m"), [_ZERO, _ZERO, _ZERO, _ZERO, 0])
+        a = acc[_month(d)]
         a[0] += money(tx)
         a[1] += money(ktx)
         a[2] += money(kpv)
         a[4] += int(nb)
-    for d, amt in (await session.execute(
-            select(Expense.expense_date, s(Expense.amount)).where(*_expense_where(p, None, None))
-            .group_by(Expense.expense_date))).all():
-        acc.setdefault(d.strftime("%Y-%m"), [_ZERO, _ZERO, _ZERO, _ZERO, 0])[3] += money(amt)
-    scheme, gifts = scheme or {}, gifts or {}
+        a[5] += money(kg)
+    for d, _, amount in costs.expenses:
+        acc[_month(d)][3] += amount
+    for d, amount in costs.lost:
+        acc[_month(d)][6] += amount
     for m in (*scheme, *gifts):
-        acc.setdefault(m, [_ZERO, _ZERO, _ZERO, _ZERO, 0])
+        acc[m]                                         # a month with nothing else in it
     out = []
     for k in sorted(acc):
-        ns, ks, kc, ex, nb = acc[k]
-        gp = money(ks - kc)
+        ns, ks, kc, ex, nb, kg, lost = acc[k]
+        gp = money(ks - kc - kg)
         sc = scheme.get(k, _ZERO)
         given = gifts.get(k, _ZERO)
-        npf = money(gp - ex - given - sc)
-        out.append(PLMonth(month=k, net_sales=money(ns), known_net_sales=money(ks), known_cost=money(kc),
-                           gross_profit=gp, expenses=money(ex), net_profit=npf, scheme_costs=money(sc), gifts_given=money(given),
+        npf = money(gp - lost - ex - given - sc)
+        out.append(PLMonth(month=k, net_sales=money(ns), known_net_sales=money(ks), known_cost=money(kc), gst_in_cost=money(kg),
+                           gst_not_recoverable=money(lost), gross_profit=gp, expenses=money(ex), net_profit=npf, scheme_costs=money(sc), gifts_given=money(given),
                            gross_margin_pct=_pct(gp, ks), operating_margin_pct=_pct(npf, ks),
                            incomplete_bills=nb))
     return out
@@ -541,7 +557,7 @@ async def _pl_categories(session: AsyncSession, where, bad_ids: list[int]) -> li
     known = [where, SaleItem.is_active.is_(True)] + ([Sale.id.not_in(bad_ids)] if bad_ids else [])
     rows = (await session.execute(
         select(SaleItem.category_name, func.count(SaleItem.id), c(s(SaleItem.line_value), 0),
-               c(s(SaleItem.purchase_value), 0)).join(Sale, SaleItem.sale_id == Sale.id).where(*known)
+               c(s(SaleItem.purchase_value + SaleItem.gst_cost), 0)).join(Sale, SaleItem.sale_id == Sale.id).where(*known)
         .group_by(SaleItem.category_name).order_by(SaleItem.category_name))).all()
     out = [PLCategory(category=cat or "Not set", items=int(n), value=money(v), cost=money(pv),
                       gross_profit=money(money(v) - money(pv)), margin_pct=_pct(money(money(v) - money(pv)), money(v)))

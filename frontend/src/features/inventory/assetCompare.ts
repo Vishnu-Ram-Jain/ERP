@@ -22,6 +22,8 @@ export interface ComparableAsset {
   sale_wastage_type?: string;
   sale_price?: string | null;
   purchase_value?: string | null;
+  /** GST that can never be claimed, on top of the Purchase Value. */
+  gst_cost?: string | null;
 }
 
 export interface CompareRow { field: string; purchase: string; sale: string }
@@ -58,8 +60,10 @@ export function purchaseVsSale(p: ComparableAsset, showCost: boolean): CompareRo
     const saleValue = sale !== null && sale > 0 ? sale : null;
     rows.push({ field: "Value", purchase: cost === null ? "Not Available" : rupees(cost),
       sale: saleValue === null ? (p.transaction_type === "piece" ? "Not Set" : "At sale") : rupees(saleValue) });
+    const gst = cost === null ? 0 : Number(p.gst_cost ?? 0);
+    if (gst) rows.push({ field: "GST in cost", purchase: rupees(gst), sale: "" });
     if (cost !== null && saleValue !== null) {
-      const markup = Math.round(saleValue * 100) - Math.round(cost * 100);
+      const markup = Math.round(saleValue * 100) - Math.round(cost * 100) - Math.round(gst * 100);
       rows.push({ field: "Markup", purchase: "", sale: rupees(markup / 100) });
     }
   }

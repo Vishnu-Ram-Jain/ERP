@@ -24,18 +24,18 @@ RULE = f"{API}/unpaid-180"
 
 
 # ------------------------------------------------------------------ helpers
-async def bought(client, h, clock, no, pcs=100, claim=True):  # noqa: F811
-    """``pcs`` pieces of 1,000 + 3% on the 10th of month 0; the credit is claimed in the return of that month."""
+async def bought(client, h, clock, no, pcs=100, claim=True, rate=1000):  # noqa: F811
+    """``pcs`` pieces of ``rate`` + 3% on the 10th of month 0; the credit is claimed in the return of that month."""
     a, c = supplier(), await _ctx(client, h)
     did = await dealer_of(client, h, gstin=a)
     day = clock.today
     p = await _post(client, h, (await _create(client, h, payload(
-        c, [piece_line(c, pcs=pcs, rate="1000")], dealer_id=did, invoice_no=no, supplier_invoice_date=str(day), transaction_date=str(day),
+        c, [piece_line(c, pcs=pcs, rate=str(rate))], dealer_id=did, invoice_no=no, supplier_invoice_date=str(day), transaction_date=str(day),
         credit_date=str(day), **cgst_sgst(c))))["id"])
     r = await client.get(f"{API}/input-credit/of/purchase/{p['id']}", headers=h)
     d = r.json()
     if claim:
-        await upload(client, h, clock.period(0), content(clock.period(0), [line(a, no, day, pcs * 1000, D(pcs) * 30)], mark=no))
+        await upload(client, h, clock.period(0), content(clock.period(0), [line(a, no, day, pcs * rate, D(pcs) * rate * 3 / 100)], mark=no))
         d = await confirm(client, h, await detail(client, h, d["row"]["id"]))
     return did, p, d["row"]["id"]
 

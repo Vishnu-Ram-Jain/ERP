@@ -15,7 +15,7 @@ from app.common.gstin import normalise
 from app.modules.dealers.models import Dealer
 from app.modules.gst import options, periods
 from app.modules.gst.dealer_models import CREDIT_NOTE, DEBIT_NOTE, NOTE_ACTIVE, PurchaseReturnCreditNote
-from app.modules.itc import engine, payments, register
+from app.modules.itc import cost, engine, payments, register
 from app.modules.itc.amounts import NONE, Tax
 from app.modules.itc.models import ACTIVE, MOVE, REMOVED, WITHDRAWN, ItcDocument
 from app.modules.purchases.models import Purchase
@@ -85,6 +85,7 @@ async def received(session: AsyncSession, note: N, parts: dict[int, Tax], actor:
     for pid in sorted(docs):
         reg = regs[docs[pid].id]
         left = await reg.reduce(parts[pid], note.id, month, f"Credit note {note.note_no}", await hold_of(session, reg.doc))
+        await cost.regroup(session, reg.doc, actor)
         out[reg.doc.source_ref] = {"period": month, **parts[pid].text(), **({"not_on_the_invoice": f"{left.total:.2f}"} if left.total else {})}
     first = regs[docs[min(docs)].id].doc
     await register.sync_note(session, note, gstin=first.supplier_gstin, name=first.supplier_name, supplier_type=first.supplier_type,

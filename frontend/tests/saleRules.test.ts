@@ -76,6 +76,9 @@ test("markup needs a known cost", () => {
   assert.deepEqual(markup(116812, "1135.32"), { amount: 3280, pct: 289 });
   assert.equal(markup(50000, null), null);
   assert.equal(markup(50000, "0"), null);
+  // GST that can never be claimed is part of the cost (GST Phase 2, section 7): 10,000 + 300; alone it makes no cost.
+  assert.deepEqual(markup(1200000, "10000.00", "300.00"), { amount: 170000, pct: 1650 });
+  assert.equal(markup(50000, null, "300.00"), null);
 });
 
 test("payments", () => {

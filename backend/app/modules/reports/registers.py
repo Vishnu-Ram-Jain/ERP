@@ -231,7 +231,7 @@ async def employee_sales(session: AsyncSession, p: Period, where: list, *, cost:
     if cost:
         known = [*where, Sale.id.not_in(bad_ids)] if bad_ids else list(where)
         gp = {(r[0], r[1]): r for r in (await session.execute(
-            select(*key, func.count(Sale.id), c(s(Sale.taxable_value), 0), c(s(Sale.purchase_value), 0))
+            select(*key, func.count(Sale.id), c(s(Sale.taxable_value), 0), c(s(Sale.purchase_value + Sale.gst_cost), 0))
             .where(*known).group_by(*key))).all()}
     rows = []
     for eid, name, n, sub, disc, tx, bt in bills:

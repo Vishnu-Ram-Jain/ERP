@@ -322,7 +322,7 @@ async def sold_items(session: AsyncSession, params: ListParams, panel: SoldItemF
         # Cost and markup sort only for holders of sale:view_cost (owner 2026-12-20).
         sorts={"employee_name": Sale.employee_name, "party_mobile": Sale.party_mobile,
                "delivered_by_name": user_name_of(SaleItem.delivered_by),
-               **({} if cost else {"purchase_value": None, "markup": None, "markup_pct": None})})
+               **({} if cost else {"purchase_value": None, "gst_cost": None, "markup": None, "markup_pct": None})})
     result = await paginate(session, stmt, params.page, params.page_size)
     pairs = [(i, i.sale) for i in result.items]
     names = await service.user_names(session, {i.delivered_by for i, _ in pairs})
@@ -333,7 +333,7 @@ async def sold_items(session: AsyncSession, params: ListParams, panel: SoldItemF
         subcategory_name=i.subcategory_name, purity=i.purity, pcs=i.pcs, net_wt=i.net_wt, sale_value=i.sale_value,
         discount_amount=i.discount_amount, discount_type=i.discount_type, line_value=i.line_value,
         employee_name=s.employee_name or "", exchanged=bool(i.exchanged),
-        purchase_value=i.purchase_value if cost else None, markup=i.markup if cost else None,
+        purchase_value=i.purchase_value if cost else None, gst_cost=i.gst_cost if cost else None, markup=i.markup if cost else None,
         payment_status=s.payment_status, delivered=i.delivered, delivered_at=i.delivered_at,
         delivered_by_name=names.get(i.delivered_by, "")) for i, s in pairs]
     matching = stmt.with_only_columns(SaleItem.id).order_by(None)
@@ -342,12 +342,13 @@ async def sold_items(session: AsyncSession, params: ListParams, panel: SoldItemF
         func.coalesce(func.sum(SaleItem.line_value), 0),
         func.coalesce(func.sum(case((SaleItem.delivered.is_(True), 1), else_=0)), 0),
         func.count(SaleItem.purchase_value), func.coalesce(func.sum(SaleItem.purchase_value), 0),
-        func.coalesce(func.sum(SaleItem.markup), 0))
+        func.coalesce(func.sum(SaleItem.markup), 0), func.coalesce(func.sum(SaleItem.gst_cost), 0))
         .where(SaleItem.id.in_(matching)))).one()
     n = int(agg[0])
     known = cost and int(agg[5]) == n
     summary = SoldItemSummary(
         count=n, net_wt=Decimal(agg[1] or 0).quantize(Decimal("0.001")), sale_value=money(agg[2]),
         line_value=money(agg[3]), delivered=int(agg[4]), pending_delivery=n - int(agg[4]),
-        purchase_value=money(agg[6]) if known else None, markup=money(agg[7]) if known else None)
+        purchase_value=money(agg[6]) if known else None, markup=money(agg[7]) if known else None,
+        gst_cost=money(agg[8]) if known else None)
     return rows, result.total, summary, cost

@@ -865,12 +865,12 @@ async def edit(session: AsyncSession, sale_id: int, body: SaleEdit, actor: User,
         pc = a.product
         res = await session.execute(
             update(Product).where(Product.id == pc.id, Product.status == inventory.STATUS_IN_STOCK,
-                                  Product.is_deleted.is_(False))
+                                  Product.gst_cost == pc.gst_cost, Product.is_deleted.is_(False))
             .values(status=service.STATUS_SOLD, updated_by=actor.id).execution_options(synchronize_session=False))
         if res.rowcount != 1:
             raise ConflictError(f"{pc.tag_number} is no longer in stock. Nothing was changed.")
         await refuse_reserved(session, [pc.id])
-        m, pct = pricing.markup(line_value, pc.purchase_value)
+        m, pct = pricing.markup(line_value, pc.purchase_value, pc.gst_cost)
         session.add(SaleItem(
             sale_id=sale.id, line_no=next_line + n, product_id=pc.id, is_active=True, tag_number=pc.tag_number,
             item_name=pc.name or "", transaction_type=pc.transaction_type, category_id=pc.category_id,
@@ -887,7 +887,8 @@ async def edit(session: AsyncSession, sale_id: int, body: SaleEdit, actor: User,
             discount_input=(_waiver(p, len(p.keep) + n - 1) if _waiver(p, len(p.keep) + n - 1) > 0 else
                             (money(a.line.discount_value) if a.line.discount_type == pricing.AMOUNT
                              else a.line.discount_value) if p.mode == D_LINE else None),
-            discount_amount=disc, line_value=line_value, purchase_value=pc.purchase_value, markup=m, markup_pct=pct,
+            discount_amount=disc, line_value=line_value, purchase_value=pc.purchase_value, gst_cost=pc.gst_cost, markup=m,
+            markup_pct=pct,
             delivered=a.line.delivered, delivered_at=now if a.line.delivered else None,
             delivered_by=actor.id if a.line.delivered else None))
         added_out.append({"product_id": pc.id, "tag": pc.tag_number, "sale_value": str(a.lp.sale_value),
@@ -904,18 +905,18 @@ async def edit(session: AsyncSession, sale_id: int, body: SaleEdit, actor: User,
             w = p.scheme_waivers[n]
             i.discount_type, i.discount_input = (DISC_SCHEME, w) if w > 0 else (pricing.AMOUNT, _ZERO)
             i.discount_amount, i.line_value = disc, line_value
-            i.markup, i.markup_pct = pricing.markup(line_value, i.purchase_value)
+            i.markup, i.markup_pct = pricing.markup(line_value, i.purchase_value, i.gst_cost)
         elif p.mode != D_LINE:
             i.discount_type = DISC_BILL if p.mode in (D_PERCENT, D_FINAL) else None
             i.discount_input = None
             i.discount_amount, i.line_value = disc, line_value
             if i.order_price is not None:
                 i.sale_value = i.sale_price = line_value
-            i.markup, i.markup_pct = pricing.markup(line_value, i.purchase_value)
+            i.markup, i.markup_pct = pricing.markup(line_value, i.purchase_value, i.gst_cost)
         if (r := p.repriced.get(i.product_id)) is not None:      # owner 2026-12-24: this sale's line only
             i.sale_mc, i.mc_value, i.sale_value = r.sale_mc, r.lp.mc_value, r.lp.sale_value
             i.discount_amount, i.line_value = disc, line_value
-            i.markup, i.markup_pct = pricing.markup(line_value, i.purchase_value)
+            i.markup, i.markup_pct = pricing.markup(line_value, i.purchase_value, i.gst_cost)
     await session.flush()
 
     # Savings scheme: return the old use exactly, then take the reapplied amount from the same disbursement.
@@ -998,6 +999,7 @@ async def edit(session: AsyncSession, sale_id: int, body: SaleEdit, actor: User,
     sale.bill_total, sale.net_payable, sale.exchange_excess = t.bill_total, t.net_payable, t.exchange_excess
     sale.discount_mode, sale.discount_pct, sale.final_amount = p.mode, p.discount_pct, p.final_amount
     sale.purchase_value = (money(sum((Decimal(i.purchase_value) for i in lines_after), _ZERO)) if known else None)
+    sale.gst_cost = money(sum((Decimal(i.gst_cost) for i in lines_after), _ZERO))
     sale.markup = money(sum(markups, _ZERO)) if known else None
     if sale.repair_charge is not None:
         sale.markup = t.taxable          # no stock piece: no cost of goods (as when the bill was saved)

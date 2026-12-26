@@ -395,7 +395,7 @@ export function UnusedDisbursementsPage() {
 // ================================================================== 8. Gift Register
 interface GiftRow {
   id: number; issue_date: string; chit_id: number | null; chit_no: string; sale_id: number | null; bill_no: string; customer_name: string;
-  scheme_name: string; item: string; hsn_code: string; tagged: boolean; unit_cost: string | null; gst_amount: string | null; quantity: number;
+  scheme_name: string; item: string; hsn_code: string; tagged: boolean; unit_cost: string | null; gst_cost: string | null; gst_amount: string | null; quantity: number;
   employee_name: string; remarks: string; status: string;
 }
 
@@ -415,6 +415,7 @@ export function GiftRegisterPage() {
     textCol("hsn_code", "HSN", (r) => r.hsn_code, { defaultHidden: true }),
     ...(can("sale:view_cost") ? [
       textCol<GiftRow>("unit_cost", "Cost of one (₹)", (r) => (r.unit_cost == null ? "Not known" : fmtMoney(r.unit_cost))),
+      textCol<GiftRow>("gst_cost", "GST in cost (₹)", (r) => (Number(r.gst_cost ?? 0) ? fmtMoney(r.gst_cost) : "")),
       textCol<GiftRow>("gst_amount", "GST paid on it (₹)", (r) => (r.gst_amount == null ? "" : fmtMoney(r.gst_amount)), { defaultHidden: true }),
     ] : []),
     intCol("quantity", "Qty", (r) => r.quantity, { sorter: true }),

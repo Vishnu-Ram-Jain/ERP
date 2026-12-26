@@ -121,7 +121,8 @@ Worked examples (Subtotal 1,668.12 = the line above + a fixed 500.00 piece; exch
 * **Dealer bills** post to the existing dealer ledger (`source_type = 'sale'`, money only, metal 0): the due
   amount as a Debit (the dealer owes the shop), an exchange excess as a Credit. Dealer Transactions do not
   settle sale entries yet (Stage 5).
-* Purchase Value (Stage 2) is copied per line; **markup** = line value after discount − Purchase Value
+* Purchase Value (Stage 2) is copied per line; **markup** = line value after discount − Purchase Value − GST in cost
+  (0 before GST Phase 2; saved with the line)
   (Not Available when the cost is unknown); the bill's markup only when every line's cost is known
   (decision 7). Cost and markup are sent only to `sale:view_cost` holders and never appear on the invoice.
 

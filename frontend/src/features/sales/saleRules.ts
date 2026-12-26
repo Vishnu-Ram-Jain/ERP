@@ -173,12 +173,14 @@ export function lineDiscount(saleValue: number, kind: "pct" | "amount", value: s
   return { ok: true, amount };
 }
 
-/** Markup (paise) and % (hundredths) after the line discount; null when the cost is unknown or 0. */
-export function markup(lineValue: number, purchaseValue: string | null | undefined): { amount: number; pct: number } | null {
+/** Markup (paise) and % (hundredths) after the line discount, on the Purchase Value + GST in cost; null when the cost is
+ *  unknown or 0 (GST alone never makes a cost). */
+export function markup(lineValue: number, purchaseValue: string | null | undefined, gstCost?: string | null): { amount: number; pct: number } | null {
   const pv = purchaseValue == null ? NaN : paise(purchaseValue);
   if (!(pv > 0)) return null;
-  const amount = lineValue - pv;
-  return { amount, pct: divRound(amount * 10_000, pv) };
+  const cost = pv + paise(gstCost || "0");
+  const amount = lineValue - cost;
+  return { amount, pct: divRound(amount * 10_000, cost) };
 }
 
 export interface Rates { cgst: string; sgst: string; igst: string }

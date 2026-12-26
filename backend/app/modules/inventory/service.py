@@ -68,6 +68,7 @@ def strip_cost(row, codes: set[str]):
     item the Purchase Piece Price (with the Total Amount of a tagged one)."""
     if not can_view_cost(codes):
         row.purchase_value = None
+        row.gst_cost = None
         if row.transaction_type == charges.PIECE:
             row.pcs_rate = None
             if hides_total(row):
@@ -358,7 +359,7 @@ def _list_sorts(cost: bool) -> dict:
         "section": name_of(ProductSection, "name", Product.section_id),
         "added_by_name": user_name_of(Product.created_by),
         # Without sale:view_cost a Piece item's cost never orders the list (it sorts as blank).
-        **({} if cost else {"purchase_value": None, "pcs_rate": _PCS_RATE_SHOWN}),
+        **({} if cost else {"purchase_value": None, "gst_cost": None, "pcs_rate": _PCS_RATE_SHOWN}),
     }
 
 
@@ -649,6 +650,10 @@ async def delete_product(
         from app.modules.inventory import gst_bill
 
         await gst_bill.release(session, product, actor_user_id, reason)
+    if product.purchase_item_id is not None:
+        from app.modules.itc import cost as gst_cost
+
+        await gst_cost.voided(session, product, actor_user_id)
     mark_voided(product, actor_user_id, reason, dt.datetime.now(dt.timezone.utc))
     if product.purchase_item_id is not None:
         # In-stock pieces tagged after this one may move by a paisa (inventory/costing.py).
