@@ -1,0 +1,116 @@
+"""Helpers for the GST register tests (Phase 1B): a movable business date, the register switched on, and short ways to
+read a bill's documents.
+
+Documents can never be deleted, so a test ends by removing the options and the registration: the other tests then run
+as before the register.
+"""
+import datetime as dt
+from decimal import Decimal
+
+import pytest_asyncio
+from sqlalchemy import delete
+
+from app.common import dates
+from app.common.dates import business_today
+from tests.test_gst_registration import _enter
+from tests.test_purchase_transaction_type import _h
+from tests.test_sales import _db
+from tests.test_sales import bill as _bill
+
+D = Decimal
+GSTIN, OTHER_STATE, SAME_STATE = "36ABCDE1234F1Z1", "27AAPFU0939F1ZV", "36AABCU9603R1ZO"
+
+
+class Clock:
+    """Moves ``business_today`` for the whole application (every module reads ``app.common.dates``)."""
+
+    def __init__(self, monkeypatch):
+        self.monkeypatch = monkeypatch
+        first = (business_today().replace(day=1) + dt.timedelta(days=62)).replace(day=1)
+        # Three whole months in one financial year: April to June, or the next months that fit.
+        while first.month in (1, 2, 3, 4) or (first.month > 10):
+            first = (first + dt.timedelta(days=32)).replace(day=1)
+        self.first = first
+        self.go(0)
+
+    def month(self, n: int) -> dt.date:
+        d = self.first
+        for _ in range(n):
+            d = (d + dt.timedelta(days=32)).replace(day=1)
+        return d
+
+    def go(self, month: int, day: int = 10) -> dt.date:
+        now = self.month(month).replace(day=day)
+        self.today = now
+
+        class _DateTime(dt.datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return dt.datetime(now.year, now.month, now.day, 12, tzinfo=tz)
+
+        class _Shim:
+            datetime, timedelta, timezone, date = _DateTime, dt.timedelta, dt.timezone, dt.date
+        self.monkeypatch.setattr(dates, "dt", _Shim)
+        assert dates.business_today() == now
+        return now
+
+    def period(self, n: int = 0) -> str:
+        return f"{self.month(n):%Y-%m}"
+
+
+async def option(key: str, value: str, start: dt.date) -> None:
+    from app.modules.gst.document_models import GstOption
+    await _db(lambda s: _add(s, GstOption(option_key=key, value=value, valid_from=start, reason="Test option")))
+
+
+async def _add(s, row):
+    s.add(row)
+    await s.flush()
+
+
+async def clean() -> None:
+    from app.modules.gst.document_models import GstOption
+    from app.modules.gst.models import GstRegistration
+    await _db(lambda s: s.execute(delete(GstOption)))
+    await _db(lambda s: s.execute(delete(GstRegistration)))
+
+
+@pytest_asyncio.fixture
+async def clock(client, admin_token, monkeypatch):
+    """The register runs from the first day of month 0; today is its 10th."""
+    await clean()
+    await _enter(client, _h(admin_token))
+    c = Clock(monkeypatch)
+    await option("register", "on", c.first)
+    yield c
+    await clean()
+
+
+def bill(party_id, product_ids, **kw):
+    """A bill body whose due date follows the movable clock."""
+    return _bill(party_id, product_ids, **{"due_date": str(business_today() + dt.timedelta(days=30)), **kw})
+
+
+async def documents(client, h, sale_id) -> list[dict]:
+    r = await client.get(f"/api/sales/{sale_id}/documents", headers=h)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def short(rows: list[dict]) -> list[tuple]:
+    """(type, revision, status, taxable, GST, total) of the tax documents."""
+    return [(r["doc_type"], r["revision_no"], r["status"], r["taxable"], str(D(r["cgst"]) + D(r["sgst"]) + D(r["igst"])),
+             r["total"]) for r in rows if r["statutory"]]
+
+
+async def copy(client, h, document_id) -> dict:
+    r = await client.get(f"/api/gst/documents/{document_id}", headers=h)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+async def net(client, h, sale_id) -> dict[str, Decimal]:
+    """What the bill's documents add up to (invoices and debit notes less credit notes)."""
+    live = [r for r in await documents(client, h, sale_id) if r["status"] == "issued" and r["statutory"]]
+    return {k: sum((D(r[k]) * (-1 if r["doc_type"] == "CN" else 1) for r in live), D("0"))
+            for k in ("taxable", "cgst", "sgst", "igst", "total")}

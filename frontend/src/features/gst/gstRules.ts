@@ -33,3 +33,39 @@ export const IMPORT_STATUS: Record<string, { label: string; color: string }> = {
   reported_elsewhere: { label: "Already reported", color: "blue" },
   reportable: { label: "To be reported here", color: "green" },
 };
+
+export interface PaperTotals {
+  doc_type: string; supply: string | null; taxable: string; cgst: string; sgst: string; igst: string; round_off: string; total: string;
+  tax_rate: string; reverse_charge?: boolean; set_off?: string; paid_out?: string; payout_mode?: string; kept_as_credit?: string;
+}
+/** The totals printed on a note, Metal Invoice, Self-Invoice or Purchase Voucher: saved figures only. */
+export function paperRows(p: PaperTotals): { label: string; value: string; strong?: boolean }[] {
+  if (p.doc_type === "PV") {
+    return [{ label: "Value of old silver", value: p.total, strong: true },
+      ...(Number(p.set_off) ? [{ label: "Set off against the bill", value: p.set_off! }] : []),
+      ...(Number(p.paid_out) ? [{ label: `Paid out (${p.payout_mode})`, value: p.paid_out! }] : []),
+      ...(Number(p.kept_as_credit) ? [{ label: "Kept as credit", value: p.kept_as_credit! }] : [])];
+  }
+  const half = Number(p.tax_rate) / 2;
+  return [{ label: "Taxable Value", value: p.taxable },
+    ...(p.supply === "inter" ? [{ label: `IGST @ ${Number(p.tax_rate)}%`, value: p.igst }]
+      : [{ label: `CGST @ ${half}%`, value: p.cgst }, { label: `SGST @ ${half}%`, value: p.sgst }]),
+    ...(Number(p.round_off) ? [{ label: "Round off", value: p.round_off }] : []),
+    { label: p.reverse_charge ? "Total payable to the supplier" : "Total", value: p.total, strong: true }];
+}
+
+export const DOC_STATUS: Record<string, { label: string; color: string }> = {
+  issued: { label: "Issued", color: "green" }, superseded: { label: "Earlier revision", color: "default" },
+  cancelled: { label: "Cancelled", color: "red" },
+};
+
+export const OPTIONS: { key: string; label: string; kind: "switch" | "amount" | "code"; help: string }[] = [
+  { key: "register", label: "GST register", kind: "switch", help: "From its start date every bill makes its tax invoice, notes and vouchers, and earlier months can no longer be changed." },
+  { key: "metal_two_supply", label: "Silver to and from dealers as two sales", kind: "switch", help: "Silver given to a dealer against a purchase makes a tax invoice, and its GST is added to the dealer's balance." },
+  { key: "metal_invoice_hsn", label: "Code of Metal Invoices", kind: "code", help: "The HSN code used for silver given to dealers: 7106 for bars and refined silver, 7112 for scrap." },
+  { key: "cash_limit", label: "Daily cash limit for old silver", kind: "amount", help: "The most cash paid out to one person in a day for old silver. More must be paid by UPI or bank, or kept as credit." },
+  { key: "reverse_charge", label: "Reverse charge purchases", kind: "switch", help: "Purchases on which the shop itself pays the GST. A Self-Invoice is made for a dealer without a GSTIN." },
+  { key: "job_work", label: "Job work", kind: "switch", help: "Not built yet: it stays off." },
+];
+export const optionText = (key: string, value: string) =>
+  (value === "on" ? "On" : value === "off" ? "Off" : key === "cash_limit" ? `₹${Number(value).toLocaleString("en-IN")} a day` : value);

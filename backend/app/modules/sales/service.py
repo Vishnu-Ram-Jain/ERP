@@ -43,7 +43,9 @@ from app.modules.customers.models import Customer
 from app.modules.dealer_transactions.service import today_rate
 from app.modules.dealers import ledger as dledger
 from app.modules.dealers.models import Dealer
+from app.modules.gst import sale_documents as tax_docs
 from app.modules.gst import service as gst
+from app.modules.gst.document_models import INV, GstDocument
 from app.modules.gst.reference import REPAIR_CODE
 from app.modules.hsn_codes import service as hsn_codes
 from app.modules.inventory import numbering
@@ -137,7 +139,10 @@ async def next_bill_no(session: AsyncSession, day: dt.date) -> str:
     """``S`` + FY + ``-`` + a shop-wide counter (5 digits, grows past 99999, never wraps).
     The caller holds the branch lock; ``bill_no`` is unique as well."""
     prefix = bill_prefix(day)
-    rows = (await session.execute(select(Sale.bill_no).where(Sale.bill_no.like(f"{prefix}%")))).scalars().all()
+    # Invoices added to an older bill take their number from the same series (GST Phase 1B).
+    rows = [*(await session.execute(select(Sale.bill_no).where(Sale.bill_no.like(f"{prefix}%")))).scalars(),
+            *(await session.execute(select(GstDocument.doc_no).where(
+                GstDocument.doc_type == INV, GstDocument.doc_no.like(f"{prefix}%")))).scalars()]
     counters = [int(n[len(prefix):]) for n in rows if n[len(prefix):].isdigit()]
     return f"{prefix}{max(counters, default=0) + 1:0{COUNTER_DIGITS}d}"
 
@@ -154,8 +159,9 @@ def check_key(key: str | None) -> str:
 
 def request_hash(body) -> str:
     data = body.model_dump(mode="json")
-    # Product Order fields count only when used, so other bodies hash as they always did.
-    for f in ("order_id", "advance_excess", "advance_refunds"):
+    # Product Order and GST delivery fields count only when used, so other bodies hash as they always did.
+    for f in ("order_id", "advance_excess", "advance_refunds", "delivery_mode", "delivery_address",
+              "delivery_state_code", "supply_reason"):
         if f in data and not data[f]:
             del data[f]
     for ln in data.get("lines") or []:
@@ -473,6 +479,7 @@ async def _create(session: AsyncSession, body: SaleCreate, actor: User, key: str
     if day > business_today():
         raise ValidationError("The bill date cannot be in the future.", details={"field_errors": {
             "bill_date": "cannot be in the future"}})
+    await tax_docs.check_date(session, day)
     product_ids = [ln.product_id for ln in body.lines]
     dupes = {pid for pid in product_ids if product_ids.count(pid) > 1}
     if dupes:
@@ -534,6 +541,10 @@ async def _create(session: AsyncSession, body: SaleCreate, actor: User, key: str
                 if gstin != gstin_rules.normalise(party.gstin) and (why := gstin_rules.problem(gstin)):
                     errors["buyer_gstin"] = f"Buyer {why}."
     rates, tax_snapshot = await sale_taxes(session, body.supply, day, repair=repair)
+    place = await tax_docs.check_supply(
+        session, day, supply_type=body.supply, party=party, gstin=gstin if body.b2b else "", repair=repair,
+        delivery_mode=body.delivery_mode, delivery_address=body.delivery_address,
+        delivery_state=body.delivery_state_code, reason=body.supply_reason, errors=errors)
 
     # Silver Rate: the one sent, or the bill date's 99.9 rate (never an older day's).
     needs_rate = (delivery is None and any(not (pieces[ln.product_id].sale_price and Decimal(pieces[ln.product_id].sale_price) > 0)
@@ -702,6 +713,11 @@ async def _create(session: AsyncSession, body: SaleCreate, actor: User, key: str
     allocated = mode in (D_PERCENT, D_FINAL)
     if allocated:
         discounts = pricing.allocate(t.bill_discount, [lp.sale_value for _, lp, _ in priced])
+    await tax_docs.check_new(session, day, party=party, b2b=body.b2b, taxable=t.taxable,
+                             rate=rates.cgst + rates.sgst + rates.igst,
+                             codes={} if repair else {f"lines.{i}": code for i, (_, _, code) in enumerate(priced)},
+                             errors=errors)
+    raise_field_errors(errors, "Cannot save this bill: ")
 
     # A Product Order's advance is applied first (read here under the order's lock).
     advance = _ZERO
@@ -777,6 +793,7 @@ async def _create(session: AsyncSession, body: SaleCreate, actor: User, key: str
             if payout_mode not in PAYOUT_MODES:
                 errors["excess_payout_mode"] = (f"Choose how the excess {t.exchange_excess:,.2f} is paid out: "
                                                 f"{', '.join(PAYOUT_MODES)}.")
+            await tax_docs.check_cash(session, party.type, party.id, day, t.exchange_excess, payout_mode)
     raise_field_errors(errors, "Cannot save this bill: ")
 
     # Cost and markup (internal).
@@ -815,6 +832,9 @@ async def _create(session: AsyncSession, body: SaleCreate, actor: User, key: str
         delivery_status="delivered" if repair else pricing.delivery_status(delivered), status=ACTIVE,
         remark=body.remark, order_id=body.order_id, order_advance=advance, scheme_paid=scheme_paid,
         repair_charge=delivery.repair_charge if repair else None,
+        **({} if place is None else dict(
+            buyer_state_code=place.buyer_state, delivery_mode=place.delivery_mode, delivery_address=place.delivery_address,
+            delivery_state_code=place.delivery_state, supply_rule=place.rule, supply_reason=place.reason)),
         idempotency_key=key, request_hash=req_hash, created_by=actor.id, updated_by=actor.id)
     session.add(sale)
     await session.flush()
@@ -912,6 +932,7 @@ async def _create(session: AsyncSession, body: SaleCreate, actor: User, key: str
                               "ledger_entries": entries.get("ids", [])})
     if before_commit is not None:
         await before_commit(sale)
+    await tax_docs.on_created(session, sale, event, actor.id)         # GST Phase 1B: the number series are locked last
     await session.commit()
     return sale.id
 
@@ -991,7 +1012,9 @@ async def detail(session: AsyncSession, sale_id: int, user: User) -> SaleDetail:
             "exchange_value", "net_payable", "exchange_excess", "amount_paid", "credit_used", "amount_due",
             "dealer_settled", "payment_status", "delivery_status", "status", "remark", "cancel_reason", "cancelled_at",
             "cancel_settlement", "created_at", "due_date", "excess_settlement", "excess_payout_mode",
-            "employee_id", "employee_name", "order_id", "order_advance", "scheme_paid", "repair_charge")},
+            "employee_id", "employee_name", "order_id", "order_advance", "scheme_paid", "repair_charge",
+            "delivery_address", "delivery_state_code", "supply_reason")},
+        delivery_mode=s.delivery_mode or "",
         scheme=await scheme.on_bill(session, s.id) if s.scheme_paid > 0 else None,
         order_no=(await order_nos(session, [s.order_id])).get(s.order_id, ""),
         repair_summary=await repair_summary(session, s),

@@ -11,6 +11,10 @@ import { useAuth } from "@/core/auth";
 import { errorMessage } from "@/core/api";
 import { useBillCoupon } from "@/features/coupons/api";
 import { couponLabel } from "@/features/coupons/couponRules";
+import { CorrectInvoiceModal } from "@/features/gst/CorrectInvoiceModal";
+import { DocumentsCard } from "@/features/gst/DocumentsCard";
+import { PlannedDocuments } from "@/features/gst/PlannedDocuments";
+import { useSaleDocuments } from "@/features/gst/api";
 import { newIdempotencyKey } from "@/features/inventory/api";
 import { WhatsAppBillAction } from "@/features/whatsapp/WhatsAppBillAction";
 import { fetchSellable, useCancelPreview, useCancelSale, useEditPreview, useEditSale, useSale, useSaleContext, type EditDraft, type SaleDetail, type SaleLine, type SellablePiece } from "./api";
@@ -64,6 +68,9 @@ export function SaleViewPage() {
     }
   }, [params, s, can, setParams]);
 
+  const documents = useSaleDocuments(s?.id ?? 0);
+  const [correctOpen, setCorrectOpen] = useState(false);
+
   if (isLoading) return <Card loading />;
   if (!s) return <Empty description="Bill not found" />;
   const cancelled = s.status === "cancelled";
@@ -113,6 +120,9 @@ export function SaleViewPage() {
           {s.remark && <Descriptions.Item label="Remark">{s.remark}</Descriptions.Item>}
         </Descriptions>
       </Card>
+
+      <DocumentsCard documents={documents.data ?? []} statementOf={s.id}
+        extra={!cancelled && can("gst:correct") && <Button size="small" onClick={() => setCorrectOpen(true)}>Correct invoice</Button>} />
 
       {s.repair_charge != null && (
         <Card size="small" title="Repair" style={{ marginBottom: 12 }}>
@@ -242,6 +252,7 @@ export function SaleViewPage() {
       </Row>
 
       {cancelOpen && <CancelDialog sale={s} onClose={() => setCancelOpen(false)} />}
+      {correctOpen && <CorrectInvoiceModal sale={s} onClose={() => setCorrectOpen(false)} />}
       {editOpen && <EditDialog sale={s} onClose={() => setEditOpen(false)} />}
       <CollectPaymentModal saleId={s.id} open={collectOpen} onClose={() => setCollectOpen(false)} />
       <DeliverModal saleId={s.id} open={deliverOpen} onClose={() => setDeliverOpen(false)} />
@@ -338,6 +349,7 @@ function CancelDialog({ sale, onClose }: { sale: SaleDetail; onClose: () => void
             </div>
           )}
           {Number(p.credit_used) > 0 && <Alert style={{ marginTop: 8 }} type="info" showIcon message={`₹${fmtMoney(p.credit_used)} of customer credit used on this bill goes back to the customer's credit.`} />}
+          <PlannedDocuments documents={p.documents} warnings={p.warnings} />
           {p.cost_review.length > 0 && <Alert style={{ marginTop: 8 }} type="warning" showIcon message="Purchase Value to review" description={p.cost_review.join("; ")} />}
           <Input.TextArea style={{ marginTop: 12 }} rows={2} placeholder="Reason (required, min 5 characters)" maxLength={255} value={reason} onChange={(e) => setReason(e.target.value)} />
         </div>
@@ -429,6 +441,7 @@ function EditDialog({ sale, onClose }: { sale: SaleDetail; onClose: () => void }
     }
   }
   const { data: p, isFetching, error } = useEditPreview(sale.id, draft, true);
+  const hasTaxDocuments = (useSaleDocuments(sale.id).data?.length ?? 0) > 0;
   const after = new Map((p?.lines ?? []).map((l) => [l.product_id, l]));
   const active = sale.items.filter((i) => i.is_active);
   const moneyExcess = paise(p?.money_excess ?? "0");
@@ -623,6 +636,7 @@ function EditDialog({ sale, onClose }: { sale: SaleDetail; onClose: () => void }
         </Descriptions>
       )}
 
+      {p && !p.error && <PlannedDocuments documents={p.documents} warnings={p.warnings} />}
       {p && !p.error && schemeEditNote(p) && <Alert style={{ marginTop: 8 }} type="info" showIcon message={schemeEditNote(p)}
         description="The scheme use is returned exactly and applied again to the edited bill: never more than before, grams at the bill's own rate. A higher bill is paid in money; the scheme part is never refunded as money or kept as customer credit." />}
       {p && !p.error && Number(p.credit_returned) > 0 && <Alert style={{ marginTop: 8 }} type="info" showIcon message={`₹${fmtMoney(p.credit_returned)} of customer credit used on this bill goes back to the customer's credit.`} />}
@@ -662,10 +676,10 @@ function EditDialog({ sale, onClose }: { sale: SaleDetail; onClose: () => void }
       </Space>
       <Input.TextArea style={{ marginTop: 8 }} rows={1} placeholder="Remark" maxLength={500} value={remark} onChange={(e) => setRemark(e.target.value)} />
       <Input.TextArea style={{ marginTop: 8 }} rows={2} placeholder="Reason for the edit (required, min 5 characters)" maxLength={255} value={reason} onChange={(e) => setReason(e.target.value)} />
-      <Typography.Paragraph type="secondary" style={{ marginTop: 8, marginBottom: 0, fontSize: 12 }}>
+      {!hasTaxDocuments && <Typography.Paragraph type="secondary" style={{ marginTop: 8, marginBottom: 0, fontSize: 12 }}>
         The reprinted invoice is marked “Revised on {dayjs().format("DD-MM-YYYY")}”. Under GST a reduced bill may need a credit note
-        instead of a revised invoice; confirm with your accountant (open decision 9).
-      </Typography.Paragraph>
+        instead of a revised invoice: the ERP decides this once the GST register has started.
+      </Typography.Paragraph>}
     </Modal>
   );
 }

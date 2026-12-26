@@ -2,6 +2,8 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/core/api";
 import { forgetShopHeader } from "@/core/printWindow";
 import type { Tax } from "@/features/products/api";
+import type { PlannedDocument } from "@/features/sales/api";
+import type { Invoice, PrintSettings } from "@/features/sales/invoiceTypes";
 
 export interface Registration {
   id: number; legal_name: string; trade_name: string; gstin: string; address: string; pincode: string;
@@ -63,3 +65,72 @@ export const useSaveTax = () => useGstChange(({ id, body }: { id: number | null;
 export const useDeleteTax = () => useGstChange((id: number) => api.delete(`/taxes/${id}`));
 export const useNewTaxRate = () => useGstChange((body: Body) => api.post("/taxes/new-rate", body));
 export const useSetImportStatus = () => useGstChange(({ id, body }: { id: number; body: Body }) => api.put(`/gst/imports/${id}`, body));
+
+// ------------------------------------------------------------------ GST register and tax documents (Phase 1B)
+export interface GstOption {
+  id: number; option_key: string; value: string; valid_from: string; valid_to: string | null; reason: string; updated_at: string;
+}
+export interface RegisterState {
+  starts_on: string | null; active: boolean; metal_two_supply: boolean; reverse_charge: boolean; cash_limit: string | null;
+  today: string; shop_state: string;
+}
+export interface TaxDocument {
+  id: number; doc_type: "INV" | "CN" | "DN" | "MI" | "SI" | "PV"; title: string; doc_no: string; revision_no: number;
+  status: "issued" | "superseded" | "cancelled"; statutory: boolean; gst_effective: boolean; document_date: string;
+  reporting_period: string | null; sale_id: number | null; dealer_transaction_id: number | null; purchase_id: number | null;
+  source_ref: string; party_type: string; party_name: string; party_gstin: string; place_of_supply: string; supply: string | null;
+  taxable: string; cgst: string; sgst: string; igst: string; total: string; reason: string; cancel_reason: string;
+  address_missing: boolean; to_send: boolean; sent_at: string | null; created_at: string;
+  links: { relation: string; no: string; date: string | null }[];
+}
+export interface PaperLine {
+  serial: number; description: string; hsn: string; unit: string; quantity: string; pcs: number; gross: string | null;
+  net: string | null; purity: string | null; taxable: string; cgst: string; sgst: string; igst: string; total: string;
+}
+/** What is printed on every tax document except a bill's own invoice, exactly as saved when it was issued. */
+export interface Paper {
+  title: string; doc_type: TaxDocument["doc_type"]; doc_no: string; revision_no: number; document_date: string;
+  transaction_date: string; source_ref: string; supply_date: string | null; seller: Invoice["seller"];
+  party: { name: string; code: string; mobile: string; address: string; state: string; gstin: string; type: string };
+  address_missing: boolean; place_of_supply: string; supply: string | null; delivery_address: string; reverse_charge: boolean;
+  gst_effective: boolean; tax_rate: string; originals: { relation: string; no: string; date: string | null }[];
+  lines: PaperLine[]; taxable: string; cgst: string; sgst: string; igst: string; round_off: string; total: string; reason: string;
+  set_off?: string; paid_out?: string; payout_mode?: string; kept_as_credit?: string; rate_per_gram?: string; note?: string;
+}
+export interface DocumentPrint {
+  document: TaxDocument; invoice: Invoice | null; paper: Paper | null; settings: PrintSettings; settings_version: number;
+  has_logo: boolean; has_heading_artwork: boolean; has_watermark: boolean;
+  details: { party_address: string; state: string; reason: string; created_at: string; created_by_name: string }[];
+}
+
+/** Whether the GST register runs on ``on`` (default today). Any signed-in user. */
+export const useRegisterState = (on?: string) => useQuery({
+  queryKey: ["gst", "state", on ?? "today"], queryFn: () => get<RegisterState>("/gst/state", on ? { on } : {}), staleTime: 60_000,
+});
+/** The State of a buyer and whether the address is recorded (the tax type of a new bill follows it). */
+export const useBuyerState = (type: "customer" | "dealer", id: number | null | undefined, enabled: boolean) => useQuery({
+  queryKey: ["gst", "buyer", type, id], enabled: enabled && Boolean(id), staleTime: 0,
+  queryFn: () => get<{ state_code: string; address_missing: boolean }>("/gst/buyer", { party_type: type, party_id: id }),
+});
+export const useGstOptions = () => useQuery({ queryKey: ["gst", "options"], queryFn: () => get<GstOption[]>("/gst/options") });
+export const useSetOption = () => useGstChange((body: Body) => api.post("/gst/options", body));
+
+export const useSaleDocuments = (saleId: number) => useQuery({
+  queryKey: ["gst", "sale-documents", saleId], queryFn: () => get<TaxDocument[]>(`/sales/${saleId}/documents`), enabled: saleId > 0,
+});
+export const useDocumentPrint = (id: number) => useQuery({
+  queryKey: ["gst", "document", id], queryFn: () => get<DocumentPrint>(`/gst/documents/${id}`), enabled: id > 0, staleTime: 0,
+});
+/** An image printed on a saved document: its own copy, never today's settings. */
+export const useDocumentFile = (id: number | null | undefined, kind: "logo" | "heading" | "watermark", present: boolean) => useQuery({
+  queryKey: ["gst-document-file", id, kind], enabled: Boolean(id) && present, staleTime: Infinity,
+  queryFn: async () => URL.createObjectURL((await api.get<Blob>(`/gst/documents/${id}/files/${kind}`, { responseType: "blob" })).data),
+});
+export const useMarkSent = () => useGstChange((id: number) => api.post(`/gst/documents/${id}/sent`));
+export const useAddAddress = () => useGstChange(({ id, body }: { id: number; body: Body }) => api.post(`/gst/documents/${id}/address`, body));
+
+export interface CorrectionPreview { documents: PlannedDocument[]; warnings: string[]; cgst: string; sgst: string; igst: string; bill_total: string }
+export const useCorrectPreview = (saleId: number, body: Body | null) => useQuery({
+  queryKey: ["gst", "correct-preview", saleId, body], enabled: body != null, retry: false, placeholderData: (prev?: CorrectionPreview) => prev,
+  queryFn: async () => (await api.post<CorrectionPreview>(`/sales/${saleId}/correct-preview`, body)).data,
+});

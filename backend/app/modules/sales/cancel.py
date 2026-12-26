@@ -42,7 +42,7 @@ from app.modules.customers.models import Customer
 from app.modules.dealer_transactions import guards
 from app.modules.dealers import ledger as dledger
 from app.modules.dealers.models import Dealer
-from app.modules.gst import imports as gst_imports
+from app.modules.gst import sale_documents as tax_docs
 from app.modules.inventory import costing
 from app.modules.inventory import service as inventory
 from app.modules.inventory.models import Product
@@ -154,7 +154,7 @@ async def _blockers(session: AsyncSession, sale: Sale, entries: list, *, credit_
     out: list[str] = []
     if sale.status == CANCELLED:
         return [f"Bill {sale.bill_no} is already cancelled."]
-    if (why := await gst_imports.blocker(session, "sale", sale.id)) is not None:
+    if (why := await tax_docs.import_blocker(session, sale.id)) is not None:
         out.append(why)
     if any(x.status != OS_RECEIVED for x in sale.old_silver if not x.own_product):
         out.append("Some old silver from this bill has already been processed; it can no longer be returned.")
@@ -196,7 +196,14 @@ async def preview(session: AsyncSession, sale_id: int, user: User) -> CancelPrev
     # Keeping the money as credit only adds credit, so it never blocks: check with refund.
     blocked = await _blockers(session, sale, entries, credit_kept=_ZERO)
     cost = service.can_view_cost(user)
+    planned, warnings = [], []
+    if sale.status != CANCELLED:
+        try:
+            planned, warnings = await tax_docs.preview(session, sale, None)
+        except ConflictError as e:
+            blocked.append(e.message)
     return CancelPreview(
+        documents=planned, warnings=warnings,
         sale_id=sale.id, bill_no=sale.bill_no, party_type=sale.party_type, party_name=sale.party_name,
         can_cancel=not blocked, blocked=blocked,
         pieces=[CancelPiece(product_id=i.product_id, tag_number=i.tag_number, item_name=i.item_name,
@@ -240,11 +247,12 @@ async def cancel(session: AsyncSession, sale_id: int, body: SaleCancel, actor: U
     done = await _replay(session, key, req_hash, actor.id)          # re-checked under the locks
     if done is not None:
         await session.rollback()
+        await session.refresh(actor)                 # expired by the rollback; the answer needs their rights
         return done, True
     sale = await service.load(session, sale_id)
     if sale.status == CANCELLED:
         raise ConflictError(f"Bill {sale.bill_no} is already cancelled.")
-    await gst_imports.guard(session, "sale", sale.id)                # GST Phase 1A: reported or unclassified import
+    await tax_docs.import_guard(session, sale.id)                    # GST Phase 1A: reported or unclassified import
     items = _active_items(sale)
     entries = await _open_entries(session, sale)
     paid = await _paid_by_mode(session, sale)
@@ -289,6 +297,7 @@ async def cancel(session: AsyncSession, sale_id: int, body: SaleCancel, actor: U
         raise ConflictError("Cannot cancel this bill: " + " ".join(blocked), details={"blocked": blocked})
 
     today = business_today()
+    issued = await tax_docs.before(session, sale, today)
     now = dt.datetime.now(dt.timezone.utc)
     cost_review = await _cost_review(session, items) if items else []
     event_no = (max((e.event_no for e in await service.events_of(session, sale.id)), default=0)) + 1
@@ -396,5 +405,6 @@ async def cancel(session: AsyncSession, sale_id: int, body: SaleCancel, actor: U
                                                 actor=actor.id, day=today)
     if returned:
         event.details = {**event.details, "scheme_returned": [{"entry": r.id, "amount": str(r.amount)} for r in returned]}
+    await tax_docs.on_changed(session, issued, sale, event, actor.id, reason=body.reason)
     await session.commit()
     return sale.id, False

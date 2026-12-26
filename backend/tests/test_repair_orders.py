@@ -86,7 +86,9 @@ async def test_the_owners_example(client, admin_token):
     rows = (await client.get("/api/reports/sales/bills", headers=h, params={
         "date_from": TODAY, "date_to": TODAY, "sort_by": "rep", "sort_dir": "desc"})).json()
     assert rows["items"][0]["id"] == s["id"] and rows["items"][0]["repair_charge"] == "1000.00"
-    assert all(b["repair_charge"] is None for b in rows["items"][1:])
+    # Every repair bill of the day (other tests may have made one) comes before the product bills, which have no charge.
+    charges = [b["repair_charge"] for b in rows["items"]]
+    assert all(x is None for x in charges[sum(x is not None for x in charges):])
     assert D(rows["totals"]["repair_charge"]) >= 1000
 
 

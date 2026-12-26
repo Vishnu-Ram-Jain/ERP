@@ -1,4 +1,4 @@
-"""Migration c7f2a9e4d1b8 (GST Phase 1A) on PostgreSQL, with the shop's masters in the database: upgrade, schema check,
+"""Migration c7f2a9e4d1b8 (GST Phase 1A) on PostgreSQL, with the shop's masters in the database: upgrade,
 downgrade to the exact original rows without the audit log, upgrade again, and both refusals. The SQLite twin is
 test_gst_migration.py. It works in a database of its own beside the test database, created and dropped here."""
 import asyncio
@@ -8,6 +8,7 @@ import pytest
 
 from app.core.database import engine
 from tests.migration_db import alembic, alembic_run
+from tests.test_gst_documents_migration import REFUSED_DOWNGRADES
 from tests.test_gst_migration import BEFORE, CATEGORIES, KEPT, THIS, fill, only_one_current_registration
 
 pytestmark = pytest.mark.skipif(engine.dialect.name != "postgresql", reason="needs PostgreSQL: set TEST_POSTGRES_URL")
@@ -108,7 +109,6 @@ def shop():
 def test_up_down_and_up_again_with_the_shops_masters(shop):
     before, shape = contents(), structure()
     alembic(shop, "upgrade", THIS)
-    alembic(shop, "check")                                                                  # the same as the models
     after = contents()
     assert set(after) - set(before) == {"gst_registrations", "gst_rates", "import_records"}
     for table in set(before) - MASTERS:                                                     # no other record is touched
@@ -150,3 +150,31 @@ def test_the_database_allows_one_current_registration(shop):
     only_one_current_registration(run, asyncpg.UniqueViolationError)
     assert run("SELECT valid_from::text FROM gst_registrations WHERE valid_to IS NULL") == [("2026-08-01",)]
     assert run("SELECT count(*) FROM gst_registrations") == [(4,)]
+
+
+# ------------------------------------------------------------------ GST Phase 1B
+def test_phase_1b_up_down_and_up_again(shop):
+    """The schema is the same as the models; empty, it goes back to exactly what it was; nothing else is touched."""
+    alembic(shop, "upgrade", THIS)
+    before, shape = contents(), structure()
+    alembic(shop, "upgrade", "head")
+    alembic(shop, "check")                                                                  # the same as the models
+    after = contents()
+    for table in before:
+        columns = before[table][0].keys() if before[table] else ()
+        assert sorted(({k: r[k] for k in columns} for r in after[table]), key=str) == before[table], table
+    assert {t for t in set(after) - set(before) if after[t]} == set()                       # every new table is empty
+    alembic(shop, "downgrade", THIS)
+    assert contents() == before and structure() == shape
+    assert run("SELECT count(*) FROM pg_proc WHERE proname LIKE 'gst\\_%'") == [(0,)]
+    alembic(shop, "upgrade", "head")
+
+
+@pytest.mark.parametrize(("revision", "table", "sql", "text"), REFUSED_DOWNGRADES, ids=[r[1] for r in REFUSED_DOWNGRADES])
+def test_phase_1b_downgrade_is_refused_by_any_gst_record(shop, revision, table, sql, text):
+    alembic(shop, "upgrade", "head")
+    run(sql)
+    before, shape = contents(), structure()
+    r = alembic_run(shop, "downgrade", THIS)
+    assert r.returncode != 0 and "nothing was changed" in r.stderr and text in r.stderr, r.stderr[-1500:]
+    assert contents() == before and structure() == shape

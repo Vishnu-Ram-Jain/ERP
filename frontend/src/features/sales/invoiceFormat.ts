@@ -67,6 +67,7 @@ export function documentDescription(inv: Invoice): string {
  *  supply type; nothing is assumed about delivery). */
 export function placeOfSupply(inv: Invoice): string {
   const kind = inv.supply === "inter" ? "Inter-state supply" : "Intra-state supply";
+  if (inv.place_of_supply) return `${inv.place_of_supply} (${kind})`;
   return inv.buyer.state ? `${inv.buyer.state} (${kind})` : kind;
 }
 
