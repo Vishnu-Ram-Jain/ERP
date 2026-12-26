@@ -476,6 +476,8 @@ export interface CancelPreview {
   party_name: string;
   can_cancel: boolean;
   blocked: string[];
+  /** Never stop the cancellation, e.g. a WhatsApp invoice that is Not confirmed (ERP-DEV-097). */
+  warnings?: string[];
   pieces: { product_id: number; tag_number: string; item_name: string; delivered: boolean; delivered_at: string | null }[];
   any_delivered: boolean;
   money_paid: string;

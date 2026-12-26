@@ -135,9 +135,9 @@ async def _claim_send(mid: int, sale_id: int) -> tuple[str | None, str | None]:
 
     One transaction: first the bill's row lock (``lock_row``, the same lock Sales cancellation takes first; with
     ``updated_at`` so the bill row is left unchanged), then the bill and the switch are read again, then the claim.
-    A cancellation committed before it is seen here, and Meta is never called. One that commits after it finds the
-    send already started (written ahead), as for a bill cancelled after it was sent. The transaction ends before the
-    call to Meta, so no lock is held during it."""
+    A cancellation committed before it is seen here, and Meta is never called. One that comes after it finds the
+    attempt ``sending`` and is refused until the send ends (``guards.sending_guard``). The transaction ends before
+    the call to Meta, so no lock is held during it."""
     token, t = uuid.uuid4().hex, now()
     due = (WhatsAppMessage.id == mid, WhatsAppMessage.status == READY,
            or_(WhatsAppMessage.lease_until.is_(None), WhatsAppMessage.lease_until < t),
