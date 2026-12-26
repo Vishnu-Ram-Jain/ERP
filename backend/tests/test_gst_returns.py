@@ -630,3 +630,14 @@ async def test_a_voucher_row_shows_weight_rate_and_how_it_was_paid(client, h, cl
     rows = (await client.get("/api/gst/documents", headers=h, params={"period": clock.period(0), "doc_type": "PV"})).json()["items"]
     (r,) = [x for x in rows if x["sale_id"] == s["id"]]
     assert (r["total"], D(r["grams"]), r["payout"]) == ("12000.00", 150, "set off + paid by Cash")
+
+
+async def test_silver_given_while_two_sales_is_off_is_listed_with_its_grams(client, h, clock):
+    from tests import test_gst_dealer_silver as T
+    p0 = clock.period(0)
+    await T.rate(client, h, clock.today, 185)
+    dealer = await T.dealer_of(client, h, credit_metal="500")
+    t = await T._save(client, h, dealer, [T.opening(metal_by_metal=500)], **T.grams(500))
+    t = await T.amend(client, h, t, [T.opening(metal_by_metal=400)], **T.grams(400))
+    (e,) = [x for x in (await month(client, h, p0))["exceptions"] if x["code"] == "silver_without_invoice"]
+    assert (e["ref"], e["point"], e["text"]) == (t["txn_no"], 11, f"{t['txn_no']}: 400.000 g, while silver as two sales was off.")
