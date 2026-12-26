@@ -10,6 +10,8 @@ Each render runs in a thread with an event loop of its own. On Windows, uvicorn'
 that cannot start the browser process; the thread uses one that can. It also keeps the API free to answer the page.
 """
 import asyncio
+import importlib
+import importlib.util
 import json
 import re
 import sys
@@ -26,6 +28,11 @@ READY = "ready"
 
 _lock = threading.Lock()                # one render at a time, in whichever thread
 _PAGE = re.compile(rb"/Type\s*/Page(?![a-zA-Z])")
+
+
+NO_PACKAGE = "The PDF printer (the Playwright package) is not installed for this API: install it, then restart the API."
+NO_BROWSER = "The PDF printer (Chromium) is not installed on this computer."
+NO_PAGE = "The invoice page could not be opened at WHATSAPP_RENDER_BASE_URL: check that the frontend is running there."
 
 
 class RenderError(Exception):
@@ -69,9 +76,21 @@ def allowed(url: str, method: str, base_url: str) -> bool:
     return True
 
 
+def installed() -> bool:
+    """Whether this API process can import the Playwright package (looked up now, not when the API started)."""
+    importlib.invalidate_caches()
+    try:
+        return importlib.util.find_spec("playwright") is not None
+    except (ImportError, ValueError):
+        return False
+
+
 async def _render(ticket: str, base_url: str, timeout_s: float) -> bytes:
-    from playwright.async_api import Error as PlaywrightError
-    from playwright.async_api import async_playwright
+    try:
+        from playwright.async_api import Error as PlaywrightError
+        from playwright.async_api import async_playwright
+    except ImportError as exc:
+        raise RenderError(NO_PACKAGE, retryable=False) from exc
 
     deadline_ms = int(timeout_s * 1000)
     try:
@@ -108,7 +127,9 @@ async def _render(ticket: str, base_url: str, timeout_s: float) -> bytes:
         raise
     except PlaywrightError as exc:
         if "Executable doesn't exist" in str(exc):
-            raise RenderError("The PDF printer (Chromium) is not installed on this computer.", retryable=False) from exc
+            raise RenderError(NO_BROWSER, retryable=False) from exc
+        if "net::ERR_" in str(exc):                     # the render page itself could not be reached
+            raise RenderError(NO_PAGE) from exc
         raise RenderError("Could not prepare the PDF.") from exc
 
 

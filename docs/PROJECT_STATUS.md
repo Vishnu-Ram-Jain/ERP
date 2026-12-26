@@ -1,5 +1,7 @@
 # Project Status
 
+**2026-12-26**: **WhatsApp: PDF printer check in Settings** (ERP-DEV-097; owner approved the proposal from the WhatsApp audit), branch `feature/whatsapp-pdf-check` from the integration branch `51eadf1`, PR to the integration branch, not merged. **Check PDF printer** prints a sample invoice (not a real bill) with the current print settings and shows the running API's result; it sends nothing and keeps nothing. Clearer messages for a missing Playwright package or Chromium. No migration, no Sales change; WhatsApp stays off in production. Test results: the pull request. [WHATSAPP_MODULE.md §10d](WHATSAPP_MODULE.md).
+
 **2026-12-26**: **GST module, Phase 1B built and merged into the integration branch, not released** (ERP-DEV-080; owner: "Final
 Design Approval and Start Changes", then "Conditional Merge Approval"): three batches, merged in order. Batch 1,
 `feature/gst-documents` (migration `d6e3b9f2a5c1`): the saved tax invoice, revisions, Credit and Debit Notes, added invoices,

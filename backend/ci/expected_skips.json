@@ -21,6 +21,7 @@
  ],
  "postgres": [
   "tests/test_tag_print_requests.py::test_a_real_sqlite_lock_timeout_records_nothing_and_the_key_stays_usable",
+  "tests/test_whatsapp_pdf_check.py::test_an_unreachable_render_page_is_explained",
   "tests/test_whatsapp_render.py::test_real_browser_isolated_render",
   "tests/test_whatsapp_render.py::test_real_browser_page_error_is_a_render_error"
  ]

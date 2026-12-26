@@ -5,6 +5,7 @@ Each test drives its own attempts with ``worker.advance`` (other tests' rows are
 """
 import datetime as dt
 import json
+import sys
 import uuid
 
 import httpx
@@ -23,6 +24,7 @@ from tests.test_purchase_transaction_type import _h
 from tests.test_sales import bill, cancel, example, saved
 from tests.test_whatsapp_settings import TOKEN, _save, _user, configured  # noqa: F401  (fixture)
 
+REAL_RENDER = pdf.render
 FAKE_PDF = (b"%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n"
             b"2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n"
             b"3 0 obj << /Type /Page /Parent 2 0 R >> endobj\ntrailer << /Root 1 0 R >>\n%%EOF\n")
@@ -343,6 +345,19 @@ async def test_render_failures(client, on, monkeypatch):
     later(monkeypatch, 1)
     assert await worker.advance(m["id"]) == "failed"
     assert (await row(m["id"])).failure_stage == "render"
+
+
+async def test_a_missing_pdf_package_fails_at_once_with_a_clear_message(client, on, meta, monkeypatch):
+    """No Playwright package in this API: the attempt fails on its first render, not after three retries."""
+    h = on
+    m = await queued(client, h, (await _bill(client, h))["id"])
+    monkeypatch.setattr(pdf, "render", REAL_RENDER)
+    monkeypatch.setitem(sys.modules, "playwright", None)
+    monkeypatch.setitem(sys.modules, "playwright.async_api", None)
+    assert await worker.advance(m["id"]) == "failed"
+    got = await row(m["id"])
+    assert (got.failure_stage, got.error_title, got.auto_attempts) == ("render", pdf.NO_PACKAGE[:200], 0)
+    assert not meta.calls
 
 
 async def test_crash_recovery(client, on, meta):

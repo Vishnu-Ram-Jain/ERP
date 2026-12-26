@@ -64,7 +64,7 @@ verification checklist): [WHATSAPP_SETUP.md §5](WHATSAPP_SETUP.md).
   Nothing else in the application changes when it is switched on.
 
 **Test connection** reads the business number and the template (approved, Utility, Document header, four body values)
-from Meta. It sends no message.
+from Meta. It sends no message. **Check PDF printer** (§10d) checks the PDF side.
 
 ## 7. API (`/api/whatsapp`)
 
@@ -180,11 +180,31 @@ from Meta. It sends no message.
   server-side sorting and paging, Excel / PDF / print of the list, bill links (with `sale:read`), the sent PDF or
   "PDF expired". Delivered and Read columns appear while delivery status is on.
 
+## 10d. PDF printer check (2026-12-26)
+
+- `POST /api/whatsapp/settings/pdf-check` (`whatsapp_settings:manage`; `preflight.py`): prints a built-in **sample**
+  invoice (bill "SAMPLE", "Sample Customer", one line; seller from the print settings) with the current sale-invoice
+  print settings, logo and artwork, through the real path: headless Chromium (`pdf.render`), the render page on
+  `WHATSAPP_RENDER_BASE_URL`, `POST /render`, and the PDF checks (`pdf.check`). Works before the Meta values are set.
+- **Sends and keeps nothing**: Meta's client is not used; no message, document, upload or render-ticket row; no file;
+  the PDF is dropped after the checks. One audit row per check (`pdf_check`, ok and the message). One check at a time
+  (409).
+- **Ticket**: one use, 60 s, in the API process's memory as a SHA-256 only (a render-ticket row needs a bill and a
+  message; no migration). `POST /render` accepts it from a local caller only and answers it with the sample.
+- **Status** (`pdf_printer` in `GET /settings`, shown as "PDF printer (this API)"): the last result in this process
+  (state, when, pages, size, time, message; "Not checked since the API started" after a restart) and whether the
+  Playwright package can be imported now.
+- **Messages** (also on a real send): no package: "The PDF printer (the Playwright package) is not installed for
+  this API: install it, then restart the API." (not retried); no browser: "The PDF printer (Chromium) is not
+  installed on this computer."; render page unreachable: "The invoice page could not be opened at
+  WHATSAPP_RENDER_BASE_URL: check that the frontend is running there."
+
 ## 11. Code
 
 `backend/app/modules/whatsapp/`: `models.py`, `numbers.py` (phase 2), `render.py`, `pdf.py`, `documents.py`
 (phase 3), `service.py`, `worker.py` (phase 4), `webhook.py` (phase 4b), `phone.py` (E.164 rules; India 10 digits starting 6–9 → `+91`, other
-countries only with `+`), `client.py` (Graph API via `httpx`: connection test, upload, send), `settings.py`, `schemas.py`, `router.py`. Frontend:
+countries only with `+`), `client.py` (Graph API via `httpx`: connection test, upload, send), `settings.py`, `preflight.py` (PDF printer check),
+`schemas.py`, `router.py`. Frontend:
 `frontend/src/features/whatsapp/` (`api.ts`, `phoneRules.ts` mirroring `phone.py`, `numberRules.ts`,
 `WhatsAppSettingsPage.tsx`, `WhatsAppCapture.tsx`, `CustomerWhatsAppTab.tsx`, `InvoiceRenderPage.tsx` on route
 `/render/invoice` outside the signed-in layout; phase 5: `sendRules.ts`, `SendInvoiceDialog.tsx`,
