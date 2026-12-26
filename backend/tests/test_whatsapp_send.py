@@ -15,7 +15,8 @@ from sqlalchemy import select, text, update
 from app.audit.models import AuditLog
 from app.core.database import AsyncSessionLocal, engine
 from app.modules.whatsapp import client as wa_client
-from app.modules.whatsapp import pdf, worker
+from app.modules.gst import sale_documents as tax_docs
+from app.modules.whatsapp import guards, pdf, worker
 from app.modules.whatsapp.models import (
     CustomerWhatsAppNumber, READY, RENDERING, SENDING, WhatsAppMediaUpload, WhatsAppMessage,
 )
@@ -350,32 +351,81 @@ async def test_a_bill_cancelled_just_before_the_send_is_claimed_is_never_sent(cl
     assert got.provider_message_id is None and got.send_started_at is None and got.lease_token is None
 
 
-@pytest.mark.skipif(engine.dialect.name != "postgresql", reason="needs PostgreSQL row locks: set TEST_POSTGRES_URL")
-async def test_a_cancellation_waits_for_the_claim_but_not_for_meta(client, on, meta, monkeypatch):
-    """The claim holds the bill's row lock only inside its own transaction: a cancellation arriving meanwhile waits
-    for it, then goes through while the send to Meta is still in progress (no lock is held during that call)."""
-    h = on
+async def _ready(client, h):
+    """A bill whose attempt is rendered and uploaded: the next stage claims the send."""
     sale = await _bill(client, h)
     m = await queued(client, h, sale["id"])
     await worker._render(m["id"])
     await worker._upload(m["id"])
     assert (await row(m["id"])).status == READY
-    inside, go, cancelled = asyncio.Event(), asyncio.Event(), asyncio.Event()
-    checked = worker._reason
+    return sale, m
 
-    async def paused(s, sale_id):                     # inside the claim's transaction, after the bill's lock
+
+async def _preview(client, h, sale_id):
+    r = await client.get(f"/api/sales/{sale_id}/cancel-preview", headers=h)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+async def _none(mid):
+    return None
+
+
+def _pause(monkeypatch, module, name):
+    """Hold ``module.name`` (an async function) until ``go`` is set; ``inside`` tells that it was reached."""
+    inside, go, real = asyncio.Event(), asyncio.Event(), getattr(module, name)
+
+    async def paused(*args):
         inside.set()
         await go.wait()
-        return await checked(s, sale_id)
+        return await real(*args)
+    monkeypatch.setattr(module, name, paused)
+    return inside, go
 
-    async def none(mid):
+
+async def _lock_waits() -> int | None:
+    """How many sessions PostgreSQL reports waiting for a lock (None on SQLite, which cannot tell)."""
+    if engine.dialect.name != "postgresql":
         return None
+    async with AsyncSessionLocal() as watch:
+        return (await watch.execute(text("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
+                                         "AND wait_event_type = 'Lock'"))).scalar_one()
 
-    async def slow_meta(request):                     # Meta answers only once the cancellation is through
-        await asyncio.wait_for(cancelled.wait(), 10)
+
+async def test_a_cancellation_that_locks_the_bill_first_stops_the_send(client, on, meta, monkeypatch):
+    """Cancellation wins: it holds the bill's lock, the claim waits for it, then sees a cancelled bill."""
+    h = on
+    sale, m = await _ready(client, h)
+    monkeypatch.setattr(worker, "_eligibility", _none)            # only the claim checks the bill here
+    inside, go = _pause(monkeypatch, tax_docs, "import_guard")    # inside cancel(), under the bill's lock
+    cancelling = asyncio.create_task(cancel(client, h, sale["id"], items_returned=True))
+    await asyncio.wait_for(inside.wait(), 10)
+    sending = asyncio.create_task(worker._send(m["id"]))
+    await asyncio.sleep(0.4)
+    assert not sending.done()                                     # the claim waits for the bill's lock
+    assert await _lock_waits() in (None, 1)
+    go.set()
+    r = await asyncio.wait_for(cancelling, 10)
+    assert r.status_code == 200, r.text
+    await asyncio.wait_for(sending, 10)
+    got = await row(m["id"])
+    assert (got.status, got.failure_stage, got.error_title) == ("failed", "eligibility", "The bill was cancelled.")
+    assert not meta.of("messages") and got.send_started_at is None
+
+
+async def test_a_send_claimed_first_refuses_cancellation_until_meta_answers(client, on, meta, monkeypatch):
+    """The claim wins: a cancellation waits for its lock, then is refused (409) while the send is in flight. No lock
+    is held during the call to Meta: a cancellation is answered at once while Meta has not answered yet."""
+    h = on
+    sale, m = await _ready(client, h)
+    monkeypatch.setattr(worker, "_eligibility", _none)
+    inside, go = _pause(monkeypatch, worker, "_reason")          # inside the claim, after the bill's lock
+    in_meta, answer = asyncio.Event(), asyncio.Event()
+
+    async def slow_meta(request):
+        in_meta.set()
+        await asyncio.wait_for(answer.wait(), 10)
         return meta.handler(request)
-    monkeypatch.setattr(worker, "_eligibility", none)  # only the claim checks the bill in this test
-    monkeypatch.setattr(worker, "_reason", paused)
     monkeypatch.setattr(wa_client, "http_client", lambda: httpx.AsyncClient(
         base_url="https://graph.test", transport=httpx.MockTransport(slow_meta)))
 
@@ -383,18 +433,75 @@ async def test_a_cancellation_waits_for_the_claim_but_not_for_meta(client, on, m
     await asyncio.wait_for(inside.wait(), 10)
     cancelling = asyncio.create_task(cancel(client, h, sale["id"], items_returned=True))
     await asyncio.sleep(0.4)
-    assert not cancelling.done()                      # waits for the claim's lock on the bill
-    async with AsyncSessionLocal() as watch:
-        assert (await watch.execute(text(
-            "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
-            "AND wait_event_type = 'Lock'"))).scalar_one() == 1
+    assert not cancelling.done()                                  # waits for the claim's lock on the bill
+    assert await _lock_waits() in (None, 1)
     go.set()
     r = await asyncio.wait_for(cancelling, 10)
-    assert r.status_code == 200, r.text
-    cancelled.set()
+    assert r.status_code == 409, r.text
+    assert r.json()["code"] == "conflict" and r.json()["details"]["blocked"] == [guards.SENDING_NOW]
+    await asyncio.wait_for(in_meta.wait(), 10)
+    r = await asyncio.wait_for(cancel(client, h, sale["id"], items_returned=True), 5)   # not blocked by a lock
+    assert r.status_code == 409 and guards.SENDING_NOW in r.json()["message"]
+    p = await _preview(client, h, sale["id"])
+    assert not p["can_cancel"] and guards.SENDING_NOW in p["blocked"]
+    answer.set()
     await asyncio.wait_for(sending, 10)
-    got = await row(m["id"])                          # claimed before the cancellation: the send had started
-    assert got.status == "accepted" and got.send_started_at is not None and len(meta.of("messages")) == 1
+    assert (await row(m["id"])).status == "accepted" and len(meta.of("messages")) == 1
+    assert (await cancel(client, h, sale["id"], items_returned=True)).status_code == 200
+
+
+@pytest.mark.parametrize("outcome, after_send, final", [
+    ("accepted", "accepted", "accepted"),
+    ("retryable", READY, "failed"),               # the next claim sees the cancelled bill
+    ("refused", "failed", "failed"),
+    ("not_confirmed", "uncertain", "uncertain"),  # never repeated automatically
+])
+async def test_cancelling_during_and_after_each_send_outcome(client, on, meta, monkeypatch, outcome, after_send,
+                                                            final):
+    h = on
+    sale, m = await _ready(client, h)
+    meta.plan["messages"] = {"accepted": [], "retryable": [httpx.ConnectError("no route")],
+                             "refused": [error(400, 131026, "undeliverable")],
+                             "not_confirmed": [httpx.ReadTimeout("slow")]}[outcome]
+    real, during = wa_client.send_template, {}
+
+    async def cancel_during_the_call(body):
+        during["cancel"] = await cancel(client, h, sale["id"], items_returned=True)
+        during["preview"] = await _preview(client, h, sale["id"])
+        return await real(body)
+    monkeypatch.setattr(wa_client, "send_template", cancel_during_the_call)
+    await worker._send(m["id"])
+    assert during["cancel"].status_code == 409 and during["cancel"].json()["details"]["blocked"] == [guards.SENDING_NOW]
+    assert not during["preview"]["can_cancel"]
+    assert (await row(m["id"])).status == after_send
+    p = await _preview(client, h, sale["id"])
+    assert p["can_cancel"] and (guards.NOT_CONFIRMED in p["warnings"]) == (outcome == "not_confirmed")
+    r = await cancel(client, h, sale["id"], items_returned=True)
+    assert r.status_code == 200 and r.json()["status"] == "cancelled", r.text
+    later(monkeypatch, 15)                                        # past any backoff
+    assert await worker.advance(m["id"]) == final
+    got = await row(m["id"])
+    if outcome == "retryable":
+        assert (got.failure_stage, got.error_title) == ("eligibility", "The bill was cancelled.")
+    assert len(meta.of("messages")) == 1                          # one request to Meta, never repeated
+
+
+async def test_a_send_stopped_without_an_answer_warns_but_does_not_block_cancellation(client, on, meta):
+    """The API stopped during a send: once the lease has run out the bill can be cancelled, with the warning that
+    WhatsApp may have accepted the invoice; recovery then marks the attempt Not confirmed, never repeated."""
+    h = on
+    sale, m = await _ready(client, h)
+    past = worker.now() - dt.timedelta(minutes=1)
+    async with AsyncSessionLocal() as s:
+        await s.execute(update(WhatsAppMessage).where(WhatsAppMessage.id == m["id"]).values(
+            status=SENDING, lease_token="dead", lease_until=past, send_started_at=past))
+        await s.commit()
+    p = await _preview(client, h, sale["id"])
+    assert p["can_cancel"] and guards.NOT_CONFIRMED in p["warnings"]
+    assert (await cancel(client, h, sale["id"], items_returned=True)).status_code == 200
+    await worker.recover()
+    assert (await row(m["id"])).status == "uncertain"
+    assert await worker.advance(m["id"]) == "uncertain" and not meta.of("messages")
 
 
 async def test_render_failures(client, on, monkeypatch):
