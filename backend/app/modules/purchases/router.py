@@ -14,6 +14,8 @@ from app.core.uploads import discard, file_response, store_image
 from app.modules.branches.models import Branch
 from app.modules.dealers.models import Dealer
 from app.modules.gst import document_views
+from app.modules.purchase_returns import dealer_notes
+from app.modules.purchase_returns.credit_notes import CreditNoteCancel
 from app.modules.purchases import service, silver
 from app.modules.purchases.schemas import (
     ChangeLogOut,
@@ -250,3 +252,24 @@ async def get_image(
     purchase = await service.get_purchase(session, purchase_id)
     name = f"{purchase.receipt_no or f'purchase-{purchase.id}'}-bill"
     return file_response(purchase.image_path, download_name=name, attachment=False)
+
+
+# ------------------------------------------------------------------ the dealer's credit or debit note for a changed price
+@router.get("/{purchase_id}/dealer-notes", response_model=dealer_notes.PurchaseNotesOut)
+async def list_dealer_notes(purchase_id: int, session: AsyncSession = Depends(get_session), _: User = Depends(CAN_READ)):
+    return await dealer_notes.of_purchase(session, purchase_id)
+
+
+@router.post("/{purchase_id}/dealer-notes", response_model=dealer_notes.PurchaseNotesOut, status_code=201)
+async def add_dealer_note(purchase_id: int, body: dealer_notes.PurchaseNoteIn, session: AsyncSession = Depends(get_session),
+                          user: User = Depends(CAN_AMEND)):
+    """Linked to the purchase after it was amended; it moves no money."""
+    await dealer_notes.add_to_purchase(session, purchase_id, body, user.id)
+    return await dealer_notes.of_purchase(session, purchase_id)
+
+
+@router.post("/{purchase_id}/dealer-notes/{note_id}/cancel", response_model=dealer_notes.PurchaseNotesOut)
+async def cancel_dealer_note(purchase_id: int, note_id: int, body: CreditNoteCancel, session: AsyncSession = Depends(get_session),
+                             user: User = Depends(CAN_AMEND)):
+    await dealer_notes.cancel_on_purchase(session, purchase_id, note_id, body.reason, user.id)
+    return await dealer_notes.of_purchase(session, purchase_id)

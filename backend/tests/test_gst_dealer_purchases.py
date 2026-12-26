@@ -108,7 +108,7 @@ def note(no, taxable, tax="0", **kw):
     return {"note_no": no, "note_date": kw.pop("note_date", "2026-11-25"), "taxable": taxable, "cgst": half, "sgst": half, **kw}
 
 
-async def test_the_dealers_credit_note_is_recorded_and_moves_nothing(client, h):  # noqa: F811
+async def test_the_dealers_credit_note_takes_its_gst_off_the_balance_once(client, h):  # noqa: F811
     c = await _ctx(client, h)
     did = await dealer_of(client, h)
     p = await _purchase(client, h, c, did, **cgst_sgst(c))                     # 20 g, 975.00 + 3%
@@ -133,13 +133,16 @@ async def test_the_dealers_credit_note_is_recorded_and_moves_nothing(client, h):
     await add({**note("CN/8", "10", "2"), "igst": "1"}, 422)
     await add(note("CN/8", "10", note_date="2999-01-01"), 422)
     out = await add(note("CN/8", str(value), reason="The dealer credited the old price"))
-    assert len(out["notes"]) == 2 and await _balance(client, h, did) == before
+    assert len(out["notes"]) == 2
+    off = D(out["notes"][0]["cgst"]) * 2                                         # the GST of the note; its value moved with the return
+    assert off > 0 and D((await _balance(client, h, did))[0]) == D(before[0]) - off
     # The return cannot be cancelled under the dealer's notes; a wrong note is cancelled, never deleted.
     assert "credit note" in (await _cancel(client, h, ret, status=409))["message"]
     for n in out["notes"]:
         r = await client.post(f"{url}/{n['id']}/cancel", headers=h, json={"reason": "Entered on the wrong return"})
         assert r.status_code == 200, r.text
     assert (r.json()["waiting"], [n["status"] for n in r.json()["notes"]]) == (True, ["cancelled"] * 2)
+    assert await _balance(client, h, did) == before
     assert (await client.post(f"{url}/{n['id']}/cancel", headers=h, json={"reason": "Twice cancelled"})).status_code == 404
     # The right one is entered again; every step is in the audit log, and only who may change returns can do it.
     fixed = await add(note("CN/8", "10"))

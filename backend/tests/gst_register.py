@@ -9,7 +9,7 @@ import itertools
 from decimal import Decimal
 
 import pytest_asyncio
-from sqlalchemy import delete
+from sqlalchemy import delete, update
 
 from app.common import dates
 from app.common.dates import business_today
@@ -74,8 +74,11 @@ async def _add(s, row):
 async def clean() -> None:
     from app.modules.gst.document_models import GstOption
     from app.modules.gst.models import GstRegistration
+    from app.modules.itc.models import ItcDocument
     await _db(lambda s: s.execute(delete(GstOption)))
     await _db(lambda s: s.execute(delete(GstRegistration)))
+    # Credit records stay too: without a last day, an unpaid invoice of one test never holds up a later test's GSTR-3B.
+    await _db(lambda s: s.execute(update(ItcDocument).values(last_day_180=None)))
 
 
 @pytest_asyncio.fixture

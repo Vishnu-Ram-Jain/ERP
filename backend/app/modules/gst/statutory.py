@@ -2,11 +2,11 @@
 program never treats a point as confirmed by itself: it is open until the Admin records the accountant's written answer.
 
 ``needed_for``: ``release`` = before the program is installed in the shop; ``start`` = before the GST start date is set, and
-in every month that has such a case; ``recorded`` = nothing waits for it.
+in every month that has such a case; ``return`` = before a GSTR-3B with such a case is recorded; ``recorded`` = nothing waits.
 """
 from dataclasses import dataclass
 
-RELEASE, START, RECORDED = "release", "start", "recorded"
+RELEASE, START, RETURN, RECORDED = "release", "start", "return", "recorded"
 ENTITY = "statutory_point"
 
 
@@ -65,4 +65,20 @@ POINTS = (
           "Shows the true negative figure.", START),
     Point(20, "HSN summary of business and consumer sales", "Is the consumer part compulsory for the shop?",
           "Prepares both parts.", START),
+    Point(21, "A dealer settled in silver or by set-off counts as paid",
+          "Rule 37 does not name payment in silver or by set-off. Do both count as payment within 180 days?",
+          "Counts both on their date, linked to the documents that prove them.", RETURN),
+    Point(22, "Interest on credit given back after 180 days",
+          "Method A (section 50(1): the whole amount from the claim) or method B (section 50(3) and Rule 88B(3): only the credit "
+          "used, from its use)? For B: is the total balance compared for CGST and SGST credit too, and does a part once used stay "
+          "used?", "Works out both. None enters a return until the method is entered in Settings, with who confirmed it.", RETURN),
+    Point(23, "A dealer's credit note lowers the credit in the month it is received",
+          "The month of receipt is the shop's own conservative policy, not a deadline of the law. In which table of GSTR-3B is a note "
+          "reversed by hand, before the GSTR-2B shows it?",
+          "Stands on its own line; the return waits until the table is entered in Settings.", RETURN),
+    Point(24, "Suppliers who did not file their GSTR-3B (Rule 37A)",
+          "Is one check a year, before 30 September, enough?", "Lists each supplier; the answer from the portal is recorded.", RETURN),
+    Point(25, "Reverse charge on rent, transport, an advocate or security",
+          "Which cases apply to the shop, with which code, rate and conditions?",
+          "Every case is off until it is entered in Settings.", RETURN),
 )

@@ -24,6 +24,7 @@ _ZERO = Decimal("0")
 
 GIVEN, RECEIVED = "given", "received"
 NOTE_ACTIVE, NOTE_CANCELLED = "active", "cancelled"
+CREDIT_NOTE, DEBIT_NOTE = "CN", "DN"
 
 
 class DealerTransactionGst(PKMixin, Base):
@@ -87,7 +88,9 @@ class GiftItem(PKMixin, TimestampMixin, AuditMixin, Base):
 
 
 class PurchaseReturnCreditNote(PKMixin, TimestampMixin, AuditMixin, Base):
-    """The dealer's own credit note for goods sent back. A record only: it moves no money, ledger or stock."""
+    """The dealer's own credit or debit note. For goods sent back it belongs to our Purchase Return Note, and its GST is
+    taken off the dealer's account once (``purchase_returns.credit_notes``). For a changed price it belongs to the amended
+    purchase and moves no money. It never moves stock, and it is cancelled, never edited."""
 
     __tablename__ = "purchase_return_credit_notes"
     __table_args__ = (
@@ -95,12 +98,21 @@ class PurchaseReturnCreditNote(PKMixin, TimestampMixin, AuditMixin, Base):
         CheckConstraint("(status = 'cancelled') = (cancelled_at IS NOT NULL)", name="cancelled_when_cancelled"),
         CheckConstraint("trim(note_no) <> ''", name="note_no_given"),
         CheckConstraint("taxable >= 0 AND cgst >= 0 AND sgst >= 0 AND igst >= 0", name="amounts_not_negative"),
+        CheckConstraint("kind IN ('CN', 'DN')", name="kind_valid"),
+        CheckConstraint("(purchase_return_id IS NULL) <> (purchase_id IS NULL) AND (kind = 'CN' OR purchase_id IS NOT NULL)",
+                        name="one_source"),
         Index("ix_purchase_return_credit_notes_purchase_return_id", "purchase_return_id"),
-        Index("ux_purchase_return_credit_notes_active", "purchase_return_id", text("lower(note_no)"), unique=True,
+        Index("ix_purchase_return_credit_notes_purchase_id", "purchase_id"),
+        # The same note is entered once, on whichever return or purchase.
+        Index("ux_purchase_return_credit_notes_active", "dealer_id", "kind", text("lower(note_no)"), "fy", unique=True,
               sqlite_where=text("status = 'active'"), postgresql_where=text("status = 'active'")),
     )
 
-    purchase_return_id: Mapped[int] = mapped_column(ForeignKey("purchase_returns.id"), nullable=False)
+    kind: Mapped[str] = mapped_column(String(2), default=CREDIT_NOTE, server_default=CREDIT_NOTE, nullable=False)
+    dealer_id: Mapped[int] = mapped_column(ForeignKey("dealers.id"), nullable=False)
+    fy: Mapped[str] = mapped_column(String(4), nullable=False)                    # of the note's date
+    purchase_return_id: Mapped[int | None] = mapped_column(ForeignKey("purchase_returns.id"), nullable=True)
+    purchase_id: Mapped[int | None] = mapped_column(ForeignKey("purchases.id"), nullable=True)
     note_no: Mapped[str] = mapped_column(String(60), nullable=False)
     note_date: Mapped[dt.date] = mapped_column(Date, nullable=False)
     received_on: Mapped[dt.date] = mapped_column(Date, nullable=False)

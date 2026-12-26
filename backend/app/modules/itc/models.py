@@ -346,6 +346,42 @@ class ItcMatch(PKMixin, Created, Base):
     undo_reason: Mapped[str] = mapped_column(Text, default="", server_default="", nullable=False)
 
 
+CREDIT, DEBIT = "credit", "debit"
+CORRECTED = "corrected"
+
+
+class GstCreditLedgerEntry(PKMixin, Created, Base):
+    """One line of the portal's Electronic Credit Ledger, typed by the Admin (section 5, method B). It shows when claimed
+    credit was used. A row with no amount says "nothing until the end of this day". A wrong row is marked corrected and
+    entered again."""
+
+    __tablename__ = "gst_credit_ledger_entries"
+    __table_args__ = (
+        CheckConstraint(_in("kind", (CREDIT, DEBIT)), name="kind_valid"),
+        CheckConstraint(_in("status", (ACTIVE, CORRECTED)), name="status_valid"),
+        CheckConstraint(_NOT_NEGATIVE, name="amounts_not_negative"),
+        CheckConstraint("balance_cgst >= 0 AND balance_sgst >= 0 AND balance_igst >= 0", name="balances_not_negative"),
+        CheckConstraint("line_no >= 1", name="line_no_positive"),
+        CheckConstraint("return_period IS NULL OR length(return_period) = 7", name="period_length"),
+        Index("ux_gst_credit_ledger_entries_line", "entry_date", "line_no", unique=True, sqlite_where=text("status = 'active'"),
+              postgresql_where=text("status = 'active'")),
+    )
+
+    entry_date: Mapped[dt.date] = mapped_column(Date, nullable=False)
+    line_no: Mapped[int] = mapped_column(Integer, nullable=False)                        # its order within the day
+    reference: Mapped[str] = mapped_column(String(60), default="", server_default="", nullable=False)
+    kind: Mapped[str] = mapped_column(String(6), nullable=False)
+    return_period: Mapped[str | None] = mapped_column(String(7), nullable=True)          # used or credited by this return
+    cgst: Mapped[Decimal] = mapped_column(_MONEY, default=_ZERO, server_default="0", nullable=False)
+    sgst: Mapped[Decimal] = mapped_column(_MONEY, default=_ZERO, server_default="0", nullable=False)
+    igst: Mapped[Decimal] = mapped_column(_MONEY, default=_ZERO, server_default="0", nullable=False)
+    balance_cgst: Mapped[Decimal] = mapped_column(_MONEY, nullable=False)
+    balance_sgst: Mapped[Decimal] = mapped_column(_MONEY, nullable=False)
+    balance_igst: Mapped[Decimal] = mapped_column(_MONEY, nullable=False)
+    status: Mapped[str] = mapped_column(String(10), default=ACTIVE, server_default=ACTIVE, nullable=False)
+    reason: Mapped[str] = mapped_column(Text, default="", server_default="", nullable=False)     # why it was corrected
+
+
 # ---------------------------------------------------------------------------------------------
 # What the database itself refuses. The migration carries its own copy; a test compares the two.
 # ---------------------------------------------------------------------------------------------
@@ -379,3 +415,13 @@ LOOKUPS: tuple[tuple[str, str, str, str, str], ...] = (
 )
 PROTECTED = (SupplierBill, ItcDocument, ItcEntry, Gstr2bImport, Gstr2bDocument, ItcMatch)
 protect((*PROTECTED, GstDocument), REFUSED_UPDATES, LOOKUPS, NO_DELETE)
+
+# Batch 2 has a migration of its own, so its rules stay apart.
+LEDGER_REFUSED: tuple[tuple[str, str, str | None, str], ...] = (
+    ("gst_credit_ledger_entries", "fixed",
+     changed("entry_date", "line_no", "reference", "kind", "return_period", "cgst", "sgst", "igst", "balance_cgst", "balance_sgst",
+             "balance_igst", "created_at", "created_by") + " OR (OLD.status = 'corrected' AND (" + changed("status", "reason") + "))",
+     "A line of the credit ledger cannot be changed: correct it and enter it again"),
+)
+LEDGER_NO_DELETE = ("gst_credit_ledger_entries",)
+protect((GstCreditLedgerEntry,), LEDGER_REFUSED, (), LEDGER_NO_DELETE)

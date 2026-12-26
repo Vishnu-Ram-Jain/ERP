@@ -17,12 +17,15 @@ from app.core.exceptions import ConflictError, ValidationError
 from app.modules.gst import service
 from app.modules.gst.document_models import (
     CASH_LIMIT,
+    INTEREST_METHOD,
     JOB_WORK,
     METAL_INVOICE_HSN,
     MATCH_TOLERANCE,
     METAL_TWO_SUPPLY,
+    NOTE_TABLE,
     RCM_CASES,
     REGISTER,
+    REVERSAL_INTEREST,
     REVERSE_CHARGE,
     GstOption,
 )
@@ -93,6 +96,22 @@ async def _check(session: AsyncSession, key: str, value: str, start: dt.date) ->
         if not amount.is_finite() or not 0 <= amount <= 100 or amount != amount.quantize(Decimal("0.01")):
             _refuse("value", "Enter an amount from 0 to 100 rupees.")
         return f"{amount:f}"
+    if key == INTEREST_METHOD:
+        if value not in ("a", "b"):
+            _refuse("value", "Choose method A or B, as the GST consultant confirmed.")
+        return value
+    if key == NOTE_TABLE:
+        if value not in ("4a5", "4b1", "4b2"):
+            _refuse("value", "Choose table 4(A)(5), 4(B)(1) or 4(B)(2), as the accountant confirmed.")
+        return value
+    if key == REVERSAL_INTEREST:
+        try:
+            percent = Decimal(value)
+        except InvalidOperation:
+            percent = Decimal("-1")
+        if not percent.is_finite() or not 0 < percent <= 100 or percent != percent.quantize(Decimal("0.01")):
+            _refuse("value", "Enter the yearly interest rate in percent, above 0.")
+        return f"{percent:f}"
     if key in RCM_CASES and value != OFF:
         found = re.fullmatch(r"([0-9]{4,8})@([0-9]{1,3}(?:\.[0-9]{1,3})?)", value)
         if found is None or not 0 < Decimal(found[2]) <= 100:
@@ -118,8 +137,19 @@ async def _check(session: AsyncSession, key: str, value: str, start: dt.date) ->
     return value
 
 
-async def set_option(session: AsyncSession, key: str, value: str, start: dt.date, reason: str, actor: int) -> None:
+# Settings that only follow the confirmation of a professional: the ERP never chooses them.
+CONFIRMED = {INTEREST_METHOD: "GST consultant", NOTE_TABLE: "accountant"}
+
+
+async def set_option(session: AsyncSession, key: str, value: str, start: dt.date, reason: str, actor: int, *, confirmed_by: str = "",
+                     confirmed_on: dt.date | None = None) -> None:
     """A new value from a date. A value that has not started yet is replaced; one in force ends the day before."""
+    if key in CONFIRMED:
+        if len(confirmed_by.strip()) < 3:
+            _refuse("confirmed_by", f"Enter the name of the {CONFIRMED[key]} who confirmed this.")
+        if confirmed_on is None or confirmed_on > business_today():
+            _refuse("confirmed_on", "Enter the day it was confirmed.")
+        reason = f"Confirmed by {confirmed_by.strip()} on {confirmed_on:%d-%m-%Y}. {reason.strip()}"
     await service.lock_branch(session)
     today = business_today()
     every = [r for r in await rows(session) if r.option_key == key]

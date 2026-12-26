@@ -7,11 +7,12 @@ from dataclasses import dataclass
 from decimal import Decimal
 
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.dates import business_today
 from app.common.list_query import ListParams, SortParams, sort_items
+from app.common.money import money
 from app.modules.dealer_transactions.models import ACTIVE, DealerTransaction
 from app.modules.dealers.models import Dealer
 from app.modules.gst.dealer_models import NOTE_ACTIVE, RECEIVED, DealerTransactionGst, PurchaseReturnCreditNote
@@ -45,8 +46,10 @@ class PurchaseRow(BaseModel):
 
 class DealerNoteRow(BaseModel):
     key: str
-    return_id: int
-    return_no: str
+    kind: str                                  # CN | DN
+    return_id: int | None                      # the return, or the purchase whose price the note changed
+    purchase_id: int | None
+    return_no: str                             # number and date of either
     return_date: dt.date
     dealer_name: str
     dealer_gstin: str
@@ -111,17 +114,23 @@ async def silver(session: AsyncSession, period: str, kind: str) -> list[tuple[De
 
 
 async def waiting_returns(session: AsyncSession, until: dt.date, since: dt.date | None = None) -> list[tuple[PurchaseReturn, Decimal | None, Decimal | None]]:
-    """Active returns of goods bought with GST that have no credit note of the dealer yet, with their value and GST."""
-    has_note = select(PurchaseReturnCreditNote.id).where(
-        PurchaseReturnCreditNote.purchase_return_id == PurchaseReturn.id,
-        PurchaseReturnCreditNote.status == NOTE_ACTIVE).exists()
-    where = [PurchaseReturn.is_deleted.is_(False), PurchaseReturn.status == ACTIVE, PurchaseReturn.return_date <= until, ~has_note]
+    """Active returns of goods bought with GST whose GST no credit note of the dealer covers yet, with the value and GST that is
+    still missing."""
+    from app.modules.itc.matching import tolerance                                       # no import cycle
+    where = [PurchaseReturn.is_deleted.is_(False), PurchaseReturn.status == ACTIVE, PurchaseReturn.return_date <= until]
     if since is not None:
         where.append(PurchaseReturn.return_date >= since)
-    out = []
+    N = PurchaseReturnCreditNote
+    got = {r[0]: r[1:] for r in (await session.execute(select(N.purchase_return_id, func.sum(N.taxable), func.sum(
+        N.cgst + N.sgst + N.igst)).where(N.status == NOTE_ACTIVE, N.purchase_return_id.is_not(None)).group_by(N.purchase_return_id))).all()}
+    within, out = await tolerance(session), []
     for r in (await session.execute(select(PurchaseReturn).where(*where).order_by(PurchaseReturn.return_date,
                                                                                   PurchaseReturn.id))).unique().scalars():
         value, tax, has_gst = await credit_notes.expected(session, r)
+        if r.id in got:                        # a further note may still come: only a known difference is listed
+            value = None if value is None else max(money(value - got[r.id][0]), _ZERO)
+            tax = None if tax is None else money(tax - got[r.id][1])
+            has_gst = tax is not None and tax > within
         if has_gst:
             out.append((r, value, tax))
     return out
@@ -130,20 +139,22 @@ async def waiting_returns(session: AsyncSession, until: dt.date, since: dt.date 
 async def dealer_notes(session: AsyncSession, period: str) -> list[DealerNoteRow]:
     """The notes received in the month, and every return still waiting for one at its end (today, in the running month)."""
     a, b = first_day(period), last_day(period)
-    N, R = PurchaseReturnCreditNote, PurchaseReturn
+    N, R, P = PurchaseReturnCreditNote, PurchaseReturn, Purchase
     rows = [DealerNoteRow(
-        key=f"n{n.id}", return_id=r.id, return_no=r.return_no, return_date=r.return_date, dealer_name=d.name,
+        key=f"n{n.id}", kind=n.kind, return_id=n.purchase_return_id, purchase_id=n.purchase_id, dealer_name=d.name,
+        return_no=r.return_no if r is not None else p.receipt_no, return_date=r.return_date if r is not None else p.transaction_date,
         dealer_gstin=(d.gstin_number or "").strip().upper(), note_no=n.note_no, note_date=n.note_date, received_on=n.received_on,
         taxable=n.taxable, cgst=n.cgst, sgst=n.sgst, igst=n.igst, tax=n.cgst + n.sgst + n.igst,
-        state="received" if n.status == NOTE_ACTIVE else "cancelled") for n, r, d in (await session.execute(
-            select(N, R, Dealer).join(R, R.id == N.purchase_return_id).join(Dealer, Dealer.id == R.dealer_id)
+        state="received" if n.status == NOTE_ACTIVE else "cancelled") for n, r, p, d in (await session.execute(
+            select(N, R, P, Dealer).outerjoin(R, R.id == N.purchase_return_id).outerjoin(P, P.id == N.purchase_id)
+            .join(Dealer, Dealer.id == func.coalesce(R.dealer_id, P.dealer_id))
             .where(N.received_on >= a, N.received_on <= b).order_by(N.received_on, N.id))).unique().all()]
     waiting = await waiting_returns(session, min(b, business_today()))
     dealers = {d.id: d for d in (await session.execute(select(Dealer).where(
         Dealer.id.in_({r.dealer_id for r, *_ in waiting})))).unique().scalars()} if waiting else {}
     for r, value, tax in waiting:
         d = dealers[r.dealer_id]
-        rows.append(DealerNoteRow(key=f"r{r.id}", return_id=r.id, return_no=r.return_no, return_date=r.return_date,
+        rows.append(DealerNoteRow(key=f"r{r.id}", kind="CN", return_id=r.id, purchase_id=None, return_no=r.return_no, return_date=r.return_date,
                                   dealer_name=d.name, dealer_gstin=(d.gstin_number or "").strip().upper(), note_no="",
                                   note_date=None, received_on=None, taxable=value, cgst=None, sgst=None, igst=None, tax=tax,
                                   state="waiting"))

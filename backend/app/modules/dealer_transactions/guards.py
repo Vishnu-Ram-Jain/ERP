@@ -22,6 +22,7 @@ from app.common.money import money
 from app.core.exceptions import ConflictError
 from app.modules.dealer_transactions.models import (
     ACTIVE,
+    CREDIT_SIDE,
     METAL_GST,
     OPENING,
     PAY,
@@ -62,21 +63,27 @@ def active_join():
     return and_(A.transaction_id == T.id, A.version == T.version, T.status == ACTIVE, T.is_deleted.is_(False))
 
 
+def sign_of(direction: str, side: str | None = None) -> int:
+    """How a settlement moves the ledger: against a Credit balance it takes off (-1), against a Debit balance it adds (+1).
+    An Adjust says so on each row (``side``)."""
+    return -1 if direction == PAY or side == CREDIT_SIDE else 1
+
+
 async def moves(session: AsyncSession, *where) -> dict[tuple[str, int | None], tuple[Decimal, Decimal]]:
     """Signed ledger movement of every active settlement matching ``where``, by row:
     {("opening", None) | ("purchase", purchase_id) | ("sale", sale_id) | ("purchase_return",
     return_id) | ("metal_gst", transaction_id): (value, metal)}, the GST of silver included. A Pay settles a Credit balance (movement -), a Receive settles
-    a Debit balance (movement +)."""
+    a Debit balance (movement +); an Adjust does both, row by row."""
     rows = await session.execute(
-        select(A.target, A.purchase_id, A.sale_id, A.purchase_return_id, A.gst_txn_id, T.direction,
+        select(A.target, A.purchase_id, A.sale_id, A.purchase_return_id, A.gst_txn_id, T.direction, A.side,
                func.coalesce(func.sum(A.value_by_money + A.value_by_metal + A.value_by_gst), 0),
                func.coalesce(func.sum(A.metal_by_metal + A.metal_by_money), 0))
         .join(T, active_join())
         .where(*where)
-        .group_by(A.target, A.purchase_id, A.sale_id, A.purchase_return_id, A.gst_txn_id, T.direction))
+        .group_by(A.target, A.purchase_id, A.sale_id, A.purchase_return_id, A.gst_txn_id, T.direction, A.side))
     out: dict[tuple[str, int | None], tuple[Decimal, Decimal]] = {}
-    for target, pid, sid, rid, gid, direction, value, metal in rows:
-        sign = -1 if direction == PAY else 1
+    for target, pid, sid, rid, gid, direction, side, value, metal in rows:
+        sign = sign_of(direction, side)
         key = (target, source_id(target, pid, sid, rid, gid))
         v, m = out.get(key, (_ZERO, _ZERO))
         out[key] = (money(v + sign * money(value)), _w(m + sign * _w(metal)))
