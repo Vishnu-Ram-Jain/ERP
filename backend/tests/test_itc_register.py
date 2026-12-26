@@ -18,6 +18,8 @@ from tests.test_expenses import add, category
 from tests.test_gst_dealer_purchases import dated, silver_code
 from tests.test_gst_dealer_silver import dealer_of
 from tests.test_gst_returns import figures, file
+from tests.test_non_tag_piece_rate import _piece_body
+from tests.test_product_orders import get, order, tag_body
 from tests.test_purchase_transaction_type import _create, _ctx, _h, _post, _resubmit, cgst_sgst
 from tests.test_sales import _db
 
@@ -428,7 +430,6 @@ async def test_goods_under_reverse_charge_need_no_gstr2b(client, h, clock):
 
 # ------------------------------------------------------------------ goods bought without a purchase
 async def test_the_bill_of_a_non_tag_entry(client, h, clock):
-    from tests.test_non_tag_piece_rate import _piece_body
     a, p = supplier(), clock.period(0)
     b = await _piece_body(client, h, purchase_value="1000", inward_date=str(clock.today))
     r = await client.post("/api/inventory", headers=h, json={**b, "gst_bill": gst_bill(a, "NT-1", clock.today, rate="3")})
@@ -459,7 +460,6 @@ async def test_a_piece_without_an_inward_date_takes_the_day_it_was_entered(clien
     from sqlalchemy import update
 
     from app.modules.inventory.models import Product
-    from tests.test_non_tag_piece_rate import _piece_body
     g, noon = gst_bill(supplier(), "ND-1", clock.today, rate="3"), dt.datetime.combine(clock.today, dt.time(7), dt.timezone.utc)
     r = await client.post("/api/inventory", headers=h, json=await _piece_body(client, h, purchase_value="1000", inward_date=None))
     assert r.status_code == 201, r.text
@@ -474,7 +474,6 @@ async def test_a_piece_without_an_inward_date_takes_the_day_it_was_entered(clien
 
 
 async def test_pieces_bought_for_an_order_with_a_gst_bill(client, h, clock):
-    from tests.test_product_orders import get, order, tag_body
     c, a = await _ctx(client, h), supplier()
     o = await order(client, h, c, delivery_date=str(clock.today + dt.timedelta(days=20)))
     g = gst_bill(a, "OR-1", clock.today, "3800", "3")

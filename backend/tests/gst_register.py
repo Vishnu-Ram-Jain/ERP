@@ -92,7 +92,8 @@ async def clock(client, admin_token, monkeypatch):
     await clean()
 
 
-_years = itertools.count(1)
+# ``test_receipt_numbers`` expects to be the only one posting in 2041 to 2048 (a receipt number shows two digits of the year).
+_years = (n for n in itertools.count(1) if (business_today().year + n) % 100 not in range(39, 50))
 
 
 @pytest_asyncio.fixture
