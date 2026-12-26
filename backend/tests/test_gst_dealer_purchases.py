@@ -108,7 +108,8 @@ def note(no, taxable, tax="0", **kw):
     return {"note_no": no, "note_date": kw.pop("note_date", "2026-11-25"), "taxable": taxable, "cgst": half, "sgst": half, **kw}
 
 
-async def test_the_dealers_credit_note_takes_its_gst_off_the_balance_once(client, h):  # noqa: F811
+async def test_the_dealers_credit_note_is_recorded_and_moves_nothing(client, h):  # noqa: F811
+    # The name is from Phase 1B. Since Phase 2 the note takes its GST off the balance, once; nothing else moves.
     c = await _ctx(client, h)
     did = await dealer_of(client, h)
     p = await _purchase(client, h, c, did, **cgst_sgst(c))                     # 20 g, 975.00 + 3%
