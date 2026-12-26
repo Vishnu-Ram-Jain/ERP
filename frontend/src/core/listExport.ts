@@ -63,10 +63,10 @@ export function toCell(kind: CellKind, raw: string | number | null | undefined):
   return Number.isFinite(n) ? n : raw;                // a non-number stays visible as text
 }
 
-export function workbookBytes<T>(sheetName: string, columns: ExportColumn<T>[], rows: T[]): Uint8Array {
+export function workbookBytes<T>(sheetName: string, columns: ExportColumn<T>[], rows: T[], heading?: string[]): Uint8Array {
   const sheetColumns: SheetColumn[] = columns.map((c) => ({ title: c.title, kind: c.kind }));
   const cells = rows.map((row, i) => columns.map((c) => toCell(c.kind, c.value(row, i))));
-  return buildXlsx({ sheetName, columns: sheetColumns, rows: cells });
+  return buildXlsx({ sheetName, columns: sheetColumns, rows: cells, heading });
 }
 
 export interface PageResult<T> { items: T[]; total: number }

@@ -117,7 +117,11 @@ export function AddSalePage() {
   const categories = useCategoryOptions();
   const subcategories = useSubcategoryOptions();
   const [params] = useSearchParams();
-  const orderId = Number(params.get("order")) || null;
+  // GST Phase 1B: ?missed=1 enters a sale of an earlier month that was forgotten. It is dated today; the invoice prints its real date.
+  const missed = params.get("missed") === "1" && can("gst:close");
+  const [supplyDate, setSupplyDate] = useState<string | null>(null);
+  const [missedReason, setMissedReason] = useState("");
+  const orderId = missed ? null : Number(params.get("order")) || null;
   const delivery = useOrderDelivery(orderId);
   const order = orderId ? delivery.data ?? null : null;
   /** Final price of each piece of the order, including GST, by product id. */
@@ -281,6 +285,8 @@ export function AddSalePage() {
     if (b2b && !buyerGstin) return "A B2B bill needs the buyer's GSTIN.";
     if (b2b && gstinProblem(buyerGstin, customer?.gstin)) return `Buyer GSTIN: ${gstinProblem(buyerGstin, customer?.gstin)}.`;
     if (taxDocuments && billDate.slice(0, 7) !== register!.today.slice(0, 7)) return "Choose a date in the current month: an earlier month is closed for new bills.";
+    if (missed && !supplyDate) return "Choose the day this sale really happened.";
+    if (missed && missedReason.trim().length < 5) return "Enter why the sale was not entered in its month (min 5 characters).";
     if (taxDocuments && deliveryMode !== "collected" && (!deliveryAddress.trim() || !deliveryState)) return "Enter the delivery address and State.";
     if (otherSupply && supplyReason.trim().length < 5) return `This sale should have ${SUPPLY_LABEL[suggested!.supply]}. Enter the reason for ${SUPPLY_LABEL[supply]} (min 5 characters).`;
     if (payProblems.length) return payProblems[0];
@@ -328,6 +334,7 @@ export function AddSalePage() {
   function payload() {
     return {
       ...quoteBase(),
+      ...(missed ? { supply_date: supplyDate, reason: missedReason.trim() } : {}),
       ...(taxDocuments ? { delivery_mode: deliveryMode, supply_reason: otherSupply ? supplyReason.trim() : "",
         ...(deliveryMode !== "collected" ? { delivery_address: deliveryAddress.trim(), delivery_state_code: deliveryState } : {}) } : {}),
       payments: payments.map((p) => ({ mode: p.mode, amount: p.amount, reference: p.reference })),
@@ -359,7 +366,7 @@ export function AddSalePage() {
       onOk: async () => {
         try {
           const r = coupon ? await createWithCoupon.mutateAsync({ code: coupon.code, payload: payload(), key: keyRef.current })
-            : await create.mutateAsync({ payload: payload(), key: keyRef.current });
+            : await create.mutateAsync({ payload: payload(), key: keyRef.current, missed });
           message.success(`Bill ${r.bill_no} saved${r.replayed ? " (already saved earlier)" : ""}`);
           if (print) window.open(`/sales/${r.id}/print`, "_blank");
           navigate(`/sales/${r.id}?whatsapp=1`);
@@ -475,7 +482,7 @@ export function AddSalePage() {
     <div>
       <div style={{ marginBottom: 12 }}>
         <Typography.Text type="secondary">Sales / Sales / Add Sale</Typography.Text>
-        <Typography.Title level={4} style={{ margin: "4px 0 0" }}>{isRepair ? `Bill Repair ${order?.order_no ?? ""}` : orderId ? `Deliver Order ${order?.order_no ?? ""}` : "Add Sale"}</Typography.Title>
+        <Typography.Title level={4} style={{ margin: "4px 0 0" }}>{isRepair ? `Bill Repair ${order?.order_no ?? ""}` : orderId ? `Deliver Order ${order?.order_no ?? ""}` : missed ? "Record a Missed Sale" : "Add Sale"}</Typography.Title>
       </div>
       {orderId && delivery.isError && <Alert style={{ marginBottom: 12 }} type="error" showIcon message={errorMessage(delivery.error, "Order not found")} />}
       {order?.blocked && <Alert style={{ marginBottom: 12 }} type="error" showIcon message={order.blocked} />}
@@ -484,11 +491,29 @@ export function AddSalePage() {
         description={isRepair ? "Enter the Amount Charged for the repair; GST is added on top. The order becomes Delivered only when this bill is saved."
           : "Enter the final price of each piece, including GST. The order becomes Delivered only when this bill is saved."} />}
 
+      {missed && (
+        <Card size="small" style={{ marginBottom: 12 }}>
+          <Alert type="warning" showIcon style={{ marginBottom: 12 }} message="For a sale of an earlier month that was never entered"
+            description="The bill, its invoice, stock and payments are dated today, and the real date is printed on the invoice. It is reported in this month and listed for the accountant." />
+          <Row gutter={[16, 12]}>
+            <Col xs={24} lg={6}>
+              <L>Real date of the sale</L>
+              <DatePicker style={{ width: "100%" }} format="DD-MM-YYYY" value={supplyDate ? dayjs(supplyDate) : null} aria-label="Real date of the sale"
+                disabledDate={(d) => !register?.starts_on || d.isBefore(dayjs(register.starts_on), "day") || d.format("YYYY-MM") >= register.today.slice(0, 7)}
+                onChange={(d) => setSupplyDate(d ? d.format("YYYY-MM-DD") : null)} />
+            </Col>
+            <Col xs={24} lg={12}>
+              <L>Why it was not entered in its month</L>
+              <Input maxLength={255} value={missedReason} onChange={(e) => setMissedReason(e.target.value)} aria-label="Reason" />
+            </Col>
+          </Row>
+        </Card>
+      )}
       <Card size="small" style={{ marginBottom: 12 }}>
         <Row gutter={[16, 12]}>
           <Col xs={12} lg={4}>
             <L>Bill Date</L>
-            <DatePicker style={{ width: "100%" }} format="DD-MM-YYYY" allowClear={false} value={dayjs(billDate)}
+            <DatePicker disabled={missed} style={{ width: "100%" }} format="DD-MM-YYYY" allowClear={false} value={dayjs(billDate)}
               disabledDate={(d) => d.isAfter(dayjs(), "day") || Boolean(register?.starts_on && register.starts_on <= register.today && d.format("YYYY-MM") < register.today.slice(0, 7))}
               onChange={(d) => d && setBillDate(d.format("YYYY-MM-DD"))} />
           </Col>
@@ -624,7 +649,7 @@ export function AddSalePage() {
                 quote={quote} quoting={chitQuote.isFetching} quoteError={chit && chitQuote.isError ? chitQuote.error : null}
                 problem={chitIssue} amountProblem={chitAmountIssue} tags={lines.map((l) => l.piece.tag_number)} />
             )}
-            {!orderId && can("coupon:redeem") && (partyType === "customer" || coupon) && !(chitDisb?.waives) && (
+            {!orderId && !missed && can("coupon:redeem") && (partyType === "customer" || coupon) && !(chitDisb?.waives) && (
               <CouponEntry coupon={coupon} onChange={setCoupon} problem={couponIssue}
                 bill={{ bill_date: billDate, party_type: partyType, b2b, discount_mode: mode, subtotal: formatPaise(values.reduce((a, v) => a + v, 0)) }} />
             )}

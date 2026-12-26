@@ -31,7 +31,13 @@ export function useRange(preset: PresetKey = "thisMonth"): [Range, (r: Range) =>
 }
 
 /** The report a section or table belongs to: its title and period, for printed documents (owner 2026-12-20). */
-interface ReportInfo { title: string; subtitle: string; setSubtitle: (s: string) => void }
+interface ReportInfo {
+  title: string; subtitle: string; setSubtitle: (s: string) => void;
+  /** The user may read but not download or print (GST: gst:export). */
+  noExport?: boolean;
+  /** Lines above the table in every Excel file of the page. */
+  heading?: string[];
+}
 const ReportContext = createContext<ReportInfo | null>(null);
 const fmtDay = (d: string) => dayjs(d).format("DD-MM-YYYY");
 
@@ -45,13 +51,15 @@ function printPage(name?: string) {
 }
 
 /** Refresh re-reads every report on the page; Print and PDF print the page as shown, with the shop header. */
-export function PageActions() {
+export function PageActions({ queryKey = ["report"] }: { queryKey?: string[] }) {
   const qc = useQueryClient();
   const info = useContext(ReportContext);
   const name = info ? [info.title, info.subtitle].filter(Boolean).join(" ") : undefined;
+  const refresh = <Tooltip title="Refresh"><Button size="small" icon={<ReloadOutlined />} onClick={() => qc.invalidateQueries({ queryKey })} /></Tooltip>;
+  if (info?.noExport) return <span className="no-print">{refresh}</span>;
   return (
     <Space className="no-print">
-      <Tooltip title="Refresh"><Button size="small" icon={<ReloadOutlined />} onClick={() => qc.invalidateQueries({ queryKey: ["report"] })} /></Tooltip>
+      {refresh}
       <Tooltip title="Print"><Button size="small" icon={<PrinterOutlined />} onClick={() => printPage()} /></Tooltip>
       <Tooltip title="Save as PDF (choose “Save as PDF” in the print dialog)">
         <Button size="small" icon={<FilePdfOutlined />} onClick={() => printPage(name)} />
@@ -92,6 +100,7 @@ export function PeriodBar({ range, onChange, children, onReset }: {
 /** A summary table as a printed document / PDF, with the same columns and values as its Excel download. */
 export function PdfButton<T>({ name, columns, rows }: { name: string; columns: ExportColumn<T>[]; rows: T[] }) {
   const info = useContext(ReportContext);
+  if (info?.noExport) return null;
   return (
     <Button size="small" icon={<FilePdfOutlined />} disabled={!rows.length} className="no-print" onClick={() => {
       void openPrintWindow("pdf").show(exportDoc(info ? `${info.title} · ${name}` : name, info?.subtitle, columns, rows));
@@ -101,11 +110,13 @@ export function PdfButton<T>({ name, columns, rows }: { name: string; columns: E
 
 export function ExcelButton<T>({ name, columns, rows, range }: { name: string; columns: ExportColumn<T>[]; rows: T[]; range?: Range }) {
   const { message } = App.useApp();
+  const info = useContext(ReportContext);
+  if (info?.noExport) return null;
   return (
     <Button size="small" icon={<DownloadOutlined />} disabled={!rows.length} className="no-print" onClick={() => {
       try {
         const label = range ? `${name} ${range.date_from} to ${range.date_to}` : name;
-        saveFile(workbookBytes(name.slice(0, 31), columns, rows), exportFileName(label, "All"));
+        saveFile(workbookBytes(name.slice(0, 31), columns, rows, info?.heading), exportFileName(label, "All"));
       } catch (e) {
         message.error(errorMessage(e, "Could not download."));
       }
@@ -149,10 +160,13 @@ function PrintHeader({ title, subtitle }: { title: string; subtitle: string }) {
   );
 }
 
-export function ReportCard({ title, children, error, note }: { title: string; children: ReactNode; error?: unknown; note?: ReactNode }) {
-  const [subtitle, setSubtitle] = useState("");
+export function ReportCard({ title, children, error, note, noExport, heading, subtitle: fixed }: {
+  title: string; children: ReactNode; error?: unknown; note?: ReactNode; noExport?: boolean; heading?: string[]; subtitle?: string;
+}) {
+  const [own, setSubtitle] = useState("");
+  const subtitle = fixed ?? own;
   return (
-    <ReportContext.Provider value={{ title, subtitle, setSubtitle }}>
+    <ReportContext.Provider value={{ title, subtitle, setSubtitle, noExport, heading }}>
     <Card className="report-card">
       <PrintHeader title={title} subtitle={subtitle} />
       <Typography.Title level={4} style={{ marginTop: 0 }} className="no-print">{title}</Typography.Title>
@@ -224,8 +238,8 @@ export function PagedTable<T extends object>({ name, rowKey, columns, rows, tota
     <DataTable<T> rowKey={rowKey} columns={columns} data={rows} loading={loading} total={total} query={paged.query}
       onQueryChange={paged.setQuery} search={paged.search} onSearchChange={paged.setSearch}
       searchPlaceholder={searchPlaceholder ?? "Search…"} exportName={info ? `${info.title} · ${name}` : name}
-      printSubtitle={info?.subtitle} pageSizes={PAGE_SIZES} leftToolbar={toolbar}
-      excel={{ module: name, fetchAll: (onProgress) => fetchAllRows(fetchPage, idOf, { onProgress }) }} />
+      printSubtitle={info?.subtitle} pageSizes={PAGE_SIZES} leftToolbar={toolbar} noExport={info?.noExport}
+      excel={{ module: name, heading: info?.heading, fetchAll: (onProgress) => fetchAllRows(fetchPage, idOf, { onProgress }) }} />
   );
 }
 

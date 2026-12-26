@@ -72,6 +72,11 @@ const SalePrintPage = page(() => import("@/features/sales/SalePrintPage"), "Sale
 const PaymentReceiptPage = page(() => import("@/features/sales/PaymentReceiptPage"), "PaymentReceiptPage");
 const DealerVoucherPage = page(() => import("@/features/dealerTransactions/DealerVoucherPage"), "DealerVoucherPage");
 const DocumentPrintPage = page(() => import("@/features/gst/DocumentPrintPage"), "DocumentPrintPage");
+const GstOverviewPage = page(() => import("@/features/gst/GstOverviewPage"), "GstOverviewPage");
+const GstRegistersPage = page(() => import("@/features/gst/GstRegistersPage"), "GstRegistersPage");
+const GstReturnsPage = page(() => import("@/features/gst/GstReturnsPage"), "GstReturnsPage");
+const GstReconciliationPage = page(() => import("@/features/gst/GstReconciliationPage"), "GstReconciliationPage");
+const GstPeriodsPage = page(() => import("@/features/gst/GstPeriodsPage"), "GstPeriodsPage");
 const GstSettingsPage = page(() => import("@/features/gst/GstSettingsPage"), "GstSettingsPage");
 const BillPrintSettingsPage = page(() => import("@/features/sales/BillPrintSettingsPage"), "BillPrintSettingsPage");
 const SalesConfigPage = page(() => import("@/features/sales/SalesConfigPage"), "SalesConfigPage");
@@ -209,6 +214,11 @@ export default function App() {
           <Route path="/settings/coupon-code" element={<CouponSettingsPage />} />
           <Route path="/settings/whatsapp" element={<WhatsAppSettingsPage />} />
           <Route path="/settings/bill-print" element={<BillPrintSettingsPage />} />
+          <Route path="/gst" element={<GstOverviewPage />} />
+          <Route path="/gst/registers" element={<GstRegistersPage />} />
+          <Route path="/gst/returns" element={<GstReturnsPage />} />
+          <Route path="/gst/reconciliation" element={<GstReconciliationPage />} />
+          <Route path="/gst/periods" element={<GstPeriodsPage />} />
           <Route path="/settings/gst" element={<GstSettingsPage />} />
           <Route path="/settings/sales-config" element={<SalesConfigPage />} />
           <Route path="/settings/return-print" element={<ReturnPrintSettingsPage />} />
