@@ -427,10 +427,11 @@ async def silver_without_invoice(session: AsyncSession, period: str) -> list[tup
     a, b = first_day(period), last_day(period)
     X = DealerTransactionExchange
     has = select(G.id).where(G.transaction_id == T.id, G.version == T.version).exists()
+    # a subquery, not GROUP BY: the entity loads its related names too, and PostgreSQL would want each of them grouped
+    grams = select(func.sum(X.pure_wt)).where(X.transaction_id == T.id, X.version == T.version, X.kind == METAL).scalar_subquery()
     return [(t, Decimal(str(w)).quantize(Decimal("0.001"))) for t, w in (await session.execute(
-        select(T, func.sum(X.pure_wt)).join(X, (X.transaction_id == T.id) & (X.version == T.version) & (X.kind == METAL))
-        .where(T.is_deleted.is_(False), T.status == ACTIVE, T.direction == PAY, T.txn_date >= a, T.txn_date <= b, ~has)
-        .group_by(T.id).order_by(T.id))).unique().all() if w]
+        select(T, grams).where(T.is_deleted.is_(False), T.status == ACTIVE, T.direction == PAY, T.txn_date >= a, T.txn_date <= b, ~has)
+        .order_by(T.id))).unique().all() if w]
 
 
 # ------------------------------------------------------------------ what is still open
