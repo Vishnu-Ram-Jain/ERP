@@ -100,6 +100,7 @@ export function SalesListPage() {
     { key: "delivery_status", title: "Delivery", sorter: true, render: (r) => <DeliveryTag status={r.delivery_status} />, exportValue: (r) => DELIVERY_STATUS_LABEL[r.delivery_status] ?? r.delivery_status },
     ...(cost ? [
       { key: "purchase_value", title: "Purchase Value", align: "right" as const, render: (r: SaleRow) => (r.purchase_value == null ? "Not Available" : fmtMoney(r.purchase_value)), exportValue: (r: SaleRow) => r.purchase_value ?? "", excel: { kind: "money" as const, value: (r: SaleRow) => r.purchase_value } },
+      { key: "gst_cost", title: "GST in cost", align: "right" as const, defaultHidden: true, render: (r: SaleRow) => fmtMoney(r.gst_cost ?? 0), exportValue: (r: SaleRow) => r.gst_cost ?? "", excel: { kind: "money" as const, value: (r: SaleRow) => r.gst_cost } },
       { key: "markup", title: "Markup", align: "right" as const, render: (r: SaleRow) => (r.markup == null ? "Not Available" : fmtMoney(r.markup)), exportValue: (r: SaleRow) => r.markup ?? "", excel: { kind: "money" as const, value: (r: SaleRow) => r.markup } },
     ] : []),
     { key: "employee_name", title: "Employee", render: (r) => r.employee_name || "—", exportValue: (r) => r.employee_name ?? "" },

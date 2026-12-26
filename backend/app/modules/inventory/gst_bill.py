@@ -14,7 +14,7 @@ from app.common.locking import lock_row
 from app.core.exceptions import ConflictError, ValidationError
 from app.modules.inventory import service
 from app.modules.inventory.models import Product
-from app.modules.itc import bills
+from app.modules.itc import bills, cost, register
 from app.modules.itc.models import ACTIVE, STOCK, SupplierBill
 
 
@@ -59,7 +59,13 @@ async def attach(session: AsyncSession, product: Product, body: bills.GstBillIn,
     b = await bills.save(session, STOCK, None, ref, await entered_on(session, product), body, actor, total=None, paid_on=None, current=current,
                          reason=reason)
     product.supplier_bill_id = b.id
+    await _share_again(session, b.id, actor)
+
+
+async def _share_again(session: AsyncSession, bill_id: int, actor: int) -> None:
+    """The pieces on the bill changed: its GST that can never be claimed is shared by those on it now."""
     await session.flush()
+    await cost.regroup(session, await register.of(session, "supplier_bill_id", bill_id), actor)
 
 
 async def _tags(session: AsyncSession, bill_id: int) -> list[str]:
@@ -77,6 +83,8 @@ async def release(session: AsyncSession, product: Product, actor: int, reason: s
     if not left:
         await bills.cancel(session, b, product.tag_number, await entered_on(session, product), actor, reason)
     product.supplier_bill_id = None if left else b.id
+    if left:
+        await _share_again(session, b.id, actor)
 
 
 async def save(session: AsyncSession, product_id: int, body: StockBillIn, actor: int) -> Product:
@@ -95,6 +103,7 @@ async def save(session: AsyncSession, product_id: int, body: StockBillIn, actor:
         if now is None or now.id != shared.id:
             await release(session, product, actor, body.reason)
             product.supplier_bill_id = shared.id
+            await _share_again(session, shared.id, actor)
     elif body.gst_bill is None:
         if now is None:
             raise ValidationError("Nothing was changed.")

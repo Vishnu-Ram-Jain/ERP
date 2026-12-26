@@ -76,8 +76,10 @@ be rebuilt for a past date, open items and stock status cannot).
     earlier as our own product (ERP-DEV-077: its cost is still from its first purchase). Other bills are listed with
     their affected items and reasons, **left out of the profit and never costed at 0**, with an incomplete-profit
     warning.
-  - Gross profit = Σ (taxable value − Purchase Value) of complete-cost bills; margin = gross profit / their net sales.
-  - Net profit = gross profit − active expenses dated in the period (by category).
+  - Gross profit = Σ (taxable value − Purchase Value − GST in cost) of complete-cost bills; margin = gross profit / their net sales.
+  - Net profit = gross profit − GST not recoverable − active expenses dated in the period (by category) − gifts given − scheme
+    costs. Expenses are without the GST that can still be claimed (GST Phase 2, [GST_MODULE.md §7.4](GST_MODULE.md)); a list shows
+    every amount of GST in the figures.
   - Exchange (old silver and own products) reduces what the customer pays, not the sales; the silver is stock under
     the approved stock rules. Own-product take-backs in the period are disclosed (count and value), not income or loss.
   - Out of scope (stated on the page): a money value for melting loss, stock valuation adjustments, opening / closing

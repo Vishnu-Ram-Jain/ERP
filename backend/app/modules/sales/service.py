@@ -349,7 +349,7 @@ async def sellable(session: AsyncSession, tag: str, user: User) -> SellablePiece
         purchase_wastage=Decimal(p.wastage or 0), purchase_wastage_type=p.wastage_type or "%",
         sale_mc=Decimal(p.sale_mc or 0), mc_type=p.sale_mc_type or "/gm", sale_price=p.sale_price,
         pricing=pricing.FIXED if fixed else pricing.CALCULATED,
-        purchase_value=p.purchase_value if cost else None, cost_visible=cost)
+        purchase_value=p.purchase_value if cost else None, gst_cost=p.gst_cost if cost else None, cost_visible=cost)
 
 
 async def branch_id(session: AsyncSession) -> int:
@@ -827,11 +827,12 @@ async def _create(session: AsyncSession, body: SaleCreate, actor: User, key: str
     markups: list[Decimal | None] = []
     for ln, (p, lp, code), disc in zip(body.lines, priced, discounts):
         line_value = lp.sale_value - disc
-        m, pct = pricing.markup(line_value, p.purchase_value)
+        m, pct = pricing.markup(line_value, p.purchase_value, p.gst_cost)
         markups.append(m)
         lines_out.append((ln, p, lp, code, disc, line_value, m, pct))
     known = all(m is not None for m in markups)
     pv_total = money(sum((Decimal(p.purchase_value) for _, p, *_ in lines_out), _ZERO)) if known else None
+    gst_cost = money(sum((Decimal(p.gst_cost) for _, p, *_ in lines_out), _ZERO))
     # Line values already carry their share of a bill discount: it is not deducted again.
     bill_markup = money(sum(markups, _ZERO) - (_ZERO if allocated else t.bill_discount)) if known else None
     if repair:
@@ -852,7 +853,7 @@ async def _create(session: AsyncSession, body: SaleCreate, actor: User, key: str
         final_amount=body.final_amount if mode == D_FINAL else None, line_discount=t.line_discount,
         bill_discount=t.bill_discount, taxable_value=t.taxable, cgst=t.cgst, sgst=t.sgst, igst=t.igst,
         bill_total=t.bill_total, exchange_value=t.exchange_value, net_payable=t.net_payable,
-        exchange_excess=t.exchange_excess, purchase_value=pv_total, markup=bill_markup,
+        exchange_excess=t.exchange_excess, purchase_value=pv_total, gst_cost=gst_cost, markup=bill_markup,
         amount_paid=paid, credit_used=credit, amount_due=status.amount_due, payment_status=status.payment_status,
         due_date=due_date, excess_settlement=excess_settlement, excess_payout_mode=payout_mode,
         delivery_status="delivered" if repair else pricing.delivery_status(delivered), status=ACTIVE,
@@ -896,7 +897,8 @@ async def _create(session: AsyncSession, body: SaleCreate, actor: User, key: str
             discount_input=(disc if waived and use.waiver_of(n - 1) > 0 else
                             (money(ln.discount_value) if ln.discount_type == pricing.AMOUNT else ln.discount_value)
                             if mode == D_LINE else None),
-            discount_amount=disc, line_value=line_value, purchase_value=p.purchase_value, markup=m, markup_pct=pct,
+            discount_amount=disc, line_value=line_value, purchase_value=p.purchase_value, gst_cost=p.gst_cost, markup=m,
+            markup_pct=pct,
             delivered=ln.delivered, delivered_at=now if ln.delivered else None,
             delivered_by=actor.id if ln.delivered else None))
     taken_back: list[OldSilverItem] = []
@@ -933,7 +935,7 @@ async def _create(session: AsyncSession, body: SaleCreate, actor: User, key: str
     for p, *_ in priced:
         res = await session.execute(
             update(Product).where(Product.id == p.id, Product.status == inventory.STATUS_IN_STOCK,
-                                  Product.is_deleted.is_(False))
+                                  Product.gst_cost == p.gst_cost, Product.is_deleted.is_(False))
             .values(status=STATUS_SOLD, updated_by=actor.id).execution_options(synchronize_session=False))
         if res.rowcount != 1:
             raise ConflictError(f"{p.tag_number} is no longer in stock. Nothing was saved.")
@@ -1022,7 +1024,7 @@ async def events_of(session: AsyncSession, sale_id: int) -> list[SaleEvent]:
 def _line_out(item: SaleItem, cost: bool) -> SaleLineOut:
     out = SaleLineOut.model_validate(item)
     if not cost:
-        out = out.model_copy(update={"purchase_value": None, "markup": None, "markup_pct": None})
+        out = out.model_copy(update={"purchase_value": None, "gst_cost": None, "markup": None, "markup_pct": None})
     return out
 
 
@@ -1048,7 +1050,8 @@ async def detail(session: AsyncSession, sale_id: int, user: User) -> SaleDetail:
         order_no=(await order_nos(session, [s.order_id])).get(s.order_id, ""),
         repair_summary=await repair_summary(session, s),
         cancelled_by_name=names.get(s.cancelled_by, ""), created_by_name=names.get(s.created_by, ""),
-        purchase_value=s.purchase_value if cost else None, markup=s.markup if cost else None, cost_visible=cost,
+        purchase_value=s.purchase_value if cost else None, gst_cost=s.gst_cost if cost else None, markup=s.markup if cost else None,
+        cost_visible=cost,
         items=[_line_out(i, cost) for i in s.items],
         exchange=[ExchangeOut.model_validate(x) for x in s.old_silver],
         dealer_settlements=await dealer_settlements_of(session, s.id) if s.party_type == DEALER else [],
@@ -1156,7 +1159,7 @@ def _list_sorts(cost: bool) -> dict:
     return {
         "items": case((Sale.status == ACTIVE, items(SaleItem.is_active.is_(True))), else_=items()),
         "created_by_name": user_name_of(Sale.created_by),
-        **({} if cost else {"purchase_value": None, "markup": None}),
+        **({} if cost else {"purchase_value": None, "gst_cost": None, "markup": None}),
     }
 
 
@@ -1191,7 +1194,8 @@ async def list_sales(session: AsyncSession, params: ListParams, panel: SaleFilte
         dealer_settled=s.dealer_settled, due_date=s.due_date, payment_status=s.payment_status, delivery_status=s.delivery_status, status=s.status,
         created_by_name=names.get(s.created_by, ""), created_at=s.created_at, employee_name=s.employee_name or "",
         order_id=s.order_id, order_no=numbers.get(s.order_id, ""), order_advance=s.order_advance,
-        repair_charge=s.repair_charge, purchase_value=s.purchase_value if cost else None, markup=s.markup if cost else None) for s in sales]
+        repair_charge=s.repair_charge, purchase_value=s.purchase_value if cost else None, gst_cost=s.gst_cost if cost else None,
+        markup=s.markup if cost else None) for s in sales]
     matching = stmt.with_only_columns(Sale.id).order_by(None)
     agg = (await session.execute(select(
         func.count(), func.coalesce(func.sum(Sale.bill_total), 0), func.coalesce(func.sum(Sale.exchange_value), 0),

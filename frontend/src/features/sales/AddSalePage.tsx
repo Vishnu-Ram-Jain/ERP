@@ -34,6 +34,7 @@ import {
 } from "./saleRules";
 import { customerBalanceText } from "./CustomerSalesTabs";
 import { fmtMoney } from "./SalesListPage";
+import { GstInCost } from "./GstInCost";
 
 const L = ({ children }: { children: React.ReactNode }) => <div style={{ fontSize: 12, color: "#64748b", marginBottom: 4 }}>{children}</div>;
 const rs = (p: number) => `₹${fmtMoney(formatPaise(p))}`;
@@ -53,7 +54,7 @@ const EMPTY_EX: ExRow = { category_id: null, subcategory_id: null, gross_wt: "",
 const orderPiece = (l: DeliveryLine): SellablePiece => ({
   product_id: l.product_id, tag_number: l.tag_number, item_name: l.item_name, category_name: l.category_name, subcategory_name: l.subcategory_name,
   hsn_code: l.hsn_code, transaction_type: l.transaction_type, purity: null, purity_label: l.purity_label, gross_wt: l.gross_wt, net_wt: l.net_wt,
-  purchase_value: l.purchase_value, cost_visible: false,
+  purchase_value: l.purchase_value, gst_cost: l.gst_cost, cost_visible: false,
 } as unknown as SellablePiece);
 
 /** /sales/add: a new bill; with ?order=<id>, the delivery of a Product Order (its pieces only, a final price for
@@ -440,11 +441,11 @@ export function AddSalePage() {
     }] : []),
     ...(costVisible ? [{
       title: <Tooltip title="The piece's Purchase Value (acquisition cost)">Purchase Value</Tooltip>, align: "right" as const,
-      render: (_v: unknown, l: Line) => (l.piece.purchase_value != null ? fmtMoney(l.piece.purchase_value) : <span style={{ color: "#94a3b8" }}>Not Available</span>),
+      render: (_v: unknown, l: Line) => (l.piece.purchase_value != null ? <>{fmtMoney(l.piece.purchase_value)}<GstInCost value={l.piece.gst_cost} /></> : <span style={{ color: "#94a3b8" }}>Not Available</span>),
     }, {
       title: "Markup", align: "right" as const,
       render: (_v: unknown, l: Line, i: number) => {
-        const m = markup(values[i] - lineOff(i), l.piece.purchase_value);
+        const m = markup(values[i] - lineOff(i), l.piece.purchase_value, l.piece.gst_cost);
         return m ? <span style={{ color: m.amount < 0 ? "#dc2626" : undefined }}>{fmtMoney(formatPaise(m.amount))} ({(m.pct / 100).toFixed(2)}%)</span> : <span style={{ color: "#94a3b8" }}>Not Available</span>;
       },
     }] : []),
@@ -464,9 +465,9 @@ export function AddSalePage() {
       <Input style={{ width: 130 }} prefix="₹" inputMode="decimal" aria-label={`Final price of ${l.piece.tag_number}`} value={prices[l.piece.product_id] ?? ""}
         onChange={(e) => setPrices((x) => ({ ...x, [l.piece.product_id]: e.target.value }))} />) },
     { title: "Taxable value", align: "right" as const, render: (_v: unknown, _l: Line, i: number) => (ot?.ok ? fmtMoney(formatPaise(ot.lines[i])) : "—") },
-    ...(order?.cost_visible ? [{ title: "Purchase Value", align: "right" as const, render: (_v: unknown, l: Line) => (l.piece.purchase_value != null ? fmtMoney(l.piece.purchase_value) : "Not Available") }, {
+    ...(order?.cost_visible ? [{ title: "Purchase Value", align: "right" as const, render: (_v: unknown, l: Line) => (l.piece.purchase_value != null ? <>{fmtMoney(l.piece.purchase_value)}<GstInCost value={l.piece.gst_cost} /></> : "Not Available") }, {
       title: "Markup", align: "right" as const, render: (_v: unknown, l: Line, i: number) => {
-        const m = ot?.ok ? markup(ot.lines[i], l.piece.purchase_value) : null;
+        const m = ot?.ok ? markup(ot.lines[i], l.piece.purchase_value, l.piece.gst_cost) : null;
         return m ? <span style={{ color: m.amount < 0 ? "#dc2626" : undefined }}>{fmtMoney(formatPaise(m.amount))} ({(m.pct / 100).toFixed(2)}%)</span> : "—";
       } }] : []),
   ];

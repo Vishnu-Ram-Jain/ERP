@@ -509,7 +509,7 @@ async def _with_names(session: AsyncSession, values: dict | None) -> dict | None
 
 # The request fingerprint of a Non-Tag Entry from Add Sale is a hash of the form, Purchase Value included: a
 # guessable figure could be found from it, so it is left out too.
-_COST_KEYS = {"purchase_value", "purchase_values", "request_hash"}
+_COST_KEYS = {"purchase_value", "purchase_values", "gst_cost", "request_hash"}
 # A Piece item (owner 2026-12-24): its Purchase Piece Price, and the Total Amount that equals it when tagged.
 _PIECE_COST_KEYS = {"pcs_rate", "total_amount"}
 

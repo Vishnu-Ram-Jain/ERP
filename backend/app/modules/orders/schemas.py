@@ -376,6 +376,7 @@ class DeliveryLine(BaseModel):
     sale_price: Decimal | None
     estimate: Decimal                   # the item's estimate shared per piece (reference only)
     purchase_value: Decimal | None = None
+    gst_cost: Decimal | None = None
 
 
 class DeliveryContext(BaseModel):

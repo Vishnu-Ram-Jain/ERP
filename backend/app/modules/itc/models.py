@@ -425,3 +425,42 @@ LEDGER_REFUSED: tuple[tuple[str, str, str | None, str], ...] = (
 )
 LEDGER_NO_DELETE = ("gst_credit_ledger_entries",)
 protect((GstCreditLedgerEntry,), LEDGER_REFUSED, (), LEDGER_NO_DELETE)
+
+
+# GstCostEntry.place: where GST that can never be claimed was recognised as a cost
+AT_PIECE, AT_LINE, AT_SOLD, AT_GIFT, AT_EXPENSE, AT_METAL, AT_OTHER = "piece", "line", "sold", "gift", "expense", "metal", "other"
+PLACES = (AT_PIECE, AT_LINE, AT_SOLD, AT_GIFT, AT_EXPENSE, AT_METAL, AT_OTHER)
+
+
+class GstCostEntry(PKMixin, Created, Base):
+    """GST that can never be claimed, where it became a cost (GST Phase 2, section 7; ``cost.py`` is the only writer). The
+    entries of a document add up to its blocked and permanently reversed GST; those at a piece to ``products.gst_cost``."""
+
+    __tablename__ = "gst_cost_entries"
+    __table_args__ = (
+        CheckConstraint(_in("place", PLACES), name="place_valid"),
+        CheckConstraint("(place IN ('piece', 'sold', 'gift')) = (product_id IS NOT NULL) AND (place = 'gift') = (gift_id IS NOT NULL) "
+                        "AND (place = 'line') = (purchase_item_id IS NOT NULL) AND (place = 'expense') = (expense_id IS NOT NULL)",
+                        name="place_given"),
+        CheckConstraint("amount <> 0", name="amount_not_zero"),
+        Index("ix_gst_cost_entries_document_id", "document_id"),
+        Index("ix_gst_cost_entries_product_id", "product_id"),
+        Index("ix_gst_cost_entries_entry_date", "entry_date"),
+    )
+
+    document_id: Mapped[int] = mapped_column(ForeignKey("itc_documents.id"), nullable=False)
+    itc_entry_id: Mapped[int | None] = mapped_column(ForeignKey("itc_entries.id"), nullable=True)     # None: only the place changed
+    place: Mapped[str] = mapped_column(String(8), nullable=False)
+    product_id: Mapped[int | None] = mapped_column(ForeignKey("products.id"), nullable=True)
+    purchase_item_id: Mapped[int | None] = mapped_column(ForeignKey("purchase_items.id"), nullable=True)
+    gift_id: Mapped[int | None] = mapped_column(ForeignKey("scheme_gift_issues.id"), nullable=True)
+    expense_id: Mapped[int | None] = mapped_column(ForeignKey("expenses.id"), nullable=True)
+    entry_date: Mapped[dt.date] = mapped_column(Date, nullable=False)
+    amount: Mapped[Decimal] = mapped_column(_MONEY, nullable=False)                      # + a cost, - taken back
+
+
+COST_REFUSED: tuple[tuple[str, str, str | None, str], ...] = (
+    ("gst_cost_entries", "no_update", None, "An entry of GST in cost cannot be changed: add a new one"),
+)
+COST_NO_DELETE = ("gst_cost_entries",)
+protect((GstCostEntry,), COST_REFUSED, (), COST_NO_DELETE)

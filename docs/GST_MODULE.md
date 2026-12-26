@@ -247,3 +247,26 @@ date, and no earlier purchase, expense or return gets a credit record.
   comes, is matched and lowers nothing again. A note number is used once per dealer and financial year.
 - **Notes recorded under Phase 1B** moved no balance. They stay marked "Not on the balance" until a person takes the GST off.
 - **Not covered**: invoices inside an opening balance of the old ERP cannot be followed one by one.
+
+### 7.4 Batch 3: GST in cost and in the Profit & Loss (migration `a9e4c2f7d5b1`)
+
+| Part | Where |
+|---|---|
+| One record for each part of GST that became a cost: where it lies, and on which day | `itc/cost.py`, table `gst_cost_entries` |
+| Sharing over purchase lines and pieces, exact to the paisa (the weight rule of the Purchase Value) | `itc/cost.py`, `inventory/costing.py` |
+| A piece given away: its GST is blocked or given back | `itc/gifts.py`, called by `schemes/gifts.py` |
+| Profit & Loss lines and the list behind them | `reports/gst_costs.py`, `reports/service.py` |
+
+- **The Purchase Value never changes.** GST that can never be claimed is a separate amount, `gst_cost`, on the piece; a bill and a
+  gift save it when the piece leaves. Dealer balances and saved bills are not touched.
+- **Each rupee once.** For every credit record: Σ its cost entries = its blocked + permanently reversed GST. GST given back for a
+  time (180 days, a supplier who did not file) is never a cost.
+- **Where it goes**: a piece in stock carries its share; goods not tagged yet keep it on the purchase line until they are tagged; for
+  a piece already sold, and for silver received, it is "GST not recoverable" on the day it becomes known; a gift's share is in Gifts
+  Given; an expense's in its own category. The dealer's credit note takes the share of the returned pieces away.
+- **Claimable after all**: taken off what was already a cost of a month first, then off the pieces. When the bill of a sold piece saved
+  the amount, the bill stays and "GST not recoverable" shows a minus.
+- **A gift that comes back** before its return is recorded: nothing happened. After it: the reversal stays and the GST lies on the piece.
+- **Markup** = line value − (Purchase Value + GST in cost). Seen only with `sale:view_cost`.
+- **Expenses** in the Profit & Loss leave out GST that can still be claimed. The Day Book and the Expense Report show the full payment.
+- Not in stock reports: the stock value stays the Purchase Value. Shop Metal Stock keeps grams only.

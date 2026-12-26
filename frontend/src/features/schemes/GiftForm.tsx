@@ -8,6 +8,7 @@ import { api, errorMessage } from "@/core/api";
 import { useAuth } from "@/core/auth";
 import { useEmployeeOptions } from "@/features/employees/api";
 import { newIdempotencyKey } from "@/features/inventory/api";
+import { GstInCost } from "@/features/sales/GstInCost";
 import { fmtDate, fmtMoney } from "@/features/sales/SalesListPage";
 
 const L = ({ children }: { children: React.ReactNode }) => <div style={{ fontSize: 12, color: "#64748b", marginBottom: 4 }}>{children}</div>;
@@ -56,7 +57,7 @@ export function GiftForm({ title, busy, onSave, onClose }: { title: string; busy
 
 interface SaleGift {
   id: number; item: string; quantity: number; issue_date: string; hsn_code: string; recipient_name: string; employee_name: string;
-  remarks: string; status: "issued" | "cancelled"; cancel_reason: string; tagged: boolean; unit_cost: string | null;
+  remarks: string; status: "issued" | "cancelled"; cancel_reason: string; tagged: boolean; unit_cost: string | null; gst_cost: string | null;
 }
 
 /** The gifts given with a bill. They are never on the invoice. */
@@ -94,7 +95,8 @@ export function SaleGiftsCard({ saleId, active }: { saleId: number; active: bool
           { title: "Gift", render: (_v, g) => <div>{g.quantity} × {g.item}{g.remarks ? <div style={{ fontSize: 12, color: "#64748b" }}>{g.remarks}</div> : null}</div> },
           { title: "Date", render: (_v, g) => fmtDate(g.issue_date) },
           { title: "Given by", render: (_v, g) => g.employee_name || "—" },
-          ...(can("sale:view_cost") ? [{ title: "Cost", align: "right" as const, render: (_v: unknown, g: SaleGift) => (g.unit_cost == null ? "Not known" : fmtMoney(Number(g.unit_cost) * g.quantity)) }] : []),
+          ...(can("sale:view_cost") ? [{ title: "Cost", align: "right" as const, render: (_v: unknown, g: SaleGift) => g.unit_cost == null ? "Not known"
+            : <>{fmtMoney(Number(g.unit_cost) * g.quantity)}<GstInCost value={g.gst_cost} /></> }] : []),
           { title: "", render: (_v, g) => (g.status === "cancelled" ? <Tag title={g.cancel_reason}>Cancelled</Tag>
             : can("scheme_gift:cancel") && <Button size="small" type="link" danger onClick={() => setOpen(g)}>Cancel</Button>) },
         ]} />)}

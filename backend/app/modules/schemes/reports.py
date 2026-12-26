@@ -323,6 +323,7 @@ async def gifts(session: AsyncSession, date_from: dt.date, date_to: dt.date, par
                      bill_no=bill or "", customer_name=c.customer_name if c else party or "",
                      scheme_name=c.scheme_name if c else "", item=gi.item, hsn_code=gi.hsn_code or "",
                      tagged=gi.product_id is not None, unit_cost=gi.unit_cost if can_cost else None,
+                     gst_cost=gi.gst_cost if can_cost else None,
                      gst_amount=gi.gst_amount if can_cost else None, quantity=gi.quantity,
                      employee_name=gi.employee_name or "", remarks=gi.remarks or "", status=gi.status)
              for gi, c, bill, party in rows]

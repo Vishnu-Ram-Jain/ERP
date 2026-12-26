@@ -24,6 +24,7 @@ import { MONEY_MODES, PAYOUT_MODES, belowCost, defaultDueDate, dueDateProblem, e
 import { useDebouncedValue } from "@/core/useDebouncedValue";
 import { DeliveryTag, fmtDate, fmtMoney, PaymentTag, StatusTag } from "./SalesListPage";
 import { CollectPaymentModal, DeliverModal, printCollectionReceipt } from "./CollectPaymentModal";
+import { GstInCost } from "./GstInCost";
 
 const PAY_KIND: Record<string, [string, string]> = {
   payment: ["Payment", "green"], refund: ["Refund", "orange"],
@@ -156,7 +157,7 @@ export function SaleViewPage() {
             { title: s.order_id ? "Amount (taxable)" : "Amount", align: "right", render: (_v, l) => fmtMoney(l.line_value) },
             ...(s.order_id ? [{ title: "Final price (incl. GST)", align: "right" as const, render: (_v: unknown, l: SaleLine) => fmtMoney(l.order_price) }] : []),
             ...(s.cost_visible ? [
-              { title: "Purchase Value", align: "right" as const, render: (_v: unknown, l: SaleLine) => (l.purchase_value == null ? "Not Available" : fmtMoney(l.purchase_value)) },
+              { title: "Purchase Value", align: "right" as const, render: (_v: unknown, l: SaleLine) => (l.purchase_value == null ? "Not Available" : <>{fmtMoney(l.purchase_value)}<GstInCost value={l.gst_cost} /></>) },
               { title: "Markup", align: "right" as const, render: (_v: unknown, l: SaleLine) => (l.markup == null ? "Not Available" : `${fmtMoney(l.markup)} (${l.markup_pct}%)`) },
             ] : []),
             { title: "Delivered", render: (_v, l) => (!cancelled && !l.is_active ? <Tag color="default">Removed (back in stock)</Tag> : l.delivered ? <Tag color="green">Yes {l.delivered_at ? fmtDate(l.delivered_at) : ""}</Tag> : <Tag>No</Tag>) },
@@ -252,7 +253,7 @@ export function SaleViewPage() {
               {Number(s.dealer_settled) > 0 && <Descriptions.Item label="Settled by Dealer Transactions">₹{fmtMoney(s.dealer_settled)}</Descriptions.Item>}
               <Descriptions.Item label={<b>Due</b>}><b>₹{fmtMoney(s.amount_due)}</b></Descriptions.Item>
               {s.due_date && <Descriptions.Item label="Due Date">{fmtDate(s.due_date)}</Descriptions.Item>}
-              {s.cost_visible && <Descriptions.Item label="Purchase Value">{s.purchase_value == null ? "Not Available" : `₹${fmtMoney(s.purchase_value)}`}</Descriptions.Item>}
+              {s.cost_visible && <Descriptions.Item label="Purchase Value">{s.purchase_value == null ? "Not Available" : <>₹{fmtMoney(s.purchase_value)}<GstInCost value={s.gst_cost} /></>}</Descriptions.Item>}
               {s.cost_visible && <Descriptions.Item label="Markup">{s.markup == null ? "Not Available (a piece's cost is unknown)" : `₹${fmtMoney(s.markup)}`}</Descriptions.Item>}
             </Descriptions>
           </Card>

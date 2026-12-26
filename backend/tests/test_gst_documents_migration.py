@@ -17,6 +17,7 @@ DEALERS = "e9b5c2d7f4a6"
 RETURNS = "f1a6d3c8e5b7"
 CREDIT = "b7d2f4a9c6e1"                                                   # GST Phase 2
 DEALER_CREDIT = "d3f8b1c6a4e2"
+COST = "a9e4c2f7d5b1"
 # (revision, table, a record entered since the release, how the refusal names it)
 REFUSED_DOWNGRADES = [
     (DOCUMENTS, "gst_options", "INSERT INTO gst_options (option_key, value, valid_from, reason) VALUES "
@@ -51,7 +52,9 @@ _DEALER_RECORDS = [
      "received_on, taxable, cgst, sgst, igst) VALUES ('DN', 1, '2728', 1, 'DN/1', '2027-04-05', '2027-04-05', 10, 0, 0, 0)", "1 dealer note(s) for a changed price"),
 ]
 # (revision, the one before it, table, record, how the refusal names it)
-CREDIT_RECORDS = [(CREDIT, RETURNS, *r) for r in _CREDIT_RECORDS] + [(DEALER_CREDIT, CREDIT, *r) for r in _DEALER_RECORDS]
+CREDIT_RECORDS = [(CREDIT, RETURNS, *r) for r in _CREDIT_RECORDS] + [(DEALER_CREDIT, CREDIT, *r) for r in _DEALER_RECORDS] + [
+    (COST, DEALER_CREDIT, "gst_cost_entries", "INSERT INTO gst_cost_entries (document_id, place, entry_date, amount, created_by) "
+     "VALUES (1, 'other', '2027-05-20', 30, 1)", "1 entr(ies) of GST in cost")]
 
 
 def migration(revision: str):
@@ -173,7 +176,8 @@ def _refused(shop, target, text):
     (DEALERS, "gst.dealer_models", ("REFUSED_UPDATES", "LOOKUPS", "NO_DELETE")),
     (RETURNS, "gst.return_models", ("REFUSED_UPDATES", "LOOKUPS", "NO_DELETE")),
     (CREDIT, "itc.models", ("REFUSED_UPDATES", "LOOKUPS", "NO_DELETE")),
-    (DEALER_CREDIT, "itc.models", ("LEDGER_REFUSED", "", "LEDGER_NO_DELETE"))])
+    (DEALER_CREDIT, "itc.models", ("LEDGER_REFUSED", "", "LEDGER_NO_DELETE")),
+    (COST, "itc.models", ("COST_REFUSED", "", "COST_NO_DELETE"))])
 def test_the_migrations_own_triggers_are_the_models(revision, module, names):
     from app.modules.gst import triggers
     models = importlib.import_module(f"app.modules.{module}")

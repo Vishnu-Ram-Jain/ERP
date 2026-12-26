@@ -32,6 +32,7 @@ from app.modules.dealers.models import Dealer
 from app.modules.gst import imports as gst_imports
 from app.modules.gst import metal as metal_gst
 from app.modules.gst import self_invoice
+from app.modules.itc import cost as gst_cost
 from app.modules.itc import register as itc_register
 from app.modules.purchase_returns import service as pr_service
 from app.modules.purchases import gst_snapshot, lifecycle, pricing, receipts, silver
@@ -841,7 +842,7 @@ async def amend_purchase(
     entries = await ledger.sync_purchase(session, purchase, operation=ledger.OP_AMEND,
                                          actor=actor_user_id, amendment_no=amendment_no)
     await silver.write(session, purchase, given, actor_user_id, reason=reason)
-    await itc_register.sync_purchase(session, purchase, actor_user_id, reason=reason)
+    await gst_cost.regroup(session, await itc_register.sync_purchase(session, purchase, actor_user_id, reason=reason), actor_user_id)
     await self_invoice.sync(session, purchase, actor_user_id, reason=reason)
     await record_audit(
         session, actor_user_id=actor_user_id, action="amend",

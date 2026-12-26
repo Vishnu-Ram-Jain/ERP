@@ -331,10 +331,10 @@ async def test_giving_up_a_part_that_was_given_back(client, h, clock):
 async def test_blocking_what_is_not_claimed_yet_and_taking_it_back(client, h, clock):
     e, d = await claimed(client, h, clock, "B-1")
     d = await act(client, h, d, "block", cause="blocked_by_law", reason="Food for the staff", amount={"cgst": "30", "sgst": "30"})
-    assert states(d) == {"pending": "120.00", "blocked": "60.00"}                    # the confirmation is asked for again
+    assert states(d) == {"claimed": "120.00", "blocked": "60.00"}                    # the rest stays confirmed
     await act(client, h, d, "unblock", 409, reason="Not food after all", amount={"cgst": "40", "sgst": "30"})
     d = await act(client, h, d, "unblock", reason="Not food after all")
-    assert states(d) == {"pending": "180.00"}
+    assert states(d) == {"claimed": "120.00", "pending": "60.00"}
     assert D((await confirm(client, h, d))["states"]["claimed"]["total"]) == 180
 
 

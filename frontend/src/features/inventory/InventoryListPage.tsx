@@ -158,7 +158,9 @@ export function InventoryListPage() {
     // Internal cost: only for sale:view_cost (the server sends null to everyone else).
     ...(can("sale:view_cost") ? [{ key: "purchase_value", title: "Purchase Value", align: "right" as const,
       render: (r: Product) => (r.purchase_value == null ? purchaseValueText(null) : inr(r.purchase_value)),
-      exportValue: (r: Product) => r.purchase_value ?? purchaseValueText(null), excel: { kind: "money" as const } }] : []),
+      exportValue: (r: Product) => r.purchase_value ?? purchaseValueText(null), excel: { kind: "money" as const } },
+    { key: "gst_cost", title: "GST in cost", align: "right" as const, defaultHidden: true, render: (r: Product) => inr(r.gst_cost ?? "0"),
+      exportValue: (r: Product) => r.gst_cost ?? "", excel: { kind: "money" as const } }] : []),
     { key: "dealer", title: "Dealer", render: (r) => dealerLabel(r) || "—", exportValue: (r) => dealerLabel(r) },
     {
       // INV-015: Piece "₹X / piece"; gm and legacy "₹X / g (pure)" (the line's Rate/Grm);

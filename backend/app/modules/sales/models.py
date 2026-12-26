@@ -169,6 +169,7 @@ class Sale(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, Base):
     exchange_excess: Mapped[Decimal] = mapped_column(_MONEY, nullable=False, default=_ZERO)
     # Cost (internal; sale:view_cost only). NULL when any line's cost is unknown.
     purchase_value: Mapped[Decimal | None] = mapped_column(_MONEY, nullable=True)
+    gst_cost: Mapped[Decimal] = mapped_column(_MONEY, nullable=False, default=_ZERO, server_default="0")    # GST in cost, as saved
     markup: Mapped[Decimal | None] = mapped_column(_MONEY, nullable=True)
     # Payment position of this bill (kept per bill; the ledger is not needed to know it).
     amount_paid: Mapped[Decimal] = mapped_column(_MONEY, nullable=False, default=_ZERO)   # actual money
@@ -279,6 +280,7 @@ class SaleItem(PKMixin, Base):
     order_price: Mapped[Decimal | None] = mapped_column(_MONEY, nullable=True)
     # Cost (internal)
     purchase_value: Mapped[Decimal | None] = mapped_column(_MONEY, nullable=True)
+    gst_cost: Mapped[Decimal] = mapped_column(_MONEY, nullable=False, default=_ZERO, server_default="0")    # GST in cost, as saved
     markup: Mapped[Decimal | None] = mapped_column(_MONEY, nullable=True)
     markup_pct: Mapped[Decimal | None] = mapped_column(Numeric(9, 2), nullable=True)
     # Delivery
