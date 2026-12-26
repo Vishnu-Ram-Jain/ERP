@@ -59,7 +59,7 @@ export const DOC_STATUS: Record<string, { label: string; color: string }> = {
   cancelled: { label: "Cancelled", color: "red" },
 };
 
-export const OPTIONS: { key: string; label: string; kind: "switch" | "amount" | "code" | "case"; help: string }[] = [
+export const OPTIONS: { key: string; label: string; kind: "switch" | "amount" | "code" | "case" | "percent" | "confirmed"; help: string; choices?: { value: string; label: string }[]; by?: string }[] = [
   { key: "register", label: "GST register", kind: "switch", help: "From its start date every bill makes its tax invoice, notes and vouchers, and earlier months can no longer be changed." },
   { key: "metal_two_supply", label: "Silver to and from dealers as two sales", kind: "switch", help: "Silver given to a dealer against a purchase makes a tax invoice, and its GST is added to the dealer's balance." },
   { key: "metal_invoice_hsn", label: "Code of Metal Invoices", kind: "code", help: "The HSN code used for silver given to dealers: 7106 for bars and refined silver, 7112 for scrap." },
@@ -70,10 +70,19 @@ export const OPTIONS: { key: string; label: string; kind: "switch" | "amount" | 
   { key: "rcm_advocate", label: "Reverse charge: advocate's fee", kind: "case", help: "Off until the accountant has given the service code and the rate." },
   { key: "rcm_security", label: "Reverse charge: security guards", kind: "case", help: "Off until the accountant has given the service code and the rate." },
   { key: "match_tolerance", label: "GSTR-2B: small differences allowed", kind: "amount", help: "Amounts of an invoice still match when they differ by no more than this, for rounding. Without a setting: ₹1." },
+  { key: "interest_method", label: "Interest when credit is given back after 180 days", kind: "confirmed", by: "GST consultant",
+    help: "The ERP works out both methods side by side. A return with such interest waits until the GST consultant has confirmed one of them.",
+    choices: [{ value: "a", label: "Method A: on the whole amount, from the claim" }, { value: "b", label: "Method B: on the part really used, from its use" }] },
+  { key: "reversal_interest", label: "Interest rate for credit given back", kind: "percent", help: "Yearly rate. Without a setting: 18%." },
+  { key: "note_table", label: "GSTR-3B table for a dealer's credit note entered by hand", kind: "confirmed", by: "accountant",
+    help: "Only for a note that the GSTR-2B of the month does not show yet. Such a return waits until the accountant has confirmed the table.",
+    choices: [{ value: "4a5", label: "4(A)(5): lower the credit itself" }, { value: "4b1", label: "4(B)(1): given back for good" }, { value: "4b2", label: "4(B)(2): given back, may come again" }] },
   { key: "job_work", label: "Job work", kind: "switch", help: "Not built yet: it stays off." },
 ];
 export const optionText = (key: string, value: string) =>
-  (value === "on" ? "On" : value === "off" ? "Off" : key === "cash_limit" ? `₹${Number(value).toLocaleString("en-IN")} a day` : key === "match_tolerance" ? `₹${Number(value)}`
+  (OPTIONS.find((o) => o.key === key)?.choices?.find((c) => c.value === value)?.label ?? optionValue(key, value));
+const optionValue = (key: string, value: string) =>
+  (key === "reversal_interest" ? `${Number(value)}% a year` : value === "on" ? "On" : value === "off" ? "Off" : key === "cash_limit" ? `₹${Number(value).toLocaleString("en-IN")} a day` : key === "match_tolerance" ? `₹${Number(value)}`
     : value.includes("@") ? `On: code ${value.split("@")[0]}, ${Number(value.split("@")[1])}%` : value);
 /** A reverse charge case as it is saved: "997212@18". Null when the code or the rate is not usable. */
 export const caseValue = (code: string, rate: string | number | null | undefined): string | null =>

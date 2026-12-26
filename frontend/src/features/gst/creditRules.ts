@@ -184,3 +184,24 @@ export function billForm(s: GstBill & { version?: number }): GstBill {
 export function billServerErrors(fields: Record<string, string>): BillErrors {
   return Object.fromEntries(Object.entries(fields).filter(([k]) => k.startsWith("gst_bill.")).map(([k, v]) => [k.slice(9), v]));
 }
+
+// ------------------------------------------------------------------ the 180-day rule
+/** Where an unpaid invoice stands. */
+export const UNPAID_STATE: Record<string, TagText> = {
+  decide: { label: "To decide", color: "red", help: "Credit has to be given back, or can be claimed again." },
+  no_date: { label: "Date missing", color: "red", help: "The date of the dealer's invoice is missing, so the 180 days cannot be counted." },
+  soon: { label: "Pay soon", color: "orange", help: "Pay the dealer before the last day, or the GST of the unpaid part has to be given back." },
+  reversed: { label: "Given back", color: "purple", help: "It can be claimed again when the dealer is paid." },
+  waiting: { label: "Not claimed", color: "default", help: "180 days have passed. The GST of the unpaid part cannot be claimed until the dealer is paid." },
+};
+export const PROPOSAL: Record<string, string> = { reversal: "Give back", reclaim: "Claim again", changed: "Change the plan to" };
+
+/** "in 12 days", "today", "5 days ago". */
+export const daysText = (n: number | null) => (n == null ? "" : n === 0 ? "today" : n > 0 ? `in ${n} day${n === 1 ? "" : "s"}` : `${-n} day${n === -1 ? "" : "s"} ago`);
+/** The last day to pay: red when passed or within 7 days, orange within 30. */
+export const urgency = (n: number | null) => (n == null || n < 7 ? "#dc2626" : n < 30 ? "#ea580c" : "#64748b");
+/** The financial years for the yearly check of the suppliers' returns: this one and the three before. */
+export function filingYears(today: string): string[] {
+  const y = Number(today.slice(0, 4)) - (Number(today.slice(5, 7)) >= 4 ? 0 : 1);
+  return [0, 1, 2, 3].map((i) => `${y - i}-${String((y - i + 1) % 100).padStart(2, "0")}`);
+}

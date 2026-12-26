@@ -9,8 +9,10 @@
  * * Rate R (Rs per ledger gram): metal settled with money costs round2(g x R); value settled
  *   with metal costs round3(Rs / R) pure. Rounding ROUND_HALF_UP, per row.
  * * Metal rows: pure = round3(gross x purity / 100).
+ * * Adjust (GST Phase 2) sets a Credit off against a Debit of the same dealer: equal amounts on both sides, no
+ *   money, no metal and no conversion; the dealer's total does not change.
  */
-export type Direction = "pay" | "receive";
+export type Direction = "pay" | "receive" | "adjust";
 
 export interface Settle {
   value_by_money: string;
@@ -74,7 +76,7 @@ export function crDr(value: string | number, metal = false): string {
 /** Whether a remaining amount can be settled in this direction. */
 export function settleable(direction: Direction, remaining: string): boolean {
   const n = Number(remaining);
-  return direction === "pay" ? n > 0 : n < 0;
+  return direction === "adjust" ? n !== 0 : direction === "pay" ? n > 0 : n < 0;
 }
 
 export function converts(s: Settle): boolean {
@@ -93,12 +95,18 @@ export function rowProblem(direction: Direction, row: OutstandingLike, s: Settle
   const value = parts[0] + parts[1];
   const metal = parts[2] + parts[3];
   const side = direction === "pay" ? "Cr" : "Dr";
+  if (direction === "adjust") {
+    if (parts[1] || parts[3]) return `${row.ref}: a set-off does not convert between money and metal.`;
+    if (value && metal && (paise(row.remaining_value) > 0) !== (mg(row.remaining_metal) > 0)) {
+      return `${row.ref}: its value and its metal are on different sides. Set them off in two transactions.`;
+    }
+  }
   for (const [amount, rem, isMetal, label] of [
     [value, paise(row.remaining_value), false, "value"], [metal, mg(row.remaining_metal), true, "metal"],
   ] as const) {
     if (!amount) continue;
     if (!rem) return `${row.ref}: there is no ${label} outstanding to settle.`;
-    if ((rem > 0) !== (direction === "pay")) {
+    if (direction !== "adjust" && (rem > 0) !== (direction === "pay")) {
       return `${row.ref}: its ${label} outstanding is ${crDr(isMetal ? formatMg(rem) : formatPaise(rem), isMetal)}; `
         + `a ${direction === "pay" ? "Pay" : "Receive"} transaction settles only ${side} balances.`;
     }
@@ -139,6 +147,40 @@ export function needed(settles: Settle[], rate: string | null | undefined): Need
     if (ok && v > 0) metal += divHalfUp(v * 1000, r);          // Rs / R, to the milligram
   }
   return { money, metal, converts: conv };
+}
+
+export interface SetOff { value: { credit: number; debit: number }; metal: { credit: number; debit: number }; equal: boolean }
+/** Both sides of an Adjust entry: paise and mg set off from what the shop owes (Credit) and what the dealer owes (Debit). */
+export function setOff(rows: OutstandingLike[], settles: Record<string, Settle>): SetOff {
+  const value = { credit: 0, debit: 0 };
+  const metal = { credit: 0, debit: 0 };
+  for (const r of rows) {
+    const s = settles[r.key];
+    if (!s) continue;
+    value[paise(r.remaining_value) > 0 ? "credit" : "debit"] += paise(s.value_by_money) || 0;
+    metal[mg(r.remaining_metal) > 0 ? "credit" : "debit"] += mg(s.metal_by_metal) || 0;
+  }
+  return { value, metal, equal: value.credit === value.debit && metal.credit === metal.debit };
+}
+
+/** The most that can be set off, oldest first on both sides. A row whose value and metal are on different sides gives
+ *  only its value: its metal needs an entry of its own. */
+export function fillSetOff(rows: OutstandingLike[]): Record<string, Settle> {
+  const out: Record<string, Settle> = {};
+  const fill = (rem: (r: OutstandingLike) => number, put: (s: Settle, n: number) => void) => {
+    const sum = (sign: number) => rows.reduce((t, r) => t + Math.max(rem(r) * sign, 0), 0);
+    const left = { 1: Math.min(sum(1), sum(-1)), [-1]: Math.min(sum(1), sum(-1)) } as Record<number, number>;
+    for (const r of rows) {
+      const n = rem(r);
+      const take = Math.min(Math.abs(n), left[Math.sign(n)] ?? 0);
+      if (!take) continue;
+      left[Math.sign(n)] -= take;
+      put((out[r.key] ??= { ...EMPTY_SETTLE }), take);
+    }
+  };
+  fill((r) => paise(r.remaining_value), (s, n) => { s.value_by_money = formatPaise(n); });
+  fill((r) => (out[r.key] && paise(r.remaining_value) * mg(r.remaining_metal) < 0 ? 0 : mg(r.remaining_metal)), (s, n) => { s.metal_by_metal = formatMg(n); });
+  return out;
 }
 
 /** Purity % a new metal row starts with (owner decision 2026-12-11): pure = gross until edited. */

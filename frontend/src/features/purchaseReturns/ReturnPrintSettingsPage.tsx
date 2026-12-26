@@ -34,7 +34,7 @@ const SAMPLE: ReturnDetail = {
   total_pcs: 2, gross_wt: "10.000", net_wt: "10.000", pure_wt: "9.250", purchase_value: "975.00", mc_total: "50.00", default_amount: "50.00",
   settle_amount: "50.00", amount_reason: "", settle_metal: "9.250", ledger_value: "-50.00", ledger_metal: "-9.250",
   applications: [{ target: "purchase", purchase_id: 1, ref: "2627ABC0001", value: "50.00", metal: "9.250" }],
-  applied_value: "50.00", applied_metal: "9.250", due_value: "0.00", due_metal: "0.000",
+  applied_value: "50.00", applied_metal: "9.250", due_value: "0.00", goods_due_value: "0.00", due_metal: "0.000",
   balance_before_value: "50.00", balance_before_metal: "9.250", balance_after_value: "0.00", balance_after_metal: "0.000",
   remark: "Sent with the courier", warnings: [], dealer_settled_value: "0.00", dealer_settled_metal: "0.000", settled_by: [],
   cancel_reason: "", cancelled_at: null, created_by_name: "", created_at: "2026-12-16T10:00:00Z", batch_return_ids: [0], history: [],

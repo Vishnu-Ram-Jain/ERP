@@ -16,7 +16,7 @@ from app.core.exceptions import ConflictError, NotFoundError, ValidationError
 from app.modules.gst import months, periods
 from app.modules.gst import service as gst
 from app.modules.gst.returns import first_day, next_month
-from app.modules.itc import engine, matching
+from app.modules.itc import engine, matching, payments, unpaid
 from app.modules.itc.amounts import NONE, Tax
 from app.modules.itc.models import (
     ACTIVE,
@@ -35,6 +35,7 @@ from app.modules.itc.models import (
     PENDING,
     PROBABLE,
     REVERSE,
+    PLANNED,
     TEMPORARY,
     Gstr2bDocument,
     Gstr2bImport,
@@ -71,6 +72,8 @@ class Facts:
     twins: int                                 # other documents or lines with the same invoice, not decided yet
     planned: Tax                               # confirmed, in a return that is not recorded yet
     shop_registered: bool = True
+    limit: Tax | None = None                   # the most that may stand as credit: the supplier's unpaid and returned part taken off
+    standing: payments.Standing | None = None
 
 
 def claim_month(f: Facts) -> str:
@@ -111,6 +114,15 @@ def checks(f: Facts, period: str) -> list[Check]:
                 "GSTR-2B says the credit is not available" + (f" (reason {f.line.reason_code})" if f.line.reason_code else ""))
         add("single", f.twins == 0, "Entered once and reported once",
             "The same invoice appears twice: decide on the other one first")
+        if f.standing is not None and f.standing.waiting.total:
+            add("returned", bool(suggested(f).total), f"{f.standing.waiting.total:,.2f} of the GST waits for the credit note of returned goods",
+                "The GST of the returned goods waits for the supplier's credit note")
+        if d.last_day_180 is not None and business_today() > d.last_day_180:
+            s = f.standing
+            open_part = bool(s and s.unpaid)
+            add("paid", bool(suggested(f).total) or not open_part,
+                f"Older than 180 days: only the paid part counts ({s.unpaid:,.2f} is unpaid)" if open_part else "The supplier is paid",
+                f"Older than 180 days and {s.unpaid if s else 0:,.2f} is unpaid: it can be claimed when the supplier is paid")
     add("time", in_time(d, period), "Within the time limit", f"The time limit was {d.claim_limit:%d-%m-%Y}" if d.claim_limit else "")
     add("not_held", not f.balance.pending_held, "Nothing holds it back", "Held back until its reason is settled")
     return out
@@ -120,6 +132,8 @@ def suggested(f: Facts) -> Tax:
     """The GST that may be confirmed: what is pending, never more than the line of the GSTR-2B has left after what this record
     and others already took from it."""
     left = f.balance.claimable
+    if f.limit is not None:
+        left = left.lower(f.limit.minus(f.balance.now[CLAIMED]).minus(f.balance.now[ELIGIBLE]).above_zero())
     if f.doc.route == REVERSE:
         return left
     return left.lower(Tax.of(f.line).minus(f.others).minus(_taken(f.balance)).above_zero()) if f.line is not None else NONE
@@ -150,6 +164,7 @@ async def facts(session: AsyncSession, docs: list[ItcDocument], entries: dict[in
     balances = {i: engine.balance(e) for i, e in entries.items()}
     twins = await _twins(session, docs, matches)
     registered = await gst.registration_on(session, business_today())
+    limits = await unpaid.limits(session, [d for d in docs if balances[d.id].claimable.total])
     out = {}
     for d in docs:
         m = matches.get(d.id)
@@ -159,7 +174,7 @@ async def facts(session: AsyncSession, docs: list[ItcDocument], entries: dict[in
             if x.gstr2b_document_id == ln.id and x.itc_document_id not in (None, d.id):
                 others = others.plus(_taken(balances[x.itc_document_id]))
         out[d.id] = Facts(d, balances[d.id], m, ln, period, others, twins.get(d.id, 0),
-                          engine.Register(session, d, entries[d.id], 0).planned_claims(), bool(registered))
+                          engine.Register(session, d, entries[d.id], 0).planned_claims(), bool(registered), *limits.get(d.id, ()))
     return out
 
 
@@ -214,7 +229,9 @@ async def _begin(session: AsyncSession, document_id: int, period: str | None, ac
     """Lock the month, then the document (with those sharing its GSTR-2B line), and read everything again."""
     d = await _document(session, document_id)
     f = (await facts(session, [d]))[d.id]
-    month = period or await engine.open_month(session, claim_month(f))
+    # Without a choice: the claim's own month, or the one of a later step that is not filed yet.
+    steps = [e.period for e in (await engine.entries_of(session, [d.id]))[d.id] if e.status == PLANNED and e.to_state == TEMPORARY]
+    month = period or await engine.open_month(session, max([claim_month(f), *steps]))
     await months.check_month(session, month)
     await engine.lock_unfiled(session, month)
     ids = {d.id}

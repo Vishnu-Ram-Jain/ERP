@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import NotFoundError
 from app.modules.gst import periods
+from app.modules.gst.document_models import CN
 from app.modules.gst.returns import first_day, last_day, next_month
 from app.modules.itc import decisions, engine, matching
 from app.modules.itc.amounts import NONE, Tax, TaxOut
@@ -171,12 +172,15 @@ def _row(f: decisions.Facts, filed: set[str]) -> RegisterRow:
         state, why = READY, ""
     else:
         state, why = WAITING, bad[0] if bad else "The GSTR-2B shows less GST"
+    if d.doc_type == CN:                       # it lowers the invoice's own credit; here it is only compared with the GSTR-2B
+        state, why = DONE, ""
     source, source_id = _source(d)
+    sign = -1 if d.doc_type == CN else 1
     claimed = b.now[CLAIMED].minus(f.planned)
     return RegisterRow(
         id=d.id, status=d.status, source=source, source_id=source_id, ref=d.source_ref, entry_date=d.entry_date,
         period=periods.month_of(d.entry_date), supplier_name=d.supplier_name, supplier_gstin=d.supplier_gstin, doc_type=d.doc_type,
-        doc_no=d.doc_no, doc_date=d.doc_date, route=d.route, taxable=d.taxable, tax=Tax.of(d).total, pending=open_.total,
+        doc_no=d.doc_no, doc_date=d.doc_date, route=d.route, taxable=sign * d.taxable, tax=sign * Tax.of(d).total, pending=open_.total,
         eligible=b.now[ELIGIBLE].plus(f.planned).total, claimed=claimed.total, blocked=b.now[BLOCKED].total,
         temporary=b.now[TEMPORARY].total, permanent=b.now[PERMANENT].total, reduced=b.now[REDUCED].total, ready=ready.total,
         state=state, waiting_for=why, match_result=f.match.result if f.match else "", match_period=f.line_period,
@@ -279,6 +283,7 @@ class CompareRow(BaseModel):
     decision: str = ""
     reason: str = ""
     automatic: bool = True
+    already_reversed: Decimal = _ZERO          # a credit note whose GST was given back in an earlier month
     portal_action: str = ""                    # what the portal's own screen could be told; never sent by the ERP
     suggestions: list[Suggestion] = []
 
@@ -329,7 +334,8 @@ async def compare(session: AsyncSession, period: str) -> Comparison:
         by_id.update({d.id: d for d in (await session.execute(select(ItcDocument).where(ItcDocument.id.in_(late)))).scalars()})
     free = [d for d in ours if d.id not in linked and d.supplier_gstin and d.route != REVERSE]
     balances = {i: engine.balance(e) for i, e in (await engine.entries_of(session, [d.id for d in free])).items()}
-    free = [d for d in free if balances[d.id].in_play.total]
+    free = [d for d in free if d.doc_type == CN or balances[d.id].in_play.total]
+    lowered = await _lowered(session, [i for i in linked if i in by_id and by_id[i].doc_type == CN], by_id, period)
     within = await matching.tolerance(session)
     open_lines = [ln for ln in lines if ln.id not in decided and ln.list in matching.CREDIT_LISTS]
     same = {}
@@ -344,6 +350,10 @@ async def compare(session: AsyncSession, period: str) -> Comparison:
                             same.get(matching.line_identity(ln), 0) > 1 and not ln.original_no)
         if gone and row.match_id is None and ln.list in matching.CREDIT_LISTS:
             row.result, row.portal_action = REPLACED, ""
+        if row.document_id in lowered:
+            row.already_reversed = lowered[row.document_id]
+            row.portal_action = (f"Accept, and declare that ₹{row.already_reversed:,.2f} of its GST is already reversed" if row.already_reversed
+                                 else row.portal_action)
         rows.append(row)
     asked = {s.document_id for r in rows for s in r.suggestions}
     for d in free:
@@ -356,8 +366,21 @@ async def compare(session: AsyncSession, period: str) -> Comparison:
     for r in rows:
         s = summary.setdefault(r.result, Summary(result=r.result, count=0, tax=_ZERO))
         s.count += 1
-        s.tax += r.line.tax if r.line else r.our_tax or _ZERO
+        kind = r.line.doc_type if r.line else by_id[r.document_id].doc_type
+        s.tax += (r.line.tax if r.line else r.our_tax or _ZERO) * (-1 if kind == CN else 1)
     return Comparison(period=period, uploaded=bool(pairs) or await _uploaded(session, period), rows=rows, summary=list(summary.values()))
+
+
+async def _lowered(session: AsyncSession, ids: list[int], by_id: dict[int, ItcDocument], period: str) -> dict[int, Decimal]:
+    """{credit note: the GST given back for it in a month before this GSTR-2B}. The portal must not take it off again."""
+    notes = {by_id[i].credit_note_id: i for i in ids}
+    out = dict.fromkeys(ids, _ZERO)
+    if notes:
+        for e in (await session.execute(select(ItcEntry).where(
+                ItcEntry.credit_note_id.in_(notes), ItcEntry.to_state == REDUCED, ItcEntry.from_state.in_((CLAIMED, TEMPORARY)),
+                ItcEntry.status != WITHDRAWN, ItcEntry.period < period))).scalars():
+            out[notes[e.credit_note_id]] += Tax.of(e).total
+    return out
 
 
 async def _uploaded(session: AsyncSession, period: str) -> bool:

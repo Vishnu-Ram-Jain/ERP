@@ -738,7 +738,8 @@ async def _current_items(session: AsyncSession, ret: PurchaseReturn) -> list[Pur
 
 
 async def _current_applications(session: AsyncSession, ret: PurchaseReturn) -> list[PurchaseReturnApplication]:
-    return list((await session.execute(select(P).where(P.return_id == ret.id, P.version == ret.version)
+    """Of the goods. The GST of the dealer's credit notes is shown beside them."""
+    return list((await session.execute(select(P).where(P.return_id == ret.id, P.version == ret.version, P.credit_note_id.is_(None))
                                        .order_by(P.id))).scalars())
 
 
@@ -797,6 +798,7 @@ async def amend(session: AsyncSession, return_id: int, body: ReturnAmend, actor:
         await session.commit()
         return ret.id
     await _settled_blocker(session, ret, "its items, method and amounts cannot change")
+    await credit_notes.guard_change(session, ret)
     block = _AsBlock(ret.dealer_id, body)
     plan = (await _plan_all(session, [block], ret=ret, prev_items=prev))[0]
     before = {"version": ret.version, **{k: str(getattr(ret, k)) for k in (
@@ -852,7 +854,7 @@ async def cancel(session: AsyncSession, return_id: int, body: ReturnCancel, acto
     _ensure_current(ret, body.version, "cancel")
     await gst_imports.guard(session, "purchase_return", ret.id)
     await _settled_blocker(session, ret, "it cannot be cancelled")
-    await credit_notes.guard_cancel(session, ret)
+    await credit_notes.guard_change(session, ret)
     prev = await _current_items(session, ret)
     reversed_ids = await _reverse(session, ret, OP_CANCEL_REVERSAL, actor, ret.version)
     await session.execute(update(I).where(I.return_id == ret.id).values(is_current=False)
@@ -916,6 +918,8 @@ async def guard_purchase_amendment(session: AsyncSession, purchase: Purchase, ch
     """While an active return holds goods of this purchase: no dealer or Business Model change,
     and nothing but the remark may change on the lines involved (their quantities, weights,
     purity, rates, MC, wastage, tax and classification are what the return is based on)."""
+    if purchase.dealer_id != dealer_before:
+        await credit_notes.guard_purchase(session, purchase, "its dealer cannot change")
     held = await queries.returned_line_ids(session, purchase.id)
     if not held:
         return
@@ -934,6 +938,7 @@ async def guard_purchase_amendment(session: AsyncSession, purchase: Purchase, ch
 
 
 async def guard_purchase_cancel(session: AsyncSession, purchase: Purchase) -> None:
+    await credit_notes.guard_purchase(session, purchase, "it cannot be cancelled")
     nos = await queries.return_nos_for_purchase(session, purchase.id)
     if nos:
         raise ConflictError(f"Purchase {purchase.receipt_no or purchase.id} has goods on Purchase Return "
@@ -1092,6 +1097,7 @@ async def detail(session: AsyncSession, return_id: int) -> ReturnDetail:
                                      "Owed by the dealer", value=money(a.value), metal=w3(a.metal)) for a in apps],
         applied_value=money(_sum(TARGET_PURCHASE, "value")), applied_metal=w3(_sum(TARGET_PURCHASE, "metal")),
         due_value=money(ret.due_value), due_metal=w3(ret.due_metal),
+        goods_due_value=money(_sum(TARGET_RETURN, "value")),
         balance_before_value=money(ret.balance_before_value), balance_before_metal=w3(ret.balance_before_metal),
         balance_after_value=money(ret.balance_after_value), balance_after_metal=w3(ret.balance_after_metal),
         remark=ret.remark or "", warnings=[f"{(it.snapshot or {}).get('receipt_no')} line {(it.snapshot or {}).get('line_no')}: "

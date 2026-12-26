@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { gstinCheckCharacter, gstinProblem, gstinState } from "../src/core/gstin.ts";
-import { period, pct, purposeLabel } from "../src/features/gst/gstRules.ts";
+import { optionText, period, pct, purposeLabel } from "../src/features/gst/gstRules.ts";
 import {
   keptTaxRates, lineHsnCodes, matchingSgst, purchaseTaxOptions, taxAppliesOn, taxRowProblems, type SavedTax, type TaxRow,
 } from "../src/features/purchases/purchaseRules.ts";
@@ -68,4 +68,11 @@ test("periods, rates and uses as shown in Settings → GST", () => {
     ["01-04-2026 to 31-12-2026", "from 01-04-2026", "until 31-12-2026", "always"]);
   assert.deepEqual([pct("1.500"), pct("3.000"), pct(null)], ["1.5%", "3%", "—"]);
   assert.deepEqual([purposeLabel("Sale_Others"), purposeLabel("")], ["Sale, other State", "—"]);
+});
+
+test("interest and note table are settings a professional confirms (GST Phase 2)", () => {
+  assert.equal(optionText("interest_method", "b"), "Method B: on the part really used, from its use");
+  assert.equal(optionText("note_table", "4b2"), "4(B)(2): given back, may come again");
+  assert.equal(optionText("reversal_interest", "18"), "18% a year");
+  assert.equal(optionText("register", "on"), "On");
 });

@@ -67,6 +67,8 @@ OPERATION_LABELS = {
     ("purchase_return", "pr_amend"): "Return note amended",
     ("purchase_return", "pr_amend_rev"): "Reversal (return note amended)",
     ("purchase_return", "pr_cancel_rev"): "Reversal (return note cancelled)",
+    ("purchase_return", "pr_note"): "GST of the dealer's credit note",
+    ("purchase_return", "pr_note_rev"): "Reversal (credit note cancelled)",
 }
 
 

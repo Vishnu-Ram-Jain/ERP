@@ -8,7 +8,7 @@ import { useShopBranding } from "@/components/receiptBranding";
 import { amountInWords, paise } from "@/features/sales/saleRules";
 import { fmtDate, fmtMoney } from "@/features/sales/SalesListPage";
 import { useDealerTxn } from "./api";
-import { dealerVoucher } from "./txnReceipt";
+import { type DealerVoucher, dealerVoucher } from "./txnReceipt";
 
 export function DealerVoucherPage() {
   const { id } = useParams();
@@ -28,13 +28,14 @@ export function DealerVoucherPage() {
       docLines={[<>Transaction No: <b>{v.txnNo}</b></>, <>Date: {fmtDate(v.date)}</>,
         ...(v.version > 1 ? [<>Version {v.version} (amended; earlier versions reversed)</>] : [])]}
       cancelledText={v.cancelled ? `TRANSACTION CANCELLED${v.cancelled.at ? ` ${fmtDate(v.cancelled.at)}` : ""}` : null}
-      signLeft={v.pay ? "Received by (dealer)" : "Paid by (dealer)"} signRight={`for ${s?.name || "the shop"}`}>
+      signLeft={v.setOff ? "For the dealer" : v.pay ? "Received by (dealer)" : "Paid by (dealer)"} signRight={`for ${s?.name || "the shop"}`}>
       <div style={{ padding: "6px 0" }}>
-        <div style={{ color: "#555" }}>{v.pay ? "Paid to" : "Received from"}</div>
+        <div style={{ color: "#555" }}>{v.setOff ? "Dealer" : v.pay ? "Paid to" : "Received from"}</div>
         <div><b>{v.dealer}</b>{v.code ? ` (${v.code})` : ""}</div>
         {v.cancelled?.reason && <div style={{ color: "#dc2626" }}>Cancelled: {v.cancelled.reason}. Its ledger entries were reversed.</div>}
       </div>
 
+      {v.setOff ? <SetOffRows v={v} g={g} r={r} /> : <>
       <div style={{ fontWeight: 700, margin: "4px 0" }}>1. Money settlement — {v.pay ? "money paid" : "money received"}</div>
       <table>
         <thead><tr><th style={headCell()}>Mode</th><th style={headCell()}>Reference</th><th style={headCell(true)}>Amount (₹)</th></tr></thead>
@@ -79,7 +80,25 @@ export function DealerVoucherPage() {
         Value by money: rupees of the bill settled with money. Value by metal: rupees settled with metal{v.rate ? ` at ₹${fmtMoney(v.rate)}/g` : ""}.
         Metal by metal: grams settled with metal. Metal by money: grams settled with money{v.rate ? ` at ₹${fmtMoney(v.rate)}/g` : ""}.
       </div>
+      </>}
       {v.remark && <div style={{ marginTop: 6, overflowWrap: "anywhere" }}>Remark: {v.remark}</div>}
     </ReceiptPaper>
+  );
+}
+
+/** An Adjust entry: what the shop owed is set off against what the dealer owed. */
+function SetOffRows({ v, g, r }: { v: DealerVoucher; g: (w: string) => string; r: (x: string) => string }) {
+  return (
+    <>
+      <div style={{ fontWeight: 700, margin: "4px 0" }}>Set off against each other</div>
+      <table>
+        <thead><tr><th style={headCell()}>Bill / entry</th><th style={headCell()}>Was owed by</th><th style={headCell(true)}>Value (₹)</th><th style={headCell(true)}>Metal</th></tr></thead>
+        <tbody>
+          {v.rows.map((x, i) => <tr key={i}><td style={cell}>{x.ref}</td><td style={cell}>{x.owedBy}</td><td style={cellR}>{r(x.valueByMoney)}</td><td style={cellR}>{g(x.metalByMetal)}</td></tr>)}
+          <tr style={{ fontWeight: 700 }}><td style={cell} colSpan={2}>Set off</td><td style={cellR}>{r(v.totals.value)}</td><td style={cellR}>{g(v.totals.metal)}</td></tr>
+        </tbody>
+      </table>
+      <div style={{ marginTop: 8, fontSize: 10.5, color: "#333" }}>Equal amounts on both sides. No money and no metal changed hands, and the total balance did not change.</div>
+    </>
   );
 }

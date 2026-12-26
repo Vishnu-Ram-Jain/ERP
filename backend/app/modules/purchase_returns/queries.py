@@ -7,10 +7,11 @@ an import cycle.
 """
 from decimal import ROUND_HALF_UP, Decimal
 
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.money import money
+from app.modules.gst.dealer_models import NOTE_ACTIVE, PurchaseReturnCreditNote
 from app.modules.purchase_returns.models import (
     ACTIVE,
     TARGET_PURCHASE,
@@ -32,7 +33,11 @@ def _w(v) -> Decimal:
 
 
 def current_application():
-    return and_(P.return_id == R.id, P.version == R.version, R.status == ACTIVE, R.is_deleted.is_(False))
+    """An application in force: goods of an active return, or the GST of a credit note that is active."""
+    note = select(PurchaseReturnCreditNote.id).where(PurchaseReturnCreditNote.id == P.credit_note_id,
+                                                     PurchaseReturnCreditNote.status == NOTE_ACTIVE).exists()
+    return and_(P.return_id == R.id, P.version == R.version, R.status == ACTIVE, R.is_deleted.is_(False),
+                or_(P.credit_note_id.is_(None), note))
 
 
 async def returned_untagged(session: AsyncSession, item_ids, *,

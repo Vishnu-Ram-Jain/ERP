@@ -71,7 +71,7 @@ async def list_transactions(
     dealer_id: int | None = Query(None, ge=1),
     dealer_name: str | None = None,
     contact_number: str | None = None,
-    direction: str | None = Query(None, pattern="^(pay|receive)$"),
+    direction: str | None = Query(None, pattern="^(pay|receive|adjust)$"),
     status: str | None = Query(None, pattern="^(active|cancelled)$"),
     session: AsyncSession = Depends(get_session),
     _: User = Depends(CAN_READ),

@@ -16,6 +16,7 @@ DOCUMENTS = "d6e3b9f2a5c1"
 DEALERS = "e9b5c2d7f4a6"
 RETURNS = "f1a6d3c8e5b7"
 CREDIT = "b7d2f4a9c6e1"                                                   # GST Phase 2
+DEALER_CREDIT = "d3f8b1c6a4e2"
 # (revision, table, a record entered since the release, how the refusal names it)
 REFUSED_DOWNGRADES = [
     (DOCUMENTS, "gst_options", "INSERT INTO gst_options (option_key, value, valid_from, reason) VALUES "
@@ -31,7 +32,7 @@ REFUSED_DOWNGRADES = [
      "('2027-04', 'repair_advance', 'explained', 'Asked the accountant', 1)", "1 note(s) on an open GST point"),
 ]
 # Phase 2 is a release of its own: it steps back alone, whatever Phase 1B holds, and is refused for its own records.
-CREDIT_RECORDS = [
+_CREDIT_RECORDS = [
     ("supplier_bills", "INSERT INTO supplier_bills (kind, supplier_name, invoice_no, invoice_date, fy, taxable, rate, total, claim) "
      "VALUES ('stock', 'Shop Fittings', 'SF/1', '2027-04-05', '2728', 1000, 0, 1000, 'no')",
      "1 GST bill(s) of an expense, order or Non-Tag Entry"),
@@ -41,6 +42,16 @@ CREDIT_RECORDS = [
     ("gst_options", "INSERT INTO gst_options (option_key, value, valid_from, reason) VALUES ('rcm_rent', '997212@18', '2027-04-01', "
      "'Set by the owner')", "1 GST setting(s) of this release"),
 ]
+_DEALER_RECORDS = [
+    ("gst_credit_ledger_entries", "INSERT INTO gst_credit_ledger_entries (entry_date, line_no, kind, balance_cgst, balance_sgst, "
+     "balance_igst, created_by) VALUES ('2027-05-20', 1, 'credit', 5, 5, 0, 1)", "1 line(s) of the Electronic Credit Ledger"),
+    ("dealer_transactions", "INSERT INTO dealer_transactions (txn_no, dealer_id, txn_date, direction, status, version, is_deleted) "
+     "VALUES ('DT9', 1, '2027-04-05', 'adjust', 'active', 1, '0')", "1 set-off entr(ies) with a dealer"),
+    ("purchase_return_credit_notes", "INSERT INTO purchase_return_credit_notes (kind, dealer_id, fy, purchase_id, note_no, note_date, "
+     "received_on, taxable, cgst, sgst, igst) VALUES ('DN', 1, '2728', 1, 'DN/1', '2027-04-05', '2027-04-05', 10, 0, 0, 0)", "1 dealer note(s) for a changed price"),
+]
+# (revision, the one before it, table, record, how the refusal names it)
+CREDIT_RECORDS = [(CREDIT, RETURNS, *r) for r in _CREDIT_RECORDS] + [(DEALER_CREDIT, CREDIT, *r) for r in _DEALER_RECORDS]
 
 
 def migration(revision: str):
@@ -106,21 +117,48 @@ def test_any_gst_record_refuses_the_downgrade_before_anything_changes(shop, revi
     _refused(shop, START, text)
 
 
-@pytest.mark.parametrize(("table", "sql", "text"), CREDIT_RECORDS, ids=[c[0] for c in CREDIT_RECORDS])
-def test_a_phase_2_record_refuses_its_downgrade(shop, table, sql, text):
-    alembic(shop, "upgrade", CREDIT)
+@pytest.mark.parametrize(("revision", "before", "table", "sql", "text"), CREDIT_RECORDS, ids=[c[2] for c in CREDIT_RECORDS])
+def test_a_phase_2_record_refuses_its_downgrade(shop, revision, before, table, sql, text):
+    alembic(shop, "upgrade", revision)
     run(shop, sql)
-    _refused(shop, RETURNS, text)
+    _refused(shop, before, text)
 
 
 def test_phase_2_steps_back_alone_and_keeps_every_phase_1b_record(shop):
     alembic(shop, "upgrade", RETURNS)
     for _, _, sql, _ in REFUSED_DOWNGRADES:
         run(shop, sql)
+    _notes(shop, ("AB/1", "2027-03-31"), ("ab/1", "2027-04-01"))                   # one number in two years: both may stay
     before = copy_of(shop, "before.db")
-    alembic(shop, "upgrade", CREDIT)
+    alembic(shop, "upgrade", "head")
+    assert run(shop, "SELECT note_no, kind, dealer_id, fy, purchase_id FROM purchase_return_credit_notes ORDER BY id") == [
+        ("AB/1", "CN", 7, "2627", None), ("ab/1", "CN", 7, "2728", None)]
+    assert run(shop, "SELECT count(*) FROM dealer_ledger_entries WHERE operation LIKE 'pr_note%'") == [(0,)]       # nothing is posted
     alembic(shop, "downgrade", RETURNS)
     assert same_as_before(before, shop)
+
+
+def _notes(shop, *notes) -> None:
+    """Two returns of one dealer with a credit note each, as Phase 1B recorded them."""
+    con = sqlite3.connect(shop)
+    for n, (no, day) in enumerate(notes, start=1):
+        rid = insert(con, "purchase_returns", return_no=f"PR/{n}", dealer_id=7, return_date=day, method="value", status="active", version=1)
+        insert(con, "purchase_return_credit_notes", purchase_return_id=rid, note_no=no, note_date=day, received_on=day, taxable="100",
+               cgst="1.50", sgst="1.50", status="active")
+    con.commit()
+    con.close()
+
+
+def test_one_note_on_two_returns_stops_the_upgrade(shop):
+    alembic(shop, "upgrade", CREDIT)
+    _notes(shop, ("AB/1", "2027-04-01"), ("ab/1", "2027-05-01"))
+    before = copy_of(shop, "before.db")
+    r = alembic_run(shop, "upgrade", DEALER_CREDIT)
+    assert r.returncode != 0 and "credit note ab/1 on PR/1 and PR/2" in r.stderr, r.stderr[-1500:]
+    assert release_check.compare(before, shop)[0] == [] and objects(before) == objects(shop)
+    run(shop, "UPDATE purchase_return_credit_notes SET status = 'cancelled', cancel_reason = 'Entered twice', cancelled_by = 1, "
+              "cancelled_at = '2027-05-02' WHERE note_no = 'ab/1'")
+    alembic(shop, "upgrade", DEALER_CREDIT)
 
 
 def _refused(shop, target, text):
@@ -130,18 +168,22 @@ def _refused(shop, target, text):
     assert release_check.compare(before, shop)[0] == [] and objects(before) == objects(shop)
 
 
-@pytest.mark.parametrize(("revision", "module"), [(DOCUMENTS, "gst.document_models"), (DEALERS, "gst.dealer_models"),
-                                                  (RETURNS, "gst.return_models"), (CREDIT, "itc.models")])
-def test_the_migrations_own_triggers_are_the_models(revision, module):
+@pytest.mark.parametrize(("revision", "module", "names"), [
+    (DOCUMENTS, "gst.document_models", ("REFUSED_UPDATES", "LOOKUPS", "NO_DELETE")),
+    (DEALERS, "gst.dealer_models", ("REFUSED_UPDATES", "LOOKUPS", "NO_DELETE")),
+    (RETURNS, "gst.return_models", ("REFUSED_UPDATES", "LOOKUPS", "NO_DELETE")),
+    (CREDIT, "itc.models", ("REFUSED_UPDATES", "LOOKUPS", "NO_DELETE")),
+    (DEALER_CREDIT, "itc.models", ("LEDGER_REFUSED", "", "LEDGER_NO_DELETE"))])
+def test_the_migrations_own_triggers_are_the_models(revision, module, names):
     from app.modules.gst import triggers
     models = importlib.import_module(f"app.modules.{module}")
     m = migration(revision)
-    lookups = getattr(models, "LOOKUPS", ())
-    assert (m.REFUSED_UPDATES, m.LOOKUPS, tuple(m.NO_DELETE)) == (models.REFUSED_UPDATES, lookups, tuple(models.NO_DELETE))
+    refused, lookups, no_delete = (getattr(models, n, ()) if n else () for n in names)
+    assert (m.REFUSED_UPDATES, m.LOOKUPS, tuple(m.NO_DELETE)) == (refused, lookups, tuple(no_delete))
     for dialect in ("sqlite", "postgresql"):
         for table in m.TABLES:
             assert m.statements(dialect, table, m.REFUSED_UPDATES, m.LOOKUPS, m.NO_DELETE) == triggers.statements(
-                dialect, table, models.REFUSED_UPDATES, lookups, models.NO_DELETE)
+                dialect, table, refused, lookups, no_delete)
 
 
 ROWS = {
