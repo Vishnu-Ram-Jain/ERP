@@ -16,7 +16,9 @@ opening position is never overwritten and never counted twice.
 Entries are never updated or deleted. A purchase posted under the settlement rules
 (``Purchase.calc_version == 2``) as **Credit** appends one entry for what it leaves
 outstanding (its Net Payable value and its Settlement Pure Wt). A **Cash and Carry**
-purchase is settled immediately and appends nothing. A cancellation appends a reversal
+purchase is settled immediately and appends nothing, unless silver was given on it while
+silver settlement counts as two sales (owner 2026-12-26): it then appends the part of the
+dealer's invoice not paid in money, which its silver entry settles. A cancellation appends a reversal
 of every open entry of the purchase; an amendment that changes what is outstanding (or
 the dealer) appends reversals of the open entries and one replacement entry for the
 purchase's new state — so a dealer change moves the balance from one dealer to the
@@ -39,6 +41,7 @@ from app.common.models import PKMixin
 from app.common.types import UTCDateTime
 from app.core.database import Base
 from app.modules.dealers.models import Dealer
+from app.modules.purchases.pricing import invoice_total, two_sales
 
 _MONEY = Numeric(14, 2)
 _METAL = Numeric(12, 3)
@@ -180,10 +183,14 @@ def outstanding_for(purchase) -> tuple[Decimal, Decimal]:
     """(value, metal) a purchase leaves outstanding with its dealer, by the rules:
     a posted Credit purchase under the settlement rules leaves its Net Payable value and
     its Settlement Pure Wt; anything else (Cash and Carry, a draft, a cancelled or a
-    historical purchase) leaves nothing."""
+    historical purchase) leaves nothing. Cash and Carry while silver settlement counts as two
+    sales (owner 2026-12-26): the part of the dealer's invoice not paid in money, which the
+    silver given on it settles (``purchases.silver``); 0 without silver."""
     if (purchase.calc_version != 2 or purchase.status != "posted"
-            or purchase.business_model != CREDIT or not purchase.dealer_id):
+            or not purchase.dealer_id):
         return _ZERO, _ZERO.quantize(_WT_Q, rounding=ROUND_HALF_UP)
+    if purchase.business_model != CREDIT:
+        return (money(invoice_total(purchase) - money(purchase.pay_amount)) if two_sales(purchase) else _ZERO), _ZERO.quantize(_WT_Q, rounding=ROUND_HALF_UP)
     return money(purchase.pay_amount), Decimal(purchase.settle_pure_wt or 0).quantize(_WT_Q, rounding=ROUND_HALF_UP)
 
 
@@ -228,7 +235,8 @@ async def sync_purchase(
             dealer_id=purchase.dealer_id, entry_date=purchase.transaction_date,
             source_type=SOURCE_PURCHASE, source_id=purchase.id, source_ref=ref,
             operation=op, amendment_no=amendment_no, value=value, metal=metal,
-            narration=f"Credit purchase {ref} ({purchase.txn_adjust_type})", created_by=actor,
+            narration=(f"Credit purchase {ref} ({purchase.txn_adjust_type})" if purchase.business_model == CREDIT
+                       else f"Cash and Carry purchase {ref}: the part settled with silver"), created_by=actor,
         ))
     session.add_all(new)
     await session.flush()

@@ -43,6 +43,7 @@ from app.modules.customers.models import Customer
 from app.modules.dealer_transactions.service import today_rate
 from app.modules.dealers import ledger as dledger
 from app.modules.dealers.models import Dealer
+from app.modules.gst import corrections, options
 from app.modules.gst import sale_documents as tax_docs
 from app.modules.gst import service as gst
 from app.modules.gst.document_models import INV, GstDocument
@@ -97,6 +98,7 @@ from app.modules.sales.schemas import (
     EmployeeOption,
     OwnProductOut,
     SaleContext,
+    MissedSale,
     SaleCreate,
     SaleDetail,
     SaleLineOut,
@@ -417,7 +419,8 @@ async def _replay(session: AsyncSession, key: str, req_hash: str, actor: int) ->
 
 
 async def create(session: AsyncSession, body: SaleCreate, actor: User, *, idempotency_key: str | None,
-                 before_commit: Callable[[Sale], Awaitable[None]] | None = None) -> tuple[int, bool]:
+                 before_commit: Callable[[Sale], Awaitable[None]] | None = None,
+                 supply_date: dt.date | None = None) -> tuple[int, bool]:
     """Save a new bill once per idempotency key. Returns (id, replayed). ``before_commit`` runs inside the same
     transaction, just before it is committed; if it raises, nothing is saved (ERP-DEV-094: coupons)."""
     key = check_key(idempotency_key)
@@ -426,7 +429,7 @@ async def create(session: AsyncSession, body: SaleCreate, actor: User, *, idempo
     if done is not None:
         return done, True
     try:
-        return await _create(session, body, actor, key, req_hash, before_commit), False
+        return await _create(session, body, actor, key, req_hash, before_commit, supply_date=supply_date), False
     except _Replayed as r:
         await session.rollback()
         await session.refresh(actor)     # a rollback expires the user; the answer still reads its rights
@@ -438,6 +441,26 @@ async def create(session: AsyncSession, body: SaleCreate, actor: User, *, idempo
         if done is not None:
             return done, True
         raise
+
+
+async def create_missed(session: AsyncSession, body: MissedSale, actor: User, *, idempotency_key: str | None) -> tuple[int, bool]:
+    """GST Phase 1B, statutory point 6: the bill, its invoice, stock and payments are dated today; the real date is printed
+    on the invoice and the case is listed for the accountant. It never enters the earlier month."""
+    today = business_today()
+    start = await options.register_start(session)
+    if start is None or start > today:
+        raise ConflictError("A missed sale is entered only after the GST register has started. Before that, use Add Sale.")
+    if body.bill_date not in (None, today):
+        raise ValidationError("A missed sale is dated today.", details={"field_errors": {"bill_date": "must be today"}})
+    if not start <= body.supply_date < today.replace(day=1):
+        raise ValidationError("The real date must be in an earlier month of the GST register.", details={"field_errors": {
+            "supply_date": f"must be from {start:%d-%m-%Y} to the end of last month"}})
+    if body.order_id is not None:          # an order handed over then, whose bill was forgotten: delivered with this bill
+        taken = (await session.execute(select(ProductOrder.order_date).where(ProductOrder.id == body.order_id))).scalar()
+        if taken is not None and body.supply_date < taken:
+            raise ValidationError("The real date is before the order was taken.", details={"field_errors": {
+                "supply_date": f"cannot be before {taken:%d-%m-%Y}, the day the order was taken"}})
+    return await create(session, body, actor, idempotency_key=idempotency_key, supply_date=body.supply_date)
 
 
 async def _purchase_ids(session: AsyncSession, product_ids: list[int]) -> list[int]:
@@ -475,7 +498,8 @@ class SchemeQuote(Exception):
 
 
 async def _create(session: AsyncSession, body: SaleCreate, actor: User, key: str, req_hash: str,
-                  before_commit: Callable[[Sale], Awaitable[None]] | None = None, quote: bool = False) -> int:
+                  before_commit: Callable[[Sale], Awaitable[None]] | None = None, quote: bool = False,
+                  supply_date: dt.date | None = None) -> int:
     errors: dict[str, str] = {}
     day = body.bill_date or business_today()
     if day > business_today():
@@ -838,6 +862,7 @@ async def _create(session: AsyncSession, body: SaleCreate, actor: User, key: str
             buyer_state_code=place.buyer_state, delivery_mode=place.delivery_mode, delivery_address=place.delivery_address,
             delivery_state_code=place.delivery_state, supply_rule=place.rule, supply_reason=place.reason)),
         idempotency_key=key, request_hash=req_hash, created_by=actor.id, updated_by=actor.id)
+    sale.supply_date = supply_date            # a missed sale of an earlier month (GST Phase 1B)
     session.add(sale)
     await session.flush()
     event = SaleEvent(sale_id=sale.id, event_no=1, kind=EV_SALE, event_date=day, created_by=actor.id,
@@ -935,6 +960,8 @@ async def _create(session: AsyncSession, body: SaleCreate, actor: User, key: str
     if before_commit is not None:
         await before_commit(sale)
     await tax_docs.on_created(session, sale, event, actor.id)         # GST Phase 1B: the number series are locked last
+    if supply_date is not None:
+        await corrections.missed_sale(session, sale, body.reason, actor.id)
     await session.commit()
     return sale.id
 

@@ -33,7 +33,7 @@ from app.modules.gst import imports as gst_imports
 from app.modules.gst import metal as metal_gst
 from app.modules.gst import self_invoice
 from app.modules.purchase_returns import service as pr_service
-from app.modules.purchases import gst_snapshot, lifecycle, pricing, receipts
+from app.modules.purchases import gst_snapshot, lifecycle, pricing, receipts, silver
 from app.modules.inventory.models import Product
 from app.modules.inventory.service import STATUS_IN_STOCK, STATUS_REVERSED
 from app.modules.purchases.models import (
@@ -51,6 +51,10 @@ from app.modules.purchases.schemas import (
     PurchaseAmend,
     PurchaseCreate,
     PurchaseDetail,
+    PurchasePost,
+    SilverOut,
+    SilverPreview,
+    SilverPreviewIn,
     PurchaseItemRow,
     PurchaseListRow,
     PurchaseSummary,
@@ -360,6 +364,12 @@ async def _cr_dr(session: AsyncSession, purchase: Purchase) -> DealerCrDr:
     else:
         added = await ledger.purchase_movement(session, purchase.id, d.id)  # what the ledger holds
     out.added_value, out.added_metal = added
+    if pricing.two_sales(purchase) and purchase.status != STATUS_DRAFT:
+        # The silver given on the purchase is part of it, not of the balance before it.
+        v, m = await silver.movement(session, purchase.id, d.id)
+        out.previous_value, out.previous_metal = money(out.previous_value - v), _q(out.previous_metal - m, _WT_Q)
+        out.curr_txn_metal = _q(0, _WT_Q)              # settled in full in money and silver at its value
+        out.added_value, out.added_metal = money(out.added_value + v), _q(out.added_metal + m, _WT_Q)
     out.bal_value = money(out.previous_value + out.added_value)
     out.bal_metal = _q(out.previous_metal + out.added_metal, _WT_Q)
     return out
@@ -564,6 +574,11 @@ async def build_detail(session: AsyncSession, purchase: Purchase) -> PurchaseDet
     detail.gst_warning = gst_snapshot.warning(purchase, dealer)
     detail.tax_choice_needed = purchase.status == STATUS_POSTED and gst_snapshot.needs_choice(purchase)
     detail.import_blocked = await gst_imports.blocker(session, "purchase", purchase.id) or ""
+    if purchase.is_settlement:
+        detail.invoice_total = pricing.invoice_total(purchase)
+    if pricing.two_sales(purchase) and purchase.status != STATUS_DRAFT:
+        given = await silver.detail(session, purchase)
+        detail.silver = SilverOut(**given) if given else None
     detail.payments = [PaymentOut.model_validate(p) for p in purchase.active_payments]
     for k, v in lifecycle.payment_state(purchase).items():
         setattr(detail, k, v)
@@ -628,6 +643,12 @@ async def _recompute(session: AsyncSession, purchase: Purchase, *, tax_kept: boo
     return tax_rates
 
 
+async def _draft_net_payable(session: AsyncSession, purchase: Purchase) -> None:
+    """A Cash and Carry draft: its Net Payable before any silver, which is entered when it is posted."""
+    if purchase.business_model == pricing.CASH_AND_CARRY and purchase.transaction_date is not None:
+        silver.set_net_payable(purchase, await metal_gst.two_supply(session, purchase.transaction_date))
+
+
 async def create_purchase(
     session: AsyncSession, data: PurchaseCreate, actor_user_id: int, branch_id: int,
 ) -> Purchase:
@@ -649,6 +670,7 @@ async def create_purchase(
     lifecycle.validate_pricing(purchase)
     await lifecycle.validate_tax_selection(session, purchase)
     await _recompute(session, purchase)
+    await _draft_net_payable(session, purchase)
     # PUR-029: under the dealer lock, before the purchase is written.
     await lifecycle.ensure_invoice_unique(session, purchase)
     session.add(purchase)
@@ -686,6 +708,7 @@ async def update_draft(
     lifecycle.validate_pricing(purchase, previous_adjust_type=adjust_before)
     await lifecycle.validate_tax_selection(session, purchase)
     await _recompute(session, purchase)
+    await _draft_net_payable(session, purchase)
     if lifecycle.invoice_pair(purchase) != pair_before:
         # PUR-029: purchase lock (taken by load) first, then the dealer lock.
         await lifecycle.ensure_invoice_unique(session, purchase)
@@ -699,12 +722,16 @@ async def update_draft(
 
 
 async def post_purchase(
-    session: AsyncSession, purchase_id: int, actor_user_id: int, branch_code: str,
+    session: AsyncSession, purchase_id: int, actor_user_id: int, branch_code: str, body: PurchasePost | None = None,
 ) -> Purchase:
-    """DRAFT -> POSTED: validate, issue the Receipt No, lock."""
+    """DRAFT -> POSTED: validate, issue the Receipt No, lock. Silver given on a Cash and Carry purchase makes its Metal
+    Invoice in the same save (``purchases.silver``)."""
     purchase = await lifecycle.load(session, purchase_id, for_update=True)
     # Before validation and before any Receipt No is generated: only a draft posts.
     lifecycle.ensure_can(purchase, "post")
+    two = await metal_gst.two_supply(session, purchase.transaction_date) if purchase.transaction_date else None
+    given = await silver.for_posting(session, purchase, two, [r.model_dump() for r in body.silver] if body else [])
+    silver.set_net_payable(purchase, two, given.total)
     await lifecycle.validate_for_posting(session, purchase)
     # Serialise Receipt No issuance per branch: without this, simultaneous posts read
     # the same max sequence and collide on the unique constraint.
@@ -719,15 +746,17 @@ async def post_purchase(
                                          dealer.short_code if dealer else None)
     # GST Phase 1A: the purchase keeps its own rates, parts and supplier details from now on.
     gst = gst_snapshot.freeze(purchase, dealer, await _tax_rate_map(session, set(pricing.tax_row_ids(purchase))))
-    purchase.metal_two_supply = await metal_gst.two_supply(session, purchase.transaction_date)
+    purchase.metal_two_supply = two
     await lifecycle.post(session, purchase, actor=actor_user_id, receipt_no=receipt_no)
     # Same transaction: the purchase and its ledger entry commit (or roll back) together.
     entries = await ledger.sync_purchase(session, purchase, operation=ledger.OP_POST, actor=actor_user_id)
+    await silver.write(session, purchase, given, actor_user_id)
     await self_invoice.sync(session, purchase, actor_user_id)
     await record_audit(
         session, actor_user_id=actor_user_id, action="post",
         entity_type="purchase", entity_id=purchase.id,
         after={"receipt_no": receipt_no, "gst": gst, "ledger_entries": [e.id for e in entries],
+               **({"silver": silver.describe(given.rows), "metal_invoice_total": str(given.total)} if given.rows else {}),
                "payments": [{"mode": p.mode, "amount": str(p.amount), "reference": p.reference}
                             for p in purchase.active_payments]},
     )
@@ -755,7 +784,17 @@ async def amend_purchase(
     dealer_before = purchase.dealer_id
     credit_before = lifecycle.credit_terms(purchase)
     tax_before, tax_needed = gst_snapshot.selection(purchase), gst_snapshot.needs_choice(purchase)
+    date_before = purchase.transaction_date
+    held = await silver.current(session, purchase.id) if pricing.two_sales(purchase) else silver.Given()
     changes = lifecycle.reconcile(purchase, data, tagged, locked=True)
+    silver.guard_owner(purchase, held, dealer_before=dealer_before, model_before=model_before)
+    sent = None if data.silver is None else [r.model_dump() for r in data.silver]
+    if sent is not None and not silver.same_rows(sent, held.rows):
+        changes.append(lifecycle.Change("Silver given", silver.describe(held.rows), silver.describe(sent)))
+    if held.txn is not None or sent:
+        # A Dealer Transaction may be written: its number and the dealer's balance, in the usual lock order.
+        await lock_row(session, Branch, purchase.branch_id, "code")
+        await lock_row(session, Dealer, purchase.dealer_id, "updated_at")
     tax_kept = gst_snapshot.kept_rates(purchase, tax_before, tax_needed, data.tax_selected)
     refresh = data.refresh_supplier or purchase.dealer_id != dealer_before      # another dealer is another supplier
     lifecycle.validate_credit_terms(purchase, before=credit_before)
@@ -767,6 +806,8 @@ async def amend_purchase(
     lifecycle.validate_pricing(purchase, previous_adjust_type=adjust_before)
     await lifecycle.validate_tax_selection(session, purchase, tax_kept=tax_kept)
     rates = await _recompute(session, purchase, tax_kept=tax_kept)
+    given = await silver.for_amendment(session, purchase, sent, held, date_before, refresh=data.refresh_supplier)
+    silver.set_net_payable(purchase, purchase.metal_two_supply, given.total)
     gst_snapshot.amended(purchase, before, rates, kept=tax_kept, needed=tax_needed, refresh=refresh,
                          dealer=await session.get(Dealer, purchase.dealer_id) if purchase.dealer_id else None)
     if not changes and not lifecycle.derived_changes(before, purchase):
@@ -781,7 +822,7 @@ async def amend_purchase(
     # dealer or Business Model while settlements are active.
     await dt_guards.guard_purchase_amendment(
         session, purchase, dealer_before=dealer_before, model_before=model_before,
-        new_outstanding=ledger.outstanding_for(purchase))
+        new_outstanding=silver.remaining(purchase, given.total))
     # Purchase Return (owner 2026-12-16): lines with goods on an active return keep what
     # the return is based on; the dealer and Business Model stay.
     await pr_service.guard_purchase_amendment(session, purchase, changes, dealer_before=dealer_before,
@@ -797,6 +838,7 @@ async def amend_purchase(
     # Reversal + replacement when what is outstanding (or the dealer) changed.
     entries = await ledger.sync_purchase(session, purchase, operation=ledger.OP_AMEND,
                                          actor=actor_user_id, amendment_no=amendment_no)
+    await silver.write(session, purchase, given, actor_user_id, reason=reason)
     await self_invoice.sync(session, purchase, actor_user_id, reason=reason)
     await record_audit(
         session, actor_user_id=actor_user_id, action="amend",
@@ -806,10 +848,36 @@ async def amend_purchase(
             "fields": sorted({c.field for c in changes}),
             "inventory_rows_synced": synced, "reason": reason,
             "ledger_entries": [e.id for e in entries],
+            **({"silver": silver.describe(given.rows), "metal_invoice_total": str(given.total)} if given.changed else {}),
         },
     )
     await session.commit()
     return await get_purchase(session, purchase.id)
+
+
+async def preview_silver(session: AsyncSession, body: SilverPreviewIn) -> SilverPreview:
+    """The Metal Invoice a save would make or correct, for the form. Writes nothing (the session is not committed)."""
+    rows = [r.model_dump() for r in body.silver]
+    if body.purchase_id is None:
+        two = await metal_gst.two_supply(session, body.transaction_date)
+        if not two or not rows:
+            return SilverPreview()
+        await metal_gst.check_dates(session, two, body.transaction_date)
+        held = silver.Given()
+        target = Purchase(dealer_id=body.dealer_id, transaction_date=body.transaction_date)
+        given = await silver.work_out(session, target, rows, held, body.transaction_date)
+    else:
+        saved = await lifecycle.load(session, body.purchase_id)
+        held = await silver.current(session, saved.id)
+        if not saved.metal_two_supply or (held.txn is None and not rows):
+            return SilverPreview()
+        # A copy that never reaches the database: the purchase as the form has it now.
+        target = Purchase(id=saved.id, receipt_no=saved.receipt_no, calc_version=saved.calc_version, metal_two_supply=True,
+                          dealer_id=body.dealer_id, transaction_date=body.transaction_date,
+                          business_model=pricing.CASH_AND_CARRY)
+        given = await silver.for_amendment(session, target, rows, held, saved.transaction_date, refresh=body.refresh_supplier)
+    dealer = await session.get(Dealer, body.dealer_id)
+    return await silver.preview(session, given, dealer)
 
 
 async def delete_purchase(session: AsyncSession, purchase_id: int, actor_user_id: int) -> None:
@@ -922,6 +990,10 @@ async def cancel_purchase(
     )
     entries = await ledger.sync_purchase(session, purchase, operation=ledger.OP_CANCEL_REVERSAL,
                                          actor=actor_user_id, amendment_no=cancel_no)
+    returned = None
+    if pricing.two_sales(purchase):
+        await lock_row(session, Dealer, purchase.dealer_id, "updated_at")
+        returned = await silver.cancel(session, purchase, actor_user_id, reason=reason)
     await self_invoice.sync(session, purchase, actor_user_id, reason=reason)
     await record_audit(
         session, actor_user_id=actor_user_id, action="cancel",
@@ -929,6 +1001,7 @@ async def cancel_purchase(
         after={
             "receipt_no": purchase.receipt_no, "reason": reason,
             "reversed_tags": [p.tag_number for p in pieces],
+            **({"silver_returned": returned.txn_no} if returned is not None else {}),
             "ledger_entries": [e.id for e in entries],
         },
     )

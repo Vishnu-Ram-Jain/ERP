@@ -14,7 +14,7 @@ from app.core.uploads import discard, file_response, store_image
 from app.modules.branches.models import Branch
 from app.modules.dealers.models import Dealer
 from app.modules.gst import document_views
-from app.modules.purchases import service
+from app.modules.purchases import service, silver
 from app.modules.purchases.schemas import (
     ChangeLogOut,
     PurchaseAmend,
@@ -24,6 +24,9 @@ from app.modules.purchases.schemas import (
     PhotoOut,
     PurchaseCreate,
     PurchaseDetail,
+    PurchasePost,
+    SilverPreview,
+    SilverPreviewIn,
     PurchaseUpdate,
 )
 from app.rbac.models import User
@@ -126,8 +129,12 @@ async def purchase_history(
 
 @router.get("/{purchase_id}/documents", response_model=list[document_views.DocumentRow])
 async def purchase_documents(purchase_id: int, session: AsyncSession = Depends(get_session), _: User = Depends(CAN_READ)):
-    """The Self-Invoice of a reverse charge purchase, with its revisions."""
-    return await document_views.of_source(session, purchase_id=purchase_id)
+    """The Self-Invoice of a reverse charge purchase, and the Metal Invoice and notes of the silver given on a Cash and
+    Carry purchase, with their revisions."""
+    out = await document_views.of_source(session, purchase_id=purchase_id)
+    for t in await silver.entries(session, purchase_id):
+        out += await document_views.of_source(session, dealer_transaction_id=t.id)
+    return out
 
 
 @router.post("", response_model=PurchaseDetail, status_code=201)
@@ -157,13 +164,24 @@ async def update_purchase(
 @router.post("/{purchase_id}/post", response_model=PurchaseDetail)
 async def post_purchase(
     purchase_id: int,
+    body: PurchasePost | None = None,
     session: AsyncSession = Depends(get_session),
     user: User = Depends(CAN_POST),
 ):
     """DRAFT -> POSTED: validates, issues the Purchase ID and locks the purchase."""
     branch = await _default_branch(session)
-    purchase = await service.post_purchase(session, purchase_id, user.id, branch.code)
+    purchase = await service.post_purchase(session, purchase_id, user.id, branch.code, body)
     return await service.build_detail(session, purchase)
+
+
+@router.post("/silver-preview", response_model=SilverPreview)
+async def preview_silver(
+    body: SilverPreviewIn,
+    session: AsyncSession = Depends(get_session),
+    _: User = Depends(require_permission("purchase:create", "purchase:update", "purchase:post", "purchase:amend")),
+):
+    """The Metal Invoice of silver given on a Cash and Carry purchase. Nothing is saved."""
+    return await service.preview_silver(session, body)
 
 
 @router.put("/{purchase_id}/amend", response_model=PurchaseDetail)

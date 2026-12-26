@@ -11,7 +11,8 @@ const SOURCE: Record<string, string> = {
   imported: "As imported from the old system", derived: "Worked out during import",
 };
 
-/** The Self-Invoice of a reverse charge purchase, with its revisions (GST Phase 1B). */
+/** The Self-Invoice of a reverse charge purchase, and the Metal Invoice and notes of silver given on a Cash and Carry
+ *  purchase, with their revisions (GST Phase 1B). */
 export function PurchaseDocuments({ id }: { id: number }) {
   const { data } = useQuery({ queryKey: ["gst", "purchase-documents", id], queryFn: async () => (await api.get<TaxDocument[]>(`/purchases/${id}/documents`)).data });
   return <DocumentsCard documents={data ?? []} />;

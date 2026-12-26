@@ -4,12 +4,15 @@ import datetime as dt
 from decimal import Decimal
 
 import pytest
+from sqlalchemy import select
 
+from app.audit.models import AuditLog
 from tests.gst_register import SAME_STATE, clock, copy, option, short  # noqa: F401
 from tests.test_dealer_ledger import _balance
 from tests.test_gst_dealer_silver import dealer_of, h, silver  # noqa: F401
 from tests.test_inventory_edit import _user
 from tests.test_purchase_returns import _cancel, _one, _purchase, _tag_gm, tagged
+from tests.test_sales import _db
 from tests.test_purchase_transaction_type import _create, _ctx, _post, _resubmit, cgst_sgst, gm_line, payload
 
 pytestmark = pytest.mark.asyncio
@@ -138,6 +141,17 @@ async def test_the_dealers_credit_note_is_recorded_and_moves_nothing(client, h):
         assert r.status_code == 200, r.text
     assert (r.json()["waiting"], [n["status"] for n in r.json()["notes"]]) == (True, ["cancelled"] * 2)
     assert (await client.post(f"{url}/{n['id']}/cancel", headers=h, json={"reason": "Twice cancelled"})).status_code == 404
+    # The right one is entered again; every step is in the audit log, and only who may change returns can do it.
+    fixed = await add(note("CN/8", "10"))
+    n = fixed["notes"][-1]
+    reader = await _user(client, h, ["purchase_return:read"])
+    assert (await client.post(f"{url}/{n['id']}/cancel", headers=reader, json={"reason": "Not allowed"})).status_code == 403
+    assert (await client.post(f"{url}/{n['id']}/cancel", headers=h, json={"reason": "no"})).status_code == 422
+    assert (await client.post(f"{url}/{n['id']}/cancel", headers=h, json={"reason": "Wrong value entered"})).status_code == 200
+    log = list(await _db(lambda s: s.scalars(select(AuditLog.action).where(
+        AuditLog.entity_type == "purchase_return", AuditLog.entity_id == ret["id"], AuditLog.action.like("dealer_credit%"))
+        .order_by(AuditLog.id))))
+    assert log == ["dealer_credit_note"] * 2 + ["dealer_credit_note_cancel"] * 2 + ["dealer_credit_note", "dealer_credit_note_cancel"]
     await _cancel(client, h, ret)
     await add(note("CN/9", "1"), 409)
     reader = await _user(client, h, ["purchase_return:read"])

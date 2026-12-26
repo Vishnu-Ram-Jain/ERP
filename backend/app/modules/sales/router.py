@@ -30,6 +30,7 @@ from app.modules.sales.schemas import (
     InvoiceCorrection,
     InvoiceCorrectionDraft,
     InvoiceOut,
+    MissedSale,
     PagedSoldItems,
     PagedSales,
     SaleCancel,
@@ -53,6 +54,7 @@ CAN_EDIT = require_permission("sale:edit")
 # The Silver Rate, employees and piece lookup serve Add Sale and (ERP-DEV-070) Edit Bill.
 CAN_CREATE_OR_EDIT = require_permission("sale:create", "sale:edit")
 CAN_CORRECT = require_permission("gst:correct")
+CAN_ENTER_MISSED = require_permission("gst:close")
 CAN_GIVE = require_permission("scheme_gift:issue")          # one gift record for bills and schemes
 CAN_TAKE_BACK = require_permission("scheme_gift:cancel")
 CAN_COLLECT = require_permission("sale:collect")      # collect payments, mark items delivered
@@ -218,6 +220,21 @@ async def create_sale(
     """Save a bill. ``Idempotency-Key`` (required): one key per new bill; a retry with the
     same key returns the saved bill (header Idempotent-Replayed)."""
     sale_id, replayed = await service.create(session, body, user, idempotency_key=idempotency_key)
+    if replayed:
+        response.headers["Idempotent-Replayed"] = "true"
+    return await service.detail(session, sale_id, user)
+
+
+@router.post("/missed", response_model=SaleDetail, status_code=201)
+async def create_missed_sale(
+    body: MissedSale,
+    response: Response,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    session: AsyncSession = Depends(get_session),
+    user: User = Depends(CAN_ENTER_MISSED),
+):
+    """A sale of an earlier month that was never entered. Admin only; saved like a new bill, dated today."""
+    sale_id, replayed = await service.create_missed(session, body, user, idempotency_key=idempotency_key)
     if replayed:
         response.headers["Idempotent-Replayed"] = "true"
     return await service.detail(session, sale_id, user)

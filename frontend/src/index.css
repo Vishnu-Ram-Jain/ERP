@@ -171,6 +171,10 @@ body {
   white-space: nowrap;
   transition: color 0.15s ease, background-color 0.15s ease;
 }
+/* Ten menus fit a small laptop without the page sliding sideways. */
+@media (max-width: 1280px) {
+  .silvix-topnav-item { padding: 0 9px; gap: 5px; }
+}
 .silvix-topnav-item:hover,
 .silvix-topnav-item.is-open {
   color: #ffffff;

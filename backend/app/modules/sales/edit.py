@@ -240,6 +240,10 @@ async def additions(session: AsyncSession, sale: Sale, draft: SaleEditDraft) -> 
         elif a.discount_type is not None or a.discount_value is not None:
             errors[f"add_lines.{n}.discount"] = "This bill has no line discounts; the bill discount applies."
         out.append(Addition(product=p, lp=lp, hsn=code, line=a, discount=disc, sale_mc=kept_mc, price_edit=rec))
+    r = _rates(sale)
+    await tax_docs.check_rates(session, business_today(), {f"add_lines.{n}": hsn[a.product_id] for n, a in
+                                                           enumerate(draft.add_lines) if hsn[a.product_id]},
+                               r.cgst + r.sgst + r.igst, errors)
     raise_field_errors(errors, "Cannot edit this bill: ")
     return out, (money(rate) if needs_rate and rate is not None else None)
 

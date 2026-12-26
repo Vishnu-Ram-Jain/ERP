@@ -165,13 +165,20 @@ async def test_one_request_and_one_piece_give_one_gift(client, h):
 
 async def test_a_cancelled_bill_keeps_its_gift_until_it_comes_back(client, h):
     _, s, (piece, _) = await setup(client, h)
+    cost = D((await pl(client, h))["gifts_given"])
     (g,) = await give(client, h, s["id"], tag_number=piece.tag_number)
     r = await cancel(client, h, s["id"], items_returned=True)
     assert r.status_code == 200, r.text
     assert (await _stored(piece.id)).status == "gifted"
+    assert D((await pl(client, h))["gifts_given"]) == cost + 300                       # still with the customer: still a cost
     await give(client, h, s["id"], status=409, item="Calendar")
-    await back(client, h, s["id"], g["id"])
+    k = key(h)                                                                          # sent twice: back once
+    for _ in range(2):
+        r = await client.post(f"/api/sales/{s['id']}/gifts/{g['id']}/cancel", headers=k, json={"reason": "The gift came back"})
+        assert r.status_code in (200, 409), r.text
+    await back(client, h, s["id"], g["id"], status=409)
     assert (await _stored(piece.id)).status == "in_stock"
+    assert D((await pl(client, h))["gifts_given"]) == cost
 
 
 async def test_wrong_gifts_are_refused(client, h):

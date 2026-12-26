@@ -12,6 +12,7 @@ from decimal import Decimal
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.audit.service import record_audit
 from app.common.dates import business_today
 from app.common.gst_states import code_of
 from app.common.money import money
@@ -40,6 +41,8 @@ _ZERO = Decimal("0")
 CASH = "Cash"
 # A consumer's bill of this taxable value needs the buyer's address and State on the invoice (CGST Rule 46(e)).
 ADDRESS_FROM = Decimal("50000")
+ADDRESS_NEEDED = (f"A bill of {ADDRESS_FROM:,.0f} or more needs the customer's address and State on the invoice. Add them "
+                  "to the customer and save again.")
 # gst_documents.reason_code
 R_EDIT, R_CANCEL, R_CORRECT, R_ADDED = "edit", "cancel", "correction", "added_item"
 
@@ -162,15 +165,36 @@ async def check_new(session: AsyncSession, day: dt.date, *, party, b2b: bool, ta
     consumer bill."""
     if not await active(session, day):
         return
+    await check_rates(session, day, codes, rate, errors)
+    if not b2b and taxable >= ADDRESS_FROM:
+        if (await party_details(session, party.type, party.id)).address_missing:
+            errors["customer_id"] = ADDRESS_NEEDED
+
+
+async def check_rates(session: AsyncSession, day: dt.date, codes: dict[str, str], rate: Decimal, errors: dict[str, str]
+                      ) -> None:
+    """Also for a piece an edit adds. ``codes``: field -> HSN code."""
+    if not await active(session, day):
+        return
     for f, code in codes.items():
         r = await gst.rate_on(session, code, day)
         if r is not None and Decimal(r.rate) != rate:
             errors[f] = (f"Code {code} has {r.rate.normalize():f}% GST, the other items {rate.normalize():f}%. Make a "
                          "separate bill for it.")
-    if not b2b and taxable >= ADDRESS_FROM:
-        if (await party_details(session, party.type, party.id)).address_missing:
-            errors["customer_id"] = (f"A bill of {ADDRESS_FROM:,.0f} or more needs the customer's address and State on "
-                                     "the invoice. Add them to the customer and save again.")
+
+
+async def _invoice_address(session: AsyncSession, sale: Sale, old: GstDocument | None, r: notes.Result) -> str | None:
+    """The address rule of a new bill, for the invoice an edit or a correction issues: the customer's address of today,
+    when the invoice needs one and the last one did not. A Credit or Debit Note alone is never stopped (approved for
+    Phase 1B): it is issued with a warning."""
+    if r.invoice is None or sale.b2b or sum((ln.taxable for ln in r.invoice), _ZERO) < ADDRESS_FROM:
+        return None
+    if old is not None and not old.party_gstin and old.taxable >= ADDRESS_FROM:
+        return None                                # it already carries the address
+    party = await party_of(session, sale)
+    if party.address_missing:
+        raise ConflictError(ADDRESS_NEEDED)
+    return party.address
 
 
 async def check_cash(session: AsyncSession, party_type: str, party_id: int, day: dt.date, amount: Decimal, mode: str
@@ -367,6 +391,11 @@ async def on_changed(session: AsyncSession, b: Before | None, sale: Sale, event:
     if b is None:
         return []
     r = _changes(b, await bill_of(session, sale), correct)
+    address = await _invoice_address(session, sale, b.invoice, r)
+    if address is not None and address != sale.party_address:       # the bill was saved without a full address
+        await record_audit(session, actor_user_id=actor, action="invoice_address", entity_type="sale", entity_id=sale.id,
+                           before={"party_address": sale.party_address}, after={"party_address": address})
+        sale.party_address = address
     code = R_CORRECT if correct else R_CANCEL if sale.status == CANCELLED else R_EDIT
     out: list[GstDocument] = []
     party = await party_of(session, sale)
@@ -479,6 +508,7 @@ async def preview(session: AsyncSession, sale: Sale, bill: notes.Bill | None, *,
     if b is None:
         return [], []
     r = _changes(b, bill or notes.Bill([], _ZERO, _ZERO, _ZERO, _ZERO, _rates(sale)), correct)
+    await _invoice_address(session, sale, b.invoice, r)
     out = planned(r, b.invoice, "Invoice", "New tax invoice" + ("" if correct else f", added to bill {sale.bill_no}"))
     warnings = []
     if (r.credits or r.debits) and (await party_of(session, sale)).address_missing:

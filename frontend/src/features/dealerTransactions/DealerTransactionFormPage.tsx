@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { BackButton } from "@/components/BackButton";
-import { useLocation, useNavigate, useParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import {
   Alert, App, Button, Card, Col, DatePicker, Descriptions, Empty, Input, InputNumber, Row, Segmented, Select, Space,
   Table, Tag, Tooltip, Typography,
@@ -15,12 +15,13 @@ import {
   useAmendDealerTxn, useCancelDealerTxn, useCreateDealerTxn, useDealerPicker, useDealerTxn, useGstPreview, useOutstanding, useTxnDocuments,
   type DealerTxnDetail, type OutstandingRow, type SupplierGst, type TxnVersion,
 } from "./api";
+import { MetalRows } from "./MetalRows";
 import { figures, GstPreviewCard, SavedGst, SupplierInvoiceCard } from "./MetalGst";
 import { DocumentsCard } from "@/features/gst/DocumentsCard";
 import { useRegisterState } from "@/features/gst/api";
 import { DIRECTION_LABEL, confirmCancelTxn, printDealerTxn } from "./DealerTransactionListPage";
 import {
-  EMPTY_SETTLE, formatMg, formatPaise, isEmpty, mg, needed, newMetalRow, oldestFirst, paise, pureOf, purchaseViewLink, rowProblem, settleable,
+  EMPTY_SETTLE, formatMg, formatPaise, isEmpty, mg, needed, oldestFirst, paise, pureOf, purchaseViewLink, type MetalRow, rowProblem, settleable,
   allocationIds, rowKey, type Direction, type Settle,
 } from "./settlementRules";
 
@@ -53,7 +54,6 @@ function liability(r: OutstandingRow, canOpenPurchase: boolean) {
 const L = ({ children }: { children: React.ReactNode }) => <div style={{ fontSize: 12, color: "#64748b", marginBottom: 4 }}>{children}</div>;
 
 interface PayRow { mode: string; amount: string; reference: string }
-interface MetalRow { gross_wt: string; purity_pct: string }
 
 function Balance({ label, value, metal }: { label: string; value: string; metal: string }) {
   return (
@@ -349,17 +349,7 @@ function TxnForm({ txn }: { txn?: DealerTxnDetail }) {
             </Col>
             <Col xs={24} md={12}>
               <Card size="small" title={`Metal ${verb.metal}`} extra={<span>Needed {formatMg(need.metal)} g · Entered <span style={{ color: metalTotal === need.metal ? "#047857" : "#dc2626" }}>{formatMg(metalTotal)} g</span> pure</span>}>
-                {metals.map((m, i) => (
-                  <Space key={i} style={{ marginBottom: 6 }} wrap>
-                    <InputNumber stringMode min="0.001" precision={3} placeholder="Gross Wt (g)" style={{ width: 130 }} value={m.gross_wt || null}
-                      onChange={(v) => setMetals((ms) => ms.map((x, j) => (j === i ? { ...x, gross_wt: v == null ? "" : String(v) } : x)))} />
-                    <InputNumber stringMode min="0.001" max="100" precision={3} placeholder="Purity %" style={{ width: 110 }} value={m.purity_pct || null}
-                      onChange={(v) => setMetals((ms) => ms.map((x, j) => (j === i ? { ...x, purity_pct: v == null ? "" : String(v) } : x)))} />
-                    <span style={{ minWidth: 110, display: "inline-block" }}>= {formatMg(pureOf(m.gross_wt, m.purity_pct))} g pure</span>
-                    <Button type="text" danger icon={<DeleteOutlined />} onClick={() => setMetals((ms) => ms.filter((_, j) => j !== i))} />
-                  </Space>
-                ))}
-                <Button size="small" icon={<PlusOutlined />} onClick={() => setMetals((ms) => [...ms, newMetalRow()])}>Add metal</Button>
+                <MetalRows rows={metals} onChange={setMetals} />
               </Card>
             </Col>
           </Row>
@@ -417,6 +407,7 @@ function TxnView({ txn }: { txn: DealerTxnDetail }) {
   const app = App.useApp();
   const cancel = useCancelDealerTxn();
   const active = txn.status === "active";
+  const owner = txn.owner_purchase_id;      // silver given on a Cash and Carry purchase: changed only there
   const v = txn.current;
   const documents = useTxnDocuments(txn.id).data ?? [];
   return (
@@ -431,10 +422,12 @@ function TxnView({ txn }: { txn: DealerTxnDetail }) {
         <Space>
           <BackButton fallback="/dealers-transaction" icon={null} />
           <Button icon={<PrinterOutlined />} onClick={() => printDealerTxn(txn)}>Print Receipt</Button>
-          {active && can("dealer_transaction:update") && <Button icon={<EditOutlined />} onClick={() => navigate(`/dealers-transaction/${txn.id}/edit`)}>Edit</Button>}
-          {active && can("dealer_transaction:cancel") && <Button danger icon={<CloseCircleOutlined />} onClick={() => confirmCancelTxn(app, cancel, txn)}>Cancel Transaction</Button>}
+          {active && !owner && can("dealer_transaction:update") && <Button icon={<EditOutlined />} onClick={() => navigate(`/dealers-transaction/${txn.id}/edit`)}>Edit</Button>}
+          {active && !owner && can("dealer_transaction:cancel") && <Button danger icon={<CloseCircleOutlined />} onClick={() => confirmCancelTxn(app, cancel, txn)}>Cancel Transaction</Button>}
         </Space>
       </Space>
+      {owner && <Alert type="info" showIcon style={{ marginBottom: 12 }}
+        message={<>Silver given on a Cash and Carry purchase. It is corrected or cancelled only with <Link to={purchaseViewLink(owner)}>that purchase</Link>.</>} />}
       <Card size="small" style={{ marginBottom: 12 }}>
         <Descriptions size="small" column={{ xs: 1, md: 3 }}>
           <Descriptions.Item label="Dealer">{txn.dealer_name} ({txn.short_code})</Descriptions.Item>

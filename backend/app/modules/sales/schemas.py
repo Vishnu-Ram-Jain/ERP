@@ -124,6 +124,12 @@ class SaleCreate(_In):
         return gstin_rules.check(v)
 
 
+class MissedSale(SaleCreate):
+    """A sale of an earlier month that was never entered (GST Phase 1B): dated today, with its real date."""
+    supply_date: dt.date
+    reason: str = Field(min_length=REASON_MIN, max_length=REASON_MAX)
+
+
 class SaleCancel(_In):
     reason: str = Field(min_length=REASON_MIN, max_length=REASON_MAX)
     # What happens to the money paid (actual modes): refunded (rows by mode, adding up to

@@ -5,6 +5,7 @@ Documents can never be deleted, so a test ends by removing the options and the r
 as before the register.
 """
 import datetime as dt
+import itertools
 from decimal import Decimal
 
 import pytest_asyncio
@@ -24,9 +25,11 @@ GSTIN, OTHER_STATE, SAME_STATE = "36ABCDE1234F1Z1", "27AAPFU0939F1ZV", "36AABCU9
 class Clock:
     """Moves ``business_today`` for the whole application (every module reads ``app.common.dates``)."""
 
-    def __init__(self, monkeypatch):
+    def __init__(self, monkeypatch, years: int = 0):
+        """``years``: a later financial year. A filed month stays filed, so a test that files needs a year of its own."""
         self.monkeypatch = monkeypatch
         first = (business_today().replace(day=1) + dt.timedelta(days=62)).replace(day=1)
+        first = first.replace(year=first.year + years)
         # Three whole months in one financial year: April to June, or the next months that fit.
         while first.month in (1, 2, 3, 4) or (first.month > 10):
             first = (first + dt.timedelta(days=32)).replace(day=1)
@@ -81,6 +84,20 @@ async def clock(client, admin_token, monkeypatch):
     await clean()
     await _enter(client, _h(admin_token))
     c = Clock(monkeypatch)
+    await option("register", "on", c.first)
+    yield c
+    await clean()
+
+
+_years = itertools.count(1)
+
+
+@pytest_asyncio.fixture
+async def filing_clock(client, admin_token, monkeypatch):
+    """Like ``clock``, in a financial year no other test uses."""
+    await clean()
+    await _enter(client, _h(admin_token))
+    c = Clock(monkeypatch, next(_years))
     await option("register", "on", c.first)
     yield c
     await clean()

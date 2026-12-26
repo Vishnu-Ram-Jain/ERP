@@ -104,6 +104,7 @@ register's start date** (Settings → GST → Register and options), which is no
 | Part | Where |
 |---|---|
 | Silver given / received: value, GST, Metal Invoice, one ledger line, open GST | `gst/metal.py`, `dealer_transactions/service.py` |
+| Silver given on a Cash and Carry purchase | `purchases/silver.py`, `features/purchases/SilverGiven.tsx` |
 | Self-Invoice (reverse charge purchases) | `gst/self_invoice.py`, `purchases/lifecycle.py` |
 | The dealer's credit note for a Purchase Return: a reference, no posting | `purchase_returns/credit_notes.py` |
 | Gift items, gifts of a bill or a chit, tagged pieces | `schemes/gifts.py` |
@@ -114,22 +115,61 @@ register's start date** (Settings → GST → Register and options), which is no
 - **Silver received**: the full invoice value counts at once. The GST is recorded as input credit **not decided yet**: not claimed,
   not a cost. Phase 2 will change only that mark, never the ledger or stock. Tolerance ₹1.00 per tax; the dealer's invoice
   number may come later. A dealer without GSTIN, or under composition, has no GST line.
-- **Not covered**: silver given inside a Cash & Carry purchase makes no Metal Invoice; use Credit and a Dealer Transaction.
+- **Silver given on a Cash and Carry purchase** (owner 2026-12-26, option 1; `purchases/silver.py`): entered on the purchase when
+  it is posted or amended. **Net Payable = the dealer's invoice with GST − our Metal Invoice with GST**; the payments equal it.
+  Example: 12,000 + 360 = 12,360; 100 g × ₹100 = 10,000 + 300 = 10,300; paid 2,060, nothing stays open. More silver than the
+  invoice: Net Payable 0, the dealer owes the rest (received later by a Dealer Transaction, never refunded automatically).
+  The silver is **one Dealer Transaction owned by the purchase** (Idempotency-Key `purchase:<id>:<n>`), written in the same
+  save: one stock movement, one Metal Invoice, one ledger set. It is changed or cancelled only with its purchase, by the
+  same document rules (revision in the month; Credit or Debit Note later). No new table or column. The two GST amounts stay
+  separate; neither is a final GST liability (Phase 2). Applies only while the register and "two sales" are in force on the
+  purchase's date, and follows the setting saved with the purchase; otherwise Cash and Carry works as before.
 - **Switching two sales on needs the Metal Invoice code first.** Purchases that settle grams then tax the whole purchase.
 - **Gifts** never appear on an invoice and post no sale. A tagged piece moves in stock → Gifted (and back when taken back). Its
   Purchase Value is the Profit & Loss line **Gifts given**, once; bought gift articles are in expenses already.
 
-### 6.3 Choices made while building
+### 6.3 Batch 3: months, registers, returns (migration `f1a6d3c8e5b7`)
+
+| Part | Where |
+|---|---|
+| Month status, review, recorded returns (ARN, portal totals, the ERP's figures of that moment) | `gst/months.py`, `gst/return_models.py` |
+| GSTR-1 tables, HSN, documents issued, provisional GSTR-3B | `gst/returns.py` (pure), `gst/registers.py` |
+| Corrections of a filed return; a sale missed in its month | `gst/corrections.py`, `sales/service.create_missed` |
+| Ten checks and the open points | `gst/reconcile.py` |
+| The accountant's list of 20 points, with its answers | `gst/statutory.py` |
+| Accountant pack (one workbook) | `gst/pack.py`, `frontend/src/features/gst/pack.ts` |
+| Screens: GST → Overview, Registers, Returns, Reconciliation, Periods | `frontend/src/features/gst/` |
+
+- **Status**: Running → Ended (by date) → Reviewed → GSTR-1 filed → Filed (GSTR-3B). Review needs every check to agree and no
+  blocking or unanswered point. Months are recorded in order. **The ERP files nothing**: it records what the accountant filed.
+- **A document counts once per return type**: GSTR-1 (or its GSTR-1A / later amendment) and GSTR-3B each have their own rows in
+  `gst_filing_documents`. A recorded return, its figures and its documents never change; the database refuses it.
+- **Portal and ERP figures are kept side by side.** Other figures, left-out documents and open points need a reason; they stay
+  open and follow into the next month until they are reported or the accountant's position is written down.
+- **Corrections**: before GSTR-3B is recorded → GSTR-1A of the same month (a wrong GSTIN: a later GSTR-1); after → amendment in a
+  later GSTR-1. The bill and its documents stay as issued.
+- **Missed sale** (`gst:close`; Add Sale from GST Periods): dated today, real date and reason on the invoice, reported this month, listed
+  for the accountant. A forgotten delivery of a Product Order or repair is entered the same way, from the order's delivery screen;
+  its real date is not before the day the order was taken.
+- **GSTR-3B is provisional**: purchase credit, expenses and gift reversals are listed as "not settled"; no payable amount is shown.
+- **Permissions**: `gst:export` (Excel, PDF, print, pack) and `gst:close` (review, record returns, answers, missed sale) are new.
+  Role **Accountant** = `gst:read` + `gst:export`: changes nothing, sees no piece cost, markup, gift cost or phone number.
+
+### 6.4 Choices made while building
 
 1. The month table and its lock came in migration 1, not 3, so a month can never close under a document being written.
 2. One bill change can give at most one document of each kind, and a repeated request none. Only when part of a bill is past
    30 November of the next financial year are there two Credit Notes: one with GST effect, one without.
 3. Paisa: a bill's GST is worked out on the whole bill, a note's on its own lines. A difference of up to ₹1.00 is settled
    inside the notes and never stops a bill. The documents of a bill always add up to the bill, to the paisa.
-4. The ₹50,000 address rule stops a **new** consumer bill only. An edit that crosses it is saved.
+4. The ₹50,000 address rule applies to every invoice issued to a consumer: a new bill, an edit that makes it that large, or a
+   correction from a business to a consumer invoice. The invoice then takes the customer's address of that day. A Credit or
+   Debit Note alone is never stopped; it carries the warning. An added item of another GST rate is refused like on a new bill.
 5. Items with different GST rates on one bill are refused with "make a separate bill". A code missing in the rate list is not refused.
 6. The daily cash limit follows its own option and date, not the register's.
 7. A gift belongs to its bill's history but is not a revision of the invoice. When the bill is cancelled the gift stays
    recorded until it is taken back.
 8. A Purchase Return cannot be cancelled while a dealer's credit note is recorded against it.
 9. The GST of a silver entry cannot be taken back while a later payment settles it: cancel that payment first.
+10. A month may be recorded as filed without a review, with a reason: the portal's facts are recorded even when the ERP is not ready.
+11. The accountant's answers to the 20 points are stored as notes (`gst_exception_notes`), newest counts, older ones kept.

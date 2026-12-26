@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import {
   AppstoreOutlined,
+  AuditOutlined,
   BarChartOutlined,
   DashboardOutlined,
   FileTextOutlined,
@@ -245,6 +246,19 @@ export const NAV: NavModule[] = [
         { path: "/utility/coupons/report", label: "Coupon Report", perms: COUPON_LOTS },
       ] },
     ],
+  },
+  {
+    // GST Phase 1B (owner 2026-12-26): the Admin and the Accountant role; employees do not see it.
+    key: "gst",
+    label: "GST",
+    icon: <AuditOutlined />,
+    groups: [{ items: [
+      { path: "/gst", label: "GST Overview", perms: ["gst:read"] },
+      { path: "/gst/registers", label: "GST Registers", perms: ["gst:read"] },
+      { path: "/gst/returns", label: "GST Returns", perms: ["gst:read"] },
+      { path: "/gst/reconciliation", label: "GST Reconciliation", perms: ["gst:read"] },
+      { path: "/gst/periods", label: "GST Periods", perms: ["gst:read"] },
+    ] }],
   },
   {
     key: "settings",

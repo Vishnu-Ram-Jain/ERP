@@ -180,6 +180,15 @@ async def _seed_roles(session) -> dict[str, Role]:
             is_system=True,
         )
         session.add(roles["Employee"])
+    if "Accountant" not in roles:             # GST Phase 1B: reads and exports the GST menu, changes nothing
+        roles["Accountant"] = Role(
+            name="Accountant",
+            description="Reads and exports the GST registers and returns; changes nothing",
+            is_system=True,
+            permissions=list((await session.execute(
+                select(Permission).where(Permission.code.in_(("gst:read", "gst:export"))))).scalars()),
+        )
+        session.add(roles["Accountant"])
     await session.flush()
     return roles
 

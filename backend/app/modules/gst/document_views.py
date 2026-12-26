@@ -4,13 +4,14 @@ import datetime as dt
 from decimal import Decimal
 
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit.service import record_audit
 from app.common.gst_states import STATES
 from app.common.list_query import ListParams, apply_list_query, ilike, paginate
 from app.common.locking import lock_row
+from app.common.money import money
 from app.core.exceptions import ConflictError, NotFoundError, PermissionDeniedError, ValidationError
 from app.modules.customers.models import Customer
 from app.modules.gst import documents as docs
@@ -20,6 +21,7 @@ from app.modules.gst.document_models import (
     INV,
     ISSUED,
     MI,
+    PV,
     SUPERSEDED,
     GstDocument,
     GstDocumentDetail,
@@ -33,6 +35,7 @@ from app.modules.sales.schemas import InvoiceOut
 from app.rbac.models import User
 
 FILES = ("logo", "heading", "watermark")
+TOTALS = ("taxable", "cgst", "sgst", "igst", "total")
 
 
 class DetailOut(BaseModel):
@@ -81,6 +84,11 @@ class DocumentRow(BaseModel):
     to_send: bool
     sent_at: dt.datetime | None
     created_at: dt.datetime
+    # Silver on a Metal Invoice, note on one, or Purchase Voucher, from the saved copy.
+    grams: Decimal | None = None
+    rate_per_gram: Decimal | None = None
+    purity: str = ""
+    payout: str = ""
     links: list[LinkOut] = []
 
 
@@ -106,9 +114,17 @@ class DocumentFilters(BaseModel):
     address_missing: bool = False
 
     def clauses(self) -> list:
-        out = [c == v for c, v in ((GstDocument.reporting_period, self.period), (GstDocument.doc_type, self.doc_type),
-                                   (GstDocument.status, self.status), (GstDocument.statutory, self.statutory))
+        """``period`` of an internal Purchase Voucher is the month of its date; ``status`` "current" leaves out earlier
+        revisions."""
+        out = [c == v for c, v in ((GstDocument.doc_type, self.doc_type), (GstDocument.statutory, self.statutory))
                if v not in (None, "")]
+        if self.status:
+            out.append(GstDocument.status != SUPERSEDED if self.status == "current" else GstDocument.status == self.status)
+        if self.period:
+            first = dt.date(int(self.period[:4]), int(self.period[5:]), 1)
+            out.append((GstDocument.reporting_period == self.period) | (
+                GstDocument.reporting_period.is_(None) & (GstDocument.document_date >= first)
+                & (GstDocument.document_date < (first + dt.timedelta(days=32)).replace(day=1))))
         if self.party_name and self.party_name.strip():
             out.append(ilike(GstDocument.party_name, self.party_name))
         if self.address_missing:
@@ -149,8 +165,19 @@ async def rows_out(session: AsyncSession, documents: list[GstDocument]) -> list[
             address_missing=note and (not d.party_address or not d.party_state_code) and d.id not in added,
             to_send=bool(d.party_gstin) and d.sent_at is None and d.status != SUPERSEDED and (
                 note or d.doc_type == MI or d.revision_no > 1 or d.status != ISSUED),
-            links=links.get(d.id, [])))
+            links=links.get(d.id, []), **_silver(d, copy)))
     return out
+
+
+def _silver(d: GstDocument, copy: dict) -> dict:
+    """Weight, rate and purity of a document that is not a bill's own invoice; a voucher's payout."""
+    lines = [ln for ln in copy.get("lines", []) if ln.get("unit") == "GMS"]
+    if d.sale_id and d.doc_type != PV or not lines:
+        return {}
+    way = " + ".join(t for k, t in (("set_off", "set off"), ("paid_out", f"paid by {copy.get('payout_mode') or 'cash'}"),
+                                    ("kept_as_credit", "kept as credit")) if Decimal(copy.get(k) or 0))
+    return {"grams": sum(Decimal(ln["quantity"]) for ln in lines), "rate_per_gram": copy.get("rate_per_gram"),
+            "purity": ", ".join(dict.fromkeys(ln["purity"] for ln in lines if ln.get("purity"))), "payout": way}
 
 
 async def listing(session: AsyncSession, params: ListParams, panel: DocumentFilters):
@@ -160,7 +187,10 @@ async def listing(session: AsyncSession, params: ListParams, panel: DocumentFilt
         params, search_fields=["doc_no", "party_name", "party_gstin"], default_sort=GstDocument.document_date.desc(),
         tiebreak=GstDocument.id, model=GstDocument)
     page = await paginate(session, stmt, params.page, params.page_size)
-    return await rows_out(session, list(page.items)), page.total
+    found = stmt.order_by(None).with_only_columns(GstDocument.id).scalar_subquery()
+    sums = (await session.execute(select(*(func.coalesce(func.sum(getattr(GstDocument, k)), 0) for k in TOTALS)).where(
+        GstDocument.id.in_(found), GstDocument.status == ISSUED))).one()
+    return await rows_out(session, list(page.items)), page.total, {k: money(v) for k, v in zip(TOTALS, sums)}
 
 
 async def of_sale(session: AsyncSession, sale_id: int) -> list[DocumentRow]:

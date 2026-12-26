@@ -81,6 +81,7 @@ export interface TaxDocument {
   source_ref: string; party_type: string; party_name: string; party_gstin: string; place_of_supply: string; supply: string | null;
   taxable: string; cgst: string; sgst: string; igst: string; total: string; reason: string; cancel_reason: string;
   address_missing: boolean; to_send: boolean; sent_at: string | null; created_at: string;
+  grams: string | null; rate_per_gram: string | null; purity: string; payout: string;
   links: { relation: string; no: string; date: string | null }[];
 }
 export interface PaperLine {

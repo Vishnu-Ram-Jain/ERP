@@ -5,7 +5,7 @@ import datetime as dt
 from decimal import Decimal
 
 import pytest
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select, text, update
 from sqlalchemy.exc import DatabaseError
 
 from tests.gst_register import (  # noqa: F401
@@ -141,6 +141,54 @@ async def test_a_large_consumer_bill_needs_the_address(client, admin_token, cloc
     assert "customer_id" in errors(await save(client, h, bill(cust, [a])))
     await saved(client, h, bill(cust, [b]))
     await saved(client, h, bill(await customer(client, h, **ADDRESS), [a]))
+
+
+async def test_an_edit_that_makes_the_bill_large_needs_the_address(client, admin_token, clock):
+    """The rule of a new bill, also when an edit or a correction issues the invoice; a note alone is never stopped."""
+    h = _h(admin_token)
+    small, more, big, last = await pieces(client, h, "49000", "2000", "60000", "500")
+    cust = await customer(client, h, city="Hyderabad", state="Telangana")               # no address line
+    s = await saved(client, h, bill(cust, [small]))
+    add = {"add_lines": [{"product_id": more}]}
+    p = (await sale_edit(client, h, s, preview=True, **add)).json()
+    assert not p["can_edit"] and "customer's address" in p["blocked"][0]
+    r = await sale_edit(client, h, s, **add)
+    assert r.status_code == 409 and "customer's address" in r.json()["message"]
+    assert len(await documents(client, h, s["id"])) == 1                                    # nothing was saved
+    r = await client.put(f"/api/customers/{cust}", headers=h, json={
+        "name": s["party_name"], "mobile": s["party_mobile"], "city": "Hyderabad", **ADDRESS})
+    assert r.status_code == 200, r.text
+    s = await edited(client, h, s, **add)
+    new = (await documents(client, h, s["id"]))[-1]
+    paper = await copy(client, h, new["id"])
+    assert ADDRESS["address"] in paper["invoice"]["buyer"]["address"] and new["taxable"] == "51000.00"    # and it is printed
+    s = await edited(client, h, s, add_lines=[{"product_id": last}])
+    # A business bill needs its GSTIN, not this rule; corrected to a consumer's, it does.
+    firm = await customer(client, h, state="Telangana", gstin=SAME_STATE)
+    b = await saved(client, h, bill(firm, [big], b2b=True, buyer_gstin=SAME_STATE))
+    r = await correct(client, h, b, buyer_gstin="")
+    assert r.status_code == 409 and "customer's address" in r.json()["message"], r.text
+    # Next month: less is a Credit Note, with or without an address.
+    clock.go(1)
+    await _db(lambda x: x.execute(text("UPDATE customers SET address = '' WHERE id = :i"), {"i": cust}))
+    s = await edited(client, h, s, remove_product_ids=[more])
+    assert [r["doc_type"] for r in await documents(client, h, s["id"])][-1] == "CN"
+
+
+async def test_an_added_piece_of_another_gst_rate_needs_its_own_bill(client, admin_token, clock):
+    from app.modules.gst.models import GstRate
+    h = _h(admin_token)
+    a, b = await pieces(client, h, "1000", "2000")
+    s = await saved(client, h, bill(await customer(client, h), [a]))
+    code = (await _db(lambda x: x.execute(text("SELECT hsn_code FROM sale_items WHERE sale_id = :i"), {"i": s["id"]}))).scalar_one()
+    where = (GstRate.code == code, GstRate.valid_to.is_(None))
+    old = (await _db(lambda x: x.execute(select(GstRate.rate).where(*where)))).scalar_one()
+    try:
+        await _db(lambda x: x.execute(update(GstRate).where(*where).values(rate=5)))
+        e = errors(await sale_edit(client, h, s, add_lines=[{"product_id": b}]))
+        assert "separate bill" in e["add_lines.0"]
+    finally:
+        await _db(lambda x: x.execute(update(GstRate).where(*where).values(rate=old)))
 
 
 # ------------------------------------------------------------------ correct invoice

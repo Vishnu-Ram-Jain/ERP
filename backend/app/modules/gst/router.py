@@ -1,5 +1,6 @@
 """Settings → GST: registration, code and rate reference, missing details, imported documents (GST Phase 1A)."""
 import datetime as dt
+from decimal import Decimal
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Query
@@ -162,6 +163,7 @@ class PagedDocuments(BaseModel):
     total: int
     page: int
     page_size: int
+    totals: dict[str, Decimal]                 # of the issued documents that match
 
 
 @router.get("/documents", response_model=PagedDocuments)
@@ -173,7 +175,7 @@ async def list_documents(
     page_size: int = Query(50, ge=1, le=MAX_PAGE_SIZE),
     period: str | None = Query(None, pattern="^[0-9]{4}-[0-9]{2}$"),
     doc_type: str | None = Query(None, pattern="^(INV|CN|DN|MI|SI|PV)$"),
-    status: str | None = Query(None, pattern="^(issued|superseded|cancelled)$"),
+    status: str | None = Query(None, pattern="^(current|issued|superseded|cancelled)$"),
     statutory: bool | None = None,
     party_name: str | None = None,
     address_missing: bool = False,
@@ -181,10 +183,10 @@ async def list_documents(
     _: User = Depends(READ),
 ):
     params = ListParams(search=search, sort_by=sort_by, sort_dir=sort_dir, page=page, page_size=page_size)
-    rows, total = await document_views.listing(session, params, document_views.DocumentFilters(
+    rows, total, totals = await document_views.listing(session, params, document_views.DocumentFilters(
         period=period, doc_type=doc_type, status=status, statutory=statutory, party_name=party_name,
         address_missing=address_missing))
-    return PagedDocuments(items=rows, total=total, page=page, page_size=page_size)
+    return PagedDocuments(items=rows, total=total, page=page, page_size=page_size, totals=totals)
 
 
 @router.get("/documents/{document_id}", response_model=document_views.DocumentPrint)

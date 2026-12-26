@@ -415,6 +415,19 @@ export function settle(i: SettlementInput): Settlement {
   };
 }
 
+/** The dealer's invoice, GST included, whatever part of it the Txn Adjust Type settles in money (backend
+ *  pricing.invoice_total). */
+export const invoiceTotal = (s: Pick<Settlement, "grossValue" | "taxAmount" | "tcs" | "roundOff" | "tds">) =>
+  R(s.grossValue + s.taxAmount + s.tcs - s.roundOff - s.tds);
+
+/** Cash and Carry while silver settlement counts as two sales (backend purchases.silver, owner 2026-12-26): Net Payable is
+ *  the dealer's invoice less the shop's Metal Invoice, both with GST. Silver worth more leaves 0 to pay; the dealer owes
+ *  the rest. */
+export function netAfterSilver(invoice: number, metalInvoice: number): { net: number; dealerOwes: number } {
+  const rest = R(invoice - metalInvoice);
+  return { net: invoice < 0 ? rest : Math.max(rest, 0), dealerOwes: Math.max(R(-rest), 0) };
+}
+
 /** Line component totals named in posting messages. */
 export interface NonMetalTotals { mcAmt: number; pieceValue: number; misc: number; stone: number }
 

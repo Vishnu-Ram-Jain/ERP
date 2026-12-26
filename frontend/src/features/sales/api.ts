@@ -581,8 +581,9 @@ function useInvalidate() {
 export function useCreateSale() {
   const invalidate = useInvalidate();
   return useMutation({
-    mutationFn: async ({ payload, key }: { payload: Record<string, unknown>; key: string }) => {
-      const res = await api.post<SaleDetail>("/sales", payload, { headers: { "Idempotency-Key": key } });
+    /** ``missed``: a sale of an earlier month entered today (GST, gst:close). */
+    mutationFn: async ({ payload, key, missed }: { payload: Record<string, unknown>; key: string; missed?: boolean }) => {
+      const res = await api.post<SaleDetail>(missed ? "/sales/missed" : "/sales", payload, { headers: { "Idempotency-Key": key } });
       return { ...res.data, replayed: res.headers["idempotent-replayed"] === "true" };
     },
     onSuccess: invalidate,

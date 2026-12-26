@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { BackButton } from "@/components/BackButton";
-import { useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import {
   Alert, App, Button, Card, Checkbox, Col, ConfigProvider, DatePicker, Divider, Input, InputNumber,
   Radio, Row, Select, Space, Spin, Switch, Table, Tag, Tooltip, Typography,
@@ -18,7 +18,7 @@ import {
 } from "@/features/products/api";
 import {
   useAmendPurchase, useCancelPurchase, useCreatePurchase, useDealerBalance, useDealerOptions,
-  usePostPurchase, usePurchase, useUpdatePurchase, type TransactionType,
+  usePostPurchase, usePurchase, useSilverPreview, useUpdatePurchase, type TransactionType,
 } from "./api";
 import { confirmCancelPurchase } from "./cancelPurchase";
 import { moneyInput as m, roundMoney as R } from "@/core/money";
@@ -35,10 +35,12 @@ import {
   basisIsWhole, gstBasisProblems, keptTaxRates, lineHsnCodes, mismatchedSubcategory, missingLineFields, purchaseTaxOptions,
   roundWeight, roundWeightHalfEven, commonRatePerGram, ratePerGramProblems, roundOffProblems, settle, settlementProblems, subcategoriesFor, taxComplete, taxRowProblems,
   CASH_AND_CARRY, CREDIT_PAYMENT_MODE_NOTE, PAYMENT_MODES, PAYMENT_REFERENCE_MAX, availableModes, defaultPaymentAmount,
-  initialPayments, paymentBalance, paymentEntryProblems, paymentProblems, paymentSummary, paymentsApply, paymentsPayload,
+  initialPayments, invoiceTotal, netAfterSilver, paymentBalance, paymentEntryProblems, paymentProblems, paymentSummary, paymentsApply, paymentsPayload,
   calculationPurity, isPurityCorrection,
   type LineRequiredField, type NonMetalTotals, type PaymentRow, type SettlementLine, type TaxSelection,
 } from "./purchaseRules";
+import { SilverGiven } from "./SilverGiven";
+import { metalPayload, type MetalRow } from "@/features/dealerTransactions/settlementRules";
 import { pieceRateNotices, pieceRateNoticeText } from "./amendNotices";
 
 const n = (v: unknown) => Number(v ?? 0) || 0;
@@ -212,6 +214,10 @@ export function PurchaseFormPage() {
   // Highlight missing required inputs (line Category / Subcategory / Section, payments)
   // once Save & Post / Save Amendment was refused for them.
   const [showRequired, setShowRequired] = useState(false);
+  // Cash and Carry, silver settlement as two sales: the silver given. A draft does not keep it, so a refused Save & Post
+  // hands it to the draft's page.
+  const handed = (useLocation().state as { silver?: MetalRow[] } | null)?.silver;
+  const [silver, setSilver] = useState<MetalRow[]>(handed ?? []);
   const [remark, setRemark] = useState("");
   const [tdsApplicable, setTdsApplicable] = useState(0);
   const [tdsSlab, setTdsSlab] = useState(0);
@@ -271,6 +277,10 @@ export function PurchaseFormPage() {
     if (editable && existing.tax_choice_needed && existing.calc_version != null) { setTaxType(""); setTaxDetailId(null); setTaxSgstId(null); }
     setPayments(initialPayments(existing.payments ?? [], editable ? existing.recorded_payment_mode : null,
       n(existing.pay_amount)).map(payRow));
+    if (existing.status !== "draft") {
+      const s = existing.silver;
+      setSilver(s && (s.status === "active" || existing.status === "cancelled") ? s.rows.map((r) => ({ gross_wt: r.gross_wt, purity_pct: r.purity_pct })) : []);
+    }
     setTdsApplicable(n(existing.tds_applicable_amt)); setTdsSlab(n(existing.tds_slab_pct));
     setRows(existing.items.map((it) => ({
       key: String(it.id),
@@ -401,11 +411,32 @@ export function PurchaseFormPage() {
   }, [rows, taxRate, taxes, billValueBy, currentRate, hallmarkCharge, hmTaxPct, taxDetailId, taxSgstId, taxBasis, taxType,
     txnAdjustType, tcs, roundOff, tdsApplicable, tdsSlab, legacy, heldRoundOff, kept, taxDay, twoSupply]);
   const roundOffOn = legacy || calc.s.hasMonetary;
+  // Silver given on a Cash and Carry purchase: its Metal Invoice comes from the backend, which decides.
+  const twoSales = !legacy && businessModel === CASH_AND_CARRY && Boolean(twoSupply);
+  const savedSilver = existing?.silver ?? null;
+  const silverRows = twoSales ? metalPayload(silver) : [];
+  const askSilver = twoSales && !readOnly && dealerId != null && silverRows.every((r) => n(r.purity_pct) > 0)
+    && (silverRows.length > 0 || (mode === "amend" && savedSilver?.status === "active"));
+  const silverAsk = useSilverPreview(askSilver ? {
+    purchase_id: mode === "amend" ? pid : null, dealer_id: dealerId, transaction_date: txnDate.format("YYYY-MM-DD"),
+    silver: silverRows, refresh_supplier: refreshSupplier,
+  } : null);
+  const silverFigures = readOnly ? savedSilver : silverRows.length ? silverAsk.data?.figures ?? null : null;
+  const silverError = askSilver && silverAsk.isError ? errorMessage(silverAsk.error) : "";
+  const silverProblems = readOnly || !silverRows.length || (silverFigures && !silverError && !silverAsk.isPlaceholderData) ? []
+    : [silverError || (dealerId == null ? "Choose the dealer to value the silver given"
+      : askSilver ? "The value of the silver given is still being worked out" : "Enter the purity of the silver given")];
+  const invoice = legacy ? 0 : invoiceTotal(calc.s);
+  // Silver taken off by an amendment no longer counts; on a cancelled purchase it stays as it was settled.
+  const counted = !readOnly || savedSilver?.status === "active"
+    || (isCancelled && netAfterSilver(invoice, n(savedSilver?.total)).net === n(existing?.pay_amount));
+  const silverTotal = counted ? n(silverFigures?.total) : 0;
+  const settled = netAfterSilver(invoice, silverTotal);
   // What this purchase settles and adds to the dealer's outstanding balance.
-  const currValue = legacy ? n(existing?.cr_dr.curr_txn_value) : calc.s.netPayable;
-  const currMetal = legacy ? n(existing?.cr_dr.curr_txn_metal) : calc.s.settlePure;
+  const currValue = legacy ? n(existing?.cr_dr.curr_txn_value) : twoSales ? settled.net : calc.s.netPayable;
+  const currMetal = legacy ? n(existing?.cr_dr.curr_txn_metal) : twoSales ? 0 : calc.s.settlePure;
   const credit_ = !legacy && !isCancelled && businessModel === "Credit";
-  const addedValue = credit_ ? currValue : 0;
+  const addedValue = credit_ ? currValue : twoSales && !isCancelled ? -settled.dealerOwes : 0;
   const addedMetal = credit_ ? currMetal : 0;
 
   /** One row as sent to the API. Only the row's own pricing method's inputs are sent:
@@ -441,7 +472,7 @@ export function PurchaseFormPage() {
   const changeTxnDate = (v: dayjs.Dayjs) => { setTxnDate(v); setCreditDate(dayjs(creditDateFor(ymd(v), crDays))); };
   // Cash and Carry payments: what must be paid (Net Payable after TDS) and what is entered.
   const cashAndCarry = paymentsApply(businessModel);
-  const netPayable = legacy ? calc.payAmt : calc.s.netPayable;
+  const netPayable = legacy ? calc.payAmt : twoSales ? settled.net : calc.s.netPayable;
   const payBalance = paymentBalance(netPayable, payments.filter((p) => p.mode));
   // Blocks every save (the backend refuses them on a draft too).
   const paymentEntryErrors = cashAndCarry ? paymentEntryProblems(payments) : [];
@@ -449,7 +480,7 @@ export function PurchaseFormPage() {
   const paymentErrors = paymentProblems(businessModel, netPayable, payments);
   // Every line needs a Category, a matching Subcategory and a Section to be posted or amended.
   const lineProblems = lineClassificationProblems(rows, subcategories ?? [], categories ?? []);
-  const requiredProblems = [...lineProblems, ...paymentEntryErrors, ...paymentErrors];
+  const requiredProblems = [...lineProblems, ...silverProblems, ...paymentEntryErrors, ...(silverProblems.length ? [] : paymentErrors)];
   // Historical purchases keep their original calculation: only the required inputs are listed.
   const postProblems = [...(legacy ? [] : calc.problems), ...requiredProblems];
   /** Refuses Save Draft while a payment row cannot be saved (no mode, a mode twice). */
@@ -546,17 +577,17 @@ export function PurchaseFormPage() {
       else savedId = (await create.mutateAsync(buildPayload())).id;
     } catch (e) { reportError(e); return; }
     if (!andPost) {
-      message.success("Draft saved");
+      message.success(silverRows.length ? "Draft saved without the silver given: enter it again when you post" : "Draft saved");
       navigate("/dealers-purchase");
       return;
     }
     try {
-      const p = await post.mutateAsync(savedId!);
+      const p = await post.mutateAsync({ id: savedId!, silver: silverRows });
       message.success(`Posted — Purchase ID ${p.receipt_no}. The purchase is now locked.`);
       navigate("/dealers-purchase");
     } catch (e) {
       reportError(e);
-      if (!isEdit) navigate(`/dealers-purchase/${savedId}/edit`); // kept as a draft
+      if (!isEdit) navigate(`/dealers-purchase/${savedId}/edit`, { state: { silver: silverRows } }); // kept as a draft
     }
   }
 
@@ -585,7 +616,7 @@ export function PurchaseFormPage() {
     try {
       await amend.mutateAsync({
         ...buildPayload(), reason: reason.trim(), refresh_supplier: refreshSupplier,
-        tax_selected: choiceNeeded && (legacy ? taxConfirmed : true),
+        tax_selected: choiceNeeded && (legacy ? taxConfirmed : true), ...(twoSales ? { silver: silverRows } : {}),
       });
       message.success("Amendment saved and recorded in the change history.");
       setReason("");
@@ -875,9 +906,9 @@ export function PurchaseFormPage() {
               <span>Tax: <b>{money(calc.s.taxAmount)}</b></span>
               <span>TCS: <b>{money(calc.s.tcs)}</b></span>
               <span>Round Off: <b>{money(calc.s.roundOff)}</b></span>
-              <span>Monetary Settlement: <b>{money(calc.s.monetary)}</b></span>
+              {!twoSales && <span>Monetary Settlement: <b>{money(calc.s.monetary)}</b></span>}
               <span>TDS: <b>{money(calc.s.tds)}</b></span>
-              <span>Net Payable: <b>{money(calc.s.netPayable)}</b></span>
+              <span>Net Payable: <b>{money(netPayable)}</b></span>
             </div>
           )}
           {!readOnly && postProblems.length > 0 && (
@@ -971,7 +1002,7 @@ export function PurchaseFormPage() {
               )}
               <Col xs={12} md={4}><RO label={`Tax${calc.s.taxLines.length > 1 ? ` (${calc.s.taxLines.map(money).join(" + ")})` : ""}`} value={money(calc.s.taxAmount)} /></Col>
               <Col xs={12} md={4}><RO label="Tax Base" value={money(calc.s.taxBase)} /></Col>
-              <Col xs={12} md={4}><RO label="Monetary Settlement" value={money(calc.s.monetary)} /></Col>
+              {!twoSales && <Col xs={12} md={4}><RO label="Monetary Settlement" value={money(calc.s.monetary)} /></Col>}
             </>)}
             <Col xs={12} md={3}>
               <L>Round Off</L>
@@ -996,6 +1027,11 @@ export function PurchaseFormPage() {
             )}
             <Col xs={24} md={12}><L>Remark</L><Input.TextArea rows={2} value={remark} onChange={(e) => setRemark(e.target.value)} /></Col>
           </Row>
+          {twoSales && (
+            <SilverGiven rows={silver} onChange={setSilver} readOnly={readOnly} draft={mode === "new" || mode === "draft"} figures={silverFigures}
+              preview={askSilver ? silverAsk.data : undefined} error={silverError} saved={readOnly || savedSilver?.status === "active" ? savedSilver : null}
+              invoice={invoice} metalInvoice={silverTotal} net={netPayable} dealerOwes={settled.dealerOwes} />
+          )}
           {cashAndCarry && (<>
             <Divider orientation="left" orientationMargin={0} style={{ margin: "14px 0 8px", fontSize: 13 }}>
               Payments{netPayable > 0 ? " *" : ""}
@@ -1067,7 +1103,7 @@ export function PurchaseFormPage() {
                 <Col xs={12} md={8}><L>Slab in %</L><InputNumber min={0} max={100} step={0.1} style={{ width: "100%" }} value={tdsSlab} onChange={(v) => setTdsSlab(n(v))} /></Col>
                 <Col xs={12} md={8}><RO label="TDS Amount" value={money(calc.tdsAmt)} /></Col>
               </Row>
-              <div style={{ marginTop: 10 }}><b>TDS: Rs {money(calc.tdsAmt)}</b> &nbsp;·&nbsp; <b>Net Payable: Rs {money(legacy ? calc.payAmt : calc.s.netPayable)}</b></div>
+              <div style={{ marginTop: 10 }}><b>TDS: Rs {money(calc.tdsAmt)}</b> &nbsp;·&nbsp; <b>Net Payable: Rs {money(netPayable)}</b></div>
             </Card>
           </Col>
           <Col xs={24} md={12}>
@@ -1076,6 +1112,7 @@ export function PurchaseFormPage() {
                 Cr = the shop owes the dealer · Dr = the dealer owes the shop.
                 {legacy ? " Recorded before the dealer ledger: this purchase is not part of the balance (its position is in the imported opening balance)."
                   : businessModel === "Credit" ? " A Credit purchase adds what it settles to the dealer's balance when posted."
+                  : settled.dealerOwes > 0 && twoSales ? " The silver given is worth more than the dealer's invoice: the dealer owes the rest."
                   : " Cash and Carry is settled at once: it leaves no outstanding balance."}
               </Typography.Paragraph>
               <Row gutter={[8, 6]}>
@@ -1125,7 +1162,7 @@ export function PurchaseFormPage() {
         <BackButton fallback="/dealers-purchase" icon={null}>{mode === "view" ? "Back" : "Cancel"}</BackButton>
       </Space>
 
-      {existing && existing.status !== "draft" && existing.reverse_charge && <PurchaseDocuments id={existing.id} />}
+      {existing && existing.status !== "draft" && (existing.reverse_charge || savedSilver) && <PurchaseDocuments id={existing.id} />}
       <PurchaseHistoryDrawer purchaseId={pid} receiptNo={existing?.receipt_no} open={historyOpen} onClose={() => setHistoryOpen(false)} />
     </div>
   );
