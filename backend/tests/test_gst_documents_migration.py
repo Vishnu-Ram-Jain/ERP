@@ -14,6 +14,7 @@ from tools import release_check
 START = "c7f2a9e4d1b8"
 DOCUMENTS = "d6e3b9f2a5c1"
 DEALERS = "e9b5c2d7f4a6"
+RETURNS = "f1a6d3c8e5b7"
 # (revision, table, a record entered since the release, how the refusal names it)
 REFUSED_DOWNGRADES = [
     (DOCUMENTS, "gst_options", "INSERT INTO gst_options (option_key, value, valid_from, reason) VALUES "
@@ -25,6 +26,8 @@ REFUSED_DOWNGRADES = [
      "1 gift item(s)"),
     (DEALERS, "purchases", "UPDATE purchases SET metal_two_supply = '1' WHERE id = (SELECT min(id) FROM purchases)",
      "1 purchase(s) with a GST choice"),
+    (RETURNS, "gst_exception_notes", "INSERT INTO gst_exception_notes (period, code, state, note, created_by) VALUES "
+     "('2027-04', 'repair_advance', 'explained', 'Asked the accountant', 1)", "1 note(s) on an open GST point"),
 ]
 
 
@@ -94,7 +97,8 @@ def test_any_gst_record_refuses_the_downgrade_before_anything_changes(shop, revi
     assert release_check.compare(before, shop)[0] == [] and objects(before) == objects(shop)
 
 
-@pytest.mark.parametrize(("revision", "module"), [(DOCUMENTS, "document_models"), (DEALERS, "dealer_models")])
+@pytest.mark.parametrize(("revision", "module"), [(DOCUMENTS, "document_models"), (DEALERS, "dealer_models"),
+                                                  (RETURNS, "return_models")])
 def test_the_migrations_own_triggers_are_the_models(revision, module):
     from app.modules.gst import triggers
     models = importlib.import_module(f"app.modules.gst.{module}")

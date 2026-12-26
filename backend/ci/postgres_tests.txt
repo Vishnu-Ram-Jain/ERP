@@ -18,6 +18,7 @@ tests/test_gst_masters.py
 tests/test_gst_migration_postgres.py
 tests/test_gst_parties.py
 tests/test_gst_registration.py
+tests/test_gst_returns.py
 tests/test_gst_sale_controls.py
 tests/test_gst_sale_documents.py
 tests/test_inventory_void_concurrency.py

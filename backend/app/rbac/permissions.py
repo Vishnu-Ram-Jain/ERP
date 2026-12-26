@@ -107,6 +107,8 @@ PERMISSION_CATALOG: list[tuple[str, str, str]] = [
     # GST Phase 1A (owner 2026-12-25): Admin only by default
     ("gst:read", "gst", "View Settings → GST and the lists of missing GST details"),
     ("gst:correct", "gst", "Correct the tax type, buyer GSTIN or code of an issued invoice"),
+    ("gst:export", "gst", "Download the GST registers, returns and the Accountant pack"),
+    ("gst:close", "gst", "Review a GST month, record filed returns, note open points and enter a missed sale"),
     ("gst:settings", "gst", "Change the GST registration, GST codes and rates, tax rows, HSN codes and import status"),
     # WhatsApp invoice sending (owner decision D10, 2026-12-22): Admin only by default, granted per user
     ("whatsapp:send", "whatsapp", "Send a saved customer bill's invoice on WhatsApp and retry a failed or "

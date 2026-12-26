@@ -17,6 +17,7 @@ from app.common.references import raise_field_errors
 from app.core.exceptions import ConflictError, ValidationError
 from app.modules.customers.models import Customer
 from app.modules.dealers.models import Dealer
+from app.modules.gst import corrections
 from app.modules.gst import sale_documents as tax_docs
 from app.modules.gst import service as gst
 from app.modules.sales import service
@@ -134,6 +135,8 @@ async def correct(session: AsyncSession, sale_id: int, body: InvoiceCorrection, 
     await session.flush()
     await record_audit(session, actor_user_id=actor.id, action="correct_invoice", entity_type=service.ENTITY,
                        entity_id=sale.id, before=before, after={**after, "bill_no": sale.bill_no, "reason": body.reason})
-    await tax_docs.on_changed(session, issued, sale, event, actor.id, reason=body.reason, correct=True)
+    made = await tax_docs.on_changed(session, issued, sale, event, actor.id, reason=body.reason, correct=True)
+    if before["supply"] != after["supply"]:
+        await corrections.tax_type(session, sale, made, body.reason, actor.id)
     await session.commit()
     return sale.id, False
