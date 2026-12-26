@@ -3,20 +3,21 @@
 Meta is replaced by ``httpx.MockTransport`` and the browser by a fake renderer: nothing leaves the test process.
 Each test drives its own attempts with ``worker.advance`` (other tests' rows are left alone).
 """
+import asyncio
 import datetime as dt
 import json
 import uuid
 
 import httpx
 import pytest
-from sqlalchemy import select, update
+from sqlalchemy import select, text, update
 
 from app.audit.models import AuditLog
-from app.core.database import AsyncSessionLocal
+from app.core.database import AsyncSessionLocal, engine
 from app.modules.whatsapp import client as wa_client
 from app.modules.whatsapp import pdf, worker
 from app.modules.whatsapp.models import (
-    CustomerWhatsAppNumber, RENDERING, SENDING, WhatsAppMediaUpload, WhatsAppMessage,
+    CustomerWhatsAppNumber, READY, RENDERING, SENDING, WhatsAppMediaUpload, WhatsAppMessage,
 )
 from app.modules.whatsapp.pdf import RenderError
 from tests.test_purchase_transaction_type import _h
@@ -324,6 +325,76 @@ async def test_bill_cancelled_or_switched_off_after_the_request(client, on, meta
     assert await worker.advance(m2["id"]) == "failed"
     assert "switched off" in (await row(m2["id"])).error_title and not meta.calls
     assert (await _save(client, h, enabled=True)).status_code == 200
+
+
+async def test_a_bill_cancelled_just_before_the_send_is_claimed_is_never_sent(client, on, meta, monkeypatch):
+    """The race: the cancellation commits after the worker's first check and before its claim. The claim takes the
+    bill's lock and checks again in the same transaction, so Meta is never asked to send (SQLite and PostgreSQL)."""
+    h = on
+    sale = await _bill(client, h)
+    m = await queued(client, h, sale["id"])
+    first_check, cancelled = worker._eligibility, []
+
+    async def check_then_cancel(mid):
+        reason = await first_check(mid)
+        if mid == m["id"] and not cancelled and (await row(mid)).status == READY:
+            r = await cancel(client, h, sale["id"], items_returned=True)
+            assert r.status_code == 200, r.text
+            cancelled.append(True)
+        return reason
+    monkeypatch.setattr(worker, "_eligibility", check_then_cancel)
+    assert await worker.advance(m["id"]) == "failed"
+    got = await row(m["id"])
+    assert cancelled and (got.failure_stage, got.error_title) == ("eligibility", "The bill was cancelled.")
+    assert not meta.of("messages") and len(meta.of("media")) == 1
+    assert got.provider_message_id is None and got.send_started_at is None and got.lease_token is None
+
+
+@pytest.mark.skipif(engine.dialect.name != "postgresql", reason="needs PostgreSQL row locks: set TEST_POSTGRES_URL")
+async def test_a_cancellation_waits_for_the_claim_but_not_for_meta(client, on, meta, monkeypatch):
+    """The claim holds the bill's row lock only inside its own transaction: a cancellation arriving meanwhile waits
+    for it, then goes through while the send to Meta is still in progress (no lock is held during that call)."""
+    h = on
+    sale = await _bill(client, h)
+    m = await queued(client, h, sale["id"])
+    await worker._render(m["id"])
+    await worker._upload(m["id"])
+    assert (await row(m["id"])).status == READY
+    inside, go, cancelled = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    checked = worker._reason
+
+    async def paused(s, sale_id):                     # inside the claim's transaction, after the bill's lock
+        inside.set()
+        await go.wait()
+        return await checked(s, sale_id)
+
+    async def none(mid):
+        return None
+
+    async def slow_meta(request):                     # Meta answers only once the cancellation is through
+        await asyncio.wait_for(cancelled.wait(), 10)
+        return meta.handler(request)
+    monkeypatch.setattr(worker, "_eligibility", none)  # only the claim checks the bill in this test
+    monkeypatch.setattr(worker, "_reason", paused)
+    monkeypatch.setattr(wa_client, "http_client", lambda: httpx.AsyncClient(
+        base_url="https://graph.test", transport=httpx.MockTransport(slow_meta)))
+
+    sending = asyncio.create_task(worker._send(m["id"]))
+    await asyncio.wait_for(inside.wait(), 10)
+    cancelling = asyncio.create_task(cancel(client, h, sale["id"], items_returned=True))
+    await asyncio.sleep(0.4)
+    assert not cancelling.done()                      # waits for the claim's lock on the bill
+    async with AsyncSessionLocal() as watch:
+        assert (await watch.execute(text(
+            "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
+            "AND wait_event_type = 'Lock'"))).scalar_one() == 1
+    go.set()
+    r = await asyncio.wait_for(cancelling, 10)
+    assert r.status_code == 200, r.text
+    cancelled.set()
+    await asyncio.wait_for(sending, 10)
+    got = await row(m["id"])                          # claimed before the cancellation: the send had started
+    assert got.status == "accepted" and got.send_started_at is not None and len(meta.of("messages")) == 1
 
 
 async def test_render_failures(client, on, monkeypatch):

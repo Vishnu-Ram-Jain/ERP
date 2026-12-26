@@ -17,7 +17,8 @@
   "tests/test_row_locks.py::test_the_same_row_waits_and_another_row_does_not[Purchase]",
   "tests/test_tag_print_config.py::test_postgresql_refuses_truncate",
   "tests/test_tag_print_physical_concurrency.py::test_postgresql_guard_row_lock_blocks_a_second_writer",
-  "tests/test_tag_print_requests.py::test_postgresql_refuses_truncate_of_the_print_history"
+  "tests/test_tag_print_requests.py::test_postgresql_refuses_truncate_of_the_print_history",
+  "tests/test_whatsapp_send.py::test_a_cancellation_waits_for_the_claim_but_not_for_meta"
  ],
  "postgres": [
   "tests/test_tag_print_requests.py::test_a_real_sqlite_lock_timeout_records_nothing_and_the_key_stays_usable",

@@ -1,5 +1,7 @@
 # Project Status
 
+**2026-12-26**: **WhatsApp: a bill cancelled while its send is queued is never sent** (ERP-DEV-097; owner approved the proposal from the WhatsApp audit), branch `fix/whatsapp-send-cancel-race` from the integration branch `51eadf1`, PR to the integration branch, not merged. The worker's send claim takes the bill's row lock and checks the bill and the switch again in the same transaction (`worker._claim_send`). New tests: a race test (SQLite and PostgreSQL) and a lock-wait test (PostgreSQL only, run by CI's PostgreSQL job). No Sales change, no migration, no business-rule change; WhatsApp stays off in production. Test results: the pull request. [WHATSAPP_MODULE.md §10](WHATSAPP_MODULE.md).
+
 **2026-12-26**: **GST module, Phase 1B built and merged into the integration branch, not released** (ERP-DEV-080; owner: "Final
 Design Approval and Start Changes", then "Conditional Merge Approval"): three batches, merged in order. Batch 1,
 `feature/gst-documents` (migration `d6e3b9f2a5c1`): the saved tax invoice, revisions, Credit and Debit Notes, added invoices,

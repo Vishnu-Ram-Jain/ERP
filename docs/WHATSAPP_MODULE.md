@@ -143,6 +143,12 @@ from Meta. It sends no message.
   190 "WhatsApp connection needs the Admin…", template codes "Invoice message template is not approved…", and others.
 - **Checked again** before rendering and before sending: a bill cancelled after the request, or the integration
   switched off, fails the attempt (stage `eligibility`) without calling Meta.
+- **Send claim and cancellation** (2026-12-26): the claim `ready_to_send` → `sending` is one transaction that first
+  takes the bill's row lock (`lock_row(Sale, …, "updated_at")`, the lock Sales cancellation takes first; the bill row
+  is not changed), then reads the bill and the switch again, then claims. A cancellation committed before the claim
+  always fails the attempt without calling Meta; one committed after it finds the send already started, as for a bill
+  cancelled after sending. The transaction ends before the call to Meta: no lock is held during it. Retries, backoff
+  and Not confirmed are unchanged.
 - **The message**: the approved template, the PDF as its Document header ("Invoice <bill no>.pdf" or "… (revised).pdf"),
   and four values: customer name, shop name (the bill's seller snapshot, as printed; else the print settings company
   name), bill number, bill date DD-MM-YYYY. No amounts.
