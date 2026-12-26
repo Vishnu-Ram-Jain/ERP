@@ -284,6 +284,10 @@ Off and TDS are allowed.
 - **Incomplete dealer**: "Credit pending" is shown and the purchase is saved.
 - **HSN**: choosing a category suggests its code; a line may use the Product Type's codes or its category's own.
 - Tax is calculated **once**, at purchase level. Tax is never converted to weight. Under *Charges As Wt* it stays money.
+- **Reverse charge** (GST Phase 1B, off by default in Settings → GST): the purchase is ticked by the user, its tax is not owed to
+  the dealer, and posting it issues a **Self-Invoice**.
+- **Silver settled as two sales** (GST Phase 1B): the types that settle grams use Tax Basis *Whole Purchase*, because the dealer's
+  invoice covers the whole supply ([GST_MODULE.md §6.2](GST_MODULE.md)).
 - *Bill Value* may not carry any tax. *Bill Value With Tax* requires a complete selection. The other types may carry tax
   (it becomes money to settle).
 

@@ -99,7 +99,27 @@ register's start date** (Settings → GST → Register and options), which is no
   an address added later is shown on top. The WhatsApp PDF uses the same copy. The **Bill Statement** is the bill as it is now.
 - **`gst:correct`** (Admin): tax type, buyer's GSTIN or name, HSN code. Another customer is not a correction: cancel and rebill.
 
-### 6.2 Choices made while building
+### 6.2 Batch 2: dealers and gifts (migration `e9b5c2d7f4a6`)
+
+| Part | Where |
+|---|---|
+| Silver given / received: value, GST, Metal Invoice, one ledger line, open GST | `gst/metal.py`, `dealer_transactions/service.py` |
+| Self-Invoice (reverse charge purchases) | `gst/self_invoice.py`, `purchases/lifecycle.py` |
+| The dealer's credit note for a Purchase Return: a reference, no posting | `purchase_returns/credit_notes.py` |
+| Gift items, gifts of a bill or a chit, tagged pieces | `schemes/gifts.py` |
+
+- **Silver given** (option "two sales" on): value = grams settled with grams × that day's ERP 99.9 rate + rupees settled with
+  silver. Its GST is one dealer ledger line (`dt_gst`) against the money still open, the rest stays owed by the dealer. The
+  silver itself settles and leaves the Shop Metal Stock once, as before. An older purchase paid in silver after the start is included.
+- **Silver received**: the full invoice value counts at once. The GST is recorded as input credit **not decided yet**: not claimed,
+  not a cost. Phase 2 will change only that mark, never the ledger or stock. Tolerance ₹1.00 per tax; the dealer's invoice
+  number may come later. A dealer without GSTIN, or under composition, has no GST line.
+- **Not covered**: silver given inside a Cash & Carry purchase makes no Metal Invoice; use Credit and a Dealer Transaction.
+- **Switching two sales on needs the Metal Invoice code first.** Purchases that settle grams then tax the whole purchase.
+- **Gifts** never appear on an invoice and post no sale. A tagged piece moves in stock → Gifted (and back when taken back). Its
+  Purchase Value is the Profit & Loss line **Gifts given**, once; bought gift articles are in expenses already.
+
+### 6.3 Choices made while building
 
 1. The month table and its lock came in migration 1, not 3, so a month can never close under a document being written.
 2. One bill change can give at most one document of each kind, and a repeated request none. Only when part of a bill is past
@@ -109,3 +129,7 @@ register's start date** (Settings → GST → Register and options), which is no
 4. The ₹50,000 address rule stops a **new** consumer bill only. An edit that crosses it is saved.
 5. Items with different GST rates on one bill are refused with "make a separate bill". A code missing in the rate list is not refused.
 6. The daily cash limit follows its own option and date, not the register's.
+7. A gift belongs to its bill's history but is not a revision of the invoice. When the bill is cancelled the gift stays
+   recorded until it is taken back.
+8. A Purchase Return cannot be cancelled while a dealer's credit note is recorded against it.
+9. The GST of a silver entry cannot be taken back while a later payment settles it: cancel that payment first.

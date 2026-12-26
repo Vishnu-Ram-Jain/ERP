@@ -153,6 +153,10 @@ Performance, Scheme Liability (as of a date). Profit & Loss: scheme benefits, We
 each shown apart and taken from the net profit and the monthly trend; collections are never revenue. Detail:
 [SAVINGS_SCHEME.md §7](SAVINGS_SCHEME.md).
 
+**Gifts given** (GST Phase 1B, owner 2026-12-26, D3): silver pieces from stock given away, at Purchase Value, on the day given, as
+their own line below the expenses and in the monthly trend. A piece without a Purchase Value makes the profit incomplete, with a
+warning. Bought gift articles are expenses already and are not counted again.
+
 ## 6. Limitations and open points
 
 - **Repair bills** (ERP-DEV-095): the Amount Charged excluding GST is revenue with no cost of goods; the Sales report bill

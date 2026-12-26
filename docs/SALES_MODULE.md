@@ -265,6 +265,9 @@ WhatsApp and the reprint show that copy, and **Tax documents** on the bill page 
 Debit Note and Purchase Voucher. Edit and Cancel first show what they will issue. A bill date in an earlier month is refused.
 The tax type is filled in from the place of supply; another one needs a reason. Rules: [GST_MODULE](GST_MODULE.md) §6.
 
+**Gifts given with this bill** (bill page, `scheme_gift:issue` / `scheme_gift:cancel`): recorded beside the bill, never on the invoice, and
+no change to its amounts. A tagged piece must be in stock and not reserved; it becomes Gifted and can no longer be sold.
+
 ## 7. Endpoints
 
 | Method | Path | Permission |
@@ -278,6 +281,7 @@ The tax type is filled in from the place of supply; another one needs a reason. 
 | POST | `/sales/{id}/edit-preview`, `/sales/{id}/edit` (Idempotency-Key) | `sale:edit` |
 | GET | `/sales/{id}/documents` (tax documents); `/sales/{id}/invoice?statement=true` (Bill Statement) | as the bill |
 | POST | `/sales/{id}/correct-preview`, `/sales/{id}/correct` (Idempotency-Key) | `gst:correct` |
+| GET / POST | `/sales/{id}/gifts`; POST `/sales/{id}/gifts/{gift_id}/cancel` | as the bill; `scheme_gift:issue`; `scheme_gift:cancel` |
 | GET | `/sales/items` (Sold Items; filters, summary over all matching items) | `sale:read` |
 | GET | `/sales?pending=true&due_from=&due_to=&overdue=` (Pending Payments) | `sale:read` |
 | POST | `/sales/{id}/collect` (Idempotency-Key) | `sale:collect` |
