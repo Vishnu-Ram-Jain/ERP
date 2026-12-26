@@ -125,7 +125,7 @@ async def test_every_settings_route_needs_the_settings_permission(client, admin_
     h = _h(admin_token)
     other = await _user(client, h, ["whatsapp:send", "whatsapp:resend", "whatsapp_history:read", "sale:read"])
     calls = [("GET", "/api/whatsapp/settings"), ("PUT", "/api/whatsapp/settings"),
-             ("POST", "/api/whatsapp/settings/test")]
+             ("POST", "/api/whatsapp/settings/test"), ("POST", "/api/whatsapp/settings/pdf-check")]
     paths = {(m, r.path) for r in app.routes if getattr(r, "path", "").startswith("/api/whatsapp/settings")
              for m in r.methods}
     assert paths == set(calls)

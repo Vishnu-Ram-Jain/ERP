@@ -77,8 +77,8 @@ Ground rules: never paste a token or secret into a chat, a ticket, Git or a scre
    - Once per machine, the PDF printer (§5.2).
    - Then restart the API (§5.7).
    - In Silvix: **Settings → WhatsApp Integration → Test connection**. It checks the number, the template status and
-     language, without sending anything. It does **not** check the PDF printer: the deployment checklist (§5.8) does.
-     Then switch the integration **on**.
+     language, without sending anything. It does **not** check the PDF printer: press **Check PDF printer** on the
+     same screen (§5.8). Then switch the integration **on**.
 10. **First real send (phase 8, with approval):** a test bill on the scratch copy, to your own phone. Check the PDF
     against Print.
 11. **When ready, for delivery and read status:** §4 below.
@@ -132,6 +132,12 @@ and forwards `/api` to 8000. To make a PDF, the API starts a headless Chromium *
 That endpoint answers only callers on the machine itself (loopback), so the browser, the screens and the API must be on
 one machine. The PDF goes to Meta only after it has been made and checked.
 
+**One API process.** Run uvicorn as a single process, as the shop does now: no `--workers` and no gunicorn.
+Multi-process API deployment is not supported. With two processes (measured 2026-12-27) about half of the PDF
+checks fail, because the check's ticket is known only to the process that issued it: the check then says "The
+invoice page did not reach this API with its ticket …". Each process would also run its own send worker, its own
+one-render-at-a-time lock and its own printer status; none of this is tested with more than one process.
+
 ### 5.2 Software
 
 | Item | Version | Install (from `backend/`, in the project's virtual environment) |
@@ -142,9 +148,9 @@ one machine. The PDF goes to Meta only after it has been made and checked.
 | OS packages | macOS and Windows: none. Linux: Chromium's system libraries | Linux only: `python -m playwright install --with-deps --only-shell chromium` (as CI does; needs administrator rights) |
 
 - Both are needed, and nothing reaches Meta without them. Package present but no browser: a send fails at the PDF
-  step with "The PDF printer (Chromium) is not installed on this computer". No package at all: it fails at the PDF
-  step with the general "Could not prepare the PDF." after three automatic tries (a clearer message is proposed with
-  the PDF check).
+  step with "The PDF printer (Chromium) is not installed on this computer". No package at all: it fails at once at
+  the PDF step with "The PDF printer (the Playwright package) is not installed for this API: install it, then restart
+  the API." **Check PDF printer** in Settings shows the same messages without sending anything.
 - Install the browser as the **same operating-system user that runs the API**: Playwright keeps it in that user's cache
   folder (macOS `~/Library/Caches/ms-playwright`, Windows `%LOCALAPPDATA%\ms-playwright`, Linux `~/.cache/ms-playwright`).
 - Upgrading `playwright` later means running the browser install again.
@@ -227,11 +233,16 @@ If values are kept in `backend/.env`, start the API from `backend/` (the file is
 
 1. `python -m pip show playwright` in `backend/` shows `Version: 1.66.1`.
 2. `python -m playwright install --only-shell chromium` ends without an error (it downloads only what is missing).
-3. The API and the frontend are running; `http://127.0.0.1:5173` opens the ERP on that machine.
+3. The API (one process, §5.1) and the frontend are running; `http://127.0.0.1:5173` opens the ERP on that machine.
 4. Settings → WhatsApp Integration: every required value shows as set; secrets show only "set".
 5. **Test connection**: Business number and Template both OK. This checks Meta, not the PDF printer.
 6. The webhook address answers 404 while delivery status is off.
-7. The PDF printer is checked by the first send of phase 8 (a test bill to the owner's own phone, with approval): a
-   printer problem fails that attempt at the PDF step, before anything is uploaded to Meta. A no-send PDF check in
-   Settings is proposed (not yet built).
+7. **Check PDF printer** (Settings → WhatsApp Integration): "Works" with the page count. It prints a built-in sample
+   invoice (not a real bill) through `WHATSAPP_RENDER_BASE_URL` with the current print settings, sends nothing and
+   keeps no PDF; it needs no Meta value. The row shows the result for the **running** API only ("Not checked since
+   the API started" after a restart). The first check after the API and the frontend start takes longer while Vite
+   prepares the page (measured on the development PC, 2026-12-27: 7.5–9.6 s idle, later checks 4–5 s). Each browser
+   step may take up to 60 s and the render 65 s; past that the browser is closed and the check answers "Preparing the
+   PDF took too long" (once, with every core of the PC kept busy by another program: after 84 s; the next check
+   passed in 10 s). Run it again.
 8. `<STORAGE_DIR>/whatsapp/` exists after that first PDF, and the History screen downloads the sent PDF.

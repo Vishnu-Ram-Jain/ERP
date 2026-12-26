@@ -76,6 +76,21 @@ def _logo_data_uri(key: str | None) -> str | None:
     return f"data:{_EXT_MEDIA[path.suffix]};base64,{base64.b64encode(path.read_bytes()).decode('ascii')}"
 
 
+async def current_look(session: AsyncSession) -> tuple:
+    """The current sale-invoice print settings: (settings, version, logo key, heading key, watermark key)."""
+    settings, version, has_logo = await print_settings.current(session)
+    logo_key = (await print_settings.row(session)).logo_path if has_logo else ""
+    art = print_settings.artwork_keys(settings)          # the digital copy's images (owner 2026-12-24)
+    return settings, version, logo_key, art.heading, art.watermark
+
+
+def images(logo_key: str | None, heading: str | None, watermark: str | None) -> dict:
+    """The payload's images as data URIs, so the page needs no other request."""
+    return {"logo": _logo_data_uri(logo_key) if logo_key else None,
+            "heading_artwork": _logo_data_uri(heading) if heading else None,
+            "watermark": _logo_data_uri(watermark) if watermark else None}
+
+
 async def payload(session: AsyncSession, ticket: WhatsAppRenderTicket) -> dict:
     """What the render page prints: as Print shows it to the employee who asked for the send."""
     message = await session.get(WhatsAppMessage, ticket.message_id)
@@ -88,19 +103,14 @@ async def payload(session: AsyncSession, ticket: WhatsAppRenderTicket) -> dict:
         logo_key, heading, watermark = (document_views.file_key(saved, k) for k in document_views.FILES)
     else:
         inv = await invoice.build(session, ticket.sale_id)
-        settings, version, has_logo = await print_settings.current(session)
-        logo_key = (await print_settings.row(session)).logo_path if has_logo else ""
-        art = print_settings.artwork_keys(settings)      # the digital copy's images (owner 2026-12-24)
-        heading, watermark = art.heading, art.watermark
+        settings, version, logo_key, heading, watermark = await current_look(session)
     coupon = None
     if inv.line_discount > 0:
         on_bill = await redemption.on_saved_bill(session, ticket.sale_id,
                                                  full_codes="*" in codes or "coupon:print" in codes)
         coupon = on_bill.code if on_bill else None
-    return {"invoice": inv, "settings": settings, "settings_version": version,
-            "logo": _logo_data_uri(logo_key) if logo_key else None, "coupon": coupon,
-            "heading_artwork": _logo_data_uri(heading) if heading else None,
-            "watermark": _logo_data_uri(watermark) if watermark else None}
+    return {"invoice": inv, "settings": settings, "settings_version": version, "coupon": coupon,
+            **images(logo_key, heading, watermark)}
 
 
 async def purge(session: AsyncSession) -> int:

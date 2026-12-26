@@ -14,11 +14,11 @@ from app.auth.deps import get_current_user, require_permission
 from app.common.list_query import MAX_PAGE_SIZE, SortParams
 from app.core.database import get_session
 from app.core.exceptions import NotFoundError
-from app.modules.whatsapp import numbers, render, service, webhook
+from app.modules.whatsapp import numbers, preflight, render, service, webhook
 from app.modules.whatsapp import settings as wa_settings
 from app.modules.whatsapp.schemas import (
-    CustomerNumberIn, CustomerNumberOut, MessageList, MessageOut, RenderOut, SaleWhatsAppOut, SendIn, SettingsIn, SettingsOut,
-    StatusOut, TestOut,
+    CustomerNumberIn, CustomerNumberOut, MessageList, MessageOut, PdfPrinterOut, RenderOut, SaleWhatsAppOut, SendIn,
+    SettingsIn, SettingsOut, StatusOut, TestOut,
 )
 from app.rbac.models import User
 
@@ -40,7 +40,8 @@ async def status(session: AsyncSession = Depends(get_session), _: User = Depends
 
 @router.get("/settings", response_model=SettingsOut)
 async def get_settings(session: AsyncSession = Depends(get_session), _: User = Depends(CAN_MANAGE)):
-    return SettingsOut(configuration=wa_settings.configuration(), state=await wa_settings.state(session))
+    return SettingsOut(configuration=wa_settings.configuration(), state=await wa_settings.state(session),
+                       pdf_printer=preflight.status())
 
 
 @router.put("/settings", response_model=SettingsOut)
@@ -48,13 +49,20 @@ async def save_settings(body: SettingsIn, session: AsyncSession = Depends(get_se
                         user: User = Depends(CAN_MANAGE)):
     state = await wa_settings.save(session, enabled=body.enabled, webhooks_enabled=body.webhooks_enabled,
                                    base_version=body.base_version, actor=user.id)
-    return SettingsOut(configuration=wa_settings.configuration(), state=state)
+    return SettingsOut(configuration=wa_settings.configuration(), state=state, pdf_printer=preflight.status())
 
 
 @router.post("/settings/test", response_model=TestOut)
 async def test_connection(session: AsyncSession = Depends(get_session), user: User = Depends(CAN_MANAGE)):
     """Reads the business number and the template from Meta. Sends no message."""
     return await wa_settings.test_connection(session, actor=user.id)
+
+
+@router.post("/settings/pdf-check", response_model=PdfPrinterOut)
+async def pdf_check(session: AsyncSession = Depends(get_session), user: User = Depends(CAN_MANAGE)):
+    """Prints a sample invoice (no real bill) to a PDF with this API's PDF printer and the current print settings.
+    Sends nothing, keeps no PDF and creates no WhatsApp record; works before the Meta values are set."""
+    return await preflight.run(session, actor=user.id)
 
 
 @router.get("/customers/{customer_id}/number", response_model=CustomerNumberOut)
@@ -85,11 +93,12 @@ async def render_invoice(request: Request, response: Response, session: AsyncSes
     host = request.client.host if request.client else ""
     if host not in LOOPBACK:
         raise NotFoundError(render.NO_TICKET)
+    response.headers.update(NO_STORE)
+    if preflight.consume(ticket):               # a PDF printer check: the sample invoice, no bill
+        return await preflight.payload(session)
     row = await render.consume(session, ticket)
     await session.commit()                      # the ticket is spent even if the payload cannot be built
-    data = await render.payload(session, row)
-    response.headers.update(NO_STORE)
-    return data
+    return await render.payload(session, row)
 
 
 @router.get("/sales/{sale_id}", response_model=SaleWhatsAppOut)
