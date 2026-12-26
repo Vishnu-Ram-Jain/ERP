@@ -51,6 +51,8 @@ Required to switch sending on: `WHATSAPP_ACCESS_TOKEN` (secret), `WHATSAPP_PHONE
 `WHATSAPP_BUSINESS_ACCOUNT_ID`, `WHATSAPP_GRAPH_API_VERSION`, `WHATSAPP_TEMPLATE_NAME`, `WHATSAPP_TEMPLATE_LANGUAGE`,
 `WHATSAPP_RENDER_BASE_URL`. Optional: `WHATSAPP_PDF_RETENTION_DAYS` (90, provisional), `WHATSAPP_WORKER_ENABLED`
 (true), `WHATSAPP_GRAPH_BASE_URL`. For delivery status only: `WHATSAPP_APP_SECRET`, `WHATSAPP_WEBHOOK_VERIFY_TOKEN`.
+What a machine needs to send (Playwright, the browser, the render address, network, PDF storage, restart and a
+verification checklist): [WHATSAPP_SETUP.md §5](WHATSAPP_SETUP.md).
 
 ## 6. The two switches (Settings → WhatsApp Integration)
 
