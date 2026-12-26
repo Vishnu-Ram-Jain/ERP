@@ -312,8 +312,8 @@ PAGE = """<!doctype html><html><head><title>render</title></head><body><div id="
 class _Site:
     """A stand-in for the frontend: serves the render page and answers the render call; records every request."""
 
-    def __init__(self, ok=True):
-        seen, page = [], PAGE.encode()
+    def __init__(self, ok=True, page=PAGE):
+        seen, page = [], page.encode()
 
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, *a):
@@ -369,6 +369,47 @@ async def test_real_browser_isolated_render():
         assert all("Authorization" not in hd and "Cookie" not in hd for _, _, hd in site.seen)
     finally:
         site.close()
+
+
+async def test_render_deadlines_follow_the_timeout():
+    """60 s per browser step (the browser start included: its own default is 30 s), and a page that never says it is
+    ready ends as "took too long" within the render's own bound, not as a wait without end."""
+    import time
+    assert (pdf.TIMEOUT_S, pdf.RENDER_EXTRA_S, pdf.LOCK_EXTRA_S, pdf.THREAD_EXTRA_S) == (60, 5, 10, 10)
+    site = _Site(page="<!doctype html><html><body>never ready</body></html>")
+    try:
+        started = time.monotonic()
+        with pytest.raises(RenderError, match="took too long") as e:
+            try:
+                await pdf.render("t-" + uuid.uuid4().hex, base_url=site.base, timeout_s=2)
+            except RenderError as exc:
+                if "not installed" in str(exc):
+                    pytest.skip("Chromium is not installed (python -m playwright install chromium --only-shell)")
+                raise
+        assert e.value.retryable and time.monotonic() - started < 2 + pdf.RENDER_EXTRA_S + 3
+    finally:
+        site.close()
+
+
+async def test_a_render_that_never_ends_cannot_hold_the_api(monkeypatch):
+    """The last-resort bounds: a later render does not wait for a stuck one without end, and the API does not wait for
+    a render thread that does not come back."""
+    import time
+    monkeypatch.setattr(pdf, "LOCK_EXTRA_S", 0)
+    monkeypatch.setattr(pdf, "RENDER_EXTRA_S", 0)
+    monkeypatch.setattr(pdf, "THREAD_EXTRA_S", 0.2)
+    assert pdf._lock.acquire(timeout=5)                         # an earlier render that holds the printer
+    try:
+        with pytest.raises(RenderError, match="still busy") as e:
+            await pdf.render("t-1", base_url="http://127.0.0.1:9", timeout_s=0.3)
+        assert e.value.retryable
+    finally:
+        pdf._lock.release()
+    monkeypatch.setattr(pdf, "_run", lambda *a: time.sleep(3))  # a render thread that does not come back in time
+    started = time.monotonic()
+    with pytest.raises(RenderError, match="took too long"):
+        await pdf.render("t-2", base_url="http://127.0.0.1:9", timeout_s=0.3)
+    assert time.monotonic() - started < 2
 
 
 async def test_real_browser_page_error_is_a_render_error():

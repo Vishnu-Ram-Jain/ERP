@@ -107,7 +107,11 @@ from Meta. It sends no message. **Check PDF printer** (§10d) checks the PDF sid
   or foreign tickets, and non-local callers, all get the same 404. Tickets older than a day are purged.
 - **Isolation**: a fresh incognito context per render; every request is blocked except the render page's own files
   and the one `POST /api/whatsapp/render`, so the page cannot reach `/api/sales/*` or any other site. One render at
-  a time, 30 s at most; the result must be a PDF of at most 5 MB with at least one page. The render runs in a thread
+  a time; the result must be a PDF of at most 5 MB with at least one page. **Deadlines** (`pdf.TIMEOUT_S` = 60 s,
+  2026-12-27): 60 s for each browser step (start, page load, waiting for the page, Playwright's default for any other
+  step), 65 s for the whole render, 70 s to wait for an earlier render, and the API stops waiting for the render
+  thread after 145 s; each ends as a retryable "Preparing the PDF took too long." (or "still busy"), never a wait
+  without end, and within the 5-minute send lease. The render runs in a thread
   with its own event loop (uvicorn `--reload` on Windows uses a loop that cannot start the browser).
 - **Revisions** (`documents.py`): a bill's latest PDF is reused while the bill's **status and latest bill event** are
   unchanged and the file exists. Any edit, collection, delivery or cancellation is a bill event and can change the
@@ -197,7 +201,11 @@ from Meta. It sends no message. **Check PDF printer** (§10d) checks the PDF sid
 - **Messages** (also on a real send): no package: "The PDF printer (the Playwright package) is not installed for
   this API: install it, then restart the API." (not retried); no browser: "The PDF printer (Chromium) is not
   installed on this computer."; render page unreachable: "The invoice page could not be opened at
-  WHATSAPP_RENDER_BASE_URL: check that the frontend is running there."
+  WHATSAPP_RENDER_BASE_URL: check that the frontend is running there."; too slow: "Preparing the PDF took too long."
+- **One API process** (WHATSAPP_SETUP §5.1): the ticket is in this process's memory. When the page fails and the
+  ticket was never spent here (its call went to another `--workers` process, or to no API), the check says "The
+  invoice page did not reach this API with its ticket: run the API as one process (no --workers) …". The check
+  always answers: every wait of the render is bounded, and the one-at-a-time flag is released.
 
 ## 11. Code
 

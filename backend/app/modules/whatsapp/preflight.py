@@ -12,6 +12,10 @@ render endpoint and the **current** sale-invoice print settings, logo and artwor
   it with the sample invoice only.
 - **The status is this process's**: the last result is kept in memory, so after a restart it reads "Not checked since
   the API started"; whether the Playwright package can be imported is looked up on each read.
+- **One API process** (WHATSAPP_SETUP §5.1): the ticket lives in this process. If the page fails and the ticket was
+  never spent here, its call went to another process (``--workers``) or to no API: the check says so.
+- **Always answers**: ``pdf.render`` bounds every wait (``pdf.TIMEOUT_S``), so a check ends with a result and the
+  one-at-a-time flag is always released.
 """
 import datetime as dt
 import logging
@@ -29,6 +33,8 @@ from app.modules.whatsapp import pdf, render
 ENTITY = "whatsapp_settings"
 SAMPLE_BILL_NO = "SAMPLE"
 NOT_CHECKED = "Not checked since the API started."
+NOT_REACHED = ("The invoice page did not reach this API with its ticket: run the API as one process (no --workers) and "
+               "check that the frontend at WHATSAPP_RENDER_BASE_URL sends /api to this API.")
 
 _tickets: dict[str, dt.datetime] = {}          # SHA-256 of a ticket -> when it expires
 _busy = False                                  # one check at a time
@@ -100,7 +106,9 @@ async def run(session: AsyncSession, *, actor: int) -> dict:
                   "message": f"A sample invoice was printed to a PDF ({pages} page{'s' if pages != 1 else ''})."}
         del data                                       # checked by pdf.render; never written anywhere
     except pdf.RenderError as exc:
-        result = {"state": "failed", "pages": None, "size_bytes": None, "message": str(exc)}
+        unspent = render.digest(ticket) in _tickets            # the page's call never reached this process
+        message = NOT_REACHED if str(exc) == pdf.PAGE_ERROR and unspent else str(exc)
+        result = {"state": "failed", "pages": None, "size_bytes": None, "message": message}
     except Exception:
         log.exception("PDF printer check failed")
         result = {"state": "failed", "pages": None, "size_bytes": None, "message": "Could not prepare the PDF."}

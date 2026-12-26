@@ -132,6 +132,12 @@ and forwards `/api` to 8000. To make a PDF, the API starts a headless Chromium *
 That endpoint answers only callers on the machine itself (loopback), so the browser, the screens and the API must be on
 one machine. The PDF goes to Meta only after it has been made and checked.
 
+**One API process.** Run uvicorn as a single process, as the shop does now: no `--workers` and no gunicorn.
+Multi-process API deployment is not supported. With two processes (measured 2026-12-27) about half of the PDF
+checks fail, because the check's ticket is known only to the process that issued it: the check then says "The
+invoice page did not reach this API with its ticket …". Each process would also run its own send worker, its own
+one-render-at-a-time lock and its own printer status; none of this is tested with more than one process.
+
 ### 5.2 Software
 
 | Item | Version | Install (from `backend/`, in the project's virtual environment) |
@@ -227,13 +233,16 @@ If values are kept in `backend/.env`, start the API from `backend/` (the file is
 
 1. `python -m pip show playwright` in `backend/` shows `Version: 1.66.1`.
 2. `python -m playwright install --only-shell chromium` ends without an error (it downloads only what is missing).
-3. The API and the frontend are running; `http://127.0.0.1:5173` opens the ERP on that machine.
+3. The API (one process, §5.1) and the frontend are running; `http://127.0.0.1:5173` opens the ERP on that machine.
 4. Settings → WhatsApp Integration: every required value shows as set; secrets show only "set".
 5. **Test connection**: Business number and Template both OK. This checks Meta, not the PDF printer.
 6. The webhook address answers 404 while delivery status is off.
 7. **Check PDF printer** (Settings → WhatsApp Integration): "Works" with the page count. It prints a built-in sample
    invoice (not a real bill) through `WHATSAPP_RENDER_BASE_URL` with the current print settings, sends nothing and
    keeps no PDF; it needs no Meta value. The row shows the result for the **running** API only ("Not checked since
-   the API started" after a restart). The first check after the frontend starts can take up to about 30 s while Vite
-   prepares the page; run it again if it says it took too long.
+   the API started" after a restart). The first check after the API and the frontend start takes longer while Vite
+   prepares the page (measured on the development PC, 2026-12-27: 7.5–9.6 s idle, later checks 4–5 s). Each browser
+   step may take up to 60 s and the render 65 s; past that the browser is closed and the check answers "Preparing the
+   PDF took too long" (once, with every core of the PC kept busy by another program: after 84 s; the next check
+   passed in 10 s). Run it again.
 8. `<STORAGE_DIR>/whatsapp/` exists after that first PDF, and the History screen downloads the sent PDF.
