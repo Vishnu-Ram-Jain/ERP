@@ -199,6 +199,15 @@ class Sale(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, Base):
     # balance) or "cash" (paid out now, in ``excess_payout_mode``); "" when there is none.
     excess_settlement: Mapped[str] = mapped_column(String(10), default="", server_default="")
     excess_payout_mode: Mapped[str] = mapped_column(String(30), default="", server_default="")
+    # GST Phase 1B: how the goods left and the place of supply worked out from it. NULL / "" on a bill saved before the
+    # GST register started: nothing is worked out for it later. ``supply_date``: a missed sale's real date.
+    buyer_state_code: Mapped[str | None] = mapped_column(String(2), nullable=True)
+    delivery_mode: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    delivery_address: Mapped[str] = mapped_column(Text, default="", server_default="", nullable=False)
+    delivery_state_code: Mapped[str | None] = mapped_column(String(2), nullable=True)
+    supply_rule: Mapped[str] = mapped_column(String(20), default="", server_default="", nullable=False)
+    supply_reason: Mapped[str] = mapped_column(Text, default="", server_default="", nullable=False)
+    supply_date: Mapped[dt.date | None] = mapped_column(Date, nullable=True)
 
     items: Mapped[list["SaleItem"]] = relationship(
         back_populates="sale", order_by="SaleItem.line_no", lazy="selectin")

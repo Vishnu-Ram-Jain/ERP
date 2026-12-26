@@ -1,0 +1,133 @@
+"""GST options with a start date (GST Phase 1B): the register, silver as two sales, reverse charge, job work, the daily
+cash limit and the code of Metal Invoices. The table starts empty, so nothing is on until the Admin saves an option.
+
+The register start date is the switch of the whole tax document layer. Before it, every screen works exactly as before
+and no tax document exists; none is ever made for an earlier bill. Once it has started it cannot be moved or stopped.
+"""
+import datetime as dt
+from decimal import Decimal, InvalidOperation
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.audit.service import record_audit
+from app.common.dates import business_today
+from app.core.exceptions import ConflictError, ValidationError
+from app.modules.gst import service
+from app.modules.gst.document_models import (
+    CASH_LIMIT,
+    JOB_WORK,
+    METAL_INVOICE_HSN,
+    METAL_TWO_SUPPLY,
+    REGISTER,
+    REVERSE_CHARGE,
+    GstOption,
+)
+
+ON, OFF = "on", "off"
+_FROM_MONTH_START = (REGISTER, METAL_TWO_SUPPLY)
+_DAY = dt.timedelta(days=1)
+
+
+async def rows(session: AsyncSession) -> list[GstOption]:
+    return list((await session.execute(select(GstOption).order_by(GstOption.option_key, GstOption.valid_from.desc())
+                                       .execution_options(populate_existing=True))).scalars())
+
+
+async def value_on(session: AsyncSession, key: str, day: dt.date) -> str | None:
+    """The option's value on ``day``; None when none applies."""
+    return (await session.execute(select(GstOption.value).where(
+        GstOption.option_key == key, *service.within(GstOption, day)))).scalar_one_or_none()
+
+
+async def is_on(session: AsyncSession, key: str, day: dt.date) -> bool:
+    return await value_on(session, key, day) == ON
+
+
+async def register_start(session: AsyncSession) -> dt.date | None:
+    """The approved first day of the GST register, also when it is still to come."""
+    return (await session.execute(select(GstOption.valid_from).where(
+        GstOption.option_key == REGISTER, GstOption.value == ON).order_by(GstOption.valid_from).limit(1))).scalar_one_or_none()
+
+
+async def register_active(session: AsyncSession, day: dt.date) -> bool:
+    return await is_on(session, REGISTER, day)
+
+
+async def cash_limit(session: AsyncSession, day: dt.date) -> Decimal | None:
+    """The most cash paid out for old silver to one party in a day; None = no limit is set."""
+    v = await value_on(session, CASH_LIMIT, day)
+    return None if v in (None, OFF) else Decimal(v)
+
+
+def _refuse(field: str, message: str) -> None:
+    raise ValidationError(message, details={"field_errors": {field: message}})
+
+
+async def _check(session: AsyncSession, key: str, value: str, start: dt.date) -> str:
+    """The value as it is stored, or a refusal."""
+    if key in _FROM_MONTH_START and start.day != 1:
+        _refuse("valid_from", "Choose the first day of a month.")
+    if key == CASH_LIMIT:
+        if value == OFF:
+            return value
+        try:
+            amount = Decimal(value)
+        except InvalidOperation:
+            amount = Decimal("-1")
+        if not amount.is_finite() or amount <= 0 or amount != amount.quantize(Decimal("0.01")):
+            _refuse("value", "Enter an amount above 0, or switch the limit off.")
+        return f"{amount:f}"
+    if key == METAL_INVOICE_HSN:
+        if await service.rate_on(session, value, start) is None:
+            _refuse("value", f"{value} has no GST rate on {start:%d-%m-%Y}. Add it under GST codes and rates first.")
+        return value
+    if value not in (ON, OFF):
+        _refuse("value", "Choose on or off.")
+    if key == JOB_WORK and value == ON:
+        _refuse("value", "Job work is not built yet, so it stays off.")
+    if key == REGISTER and value == ON:
+        reg = await service.registration_on(session, start)
+        if reg is None or reg.status != "active":
+            _refuse("valid_from", f"The shop has no active GST registration on {start:%d-%m-%Y}. Enter it first.")
+    if key in (METAL_TWO_SUPPLY, REVERSE_CHARGE) and value == ON:
+        begins = await register_start(session)
+        if begins is None or begins > start:
+            _refuse("valid_from", "This can start only on or after the GST register start date.")
+    return value
+
+
+async def set_option(session: AsyncSession, key: str, value: str, start: dt.date, reason: str, actor: int) -> None:
+    """A new value from a date. A value that has not started yet is replaced; one in force ends the day before."""
+    await service.lock_branch(session)
+    today = business_today()
+    every = [r for r in await rows(session) if r.option_key == key]
+    last = every[0] if every else None
+    if key == REGISTER:
+        if any(r.value == ON and r.valid_from <= today for r in every):
+            raise ConflictError("The GST register has started. Its start date can no longer be changed.")
+        if start <= today:
+            _refuse("valid_from", "The register starts on the first day of a coming month.")
+    elif start < today:
+        _refuse("valid_from", "An option cannot start in the past.")
+    value = await _check(session, key, value.strip().lower() if key != METAL_INVOICE_HSN else value.strip(), start)
+    before = None
+    if last is not None and last.valid_from > today:
+        row, before = last, service.values(last)
+        last = every[1] if len(every) > 1 else None
+    else:
+        row = GstOption(option_key=key, created_by=actor)
+    if last is not None:
+        if start <= last.valid_from:
+            raise ConflictError(f"This option already has a value from {last.valid_from:%d-%m-%Y}; choose a later date.")
+        ended_before = service.values(last)
+        last.valid_to, last.updated_by = start - _DAY, actor
+        await session.flush()
+        await record_audit(session, actor_user_id=actor, action="update", entity_type="gst_option", entity_id=last.id,
+                           before=ended_before, after=service.values(last))
+    row.value, row.valid_from, row.valid_to, row.reason, row.updated_by = value, start, None, reason, actor
+    session.add(row)
+    await session.flush()
+    await record_audit(session, actor_user_id=actor, action="create" if before is None else "update",
+                       entity_type="gst_option", entity_id=row.id, before=before, after=service.values(row))
+    await session.commit()
