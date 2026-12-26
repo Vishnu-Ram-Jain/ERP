@@ -5,7 +5,9 @@ batches, each on its own branch on top of the one before, merged only together w
 `feature/gst-documents` (migration `d6e3b9f2a5c1`): the saved tax invoice, revisions, Credit and Debit Notes, added invoices,
 Purchase Vouchers, exact reprints, place of supply, month lock, daily cash limit (PR #69). Batch 2, `feature/gst-dealers-gifts`
 (`e9b5c2d7f4a6`): Metal Invoices and the GST of silver given and received, Self-Invoices, dealers' credit note references, one gift
-register with tagged pieces, Gifts given in the Profit & Loss. **Nothing happens until a start date is
+register with tagged pieces, Gifts given in the Profit & Loss (PR #70). Batch 3, `feature/gst-returns` (`f1a6d3c8e5b7`): GST menu with
+months, registers, GSTR-1 / GSTR-1A and provisional GSTR-3B papers, checks, corrections, missed sales, the Accountant role and pack.
+**All three await one merge approval.** **Nothing happens until a start date is
 set, and none is set.** Scratch databases only. [GST_MODULE.md §6](GST_MODULE.md).
 
 **2026-12-26**: **GST module, Phase 1A built and merged into the integration branch** (PR #68, owner's approval the same day) (ERP-DEV-080; owner: final scope confirmation, "Start Phase 1A changes") on

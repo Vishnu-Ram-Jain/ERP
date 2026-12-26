@@ -119,7 +119,33 @@ register's start date** (Settings → GST → Register and options), which is no
 - **Gifts** never appear on an invoice and post no sale. A tagged piece moves in stock → Gifted (and back when taken back). Its
   Purchase Value is the Profit & Loss line **Gifts given**, once; bought gift articles are in expenses already.
 
-### 6.3 Choices made while building
+### 6.3 Batch 3: months, registers, returns (migration `f1a6d3c8e5b7`)
+
+| Part | Where |
+|---|---|
+| Month status, review, recorded returns (ARN, portal totals, the ERP's figures of that moment) | `gst/months.py`, `gst/return_models.py` |
+| GSTR-1 tables, HSN, documents issued, provisional GSTR-3B | `gst/returns.py` (pure), `gst/registers.py` |
+| Corrections of a filed return; a sale missed in its month | `gst/corrections.py`, `sales/service.create_missed` |
+| Ten checks and the open points | `gst/reconcile.py` |
+| The accountant's list of 20 points, with its answers | `gst/statutory.py` |
+| Accountant pack (one workbook) | `gst/pack.py`, `frontend/src/features/gst/pack.ts` |
+| Screens: GST → Overview, Registers, Returns, Reconciliation, Periods | `frontend/src/features/gst/` |
+
+- **Status**: Running → Ended (by date) → Reviewed → GSTR-1 filed → Filed (GSTR-3B). Review needs every check to agree and no
+  blocking or unanswered point. Months are recorded in order. **The ERP files nothing**: it records what the accountant filed.
+- **A document counts once per return type**: GSTR-1 (or its GSTR-1A / later amendment) and GSTR-3B each have their own rows in
+  `gst_filing_documents`. A recorded return, its figures and its documents never change; the database refuses it.
+- **Portal and ERP figures are kept side by side.** Other figures, left-out documents and open points need a reason; they stay
+  open and follow into the next month until they are reported or the accountant's position is written down.
+- **Corrections**: before GSTR-3B is recorded → GSTR-1A of the same month (a wrong GSTIN: a later GSTR-1); after → amendment in a
+  later GSTR-1. The bill and its documents stay as issued.
+- **Missed sale** (`gst:close`; Add Sale from GST Periods): dated today, real date and reason on the invoice, reported this month, listed
+  for the accountant. Not for orders.
+- **GSTR-3B is provisional**: purchase credit, expenses and gift reversals are listed as "not settled"; no payable amount is shown.
+- **Permissions**: `gst:export` (Excel, PDF, print, pack) and `gst:close` (review, record returns, answers, missed sale) are new.
+  Role **Accountant** = `gst:read` + `gst:export`: changes nothing, sees no piece cost, markup, gift cost or phone number.
+
+### 6.4 Choices made while building
 
 1. The month table and its lock came in migration 1, not 3, so a month can never close under a document being written.
 2. One bill change can give at most one document of each kind, and a repeated request none. Only when part of a bill is past
@@ -133,3 +159,5 @@ register's start date** (Settings → GST → Register and options), which is no
    recorded until it is taken back.
 8. A Purchase Return cannot be cancelled while a dealer's credit note is recorded against it.
 9. The GST of a silver entry cannot be taken back while a later payment settles it: cancel that payment first.
+10. A month may be recorded as filed without a review, with a reason: the portal's facts are recorded even when the ERP is not ready.
+11. The accountant's answers to the 20 points are stored as notes (`gst_exception_notes`), newest counts, older ones kept.

@@ -281,6 +281,7 @@ no change to its amounts. A tagged piece must be in stock and not reserved; it b
 | POST | `/sales/{id}/edit-preview`, `/sales/{id}/edit` (Idempotency-Key) | `sale:edit` |
 | GET | `/sales/{id}/documents` (tax documents); `/sales/{id}/invoice?statement=true` (Bill Statement) | as the bill |
 | POST | `/sales/{id}/correct-preview`, `/sales/{id}/correct` (Idempotency-Key) | `gst:correct` |
+| POST | `/sales/missed` (Idempotency-Key): a sale of an earlier month, dated today, with `supply_date` and `reason` | `gst:close` |
 | GET / POST | `/sales/{id}/gifts`; POST `/sales/{id}/gifts/{gift_id}/cancel` | as the bill; `scheme_gift:issue`; `scheme_gift:cancel` |
 | GET | `/sales/items` (Sold Items; filters, summary over all matching items) | `sale:read` |
 | GET | `/sales?pending=true&due_from=&due_to=&overdue=` (Pending Payments) | `sale:read` |
