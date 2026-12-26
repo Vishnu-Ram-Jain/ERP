@@ -16,6 +16,7 @@ from app.modules.reports.schemas import (
     CreditMovements, CustomerOutstanding, ShopHeader, DayBook, DealerOutstandingReport, EmployeeSalesReport, MetalReport,
     OldSilverRegister, OutstandingBills, PurchaseRows, ReturnRows, SaleBillRows, StockReport,
 )
+from app.modules.sales.service import can_view_cost
 from app.modules.reports.schemas import DealerLedgerReport, ExpenseReport, ProfitLoss, PurchaseReport, SalesReport
 from app.modules.schemes import reports as scheme_reports
 from app.modules.schemes import service as scheme_service
@@ -323,8 +324,11 @@ async def scheme_unused(basis: str | None = Query(None, pattern="^(INR|WEIGHT)$"
 
 @router.get("/scheme/gifts", response_model=SchemePaged)
 async def scheme_gifts(date_from: dt.date, date_to: dt.date, status: str | None = Query(None, pattern="^(issued|cancelled)$"),
-                       params=Depends(scheme_paging), session: AsyncSession = Depends(get_session), _: User = Depends(SCHEME)):
-    return await scheme_reports.gifts(session, date_from, date_to, params, status=status)
+                       source: str | None = Query(None, pattern="^(chit|sale)$"), params=Depends(scheme_paging),
+                       session: AsyncSession = Depends(get_session), user: User = Depends(SCHEME)):
+    """Every gift, given with a scheme chit or with a sale bill."""
+    return await scheme_reports.gifts(session, date_from, date_to, params, status=status, source=source,
+                                      can_cost=can_view_cost(user))
 
 
 @router.get("/scheme/employees", response_model=list[SchemeEmployeeRow])

@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.auth.deps import require_permission
 from app.common.list_query import MAX_PAGE_SIZE, ListParams
 from app.core.database import get_session
-from app.modules.purchase_returns import service
+from app.modules.purchase_returns import credit_notes, service
 from app.modules.purchase_returns.schemas import (
     BatchOut,
     LotOut,
@@ -95,6 +95,26 @@ async def get_batch(batch_id: int, session: AsyncSession = Depends(get_session),
 @router.get("/{return_id}", response_model=ReturnDetail)
 async def get_return(return_id: int, session: AsyncSession = Depends(get_session), _: User = Depends(CAN_READ)):
     return await service.detail(session, return_id)
+
+
+@router.get("/{return_id}/credit-notes", response_model=credit_notes.CreditNotesOut)
+async def list_credit_notes(return_id: int, session: AsyncSession = Depends(get_session), _: User = Depends(CAN_READ)):
+    """The dealer's GST credit notes for these goods, and whether one is still awaited."""
+    return await credit_notes.of_return(session, return_id)
+
+
+@router.post("/{return_id}/credit-notes", response_model=credit_notes.CreditNotesOut, status_code=201)
+async def add_credit_note(return_id: int, body: credit_notes.CreditNoteIn, session: AsyncSession = Depends(get_session),
+                          user: User = Depends(CAN_UPDATE)):
+    await credit_notes.add(session, return_id, body, user.id)
+    return await credit_notes.of_return(session, return_id)
+
+
+@router.post("/{return_id}/credit-notes/{note_id}/cancel", response_model=credit_notes.CreditNotesOut)
+async def cancel_credit_note(return_id: int, note_id: int, body: credit_notes.CreditNoteCancel,
+                             session: AsyncSession = Depends(get_session), user: User = Depends(CAN_UPDATE)):
+    await credit_notes.cancel(session, return_id, note_id, body.reason, user.id)
+    return await credit_notes.of_return(session, return_id)
 
 
 @router.post("", response_model=BatchOut, status_code=201)

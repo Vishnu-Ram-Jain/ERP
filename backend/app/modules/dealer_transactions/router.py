@@ -18,8 +18,11 @@ from app.modules.dealer_transactions.schemas import (
     DealerTxnCancel,
     DealerTxnCreate,
     DealerTxnDetail,
+    GstPreview,
     PagedDealerTxns,
+    SupplierInvoice,
 )
+from app.modules.gst import document_views
 from app.rbac.models import User
 
 router = APIRouter(prefix="/dealer-transactions", tags=["dealer-transactions"])
@@ -87,6 +90,12 @@ async def get_transaction(txn_id: int, session: AsyncSession = Depends(get_sessi
     return await service.detail(session, txn_id)
 
 
+@router.get("/{txn_id}/documents", response_model=list[document_views.DocumentRow])
+async def documents(txn_id: int, session: AsyncSession = Depends(get_session), _: User = Depends(CAN_READ)):
+    """The Metal Invoices, credit and debit notes of a silver entry."""
+    return await document_views.of_source(session, dealer_transaction_id=txn_id)
+
+
 @router.post("", response_model=DealerTxnDetail, status_code=201)
 async def create_transaction(
     body: DealerTxnCreate,
@@ -102,6 +111,25 @@ async def create_transaction(
     if replayed:
         response.headers["Idempotent-Replayed"] = "true"
     return await service.detail(session, txn_id)
+
+
+@router.post("/gst-preview", response_model=GstPreview)
+async def preview_new_gst(body: DealerTxnCreate, session: AsyncSession = Depends(get_session), _: User = Depends(CAN_CREATE)):
+    """The GST and the tax documents this new entry would make (GST Phase 1B). Nothing is saved."""
+    return await service.gst_preview(session, body, direction=body.direction)
+
+
+@router.post("/{txn_id}/gst-preview", response_model=GstPreview)
+async def preview_amended_gst(txn_id: int, body: DealerTxnAmend, session: AsyncSession = Depends(get_session),
+                              _: User = Depends(CAN_UPDATE)):
+    return await service.gst_preview(session, body, txn_id=txn_id)
+
+
+@router.post("/{txn_id}/supplier-invoice", response_model=DealerTxnDetail)
+async def add_supplier_invoice(txn_id: int, body: SupplierInvoice, session: AsyncSession = Depends(get_session),
+                               user: User = Depends(CAN_UPDATE)):
+    """The dealer's invoice number and date, when it arrives after the silver."""
+    return await service.detail(session, await service.supplier_invoice(session, txn_id, body, user.id))
 
 
 @router.put("/{txn_id}", response_model=DealerTxnDetail)

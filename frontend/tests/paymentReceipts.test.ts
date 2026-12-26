@@ -88,10 +88,20 @@ test("a voucher keeps money and metal apart, with the conversion and its rate", 
   const v = dealerVoucher(txn);
   assert.deepEqual([v.title, v.pay, v.moneyTotal, v.metalPure], ["Payment Voucher", true, "6000.00", "10.000"]);
   assert.deepEqual(v.metals, [{ gross: "10.500", purity: "95.24", pure: "10.000" }]);
-  assert.deepEqual(v.rows[1], { ref: "Y2627STR0002", valueByMoney: "1000.00", valueByMetal: "955.00", metalByMetal: "0.000", metalByMoney: "2.000", rate: "95.50" });
-  assert.deepEqual(v.totals, { valueByMoney: "6000.00", valueByMetal: "955.00", metalByMetal: "10.000", metalByMoney: "2.000", value: "6955.00", metal: "12.000" });
+  assert.deepEqual(v.rows[1], { ref: "Y2627STR0002", valueByMoney: "1000.00", valueByMetal: "955.00", valueByGst: "0.00", metalByMetal: "0.000", metalByMoney: "2.000", rate: "95.50" });
+  assert.deepEqual(v.totals, { valueByMoney: "6000.00", valueByMetal: "955.00", valueByGst: "0.00", metalByMetal: "10.000", metalByMoney: "2.000", value: "6955.00", metal: "12.000" });
   assert.equal(v.conversion, true);
   assert.equal(dealerVoucher({ ...txn, current: { ...txn.current, allocations: [alloc("Y1", "10", "0", "1", "0")] } }).conversion, false);
+});
+
+test("the GST of the silver is part of the value a voucher settles (GST Phase 1B, example 8)", () => {
+  const v = dealerVoucher({ ...txn, current: { ...txn.current, allocations: [{ ...alloc("Y3", "0", "0", "500", "0"), value_by_gst: "2775" }] } });
+  assert.deepEqual([v.rows[0].valueByGst, v.totals.valueByGst, v.totals.value, v.conversion], ["2775.00", "2775.00", "2775.00", false]);
+});
+
+test("a gift in the bill's history is not a revision of the invoice", () => {
+  const given = { ...sale, events: [...sale.events, { event_no: 4, kind: "edit", date: "2026-12-23", details: { gift: { action: "issued", item: "Cup", quantity: 1 } } }] };
+  assert.deepEqual(collectionReceipt(given, 2), collectionReceipt(sale, 2));
 });
 
 test("a receive transaction is a Receipt; a cancelled or amended one says so", () => {

@@ -95,6 +95,7 @@ export interface Paper {
   address_missing: boolean; place_of_supply: string; supply: string | null; delivery_address: string; reverse_charge: boolean;
   gst_effective: boolean; tax_rate: string; originals: { relation: string; no: string; date: string | null }[];
   lines: PaperLine[]; taxable: string; cgst: string; sgst: string; igst: string; round_off: string; total: string; reason: string;
+  settles?: string[]; supplier_invoice_no?: string; supplier_invoice_date?: string;
   set_off?: string; paid_out?: string; payout_mode?: string; kept_as_credit?: string; rate_per_gram?: string; note?: string;
 }
 export interface DocumentPrint {

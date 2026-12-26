@@ -71,6 +71,14 @@ EV_COLLECTION = "collection"
 EV_DELIVERY = "delivery"
 EV_CANCEL = "cancel"
 EV_EDIT = "edit"             # bill edit (owner 2026-12-12): items removed, discount / due date / remark
+
+
+def is_revision(event) -> bool:
+    """Whether a bill event changed the invoice. A gift is kept in the bill's history as an "edit" event too, but it is
+    not on the invoice (GST Phase 1B)."""
+    return event.kind == EV_EDIT and not (event.details or {}).get("gift")
+
+
 # payment rows
 K_PAYMENT = "payment"
 K_REFUND = "refund"

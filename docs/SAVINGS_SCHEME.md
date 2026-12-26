@@ -108,6 +108,10 @@ Liability = principal + earned bonus + offer − used + returned − refunded. E
   Product cost stays in gross profit as for any bill. A transfer to an order is a use: its rate difference is
   recognised at the transfer.
 
+* **Gifts** (GST Phase 1B): one gift register for schemes and sale bills. A gift is a gift item (Settings → GST → Gift items), a
+  tagged silver piece from stock, or free text as before. A tagged piece leaves the stock as Gifted and its Purchase Value is
+  the P&L line Gifts given; a cancelled gift returns it.
+
 ## 8. Permissions (none given to the Employee role automatically)
 
 `scheme:read`, `scheme_type:manage`, `scheme:enrol`, `scheme:update`, `scheme:due_update`, `scheme:cancel`,

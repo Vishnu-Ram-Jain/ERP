@@ -18,7 +18,7 @@ reversals, never rewrites.
 import datetime as dt
 from decimal import Decimal
 
-from sqlalchemy import CheckConstraint, Date, ForeignKey, Index, Integer, Numeric, String, Text, func
+from sqlalchemy import Boolean, CheckConstraint, Date, ForeignKey, Index, Integer, Numeric, String, Text, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.common.models import AuditMixin, PKMixin, SoftDeleteMixin, TimestampMixin
@@ -40,6 +40,7 @@ OPENING = "opening"
 PURCHASE = "purchase"
 SALE = "sale"          # a dealer sale bill (Stage 5, ERP-DEV-042): Receive only
 PURCHASE_RETURN = "purchase_return"   # what a Purchase Return Note leaves owed by the dealer: Receive only
+METAL_GST = "metal_gst"     # GST on silver that was more than the money open on the rows it settled (Phase 1B)
 SALE_CREDIT = "sale_credit"   # credit a dealer sale bill left the dealer (cancelled / exchange excess): Pay only
 MONEY = "money"
 METAL = "metal"
@@ -69,6 +70,8 @@ class DealerTransaction(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, Ba
     cancel_reason: Mapped[str] = mapped_column(Text, default="", server_default="")
     cancelled_at: Mapped[dt.datetime | None] = mapped_column(UTCDateTime(), nullable=True)
     cancelled_by: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # GST Phase 1B: "silver settlement as two sales" as it was when saved; empty = before the GST register.
+    metal_two_supply: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
 
     dealer: Mapped[Dealer] = relationship(lazy="joined")
 
@@ -76,18 +79,22 @@ class DealerTransaction(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, Ba
 class DealerTransactionAllocation(PKMixin, Base):
     __tablename__ = "dealer_transaction_allocations"
     __table_args__ = (
-        CheckConstraint("target IN ('opening', 'purchase', 'sale', 'purchase_return', 'sale_credit')",
+        CheckConstraint("target IN ('opening', 'purchase', 'sale', 'purchase_return', 'sale_credit', 'metal_gst')",
                         name="target_valid"),
         CheckConstraint(
-            "(target = 'opening' AND purchase_id IS NULL AND sale_id IS NULL AND purchase_return_id IS NULL) OR "
+            "(target = 'opening' AND purchase_id IS NULL AND sale_id IS NULL AND purchase_return_id IS NULL "
+            "AND gst_txn_id IS NULL) OR "
             "(target IN ('sale', 'sale_credit') AND sale_id IS NOT NULL AND purchase_id IS NULL "
-            "AND purchase_return_id IS NULL) OR "
-            "(target = 'purchase' AND purchase_id IS NOT NULL AND sale_id IS NULL AND purchase_return_id IS NULL) OR "
+            "AND purchase_return_id IS NULL AND gst_txn_id IS NULL) OR "
+            "(target = 'purchase' AND purchase_id IS NOT NULL AND sale_id IS NULL AND purchase_return_id IS NULL "
+            "AND gst_txn_id IS NULL) OR "
             "(target = 'purchase_return' AND purchase_return_id IS NOT NULL AND purchase_id IS NULL "
-            "AND sale_id IS NULL)",
+            "AND sale_id IS NULL AND gst_txn_id IS NULL) OR "
+            "(target = 'metal_gst' AND gst_txn_id IS NOT NULL AND purchase_id IS NULL AND sale_id IS NULL "
+            "AND purchase_return_id IS NULL)",
             name="target_matches_source"),
         CheckConstraint("value_by_money >= 0 AND value_by_metal >= 0 AND metal_by_metal >= 0 "
-                        "AND metal_by_money >= 0", name="amounts_not_negative"),
+                        "AND metal_by_money >= 0 AND value_by_gst >= 0", name="amounts_not_negative"),
         Index("ix_dealer_transaction_allocations_txn_version", "transaction_id", "version"),
     )
 
@@ -102,6 +109,10 @@ class DealerTransactionAllocation(PKMixin, Base):
     value_by_metal: Mapped[Decimal] = mapped_column(_MONEY, nullable=False, default=_ZERO)   # Rs settled with metal
     metal_by_metal: Mapped[Decimal] = mapped_column(_METAL, nullable=False, default=_ZERO)   # g settled with metal
     metal_by_money: Mapped[Decimal] = mapped_column(_METAL, nullable=False, default=_ZERO)   # g settled with money
+    # GST Phase 1B: the part of the silver's GST used on this row (it has one ledger line of its own), and the silver
+    # entry whose open GST this row settles.
+    value_by_gst: Mapped[Decimal] = mapped_column(_MONEY, nullable=False, default=_ZERO, server_default="0")
+    gst_txn_id: Mapped[int | None] = mapped_column(ForeignKey("dealer_transactions.id"), nullable=True, index=True)
     conversion_rate: Mapped[Decimal | None] = mapped_column(_RATE, nullable=True)
     ledger_entry_id: Mapped[int | None] = mapped_column(ForeignKey("dealer_ledger_entries.id"), nullable=True)
     created_at: Mapped[dt.datetime] = mapped_column(UTCDateTime(), server_default=func.now(), nullable=False)

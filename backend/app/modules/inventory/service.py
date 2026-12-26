@@ -546,6 +546,9 @@ STATUS_REVERSED = "reversed"
 # Number, details and Purchase Value; it is out of stock, Sales and stock figures. Cancelling
 # the return (or removing the piece from it) brings the same row back to in_stock.
 STATUS_RETURNED = "returned"
+# Given away with a bill or a scheme chit (GST Phase 1B). Out of stock and never sold; cancelling the gift brings the
+# same row back to in_stock.
+STATUS_GIFTED = "gifted"
 # Voided by a user (entered wrongly). Soft-deleted too, so it never counts as stock or
 # as Tagged on its purchase line; the Tag Number is retired and never reused.
 STATUS_VOIDED = "voided"

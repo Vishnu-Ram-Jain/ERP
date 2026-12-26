@@ -34,6 +34,7 @@ from app.core.exceptions import ConflictError, NotFoundError, PermissionDeniedEr
 from app.modules.branches.models import Branch
 from app.modules.customers.models import Customer
 from app.modules.employees.models import Employee
+from app.modules.inventory.models import Product
 from app.modules.metal_rates.models import DailyRate, Purity
 from app.modules.metal_rates.service import is_base_purity
 from app.modules.print_settings import service as print_settings
@@ -645,6 +646,8 @@ async def void_payment(session: AsyncSession, payment_id: int, reason: str, acto
 
 # ------------------------------------------------------------------ gifts
 async def issue_gift(session: AsyncSession, chit_id: int, body: GiftIn, actor: User, *, key: str | None) -> int:
+    from app.modules.schemes import gifts                               # it uses the sales service, which uses schemes
+
     async def work(chit: SchemeChit, k, h):
         if chit.status == CHIT_CANCELLED:
             raise ConflictError(f"Chit {chit.chit_no} is cancelled.")
@@ -656,33 +659,28 @@ async def issue_gift(session: AsyncSession, chit_id: int, body: GiftIn, actor: U
         elif day < chit.enrol_date:
             errors["issue_date"] = "The issue date cannot be before the enrolment."
         employee = await _employee(session, body.employee_id, errors)
-        raise_field_errors(errors, "Cannot issue this gift: ")
-        g = SchemeGiftIssue(chit_id=chit.id, item=body.item, quantity=body.quantity, issue_date=day,
-                            employee_id=employee.id if employee else None,
-                            employee_name=employee.name if employee else "", remarks=body.remarks,
-                            status=GIFT_ISSUED, created_by=actor.id)
-        session.add(g)
-        await session.flush()
-        await _event(session, chit, "gift_issued", actor.id, key=k, req_hash=h,
-                     details={"id": g.id, "item": g.item, "quantity": g.quantity, "issue_date": day.isoformat()})
+        g = await gifts.build(session, body, day=day, employee=employee, actor=actor, errors=errors, chit_id=chit.id,
+                              recipient_name=(chit.customer_name or "")[:200])
+        await _event(session, chit, "gift_issued", actor.id, key=k, req_hash=h, details=gifts.summary(g))
         return g.id
+    if body.tag_number:
+        await gifts.lock_source_of(session, body.tag_number)            # purchase -> chit -> piece
     return await _write(session, chit_id, "gift", body, actor, key, work)
 
 
 async def cancel_gift(session: AsyncSession, gift_id: int, reason: str, actor: User, *, key: str | None) -> int:
+    from app.modules.schemes import gifts                               # it uses the sales service, which uses schemes
     g0 = await session.get(SchemeGiftIssue, gift_id)
-    if g0 is None:
+    if g0 is None or g0.chit_id is None:
         raise NotFoundError("Gift issue not found.")
+    if g0.product_id is not None:
+        await gifts.lock_source_of(session, (await session.execute(
+            select(Product.tag_number).where(Product.id == g0.product_id))).scalar_one())
 
     async def work(chit: SchemeChit, k, h):
         g = (await session.execute(select(SchemeGiftIssue).where(SchemeGiftIssue.id == gift_id)
                                    .execution_options(populate_existing=True))).scalar_one()
-        if g.status != GIFT_ISSUED:
-            raise ConflictError("This gift issue is already cancelled.")
-        g.status = GIFT_CANCELLED
-        g.cancel_reason = reason
-        g.cancelled_at = dt.datetime.now(dt.timezone.utc)
-        g.cancelled_by = actor.id
+        await gifts.withdraw(session, g, reason, actor.id)
         await _event(session, chit, "gift_cancelled", actor.id, key=k, req_hash=h, reason=reason,
                      details={"id": g.id, "item": g.item, "quantity": g.quantity})
         return g.id
@@ -899,7 +897,7 @@ async def detail(session: AsyncSession, chit_id: int) -> ChitDetail:
         payments=[_pay_out(p, dues, names) for p in pays],
         gifts=[GiftOut(id=g.id, item=g.item, quantity=g.quantity, issue_date=g.issue_date,
                        employee_name=g.employee_name or "", remarks=g.remarks or "", status=g.status,
-                       cancel_reason=g.cancel_reason or "") for g in gifts],
+                       cancel_reason=g.cancel_reason or "", tagged=g.product_id is not None) for g in gifts],
         events=[EventOut(event_no=e.event_no, kind=e.kind, date=e.event_date, reason=e.reason or "",
                          details=e.details, actor_name=names.get(e.created_by, ""), created_at=e.created_at)
                 for e in events],

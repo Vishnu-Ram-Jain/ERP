@@ -242,7 +242,10 @@ class ProfitLoss(BaseModel):
     # Operating expenses dated in the period (active).
     expenses: Decimal
     expenses_by_category: list[ExpenseCategoryTotal]
-    net_profit: Decimal             # gross profit (known-cost bills) - expenses
+    # Tagged pieces given away, at their Purchase Value (GST Phase 1B). Articles bought as gifts are in the expenses.
+    gifts_given: Decimal = Decimal("0")
+    gifts_unknown: list[str] = []   # given away with no known cost: never counted as 0
+    net_profit: Decimal             # gross profit (known-cost bills) - expenses - gifts given - scheme costs
     is_complete: bool
     warning: str
     # Own products taken back in an exchange in the period (ERP-DEV-077): not a loss or income.
@@ -272,6 +275,7 @@ class PLMonth(BaseModel):
     gross_margin_pct: Decimal | None
     operating_margin_pct: Decimal | None
     incomplete_bills: int
+    gifts_given: Decimal = Decimal("0")
     scheme_costs: Decimal = Decimal("0")   # Savings Scheme benefits + rate difference + rounding of the month
 
 

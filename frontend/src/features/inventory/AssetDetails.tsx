@@ -37,6 +37,7 @@ const item = (label: string, value: ReactNode) => ({ key: label, label, children
 
 const STATUS_LABELS: Record<string, string> = {
   in_stock: "In Stock",
+  gifted: "Given as a gift",
   reversed: "Reversed (purchase cancelled)",
   returned: "Returned to dealer (Purchase Return)",
   voided: "VOIDED",

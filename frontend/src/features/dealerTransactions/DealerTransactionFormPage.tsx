@@ -12,9 +12,12 @@ import { errorMessage } from "@/core/api";
 import { balanceColor, balanceText } from "@/features/dealers/balance";
 import { newIdempotencyKey } from "@/features/inventory/api";
 import {
-  useAmendDealerTxn, useCancelDealerTxn, useCreateDealerTxn, useDealerPicker, useDealerTxn, useOutstanding,
-  type DealerTxnDetail, type OutstandingRow, type TxnVersion,
+  useAmendDealerTxn, useCancelDealerTxn, useCreateDealerTxn, useDealerPicker, useDealerTxn, useGstPreview, useOutstanding, useTxnDocuments,
+  type DealerTxnDetail, type OutstandingRow, type SupplierGst, type TxnVersion,
 } from "./api";
+import { figures, GstPreviewCard, SavedGst, SupplierInvoiceCard } from "./MetalGst";
+import { DocumentsCard } from "@/features/gst/DocumentsCard";
+import { useRegisterState } from "@/features/gst/api";
 import { DIRECTION_LABEL, confirmCancelTxn, printDealerTxn } from "./DealerTransactionListPage";
 import {
   EMPTY_SETTLE, formatMg, formatPaise, isEmpty, mg, needed, newMetalRow, oldestFirst, paise, pureOf, purchaseViewLink, rowProblem, settleable,
@@ -27,7 +30,7 @@ const wt = (v: string | number) => Number(v).toFixed(3);
 const d = (v: string | null) => (v ? dayjs(v).format("DD-MM-YYYY") : "—");
 const SOURCE: Record<string, [string, string]> = {
   opening: ["Opening Balance", "default"], purchase: ["Purchase", "blue"], sale: ["Sale Bill", "purple"],
-  purchase_return: ["Purchase Return", "orange"], sale_credit: ["Bill Credit", "green"],
+  purchase_return: ["Purchase Return", "orange"], sale_credit: ["Bill Credit", "green"], metal_gst: ["GST on silver", "gold"],
 };
 const sourceTag = (target: string) => <Tag color={SOURCE[target]?.[1]} style={{ marginInlineEnd: 0 }}>{SOURCE[target]?.[0] ?? target}</Tag>;
 const rupees = (v: string | null | undefined) => `₹${Number(v ?? 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -40,6 +43,7 @@ function liability(r: OutstandingRow, canOpenPurchase: boolean) {
     : r.target === "sale" ? `Bill ${d(r.date)} · Due ${d(r.due_date ?? null)} · Net Payable ${rupees(r.net_payable)} · Paid ${rupees(r.paid)}`
       : r.target === "purchase_return" ? `Return ${d(r.date)} · owed by the dealer on the note`
         : r.target === "sale_credit" ? `Bill ${d(r.date)} · credit kept for the dealer (cancelled bill or exchange excess)`
+        : r.target === "metal_gst" ? `Silver of ${d(r.date)} · its GST, settled in money only`
         : "Dealer master";
   const ref = r.target === "purchase" && r.purchase_id && canOpenPurchase
     ? <a href={purchaseViewLink(r.purchase_id)} target="_blank" rel="noopener noreferrer" title="Open the purchase in a new tab (read-only)">{r.ref}</a>
@@ -92,6 +96,11 @@ function TxnForm({ txn }: { txn?: DealerTxnDetail }) {
   const [reason, setReason] = useState("");
   const [fillValue, setFillValue] = useState("");
   const [fillMetal, setFillMetal] = useState("");
+  // GST Phase 1B: the dealer's own invoice for silver received. Null = the ERP's suggested figures.
+  const savedGst = txn?.current.gst;
+  const [supplier, setSupplier] = useState<SupplierGst | null>(savedGst?.kind === "received"
+    ? { ...figures(savedGst), invoice_no: savedGst.supplier_invoice_no, invoice_date: savedGst.supplier_invoice_date } : null);
+  const register = useRegisterState(date);
   const keyRef = useRef(newIdempotencyKey());
   const dealers = useDealerPicker();
   const { data: out, isFetching } = useOutstanding(dealerId, txn?.id);
@@ -139,7 +148,7 @@ function TxnForm({ txn }: { txn?: DealerTxnDetail }) {
     else message.info("Allocated oldest first. Review the rows before saving.");
   }
 
-  function payload() {
+  function payload(invoice: SupplierGst | null = supplier) {
     return {
       txn_date: date, conversion_rate: rate && paise(rate) > 0 ? rate : null, remark,
       allocations: active.map((r) => ({
@@ -150,10 +159,23 @@ function TxnForm({ txn }: { txn?: DealerTxnDetail }) {
       })),
       payments: pays.filter((p) => p.mode || p.amount).map((p) => ({ mode: p.mode, amount: p.amount || "0", reference: p.reference })),
       metals: metals.filter((m) => m.gross_wt || m.purity_pct).map((m) => ({ gross_wt: m.gross_wt || "0", purity_pct: m.purity_pct || "0" })),
+      ...(direction === "receive" && metalTotal > 0 && invoice ? { supplier_gst: {
+        taxable: invoice.taxable || "0", cgst: invoice.cgst || "0", sgst: invoice.sgst || "0", igst: invoice.igst || "0", round_off: invoice.round_off || "0",
+        invoice_no: invoice.invoice_no.trim(), invoice_date: invoice.invoice_date } } : {}),
     };
   }
 
-  function check(): string | null {
+  // What saving does for GST, asked once the settlement itself is complete.
+  const gstRuns = Boolean(register.data?.active && register.data.metal_two_supply) || Boolean(txn?.metal_two_supply) || Boolean(savedGst);
+  const askGst = gstRuns && !check(false) && (metalTotal > 0 || Boolean(savedGst));
+  const gst = useGstPreview(txn?.id, !askGst ? null : isEdit
+    ? { ...payload(), version: txn!.version, reason: "Preview only" } : { ...payload(), dealer_id: dealerId, direction });
+  const gstError = askGst && gst.error ? errorMessage(gst.error) : "";
+  const shownGst = askGst && !gst.error ? gst.data : undefined;
+  const invoiceShown = askGst && direction === "receive" && metalTotal > 0;
+  const suggested = supplier ? null : shownGst?.gst;
+
+  function check(withReason = true): string | null {
     if (!dealerId) return "Select a dealer.";
     if (!active.length) return "Enter what to settle on at least one row.";
     if (problems.length) return problems[0];
@@ -162,13 +184,17 @@ function TxnForm({ txn }: { txn?: DealerTxnDetail }) {
     if (metalTotal !== need.metal) return `The pure metal ${verb.metal} must be ${formatMg(need.metal)} g; the metal rows add up to ${formatMg(metalTotal)} g.`;
     if (pays.some((p) => !p.mode)) return "Choose the payment mode of every payment row.";
     if (new Set(pays.map((p) => p.mode)).size !== pays.length) return "Enter one amount per payment mode.";
-    if (isEdit && reason.trim().length < 5) return "Enter the reason for this edit (min 5 characters).";
+    if (withReason && isEdit && reason.trim().length < 5) return "Enter the reason for this edit (min 5 characters).";
     return null;
   }
 
   function save() {
     const problem = check();
     if (problem) { message.error(problem); return; }
+    if (askGst && (gst.isFetching || !gst.data) && !gstError) { message.info("The GST is still being worked out. Try again in a moment."); return; }
+    if (gstError) { message.error(gstError); return; }
+    const body = payload(supplier ?? (invoiceShown && shownGst?.gst ? { ...figures(shownGst.gst), invoice_no: "", invoice_date: null } : null));
+    const gstMove = Number(shownGst?.gst?.gst ?? 0);
     const sign = direction === "pay" ? -1 : 1;
     const valueMove = active.reduce((s, r) => s + (paise(settles[r.key].value_by_money) || 0) + (paise(settles[r.key].value_by_metal) || 0), 0);
     const metalMove = active.reduce((s, r) => s + (mg(settles[r.key].metal_by_metal) || 0) + (mg(settles[r.key].metal_by_money) || 0), 0);
@@ -186,6 +212,8 @@ function TxnForm({ txn }: { txn?: DealerTxnDetail }) {
           </ul>
           <p>Money {verb.money}: ₹{money(formatPaise(need.money))} · Pure metal {verb.metal}: {formatMg(need.metal)} g{need.converts ? ` · Rate ₹${money(rate)}/g${active.some((r) => converting(settles[r.key]) && paise(settles[r.key].rate) > 0) ? " (rows with their own rate use it)" : ""}` : ""}</p>
           <p>Dealer ledger: {balanceText(formatPaise(sign * valueMove), "value").replace(/ (Cr|Dr)$/, "")} {sign < 0 ? "less owed to the dealer" : "less owed by the dealer"}, {formatMg(metalMove)} g of metal.</p>
+          {gstMove > 0 && <p>GST on the silver: ₹{money(gstMove)} more, {direction === "pay" ? "owed by the dealer" : "owed to the dealer"}.</p>}
+          {shownGst?.documents.length ? <p>Issues: {shownGst.documents.map((x) => x.text).join("; ")}</p> : null}
           {isEdit && <p>The current entries are reversed and the new ones posted (version {(txn?.version ?? 0) + 1}).</p>}
         </div>
       ),
@@ -193,11 +221,11 @@ function TxnForm({ txn }: { txn?: DealerTxnDetail }) {
       onOk: async () => {
         try {
           if (isEdit && txn) {
-            const r = await amend.mutateAsync({ ...payload(), version: txn.version, reason: reason.trim() });
+            const r = await amend.mutateAsync({ ...body, version: txn.version, reason: reason.trim() });
             message.success(`Dealer transaction ${r.txn_no} updated (version ${r.version})`);
             navigate(`/dealers-transaction/${r.id}`);
           } else {
-            const r = await create.mutateAsync({ payload: { ...payload(), dealer_id: dealerId, direction }, key: keyRef.current });
+            const r = await create.mutateAsync({ payload: { ...body, dealer_id: dealerId, direction }, key: keyRef.current });
             keyRef.current = newIdempotencyKey();
             message.success(`Dealer transaction ${r.txn_no} saved`);
             navigate(`/dealers-transaction/${r.id}`);
@@ -224,7 +252,7 @@ function TxnForm({ txn }: { txn?: DealerTxnDetail }) {
     { title: "Settled (by transactions)", key: "set", render: (_: unknown, r: OutstandingRow) => <div>{balanceText(String(-Number(r.settled_value)), "value").replace(/ (Cr|Dr)$/, "")}<br />{balanceText(String(-Number(r.settled_metal)), "metal").replace(/ (Cr|Dr)$/, "")}</div> },
     { title: "Remaining", key: "rem", render: (_: unknown, r: OutstandingRow) => <div style={{ fontWeight: 600 }}><span style={{ color: balanceColor(r.remaining_value) }}>{balanceText(r.remaining_value, "value")}</span><br /><span style={{ color: balanceColor(r.remaining_metal) }}>{balanceText(r.remaining_metal, "metal")}</span></div> },
     { title: "₹ by Money", key: "vbm", render: (_: unknown, r: OutstandingRow & { key: string }) => amountInput(r, "value_by_money", false, settleable(direction, r.remaining_value)) },
-    { title: "₹ by Metal", key: "vbme", render: (_: unknown, r: OutstandingRow & { key: string }) => amountInput(r, "value_by_metal", false, settleable(direction, r.remaining_value)) },
+    { title: "₹ by Metal", key: "vbme", render: (_: unknown, r: OutstandingRow & { key: string }) => amountInput(r, "value_by_metal", false, r.target !== "metal_gst" && settleable(direction, r.remaining_value)) },
     { title: "g by Metal", key: "mbm", render: (_: unknown, r: OutstandingRow & { key: string }) => amountInput(r, "metal_by_metal", true, settleable(direction, r.remaining_metal)) },
     { title: "g by Money", key: "mbmo", render: (_: unknown, r: OutstandingRow & { key: string }) => amountInput(r, "metal_by_money", true, settleable(direction, r.remaining_metal)) },
     {
@@ -335,6 +363,9 @@ function TxnForm({ txn }: { txn?: DealerTxnDetail }) {
               </Card>
             </Col>
           </Row>
+          {invoiceShown && <SupplierInvoiceCard chargesGst={gst.data?.charges_gst ?? true} typed={supplier != null} onChange={setSupplier}
+            value={supplier ?? { taxable: "", cgst: "", sgst: "", igst: "", round_off: "", ...(suggested ? figures(suggested) : {}), invoice_no: "", invoice_date: null }} />}
+          {askGst && <GstPreviewCard preview={shownGst} error={gstError} pay={direction === "pay"} />}
           <Card size="small" style={{ marginBottom: 12 }}>
             <Row gutter={12}>
               <Col xs={24} md={isEdit ? 12 : 24}><L>Remark</L><Input.TextArea rows={2} maxLength={500} value={remark} onChange={(e) => setRemark(e.target.value)} /></Col>
@@ -360,6 +391,7 @@ function VersionTables({ v }: { v: TxnVersion }) {
           { title: "Liability", render: (_, a) => <Space size={6}>{sourceTag(a.target)}<span>{a.ref}</span></Space> },
           { title: "₹ by Money", align: "right", render: (_, a) => money(a.value_by_money) },
           { title: "₹ by Metal", align: "right", render: (_, a) => money(a.value_by_metal) },
+          ...(v.allocations.some((a) => Number(a.value_by_gst)) ? [{ title: "₹ by GST", align: "right" as const, render: (_: unknown, a: TxnVersion["allocations"][number]) => money(a.value_by_gst) }] : []),
           { title: "g by Metal", align: "right", render: (_, a) => wt(a.metal_by_metal) },
           { title: "g by Money", align: "right", render: (_, a) => wt(a.metal_by_money) },
           { title: "Silver Rate", align: "right", render: (_, a) => (a.conversion_rate ? `₹${money(a.conversion_rate)}/g` : "—") },
@@ -386,6 +418,7 @@ function TxnView({ txn }: { txn: DealerTxnDetail }) {
   const cancel = useCancelDealerTxn();
   const active = txn.status === "active";
   const v = txn.current;
+  const documents = useTxnDocuments(txn.id).data ?? [];
   return (
     <div>
       <Space style={{ marginBottom: 12, width: "100%", justifyContent: "space-between" }} wrap>
@@ -417,6 +450,8 @@ function TxnView({ txn }: { txn: DealerTxnDetail }) {
           {!active && <Descriptions.Item label="Cancel Reason">{txn.cancel_reason}</Descriptions.Item>}
         </Descriptions>
       </Card>
+      <SavedGst txn={txn} edit={can("dealer_transaction:update")} />
+      <DocumentsCard documents={documents} />
       <Card size="small" title={`Settlement (version ${v.version})`} style={{ marginBottom: 12 }}><VersionTables v={v} /></Card>
       {txn.versions.length > 1 && (
         <Card size="small" title="Earlier versions" style={{ marginBottom: 12 }}>
@@ -433,7 +468,7 @@ function TxnView({ txn }: { txn: DealerTxnDetail }) {
           columns={[
             { title: "When", render: (_, h) => (h.created_at ? dayjs(h.created_at).format("DD-MM-YYYY HH:mm") : "—") },
             { title: "By", dataIndex: "actor_name" },
-            { title: "Action", render: (_, h) => ({ create: "Created", amend: "Edited", cancel: "Cancelled" }[h.action] ?? h.action) },
+            { title: "Action", render: (_, h) => ({ create: "Created", amend: "Edited", cancel: "Cancelled", supplier_invoice: "Dealer's invoice added" }[h.action] ?? h.action) },
             { title: "Version", render: (_, h) => h.version ?? "—" },
             { title: "Reason", render: (_, h) => h.reason || "—" },
           ]} />

@@ -10,7 +10,9 @@ the purchase across inventory, transactions, returns and reports.
 import datetime as dt
 from decimal import Decimal
 
-from sqlalchemy import CheckConstraint, Date, ForeignKey, Index, Integer, Numeric, String, Text, func, text
+from sqlalchemy import (
+    Boolean, CheckConstraint, Date, ForeignKey, Index, Integer, Numeric, String, Text, false, func, text,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.common.types import UTCDateTime
@@ -136,6 +138,10 @@ class Purchase(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, Base):
 
     # ---- GST snapshot (GST Phase 1A): frozen at posting, never re-read from a master ----
     supplier_invoice_date: Mapped[dt.date | None] = mapped_column(Date, nullable=True)
+    # GST Phase 1B. "Silver settlement as two sales" as it was at posting (empty = before the GST register): the GST
+    # basis is then the whole purchase. Reverse charge: the shop itself pays the GST.
+    metal_two_supply: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    reverse_charge: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
     supplier_gstin: Mapped[str] = mapped_column(String(15), default="", server_default="", nullable=False)
     supplier_state_code: Mapped[str] = mapped_column(String(2), default="", server_default="", nullable=False)
     supplier_reg_type: Mapped[str] = mapped_column(String(20), default="", server_default="", nullable=False)

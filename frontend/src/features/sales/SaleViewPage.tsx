@@ -16,6 +16,7 @@ import { DocumentsCard } from "@/features/gst/DocumentsCard";
 import { PlannedDocuments } from "@/features/gst/PlannedDocuments";
 import { useSaleDocuments } from "@/features/gst/api";
 import { newIdempotencyKey } from "@/features/inventory/api";
+import { SaleGiftsCard } from "@/features/schemes/GiftForm";
 import { WhatsAppBillAction } from "@/features/whatsapp/WhatsAppBillAction";
 import { fetchSellable, useCancelPreview, useCancelSale, useEditPreview, useEditSale, useSale, useSaleContext, type EditDraft, type SaleDetail, type SaleLine, type SellablePiece } from "./api";
 import { schemeEditNote } from "../schemes/schemeRules";
@@ -33,6 +34,11 @@ const EVENT_LABEL: Record<string, string> = { sale: "Bill saved", collection: "P
 function deliveredTags(e: { kind: string; details: Record<string, unknown> | null }): string[] {
   const list = e.details?.[e.kind === "delivery" ? "items" : "delivered"];
   return Array.isArray(list) ? list.map((d) => String((d as { tag?: string }).tag ?? "")) : [];
+}
+/** A gift is kept in the bill's history; it does not change the invoice (GST Phase 1B). */
+function giftText(e: { details: Record<string, unknown> | null }): string | null {
+  const g = e.details?.gift as { action?: string; item?: string; quantity?: number } | undefined;
+  return g ? `Gift ${g.action === "cancelled" ? "cancelled" : "given"}: ${g.quantity} × ${g.item}` : null;
 }
 const when = (v: string | null) => (v ? dayjs(v).format("DD-MM-YYYY HH:mm") : "—");
 
@@ -202,14 +208,16 @@ export function SaleViewPage() {
                       { title: "Transaction", render: (_v, r) => <Link to={`/dealers-transaction/${r.transaction_id}`}>{r.txn_no}</Link> },
                       { title: "By money", align: "right", render: (_v, r) => fmtMoney(r.value_by_money) },
                       { title: "By metal", align: "right", render: (_v, r) => (Number(r.value_by_metal) > 0 ? `${fmtMoney(r.value_by_metal)} (at ₹${fmtMoney(r.conversion_rate ?? "")}/g)` : "—") },
+                      ...(s.dealer_settlements.some((r) => Number(r.value_by_gst)) ? [{ title: "GST of the metal", align: "right" as const, render: (_v: unknown, r: (typeof s.dealer_settlements)[number]) => fmtMoney(r.value_by_gst) }] : []),
                     ]} />
                 )}
             </Card>
           )}
+          <SaleGiftsCard saleId={s.id} active={!cancelled} />
           <Card size="small" title="History">
             <Timeline items={s.events.map((e) => ({
               color: e.kind === "cancel" ? "red" : "green",
-              children: <div><b>{EVENT_LABEL[e.kind] ?? e.kind}</b> · {when(e.created_at)} · {e.actor_name}
+              children: <div><b>{giftText(e) ?? EVENT_LABEL[e.kind] ?? e.kind}</b> · {when(e.created_at)} · {e.actor_name}
                 {e.kind === "collection" && e.details ? <div>₹{fmtMoney(String(e.details.collected ?? ""))} collected; due after: ₹{fmtMoney(String(e.details.amount_due ?? ""))}</div> : null}
                 {deliveredTags(e).length > 0 ? <div>Delivered: {deliveredTags(e).join(", ")}</div> : null}
                 {e.reason ? <div>{e.kind === "collection" ? "Remark" : "Reason"}: {e.reason}</div> : null}</div>,

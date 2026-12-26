@@ -275,55 +275,24 @@ async def documents_of(session: AsyncSession, sale_id: int) -> list[GstDocument]
                                        .order_by(GstDocument.id).execution_options(populate_existing=True))).scalars())
 
 
-def _note_line(row, **amounts) -> notes.Line:
-    return notes.Line(key=row.sale_item_id or 0, description=row.description, hsn=row.hsn_code, unit=row.unit_code,
-                      quantity=row.quantity, pcs=row.pcs, gross=row.gross_wt, net=row.net_wt, purity=row.purity, **amounts)
-
-
 async def before(session: AsyncSession, sale: Sale, today: dt.date | None = None) -> Before | None:
     """What was issued for the bill so far; None while the register has not started."""
     today = today or business_today()
     if not await active(session, today):
         return None
     every = await documents_of(session, sale.id)
-    live = [d for d in every if d.status == ISSUED]
-    lines = await docs.lines_of(session, [d.id for d in live])
-    changed: dict[int, list] = {}
-    for d in live:
-        for ln in lines[d.id] if d.doc_type in (CN, DN) else []:
-            if ln.original_line_id is not None:
-                changed.setdefault(ln.original_line_id, []).append((1 if d.doc_type == DN else -1, ln))
-    month = periods.month_of(today)
-    issued: list[notes.Issued] = []
-    current = None
-    originals, dates = {}, {}
-    newest: dict[int, int] = {}
-    for d in live:
-        if d.doc_type != INV:
-            continue
-        running = d.reporting_period >= month
-        current = d if running else current
-        originals[d.id] = docs.Related(ADJUSTS, d.id, d.doc_no, d.document_date)
-        dates[d.id] = d.document_date
-        for ln in lines[d.id]:
-            left = {k: getattr(ln, k) + sum((s * getattr(x, k) for s, x in changed.get(ln.id, [])), _ZERO)
-                    for k in ("taxable", *notes.TAXES)}
-            newest[ln.sale_item_id or 0] = len(issued)
-            issued.append(notes.Issued(_note_line(ln, **left), d.id, ln.id, running))
-    for n, i in enumerate(issued):
-        i.active = newest[i.line.key] == n
-    total = sum(((-1 if d.doc_type == CN else 1) * d.total for d in live if d.doc_type in (INV, CN, DN) and d is not current),
-                _ZERO)
+    s = await docs.standing(session, every, INV, today)
+    total = s.documented
     if sale.bill_no not in {d.doc_no for d in every if d.doc_type == INV}:
         # A bill from before the register: its own invoice was never issued here.
-        await _old_bill(session, sale, issued, originals, dates)
-        total = money(sale.bill_total) - (current.total if current is not None else _ZERO)
+        await _old_bill(session, sale, s.issued, s.originals, s.dates)
+        total = money(sale.bill_total) - (s.current.total if s.current is not None else _ZERO)
     shop = (sale.seller or {}).get("state_code") or ""
     if not shop:                              # a bill from before the registration was entered
         reg = await gst.registration_on(session, today)
         shop = reg.state_code if reg is not None else ""
-    return Before(today, shop, sale.buyer_gstin, issued, current, next((d for d in live if d.doc_type == PV), None), total,
-                  originals, dates)
+    voucher = next((d for d in every if d.doc_type == PV and d.status == ISSUED), None)
+    return Before(today, shop, sale.buyer_gstin, s.issued, s.current, voucher, total, s.originals, s.dates)
 
 
 async def _old_bill(session: AsyncSession, sale: Sale, issued: list[notes.Issued], originals: dict, dates: dict) -> None:
@@ -510,6 +479,19 @@ async def preview(session: AsyncSession, sale: Sale, bill: notes.Bill | None, *,
     if b is None:
         return [], []
     r = _changes(b, bill or notes.Bill([], _ZERO, _ZERO, _ZERO, _ZERO, _rates(sale)), correct)
+    out = planned(r, b.invoice, "Invoice", "New tax invoice" + ("" if correct else f", added to bill {sale.bill_no}"))
+    warnings = []
+    if (r.credits or r.debits) and (await party_of(session, sale)).address_missing:
+        warnings.append(docs.ADDRESS_WARNING)
+    if b.invoice is not None and b.invoice.party_gstin and (r.invoice is not None or r.cancel_invoice):
+        warnings.append(f"{sale.party_name} is a business buyer: send the changed invoice again after saving.")
+    if any(b.today > periods.last_day_for_notes(b.dates[c.issued.document]) for c in r.credits):
+        warnings.append("The invoice is too old for a Credit Note to lower the GST. The note is issued without GST effect.")
+    return out, warnings
+
+
+def planned(r: notes.Result, invoice: GstDocument | None, name: str, new: str) -> list[PlannedDocument]:
+    """The documents of ``r``, as they are shown before saving."""
     out: list[PlannedDocument] = []
 
     def add(kind: str, text: str, lines: list[notes.Line], round_off: Decimal, number: str = "") -> None:
@@ -521,21 +503,14 @@ async def preview(session: AsyncSession, sale: Sale, bill: notes.Bill | None, *,
     if r.debits:
         add("debit_note", "Debit Note", [c.line for c in r.debits], r.debit_round)
     if r.cancel_invoice:
-        out.append(PlannedDocument("cancelled", f"Invoice {b.invoice.doc_no} is cancelled; its number is kept",
-                                   b.invoice.doc_no, b.invoice.taxable, b.invoice.total - b.invoice.taxable, b.invoice.total))
-    elif r.invoice is not None and b.invoice is not None:
-        add("revision", f"Invoice {b.invoice.doc_no}, revision {b.invoice.revision_no + 1}", r.invoice, r.invoice_round,
-            b.invoice.doc_no)
+        out.append(PlannedDocument("cancelled", f"{name} {invoice.doc_no} is cancelled; its number is kept", invoice.doc_no,
+                                   invoice.taxable, invoice.total - invoice.taxable, invoice.total))
+    elif r.invoice is not None and invoice is not None:
+        add("revision", f"{name} {invoice.doc_no}, revision {invoice.revision_no + 1}", r.invoice, r.invoice_round,
+            invoice.doc_no)
     elif r.invoice is not None:
-        add("invoice", "New tax invoice" + ("" if correct else f", added to bill {sale.bill_no}"), r.invoice, r.invoice_round)
-    warnings = []
-    if (r.credits or r.debits) and (await party_of(session, sale)).address_missing:
-        warnings.append(docs.ADDRESS_WARNING)
-    if b.invoice is not None and b.invoice.party_gstin and (r.invoice is not None or r.cancel_invoice):
-        warnings.append(f"{sale.party_name} is a business buyer: send the changed invoice again after saving.")
-    if any(b.today > periods.last_day_for_notes(b.dates[c.issued.document]) for c in r.credits):
-        warnings.append("The invoice is too old for a Credit Note to lower the GST. The note is issued without GST effect.")
-    return out, warnings
+        add("invoice", new, r.invoice, r.invoice_round)
+    return out
 
 
 async def import_blocker(session: AsyncSession, sale_id: int) -> str | None:

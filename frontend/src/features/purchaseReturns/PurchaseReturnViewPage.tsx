@@ -7,6 +7,7 @@ import dayjs from "dayjs";
 import { useAuth } from "@/core/auth";
 import { balanceColor, balanceText } from "@/features/dealers/balance";
 import { useCancelReturn, useReturn, type ReturnItem } from "./api";
+import { DealerCreditNotes } from "./DealerCreditNotes";
 import { confirmCancelReturn, isSettled, openPrint } from "./PurchaseReturnListPage";
 
 const money = (v: string | number) => Number(v).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -100,6 +101,8 @@ export function PurchaseReturnViewPage() {
           ]} />
         {r.warnings.map((w, i) => <Alert key={i} type="warning" showIcon style={{ marginTop: 6 }} message={w} />)}
       </Card>
+
+      <DealerCreditNotes returnId={r.id} active={active} />
 
       <Card size="small" title="Ledger application" style={{ marginBottom: 12 }}>
         {r.applications.length === 0 ? <Typography.Text type="secondary">No current entries (cancelled).</Typography.Text> : (

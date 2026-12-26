@@ -28,6 +28,7 @@ from app.common.dates import business_today, business_tz
 from app.common.list_query import ListParams, SortParams, apply_list_query, ilike, sort_items
 from app.common.money import money
 from app.core.exceptions import ValidationError
+from app.modules.sales.models import Sale
 from app.modules.sales.pricing import w3
 from app.modules.schemes import rules
 from app.modules.schemes import service as svc
@@ -296,29 +297,40 @@ async def unused(session: AsyncSession, params: ListParams, *, basis: str | None
 
 # ================================================================== 8. Gift Register
 async def gifts(session: AsyncSession, date_from: dt.date, date_to: dt.date, params: ListParams, *,
-                status: str | None = None) -> SchemePaged:
+                status: str | None = None, source: str | None = None, can_cost: bool = False) -> SchemePaged:
+    """Gifts of the Savings Scheme and of sale bills. ``source``: chit / sale."""
     check_range(date_from, date_to)
-    G, C = SchemeGiftIssue, SchemeChit
+    G, C, S = SchemeGiftIssue, SchemeChit, Sale
+    who = func.coalesce(C.customer_name, S.party_name)
+    no = func.coalesce(C.chit_no, S.bill_no)
     conds = [G.issue_date >= date_from, G.issue_date <= date_to]
     if status:
         conds.append(G.status == status)
-    conds += _search(params, C.chit_no, C.customer_name, C.customer_mobile, G.item)
+    if source:
+        conds.append((G.chit_id if source == "chit" else G.sale_id).is_not(None))
+    conds += _search(params, no, who, C.customer_mobile, S.party_mobile, G.item)
+
+    def of(stmt):
+        return stmt.select_from(G).outerjoin(C, G.chit_id == C.id).outerjoin(S, G.sale_id == S.id).where(*conds)
+
     stmt = apply_list_query(
-        select(G, C).join(C, G.chit_id == C.id).where(*conds),
-        {"issue_date": G.issue_date, "chit_no": C.chit_no, "customer_name": C.customer_name, "item": G.item,
+        of(select(G, C, S.bill_no, S.party_name)),
+        {"issue_date": G.issue_date, "chit_no": no, "customer_name": who, "item": G.item,
          "quantity": G.quantity, "employee_name": G.employee_name, "status": G.status},
         _nosearch(params), tiebreak=G.id, default_sort=G.issue_date)
     rows, total = await _page(session, stmt, params)
-    items = [GiftRow(id=gi.id, issue_date=gi.issue_date, chit_id=c.id, chit_no=c.chit_no, customer_name=c.customer_name,
-                     scheme_name=c.scheme_name, item=gi.item, quantity=gi.quantity, employee_name=gi.employee_name or "",
-                     remarks=gi.remarks or "", status=gi.status) for gi, c in rows]
-    base = select(G).join(C, G.chit_id == C.id).where(*conds)
-    n, q = (await session.execute(base.with_only_columns(func.count(), func.coalesce(func.sum(G.quantity), 0))
-                                  .where(G.status == GIFT_ISSUED))).one()
-    cancelled = (await session.execute(base.with_only_columns(func.count()).where(G.status != GIFT_ISSUED))).scalar_one()
+    items = [GiftRow(id=gi.id, issue_date=gi.issue_date, chit_id=gi.chit_id, chit_no=c.chit_no if c else "", sale_id=gi.sale_id,
+                     bill_no=bill or "", customer_name=c.customer_name if c else party or "",
+                     scheme_name=c.scheme_name if c else "", item=gi.item, hsn_code=gi.hsn_code or "",
+                     tagged=gi.product_id is not None, unit_cost=gi.unit_cost if can_cost else None,
+                     gst_amount=gi.gst_amount if can_cost else None, quantity=gi.quantity,
+                     employee_name=gi.employee_name or "", remarks=gi.remarks or "", status=gi.status)
+             for gi, c, bill, party in rows]
+    given = G.status == GIFT_ISSUED
+    n, q = (await session.execute(of(select(func.count(), func.coalesce(func.sum(G.quantity), 0))).where(given))).one()
+    cancelled = (await session.execute(of(select(func.count())).where(~given))).scalar_one()
     by_item = [{"item": i, "issues": int(c), "quantity": int(qq)} for i, c, qq in (await session.execute(
-        base.with_only_columns(G.item, func.count(), func.sum(G.quantity)).where(G.status == GIFT_ISSUED)
-        .group_by(G.item).order_by(G.item))).all()]
+        of(select(G.item, func.count(), func.sum(G.quantity))).where(given).group_by(G.item).order_by(G.item))).all()]
     return SchemePaged(total=total, items=items, summary={"issues": int(n), "quantity": int(q),
                                                           "cancelled": int(cancelled), "by_item": by_item})
 

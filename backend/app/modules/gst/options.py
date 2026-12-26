@@ -94,6 +94,8 @@ async def _check(session: AsyncSession, key: str, value: str, start: dt.date) ->
         begins = await register_start(session)
         if begins is None or begins > start:
             _refuse("valid_from", "This can start only on or after the GST register start date.")
+        if key == METAL_TWO_SUPPLY and await value_on(session, METAL_INVOICE_HSN, start) is None:
+            _refuse("value", "Choose the GST code of silver given to dealers first (Metal Invoice code).")
     return value
 
 

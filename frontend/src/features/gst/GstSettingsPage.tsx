@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Tabs, Typography } from "antd";
 import { useAuth } from "@/core/auth";
 import { CodesTab } from "./CodesTab";
+import { GiftItemsTab } from "./GiftItemsTab";
 import { MissingTab } from "./MissingTab";
 import { OptionsTab } from "./OptionsTab";
 import { RegistrationTab } from "./RegistrationTab";
@@ -22,6 +23,7 @@ export function GstSettingsPage() {
         { key: "codes", label: "Codes and rates", children: <CodesTab edit={edit} /> },
         { key: "taxes", label: "Tax rates", children: <TaxRatesTab edit={edit} /> },
         { key: "options", label: "Register and options", children: <OptionsTab edit={edit} /> },
+        { key: "gifts", label: "Gift items", children: <GiftItemsTab edit={edit} /> },
         { key: "missing", label: "Missing details", children: <MissingTab edit={edit} /> },
       ]} />
     </div>

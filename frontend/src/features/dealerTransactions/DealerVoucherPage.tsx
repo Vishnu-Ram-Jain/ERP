@@ -20,6 +20,7 @@ export function DealerVoucherPage() {
   if (!v || brand.loading) return <PrintState message="" />;
   const s = brand.shop;
   const g = (w: string) => (Number(w) ? `${w} g` : "—");
+  const gst = Number(v.totals.valueByGst) > 0;
   const r = (x: string) => (Number(x) ? fmtMoney(x) : "—");
   return (
     <ReceiptPaper seller={{ name: s?.name ?? "", address: s?.address ?? "", gstin: s?.gstin ?? "" }} logoUrl={brand.logoUrl} title={v.title}
@@ -57,14 +58,14 @@ export function DealerVoucherPage() {
 
       <div style={{ fontWeight: 700, margin: "10px 0 4px" }}>3. Settled against</div>
       <table>
-        <thead><tr><th style={headCell()}>Bill / entry</th><th style={headCell(true)}>Value by money (₹)</th><th style={headCell(true)}>Value by metal (₹)</th>
+        <thead><tr><th style={headCell()}>Bill / entry</th><th style={headCell(true)}>Value by money (₹)</th><th style={headCell(true)}>Value by metal (₹)</th>{gst && <th style={headCell(true)}>GST on metal (₹)</th>}
           <th style={headCell(true)}>Metal by metal</th><th style={headCell(true)}>Metal by money</th>{v.conversion && <th style={headCell(true)}>Rate (₹/g)</th>}</tr></thead>
         <tbody>
           {v.rows.map((x, i) => (
-            <tr key={i}><td style={cell}>{x.ref}</td><td style={cellR}>{r(x.valueByMoney)}</td><td style={cellR}>{r(x.valueByMetal)}</td>
+            <tr key={i}><td style={cell}>{x.ref}</td><td style={cellR}>{r(x.valueByMoney)}</td><td style={cellR}>{r(x.valueByMetal)}</td>{gst && <td style={cellR}>{r(x.valueByGst)}</td>}
               <td style={cellR}>{g(x.metalByMetal)}</td><td style={cellR}>{g(x.metalByMoney)}</td>
               {v.conversion && <td style={cellR}>{Number(x.valueByMetal) || Number(x.metalByMoney) ? fmtMoney(x.rate ?? v.rate ?? "0") : "—"}</td>}</tr>))}
-          <tr style={{ fontWeight: 700 }}><td style={cell}>Total</td><td style={cellR}>{r(v.totals.valueByMoney)}</td><td style={cellR}>{r(v.totals.valueByMetal)}</td>
+          <tr style={{ fontWeight: 700 }}><td style={cell}>Total</td><td style={cellR}>{r(v.totals.valueByMoney)}</td><td style={cellR}>{r(v.totals.valueByMetal)}</td>{gst && <td style={cellR}>{r(v.totals.valueByGst)}</td>}
             <td style={cellR}>{g(v.totals.metalByMetal)}</td><td style={cellR}>{g(v.totals.metalByMoney)}</td>{v.conversion && <td style={cell} />}</tr>
         </tbody>
       </table>

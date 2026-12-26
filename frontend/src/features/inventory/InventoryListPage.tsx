@@ -42,10 +42,11 @@ const pwt = (r: Product, v: string) => (r.transaction_type === "piece" ? "—" :
 const txn = (r: Product) => (r.transaction_type === "piece" ? <Tag color="blue">Piece</Tag> : r.transaction_type === "gm" ? "gm" : "—");
 const d = (v: string | null) => (v ? dayjs(v).format("DD-MM-YYYY") : "—");
 
-const STOCK_STATUS: Record<string, string> = { in_stock: "In Stock", sold: "Sold", reversed: "Reversed", returned: "Returned", voided: "Voided" };
+const STOCK_STATUS: Record<string, string> = { in_stock: "In Stock", sold: "Sold", gifted: "Gifted", reversed: "Reversed", returned: "Returned", voided: "Voided" };
 const STATUS_OPTS = [
   { value: "in_stock", label: "In Stock" },
   { value: "sold", label: "Sold" },
+  { value: "gifted", label: "Given as a gift" },
   { value: "reversed", label: "Reversed (purchase cancelled)" },
   { value: "returned", label: "Returned to dealer" },
   { value: "voided", label: "Voided" },

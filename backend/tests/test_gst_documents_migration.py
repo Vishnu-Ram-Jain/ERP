@@ -13,6 +13,7 @@ from tools import release_check
 
 START = "c7f2a9e4d1b8"
 DOCUMENTS = "d6e3b9f2a5c1"
+DEALERS = "e9b5c2d7f4a6"
 # (revision, table, a record entered since the release, how the refusal names it)
 REFUSED_DOWNGRADES = [
     (DOCUMENTS, "gst_options", "INSERT INTO gst_options (option_key, value, valid_from, reason) VALUES "
@@ -20,6 +21,10 @@ REFUSED_DOWNGRADES = [
     (DOCUMENTS, "gst_periods", "INSERT INTO gst_periods (period) VALUES ('2027-04')", "1 GST month(s)"),
     (DOCUMENTS, "gst_document_series", "INSERT INTO gst_document_series (doc_type, fy, last_no) VALUES ('CN', '2627', 1)",
      "1 document number series"),
+    (DEALERS, "gift_items", "INSERT INTO gift_items (name, hsn_code, gst_rate) VALUES ('Steel cup', '7323', 5)",
+     "1 gift item(s)"),
+    (DEALERS, "purchases", "UPDATE purchases SET metal_two_supply = '1' WHERE id = (SELECT min(id) FROM purchases)",
+     "1 purchase(s) with a GST choice"),
 ]
 
 
@@ -46,6 +51,27 @@ def objects(db) -> list[tuple]:
     return sorted(run(db, "SELECT type, name, tbl_name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'"))
 
 
+def shape(db) -> dict:
+    """Every table's columns (with type, NOT NULL and default), foreign keys and indexes, whatever SQLite's own text of
+    a table that was altered back looks like."""
+    out = {}
+    for (t,) in run(db, "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"):
+        out[t] = (sorted(c[1:] for c in run(db, f"PRAGMA table_info({t})")),
+                  sorted(k[2:] for k in run(db, f"PRAGMA foreign_key_list({t})")),
+                  sorted((i[1], i[2], i[4], tuple(c[2] for c in run(db, f"PRAGMA index_info('{i[1]}')")))
+                         for i in run(db, f"PRAGMA index_list({t})")))
+    return out
+
+
+def same_as_before(before, db) -> bool:
+    """Every record is as it was, and the structure is the same."""
+    problems = [p for p in release_check.compare(before, db)[0] if p != "the structure changed without a migration"]
+    assert problems == [], problems
+    assert [o[:3] for o in objects(db)] == [o[:3] for o in objects(before)]
+    assert shape(db) == shape(before)
+    return True
+
+
 def test_up_down_and_up_again(shop):
     before = copy_of(shop, "before.db")
     alembic(shop, "upgrade", "head")
@@ -53,8 +79,7 @@ def test_up_down_and_up_again(shop):
     problems, notes = release_check.compare(before, shop)
     assert problems == [], problems                                         # every existing table and column: identical
     alembic(shop, "downgrade", START)
-    problems, _ = release_check.compare(before, shop)
-    assert problems == [] and [o[:3] for o in objects(shop)] == [o[:3] for o in objects(before)]
+    assert same_as_before(before, shop)
     alembic(shop, "upgrade", "head")
     assert run(shop, "PRAGMA integrity_check") == [("ok",)] and run(shop, "PRAGMA foreign_key_check") == []
 
@@ -69,15 +94,57 @@ def test_any_gst_record_refuses_the_downgrade_before_anything_changes(shop, revi
     assert release_check.compare(before, shop)[0] == [] and objects(before) == objects(shop)
 
 
-def test_the_migrations_own_triggers_are_the_models():
-    from app.modules.gst import document_models as models
-    m = migration(DOCUMENTS)
-    assert (m.REFUSED_UPDATES, m.LOOKUPS, tuple(m.NO_DELETE)) == (models.REFUSED_UPDATES, models.LOOKUPS, tuple(models.NO_DELETE))
+@pytest.mark.parametrize(("revision", "module"), [(DOCUMENTS, "document_models"), (DEALERS, "dealer_models")])
+def test_the_migrations_own_triggers_are_the_models(revision, module):
     from app.modules.gst import triggers
+    models = importlib.import_module(f"app.modules.gst.{module}")
+    m = migration(revision)
+    lookups = getattr(models, "LOOKUPS", ())
+    assert (m.REFUSED_UPDATES, m.LOOKUPS, tuple(m.NO_DELETE)) == (models.REFUSED_UPDATES, lookups, tuple(models.NO_DELETE))
     for dialect in ("sqlite", "postgresql"):
         for table in m.TABLES:
             assert m.statements(dialect, table, m.REFUSED_UPDATES, m.LOOKUPS, m.NO_DELETE) == triggers.statements(
-                dialect, table, models.REFUSED_UPDATES, models.LOOKUPS, models.NO_DELETE)
+                dialect, table, models.REFUSED_UPDATES, lookups, models.NO_DELETE)
+
+
+ROWS = {
+    # Every kind of allocation and a scheme gift, as the shop has them before the release.
+    "dealer_transactions": [dict(txn_no="DT1", direction="pay", status="active", version=1)],
+    "dealer_transaction_allocations": [
+        dict(transaction_id=1, version=1, target="opening", value_by_money="12.50", metal_by_metal="1.125"),
+        dict(transaction_id=1, version=1, target="purchase", purchase_id=1, value_by_metal="100.10", conversion_rate="185.55"),
+        dict(transaction_id=1, version=2, target="sale", sale_id=1, value_by_money="0.01"),
+        dict(transaction_id=1, version=2, target="sale_credit", sale_id=1, metal_by_money="2.000"),
+        dict(transaction_id=1, version=2, target="purchase_return", purchase_return_id=1, value_by_money="7")],
+    "scheme_gift_issues": [dict(chit_id=1, item="Silver coin", quantity=2, status="issued", remarks="Diwali"),
+                           dict(chit_id=1, item="Bag", quantity=1, status="cancelled", cancel_reason="Not given")],
+}
+
+
+def test_the_rebuilt_tables_keep_every_row_check_index_and_total(shop):
+    alembic(shop, "upgrade", DOCUMENTS)
+    con = sqlite3.connect(shop)
+    for table, rows in ROWS.items():
+        for row in rows:
+            insert(con, table, **row)
+    con.commit()
+    con.close()
+    names = "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name IN ('dealer_transaction_allocations', 'scheme_gift_issues')"
+    totals = ("SELECT count(*), sum(value_by_money), sum(value_by_metal), sum(metal_by_metal), sum(metal_by_money) "
+              "FROM dealer_transaction_allocations")
+    before, indexes, sums = copy_of(shop, "before.db"), set(run(shop, names)), run(shop, totals)
+    alembic(shop, "upgrade", DEALERS)
+    assert release_check.compare(before, shop)[0] == [] and run(shop, totals) == sums
+    assert indexes < set(run(shop, names))
+    assert run(shop, "SELECT DISTINCT value_by_gst, gst_txn_id FROM dealer_transaction_allocations") == [(0, None)]
+    for sql in ("UPDATE dealer_transaction_allocations SET value_by_money = -1 WHERE id = 1",          # the old rules stay
+                "UPDATE dealer_transaction_allocations SET sale_id = 1 WHERE id = 1",
+                "UPDATE dealer_transaction_allocations SET target = 'metal_gst' WHERE id = 1",         # and the new one
+                "UPDATE scheme_gift_issues SET sale_id = 1 WHERE id = 1", "UPDATE scheme_gift_issues SET quantity = 0 WHERE id = 1"):
+        with pytest.raises(sqlite3.IntegrityError):
+            run(shop, sql)
+    alembic(shop, "downgrade", DOCUMENTS)
+    assert same_as_before(before, shop) and set(run(shop, names)) == indexes
 
 
 def test_a_filed_month_cannot_be_reopened_and_a_number_never_goes_back(shop):

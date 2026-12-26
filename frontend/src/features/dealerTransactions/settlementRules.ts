@@ -193,7 +193,7 @@ export const purchaseViewLink = (purchaseId: number) => `/dealers-purchase/${pur
 /** What identifies a liability: its target and the id of its source (owner 2026-12-19:
  * ``sale_credit`` is the credit a dealer sale bill left the dealer, keyed by the bill). */
 export interface LiabilityIds {
-  target: string; purchase_id: number | null; sale_id?: number | null; purchase_return_id?: number | null;
+  target: string; purchase_id: number | null; sale_id?: number | null; purchase_return_id?: number | null; gst_txn_id?: number | null;
 }
 
 /** A unique key per liability row (a bill can have both its amount due and its credit). */
@@ -202,6 +202,7 @@ export function rowKey(r: LiabilityIds): string {
   if (r.target === "sale") return `s${r.sale_id}`;
   if (r.target === "sale_credit") return `c${r.sale_id}`;
   if (r.target === "purchase_return") return `r${r.purchase_return_id}`;
+  if (r.target === "metal_gst") return `g${r.gst_txn_id}`;
   return `p${r.purchase_id}`;
 }
 
@@ -212,5 +213,6 @@ export function allocationIds(r: LiabilityIds) {
     purchase_id: r.target === "purchase" ? r.purchase_id : null,
     sale_id: r.target === "sale" || r.target === "sale_credit" ? r.sale_id ?? null : null,
     purchase_return_id: r.target === "purchase_return" ? r.purchase_return_id ?? null : null,
+    ...(r.target === "metal_gst" ? { gst_txn_id: r.gst_txn_id ?? null } : {}),
   };
 }

@@ -395,6 +395,8 @@ NOTES = [
     "Savings scheme: collections are money held for customers (a liability), never revenue. Bills paid from a "
     "scheme are sales as usual; their waiver is a sales discount. The scheme costs are the bonus and offer at "
     "closure, the Weight rate difference at use and the stored rounding; they are taken from the net profit.",
+    "Gifts given: silver pieces from stock given away, at their Purchase Value, on the day given. Articles bought to be "
+    "given away are in the expenses already and are not counted again.",
     "Not in scope: a money value for melting loss (kept in grams), stock valuation adjustments, opening / closing "
     "stock, depreciation and statutory accounts.",
 ]
@@ -451,21 +453,27 @@ async def profit_loss(session: AsyncSession, date_from: dt.date, date_to: dt.dat
         select(func.count(OldSilverItem.id), s(OldSilverItem.value)).join(Sale, OldSilverItem.sale_id == Sale.id)
         .where(where, OldSilverItem.own_product.is_(True), OldSilverItem.status == OS_RESTOCKED))).one()
 
-    complete = not incomplete
+    from app.modules.schemes.gifts import pl_lines as gift_lines
     from app.modules.schemes.reports import pl_lines
     scheme = await pl_lines(session, p.date_from, p.date_to)
-    net_profit = money(gross - expenses - scheme["total"])
-    by_month = await _pl_months(session, p, where, set(bad_ids), scheme["by_month"])
+    gifts, gift_months, gifts_unknown = await gift_lines(session, p.date_from, p.date_to)
+    complete = not incomplete and not gifts_unknown
+    net_profit = money(gross - expenses - gifts - scheme["total"])
+    by_month = await _pl_months(session, p, where, set(bad_ids), scheme["by_month"], gift_months)
     by_category = await _pl_categories(session, where, bad_ids)
-    warning = "" if complete else (
+    warning = "" if not incomplete else (
         f"Incomplete profit: {len(incomplete)} bill(s) with {len(items)} item(s) have an unknown or unreliable "
         f"acquisition cost ({money(sum((b.taxable for b in incomplete), _ZERO)):,.2f} of net sales). They are left "
         "out of the gross and net profit, which cover the other bills only; their cost is never taken as 0.")
+    if gifts_unknown:
+        warning = " ".join(x for x in (warning, f"{len(gifts_unknown)} gift(s) from stock have no known cost and are not in "
+                                                f"Gifts given: {', '.join(gifts_unknown[:5])}.") if x)
     return ProfitLoss(
         period=p, bills=int(n), net_sales=money(net), gst=money(gst), known_bills=int(kn), known_net_sales=known_sales,
         known_cost=known_cost, gross_profit=gross, gross_margin_pct=margin, incomplete_bills=len(incomplete),
         incomplete_net_sales=money(sum((b.taxable for b in incomplete), _ZERO)), incomplete=incomplete,
-        incomplete_items=items, expenses=expenses, expenses_by_category=by_cat, net_profit=net_profit,
+        incomplete_items=items, expenses=expenses, expenses_by_category=by_cat, gifts_given=gifts,
+        gifts_unknown=gifts_unknown, net_profit=net_profit,
         is_complete=complete, warning=warning, own_product_takebacks=int(tb_n),
         own_product_takeback_value=money(tb_v), notes=NOTES, gross_sales=money(gross_sales), discount=money(disc),
         operating_margin_pct=_pct(net_profit, known_sales), by_month=by_month, by_category=by_category,
@@ -493,7 +501,7 @@ async def incomplete_bill_ids(session: AsyncSession, where) -> set[int]:
 
 
 async def _pl_months(session: AsyncSession, p: Period, where, bad: set[int],
-                     scheme: dict[str, Decimal] | None = None) -> list[PLMonth]:
+                     scheme: dict[str, Decimal] | None = None, gifts: dict[str, Decimal] | None = None) -> list[PLMonth]:
     s = func.sum
     acc: dict[str, list] = {}
     ok = Sale.id.not_in(bad) if bad else literal(True)
@@ -511,17 +519,18 @@ async def _pl_months(session: AsyncSession, p: Period, where, bad: set[int],
             select(Expense.expense_date, s(Expense.amount)).where(*_expense_where(p, None, None))
             .group_by(Expense.expense_date))).all():
         acc.setdefault(d.strftime("%Y-%m"), [_ZERO, _ZERO, _ZERO, _ZERO, 0])[3] += money(amt)
-    scheme = scheme or {}
-    for m in scheme:
+    scheme, gifts = scheme or {}, gifts or {}
+    for m in (*scheme, *gifts):
         acc.setdefault(m, [_ZERO, _ZERO, _ZERO, _ZERO, 0])
     out = []
     for k in sorted(acc):
         ns, ks, kc, ex, nb = acc[k]
         gp = money(ks - kc)
         sc = scheme.get(k, _ZERO)
-        npf = money(gp - ex - sc)
+        given = gifts.get(k, _ZERO)
+        npf = money(gp - ex - given - sc)
         out.append(PLMonth(month=k, net_sales=money(ns), known_net_sales=money(ks), known_cost=money(kc),
-                           gross_profit=gp, expenses=money(ex), net_profit=npf, scheme_costs=money(sc),
+                           gross_profit=gp, expenses=money(ex), net_profit=npf, scheme_costs=money(sc), gifts_given=money(given),
                            gross_margin_pct=_pct(gp, ks), operating_margin_pct=_pct(npf, ks),
                            incomplete_bills=nb))
     return out

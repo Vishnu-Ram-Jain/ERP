@@ -307,6 +307,7 @@ class DealerSettlementOut(BaseModel):
     version: int
     value_by_money: Decimal       # settled with money received
     value_by_metal: Decimal       # settled with metal received (at the conversion rate)
+    value_by_gst: Decimal = Decimal("0")   # settled with the GST of that metal
     conversion_rate: Decimal | None = None
 
 

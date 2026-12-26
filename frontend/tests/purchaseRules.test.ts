@@ -6,6 +6,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  basisIsWhole, gstBasisProblems,
   calculationPurity, isPurityCorrection,
   ADJUST_BY_TXN, CASH_AND_CARRY, LEGACY_ADJUST_TYPES, SETTLEMENT, TAX_COMPONENTS, adjustTypeOptions, chargeWeight,
   CREDIT_PAYMENT_MODE_NOTE, PAYMENT_MODES, availableModes, creditDateFor, creditDaysFor, creditFields, crDr, defaultPaymentAmount, initialPayments,
@@ -565,4 +566,14 @@ test("purity correction: a tagged line keeps calculating from the billed purity 
   assert.equal(calculationPurity({ ...saved, purity: 80, tagged_qty: 0 }), 80);
   assert.ok(!isPurityCorrection({ ...saved, purity: 80, tagged_qty: 0 }));
   assert.equal(calculationPurity({ purity: 80, billed_purity: null, saved_purity: null, tagged_qty: 0 }), 80);
+});
+
+test("silver settlement as two sales fixes the tax basis of purchases that settle grams (GST Phase 1B)", () => {
+  for (const t of ["Pure Wt", "Pure Wt With Mc(Value)", "Pure Wt With Charges As Wt"]) {
+    assert.equal(basisIsWhole(true, t), true);
+    assert.equal(gstBasisProblems(true, t, "Other Charges Only").length, 1);
+    assert.deepEqual([gstBasisProblems(true, t, "Whole Purchase"), gstBasisProblems(true, t, "")], [[], []]);
+    assert.deepEqual([gstBasisProblems(false, t, "Other Charges Only"), gstBasisProblems(null, t, "Other Charges Only")], [[], []]);
+  }
+  assert.deepEqual([basisIsWhole(true, "Bill Value"), gstBasisProblems(true, "Bill Value", "Other Charges Only")], [false, []]);
 });

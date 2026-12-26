@@ -34,7 +34,7 @@ export function DocumentsCard({ documents, statementOf, extra }: { documents: Ta
         { title: "", render: (_v, d) => <Space size={4}>
           <Button size="small" icon={<PrinterOutlined />} onClick={() => print(d)}>Print</Button>
           {d.address_missing && can("customer:update") && <Button size="small" onClick={() => setAddress(d)}>Add address</Button>}
-          {d.to_send && can("sale:edit") && <Tooltip title="Tick when the business buyer has the changed document"><Button size="small" loading={sent.isPending}
+          {d.to_send && can(d.sale_id ? "sale:edit" : "dealer_transaction:update") && <Tooltip title="Tick when the business buyer has the changed document"><Button size="small" loading={sent.isPending}
             onClick={() => sent.mutateAsync(d.id).catch((e) => message.error(errorMessage(e)))}>Mark sent</Button></Tooltip>}</Space> },
       ]} />
       {address && <AddressForm document={address} onClose={() => setAddress(null)} />}

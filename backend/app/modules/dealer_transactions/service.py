@@ -59,6 +59,7 @@ from app.modules.dealer_transactions.models import (
     ACTIVE,
     CANCELLED,
     METAL,
+    METAL_GST,
     MONEY,
     OPENING,
     PAY,
@@ -80,12 +81,17 @@ from app.modules.dealer_transactions.schemas import (
     DealerTxnListRow,
     DealerTxnSummary,
     ExchangeOut,
+    GstOut,
+    GstPreview,
     HistoryOut,
     OutstandingRow,
+    SupplierInvoice,
     VersionOut,
 )
 from app.modules.dealers import ledger
 from app.modules.dealers.models import Dealer
+from app.modules.gst import metal as metal_gst
+from app.modules.gst.dealer_models import DealerTransactionGst
 from app.modules.metal_rates.models import DailyRate, Purity
 from app.modules.metal_rates.service import BASE_PURITY
 from app.modules.metal_stock import service as metal_stock
@@ -163,6 +169,7 @@ class Row:
     net_payable: Decimal | None = None     # sale bills: Net Payable (exchange already taken off)
     paid: Decimal | None = None            # sale bills: money paid at the counter, net of refunds
     purchase_return_id: int | None = None
+    gst_txn_id: int | None = None          # the silver entry whose GST is still open (GST Phase 1B)
     # Purchases: what active Purchase Returns took off it (signed movement, toward zero).
     returned: tuple[Decimal, Decimal] = (_ZERO, _ZERO)
 
@@ -257,6 +264,12 @@ async def rows_of(session: AsyncSession, dealer: Dealer, *, exclude_txn_id: int 
         out[(SALE_CREDIT, sale_id)] = Row(SALE_CREDIT, None, f"Credit from bill {bill_no}", day, "",
                                           (money(max(credit, _ZERO)), _w(0)), (money(mv[0]), _w(mv[1])),
                                           sale_id=sale_id)
+    # GST on silver that was more than the money open on the rows it settled (GST Phase 1B).
+    settled_gst = {tid for (t, tid) in moves if t == METAL_GST}
+    for tid, (value, name, day) in (await metal_gst.open_items(session, dealer.id, settled_gst,
+                                                               exclude_txn_id=exclude_txn_id)).items():
+        out[(METAL_GST, tid)] = Row(METAL_GST, None, name, day, "", (money(value), _w(0)),
+                                    moves.get((METAL_GST, tid), zero), gst_txn_id=tid)
     return out
 
 
@@ -280,9 +293,9 @@ async def bill_credits(session: AsyncSession, dealer_id: int) -> dict[int, tuple
 def _ordered(rows: dict) -> list[Row]:
     """Oldest first: the opening balance, then purchases, then sale bills, each by date, then
     id (deterministic)."""
-    order = {OPENING: 0, PURCHASE: 1, SALE: 2, SALE_CREDIT: 3, PURCHASE_RETURN: 4}
-    return sorted(rows.values(), key=lambda r: (order.get(r.target, 5), r.date or dt.date.min,
-                                                r.purchase_id or r.sale_id or r.purchase_return_id or 0))
+    order = {OPENING: 0, PURCHASE: 1, SALE: 2, SALE_CREDIT: 3, PURCHASE_RETURN: 4, METAL_GST: 5}
+    return sorted(rows.values(), key=lambda r: (order.get(r.target, 6), r.date or dt.date.min,
+                                                r.purchase_id or r.sale_id or r.purchase_return_id or r.gst_txn_id or 0))
 
 
 async def outstanding(session: AsyncSession, dealer_id: int, *, exclude_txn_id: int | None = None) -> DealerOutstanding:
@@ -292,7 +305,7 @@ async def outstanding(session: AsyncSession, dealer_id: int, *, exclude_txn_id: 
     today = business_today()
     shown = [OutstandingRow(
         target=r.target, purchase_id=r.purchase_id, sale_id=r.sale_id, purchase_return_id=r.purchase_return_id,
-        ref=r.ref, date=r.date,
+        gst_txn_id=r.gst_txn_id, ref=r.ref, date=r.date,
         txn_adjust_type=r.adjust, due_date=r.due_date, net_payable=r.net_payable, paid=r.paid,
         original_value=r.original[0], original_metal=r.original[1], settled_value=r.settled[0],
         settled_metal=r.settled[1], returned_value=r.returned[0], returned_metal=r.returned[1],
@@ -341,7 +354,7 @@ async def plan(session: AsyncSession, dealer: Dealer, direction: str, body, *,
     seen = set()
     money_due, metal_due = _ZERO, _ZERO
     for i, a in enumerate(body.allocations):
-        key = (a.target, guards.source_id(a.target, a.purchase_id, a.sale_id, a.purchase_return_id))
+        key = (a.target, guards.source_id(a.target, a.purchase_id, a.sale_id, a.purchase_return_id, a.gst_txn_id))
         name = f"allocations.{i}"
         if a.target == PURCHASE and not a.purchase_id:
             errors[name] = "Choose the purchase this amount settles."
@@ -366,6 +379,12 @@ async def plan(session: AsyncSession, dealer: Dealer, direction: str, body, *,
             errors[name] = ("A Purchase Return Note is what the dealer owes the shop: settle it with a Receive "
                             "transaction.")
             continue
+        if a.target == METAL_GST and not a.gst_txn_id:
+            errors[name] = "Choose the silver entry whose GST this amount settles."
+            continue
+        if a.target == METAL_GST and a.value_by_metal > 0:
+            errors[name] = "GST on silver is settled with money, not with silver."
+            continue
         if key in seen:
             errors[name] = "Each row can be settled only once per transaction."
             continue
@@ -378,6 +397,8 @@ async def plan(session: AsyncSession, dealer: Dealer, direction: str, body, *,
                 errors[name] = await _credit_problem(session, dealer, a.sale_id)
             elif a.target == PURCHASE_RETURN:
                 errors[name] = await _return_problem(session, dealer, a.purchase_return_id)
+            elif a.target == METAL_GST:
+                errors[name] = "No GST on silver is open here for this dealer."
             else:
                 errors[name] = ("This purchase has nothing outstanding with this dealer. Only posted Credit "
                                 "purchases with an outstanding balance can be settled.") if a.target == PURCHASE \
@@ -411,7 +432,10 @@ async def plan(session: AsyncSession, dealer: Dealer, direction: str, body, *,
         out.allocations.append({
             "target": a.target, "purchase_id": key[1] if a.target == PURCHASE else None,
             "sale_id": key[1] if a.target in (SALE, SALE_CREDIT) else None,
-            "purchase_return_id": key[1] if a.target == PURCHASE_RETURN else None, "ref": row.ref,
+            "purchase_return_id": key[1] if a.target == PURCHASE_RETURN else None,
+            "gst_txn_id": key[1] if a.target == METAL_GST else None, "ref": row.ref,
+            # GST Phase 1B: the money still open on the row after this entry's own amounts, and the GST put on it.
+            "left": abs(rem_v) - value if rem_v and (rem_v > 0) == (direction == PAY) else _ZERO, "value_by_gst": _ZERO,
             "value_by_money": money(a.value_by_money), "value_by_metal": money(a.value_by_metal),
             "metal_by_metal": _w(a.metal_by_metal), "metal_by_money": _w(a.metal_by_money),
             "conversion_rate": line_rate if row_converts else None,
@@ -533,7 +557,8 @@ async def _write_version(session: AsyncSession, txn: T, p: Plan, operation: str,
         await session.flush()
         entry_ids.append(entry.id)
         session.add(A(transaction_id=txn.id, version=txn.version, target=a["target"], purchase_id=a["purchase_id"],
-                      sale_id=a["sale_id"], purchase_return_id=a["purchase_return_id"],
+                      sale_id=a["sale_id"], purchase_return_id=a["purchase_return_id"], gst_txn_id=a["gst_txn_id"],
+                      value_by_gst=a["value_by_gst"],
                       value_by_money=a["value_by_money"], value_by_metal=a["value_by_metal"],
                       metal_by_metal=a["metal_by_metal"], metal_by_money=a["metal_by_money"],
                       conversion_rate=a["conversion_rate"], ledger_entry_id=entry.id))
@@ -547,8 +572,13 @@ async def _write_version(session: AsyncSession, txn: T, p: Plan, operation: str,
     return entry_ids
 
 
-def _summary(p: Plan) -> dict:
+def _summary(p: Plan, m: metal_gst.MetalGst | None = None) -> dict:
+    gst = {} if m is None else {"gst": {
+        "kind": m.kind, "taxable": str(m.taxable), "cgst": str(m.cgst), "sgst": str(m.sgst), "igst": str(m.igst),
+        "round_off": str(m.round_off), "on_rows": [str(a["value_by_gst"]) for a in p.allocations], "open": str(m.open),
+        "supplier_invoice_no": m.invoice_no}}
     return {
+        **gst,
         "conversion_rate": str(p.rate) if p.rate is not None else None,
         "allocations": [{"ref": a["ref"], "value_by_money": str(a["value_by_money"]),
                          "value_by_metal": str(a["value_by_metal"]), "metal_by_metal": str(a["metal_by_metal"]),
@@ -579,7 +609,12 @@ def _key(key: str | None) -> str:
 
 
 def _hash(body: DealerTxnCreate) -> str:
-    canonical = json.dumps(body.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
+    data = body.model_dump(mode="json")
+    # GST fields count only when used, so other bodies hash as they always did.
+    for holder, f in [(data, "supplier_gst"), *((a, "gst_txn_id") for a in data["allocations"])]:
+        if holder.get(f) is None:
+            holder.pop(f, None)
+    canonical = json.dumps(data, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
@@ -617,6 +652,67 @@ async def create(session: AsyncSession, body: DealerTxnCreate, actor: int, branc
         raise
 
 
+async def _gst(session: AsyncSession, dealer: Dealer, direction: str, day: dt.date, body, p: Plan, two: bool | None, *,
+               txn: T | None = None, preview: bool = False) -> metal_gst.MetalGst | None:
+    """The GST of the silver in this version, shared over the plan's rows; None while the setting is off."""
+    if not two:
+        if body.supplier_gst is not None:
+            raise ValidationError("GST on silver received is recorded only while silver settlement counts as two sales. "
+                                  "Nothing was saved.", details={"field_errors": {"supplier_gst": "not used on this date"}})
+        return None
+    if not preview and direction != PAY and body.metals and body.supplier_gst is None and metal_gst.charges_gst(dealer):
+        raise ValidationError("Confirm the taxable value and GST of the dealer's invoice for the silver received. "
+                              "Nothing was saved.", details={"field_errors": {"supplier_gst": "confirm the dealer's invoice"}})
+    prev, grams = None, False
+    if txn is not None and day == txn.txn_date:
+        prev = await metal_gst.current(session, txn.id, txn.version)
+        grams = bool((await session.execute(select(func.count()).select_from(A).where(
+            A.transaction_id == txn.id, A.version == txn.version, A.metal_by_metal > 0))).scalar_one())
+    return await metal_gst.work_out(session, dealer, direction, day, p, body.supplier_gst, prev=prev, prev_grams=grams,
+                                    day_rate=today_rate, exclude_txn_id=txn.id if txn is not None else None)
+
+
+async def gst_preview(session: AsyncSession, body, *, direction: str | None = None, txn_id: int | None = None) -> GstPreview:
+    """What saving this entry would do for GST: the tax, the rows it is taken off, the documents. Writes nothing."""
+    txn = await _load(session, txn_id) if txn_id is not None else None
+    dealer = await _dealer(session, txn.dealer_id if txn is not None else body.dealer_id)
+    direction = txn.direction if txn is not None else direction
+    day = body.txn_date or (txn.txn_date if txn is not None else business_today())
+    two = txn.metal_two_supply if txn is not None and day == txn.txn_date else await metal_gst.two_supply(session, day)
+    if not two and (txn is None or await metal_gst.last_invoice(session, txn.id) is None):
+        return GstPreview()
+    if direction == PAY and (body.metals or txn is not None):
+        await metal_gst.check_dates(session, two, day, txn.txn_date if txn is not None else None)
+    p = await plan(session, dealer, direction, body, exclude_txn_id=txn_id)
+    m = await _gst(session, dealer, direction, day, body, p, two, txn=txn, preview=True)
+    if txn is not None:
+        await metal_gst.guard_open(session, txn, m.open if m is not None else _ZERO)
+    documents, warnings = await metal_gst.preview(session, txn, dealer, direction, m, p.metals)
+    return GstPreview(gst=None if m is None else _gst_out(m), charges_gst=metal_gst.charges_gst(dealer),
+                      rows=[{"ref": a["ref"], "value": str(a["value_by_gst"])} for a in p.allocations if a["value_by_gst"]],
+                      documents=documents, warnings=warnings)
+
+
+def _gst_out(m: metal_gst.MetalGst) -> GstOut:
+    return GstOut(kind=m.kind, hsn_code=m.hsn, pure_wt=m.pure, rate_per_gram=m.rate, tax_rate=m.tax_rate, supply=m.supply,
+                  taxable=m.taxable, cgst=m.cgst, sgst=m.sgst, igst=m.igst, round_off=m.round_off, gst=m.gst,
+                  supplier_invoice_no=m.invoice_no, supplier_invoice_date=m.invoice_date, open_value=m.open)
+
+
+async def supplier_invoice(session: AsyncSession, txn_id: int, body: SupplierInvoice, actor: int) -> int:
+    """The number and date of the dealer's invoice for silver already received."""
+    txn = await _load(session, txn_id)
+    await lock_row(session, Dealer, txn.dealer_id, "updated_at")
+    txn = await _load(session, txn_id)
+    if txn.status == CANCELLED:
+        raise ConflictError(f"Dealer Transaction {txn.txn_no} is cancelled.")
+    after = await metal_gst.fill_in_invoice(session, txn, body.invoice_no, body.invoice_date)
+    await record_audit(session, actor_user_id=actor, action="supplier_invoice", entity_type=ENTITY, entity_id=txn.id,
+                       after={"txn_no": txn.txn_no, "version": txn.version, **after})
+    await session.commit()
+    return txn.id
+
+
 class _Replayed(Exception):
     def __init__(self, txn_id: int):
         self.txn_id = txn_id
@@ -630,10 +726,14 @@ async def _create(session, body: DealerTxnCreate, actor: int, branch_id: int, ke
     if done is not None:
         raise _Replayed(done)
     dealer = await _dealer(session, body.dealer_id)
-    p = await plan(session, dealer, body.direction, body)
     day = body.txn_date or business_today()
+    two = await metal_gst.two_supply(session, day)
+    if body.direction == PAY and body.metals:
+        await metal_gst.check_dates(session, two, day)
+    p = await plan(session, dealer, body.direction, body)
+    m = await _gst(session, dealer, body.direction, day, body, p, two)
     txn = T(txn_no=await _next_txn_no(session, day, dealer.short_code), dealer_id=dealer.id, txn_date=day,
-            direction=body.direction, status=ACTIVE, version=1, conversion_rate=p.rate, remark=body.remark,
+            direction=body.direction, status=ACTIVE, version=1, conversion_rate=p.rate, remark=body.remark, metal_two_supply=two,
             idempotency_key=key, request_hash=req_hash, created_by=actor, updated_by=actor)
     session.add(txn)
     await session.flush()
@@ -645,9 +745,11 @@ async def _create(session, body: DealerTxnCreate, actor: int, branch_id: int, ke
                                      txn_no=txn.txn_no, action="create")
     notes = await _refresh_returns(session, [a["purchase_return_id"] for a in p.allocations], actor=actor,
                                    txn_no=txn.txn_no, action="create")
+    if m is not None:
+        entries += [e for e in [await metal_gst.record(session, txn, dealer, m, p, actor)] if e]
     await record_audit(session, actor_user_id=actor, action="create", entity_type=ENTITY, entity_id=txn.id,
                        after={"txn_no": txn.txn_no, "version": 1, "direction": txn.direction,
-                              "txn_date": day.isoformat(), **_summary(p), "ledger_entries": entries,
+                              "txn_date": day.isoformat(), **_summary(p, m), "ledger_entries": entries,
                               "metal_movements": metal, "sale_bills": bills, "purchase_returns": notes})
     await session.commit()
     return txn.id
@@ -712,11 +814,11 @@ async def _refresh_returns(session: AsyncSession, return_ids, *, actor: int, txn
 
 
 def _same(p: Plan, allocations: list[A], exchanges: list[X], txn: T, body: DealerTxnAmend) -> bool:
-    cur_a = sorted((a.target, a.purchase_id or 0, a.sale_id or 0, a.purchase_return_id or 0,
+    cur_a = sorted((a.target, a.purchase_id or 0, a.sale_id or 0, a.purchase_return_id or 0, a.gst_txn_id or 0,
                     money(a.value_by_money), money(a.value_by_metal),
                     _w(a.metal_by_metal), _w(a.metal_by_money),
                     money(a.conversion_rate) if a.conversion_rate is not None else _ZERO) for a in allocations)
-    new_a = sorted((a["target"], a["purchase_id"] or 0, a["sale_id"] or 0, a["purchase_return_id"] or 0,
+    new_a = sorted((a["target"], a["purchase_id"] or 0, a["sale_id"] or 0, a["purchase_return_id"] or 0, a["gst_txn_id"] or 0,
                     a["value_by_money"], a["value_by_metal"],
                     a["metal_by_metal"], a["metal_by_money"], a["conversion_rate"] or _ZERO) for a in p.allocations)
     cur_x = sorted((x.kind, x.mode, money(x.amount), x.reference, _w(x.gross_wt), Decimal(x.purity_pct).normalize())
@@ -741,9 +843,17 @@ async def amend(session: AsyncSession, txn_id: int, body: DealerTxnAmend, actor:
     txn = await _load(session, txn_id)                           # re-read under the locks
     _ensure_current(txn, body.version, "edit")
     dealer = await _dealer(session, txn.dealer_id)
+    day = body.txn_date or txn.txn_date
+    two = txn.metal_two_supply if day == txn.txn_date else await metal_gst.two_supply(session, day)
+    old_gst = await metal_gst.current(session, txn.id, txn.version)
+    if txn.direction == PAY and (body.metals or old_gst is not None):
+        await metal_gst.check_dates(session, two or old_gst is not None, day, txn.txn_date)
     p = await plan(session, dealer, txn.direction, body, exclude_txn_id=txn.id)
+    m = await _gst(session, dealer, txn.direction, day, body, p, two, txn=txn)
+    await metal_gst.guard_open(session, txn, m.open if m is not None else _ZERO)
     cur_alloc, cur_x = await _version_rows(session, txn.id, txn.version)
-    if _same(p, cur_alloc, cur_x, txn, body):
+    if _same(p, cur_alloc, cur_x, txn, body) and metal_gst.same(
+            m, old_gst, await metal_gst.last_invoice(session, txn.id), dealer):
         raise ValidationError("Nothing to save: no part of the transaction was changed.")
     before = {"version": txn.version, "txn_date": txn.txn_date.isoformat(), "remark": txn.remark}
     created_at = txn.created_at
@@ -752,7 +862,7 @@ async def amend(session: AsyncSession, txn_id: int, body: DealerTxnAmend, actor:
     new_version = txn.version + 1
     reversed_ids = await _reverse(session, txn, OP_AMEND_REVERSAL, actor, new_version)
     txn.version = new_version
-    txn.txn_date = body.txn_date or txn.txn_date
+    txn.txn_date, txn.metal_two_supply = day, two
     txn.conversion_rate = p.rate
     txn.remark = body.remark
     txn.updated_by = actor
@@ -763,10 +873,12 @@ async def amend(session: AsyncSession, txn_id: int, body: DealerTxnAmend, actor:
                                      txn_no=txn.txn_no, action="amend")
     notes = await _refresh_returns(session, old_returns + [a["purchase_return_id"] for a in p.allocations],
                                    actor=actor, txn_no=txn.txn_no, action="amend")
+    if m is not None or old_gst is not None:
+        entries += [e for e in [await metal_gst.record(session, txn, dealer, m, p, actor, reason=body.reason)] if e]
     await record_audit(session, actor_user_id=actor, action="amend", entity_type=ENTITY, entity_id=txn.id,
                        before=before,
                        after={"txn_no": txn.txn_no, "version": new_version, "txn_date": txn.txn_date.isoformat(),
-                              "remark": txn.remark, **_summary(p), "reason": body.reason,
+                              "remark": txn.remark, **_summary(p, m), "reason": body.reason,
                               "reversed_entries": reversed_ids, "ledger_entries": entries,
                               "metal_movements": metal, "sale_bills": bills, "purchase_returns": notes})
     await session.commit()
@@ -782,6 +894,7 @@ async def cancel(session: AsyncSession, txn_id: int, body: DealerTxnCancel, acto
     _ensure_current(txn, body.version, "cancel")
     sales = await _current_sale_ids(session, txn, settled_only=True)
     returns = await _current_return_ids(session, txn)
+    await metal_gst.guard_open(session, txn, _ZERO)
     created_at = txn.created_at
     reversed_ids = await _reverse(session, txn, OP_CANCEL_REVERSAL, actor, txn.version)
     metal = await metal_stock.dealer_transaction(session, txn, [], actor=actor, created_at=created_at, cancel=True)
@@ -792,6 +905,8 @@ async def cancel(session: AsyncSession, txn_id: int, body: DealerTxnCancel, acto
     txn.updated_by = actor
     bills = await sale_bills.refresh(session, sales, actor=actor, txn_no=txn.txn_no, action="cancel")
     notes = await _refresh_returns(session, returns, actor=actor, txn_no=txn.txn_no, action="cancel")
+    await metal_gst.record(session, txn, await _dealer(session, txn.dealer_id), None, None, actor, reason=body.reason,
+                           cancelled=True)
     await record_audit(session, actor_user_id=actor, action="cancel", entity_type=ENTITY, entity_id=txn.id,
                        before={"status": ACTIVE}, after={"txn_no": txn.txn_no, "status": CANCELLED,
                                                          "reason": body.reason, "reversed_entries": reversed_ids,
@@ -833,10 +948,15 @@ async def _refs(session: AsyncSession, allocations) -> dict[tuple[str, int], str
     if rids:
         out.update({(PURCHASE_RETURN, rid): no for rid, no in (await session.execute(
             select(PurchaseReturn.id, PurchaseReturn.return_no).where(PurchaseReturn.id.in_(rids)))).all()})
+    gids = {a.gst_txn_id for a in allocations if a.gst_txn_id}
+    if gids:
+        out.update({(METAL_GST, gid): no for gid, no in (await session.execute(
+            select(T.id, T.txn_no).where(T.id.in_(gids)))).all()})
+        out.update({(METAL_GST, gid): no for gid, no in (await metal_gst.invoice_numbers(session, gids)).items()})
     return out
 
 
-def _version_out(txn: T, version: int, allocations, exchanges, refs) -> VersionOut:
+def _version_out(txn: T, version: int, allocations, exchanges, refs, gst: DealerTransactionGst | None = None) -> VersionOut:
     sign = -1 if txn.direction == PAY else 1
     al = [a for a in allocations if a.version == version]
     ex = [x for x in exchanges if x.version == version]
@@ -848,19 +968,24 @@ def _version_out(txn: T, version: int, allocations, exchanges, refs) -> VersionO
                  f"Credit from bill {refs.get((SALE, a.sale_id), f'#{a.sale_id}')}" if a.target == SALE_CREDIT else
                  refs.get((PURCHASE_RETURN, a.purchase_return_id), f"Return #{a.purchase_return_id}")
                  if a.target == PURCHASE_RETURN else
+                 f"GST on {refs.get((METAL_GST, a.gst_txn_id), f'silver entry #{a.gst_txn_id}')}"
+                 if a.target == METAL_GST else
                  refs.get((PURCHASE, a.purchase_id), f"#{a.purchase_id}"))
         outs.append(o)
     pays = [ExchangeOut.model_validate(x) for x in ex if x.kind == MONEY]
     metals = [ExchangeOut.model_validate(x) for x in ex if x.kind == METAL]
+    gst_out = GstOut.model_validate(gst) if gst is not None else None
+    if gst_out is not None:
+        gst_out.open_value = money(gst.gst - sum((a.value_by_gst for a in al), _ZERO))
     rate = next((a.conversion_rate for a in al if a.conversion_rate is not None), None)
     return VersionOut(
         # ERP-DEV-076: rows may carry their own rates; the current version shows the header rate.
         version=version, conversion_rate=txn.conversion_rate if version == txn.version and txn.conversion_rate
         is not None else rate,
-        allocations=outs, payments=pays, metals=metals,
+        allocations=outs, payments=pays, metals=metals, gst=gst_out,
         money_total=money(sum((money(x.amount) for x in pays), _ZERO)),
         metal_total=_w(sum((_w(x.pure_wt) for x in metals), _ZERO)),
-        value_movement=money(sign * sum((money(a.value_by_money + a.value_by_metal) for a in al), _ZERO)),
+        value_movement=money(sign * sum((money(a.value_by_money + a.value_by_metal + a.value_by_gst) for a in al), _ZERO)),
         metal_movement=_w(sign * sum((_w(a.metal_by_metal + a.metal_by_money) for a in al), _ZERO)))
 
 
@@ -868,7 +993,9 @@ async def detail(session: AsyncSession, txn_id: int) -> DealerTxnDetail:
     txn = await _load(session, txn_id)
     allocations, exchanges = await _version_rows(session, txn.id)
     refs = await _refs(session, allocations)
-    versions = [_version_out(txn, v, allocations, exchanges, refs) for v in range(1, txn.version + 1)]
+    gst = {g.version: g for g in (await session.execute(select(DealerTransactionGst).where(
+        DealerTransactionGst.transaction_id == txn.id).execution_options(populate_existing=True))).scalars()}
+    versions = [_version_out(txn, v, allocations, exchanges, refs, gst.get(v)) for v in range(1, txn.version + 1)]
     logs = list((await session.execute(
         select(AuditLog).where(AuditLog.entity_type == ENTITY, AuditLog.entity_id == txn.id)
         .order_by(AuditLog.id))).scalars())
@@ -876,7 +1003,8 @@ async def detail(session: AsyncSession, txn_id: int) -> DealerTxnDetail:
     current = versions[-1]
     return DealerTxnDetail(
         **_row_fields(txn, current, names),
-        cancel_reason=txn.cancel_reason or "", cancelled_at=txn.cancelled_at, current=current, versions=versions,
+        cancel_reason=txn.cancel_reason or "", cancelled_at=txn.cancelled_at,
+        metal_two_supply=txn.metal_two_supply, current=current, versions=versions,
         history=[HistoryOut(action=log.action, created_at=log.created_at,
                             actor_name=names.get(log.actor_user_id, ""),
                             reason=(log.after or {}).get("reason", "") if isinstance(log.after, dict) else "",
@@ -938,7 +1066,7 @@ def _list_sorts() -> dict:
     return {
         "money_total": total(X.amount, X, X.kind == MONEY),
         "metal_total": total(X.pure_wt, X, X.kind == METAL),
-        "value_settled": total(A.value_by_money + A.value_by_metal, A),
+        "value_settled": total(A.value_by_money + A.value_by_metal + A.value_by_gst, A),
         "metal_settled": total(A.metal_by_metal + A.metal_by_money, A),
         "created_by_name": user_name_of(T.created_by),
     }
@@ -975,7 +1103,7 @@ async def list_transactions(session: AsyncSession, params: ListParams, panel: Tx
         .join(T, (X.transaction_id == T.id) & (X.version == T.version))
         .where(T.id.in_(matching), T.status == ACTIVE))).one()
     value_settled, metal_settled = (await session.execute(
-        select(func.coalesce(func.sum(A.value_by_money + A.value_by_metal), 0),
+        select(func.coalesce(func.sum(A.value_by_money + A.value_by_metal + A.value_by_gst), 0),
                func.coalesce(func.sum(A.metal_by_metal + A.metal_by_money), 0))
         .join(T, (A.transaction_id == T.id) & (A.version == T.version))
         .where(T.id.in_(matching), T.status == ACTIVE))).one()

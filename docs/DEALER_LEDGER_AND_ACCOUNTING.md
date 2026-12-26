@@ -264,6 +264,17 @@ metal by money, and the conversion rate where metal and money were converted). I
 n (amended; earlier versions reversed)") and a cancelled one with its reason and the CANCELLED watermark. Printing only
 reads; it writes nothing.
 
+### 7.2b GST on silver given or received (GST Phase 1B)
+
+Only when Settings → GST has the register started and "Silver given to dealers as two sales" on. The metal settles exactly as
+above; one more ledger line, `dt_gst` "GST on Metal Invoice" (Debit) or "GST on dealer's invoice" (Credit), carries the GST. It
+settles the money open on the same rows (`value_by_gst`); what is left over is its own open item, target `metal_gst`, settled
+with Receive or Pay money. Edit and cancel reverse it with the rest; it cannot be taken back while a later transaction settles it.
+
+Worked example: purchase ₹7,925.00 / 500 g Cr; Pay 500 g at ₹185 → Metal Invoice ₹92,500.00 + ₹2,775.00 GST → **₹5,150.00** Cr / 0 g.
+Corrected to 400 g → ₹74,000.00 + ₹2,220.00 → ₹5,705.00 / 100 g Cr. Received 500 g at ₹190 against ₹1,00,000.00 Dr →
+₹95,000.00 + ₹2,850.00 → **₹2,150.00 Dr**. Rules: [GST_MODULE.md §6.2](GST_MODULE.md).
+
 ### 7.3 Dealer Details → Transactions: the ledger history (owner 2026-12-17)
 
 A read-only statement of `dealer_ledger_entries` (`GET /api/dealers/{id}/ledger`, `dealer:read`; `dealers/history.py`,
