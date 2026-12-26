@@ -163,6 +163,30 @@ async def test_check_tickets_are_one_use_short_lived_and_local_only(client, monk
     assert far and render.digest(far) in preflight._tickets           # a remote caller cannot even spend it
 
 
+@pytest.mark.parametrize("spent, expected", [(False, preflight.NOT_REACHED), (True, pdf.PAGE_ERROR)])
+async def test_a_page_whose_call_never_reached_this_api_is_named(client, admin_token, monkeypatch, spent, expected):
+    """Two API processes (--workers): the page's call reaches the other one, which does not know the ticket."""
+    async def page_failed(ticket, **kw):
+        if spent:
+            await _post(client, ticket)                       # reached this process, then the page failed
+        raise pdf.RenderError(pdf.PAGE_ERROR)
+    monkeypatch.setattr(pdf, "render", page_failed)
+    out = (await client.post(CHECK, headers=_h(admin_token))).json()
+    assert (out["state"], out["message"]) == ("failed", expected)
+    assert "--workers" in preflight.NOT_REACHED and preflight._tickets == {}
+
+
+async def test_a_check_that_takes_too_long_answers_and_frees_the_next_one(client, admin_token, monkeypatch):
+    async def slow(ticket, **kw):
+        raise pdf.RenderError(pdf.TOO_SLOW)
+    monkeypatch.setattr(pdf, "render", slow)
+    out = (await client.post(CHECK, headers=_h(admin_token))).json()
+    assert (out["state"], out["message"]) == ("failed", "Preparing the PDF took too long.")
+    assert preflight._busy is False
+    monkeypatch.setattr(pdf, "render", lambda ticket, **kw: _fake())
+    assert (await client.post(CHECK, headers=_h(admin_token))).json()["state"] == "ok"
+
+
 async def test_one_check_at_a_time(client, admin_token, monkeypatch):
     monkeypatch.setattr(preflight, "_busy", True)
     r = await client.post(CHECK, headers=_h(admin_token))
