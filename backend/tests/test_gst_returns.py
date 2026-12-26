@@ -9,6 +9,7 @@ import pytest_asyncio
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import DatabaseError
 
+from app.modules.inventory.models import Product
 from tests.gst_register import OTHER_STATE, SAME_STATE, bill, copy, documents, filing_clock  # noqa: F401
 from tests.test_gst_sale_controls import correct
 from tests.test_gst_sale_documents import ADDRESS, edited, pieces, sale_edit
@@ -427,6 +428,85 @@ async def test_a_missed_sale_is_reported_today_and_marked(client, h, clock):
     await file(client, h, p0, reason="Nothing was sold in the register")
     await file(client, h, p1, reason="The accountant accepts it")
     assert (await client.get("/api/gst/corrections", headers=h, params={"period": p0})).json()[0]["status"] == "reported"
+
+
+@pytest.mark.parametrize("kind", ["new", "repair"])
+async def test_a_forgotten_order_delivery_is_entered_as_a_missed_sale(client, h, clock, kind):
+    """The order's own bill, dated today with its real date: the advance, the pieces and the order follow it once."""
+    from tests import test_product_orders as O
+    from tests.test_purchase_transaction_type import _ctx
+    from tests.test_repair_orders import repair
+    p0, p1 = clock.period(0), clock.period(1)
+    c, soon = await _ctx(client, h), str(clock.month(1))
+    cust = await customer(client, h, **ADDRESS)
+    if kind == "new":
+        o = await O.ready(client, h, c, cust=cust, delivery_date=soon)
+        sell = {"lines": [{"product_id": x["product_id"], "order_price": "5150"} for x in (
+            await client.get(f"/api/orders/{o['id']}/delivery", headers=h)).json()["lines"]]}
+    else:
+        o = await repair(client, h, c, cust=cust, delivery_date=soon)
+        sell = {"repair_charge": "5000"}
+    clock.go(1, 6)
+    body = {**bill(cust, [], order_id=o["id"], **sell), "reason": "Handed over, the bill was forgotten"}
+    body.pop("silver_rate")
+
+    async def post(day, k=None):
+        return await client.post("/api/sales/missed", headers={**h, "Idempotency-Key": k or _key()}, json={**body, "supply_date": str(day)})
+    first = clock.month(0)
+    r = await post(first)                                                                    # taken on the 10th
+    assert r.status_code == 422 and "taken" in r.json()["details"]["field_errors"]["supply_date"]
+    k = _key()
+    r = await post(first.replace(day=20), k)
+    assert r.status_code == 201, r.text
+    s = r.json()
+    assert (await post(first.replace(day=20), k)).json()["id"] == s["id"]
+    assert (s["order_id"], s["order_advance"], (await O.get(client, h, o["id"]))["status"]) == (
+        o["id"], "2000.00" if kind == "new" else "300.00", "delivered")
+    (d,) = await documents(client, h, s["id"])
+    assert (d["document_date"], d["reporting_period"], d["taxable"]) == (str(clock.today), p1, "5000.00")
+    assert (await paper(client, h, p0))["rows"] == []
+    e = codes(await month(client, h, p1))["missed_sale"]
+    assert (e["type"], e["point"], e["amount"]) == ("statutory", 6, "5000.00")
+    assert (await post(first.replace(day=20))).status_code == 409                             # delivered once
+
+
+async def test_an_open_point_stays_with_its_own_month(client, h, clock):
+    """Neither a new month nor a return filed for another one hides it."""
+    p0, p1, p2 = (clock.period(n) for n in range(3))
+    a = await pieces(client, h, "1000", "300")
+    s = await saved(client, h, bill(await customer(client, h), a))
+    await edited(client, h, s, remove_product_ids=[a[1]])
+    point = codes(await month(client, h, p0))["revised_consumer_invoices"]
+    for n in (1, 2):
+        clock.go(n, 5)
+        await saved(client, h, bill(await customer(client, h), await pieces(client, h, "700")))
+        assert codes(await month(client, h, p0))["revised_consumer_invoices"] == point
+    r = await client.get("/api/gst/months", headers=h)
+    assert {m["period"]: m["status"] for m in r.json()}[p0] == "ended", r.text
+    await file(client, h, p0, reason="The accountant had filed it already")
+    assert codes(await month(client, h, p0))["revised_consumer_invoices"]["state"] == "open"        # filing settles nothing
+    for p in (p1, p2):
+        e = codes(await month(client, h, p))["revised_consumer_invoices"]
+        assert (e["period"], e["carried"], e["state"]) == (p0, True, "open")
+
+
+async def test_a_gift_on_a_cancelled_bill_is_listed_until_it_comes_back(client, h, clock):
+    from tests.test_gst_gifts import back, give
+    p0 = clock.period(0)
+    sold, given, other = await pieces(client, h, "1000", "300", "300")
+    cust = await customer(client, h)
+    s = await saved(client, h, bill(cust, [sold]))
+    tags = [(await _db(lambda x: x.get(Product, i))).tag_number for i in (given, other)]
+    (g,) = await give(client, h, s["id"], tag_number=tags[0], issue_date=str(clock.today))
+    kept = next(x for x in await give(client, h, s["id"], tag_number=tags[1], issue_date=str(clock.today)) if x["id"] != g["id"])
+    await back(client, h, s["id"], g["id"])                                   # this one came back before
+    assert (await cancel(client, h, s["id"], items_returned=True)).status_code == 200
+
+    async def listed():
+        return [e["entity_id"] for e in (await month(client, h, p0))["exceptions"] if e["code"] == "gift_on_cancelled_bill"]
+    assert await listed() == [kept["id"]]
+    await back(client, h, s["id"], kept["id"])
+    assert await listed() == []
 
 
 async def test_a_tax_type_corrected_after_the_month_is_on_record(client, h, clock):

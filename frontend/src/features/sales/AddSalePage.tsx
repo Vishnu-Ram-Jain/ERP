@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import {
   Alert, App, Button, Card, Checkbox, Col, DatePicker, Input, InputNumber, Modal, Row, Segmented, Select, Space,
   Table, Tag, Tooltip, Typography,
@@ -121,7 +121,7 @@ export function AddSalePage() {
   const missed = params.get("missed") === "1" && can("gst:close");
   const [supplyDate, setSupplyDate] = useState<string | null>(null);
   const [missedReason, setMissedReason] = useState("");
-  const orderId = missed ? null : Number(params.get("order")) || null;
+  const orderId = Number(params.get("order")) || null;
   const delivery = useOrderDelivery(orderId);
   const order = orderId ? delivery.data ?? null : null;
   /** Final price of each piece of the order, including GST, by product id. */
@@ -482,19 +482,22 @@ export function AddSalePage() {
     <div>
       <div style={{ marginBottom: 12 }}>
         <Typography.Text type="secondary">Sales / Sales / Add Sale</Typography.Text>
-        <Typography.Title level={4} style={{ margin: "4px 0 0" }}>{isRepair ? `Bill Repair ${order?.order_no ?? ""}` : orderId ? `Deliver Order ${order?.order_no ?? ""}` : missed ? "Record a Missed Sale" : "Add Sale"}</Typography.Title>
+        <Typography.Title level={4} style={{ margin: "4px 0 0" }}>{isRepair ? `Bill Repair ${order?.order_no ?? ""}` : orderId ? `Deliver Order ${order?.order_no ?? ""}` : missed ? "Record a Missed Sale" : "Add Sale"}{orderId && missed ? " (missed sale)" : ""}</Typography.Title>
       </div>
       {orderId && delivery.isError && <Alert style={{ marginBottom: 12 }} type="error" showIcon message={errorMessage(delivery.error, "Order not found")} />}
       {order?.blocked && <Alert style={{ marginBottom: 12 }} type="error" showIcon message={order.blocked} />}
       {order && !order.blocked && <Alert style={{ marginBottom: 12 }} type="info" showIcon
         message={`Estimate ${rs(paise(order.estimate_total))} · Advance held ${rs(paise(order.advance_held))} · Expected ${dayjs(order.delivery_date).format("DD-MM-YYYY")}`}
         description={isRepair ? "Enter the Amount Charged for the repair; GST is added on top. The order becomes Delivered only when this bill is saved."
-          : "Enter the final price of each piece, including GST. The order becomes Delivered only when this bill is saved."} />}
+          : "Enter the final price of each piece, including GST. The order becomes Delivered only when this bill is saved."}
+        action={!missed && can("gst:close") && register?.starts_on && register.starts_on.slice(0, 7) < register.today.slice(0, 7)
+          ? <Link to={`/sales/add?order=${orderId}&missed=1`}>Handed over in an earlier month?</Link> : undefined} />}
 
       {missed && (
         <Card size="small" style={{ marginBottom: 12 }}>
           <Alert type="warning" showIcon style={{ marginBottom: 12 }} message="For a sale of an earlier month that was never entered"
-            description="The bill, its invoice, stock and payments are dated today, and the real date is printed on the invoice. It is reported in this month and listed for the accountant." />
+            description="The bill, its invoice, stock and payments are dated today, and the real date is printed on the invoice. It is reported in this month and listed for the accountant."
+            action={orderId ? undefined : <Link to="/products/orders">It was an order: open it and choose Deliver</Link>} />
           <Row gutter={[16, 12]}>
             <Col xs={24} lg={6}>
               <L>Real date of the sale</L>

@@ -140,7 +140,8 @@ register's start date** (Settings → GST → Register and options), which is no
 - **Corrections**: before GSTR-3B is recorded → GSTR-1A of the same month (a wrong GSTIN: a later GSTR-1); after → amendment in a
   later GSTR-1. The bill and its documents stay as issued.
 - **Missed sale** (`gst:close`; Add Sale from GST Periods): dated today, real date and reason on the invoice, reported this month, listed
-  for the accountant. Not for orders.
+  for the accountant. A forgotten delivery of a Product Order or repair is entered the same way, from the order's delivery screen;
+  its real date is not before the day the order was taken.
 - **GSTR-3B is provisional**: purchase credit, expenses and gift reversals are listed as "not settled"; no payable amount is shown.
 - **Permissions**: `gst:export` (Excel, PDF, print, pack) and `gst:close` (review, record returns, answers, missed sale) are new.
   Role **Accountant** = `gst:read` + `gst:export`: changes nothing, sees no piece cost, markup, gift cost or phone number.
@@ -152,7 +153,9 @@ register's start date** (Settings → GST → Register and options), which is no
    30 November of the next financial year are there two Credit Notes: one with GST effect, one without.
 3. Paisa: a bill's GST is worked out on the whole bill, a note's on its own lines. A difference of up to ₹1.00 is settled
    inside the notes and never stops a bill. The documents of a bill always add up to the bill, to the paisa.
-4. The ₹50,000 address rule stops a **new** consumer bill only. An edit that crosses it is saved.
+4. The ₹50,000 address rule applies to every invoice issued to a consumer: a new bill, an edit that makes it that large, or a
+   correction from a business to a consumer invoice. The invoice then takes the customer's address of that day. A Credit or
+   Debit Note alone is never stopped; it carries the warning. An added item of another GST rate is refused like on a new bill.
 5. Items with different GST rates on one bill are refused with "make a separate bill". A code missing in the rate list is not refused.
 6. The daily cash limit follows its own option and date, not the register's.
 7. A gift belongs to its bill's history but is not a revision of the invoice. When the bill is cancelled the gift stays

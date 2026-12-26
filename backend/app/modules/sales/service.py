@@ -455,8 +455,11 @@ async def create_missed(session: AsyncSession, body: MissedSale, actor: User, *,
     if not start <= body.supply_date < today.replace(day=1):
         raise ValidationError("The real date must be in an earlier month of the GST register.", details={"field_errors": {
             "supply_date": f"must be from {start:%d-%m-%Y} to the end of last month"}})
-    if body.order_id is not None:
-        raise ValidationError("An order is delivered with Add Sale, not as a missed sale.")
+    if body.order_id is not None:          # an order handed over then, whose bill was forgotten: delivered with this bill
+        taken = (await session.execute(select(ProductOrder.order_date).where(ProductOrder.id == body.order_id))).scalar()
+        if taken is not None and body.supply_date < taken:
+            raise ValidationError("The real date is before the order was taken.", details={"field_errors": {
+                "supply_date": f"cannot be before {taken:%d-%m-%Y}, the day the order was taken"}})
     return await create(session, body, actor, idempotency_key=idempotency_key, supply_date=body.supply_date)
 
 
