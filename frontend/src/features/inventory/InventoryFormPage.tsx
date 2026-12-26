@@ -45,6 +45,9 @@ import { SALE_MC_TYPES, SALE_WASTAGE_TYPES } from "./pieceCharges";
 import { PurityInput } from "@/components/PurityInput";
 import { NewEntryPriceCard } from "./NonTagPriceCard";
 import { nonTagPieceProblems } from "./nonTagCost";
+import { useRegisterState } from "@/features/gst/api";
+import { type BillErrors, billBody, billProblems, billServerErrors, type GstBill } from "@/features/gst/creditRules";
+import { GstBillFields } from "@/features/gst/GstBillFields";
 
 const { Title } = Typography;
 const num = (v: unknown) => Number(v ?? 0) || 0;
@@ -120,6 +123,13 @@ export function InventoryFormPage({ editId, forSale }: { editId?: number; forSal
   const newPricing = Form.useWatch("transaction_type", form);
   const pieceRate = editing ? kind === "direct_piece" : newPricing === "piece";
   const [purityError, setPurityError] = useState("");
+  // The supplier's GST bill of a new entry (GST Phase 2); later it is on the item's page.
+  const today = dayjs().format("YYYY-MM-DD");
+  const inward = Form.useWatch("inward_date", form);
+  const entryDate = inward ? dayjs(inward).format("YYYY-MM-DD") : today;
+  const shopState = useRegisterState(entryDate).data?.shop_state ?? "";
+  const [bill, setBill] = useState<GstBill | null>(null);
+  const [billErrors, setBillErrors] = useState<BillErrors>({});
   // live-computed values
   const gross = Form.useWatch("gross_wt", form);
   const less = Form.useWatch("less_wt", form);
@@ -157,6 +167,12 @@ export function InventoryFormPage({ editId, forSale }: { editId?: number; forSal
     } else {
       delete (payload as Record<string, unknown>).purchase_value;
     }
+    if (bill) {
+      const found = billProblems(bill, shopState, null, today);
+      setBillErrors(found);
+      if (Object.keys(found).length) { message.error("Correct the GST bill."); return; }
+      (payload as Record<string, unknown>).gst_bill = billBody(bill);
+    }
     if (forSale) { await saveForSale(payload); return; }
     let c;
     try {
@@ -165,6 +181,7 @@ export function InventoryFormPage({ editId, forSale }: { editId?: number; forSal
       // Field-specific server errors (422 details.field_errors) are shown on their fields.
       const fe = serverFieldErrors(e);
       if (Object.keys(fe).length) form.setFields(Object.entries(fe).map(([name, msg]) => ({ name, errors: [msg] })));
+      setBillErrors(billServerErrors(fe));
       message.error(errorMessage(e, "Could not save product"));
       return;
     }
@@ -175,6 +192,7 @@ export function InventoryFormPage({ editId, forSale }: { editId?: number; forSal
     } else {
       // The Inventory List needs inventory:read; stay here, cleared for the next entry.
       form.resetFields();
+      setBill(null);
     }
   }
 
@@ -188,6 +206,7 @@ export function InventoryFormPage({ editId, forSale }: { editId?: number; forSal
     } catch (e) {
       const fe = serverFieldErrors(e);
       if (Object.keys(fe).length) form.setFields(Object.entries(fe).map(([name, msg]) => ({ name, errors: [msg] })));
+      setBillErrors(billServerErrors(fe));
       message.error(errorMessage(e, "Could not save the item"));
     } finally {
       setSaleSaving(false);
@@ -278,6 +297,8 @@ export function InventoryFormPage({ editId, forSale }: { editId?: number; forSal
         </Card>
 
         {!editing && <NewEntryPriceCard form={form} purityValue={purityVal} showCost={cost} />}
+        {!editing && cost && <GstBillFields value={bill} onChange={(b) => { setBill(b); setBillErrors({}); }} errors={billErrors} paidOn entryDate={entryDate}
+          start={{ invoice_date: entryDate, rate: "3" }} />}
         {editing && <Card title="Product Price & Weight" style={{ marginBottom: 16 }}>
           <Row gutter={16}>
             <Col xs={12} md={4}><Form.Item name="pcs" label="Pcs"><InputNumber disabled={dis("pcs")} min={0} style={{ width: "100%" }} /></Form.Item></Col>

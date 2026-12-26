@@ -4,9 +4,10 @@
  * purchase use the normal purchase tagging; a piece in stock is only reserved. The same checks as purchase
  * tagging; the server decides, and moves the order on by itself.
  */
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Alert, App, Button, Card, Col, Descriptions, Dropdown, Input, InputNumber, Modal, Row, Select, Space, Table, Tooltip, Typography } from "antd";
 import { CopyOutlined, DeleteOutlined, DownOutlined, PlusOutlined, RedoOutlined, TagsOutlined } from "@ant-design/icons";
+import dayjs from "dayjs";
 import { TypeAheadInput } from "@/components/TypeAheadInput";
 import { errorMessage } from "@/core/api";
 import { useAuth } from "@/core/auth";
@@ -17,6 +18,9 @@ import { PendingTagAlerts, PieceClassSelect, num, tagModalFooter, type PendingTa
 import type { PendingTagOperation, TagPayload } from "@/features/inventory/tagOperations";
 import { checkTagQuantity } from "@/features/inventory/tagQuantity";
 import { classProblem, saleMcProblem, type PieceClass } from "@/features/inventory/tagRows";
+import { useRegisterState } from "@/features/gst/api";
+import { billBody, billProblems, billTotal, type GstBill, withTax } from "@/features/gst/creditRules";
+import { GstBillFields } from "@/features/gst/GstBillFields";
 import { useCategoryOptions, useSubcategoryOptions } from "@/features/products/api";
 import { formatPaise, paise, type PaymentRow } from "@/features/sales/saleRules";
 import { fmtDate, fmtMoney } from "@/features/sales/SalesListPage";
@@ -119,8 +123,17 @@ function OrderTagModal({ order, item, onRun, ...pending }: PendingTagProps & {
   const q = checkTagQuantity(qty, max);
   const costOf = (r: PieceRow) => (paise(r.cost) > 0 ? paise(r.cost) : 0);
   const total = byPiece ? costOf(one) * (q.ok ? q.quantity : 0) : rows.reduce((s, r) => s + costOf(r), 0);
+  // The pieces cost the value without GST; what is paid is the whole bill (GST Phase 2).
+  const day = dayjs().format("YYYY-MM-DD");
+  const shopState = useRegisterState().data?.shop_state ?? "";
+  const [bill, setBill] = useState<GstBill | null>(null);
+  const [billTried, setBillTried] = useState(false);
+  useEffect(() => { setBill((b) => (b && paise(b.taxable) !== total ? withTax({ ...b, taxable: formatPaise(total) }, shopState) : b)); }, [total, shopState]);
+  const due = bill ? paise(billTotal(bill)) : total;
+  const billErrors = bill ? billProblems(bill, shopState, null, day) : {};
+  if (bill && paise(bill.taxable) !== total) billErrors.taxable = `Must be the pieces' cost (${formatPaise(total)})`;
   // A single payment follows the total until its amount is typed over.
-  const payments = touched ? money : [{ ...money[0], amount: total ? formatPaise(total) : "" }];
+  const payments = touched ? money : [{ ...money[0], amount: due ? formatPaise(due) : "" }];
   const changeMoney = (next: PaymentRow[]) => {
     if (next.length !== payments.length || next.some((r, i) => r.amount !== payments[i].amount)) setTouched(true);
     setMoney(next);
@@ -144,17 +157,19 @@ function OrderTagModal({ order, item, onRun, ...pending }: PendingTagProps & {
       }
     }
     if (!paidTo.trim() && !dealer) return "Enter who was paid.";
-    return moneyRowProblems(payments, "The payments", total)[0] ?? null;
+    if (Object.keys(billErrors).length) return "Correct the GST bill.";
+    return moneyRowProblems(payments, "The payments", due)[0] ?? null;
   }
 
   async function save() {
     if (pendingOp?.conflict || pendingOp?.incompatible) return;                  // never re-sent
     if (pendingOp) { if (await onRun(pendingOp.payload)) onClose(); return; }
+    setBillTried(true);
     const p = problem();
     if (p) { message.error(p, 6); return; }
     const done = await onRun({
       receipt_no: order.order_no, purchase_item_id: item.id, transaction_type: item.transaction_type,
-      paid_to: paidTo.trim(), dealer_id: dealer, payments: cleanRows(payments),
+      paid_to: paidTo.trim(), dealer_id: dealer, payments: cleanRows(payments), ...(bill ? { gst_bill: billBody(bill) } : {}),
       ...(byPiece ? {
         quantity: q.ok ? q.quantity : 0, category_id: one.category_id, subcategory_id: one.subcategory_id, section_id: one.section_id,
         sale_price: String(salePrice), unit_cost: one.cost,
@@ -221,15 +236,17 @@ function OrderTagModal({ order, item, onRun, ...pending }: PendingTagProps & {
             </Space>
           </Card>
         )}
+        <GstBillFields value={bill} onChange={setBill} errors={billTried ? billErrors : {}} entryDate={day}
+          start={{ supplier_name: paidTo, invoice_date: day, taxable: formatPaise(total), rate: "3" }} />
         <Card size="small" title="Payment for these pieces">
           <Row gutter={[12, 10]}>
             <Col xs={24} md={8}>{lbl("Paid to *")}<Input maxLength={200} aria-label="Paid to" placeholder="Person or shop" value={paidTo} onChange={(e) => setPaidTo(e.target.value)} />
               <div style={{ marginTop: 8 }}><DealerSelect enabled={can("dealer:read")} value={dealer} onChange={setDealer} /></div></Col>
-            <Col xs={24} md={16}>{lbl(`Paid now * (exactly ₹${fmtMoney(formatPaise(total))})`)}<MoneyRows rows={payments} onChange={changeMoney} fill={total} /></Col>
+            <Col xs={24} md={16}>{lbl(`Paid now * (exactly ₹${fmtMoney(formatPaise(due))}${bill ? ", with GST" : ""})`)}<MoneyRows rows={payments} onChange={changeMoney} fill={due} /></Col>
           </Row>
           <Typography.Paragraph type="secondary" style={{ fontSize: 12, margin: "10px 0 0" }}>
-            Saved in the Day Book against {order.order_no}. Do not enter it again as an expense or a purchase. If it is not fully paid now, or you
-            have a dealer bill with GST, record a purchase and use “Tag from a recorded purchase” instead.
+            Saved in the Day Book against {order.order_no}. Do not enter it again as an expense or a purchase. If it is not fully paid now,
+            record a purchase and use “Tag from a recorded purchase” instead.
           </Typography.Paragraph>
         </Card>
       </>}

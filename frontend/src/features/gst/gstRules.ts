@@ -59,13 +59,22 @@ export const DOC_STATUS: Record<string, { label: string; color: string }> = {
   cancelled: { label: "Cancelled", color: "red" },
 };
 
-export const OPTIONS: { key: string; label: string; kind: "switch" | "amount" | "code"; help: string }[] = [
+export const OPTIONS: { key: string; label: string; kind: "switch" | "amount" | "code" | "case"; help: string }[] = [
   { key: "register", label: "GST register", kind: "switch", help: "From its start date every bill makes its tax invoice, notes and vouchers, and earlier months can no longer be changed." },
   { key: "metal_two_supply", label: "Silver to and from dealers as two sales", kind: "switch", help: "Silver given to a dealer against a purchase makes a tax invoice, and its GST is added to the dealer's balance." },
   { key: "metal_invoice_hsn", label: "Code of Metal Invoices", kind: "code", help: "The HSN code used for silver given to dealers: 7106 for bars and refined silver, 7112 for scrap." },
   { key: "cash_limit", label: "Daily cash limit for old silver", kind: "amount", help: "The most cash paid out to one person in a day for old silver. More must be paid by UPI or bank, or kept as credit." },
   { key: "reverse_charge", label: "Reverse charge purchases", kind: "switch", help: "Purchases on which the shop itself pays the GST. A Self-Invoice is made for a dealer without a GSTIN." },
+  { key: "rcm_rent", label: "Reverse charge: shop rent from a landlord without GST", kind: "case", help: "The shop pays the GST on the rent itself. Off until the accountant has given the service code and the rate." },
+  { key: "rcm_transport", label: "Reverse charge: goods transport by road", kind: "case", help: "For a transporter who does not charge GST. Off until the accountant has given the service code and the rate." },
+  { key: "rcm_advocate", label: "Reverse charge: advocate's fee", kind: "case", help: "Off until the accountant has given the service code and the rate." },
+  { key: "rcm_security", label: "Reverse charge: security guards", kind: "case", help: "Off until the accountant has given the service code and the rate." },
+  { key: "match_tolerance", label: "GSTR-2B: small differences allowed", kind: "amount", help: "Amounts of an invoice still match when they differ by no more than this, for rounding. Without a setting: ₹1." },
   { key: "job_work", label: "Job work", kind: "switch", help: "Not built yet: it stays off." },
 ];
 export const optionText = (key: string, value: string) =>
-  (value === "on" ? "On" : value === "off" ? "Off" : key === "cash_limit" ? `₹${Number(value).toLocaleString("en-IN")} a day` : value);
+  (value === "on" ? "On" : value === "off" ? "Off" : key === "cash_limit" ? `₹${Number(value).toLocaleString("en-IN")} a day` : key === "match_tolerance" ? `₹${Number(value)}`
+    : value.includes("@") ? `On: code ${value.split("@")[0]}, ${Number(value.split("@")[1])}%` : value);
+/** A reverse charge case as it is saved: "997212@18". Null when the code or the rate is not usable. */
+export const caseValue = (code: string, rate: string | number | null | undefined): string | null =>
+  (/^[0-9]{4,8}$/.test(code.trim()) && Number(rate) > 0 && Number(rate) <= 100 ? `${code.trim()}@${Number(rate)}` : null);

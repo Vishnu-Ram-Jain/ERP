@@ -12,6 +12,7 @@ import { type TaxDocument, useRegisterState } from "./api";
 import { DOC_STATUS, ddmmyyyy } from "./gstRules";
 import { DocLink, figureColumns, figureExport, MonthPage, RecordLink, useMonth } from "./gstKit";
 import { taxOf } from "./returnRules";
+import { CreditRegister } from "./CreditRegister";
 import { type DealerNoteRow, fetchRegister, type HsnRow, type Paged, type PurchaseRow, type Register, type SeriesRow, useGstr1, useRegister } from "./returnsApi";
 
 const KINDS: Record<string, { doc: TaxDocument["doc_type"]; label: string }> = {
@@ -35,6 +36,7 @@ export function GstRegistersPage() {
         items={[
           ...["sales", "credit", "debit", "metal"].map((k) => ({ key: k, label: KINDS[k].label, children: documents(k) })),
           { key: "purchases", label: "Purchases", children: <Purchases key={p} period={p} /> },
+          { key: "input-credit", label: "Input credit", children: <CreditRegister key={p} period={p} /> },
           { key: "dealer-notes", label: "Dealer Credit Notes", children: <DealerNotes key={p} period={p} /> },
           { key: "vouchers", label: KINDS.vouchers.label, children: documents("vouchers") },
           { key: "hsn", label: "HSN / SAC", children: <Hsn period={p} /> },

@@ -20,6 +20,11 @@ import { openPrintWindow } from "@/core/printWindow";
 import { downloadProtectedFile } from "@/core/protectedFiles";
 import { PAGE_SIZES } from "@/core/listState";
 import { newIdempotencyKey } from "@/features/inventory/api";
+import { serverFieldErrors } from "@/features/inventory/nonTagValidation";
+import { useRegisterState } from "@/features/gst/api";
+import { CreditCard } from "@/features/gst/CreditCard";
+import { type BillErrors, billBody, billForm, billProblems, billServerErrors, type GstBill } from "@/features/gst/creditRules";
+import { GstBillFields, SavedBillText } from "@/features/gst/GstBillFields";
 import { fmtDate, fmtMoney } from "@/features/sales/SalesListPage";
 import {
   type Expense, type ExpenseBody, type ExpenseDetail, type ExpenseFilters, fetchExpense, fetchExpenses, receiptUrl, useCancelExpense,
@@ -255,6 +260,13 @@ function ExpenseFormModal({ expense, onClose, onSaved }: {
   const [file, setFile] = useState<File | null>(null);
   const [tried, setTried] = useState(false);
   const keyRef = useRef<string>(newIdempotencyKey());
+  const paidTo = Form.useWatch("paid_to", form), billNo = Form.useWatch("bill_no", form);
+  const saved = expense?.gst_bill ?? null;
+  const [bill, setBill] = useState<GstBill | null>(saved ? billForm(saved) : null);
+  const [billServer, setBillServer] = useState<BillErrors>({});
+  const entryDate = date ? date.format("YYYY-MM-DD") : "";
+  const shopState = useRegisterState(entryDate || undefined).data?.shop_state ?? "";
+  const billErrors = bill && !saved?.locked ? billProblems(bill, shopState, String(amount ?? "0"), today()) : {};
 
   const check = checkExpense(amount ?? "", payments, date ? date.format("YYYY-MM-DD") : "", today());
   // Inactive entries stay selectable only on the expense that already uses them.
@@ -266,11 +278,13 @@ function ExpenseFormModal({ expense, onClose, onSaved }: {
   async function submit() {
     setTried(true);
     const v = await form.validateFields();
-    if (!check.ok) return;
+    setBillServer({});
+    if (!check.ok || Object.keys(billErrors).length) return;
     const body: ExpenseBody = {
       expense_date: v.expense_date.format("YYYY-MM-DD"), category_id: v.category_id, subcategory_id: v.subcategory_id ?? null,
       amount: String(v.amount), paid_to: (v.paid_to ?? "").trim(), description: (v.description ?? "").trim(), bill_no: (v.bill_no ?? "").trim(),
       payments: payments.map((p) => ({ mode: p.mode, amount: String(p.amount), reference: (p.reference ?? "").trim() })),
+      ...(saved?.locked ? {} : { gst_bill: bill ? billBody(bill) : null }),
     };
     try {
       const saved = expense
@@ -287,6 +301,7 @@ function ExpenseFormModal({ expense, onClose, onSaved }: {
       message.success(`${saved.expense_no} ${expense ? "updated" : "saved"}.`);
       onSaved(saved.id);
     } catch (e) {
+      setBillServer(billServerErrors(serverFieldErrors(e)));
       message.error(errorMessage(e, "Could not save the expense."));
     }
   }
@@ -333,6 +348,9 @@ function ExpenseFormModal({ expense, onClose, onSaved }: {
             <Form.Item name="description" label="Description"><Input.TextArea rows={2} maxLength={1000} /></Form.Item>
           </Col>
         </Row>
+        <GstBillFields value={bill} onChange={(b) => { setBill(b); setBillServer({}); }} errors={{ ...(tried ? billErrors : {}), ...billServer }} reverseCharge entryDate={entryDate} saved={saved}
+          start={{ supplier_name: paidTo ?? "", invoice_no: billNo ?? "", invoice_date: entryDate || null,
+            taxable: amount ? (Math.round((Number(amount) * 10000) / 118) / 100).toFixed(2) : "" }} />
         <Typography.Text strong>Payment</Typography.Text>
         <Table<PaymentRow & { i: number }>
           size="small" pagination={false} rowKey="i" style={{ margin: "6px 0" }}
@@ -427,9 +445,11 @@ function ExpenseDrawer({ id, onClose, onEdit }: { id: number; onClose: () => voi
             <Descriptions.Item label="Paid To">{e.paid_to || "—"}</Descriptions.Item>
             <Descriptions.Item label="Supplier Bill No">{e.bill_no || "—"}</Descriptions.Item>
             <Descriptions.Item label="Description" span={2}>{e.description || "—"}</Descriptions.Item>
+            {e.gst_bill && <Descriptions.Item label="GST bill" span={2}><SavedBillText b={e.gst_bill} /></Descriptions.Item>}
             <Descriptions.Item label="Entered by">{e.created_by_name}</Descriptions.Item>
             <Descriptions.Item label="Version">{e.version}</Descriptions.Item>
           </Descriptions>
+          {e.gst_bill && <CreditCard source="bill" id={e.gst_bill.id} />}
           <Table size="small" pagination={false} rowKey="mode" dataSource={e.payments}
             columns={[{ title: "Payment mode", dataIndex: "mode" }, { title: "Reference", dataIndex: "reference" },
               { title: "Amount", align: "right", render: (_, p) => fmtMoney(p.amount) }]} />
