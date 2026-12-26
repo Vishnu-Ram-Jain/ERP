@@ -110,6 +110,9 @@ PERMISSION_CATALOG: list[tuple[str, str, str]] = [
     ("gst:export", "gst", "Download the GST registers, returns and the Accountant pack"),
     ("gst:close", "gst", "Review a GST month, record filed returns, note open points and enter a missed sale"),
     ("gst:settings", "gst", "Change the GST registration, GST codes and rates, tax rows, HSN codes and import status"),
+    # GST Phase 2 (owner 2026-12-26): Admin; the Accountant role gets only the upload
+    ("gst:itc", "gst", "Decide on input credit: match with GSTR-2B, confirm, block, reverse and claim again"),
+    ("gst:import_2b", "gst", "Upload the GSTR-2B file of a month"),
     # WhatsApp invoice sending (owner decision D10, 2026-12-22): Admin only by default, granted per user
     ("whatsapp:send", "whatsapp", "Send a saved customer bill's invoice on WhatsApp and retry a failed or "
                                   "not-confirmed attempt (also needs sale:read)"),

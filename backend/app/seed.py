@@ -157,12 +157,18 @@ LOOKUPS: dict[str, list[str]] = {
 
 async def _seed_permissions(session) -> dict[str, Permission]:
     existing = {p.code: p for p in (await session.execute(select(Permission))).scalars()}
+    before = set(existing)
     for code, module, desc in PERMISSION_CATALOG:
         if code not in existing:
             perm = Permission(code=code, module=module, description=desc)
             session.add(perm)
             existing[code] = perm
     await session.flush()
+    if before and "gst:import_2b" not in before:          # GST Phase 2: an Accountant role made earlier gets it once
+        role = (await session.execute(select(Role).where(Role.name == "Accountant"))).scalar_one_or_none()
+        if role is not None:
+            role.permissions = [*role.permissions, existing["gst:import_2b"]]
+            await session.flush()
     return existing
 
 
@@ -183,10 +189,10 @@ async def _seed_roles(session) -> dict[str, Role]:
     if "Accountant" not in roles:             # GST Phase 1B: reads and exports the GST menu, changes nothing
         roles["Accountant"] = Role(
             name="Accountant",
-            description="Reads and exports the GST registers and returns; changes nothing",
+            description="Reads and exports the GST registers and returns, uploads the GSTR-2B file; changes nothing else",
             is_system=True,
             permissions=list((await session.execute(
-                select(Permission).where(Permission.code.in_(("gst:read", "gst:export"))))).scalars()),
+                select(Permission).where(Permission.code.in_(("gst:read", "gst:export", "gst:import_2b"))))).scalars()),
         )
         session.add(roles["Accountant"])
     await session.flush()

@@ -19,6 +19,7 @@ from app.modules.inventory import charges, numbering
 from app.modules.inventory.models import Product
 from app.modules.inventory.schemas import (
     InventorySummary,
+    NonTagCreate,
     ProductCreate,
     ProductListRow,
 )
@@ -457,12 +458,16 @@ async def get_product(
 
 
 async def create_product(
-    session: AsyncSession, data: ProductCreate, actor_user_id: int, branch_id: int
+    session: AsyncSession, data: NonTagCreate, actor_user_id: int, branch_id: int
 ) -> Product:
     """Direct (Non-Tag Entry) creation. Items received on a purchase must come in
     through receipt tagging, so a Receipt Number can't be typed in here — otherwise
     a piece could claim a receipt without counting towards its Tagged/Pending."""
     product = await add_non_tag_product(session, data, actor_user_id, branch_id)
+    if data.gst_bill is not None:
+        from app.modules.inventory import gst_bill
+
+        await gst_bill.attach(session, product, data.gst_bill, actor_user_id)
     await session.commit()
     return await get_product(session, product.id)
 
@@ -640,6 +645,10 @@ async def delete_product(
             f"{product.tag_number} was acquired for Product Order {product.receipt_number}. To correct it, undo its "
             "tagging on that order: the piece is voided and its payment is reversed together.")
     before_status = product.status
+    if product.supplier_bill_id is not None:
+        from app.modules.inventory import gst_bill
+
+        await gst_bill.release(session, product, actor_user_id, reason)
     mark_voided(product, actor_user_id, reason, dt.datetime.now(dt.timezone.utc))
     if product.purchase_item_id is not None:
         # In-stock pieces tagged after this one may move by a paisa (inventory/costing.py).

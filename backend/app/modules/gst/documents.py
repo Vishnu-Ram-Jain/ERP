@@ -105,6 +105,7 @@ class Draft:
     sale_event_id: int | None = None
     dealer_transaction_id: int | None = None
     purchase_id: int | None = None
+    supplier_bill_id: int | None = None
     source_version: int = 1
     source_ref: str = ""                    # the bill, entry or purchase number printed on it
     number: str | None = None               # invoices, and a new revision of any document
@@ -201,7 +202,8 @@ async def issue(session: AsyncSession, d: Draft, actor: int) -> GstDocument:
         doc_type=d.doc_type, doc_no=d.number, revision_no=d.revision, fy=fy, status=ISSUED, statutory=statutory,
         gst_effective=d.gst_effective, document_date=d.day, transaction_date=d.transaction_date,
         supply_date=d.supply_date, reporting_period=period, sale_id=d.sale_id, sale_event_id=d.sale_event_id,
-        dealer_transaction_id=d.dealer_transaction_id, purchase_id=d.purchase_id, source_version=d.source_version,
+        dealer_transaction_id=d.dealer_transaction_id, purchase_id=d.purchase_id,
+        supplier_bill_id=d.supplier_bill_id, source_version=d.source_version,
         party_type=d.party.type, party_id=d.party.id, party_name=d.party.name[:200], party_gstin=d.party.gstin,
         party_address=d.party.address, party_state_code=d.party.state_code, delivery_mode=d.delivery_mode,
         delivery_address=d.delivery_address, delivery_state_code=d.delivery_state, place_of_supply=d.place,

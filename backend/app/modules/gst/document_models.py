@@ -52,7 +52,15 @@ FILED = (GSTR1_FILED, GSTR3B_FILED)
 # gst_options.option_key
 REGISTER, METAL_TWO_SUPPLY, REVERSE_CHARGE = "register", "metal_two_supply", "reverse_charge"
 JOB_WORK, CASH_LIMIT, METAL_INVOICE_HSN = "job_work", "cash_limit", "metal_invoice_hsn"
-OPTION_KEYS = (REGISTER, METAL_TWO_SUPPLY, REVERSE_CHARGE, JOB_WORK, CASH_LIMIT, METAL_INVOICE_HSN)
+# GST Phase 2. A reverse charge case holds "<service code>@<rate>", or "off".
+RCM_RENT, RCM_TRANSPORT, RCM_ADVOCATE, RCM_SECURITY = "rcm_rent", "rcm_transport", "rcm_advocate", "rcm_security"
+RCM_CASES = (RCM_RENT, RCM_TRANSPORT, RCM_ADVOCATE, RCM_SECURITY)
+MATCH_TOLERANCE, ANNUAL_RETURN = "match_tolerance", "annual_return"
+INTEREST_METHOD, REVERSAL_INTEREST, NOTE_TABLE = "interest_method", "reversal_interest", "note_table"
+LATE_INTEREST, LATE_FEE_DAY, LATE_FEE_NIL_DAY, LATE_FEE_CAP = "late_interest", "late_fee_day", "late_fee_nil_day", "late_fee_cap"
+OPTION_KEYS = (REGISTER, METAL_TWO_SUPPLY, REVERSE_CHARGE, JOB_WORK, CASH_LIMIT, METAL_INVOICE_HSN, *RCM_CASES, MATCH_TOLERANCE,
+               ANNUAL_RETURN, INTEREST_METHOD, REVERSAL_INTEREST, NOTE_TABLE, LATE_INTEREST, LATE_FEE_DAY, LATE_FEE_NIL_DAY,
+               LATE_FEE_CAP)
 
 
 def _in(column: str, values: tuple[str, ...]) -> str:
@@ -124,9 +132,10 @@ class GstDocument(PKMixin, Base):
                         "(NOT statutory AND doc_type = 'PV' AND reporting_period IS NULL)",
                         name="statutory_complete"),
         CheckConstraint("(CASE WHEN sale_id IS NULL THEN 0 ELSE 1 END) + (CASE WHEN dealer_transaction_id IS NULL THEN 0 "
-                        "ELSE 1 END) + (CASE WHEN purchase_id IS NULL THEN 0 ELSE 1 END) = 1", name="one_source"),
+                        "ELSE 1 END) + (CASE WHEN purchase_id IS NULL THEN 0 ELSE 1 END) + (CASE WHEN supplier_bill_id IS NULL "
+                        "THEN 0 ELSE 1 END) = 1", name="one_source"),
         CheckConstraint("sale_event_id IS NULL OR sale_id IS NOT NULL", name="event_of_sale"),
-        CheckConstraint("party_type IN ('customer', 'dealer')", name="party_type_valid"),
+        CheckConstraint("party_type IN ('customer', 'dealer', 'supplier')", name="party_type_valid"),
         CheckConstraint("delivery_mode IN ('collected', 'delivered', 'courier')", name="delivery_mode_valid"),
         CheckConstraint("supply IS NULL OR supply IN ('intra', 'inter')", name="supply_valid"),
         CheckConstraint("supply IS NULL OR (supply = 'intra' AND igst = 0) OR (supply = 'inter' AND cgst = 0 AND "
@@ -142,6 +151,7 @@ class GstDocument(PKMixin, Base):
         UniqueConstraint("sale_event_id", "doc_type", "gst_effective", name="uq_gst_documents_sale_event"),
         UniqueConstraint("dealer_transaction_id", "source_version", "doc_type", name="uq_gst_documents_dealer_version"),
         UniqueConstraint("purchase_id", "source_version", "doc_type", name="uq_gst_documents_purchase_version"),
+        UniqueConstraint("supplier_bill_id", "source_version", "doc_type", name="uq_gst_documents_bill_version"),
         Index("ux_gst_documents_issued", "doc_no", unique=True,
               sqlite_where=text("status = 'issued'"), postgresql_where=text("status = 'issued'")),
         Index("ix_gst_documents_period", "reporting_period", "doc_type"),
@@ -163,6 +173,7 @@ class GstDocument(PKMixin, Base):
     sale_id: Mapped[int | None] = mapped_column(ForeignKey("sales.id"), nullable=True)
     dealer_transaction_id: Mapped[int | None] = mapped_column(ForeignKey("dealer_transactions.id"), nullable=True)
     purchase_id: Mapped[int | None] = mapped_column(ForeignKey("purchases.id"), nullable=True)
+    supplier_bill_id: Mapped[int | None] = mapped_column(ForeignKey("supplier_bills.id"), nullable=True)
     sale_event_id: Mapped[int | None] = mapped_column(ForeignKey("sale_events.id"), nullable=True)
     source_version: Mapped[int] = mapped_column(Integer, default=1, server_default="1", nullable=False)
     party_type: Mapped[str] = mapped_column(String(10), nullable=False)

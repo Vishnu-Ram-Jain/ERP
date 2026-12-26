@@ -178,7 +178,8 @@ class ImportStatusIn(_In):
 
 # ------------------------------------------------------------------ options and documents (GST Phase 1B)
 class OptionIn(_In):
-    option_key: Literal["register", "metal_two_supply", "reverse_charge", "job_work", "cash_limit", "metal_invoice_hsn"]
+    option_key: Literal["register", "metal_two_supply", "reverse_charge", "job_work", "cash_limit", "metal_invoice_hsn",
+                        "rcm_rent", "rcm_transport", "rcm_advocate", "rcm_security", "match_tolerance"]
     value: str = Field(min_length=1, max_length=40)
     valid_from: dt.date
     reason: Reason

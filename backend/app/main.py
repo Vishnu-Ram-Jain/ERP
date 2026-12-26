@@ -52,6 +52,7 @@ from app.modules.whatsapp import worker as whatsapp_worker
 from app.modules.whatsapp.router import router as whatsapp_router
 from app.modules.schemes.router import router as schemes_router
 from app.modules.gst.return_router import router as gst_return_router
+from app.modules.itc.router import router as itc_router
 from app.modules.gst.router import router as gst_router
 from app.modules.dashboard.router import router as dashboard_router
 from app.modules.taxes.router import router as taxes_router
@@ -131,4 +132,5 @@ app.include_router(whatsapp_router, prefix=settings.api_prefix)
 app.include_router(schemes_router, prefix=settings.api_prefix)
 app.include_router(gst_router, prefix=settings.api_prefix)
 app.include_router(gst_return_router, prefix=settings.api_prefix)
+app.include_router(itc_router, prefix=settings.api_prefix)
 app.include_router(dashboard_router, prefix=settings.api_prefix)

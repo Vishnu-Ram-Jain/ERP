@@ -22,6 +22,7 @@ from app.modules.gst import service as gst
 from app.modules.gst.document_models import ISSUED, REVERSE_CHARGE, SI, GstDocument
 from app.modules.gst.notes import Line
 from app.modules.hsn_codes.models import HsnCode
+from app.modules.itc.amounts import Tax
 from app.modules.product_categories.models import ProductCategory
 from app.modules.product_subcategories.models import ProductSubcategory
 from app.modules.purchases import pricing
@@ -111,6 +112,15 @@ async def _draft(session: AsyncSession, p: Purchase, day: dt.date) -> docs.Draft
                              "supplier_invoice_date": str(p.supplier_invoice_date or "")})
 
 
+async def figures(session: AsyncSession, p: Purchase) -> tuple[Decimal, Tax] | None:
+    """The value and GST its Self-Invoice states; None when the issued one belongs to a month that has ended."""
+    old = await _current(session, p)
+    if old is not None and periods.ended(old.reporting_period):
+        return None
+    a = (await _draft(session, p, business_today())).amounts()
+    return a["taxable"], Tax(a["cgst"], a["sgst"], a["igst"])
+
+
 async def _same(session: AsyncSession, old: GstDocument, d: docs.Draft) -> bool:
     def key(lines) -> list[tuple]:
         return [(ln.description, ln.quantity, ln.pcs, ln.taxable, ln.cgst, ln.sgst, ln.igst) for ln in lines]
@@ -125,19 +135,24 @@ async def sync(session: AsyncSession, p: Purchase, actor: int, *, reason: str = 
     """After a purchase was posted, amended or cancelled (its locks held): its Self-Invoice for the running month."""
     old = await _current(session, p)
     wanted = p.reverse_charge and p.status == STATUS_POSTED
-    today = business_today()
-    if old is not None and periods.ended(old.reporting_period, today):
+    if old is None and not wanted or old is not None and periods.ended(old.reporting_period):
         return                                             # stays as issued; the difference is an exception
-    if not wanted:
+    d = await _draft(session, p, old.document_date if old is not None else business_today()) if wanted else None
+    await follow(session, old, d, "purchase_id", p.id, actor, reason=reason)
+
+
+async def follow(session: AsyncSession, old: GstDocument | None, d: docs.Draft | None, source: str, source_id: int, actor: int, *,
+                 reason: str = "") -> None:
+    """Issue, revise or cancel the Self-Invoice of one source. ``d``: as it should be now; None = none any more."""
+    if d is None:
         if old is not None:
             await docs.cancel(session, old, reason, actor)
         return
-    d = await _draft(session, p, old.document_date if old is not None else today)
     if old is not None:
         if await _same(session, old, d):
             return
         d.number, d.revision, d.reason = old.doc_no, old.revision_no + 1, reason
         await docs.supersede(session, old, actor)
     d.source_version = 1 + (await session.execute(select(func.coalesce(func.max(GstDocument.source_version), 0)).where(
-        GstDocument.purchase_id == p.id))).scalar_one()
+        getattr(GstDocument, source) == source_id))).scalar_one()
     await docs.issue(session, d, actor)

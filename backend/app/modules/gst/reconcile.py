@@ -610,7 +610,7 @@ async def _self_invoices(session: AsyncSession, m: Month) -> list[ExceptionRow]:
     """A purchase changed after the month of its Self-Invoice: how that is corrected is not verified (point 18)."""
     out = []
     for d in m.documents:
-        if d.doc_type != SI or d.status != ISSUED:
+        if d.doc_type != SI or d.status != ISSUED or d.purchase_id is None:
             continue
         p = await session.get(Purchase, d.purchase_id)
         if p.status != "posted" or not p.reverse_charge or sum((money(i.sub_total) for i in p.active_items), _ZERO) != d.taxable:
