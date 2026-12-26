@@ -2,8 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  DEFAULT_METAL_PURITY, EMPTY_SETTLE, formatMg, formatPaise, mg, needed, newMetalRow, oldestFirst, paise, pureOf, purchaseViewLink,
-  allocationIds, rowKey, rowProblem, settleable,
+  DEFAULT_METAL_PURITY, EMPTY_SETTLE, formatMg, formatPaise, mg, needed, newMetalRow, oldestFirst, paise, pureOf, purchaseViewLink, allocationIds, rowKey, rowProblem, settleable, fillSetOff, setOff,
 } from "../src/features/dealerTransactions/settlementRules.ts";
 
 const opening = { key: "opening", ref: "Opening Balance", remaining_value: "1257.50", remaining_metal: "9.250" };
@@ -118,4 +117,25 @@ test("the open GST of a silver entry is its own row (GST Phase 1B)", () => {
   const row = { target: "metal_gst", purchase_id: null, sale_id: null, purchase_return_id: null, gst_txn_id: 5 };
   assert.equal(rowKey(row), "g5");
   assert.deepEqual(allocationIds(row), { target: "metal_gst", purchase_id: null, sale_id: null, purchase_return_id: null, gst_txn_id: 5 });
+});
+
+test("Adjust sets equal amounts off, both ways, without converting (mirror of backend test_dealer_set_off)", () => {
+  const rows = [
+    { key: "p1", ref: "Y1", remaining_value: "300.00", remaining_metal: "0.000" }, { key: "p2", ref: "Y2", remaining_value: "400.00", remaining_metal: "5.000" },
+    { key: "r1", ref: "PR1", remaining_value: "-500.00", remaining_metal: "-2.000" }];
+  const s = fillSetOff(rows);
+  assert.deepEqual(Object.fromEntries(Object.entries(s).map(([k, v]) => [k, [v.value_by_money, v.metal_by_metal]])), { p1: ["300.00", ""], p2: ["200.00", "2.000"], r1: ["500.00", "2.000"] });
+  assert.deepEqual(setOff(rows, s), { value: { credit: 50000, debit: 50000 }, metal: { credit: 2000, debit: 2000 }, equal: true });
+  assert.equal(setOff(rows, { ...s, p1: { ...EMPTY_SETTLE, value_by_money: "299.99" } }).equal, false);
+  assert.ok(settleable("adjust", "5") && settleable("adjust", "-5") && !settleable("adjust", "0.00"));
+  assert.equal(rowProblem("adjust", rows[2], s.r1), null);
+  assert.match(rowProblem("adjust", rows[2], { ...EMPTY_SETTLE, value_by_money: "500.01" }) ?? "", /more than/);
+  assert.match(rowProblem("adjust", rows[1], { ...EMPTY_SETTLE, value_by_metal: "10" }) ?? "", /does not convert/);
+});
+
+test("a row owing value one way and metal the other is set off in two entries", () => {
+  const mixed = { key: "p1", ref: "Y1", remaining_value: "100.00", remaining_metal: "-3.000" };
+  assert.match(rowProblem("adjust", mixed, { ...EMPTY_SETTLE, value_by_money: "10", metal_by_metal: "1" }) ?? "", /two transactions/);
+  const s = fillSetOff([mixed, { key: "r1", ref: "PR1", remaining_value: "-100.00", remaining_metal: "3.000" }]);
+  assert.deepEqual([s.p1.value_by_money, s.p1.metal_by_metal, s.r1.value_by_money, s.r1.metal_by_metal], ["100.00", "", "100.00", ""]);
 });

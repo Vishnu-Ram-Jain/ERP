@@ -127,6 +127,7 @@ export interface ReturnBlock {
   applied_value: string;
   applied_metal: string;
   due_value: string;
+  goods_due_value: string;       // without the GST of the dealer's credit notes, as printed
   due_metal: string;
   balance_before_value: string;
   balance_before_metal: string;

@@ -51,6 +51,7 @@ export const CHECK_STATE: Record<string, { label: string; color: string }> = {
 };
 export const NEEDED_FOR: Record<string, { label: string; color: string }> = {
   release: { label: "Before release to the shop", color: "red" }, start: { label: "Before the start date and filing", color: "orange" },
+  return: { label: "Before a return with such a case", color: "orange" },
   recorded: { label: "Recorded only", color: "default" },
 };
 export const CORRECTION_KIND: Record<string, string> = {

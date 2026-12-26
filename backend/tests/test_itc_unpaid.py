@@ -9,9 +9,10 @@ from app.modules.itc import interest
 from app.modules.itc.amounts import Tax
 from tests.gst_credit import D, act, confirm, content, half, line, states, supplier, upload
 from tests.gst_register import filing_clock, option  # noqa: F401
+from tests.test_dealer_ledger import _balance
 from tests.test_dealer_transactions import URL as TXN
-from tests.test_dealer_transactions import _save, cash, purchase
-from tests.test_gst_dealer_silver import dealer_of
+from tests.test_dealer_transactions import _save, cash, metal, opening, purchase
+from tests.test_gst_dealer_silver import dealer_of, set_dealer
 from tests.test_inventory_edit import _user
 from tests.test_itc_register import ZERO, clock, detail, file_month, h, invariant  # noqa: F401
 from tests.test_gst_returns import file
@@ -130,6 +131,27 @@ async def test_paid_in_time_or_never_claimed_is_not_given_back(client, h, clock)
     await act(client, h, d, "confirm", 409, amount=half("3000"))
     d = await confirm(client, h, d)
     assert states(d) == {"pending": "1200.00", "claimed": "1800.00"}
+
+
+async def test_silver_and_a_set_off_count_as_payment(client, h, clock):  # noqa: F811
+    """Example 5: 400 g at 150 is a Metal Invoice of 61,800 with GST, so 41,200 of 1,03,000 stays unpaid. The GST we charge on
+    the silver and the credit of the purchase are never netted. Then half of the rest is set off."""
+    await option("metal_two_supply", "on", clock.first)
+    await option("metal_invoice_hsn", "7106", clock.first)
+    did, p, i = await bought(client, h, clock, "U-5")
+    await _save(client, h, did, [purchase(p["id"], value_by_metal=60000)], rate=150, metals=[metal("400", "100")])
+    assert (await _balance(client, h, did))[0] == "41200.00"
+    clock.go(6, 28)
+    row = await due(client, h, i)
+    assert (row["unpaid"], row["tax"], row["proposal"]["amount"]["total"]) == ("41200.00", "3000.00", "1200.00")
+    clock.go(6, 1)
+    await set_dealer(did, debit_value=20600)
+    before = await _balance(client, h, did)
+    await _save(client, h, did, [purchase(p["id"], value_by_money=20600), opening(value_by_money=20600)], direction="adjust")
+    assert await _balance(client, h, did) == before
+    clock.go(6, 28)
+    row = await due(client, h, i)
+    assert (row["unpaid"], row["proposal"]["amount"]["total"]) == ("20600.00", "600.00")
 
 
 async def test_a_payment_moved_to_another_day_or_purchase_follows(client, h, clock):  # noqa: F811

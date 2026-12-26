@@ -66,6 +66,7 @@ export interface Allocation {
   metal_by_money: string;
   conversion_rate: string | null;
   ledger_entry_id: number | null;
+  side?: "credit" | "debit" | null;   // Adjust only: credit = the shop owed it, debit = the dealer owed it
 }
 
 export interface Exchange {

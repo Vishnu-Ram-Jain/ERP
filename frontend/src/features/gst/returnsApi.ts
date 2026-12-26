@@ -59,7 +59,7 @@ export interface PurchaseRow {
   tax: string; reverse_charge: boolean; warnings: string[];
 }
 export interface DealerNoteRow {
-  key: string; return_id: number; return_no: string; return_date: string; dealer_name: string; dealer_gstin: string; note_no: string;
+  key: string; kind: "CN" | "DN"; return_id: number | null; purchase_id: number | null; return_no: string; return_date: string; dealer_name: string; dealer_gstin: string; note_no: string;
   note_date: string | null; received_on: string | null; taxable: string | null; cgst: string | null; sgst: string | null;
   igst: string | null; tax: string | null; state: "received" | "waiting" | "cancelled";
 }

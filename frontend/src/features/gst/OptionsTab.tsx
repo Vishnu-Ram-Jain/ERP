@@ -53,7 +53,8 @@ function OptionForm({ optionKey, onClose }: { optionKey: string; onClose: () => 
     const value = o.kind !== "case" ? String(v.value) : v.value === "off" ? "off" : caseValue(v.code ?? "", v.rate);
     if (!value) { message.error("Enter the service code (4 to 8 digits) and the rate, as the accountant gave them."); return; }
     try {
-      await save.mutateAsync({ option_key: optionKey, value, valid_from: (v.valid_from as Dayjs).format("YYYY-MM-DD"), reason: v.reason });
+      await save.mutateAsync({ option_key: optionKey, value, valid_from: (v.valid_from as Dayjs).format("YYYY-MM-DD"), reason: v.reason,
+        ...(o.by ? { confirmed_by: v.confirmed_by, confirmed_on: (v.confirmed_on as Dayjs).format("YYYY-MM-DD") } : {}) });
       message.success(`${o.label} saved`);
       onClose();
     } catch (e) { message.error(errorMessage(e), 8); }
@@ -65,11 +66,14 @@ function OptionForm({ optionKey, onClose }: { optionKey: string; onClose: () => 
         <Form.Item name="value" label="Value" rules={[{ required: true }]}>
           {o.kind === "switch" || o.kind === "case" ? <Segmented options={[{ value: "on", label: "On" }, { value: "off", label: "Off" }]} />
             : o.kind === "code" ? <Select options={(rates.data ?? []).filter((r) => r.kind === "HSN" && !r.valid_to).map((r) => ({ value: r.code, label: `${r.code} · ${r.description} · ${Number(r.rate)}%` }))} />
-              : <Input placeholder={optionKey === "match_tolerance" ? "Amount in ₹, from 0 to 100" : "Amount in ₹ per person per day, or off"} />}
+              : o.choices ? <Select options={o.choices} placeholder={`As the ${o.by} confirmed`} /> : <Input placeholder={optionKey === "reversal_interest" ? "Yearly rate in %, e.g. 18" : optionKey === "match_tolerance" ? "Amount in ₹, from 0 to 100" : "Amount in ₹ per person per day, or off"} />}
         </Form.Item>
         {o.kind === "case" && on !== "off" && <>
           <Form.Item name="code" label="Service code (SAC)" rules={[{ required: true, pattern: /^[0-9]{4,8}$/, message: "4 to 8 digits" }]}><Input maxLength={8} /></Form.Item>
           <Form.Item name="rate" label="GST rate %" rules={[{ required: true, message: "Enter the rate" }]}><InputNumber min={0} max={100} style={{ width: "100%" }} /></Form.Item></>}
+        {o.by && <>
+          <Form.Item name="confirmed_by" label={`Confirmed by (name of the ${o.by})`} rules={[{ required: true, whitespace: true, min: 3, message: "Enter the name" }]}><Input maxLength={120} /></Form.Item>
+          <Form.Item name="confirmed_on" label="Confirmed on" rules={[{ required: true, message: "Choose the day" }]}><DatePicker style={{ width: "100%" }} format="DD-MM-YYYY" disabledDate={(d) => d.isAfter(dayjs(), "day")} /></Form.Item></>}
         <Form.Item name="valid_from" label={monthly ? "From (first day of a month)" : "From"} rules={[{ required: true }]}>
           <DatePicker style={{ width: "100%" }} format="DD-MM-YYYY" disabledDate={(d) => d.isBefore(dayjs(), "day") || (monthly && d.date() !== 1)} />
         </Form.Item>

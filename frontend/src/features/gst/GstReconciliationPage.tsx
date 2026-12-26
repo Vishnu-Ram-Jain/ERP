@@ -10,6 +10,7 @@ import { useAuth } from "@/core/auth";
 import { ExcelButton, PdfButton } from "@/features/reports/reportKit";
 import { day, money, MonthPage, RecordLink, useMonth } from "./gstKit";
 import { Gstr2bTab } from "./Gstr2bTab";
+import { CreditLedgerTab, SupplierFilingTab, UnpaidTab } from "./UnpaidTab";
 import { CHECK_STATE, monthName, NEEDED_FOR, POINT_STATE, POINT_TYPE, shortMonth } from "./returnRules";
 import { type Check, type MonthDetail, type OpenPoint, type StatutoryPoint, useAddNotes, useAnswerPoint, useGstMonth, useStatutoryPoints } from "./returnsApi";
 
@@ -29,6 +30,9 @@ export function GstReconciliationPage() {
           { key: "checks", label: "Checks", children: data && <Checks data={data} /> },
           { key: "points", label: `Exceptions${open ? ` (${open})` : ""}`, children: data && <Exceptions key={data.period} data={data} /> },
           { key: "gstr2b", label: "GSTR-2B", children: data && <Gstr2bTab key={data.period} period={data.period} /> },
+          { key: "unpaid", label: "Unpaid after 180 days", children: data && <UnpaidTab key={data.period} period={data.period} /> },
+          { key: "supplier-filing", label: "Suppliers' returns", children: <SupplierFilingTab /> },
+          { key: "credit-ledger", label: "Credit Ledger", children: <CreditLedgerTab /> },
           { key: "accountant", label: "For the Accountant", children: <ForAccountant /> },
         ]} />
     </MonthPage>
