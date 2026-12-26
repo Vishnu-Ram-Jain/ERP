@@ -22,6 +22,8 @@ tests/test_gst_registration.py
 tests/test_gst_returns.py
 tests/test_gst_sale_controls.py
 tests/test_gst_sale_documents.py
+tests/test_gstr2b.py
+tests/test_itc_register.py
 tests/test_inventory_void_concurrency.py
 tests/test_product_orders.py
 tests/test_purchase_concurrency.py

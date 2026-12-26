@@ -104,7 +104,8 @@ def checks(f: Facts, period: str) -> list[Check]:
                                                    ("the invoice date", d.doc_date)) if not v))
         add("supplier", d.supplier_type not in NO_CREDIT_TYPES, "The supplier can charge GST",
             f"A {d.supplier_type} supplier cannot pass on GST credit")
-        add("gstr2b", f.line is not None, f"Found in the GSTR-2B of {f.line_period}", "Not found in an uploaded GSTR-2B")
+        month = f"{first_day(f.line_period):%b %Y}" if f.line_period else ""
+        add("gstr2b", f.line is not None, f"Found in the GSTR-2B of {month}", "Not found in an uploaded GSTR-2B")
         if f.line is not None:
             add("available", f.line.list == AVAILABLE, "GSTR-2B says the credit is available",
                 "GSTR-2B says the credit is not available" + (f" (reason {f.line.reason_code})" if f.line.reason_code else ""))
@@ -116,11 +117,12 @@ def checks(f: Facts, period: str) -> list[Check]:
 
 
 def suggested(f: Facts) -> Tax:
-    """The GST that may be confirmed: what is pending, never more than the line of the GSTR-2B has left."""
+    """The GST that may be confirmed: what is pending, never more than the line of the GSTR-2B has left after what this record
+    and others already took from it."""
     left = f.balance.claimable
     if f.doc.route == REVERSE:
         return left
-    return left.lower(Tax.of(f.line).minus(f.others).above_zero()) if f.line is not None else NONE
+    return left.lower(Tax.of(f.line).minus(f.others).minus(_taken(f.balance)).above_zero()) if f.line is not None else NONE
 
 
 def differs(f: Facts, within: Decimal) -> bool:

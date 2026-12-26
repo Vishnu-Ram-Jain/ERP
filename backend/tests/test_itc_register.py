@@ -198,6 +198,20 @@ def _edit(e, **kw) -> dict:
             "payments": [{"mode": "Cash", "amount": e["amount"]}], "reason": "Correction of the entry", **kw}
 
 
+async def test_never_more_is_confirmed_than_the_supplier_reported(client, h, clock):
+    """Ours 180, the GSTR-2B 170: after 170 is confirmed the other 10 waits, whatever is asked."""
+    g = supplier()
+    e = await expense(client, h, clock, gst_bill(g, "LESS-1", clock.today))
+    await upload(client, h, clock.period(0), content(clock.period(0), [line(g, "LESS-1", clock.today, tax="170")]))
+    d = await credit_of(client, h, e)
+    assert d["can_confirm"]["total"] == "170.00" and d["needs_reason"]
+    await confirm(client, h, d, 422)
+    d = await confirm(client, h, d, reason="The supplier charged less")
+    assert (states(d), d["can_confirm"]["total"], d["row"]["state"]) == ({"pending": "10.00", "claimed": "170.00"}, "0.00", "waiting")
+    await confirm(client, h, d, 409, reason="And the rest too")
+    await invariant(d["row"]["id"])
+
+
 async def test_an_expense_changed_before_the_claim_takes_its_confirmation_back(client, h, clock):
     e, d = await claimed(client, h, clock, "CH-1")
     g = gst_bill(e["gst_bill"]["supplier_gstin"], "CH-1", clock.today, "2000")
@@ -439,6 +453,24 @@ async def test_the_bill_of_a_non_tag_entry(client, h, clock):
     assert (await client.get(url.format(two["id"]), headers=h)).json()["id"] == g["id"]
     assert (await client.delete(f"/api/inventory/{two['id']}", headers=h, params={"reason": "Entered twice"})).status_code == 204
     assert states(await detail(client, h, row[0]["id"])) == {}
+
+
+async def test_a_piece_without_an_inward_date_takes_the_day_it_was_entered(client, h, clock):
+    from sqlalchemy import update
+
+    from app.modules.inventory.models import Product
+    from tests.test_non_tag_piece_rate import _piece_body
+    g, noon = gst_bill(supplier(), "ND-1", clock.today, rate="3"), dt.datetime.combine(clock.today, dt.time(7), dt.timezone.utc)
+    r = await client.post("/api/inventory", headers=h, json=await _piece_body(client, h, purchase_value="1000", inward_date=None))
+    assert r.status_code == 201, r.text
+    url = f"/api/inventory/{r.json()['id']}/gst-bill"
+    await _db(lambda s: s.execute(update(Product).where(Product.id == r.json()["id"]).values(created_at=noon)))
+    r = await client.put(url, headers=h, json={"gst_bill": g, "reason": "Bill came later"})
+    assert r.status_code == 200, r.text
+    (row,) = (await client.get(CREDIT, headers=h, params={"period": clock.period(0), "search": "ND-1"})).json()["items"]
+    assert row["entry_date"] == str(clock.today)
+    r = await client.put(url, headers=h, json={"gst_bill": None, "reason": "Entered by mistake"})
+    assert r.status_code == 200 and r.json() is None, r.text
 
 
 async def test_pieces_bought_for_an_order_with_a_gst_bill(client, h, clock):

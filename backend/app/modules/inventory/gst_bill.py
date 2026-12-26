@@ -3,10 +3,13 @@
 One bill may cover several pieces entered one after another. The screen records no payment, so the date the supplier was
 paid is typed on the bill. Pieces from a purchase or an order have their GST on that purchase or order.
 """
+import datetime as dt
+
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.common.dates import business_today, business_tz
 from app.common.locking import lock_row
 from app.core.exceptions import ConflictError, ValidationError
 from app.modules.inventory import service
@@ -37,6 +40,14 @@ async def of(session: AsyncSession, product: Product) -> SupplierBill | None:
     return b if b is not None and b.status == ACTIVE else None
 
 
+async def entered_on(session: AsyncSession, product: Product) -> dt.date:
+    """The Inward Date; without one (it is optional), the day the piece was entered."""
+    if product.inward_date is not None:
+        return product.inward_date
+    created = (await session.execute(select(Product.created_at).where(Product.id == product.id))).scalar_one_or_none()
+    return created.astimezone(business_tz()).date() if created is not None else business_today()
+
+
 async def attach(session: AsyncSession, product: Product, body: bills.GstBillIn, actor: int, *, current: SupplierBill | None = None,
                  reason: str = "") -> None:
     if body.reverse_charge_case:
@@ -45,7 +56,7 @@ async def attach(session: AsyncSession, product: Product, body: bills.GstBillIn,
     ref = product.tag_number
     if current is not None:
         ref = (await _tags(session, current.id) or [ref])[0]
-    b = await bills.save(session, STOCK, None, ref, product.inward_date, body, actor, total=None, paid_on=None, current=current,
+    b = await bills.save(session, STOCK, None, ref, await entered_on(session, product), body, actor, total=None, paid_on=None, current=current,
                          reason=reason)
     product.supplier_bill_id = b.id
     await session.flush()
@@ -64,7 +75,7 @@ async def release(session: AsyncSession, product: Product, actor: int, reason: s
         return
     left = [t for t in await _tags(session, b.id) if t != product.tag_number]
     if not left:
-        await bills.cancel(session, b, product.tag_number, product.inward_date, actor, reason)
+        await bills.cancel(session, b, product.tag_number, await entered_on(session, product), actor, reason)
     product.supplier_bill_id = None if left else b.id
 
 
