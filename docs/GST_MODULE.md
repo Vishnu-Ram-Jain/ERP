@@ -104,6 +104,7 @@ register's start date** (Settings → GST → Register and options), which is no
 | Part | Where |
 |---|---|
 | Silver given / received: value, GST, Metal Invoice, one ledger line, open GST | `gst/metal.py`, `dealer_transactions/service.py` |
+| Silver given on a Cash and Carry purchase | `purchases/silver.py`, `features/purchases/SilverGiven.tsx` |
 | Self-Invoice (reverse charge purchases) | `gst/self_invoice.py`, `purchases/lifecycle.py` |
 | The dealer's credit note for a Purchase Return: a reference, no posting | `purchase_returns/credit_notes.py` |
 | Gift items, gifts of a bill or a chit, tagged pieces | `schemes/gifts.py` |
@@ -114,7 +115,15 @@ register's start date** (Settings → GST → Register and options), which is no
 - **Silver received**: the full invoice value counts at once. The GST is recorded as input credit **not decided yet**: not claimed,
   not a cost. Phase 2 will change only that mark, never the ledger or stock. Tolerance ₹1.00 per tax; the dealer's invoice
   number may come later. A dealer without GSTIN, or under composition, has no GST line.
-- **Not covered**: silver given inside a Cash & Carry purchase makes no Metal Invoice; use Credit and a Dealer Transaction.
+- **Silver given on a Cash and Carry purchase** (owner 2026-12-26, option 1; `purchases/silver.py`): entered on the purchase when
+  it is posted or amended. **Net Payable = the dealer's invoice with GST − our Metal Invoice with GST**; the payments equal it.
+  Example: 12,000 + 360 = 12,360; 100 g × ₹100 = 10,000 + 300 = 10,300; paid 2,060, nothing stays open. More silver than the
+  invoice: Net Payable 0, the dealer owes the rest (received later by a Dealer Transaction, never refunded automatically).
+  The silver is **one Dealer Transaction owned by the purchase** (Idempotency-Key `purchase:<id>:<n>`), written in the same
+  save: one stock movement, one Metal Invoice, one ledger set. It is changed or cancelled only with its purchase, by the
+  same document rules (revision in the month; Credit or Debit Note later). No new table or column. The two GST amounts stay
+  separate; neither is a final GST liability (Phase 2). Applies only while the register and "two sales" are in force on the
+  purchase's date, and follows the setting saved with the purchase; otherwise Cash and Carry works as before.
 - **Switching two sales on needs the Metal Invoice code first.** Purchases that settle grams then tax the whole purchase.
 - **Gifts** never appear on an invoice and post no sale. A tagged piece moves in stock → Gifted (and back when taken back). Its
   Purchase Value is the Profit & Loss line **Gifts given**, once; bought gift articles are in expenses already.

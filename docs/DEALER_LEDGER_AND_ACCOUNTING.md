@@ -74,6 +74,7 @@ flowchart LR
 | Condition | Value added | Metal added |
 |---|---|---|
 | `calc_version = 2` **and** status `posted` **and** Business Model **Credit** **and** a dealer is set | **Net Payable** (`pay_amount`) | **Settlement Pure Wt** (`settle_pure_wt`) |
+| `calc_version = 2`, posted, **Cash and Carry** with silver settlement as two sales (`pricing.two_sales`, owner 2026-12-26) | dealer's invoice with GST − Net Payable: the part its silver settles (0 without silver) | 0 |
 | Anything else: Cash and Carry, draft, cancelled, historical (`calc_version NULL`) | 0 | 0 |
 
 By Txn Adjust Type (formulas in [PURCHASE_MODULE.md §5–§7](PURCHASE_MODULE.md#5-settlement-header-formulas-service_compute_settlement)):
@@ -114,6 +115,7 @@ writes no entry (`test_refused_or_failed_posting_writes_no_ledger_entry`).
 |---|---|
 | Post a Credit purchase | 1 × `post` |
 | Post a Cash and Carry purchase | none |
+| Post a Cash and Carry purchase with silver (two sales) | 1 × `post` (10,300) + its silver entry's `dt_post` (−10,000) and `dt_gst` (−300) |
 | Amend with no change to dealer, Net Payable or Settlement Pure Wt | none |
 | Amend that changes Net Payable or Settlement Pure Wt | `amend_reversal` of the open entry + 1 × `amend` |
 | Amend to another dealer | `amend_reversal` on the **old** dealer + `amend` on the **new** dealer |
@@ -170,7 +172,8 @@ design: [proposals/DEALER_TRANSACTIONS_DESIGN.md](proposals/DEALER_TRANSACTIONS_
 
 - **What can be settled**: the dealer's opening balance (master Credit − Debit) and each posted **Credit** purchase under the
   settlement rules that still has something outstanding. Drafts, cancelled, Cash and Carry and historical purchases leave
-  nothing and are not listed. A purchase's original amount is what its open purchase entries hold (Net Payable, Settlement
+  nothing and are not listed (a Cash and Carry purchase whose silver was worth more than its invoice is listed as a Debit,
+  settled by a Receive). A purchase's original amount is what its open purchase entries hold (Net Payable, Settlement
   Pure Wt, as posted or amended). Rows are listed oldest first: opening, then purchases by date, then id.
 - **Direction** (chosen by the user, never from the payment mode; one per transaction, D-C): **Pay** settles Credit (+)
   balances, **Receive** settles Debit (−) balances. Settling moves the balance toward zero; never past it (no advances).

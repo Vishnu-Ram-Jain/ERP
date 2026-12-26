@@ -152,6 +152,13 @@ and Remove Payment. Below it: Net Payable, Total Paid, Remaining (or **Overpaid*
   (`add_payment`, e.g. "Bank Transfer 700.00 (ref NEFT 9921)"), removed (`remove_payment`), reference changes, and the
   derived Payment Mode.
 - **Cancellation** keeps the payment rows. **No dealer ledger effect**: Cash and Carry still posts no entry.
+- **Silver given, while silver settlement counts as two sales** (GST, owner 2026-12-26): a **Silver given to the dealer** section
+  above the payments. `Net Payable = max(0, invoice total − Metal Invoice total)`, invoice total = Gross Value + Tax + TCS −
+  Round Off − TDS for every Txn Adjust Type (`pricing.invoice_total`, `silver.set_net_payable`; mirror `invoiceTotal`,
+  `netAfterSilver`). So without silver the **whole** invoice is paid in money. `silver: [{gross_wt, purity_pct}]` is sent to
+  post and amend (amend: omitted = keep, `[]` = take off); `POST /purchases/silver-preview` shows the Metal Invoice first.
+  A draft does not store it. Its value is grams × the ERP's 99.9 rate of the purchase date, kept by later corrections.
+  The dealer and Business Model cannot change while silver is on the purchase. Rules: [GST_MODULE.md §6.2](GST_MODULE.md).
 
 ## 4. Received Metal Details (lines)
 
@@ -450,7 +457,7 @@ Code: `lifecycle._purity_change`, `validate_purity_corrections`, `_correct_purit
 ## 10. Dealer ledger effect (summary)
 
 When a purchase under the settlement rules is posted with Business Model **Credit**, one ledger entry is appended:
-`value = Net Payable`, `metal = Settlement Pure Wt`. Cash and Carry appends nothing. Amendments append a reversal and a
+`value = Net Payable`, `metal = Settlement Pure Wt`. Cash and Carry appends nothing (exception: silver given under two sales). Amendments append a reversal and a
 replacement only when the outstanding figures or the dealer change. Cancellation appends reversals. Historical purchases never
 post entries. Full details and examples: [DEALER_LEDGER_AND_ACCOUNTING.md](DEALER_LEDGER_AND_ACCOUNTING.md).
 A Purchase Return debits the dealer against the purchase its goods came from, never more than the purchase still has
@@ -464,6 +471,7 @@ open ([PURCHASE_RETURN_MODULE.md](PURCHASE_RETURN_MODULE.md)).
 | Purchase-purpose tax rows, CGST = SGST, TDS limits | `test_purchase_tax_master_and_tds.py` (10) | `purchaseRules.test.ts` |
 | Dealer ledger | `test_dealer_ledger.py` (14) | `purchaseRules.test.ts` (Cr/Dr display) |
 | Cash and Carry (credit period, payments required), Credit saves a blank Payment Mode, withdrawn adjust types | `test_purchase_header_rules.py` | `purchaseRules.test.ts` |
+| Cash and Carry silver under two sales (Net Payable, excess, stock, amendments, cancellation, same-time saves, rollback, setting off) | `test_gst_cash_carry_silver.py` (23) | `purchaseRules.test.ts` |
 | Rate/Grm required and shared by every gm line; Metal Rate in the list | `test_purchase_rate_per_gram.py` (7) | `purchaseRules.test.ts` |
 | Receipt No format, shared counter, FY boundaries, old numbers searchable; renumbering migration | `test_receipt_numbers.py` (10), `test_receipt_migration.py` (1) | — |
 | Purchase List filters (AND, dates, wildcards), totals over all filtered rows, page sizes, reading every page | `test_list_filters_and_paging.py` | `listState.test.ts`, `xlsxExport.test.ts` |
