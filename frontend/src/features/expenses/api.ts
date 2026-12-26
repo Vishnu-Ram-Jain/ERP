@@ -1,5 +1,6 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/core/api";
+import type { SavedBill } from "@/features/gst/creditApi";
 
 export interface Ref { id: number; name: string }
 export interface Category { id: number; name: string; description: string; is_active: boolean }
@@ -35,6 +36,7 @@ export interface HistoryEntry {
 
 export interface ExpenseDetail extends Expense {
   payments: Payment[];
+  gst_bill: SavedBill | null;
   cancel_reason: string;
   cancelled_at: string | null;
   history: HistoryEntry[];
@@ -59,6 +61,8 @@ export interface ExpenseBody {
   description: string;
   bill_no: string;
   payments: { mode: string; amount: string; reference: string }[];
+  /** Left out on an edit: the saved GST bill stays as it is. Null: no GST bill. */
+  gst_bill?: Record<string, unknown> | null;
 }
 
 export const clean = (o: Record<string, unknown>) =>
@@ -105,7 +109,7 @@ export function useSubcategories(enabled = true) {
 function useInvalidate() {
   const qc = useQueryClient();
   return () => {
-    for (const key of ["expenses", "expense", "expense-categories", "expense-subcategories", "report"]) {
+    for (const key of ["expenses", "expense", "expense-categories", "expense-subcategories", "report", "gst"]) {
       qc.invalidateQueries({ queryKey: [key] });
     }
   };

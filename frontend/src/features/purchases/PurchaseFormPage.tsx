@@ -24,6 +24,7 @@ import { confirmCancelPurchase } from "./cancelPurchase";
 import { moneyInput as m, roundMoney as R } from "@/core/money";
 import { PurchaseDocuments, PurchaseGst } from "./PurchaseGst";
 import { useRegisterState } from "@/features/gst/api";
+import { CreditCard } from "@/features/gst/CreditCard";
 import { PurchaseHistoryDrawer } from "./PurchaseHistoryDrawer";
 import { failedDialogMessage, showFailed } from "@/components/failedDialogState";
 // Txn Adjust Type options (withdrawn types: a purchase that holds one keeps it), the Cash
@@ -1163,6 +1164,7 @@ export function PurchaseFormPage() {
       </Space>
 
       {existing && existing.status !== "draft" && (existing.reverse_charge || savedSilver) && <PurchaseDocuments id={existing.id} />}
+      {existing && existing.status !== "draft" && <div style={{ marginTop: 12 }}><CreditCard source="purchase" id={existing.id} /></div>}
       <PurchaseHistoryDrawer purchaseId={pid} receiptNo={existing?.receipt_no} open={historyOpen} onClose={() => setHistoryOpen(false)} />
     </div>
   );

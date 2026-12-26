@@ -5,6 +5,7 @@ The register start date is the switch of the whole tax document layer. Before it
 and no tax document exists; none is ever made for an earlier bill. Once it has started it cannot be moved or stopped.
 """
 import datetime as dt
+import re
 from decimal import Decimal, InvalidOperation
 
 from sqlalchemy import select
@@ -18,7 +19,9 @@ from app.modules.gst.document_models import (
     CASH_LIMIT,
     JOB_WORK,
     METAL_INVOICE_HSN,
+    MATCH_TOLERANCE,
     METAL_TWO_SUPPLY,
+    RCM_CASES,
     REGISTER,
     REVERSE_CHARGE,
     GstOption,
@@ -81,6 +84,22 @@ async def _check(session: AsyncSession, key: str, value: str, start: dt.date) ->
     if key == METAL_INVOICE_HSN:
         if await service.rate_on(session, value, start) is None:
             _refuse("value", f"{value} has no GST rate on {start:%d-%m-%Y}. Add it under GST codes and rates first.")
+        return value
+    if key == MATCH_TOLERANCE:
+        try:
+            amount = Decimal(value)
+        except InvalidOperation:
+            amount = Decimal("-1")
+        if not amount.is_finite() or not 0 <= amount <= 100 or amount != amount.quantize(Decimal("0.01")):
+            _refuse("value", "Enter an amount from 0 to 100 rupees.")
+        return f"{amount:f}"
+    if key in RCM_CASES and value != OFF:
+        found = re.fullmatch(r"([0-9]{4,8})@([0-9]{1,3}(?:\.[0-9]{1,3})?)", value)
+        if found is None or not 0 < Decimal(found[2]) <= 100:
+            _refuse("value", "Enter the service code (4 to 8 digits) and the GST rate, or switch the case off.")
+        begins = await register_start(session)
+        if begins is None or begins > start:
+            _refuse("valid_from", "This can start only on or after the GST register start date.")
         return value
     if value not in (ON, OFF):
         _refuse("value", "Choose on or off.")

@@ -15,6 +15,7 @@ START = "c7f2a9e4d1b8"
 DOCUMENTS = "d6e3b9f2a5c1"
 DEALERS = "e9b5c2d7f4a6"
 RETURNS = "f1a6d3c8e5b7"
+CREDIT = "b7d2f4a9c6e1"                                                   # GST Phase 2
 # (revision, table, a record entered since the release, how the refusal names it)
 REFUSED_DOWNGRADES = [
     (DOCUMENTS, "gst_options", "INSERT INTO gst_options (option_key, value, valid_from, reason) VALUES "
@@ -28,6 +29,17 @@ REFUSED_DOWNGRADES = [
      "1 purchase(s) with a GST choice"),
     (RETURNS, "gst_exception_notes", "INSERT INTO gst_exception_notes (period, code, state, note, created_by) VALUES "
      "('2027-04', 'repair_advance', 'explained', 'Asked the accountant', 1)", "1 note(s) on an open GST point"),
+]
+# Phase 2 is a release of its own: it steps back alone, whatever Phase 1B holds, and is refused for its own records.
+CREDIT_RECORDS = [
+    ("supplier_bills", "INSERT INTO supplier_bills (kind, supplier_name, invoice_no, invoice_date, fy, taxable, rate, total, claim) "
+     "VALUES ('stock', 'Shop Fittings', 'SF/1', '2027-04-05', '2728', 1000, 0, 1000, 'no')",
+     "1 GST bill(s) of an expense, order or Non-Tag Entry"),
+    ("gstr2b_imports", "INSERT INTO gstr2b_imports (period, version, sha256, file_key, layout, parts, document_count, totals, status, "
+     "created_by) VALUES ('2027-04', 1, '" + "a" * 64 + "', 'gstr2b/aa.zip', 'totals', 1, 0, '{}', 'current', 1)",
+     "1 uploaded GSTR-2B file(s)"),
+    ("gst_options", "INSERT INTO gst_options (option_key, value, valid_from, reason) VALUES ('rcm_rent', '997212@18', '2027-04-01', "
+     "'Set by the owner')", "1 GST setting(s) of this release"),
 ]
 
 
@@ -61,7 +73,7 @@ def shape(db) -> dict:
     for (t,) in run(db, "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"):
         out[t] = (sorted(c[1:] for c in run(db, f"PRAGMA table_info({t})")),
                   sorted(k[2:] for k in run(db, f"PRAGMA foreign_key_list({t})")),
-                  sorted((i[1], i[2], i[4], tuple(c[2] for c in run(db, f"PRAGMA index_info('{i[1]}')")))
+                  sorted(("" if i[1].startswith("sqlite_autoindex") else i[1], i[2], i[4], tuple(c[2] for c in run(db, f"PRAGMA index_info('{i[1]}')")))
                          for i in run(db, f"PRAGMA index_list({t})")))
     return out
 
@@ -89,19 +101,40 @@ def test_up_down_and_up_again(shop):
 
 @pytest.mark.parametrize(("revision", "table", "sql", "text"), REFUSED_DOWNGRADES)
 def test_any_gst_record_refuses_the_downgrade_before_anything_changes(shop, revision, table, sql, text):
-    alembic(shop, "upgrade", "head")
+    alembic(shop, "upgrade", RETURNS)
     run(shop, sql)
+    _refused(shop, START, text)
+
+
+@pytest.mark.parametrize(("table", "sql", "text"), CREDIT_RECORDS, ids=[c[0] for c in CREDIT_RECORDS])
+def test_a_phase_2_record_refuses_its_downgrade(shop, table, sql, text):
+    alembic(shop, "upgrade", CREDIT)
+    run(shop, sql)
+    _refused(shop, RETURNS, text)
+
+
+def test_phase_2_steps_back_alone_and_keeps_every_phase_1b_record(shop):
+    alembic(shop, "upgrade", RETURNS)
+    for _, _, sql, _ in REFUSED_DOWNGRADES:
+        run(shop, sql)
     before = copy_of(shop, "before.db")
-    r = alembic_run(shop, "downgrade", START)
+    alembic(shop, "upgrade", CREDIT)
+    alembic(shop, "downgrade", RETURNS)
+    assert same_as_before(before, shop)
+
+
+def _refused(shop, target, text):
+    before = copy_of(shop, "before.db")
+    r = alembic_run(shop, "downgrade", target)
     assert r.returncode != 0 and "nothing was changed" in r.stderr and text in r.stderr, r.stderr[-1500:]
     assert release_check.compare(before, shop)[0] == [] and objects(before) == objects(shop)
 
 
-@pytest.mark.parametrize(("revision", "module"), [(DOCUMENTS, "document_models"), (DEALERS, "dealer_models"),
-                                                  (RETURNS, "return_models")])
+@pytest.mark.parametrize(("revision", "module"), [(DOCUMENTS, "gst.document_models"), (DEALERS, "gst.dealer_models"),
+                                                  (RETURNS, "gst.return_models"), (CREDIT, "itc.models")])
 def test_the_migrations_own_triggers_are_the_models(revision, module):
     from app.modules.gst import triggers
-    models = importlib.import_module(f"app.modules.gst.{module}")
+    models = importlib.import_module(f"app.modules.{module}")
     m = migration(revision)
     lookups = getattr(models, "LOOKUPS", ())
     assert (m.REFUSED_UPDATES, m.LOOKUPS, tuple(m.NO_DELETE)) == (models.REFUSED_UPDATES, lookups, tuple(models.NO_DELETE))

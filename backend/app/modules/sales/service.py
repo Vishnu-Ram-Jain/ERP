@@ -163,7 +163,7 @@ def request_hash(body) -> str:
     data = body.model_dump(mode="json")
     # Product Order and GST delivery fields count only when used, so other bodies hash as they always did.
     for f in ("order_id", "advance_excess", "advance_refunds", "delivery_mode", "delivery_address",
-              "delivery_state_code", "supply_reason"):
+              "delivery_state_code", "supply_reason", "gst_bill"):
         if f in data and not data[f]:
             del data[f]
     for ln in data.get("lines") or []:

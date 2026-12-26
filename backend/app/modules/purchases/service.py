@@ -32,6 +32,7 @@ from app.modules.dealers.models import Dealer
 from app.modules.gst import imports as gst_imports
 from app.modules.gst import metal as metal_gst
 from app.modules.gst import self_invoice
+from app.modules.itc import register as itc_register
 from app.modules.purchase_returns import service as pr_service
 from app.modules.purchases import gst_snapshot, lifecycle, pricing, receipts, silver
 from app.modules.inventory.models import Product
@@ -751,6 +752,7 @@ async def post_purchase(
     # Same transaction: the purchase and its ledger entry commit (or roll back) together.
     entries = await ledger.sync_purchase(session, purchase, operation=ledger.OP_POST, actor=actor_user_id)
     await silver.write(session, purchase, given, actor_user_id)
+    await itc_register.sync_purchase(session, purchase, actor_user_id)
     await self_invoice.sync(session, purchase, actor_user_id)
     await record_audit(
         session, actor_user_id=actor_user_id, action="post",
@@ -839,6 +841,7 @@ async def amend_purchase(
     entries = await ledger.sync_purchase(session, purchase, operation=ledger.OP_AMEND,
                                          actor=actor_user_id, amendment_no=amendment_no)
     await silver.write(session, purchase, given, actor_user_id, reason=reason)
+    await itc_register.sync_purchase(session, purchase, actor_user_id, reason=reason)
     await self_invoice.sync(session, purchase, actor_user_id, reason=reason)
     await record_audit(
         session, actor_user_id=actor_user_id, action="amend",
@@ -994,6 +997,7 @@ async def cancel_purchase(
     if pricing.two_sales(purchase):
         await lock_row(session, Dealer, purchase.dealer_id, "updated_at")
         returned = await silver.cancel(session, purchase, actor_user_id, reason=reason)
+    await itc_register.sync_purchase(session, purchase, actor_user_id, reason=reason)
     await self_invoice.sync(session, purchase, actor_user_id, reason=reason)
     await record_audit(
         session, actor_user_id=actor_user_id, action="cancel",

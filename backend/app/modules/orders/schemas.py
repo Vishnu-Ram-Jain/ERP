@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.common.money import Money
 from app.modules.inventory.schemas import TagItemInput, TaggedItemOut
+from app.modules.itc.bill_schemas import GstBillIn, GstBillOut
 from app.modules.sales.schemas import InvoiceSeller, ModeAmount, PaymentIn
 
 MAX_ITEMS = 50
@@ -109,6 +110,8 @@ class OrderTagRequest(_In):
     paid_to: str = Field(default="", max_length=200)
     dealer_id: int | None = Field(default=None, ge=1)
     payments: list[PaymentIn] = Field(min_length=1, max_length=10)
+    # GST Phase 2: with a GST bill the payments also cover its GST and round-off.
+    gst_bill: GstBillIn | None = None
 
 
 class OrderTagResult(BaseModel):
@@ -215,6 +218,7 @@ class AcquisitionOut(BaseModel):
     payments: list[ModeAmount] = []             # sale:view_cost only
     can_cancel: bool = False
     cancel_blocker: str = ""
+    gst_bill: GstBillOut | None = None          # sale:view_cost only
 
 
 class OrderBillOut(BaseModel):

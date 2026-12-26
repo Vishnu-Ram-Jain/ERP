@@ -45,7 +45,8 @@ backend/app/core/        config, database, security (JWT), exceptions (error env
 backend/app/common/      money rounding, row locking, list-query engine, reference validation, UTC type
 backend/app/auth|rbac|audit/   login/refresh/me, roles+permissions, audit log
 backend/app/modules/<m>/ models.py · schemas.py · service.py · router.py  (purchases also: pricing.py, lifecycle.py)
-backend/alembic/versions/      migrations (integration branch: f1a6d3c8e5b7, GST Phase 1B, PRs #69-#71, after d6e3b9f2a5c1,
+backend/alembic/versions/      migrations (GST Phase 2 branches: b7d2f4a9c6e1 after
+                               f1a6d3c8e5b7; integration branch: f1a6d3c8e5b7, GST Phase 1B, PRs #69-#71, after d6e3b9f2a5c1,
                                e9b5c2d7f4a6 and c7f2a9e4d1b8, GST Phase 1A, PR #68; none released;
                                master: b8e4d1f6a3c7, Savings Scheme, PR #50: after
                                e5a2c8f1d7b3, WhatsApp, 2026-12-22, head of the integration
@@ -86,7 +87,7 @@ Workflow details: [docs/DEVELOPMENT_WORKFLOW.md](docs/DEVELOPMENT_WORKFLOW.md).
   Debit (−) = the other party owes.
 - **Nothing business-related is deleted**: soft delete; posted purchases are amended or cancelled; purchase lines keep their
   ids; Tag Numbers, Purchase ID, purchase line and Dealer of a piece never change.
-- **Integrity controls stay**: row locks (`lock_row`, order purchase → sale bill → product order → chit → disbursement → branch → dealer → GST month → number series), `Idempotency-Key` on
+- **Integrity controls stay**: row locks (`lock_row`, order purchase → sale bill → product order → chit → disbursement → branch → dealer → GST month → credit record → number series), `Idempotency-Key` on
   tagging, sales and settlements, atomic rollback, audit (`record_audit`, `purchase_change_logs`).
 - **Cost and markup** are sent only to holders of `sale:view_cost`, never printed on an invoice.
 - **Backend is authoritative.** Frontend rule modules mirror it; a rule change is made in both, with tests in both.
