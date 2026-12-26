@@ -14,6 +14,8 @@ import { useDealerPicker } from "@/features/dealerTransactions/api";
 import { useCreateCouponBill } from "@/features/coupons/api";
 import { CouponEntry } from "@/features/coupons/CouponEntry";
 import { couponLabel, couponProblem, couponShares, type CouponOffer } from "@/features/coupons/couponRules";
+import { useBuyerState, useRegisterState, useStateOptions } from "@/features/gst/api";
+import { DELIVERY_MODES, suggestSupply, SUPPLY_LABEL, type DeliveryMode } from "@/features/gst/supplyRules";
 import { newIdempotencyKey } from "@/features/inventory/api";
 import { useOpenDisbursements, useSchemeQuote } from "@/features/schemes/api";
 import { ChitEntry, type ChitChoice } from "@/features/schemes/ChitEntry";
@@ -67,7 +69,15 @@ export function AddSalePage() {
   const [dealerId, setDealerId] = useState<number | null>(null);
   const [b2b, setB2b] = useState(false);
   const [buyerGstin, setBuyerGstin] = useState("");
-  const [supply, setSupply] = useState<Supply>("intra");
+  // GST Phase 1B: from the start of the GST register the tax type follows the place of supply; another needs a reason.
+  const [chosenSupply, setSupply] = useState<Supply | null>(null);
+  const [supplyReason, setSupplyReason] = useState("");
+  const [deliveryMode, setDeliveryMode] = useState<DeliveryMode>("collected");
+  const [deliveryAddress, setDeliveryAddress] = useState("");
+  const [deliveryState, setDeliveryState] = useState<string | null>(null);
+  const register = useRegisterState(billDate).data;
+  const taxDocuments = Boolean(register?.active);
+  const states = useStateOptions();
   const [silverRate, setSilverRate] = useState("");
   const [rateTouched, setRateTouched] = useState(false);
   const [lines, setLines] = useState<Line[]>([]);
@@ -138,6 +148,11 @@ export function AddSalePage() {
     setExchange((rows) => rows.map((r) => (r.rateTouched ? r : { ...r, rate_per_g: rateFor(silverRate, r.purity_pct) })));
   }, [silverRate]);
 
+  const buyer = useBuyerState(partyType, partyType === "customer" ? customer?.id : dealerId, taxDocuments);
+  const suggested = taxDocuments && register?.shop_state ? suggestSupply(register.shop_state, {
+    gstin: b2b && buyerGstin.length === 15 ? buyerGstin : "", buyerState: buyer.data?.state_code, repair: isRepair, deliveryMode, deliveryState }) : null;
+  const supply: Supply = chosenSupply ?? suggested?.supply ?? "intra";
+  const otherSupply = suggested != null && suggested.supply !== supply;
   const taxes = isRepair ? (supply === "inter" ? ctx.data?.repair_inter : ctx.data?.repair_intra) ?? undefined
     : supply === "inter" ? ctx.data?.inter : ctx.data?.intra;
   const rates = { cgst: taxes?.cgst ?? "0", sgst: taxes?.sgst ?? "0", igst: taxes?.igst ?? "0" };
@@ -265,6 +280,9 @@ export function AddSalePage() {
     if (chitStale) return "The savings scheme figures are being updated. Try again in a moment.";
     if (b2b && !buyerGstin) return "A B2B bill needs the buyer's GSTIN.";
     if (b2b && gstinProblem(buyerGstin, customer?.gstin)) return `Buyer GSTIN: ${gstinProblem(buyerGstin, customer?.gstin)}.`;
+    if (taxDocuments && billDate.slice(0, 7) !== register!.today.slice(0, 7)) return "Choose a date in the current month: an earlier month is closed for new bills.";
+    if (taxDocuments && deliveryMode !== "collected" && (!deliveryAddress.trim() || !deliveryState)) return "Enter the delivery address and State.";
+    if (otherSupply && supplyReason.trim().length < 5) return `This sale should have ${SUPPLY_LABEL[suggested!.supply]}. Enter the reason for ${SUPPLY_LABEL[supply]} (min 5 characters).`;
     if (payProblems.length) return payProblems[0];
     if (advance.excess > 0) {
       if (!advanceExcess) return "Choose what happens to the advance left over.";
@@ -310,6 +328,8 @@ export function AddSalePage() {
   function payload() {
     return {
       ...quoteBase(),
+      ...(taxDocuments ? { delivery_mode: deliveryMode, supply_reason: otherSupply ? supplyReason.trim() : "",
+        ...(deliveryMode !== "collected" ? { delivery_address: deliveryAddress.trim(), delivery_state_code: deliveryState } : {}) } : {}),
       payments: payments.map((p) => ({ mode: p.mode, amount: p.amount, reference: p.reference })),
       due_date: dueNow > 0 ? effectiveDueDate : null,
       excess_payout_mode: tot && tot.exchangeExcess > 0 && excessSettlement === "cash" ? payoutMode : "",
@@ -469,7 +489,8 @@ export function AddSalePage() {
           <Col xs={12} lg={4}>
             <L>Bill Date</L>
             <DatePicker style={{ width: "100%" }} format="DD-MM-YYYY" allowClear={false} value={dayjs(billDate)}
-              disabledDate={(d) => d.isAfter(dayjs(), "day")} onChange={(d) => d && setBillDate(d.format("YYYY-MM-DD"))} />
+              disabledDate={(d) => d.isAfter(dayjs(), "day") || Boolean(register?.starts_on && register.starts_on <= register.today && d.format("YYYY-MM") < register.today.slice(0, 7))}
+              onChange={(d) => d && setBillDate(d.format("YYYY-MM-DD"))} />
           </Col>
           <Col xs={12} lg={5}>
             <L>Party Type</L>
@@ -497,7 +518,9 @@ export function AddSalePage() {
           <Col xs={12} lg={5}>
             <L>Supply</L>
             <Segmented block value={supply} options={[{ value: "intra", label: "Intra" }, { value: "inter", label: "Inter" }]} onChange={(v) => setSupply(v as Supply)} />
-            <div style={{ fontSize: 11, color: "#94a3b8", marginTop: 2 }}>{taxes?.labels.join(" + ")}</div>
+            <div style={{ fontSize: 11, color: "#94a3b8", marginTop: 2 }}>{taxes?.labels.join(" + ")}{suggested && !otherSupply ? " · set from the place of supply" : ""}</div>
+            {otherSupply && <Input style={{ marginTop: 4 }} status={supplyReason.trim().length < 5 ? "warning" : undefined} maxLength={500} value={supplyReason}
+              placeholder={`Reason: this should be ${SUPPLY_LABEL[suggested!.supply]}`} onChange={(e) => setSupplyReason(e.target.value)} />}
           </Col>
           {!isRepair && <Col xs={12} lg={4}>
             <L>{orderId ? "Silver Rate (for old silver only)" : "Silver Rate (99.9, ₹/g)"}</L>
@@ -517,6 +540,16 @@ export function AddSalePage() {
                 status={gstinProblem(buyerGstin, customer?.gstin) ? "error" : undefined} onChange={(e) => setBuyerGstin(normaliseGstin(e.target.value))} />}
             </Space>
           </Col>
+          {taxDocuments && !isRepair && <Col xs={24} lg={deliveryMode === "collected" ? 6 : 24}>
+            <Space wrap align="end">
+              <div><L>How goods leave</L><Segmented value={deliveryMode} options={DELIVERY_MODES} onChange={(v) => setDeliveryMode(v as DeliveryMode)} /></div>
+              {deliveryMode !== "collected" && <>
+                <div><L>Delivery address *</L><Input style={{ width: 360 }} maxLength={500} value={deliveryAddress} onChange={(e) => setDeliveryAddress(e.target.value)} /></div>
+                <div><L>Delivery State *</L><Select showSearch optionFilterProp="label" style={{ width: 220 }} options={states} value={deliveryState ?? undefined} onChange={setDeliveryState} /></div></>}
+            </Space>
+          </Col>}
+          {taxDocuments && buyer.data?.address_missing && <Col span={24}><Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            The {partyType}'s address is not recorded. A bill of ₹50,000 or more to a buyer without a GSTIN needs it.</Typography.Text></Col>}
         </Row>
         {taxes?.error && <Alert style={{ marginTop: 12 }} type="error" showIcon message={taxes.error} />}
       </Card>
@@ -645,6 +678,8 @@ export function AddSalePage() {
                   {excessSettlement === "cash" && <Select style={{ width: 150 }} value={payoutMode} onChange={setPayoutMode}
                     options={PAYOUT_MODES.map((m) => ({ value: m, label: m }))} />}
                 </Space>
+                {register?.cash_limit && excessSettlement === "cash" && payoutMode === "Cash" && tot.exchangeExcess > paise(register.cash_limit) &&
+                  <Alert style={{ marginTop: 6 }} type="warning" showIcon message={`Cash for old silver is limited to ₹${fmtMoney(register.cash_limit)} per person in a day. Choose UPI or bank, or keep it as credit.`} />}
               </div>
             )}
             {advance.excess > 0 && (

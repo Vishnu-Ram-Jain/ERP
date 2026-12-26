@@ -59,8 +59,6 @@ export function InvoiceSheet({ invoice: inv, settings, mode, images = {}, coupon
   const sec = settings.sections;
   const rateLine = silverRateLine(inv, sec);
   const phys = settings.physical;
-  const dig = settings.digital;
-  const contact = settings.contact;
   const digital = mode === "digital";
   const seller: Invoice["seller"] = preview ? { name: g.company_name, address: g.address, gstin: g.gstin } : inv.seller;
   const registered = registeredSeller(seller);
@@ -68,29 +66,6 @@ export function InvoiceSheet({ invoice: inv, settings, mode, images = {}, coupon
   const cols = settings.columns.filter((c) => c.visible);
   const hasDescription = cols.some((c) => c.key === "description");
   const description = documentDescription(inv);
-  const terms = sec.terms ? parseTerms(g.terms) : [];
-  const watermark = digital && dig.show_watermark ? (images.watermark ?? images.logo ?? null) : null;
-
-  // The closing block sits at the bottom of the last invoice page (invoicePaging.ts); measured again when an image or
-  // font arrives, and just before printing.
-  const sheet = useRef<HTMLDivElement>(null);
-  useEffect(() => { fitClosing(sheet.current); });
-  useEffect(() => {
-    const el = sheet.current;
-    const fit = () => fitClosing(el);
-    void document.fonts?.ready.then(fit);
-    el?.addEventListener("load", fit, true);
-    window.addEventListener("beforeprint", fit);
-    return () => { el?.removeEventListener("load", fit, true); window.removeEventListener("beforeprint", fit); };
-  }, []);
-
-  // On screen the page has A4's shape, with the print margins as padding (the reserved letterhead areas shaded).
-  const pad = mode === "letterhead" ? `${phys.top_mm}mm ${phys.right_mm}mm ${phys.bottom_mm}mm ${phys.left_mm}mm`
-    : mode === "plain" ? `10mm ${phys.right_mm}mm 12mm ${phys.left_mm}mm` : `0 0 ${DIGITAL.numberStripMm}mm 0`;
-  const page: CSSProperties = {
-    position: "relative", background: "#fff", boxSizing: "border-box", margin: "0 auto", width: "210mm",
-    minHeight: "297mm", padding: pad, boxShadow: "0 1px 6px rgba(0,0,0,0.18)", overflow: "hidden",
-  };
 
   const body = (
     <div className="inv-body" data-page-mm={pageBodyMm(mode, phys)}>
@@ -99,7 +74,7 @@ export function InvoiceSheet({ invoice: inv, settings, mode, images = {}, coupon
       {cancelled && <CancelledStamp />}
 
       <div style={{ textAlign: "center", padding: `${gapPt("aboveTitle")} 0 ${gapPt("belowTitle")}` }}>
-        <div style={{ fontWeight: 700, fontSize: "11pt", letterSpacing: ".06em", textTransform: "uppercase" }}>{g.invoice_title || "Tax Invoice"}</div>
+        <div style={{ fontWeight: 700, fontSize: "11pt", letterSpacing: ".06em", textTransform: "uppercase" }}>{inv.statement ? "Bill Statement" : g.invoice_title || "Tax Invoice"}</div>
         {description && <div style={{ fontSize: "7.5pt", fontWeight: 700, textTransform: "uppercase", letterSpacing: ".05em" }}>{description}</div>}
       </div>
 
@@ -110,12 +85,16 @@ export function InvoiceSheet({ invoice: inv, settings, mode, images = {}, coupon
           {sec.customer_contact && inv.buyer.address && <div style={{ whiteSpace: "pre-line" }}>{inv.buyer.address}</div>}
           {inv.buyer.state && <div>State: {inv.buyer.state}</div>}
           {inv.buyer.gstin && <div><b>GSTIN:</b> {inv.buyer.gstin}</div>}
+          {inv.delivery_address && <div style={{ whiteSpace: "pre-line" }}><b>Delivery address:</b> {inv.delivery_address}</div>}
         </div>
         <div style={{ textAlign: "right", flexShrink: 0 }}>
-          <div><b>INVOICE NO: {inv.bill_no}</b></div>
+          <div><b>{inv.statement ? "BILL NO" : "INVOICE NO"}: {inv.bill_no}{Number(inv.revision_no) > 1 ? ` (Revision ${inv.revision_no})` : ""}</b></div>
           <div><b>DATE: {dayjs(inv.bill_date).format("DD-MM-YYYY")}{inv.bill_time ? ` / ${inv.bill_time}` : ""}</b></div>
           {seller.gstin && <div><b>GSTIN: {seller.gstin}</b></div>}
           {registered && <div style={{ fontSize: "8pt", maxWidth: "78mm", marginLeft: "auto" }}><b>{registered.name}</b>, {registered.address}</div>}
+          {inv.added_to && <div>Added to bill <b>{inv.added_to}</b></div>}
+          {inv.replaces && <div>Replaces invoice <b>{inv.replaces}</b></div>}
+          {inv.supply_date && <div>Date of sale: <b>{dayjs(inv.supply_date).format("DD-MM-YYYY")}</b></div>}
           {inv.order_no && <div>Order No: <b>{inv.order_no}</b></div>}
           {inv.due_date && Number(inv.amount_due) > 0 && <div>Due Date: <b>{dayjs(inv.due_date).format("DD-MM-YYYY")}</b></div>}
           {!cancelled && inv.revised_on && <div style={{ fontWeight: 700 }}>Revised on {dayjs(inv.revised_on).format("DD-MM-YYYY")}</div>}
@@ -193,13 +172,48 @@ export function InvoiceSheet({ invoice: inv, settings, mode, images = {}, coupon
     </div>
   );
 
+  return <A4Frame settings={settings} mode={mode} images={images} terms={sec.terms} preview={preview}>{body}</A4Frame>;
+}
+
+/** The A4 page of every sale and tax document: the reserved letterhead areas, the watermark, the contact footer and
+ *  the Terms. The document itself is the child (one ``.inv-body``). */
+export function A4Frame({ settings, mode, images = {}, terms: withTerms, preview = false, children: body }: {
+  settings: PrintSettings; mode: SheetMode; images?: SheetImages; terms: boolean; preview?: boolean; children: ReactNode;
+}) {
+  const phys = settings.physical;
+  const dig = settings.digital;
+  const digital = mode === "digital";
+  const terms = withTerms ? parseTerms(settings.general.terms) : [];
+  const watermark = digital && dig.show_watermark ? (images.watermark ?? images.logo ?? null) : null;
+
+  // The closing block sits at the bottom of the last invoice page (invoicePaging.ts); measured again when an image or
+  // font arrives, and just before printing.
+  const sheet = useRef<HTMLDivElement>(null);
+  useEffect(() => { fitClosing(sheet.current); });
+  useEffect(() => {
+    const el = sheet.current;
+    const fit = () => fitClosing(el);
+    void document.fonts?.ready.then(fit);
+    el?.addEventListener("load", fit, true);
+    window.addEventListener("beforeprint", fit);
+    return () => { el?.removeEventListener("load", fit, true); window.removeEventListener("beforeprint", fit); };
+  }, []);
+
+  // On screen the page has A4's shape, with the print margins as padding (the reserved letterhead areas shaded).
+  const pad = mode === "letterhead" ? `${phys.top_mm}mm ${phys.right_mm}mm ${phys.bottom_mm}mm ${phys.left_mm}mm`
+    : mode === "plain" ? `10mm ${phys.right_mm}mm 12mm ${phys.left_mm}mm` : `0 0 ${DIGITAL.numberStripMm}mm 0`;
+  const page: CSSProperties = {
+    position: "relative", background: "#fff", boxSizing: "border-box", margin: "0 auto", width: "210mm",
+    minHeight: "297mm", padding: pad, boxShadow: "0 1px 6px rgba(0,0,0,0.18)", overflow: "hidden",
+  };
+
   return (
     <div className="inv-sheet" ref={sheet}>
       <style>{CSS}</style>
       <div className={`inv-page inv-${mode}`} style={page}>
         {mode === "letterhead" && <ReservedBands physical={phys} />}
         {watermark && <Watermark src={watermark} opacity={dig.watermark_opacity} />}
-        {digital && dig.show_contact_footer && <ContactFooter contact={contact} />}
+        {digital && dig.show_contact_footer && <ContactFooter contact={settings.contact} />}
         {digital ? (
           // The frame repeats its head and foot on every printed page: the top space, and room for the contact footer.
           <table style={{ width: "100%", position: "relative", zIndex: 2 }}>
@@ -225,7 +239,7 @@ export function InvoiceSheet({ invoice: inv, settings, mode, images = {}, coupon
   );
 }
 
-function PlainHeader({ settings, seller, logo }: { settings: PrintSettings; seller: Invoice["seller"]; logo?: string | null }) {
+export function PlainHeader({ settings, seller, logo }: { settings: PrintSettings; seller: Invoice["seller"]; logo?: string | null }) {
   const g = settings.general;
   return (
     <div style={{ display: "flex", gap: "4mm", alignItems: "center", borderBottom: "1.2pt solid #111", paddingBottom: "2mm", marginBottom: "3mm" }}>
@@ -239,7 +253,7 @@ function PlainHeader({ settings, seller, logo }: { settings: PrintSettings; sell
   );
 }
 
-function DigitalHeading({ settings, artwork }: { settings: PrintSettings; artwork?: string | null }) {
+export function DigitalHeading({ settings, artwork }: { settings: PrintSettings; artwork?: string | null }) {
   const d = settings.digital;
   if (artwork) {
     return <div style={{ textAlign: "center", marginBottom: "2mm" }}><img src={artwork} alt="" style={{ maxHeight: "34mm", maxWidth: "120mm" }} /></div>;
@@ -317,7 +331,7 @@ function ReservedBands({ physical }: { physical: PrintSettings["physical"] }) {
   );
 }
 
-function CancelledStamp() {
+export function CancelledStamp() {
   return (
     <div aria-hidden className="inv-stamp" style={{ position: "absolute", left: 0, right: 0, top: "60mm", display: "grid", placeItems: "center", pointerEvents: "none", zIndex: 3 }}>
       <div style={{ transform: "rotate(-30deg)", fontSize: "60pt", color: "rgba(220,38,38,0.22)", fontWeight: 800, border: "5pt solid rgba(220,38,38,0.22)", padding: "0 8mm" }}>CANCELLED</div>

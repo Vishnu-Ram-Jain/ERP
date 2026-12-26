@@ -71,6 +71,7 @@ const PendingPaymentsPage = page(() => import("@/features/sales/PendingPaymentsP
 const SalePrintPage = page(() => import("@/features/sales/SalePrintPage"), "SalePrintPage");
 const PaymentReceiptPage = page(() => import("@/features/sales/PaymentReceiptPage"), "PaymentReceiptPage");
 const DealerVoucherPage = page(() => import("@/features/dealerTransactions/DealerVoucherPage"), "DealerVoucherPage");
+const DocumentPrintPage = page(() => import("@/features/gst/DocumentPrintPage"), "DocumentPrintPage");
 const GstSettingsPage = page(() => import("@/features/gst/GstSettingsPage"), "GstSettingsPage");
 const BillPrintSettingsPage = page(() => import("@/features/sales/BillPrintSettingsPage"), "BillPrintSettingsPage");
 const SalesConfigPage = page(() => import("@/features/sales/SalesConfigPage"), "SalesConfigPage");
@@ -121,6 +122,7 @@ export default function App() {
       <Route element={<ProtectedRoute />}>
         {/* The printable invoice: no menu, sized for A4 / A5. */}
         <Route path="/sales/:id/print" element={<SalePrintPage />} />
+        <Route path="/gst/documents/:id/print" element={<DocumentPrintPage />} />
         <Route path="/sales/:id/receipt/:event" element={<PaymentReceiptPage />} />
         <Route path="/dealers-transaction/:id/print" element={<DealerVoucherPage />} />
         <Route path="/products/orders/:id/print" element={<OrderReceiptPage />} />

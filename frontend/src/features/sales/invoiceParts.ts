@@ -58,7 +58,9 @@ export function totalRows(inv: Invoice, sections: PrintSettings["sections"], cou
     add(`CGST @ ${Number(inv.cgst_rate)}%`, inv.cgst);
     add(`SGST @ ${Number(inv.sgst_rate)}%`, inv.sgst);
   } else add(`IGST @ ${Number(inv.igst_rate)}%`, inv.igst);
+  if (Number(inv.round_off)) add("Round off", inv.round_off!);
   add("Bill Total", inv.bill_total, true);
+  if (inv.added_to) return rows;               // payments are on the bill it was added to
   if (Number(inv.exchange_value) > 0) add("Less: Old silver", inv.exchange_value);
   add("Net Payable", inv.net_payable, true);
   if (Number(inv.exchange_excess) > 0) {

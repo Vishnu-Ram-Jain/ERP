@@ -145,6 +145,8 @@ export interface SaleDetail {
   b2b: boolean;
   buyer_gstin: string;
   supply: "intra" | "inter";
+  /** GST Phase 1B: how the goods left, and why the tax type differs from the place of supply. */
+  delivery_mode?: string; delivery_address?: string; delivery_state_code?: string | null; supply_reason?: string;
   silver_rate: string | null;
   employee_id?: number | null;
   employee_name?: string;
@@ -469,7 +471,12 @@ export function useBalanceHistory(customerId: number | null, enabled = true) {
   });
 }
 
+/** A tax document that saving a change will issue (GST Phase 1B), worked out by the server's own save code. */
+export interface PlannedDocument { kind: string; text: string; number: string; taxable: string; tax: string; total: string }
+
 export interface CancelPreview {
+  documents?: PlannedDocument[];
+  warnings?: string[];
   sale_id: number;
   bill_no: string;
   party_type: string;
@@ -503,6 +510,7 @@ export function useCancelPreview(id: number | undefined, enabled: boolean) {
 
 /** The bill as an edit would leave it (owner 2026-12-12; POST /sales/{id}/edit-preview). */
 export interface EditPreview {
+  documents?: PlannedDocument[]; warnings?: string[];
   sale_id: number; bill_no: string; can_edit: boolean; blocked: string[]; error: string;
   pieces: { product_id: number; tag_number: string; item_name: string; delivered: boolean; delivered_at: string | null }[];
   removed: string[]; removed_delivered: boolean; discount_mode: string;
@@ -562,7 +570,7 @@ function useInvalidate() {
   const qc = useQueryClient();
   return () => {
     // "customers" / "customer": their financials (No of Sales, Sales Value, ...) follow every bill.
-    for (const key of ["sales", "sale", "sale-cancel-preview", "sale-edit-preview", "customer-balance", "customer-balance-history", "customers", "customer",
+    for (const key of ["sales", "sale", "gst", "sale-cancel-preview", "sale-edit-preview", "customer-balance", "customer-balance-history", "customers", "customer",
       "inventory", "asset", "dealer-outstanding", "dealer-balance", "dashboard-summary", "orders", "order"]) {
       qc.invalidateQueries({ queryKey: [key] });
     }
@@ -585,6 +593,16 @@ export function useCancelSale(id: number) {
   return useMutation({
     mutationFn: async ({ payload, key }: { payload: Record<string, unknown>; key: string }) =>
       (await api.post<SaleDetail>(`/sales/${id}/cancel`, payload, { headers: { "Idempotency-Key": key } })).data,
+    onSuccess: invalidate,
+  });
+}
+
+/** Correct the tax details of a bill's invoice (GST Phase 1B, Admin). */
+export function useCorrectInvoice(id: number) {
+  const invalidate = useInvalidate();
+  return useMutation({
+    mutationFn: async ({ payload, key }: { payload: Record<string, unknown>; key: string }) =>
+      (await api.post<SaleDetail>(`/sales/${id}/correct`, payload, { headers: { "Idempotency-Key": key } })).data,
     onSuccess: invalidate,
   });
 }
@@ -626,11 +644,11 @@ export type { ArtworkKind, Invoice, PrintSettings, PrintSettingsOut, PrintableIn
 
 
 
-export function useInvoice(id: number | undefined) {
+export function useInvoice(id: number | undefined, statement = false) {
   return useQuery({
     ...FRESH_PRINT,
-    queryKey: ["sale-invoice", id],
-    queryFn: async () => (await api.get<PrintableInvoice>(`/sales/${id}/invoice`)).data,
+    queryKey: ["sale-invoice", id, statement],
+    queryFn: async () => (await api.get<PrintableInvoice>(`/sales/${id}/invoice`, { params: statement ? { statement } : {} })).data,
     enabled: Boolean(id),
   });
 }

@@ -96,11 +96,23 @@ export interface Invoice {
   repair_summary?: string;
   /** The service (SAC) code of the repair charge. */
   repair_code?: string;
+  /** GST Phase 1B, on the saved copy of a tax invoice. */
+  revision_no?: number;
+  place_of_supply?: string;
+  delivery_address?: string;
+  supply_date?: string | null;
+  round_off?: string;
+  added_to?: string;
+  replaces?: string;
+  /** The Bill Statement: the bill as it is today, not a tax invoice. */
+  statement?: boolean;
 }
 
 export interface PrintableInvoice {
   invoice: Invoice; settings: PrintSettings; settings_version: number; has_logo: boolean;
   has_heading_artwork?: boolean; has_watermark?: boolean;
+  /** The saved tax invoice this is a copy of; its images come from it. Null: built from the bill now. */
+  document_id?: number | null;
 }
 
 export interface SchemeOnBill {
