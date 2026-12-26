@@ -73,12 +73,12 @@ Ground rules: never paste a token or secret into a chat, a ticket, Git or a scre
    - `WHATSAPP_ACCESS_TOKEN` (secret)
    - `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_BUSINESS_ACCOUNT_ID`, `WHATSAPP_GRAPH_API_VERSION`
    - `WHATSAPP_TEMPLATE_NAME`, `WHATSAPP_TEMPLATE_LANGUAGE`
-   - `WHATSAPP_RENDER_BASE_URL`: the address the ERP's screens are opened at on that machine (for example
-     `http://127.0.0.1:5173`); the server prints invoices from it.
-   - Once per machine, the PDF printer: `python -m playwright install chromium --only-shell` (about 140 MB).
-   - Then restart the API.
+   - `WHATSAPP_RENDER_BASE_URL`: on the shop machine `http://127.0.0.1:5173` (§5.4); the server prints invoices from it.
+   - Once per machine, the PDF printer (§5.2).
+   - Then restart the API (§5.7).
    - In Silvix: **Settings → WhatsApp Integration → Test connection**. It checks the number, the template status and
-     language (and, from phase 4, the PDF printer), without sending anything. Then switch the integration **on**.
+     language, without sending anything. It does **not** check the PDF printer: the deployment checklist (§5.8) does.
+     Then switch the integration **on**.
 10. **First real send (phase 8, with approval):** a test bill on the scratch copy, to your own phone. Check the PDF
     against Print.
 11. **When ready, for delivery and read status:** §4 below.
@@ -116,3 +116,122 @@ secret, verify token, then the switch), other languages, dealer bills.
 4. In the Meta App: WhatsApp → Configuration → Callback URL `https://<your address>/api/whatsapp/webhook`, Verify token
    = the same value as in `.env` → Verify and save; subscribe to the `messages` field.
 5. Send a test invoice to your own phone; the Settings screen shows the time of the last report received.
+
+## 5. Deployment requirements (the machine that runs the API)
+
+What a machine needs before WhatsApp can send. Everything else in the ERP runs without any of it: with none of the values
+below set, the application starts, Settings → WhatsApp Integration shows **Not configured**, Send is refused and the
+webhook address answers 404.
+
+### 5.1 Architecture this section assumes
+
+The shop runs the API and the screens on one machine ([DEVELOPMENT_WORKFLOW.md §9](DEVELOPMENT_WORKFLOW.md)):
+uvicorn on `127.0.0.1:8000` (started from `backend/`), and the Vite server on `127.0.0.1:5173`, which serves the screens
+and forwards `/api` to 8000. To make a PDF, the API starts a headless Chromium **on the same machine**, opens
+`<WHATSAPP_RENDER_BASE_URL>/render/invoice` and that page calls `POST /api/whatsapp/render` once with a one-use ticket.
+That endpoint answers only callers on the machine itself (loopback), so the browser, the screens and the API must be on
+one machine. The PDF goes to Meta only after it has been made and checked.
+
+### 5.2 Software
+
+| Item | Version | Install (from `backend/`, in the project's virtual environment) |
+|---|---|---|
+| Python | 3.12 (the project's) | already present |
+| `playwright` | **1.66.1** (pinned in `backend/requirements.txt`) | `pip install -r requirements.txt` (installs only what is missing; `httpx` 0.28.1, used for Meta, is already there) |
+| Chromium headless shell | the build that Playwright 1.66.1 downloads (about 140 MB) | `python -m playwright install --only-shell chromium` |
+| OS packages | macOS and Windows: none. Linux: Chromium's system libraries | Linux only: `python -m playwright install --with-deps --only-shell chromium` (as CI does; needs administrator rights) |
+
+- Both are needed, and nothing reaches Meta without them. Package present but no browser: a send fails at the PDF
+  step with "The PDF printer (Chromium) is not installed on this computer". No package at all: it fails at the PDF
+  step with the general "Could not prepare the PDF." after three automatic tries (a clearer message is proposed with
+  the PDF check).
+- Install the browser as the **same operating-system user that runs the API**: Playwright keeps it in that user's cache
+  folder (macOS `~/Library/Caches/ms-playwright`, Windows `%LOCALAPPDATA%\ms-playwright`, Linux `~/.cache/ms-playwright`).
+- Upgrading `playwright` later means running the browser install again.
+- No npm package is needed: the render page is part of the existing frontend.
+
+### 5.3 Environment variables
+
+Read once when the API starts, from the process environment first, then from `backend/.env` if that file exists
+(`.env` is git-ignored; it is not required). All names and their effects: [WHATSAPP_MODULE.md §5](WHATSAPP_MODULE.md).
+
+| Variable | Needed for | Secret | If missing |
+|---|---|---|---|
+| `WHATSAPP_ACCESS_TOKEN` | sending, Test connection | **yes** | sending cannot be switched on |
+| `WHATSAPP_PHONE_NUMBER_ID` | sending, Test connection | no | same |
+| `WHATSAPP_BUSINESS_ACCOUNT_ID` | Test connection (template check) | no | same |
+| `WHATSAPP_GRAPH_API_VERSION` | every call to Meta (e.g. the `v2x.0` in API Setup's sample) | no | same |
+| `WHATSAPP_TEMPLATE_NAME` | sending (`invoice_pdf`) | no | same |
+| `WHATSAPP_TEMPLATE_LANGUAGE` | sending (the code shown as approved, e.g. `en`) | no | same |
+| `WHATSAPP_RENDER_BASE_URL` | the PDF (§5.4) | no | same; a wrong value fails each send at the PDF step |
+| `WHATSAPP_APP_SECRET`, `WHATSAPP_WEBHOOK_VERIFY_TOKEN` | delivery status only (§4) | **yes** | delivery status cannot be switched on; the webhook answers 404 |
+| `WHATSAPP_PDF_RETENTION_DAYS` | clean-up (default 90) | no | 90 |
+| `WHATSAPP_WORKER_ENABLED` | the send worker (default `true`) | no | leave unset: `false` stops all sending |
+| `WHATSAPP_GRAPH_BASE_URL` | Meta's address | no | leave unset (`https://graph.facebook.com`) |
+| `STORAGE_DIR` | where PDFs are kept (§5.6) | no | `storage`, relative to the folder the API is started in (`backend/storage`) |
+
+If values are kept in `backend/.env`, start the API from `backend/` (the file is looked up in the current folder).
+
+### 5.4 `WHATSAPP_RENDER_BASE_URL`
+
+**On the shop machine: `http://127.0.0.1:5173`.** It is the Vite server on the same machine, which serves
+`/render/invoice` and forwards `/api` to the API, so the API sees a local caller.
+
+- Use `127.0.0.1`, not `localhost`: the Vite server listens on IPv4 `127.0.0.1` only.
+- No path and no trailing `/api`. The frontend's `VITE_API_BASE_URL` must stay unset: the headless browser blocks every
+  request outside this one address.
+- Never a public or LAN address. If the screens are ever served differently (built files behind a web server), the value
+  is that server's address **on the API's own machine**, and that server must serve the screens (including
+  `/render/invoice`) and forward `/api` to the API from the same machine.
+- The frontend must be running whenever invoices are sent: without it, every send fails at the PDF step.
+
+### 5.5 Network
+
+- Outbound HTTPS (port 443) from the API machine to `graph.facebook.com`.
+- Local only: `127.0.0.1:5173` (screens) and `127.0.0.1:8000` (API). Nothing needs to be reachable from outside.
+- Inbound, only for delivery status (later, §4): a public HTTPS address forwarding **only** `/api/whatsapp/webhook` to
+  `127.0.0.1:8000`. Never forward the Vite server or any other path.
+
+### 5.6 PDF storage
+
+- Files: `<STORAGE_DIR>/whatsapp/<bill id>/<random>.pdf`, written once (temporary file, then rename). At most 5 MB each.
+- Must be on a persistent, local disk, writable by the API's user, kept across restarts and code updates (it is
+  git-ignored, so `git pull` does not touch it). It is private: never serve it as static files.
+- Kept for `WHATSAPP_PDF_RETENTION_DAYS` (90). The API deletes expired files itself, once a day while it runs; no
+  scheduled task is needed. The database rows stay.
+- It is **not** in the database backup (the backup procedure copies `silvix.db` only). If the shop must be able to show
+  the exact copy a customer was sent, back up this folder as well. What a lost or unreadable file means:
+  - **The bill is unaffected.** Sales, Print and every figure come from the database, not from these files.
+  - **The exact copy sent is gone.** WhatsApp History → the sent PDF answers 410 with "This PDF was kept 90 days and
+    has been deleted. Print the bill to get the invoice." (the same text as a normal expiry, though the file was
+    lost early). The row stays, with its revision, date, page count, size and SHA-256, so what was sent is recorded
+    but cannot be produced again. Print shows the bill as it is now, with today's print settings (or, for a bill in
+    the GST register, its saved copy), which may differ from what was sent (a later edit or a changed layout).
+  - **Send again, Retry and Change number** do not reuse the lost file. The next attempt prepares a **new PDF
+    revision** from the bill and the print settings as they are then, and uploads it again. The customer gets a
+    newly made copy, not the one sent earlier.
+  - **An attempt already queued** whose file disappears before its upload fails at the upload step with "The
+    prepared PDF is no longer stored. Send the invoice again." Nothing reaches the customer; the employee sends again.
+    If the PDF was already uploaded to Meta (Meta keeps an upload about 30 days), that upload is still used and the
+    send goes ahead.
+- Chromium also needs the operating system's normal temporary folder.
+
+### 5.7 Restart
+
+- After setting or changing any value in §5.3: **stop and start the API**. `--reload` watches code files, not `.env`.
+  The frontend needs no restart.
+- After installing Playwright or the browser: restart the API as well (recommended).
+- Switching sending or delivery status on and off is done in Settings and needs no restart.
+
+### 5.8 Deployment verification checklist (sends nothing)
+
+1. `python -m pip show playwright` in `backend/` shows `Version: 1.66.1`.
+2. `python -m playwright install --only-shell chromium` ends without an error (it downloads only what is missing).
+3. The API and the frontend are running; `http://127.0.0.1:5173` opens the ERP on that machine.
+4. Settings → WhatsApp Integration: every required value shows as set; secrets show only "set".
+5. **Test connection**: Business number and Template both OK. This checks Meta, not the PDF printer.
+6. The webhook address answers 404 while delivery status is off.
+7. The PDF printer is checked by the first send of phase 8 (a test bill to the owner's own phone, with approval): a
+   printer problem fails that attempt at the PDF step, before anything is uploaded to Meta. A no-send PDF check in
+   Settings is proposed (not yet built).
+8. `<STORAGE_DIR>/whatsapp/` exists after that first PDF, and the History screen downloads the sent PDF.
