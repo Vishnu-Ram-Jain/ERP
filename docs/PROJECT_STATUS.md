@@ -1,5 +1,11 @@
 # Project Status
 
+**2026-12-26**: **GST module, Phase 1B in development** (ERP-DEV-080; owner: "Final Design Approval and Start Changes"): three
+batches, each on its own branch on top of the one before, merged only together with the owner's approval. Batch 1,
+`feature/gst-documents` (migration `d6e3b9f2a5c1`): the saved tax invoice, revisions, Credit and Debit Notes, added invoices,
+Purchase Vouchers, exact reprints, place of supply, month lock, daily cash limit. **Nothing happens until a start date is
+set, and none is set.** Scratch databases only. [GST_MODULE.md §6](GST_MODULE.md).
+
 **2026-12-26**: **GST module, Phase 1A built and merged into the integration branch** (PR #68, owner's approval the same day) (ERP-DEV-080; owner: final scope confirmation, "Start Phase 1A changes") on
 `feature/gst-foundation` from the integration branch `895e6e7`, and built the same day after the owner approved the database
 design: Settings → GST (registration, codes and rates, tax rates, missing details), category HSN codes, customer and dealer GST
@@ -153,7 +159,7 @@ Every open, deferred or recently closed tracked item. Anything open here needs t
 | ERP-DEV-056 | Parallel backend tests (`pytest-xdist`, [TESTING_AND_QA §12](TESTING_AND_QA.md)) | **Deferred** (owner 2026-12-12) | Revisit when test time is a real bottleneck; new dependency needs approval |
 | ERP-DEV-059–064 | Code quality, architecture, security and performance optimisation | **Done** (PR #23, released PR #24) | — |
 | ERP-DEV-077 | Own-product reacquisition cost and profitability reporting | **Deferred** (owner 2026-12-12) | A taken-back piece keeps its Purchase Value; markup method unchanged |
-| ERP-DEV-080 | **GST module** (includes ERP-DEV-050 and ERP-DEV-096) | **Phase 1A merged into the integration branch** (PR #68, 2026-12-26); its release waits for the confirmations in GST_PHASE_1A §7. 1B, 2 and Job Work each need their own approval | [GST_MODULE.md](GST_MODULE.md); Phase 1A design: [proposals/GST_PHASE_1A.md](proposals/GST_PHASE_1A.md) |
+| ERP-DEV-080 | **GST module** (includes ERP-DEV-050 and ERP-DEV-096) | **Phase 1A merged into the integration branch** (PR #68, 2026-12-26); its release waits for the confirmations in GST_PHASE_1A §7. **1B in development** (2026-12-26, three batches; merge needs approval). 2 and Job Work each need their own approval | [GST_MODULE.md](GST_MODULE.md); Phase 1A design: [proposals/GST_PHASE_1A.md](proposals/GST_PHASE_1A.md) |
 | ERP-DEV-081 | Business dates use the shop's date (`business_today`), not the machine's | **Done** (PR #23) | Review and fixes recorded in DECISION_LOG 2026-12-13 |
 | ERP-DEV-082 | Dashboard Expected MC Markup needs `sale:view_cost` as well as `inventory:read` | **Done** (PR #23) | Backend sends `markup: null` without it; the card is hidden |
 | ERP-DEV-083 | Full reset of the owner's database (was §4 item 3, approved 2026-12-01) | **Withdrawn permanently** (owner 2026-12-13) | `backend/silvix.db` holds live shop records; see CLAUDE.md §6–§7 |

@@ -258,6 +258,13 @@ Customer balance: −77.80 before; after, +226.90 (refund the 200) or +426.90 (k
   opens a saved bill with `?whatsapp=1` (the send dialog, when it can be sent). Nothing else in Sales changes; the
   invoice PDF is the same `InvoiceSheet` ([WHATSAPP_MODULE.md](WHATSAPP_MODULE.md) §9–§10c).
 
+## 6.1 Tax documents (GST Phase 1B)
+
+Before the GST register starts a bill prints as above. From its start date every bill also has its saved **tax invoice**: Print,
+WhatsApp and the reprint show that copy, and **Tax documents** on the bill page lists every invoice, revision, Credit Note,
+Debit Note and Purchase Voucher. Edit and Cancel first show what they will issue. A bill date in an earlier month is refused.
+The tax type is filled in from the place of supply; another one needs a reason. Rules: [GST_MODULE](GST_MODULE.md) §6.
+
 ## 7. Endpoints
 
 | Method | Path | Permission |
@@ -269,6 +276,8 @@ Customer balance: −77.80 before; after, +226.90 (refund the 200) or +426.90 (k
 | GET | `/sales/{id}`, `/sales/{id}/invoice` | `sale:read` or `sale:create` |
 | GET / POST | `/sales/{id}/cancel-preview`, `/sales/{id}/cancel` | `sale:cancel` |
 | POST | `/sales/{id}/edit-preview`, `/sales/{id}/edit` (Idempotency-Key) | `sale:edit` |
+| GET | `/sales/{id}/documents` (tax documents); `/sales/{id}/invoice?statement=true` (Bill Statement) | as the bill |
+| POST | `/sales/{id}/correct-preview`, `/sales/{id}/correct` (Idempotency-Key) | `gst:correct` |
 | GET | `/sales/items` (Sold Items; filters, summary over all matching items) | `sale:read` |
 | GET | `/sales?pending=true&due_from=&due_to=&overdue=` (Pending Payments) | `sale:read` |
 | POST | `/sales/{id}/collect` (Idempotency-Key) | `sale:collect` |

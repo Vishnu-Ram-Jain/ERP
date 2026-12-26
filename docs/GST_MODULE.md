@@ -20,7 +20,7 @@ the screen shows it to the accountant.
 |---|---|---|
 | **1A Foundation** | Registration settings; HSN / SAC and dated rates; customer and dealer GST details; purchase tax saved on the purchase; markers for imported records; cancelled-invoice print fix; documents corrected | **Built and merged into the integration branch 2026-12-26 (PR #68). Not released: five statutory confirmations come first** ([design](proposals/GST_PHASE_1A.md), §7) |
 | **Zinger import** (planned January 2027) | The old ERP's data (§5) | Own approval |
-| **1B Documents and returns** | Credit / debit notes, fresh invoices, old silver purchase vouchers, dealer metal tax invoices, self-invoices, exact reprints; periods; registers; GSTR-1, provisional GSTR-3B; Accountant role; gifts register | Own detailed design approval |
+| **1B Documents and returns** | Credit / debit notes, fresh invoices, old silver purchase vouchers, dealer metal tax invoices, self-invoices, exact reprints; periods; registers; GSTR-1, provisional GSTR-3B; Accountant role; gifts register | [Design](proposals/GST_PHASE_1B.md) approved 2026-12-26, "Start changes". Built in three batches (§6), pull requests open; **merge, release and start date each wait for the owner** |
 | **2 Input tax credit** | Credit on purchases and expenses, GSTR-2B upload, GST on purchase returns, the complete liability | Own design approval |
 | **Job Work** | Silver sent to smiths: challans, returns, scrap, making charge | Deferred; setting starts Off |
 
@@ -76,3 +76,36 @@ dated setting; the ledger entries come to the owner before 1B is built. Dealer c
    issue the proper note.
 7. To settle in the import's own design: an ERP sale line needs a stock item and a bill number of at most 20 characters, so how old
    bills are stored (full bills, or a register of old invoices) is a decision of that project.
+
+## 6. Phase 1B as built
+
+Rules, worked examples and the statutory list: [GST_PHASE_1B.md](proposals/GST_PHASE_1B.md). **Nothing below happens before the
+register's start date** (Settings → GST → Register and options), which is not set.
+
+### 6.1 Batch 1: tax documents of a bill (migration `d6e3b9f2a5c1`)
+
+| Part | Where |
+|---|---|
+| Difference between a bill and its documents, as pure functions | `gst/notes.py` |
+| Issue, revise, cancel, link, number; saved snapshot and its images | `gst/documents.py` |
+| What a bill change issues; tax type, address and cash checks | `gst/sale_documents.py`, `gst/supply.py`, `sales/correct.py` |
+| Months: a month is locked (`gst_periods` row) before a document is written into it | `gst/periods.py` |
+| Dated options; list, print, address added later, "Sent" tick | `gst/options.py`, `gst/document_views.py` |
+| Triggers: an issued document, its lines and links never change or go | `gst/triggers.py` |
+
+- **One code path.** The preview in Edit and Cancel runs the same function as the save, so the amounts shown are the amounts issued.
+- **Lock order**: ... branch → dealer / customer → Shop Metal Stock → **GST month → number series**.
+- **Prints** come from the saved copy, with the logo, heading and watermark of that day. Only a cancellation, a later revision or
+  an address added later is shown on top. The WhatsApp PDF uses the same copy. The **Bill Statement** is the bill as it is now.
+- **`gst:correct`** (Admin): tax type, buyer's GSTIN or name, HSN code. Another customer is not a correction: cancel and rebill.
+
+### 6.2 Choices made while building
+
+1. The month table and its lock came in migration 1, not 3, so a month can never close under a document being written.
+2. One bill change can give at most one document of each kind, and a repeated request none. Only when part of a bill is past
+   30 November of the next financial year are there two Credit Notes: one with GST effect, one without.
+3. Paisa: a bill's GST is worked out on the whole bill, a note's on its own lines. A difference of up to ₹1.00 is settled
+   inside the notes and never stops a bill. The documents of a bill always add up to the bill, to the paisa.
+4. The ₹50,000 address rule stops a **new** consumer bill only. An edit that crosses it is saved.
+5. Items with different GST rates on one bill are refused with "make a separate bill". A code missing in the rate list is not refused.
+6. The daily cash limit follows its own option and date, not the register's.
