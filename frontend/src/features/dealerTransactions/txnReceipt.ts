@@ -12,7 +12,7 @@ interface VoucherTxn {
   status: string; remark: string; cancel_reason: string; cancelled_at: string | null; version: number;
   current: {
     conversion_rate: string | null;
-    allocations: { ref: string; value_by_money: string; value_by_metal: string; metal_by_metal: string; metal_by_money: string; conversion_rate: string | null }[];
+    allocations: { ref: string; value_by_money: string; value_by_metal: string; value_by_gst?: string; metal_by_metal: string; metal_by_money: string; conversion_rate: string | null }[];
     payments: { mode: string; amount: string; reference: string }[];
     metals: { gross_wt: string; purity_pct: string; pure_wt: string }[];
   };
@@ -27,8 +27,8 @@ export interface DealerVoucher {
   moneyTotal: string;
   metals: { gross: string; purity: string; pure: string }[];
   metalPure: string;
-  rows: { ref: string; valueByMoney: string; valueByMetal: string; metalByMetal: string; metalByMoney: string; rate: string | null }[];
-  totals: { valueByMoney: string; valueByMetal: string; metalByMetal: string; metalByMoney: string; value: string; metal: string };
+  rows: { ref: string; valueByMoney: string; valueByMetal: string; valueByGst: string; metalByMetal: string; metalByMoney: string; rate: string | null }[];
+  totals: { valueByMoney: string; valueByMetal: string; valueByGst: string; metalByMetal: string; metalByMoney: string; value: string; metal: string };
   conversion: boolean;                 // any value settled with metal or metal settled with money
   rate: string | null;
   remark: string;
@@ -45,8 +45,9 @@ export function dealerVoucher(t: VoucherTxn): DealerVoucher {
   const a = v.allocations;
   const totals = {
     valueByMoney: m2(sum(a, (x) => n(x.value_by_money))), valueByMetal: m2(sum(a, (x) => n(x.value_by_metal))),
+    valueByGst: m2(sum(a, (x) => n(x.value_by_gst))),               // GST of the silver (GST Phase 1B)
     metalByMetal: w3(sum(a, (x) => n(x.metal_by_metal))), metalByMoney: w3(sum(a, (x) => n(x.metal_by_money))),
-    value: m2(sum(a, (x) => n(x.value_by_money) + n(x.value_by_metal))), metal: w3(sum(a, (x) => n(x.metal_by_metal) + n(x.metal_by_money))),
+    value: m2(sum(a, (x) => n(x.value_by_money) + n(x.value_by_metal) + n(x.value_by_gst))), metal: w3(sum(a, (x) => n(x.metal_by_metal) + n(x.metal_by_money))),
   };
   return {
     title: t.direction === "pay" ? "Payment Voucher" : "Receipt", pay: t.direction === "pay",
@@ -56,7 +57,7 @@ export function dealerVoucher(t: VoucherTxn): DealerVoucher {
     metals: v.metals.map((x) => ({ gross: w3(n(x.gross_wt)), purity: n(x.purity_pct).toFixed(2), pure: w3(n(x.pure_wt)) })),
     metalPure: w3(sum(v.metals, (x) => n(x.pure_wt))),
     rows: a.map((x) => ({
-      ref: x.ref, valueByMoney: m2(n(x.value_by_money)), valueByMetal: m2(n(x.value_by_metal)),
+      ref: x.ref, valueByMoney: m2(n(x.value_by_money)), valueByMetal: m2(n(x.value_by_metal)), valueByGst: m2(n(x.value_by_gst)),
       metalByMetal: w3(n(x.metal_by_metal)), metalByMoney: w3(n(x.metal_by_money)), rate: x.conversion_rate ?? null,
     })),
     totals,

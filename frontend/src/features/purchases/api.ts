@@ -179,6 +179,9 @@ export interface PurchaseDetail extends Purchase {
   gst_warning: string;
   /** No rate was kept: an amendment must choose the tax again. */
   tax_choice_needed: boolean;
+  /** GST Phase 1B: the shop pays the GST itself, and the setting "silver as two sales" kept at posting. */
+  reverse_charge: boolean;
+  metal_two_supply: boolean | null;
   /** Why an imported purchase cannot be amended or cancelled. */
   import_blocked: string;
   metal_value: string;

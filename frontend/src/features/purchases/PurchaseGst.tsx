@@ -1,12 +1,21 @@
 import { Alert, Descriptions, Typography } from "antd";
 import { REG_TYPE_LABEL } from "@/core/gstin";
-import { useGstStates } from "@/features/gst/api";
+import { useQuery } from "@tanstack/react-query";
+import { api } from "@/core/api";
+import { DocumentsCard } from "@/features/gst/DocumentsCard";
+import { useGstStates, type TaxDocument } from "@/features/gst/api";
 import type { PurchaseDetail } from "./api";
 
 const SOURCE: Record<string, string> = {
   saved: "Saved when the purchase was posted", amended: "Changed by an amendment (the first figures are in the Change History)",
   imported: "As imported from the old system", derived: "Worked out during import",
 };
+
+/** The Self-Invoice of a reverse charge purchase, with its revisions (GST Phase 1B). */
+export function PurchaseDocuments({ id }: { id: number }) {
+  const { data } = useQuery({ queryKey: ["gst", "purchase-documents", id], queryFn: async () => (await api.get<TaxDocument[]>(`/purchases/${id}/documents`)).data });
+  return <DocumentsCard documents={data ?? []} />;
+}
 
 /** The GST a purchase keeps for itself, and what is still missing (GST Phase 1A). ``choose``: this amendment must choose
  *  the tax again. */

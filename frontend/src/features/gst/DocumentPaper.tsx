@@ -49,6 +49,7 @@ export function DocumentPaper({ paper: p, settings, mode, images = {}, status, c
             {registered && <div style={{ fontSize: "8pt", maxWidth: "78mm", marginLeft: "auto" }}><b>{registered.name}</b>, {registered.address}</div>}
             {p.originals.map((o, i) => <div key={i}>{RELATION[o.relation] ?? "Against"}: <b>{o.no}</b>{o.date ? ` dated ${ddmmyyyy(o.date)}` : ""}</div>)}
             {p.source_ref && !p.originals.some((o) => o.no === p.source_ref) && <div>{voucher ? "Bill" : "Reference"}: <b>{p.source_ref}</b></div>}
+            {p.supplier_invoice_no && <div>Supplier's bill: <b>{p.supplier_invoice_no}</b>{p.supplier_invoice_date ? ` dated ${ddmmyyyy(p.supplier_invoice_date)}` : ""}</div>}
             {status === "cancelled" && <div style={{ color: "#b91c1c", fontWeight: 700 }}>CANCELLED{cancelledOn ? ` ${dayjs(cancelledOn).format("DD-MM-YYYY")}` : ""}</div>}
           </div>
         </div>
@@ -77,6 +78,7 @@ export function DocumentPaper({ paper: p, settings, mode, images = {}, status, c
             <div style={{ flex: 1, minWidth: 0, fontSize: "9pt" }}>
               <div style={{ fontWeight: 700 }}>({amountInWords(paise(p.total))})</div>
               {p.reason && <div style={{ marginTop: "2mm" }}><b>Reason:</b> {p.reason}</div>}
+              {p.settles && p.settles.length > 0 && <div style={{ marginTop: "2mm" }}><b>Given in settlement of:</b> {p.settles.join(", ")}</div>}
               {p.note && <div style={{ marginTop: "2mm" }}>{p.note}</div>}
               {p.reverse_charge && <div style={{ marginTop: "2mm" }}><b>Tax payable on reverse charge: Yes</b></div>}
               {!p.gst_effective && <div style={{ marginTop: "2mm" }}><b>Issued after the last date for a GST credit note: the GST already paid does not change.</b></div>}

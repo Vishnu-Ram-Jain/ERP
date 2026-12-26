@@ -559,12 +559,13 @@ export function ProfitLossPage() {
               {line("Less: discounts", `− ${fmtMoney(d.discount)}`, { indent: true })}
               {line(`Net sales, excluding GST (${d.bills} bills)`, fmtMoney(d.net_sales), { bold: true })}
               {line("GST collected (not income)", fmtMoney(d.gst), { indent: true, muted: true })}
-              {!d.is_complete && line(`Less: bills with unknown / unreliable cost (${d.incomplete_bills})`, `− ${fmtMoney(d.incomplete_net_sales)}`, { indent: true })}
+              {d.incomplete_bills > 0 && line(`Less: bills with unknown / unreliable cost (${d.incomplete_bills})`, `− ${fmtMoney(d.incomplete_net_sales)}`, { indent: true })}
               {line(`Net sales with known cost (${d.known_bills} bills)`, fmtMoney(d.known_net_sales))}
               {line("Cost of items sold (recorded Purchase Value)", `− ${fmtMoney(d.known_cost)}`, { indent: true })}
               {line(<>Gross profit{d.gross_margin_pct !== null ? ` (${d.gross_margin_pct} %)` : ""}</>, fmtMoney(d.gross_profit), { bold: true })}
               {line("Operating expenses", `− ${fmtMoney(d.expenses)}`)}
               {d.expenses_by_category.map((e) => line(e.category, fmtMoney(e.amount), { indent: true, muted: true, key: e.category }))}
+              {(Number(d.gifts_given) !== 0 || d.gifts_unknown.length > 0) && line("Gifts given (silver pieces from stock, at Purchase Value)", `− ${fmtMoney(d.gifts_given)}`)}
               {Number(d.scheme_costs) !== 0 && <>
                 {line("Savings scheme costs", `− ${fmtMoney(d.scheme_costs)}`)}
                 {line("Benefits (bonus and offer at closure)", fmtMoney(d.scheme_benefits), { indent: true, muted: true })}
@@ -597,6 +598,7 @@ export function ProfitLossPage() {
               { title: "Gross profit", align: "right", render: (_, m) => fmtMoney(m.gross_profit) },
               { title: "GP %", align: "right", render: (_, m) => pct(m.gross_margin_pct) },
               { title: "Expenses", align: "right", render: (_, m) => fmtMoney(m.expenses) },
+              { title: "Gifts given", align: "right", render: (_, m) => fmtMoney(m.gifts_given) },
               { title: "Scheme costs", align: "right", render: (_, m) => fmtMoney(m.scheme_costs) },
               { title: "Net profit", align: "right", render: (_, m) => <b>{fmtMoney(m.net_profit)}</b> },
               { title: "Margin %", align: "right", render: (_, m) => pct(m.operating_margin_pct) },
@@ -605,6 +607,7 @@ export function ProfitLossPage() {
               { key: "ns", title: "Net sales", kind: "money", value: (m) => m.net_sales }, { key: "ks", title: "Known-cost sales", kind: "money", value: (m) => m.known_net_sales },
               { key: "c", title: "Cost", kind: "money", value: (m) => m.known_cost }, { key: "gp", title: "Gross profit", kind: "money", value: (m) => m.gross_profit },
               { key: "gm", title: "GP %", kind: "number", value: (m) => m.gross_margin_pct }, { key: "e", title: "Expenses", kind: "money", value: (m) => m.expenses },
+              { key: "g", title: "Gifts given", kind: "money", value: (m) => m.gifts_given },
               { key: "sc", title: "Scheme costs", kind: "money", value: (m) => m.scheme_costs },
               { key: "np", title: "Net profit", kind: "money", value: (m) => m.net_profit }, { key: "om", title: "Margin %", kind: "number", value: (m) => m.operating_margin_pct },
               { key: "ib", title: "Bills left out", kind: "int", value: (m) => m.incomplete_bills }]} />

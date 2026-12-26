@@ -275,6 +275,14 @@ export const TAX_BASES = ["Whole Purchase", "Other Charges Only"] as const;
 export const TAX_TYPES = ["IGST", "CGST + SGST"] as const;
 /** Only Tax master rows of this purpose may be used as purchase tax. */
 export const TAX_PURPOSE = "Purchase";
+/** GST Phase 1B (backend gst/self_invoice.problems): while silver settlement counts as two sales, a purchase that settles
+ *  grams is taxed on its full value. ``two``: the setting on the purchase, or today's for one not posted yet. */
+export const basisIsWhole = (two: boolean | null | undefined, adjustType: string) => Boolean(two && SETTLEMENT[adjustType]?.[0]);
+export function gstBasisProblems(two: boolean | null | undefined, adjustType: string, basis: string): string[] {
+  return basisIsWhole(two, adjustType) && basis === "Other Charges Only"
+    ? ["Tax Basis must be Tax on Whole Purchase: silver settlement counts as two sales, so the dealer's invoice has GST on the full value."] : [];
+}
+
 /** The Tax master component (tax_type) each selected row must be, per Tax Type. */
 export const TAX_COMPONENTS: Readonly<Record<string, readonly [string, string | null]>> = {
   IGST: ["IGST", null],

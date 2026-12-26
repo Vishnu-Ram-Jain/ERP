@@ -22,7 +22,8 @@ import {
 } from "./api";
 import { confirmCancelPurchase } from "./cancelPurchase";
 import { moneyInput as m, roundMoney as R } from "@/core/money";
-import { PurchaseGst } from "./PurchaseGst";
+import { PurchaseDocuments, PurchaseGst } from "./PurchaseGst";
+import { useRegisterState } from "@/features/gst/api";
 import { PurchaseHistoryDrawer } from "./PurchaseHistoryDrawer";
 import { failedDialogMessage, showFailed } from "@/components/failedDialogState";
 // Txn Adjust Type options (withdrawn types: a purchase that holds one keeps it), the Cash
@@ -31,7 +32,7 @@ import { failedDialogMessage, showFailed } from "@/components/failedDialogState"
 import {
   ADJUST_BY_TXN, PURE_WT_CHARGES_AS_WT, TAX_BASES, TAX_COMPONENTS, TAX_TYPES, adjustTypeOptions, crDr,
   SUBCATEGORY_MASTER, creditDateFor, creditDaysFor, creditFields, isAdjustTypeAllowed, keepSubcategory, lineClassificationProblems, matchingSgst,
-  keptTaxRates, lineHsnCodes, mismatchedSubcategory, missingLineFields, purchaseTaxOptions,
+  basisIsWhole, gstBasisProblems, keptTaxRates, lineHsnCodes, mismatchedSubcategory, missingLineFields, purchaseTaxOptions,
   roundWeight, roundWeightHalfEven, commonRatePerGram, ratePerGramProblems, roundOffProblems, settle, settlementProblems, subcategoriesFor, taxComplete, taxRowProblems,
   CASH_AND_CARRY, CREDIT_PAYMENT_MODE_NOTE, PAYMENT_MODES, PAYMENT_REFERENCE_MAX, availableModes, defaultPaymentAmount,
   initialPayments, paymentBalance, paymentEntryProblems, paymentProblems, paymentSummary, paymentsApply, paymentsPayload,
@@ -219,6 +220,10 @@ export function PurchaseFormPage() {
   // calculates with the rates saved on it.
   const [supplierDate, setSupplierDate] = useState<dayjs.Dayjs | null>(null);
   const [refreshSupplier, setRefreshSupplier] = useState(false);
+  // GST Phase 1B: the shop pays the GST itself; silver settlement as two sales decides the tax basis.
+  const [reverseCharge, setReverseCharge] = useState(false);
+  const register = useRegisterState(txnDate.format("YYYY-MM-DD")).data;
+  const twoSupply = existing && existing.status !== "draft" ? existing.metal_two_supply : register?.active ? register.metal_two_supply : null;
   const [taxConfirmed, setTaxConfirmed] = useState(false);     // historical purchase: the shown tax is right
   const taxDay = (supplierDate ?? txnDate).format("YYYY-MM-DD");
   const kept = useMemo(() => keptTaxRates(existing, { basis: taxBasis, type: taxType, mainId: taxDetailId, sgstId: taxSgstId }),
@@ -255,6 +260,7 @@ export function PurchaseFormPage() {
     setHallmarkCharge(n(existing.hallmark_charge)); setHmTaxPct(n(existing.hm_tax_pct));
     setCurrentRate(n(existing.current_rate)); setTaxDetailId(existing.tax_detail_id);
     setTaxBasis(existing.tax_basis ?? ""); setTaxType(existing.tax_type ?? ""); setTaxSgstId(existing.tax_detail_sgst_id ?? null);
+    setReverseCharge(existing.reverse_charge);
     setSupplierDate(existing.supplier_invoice_date ? dayjs(existing.supplier_invoice_date) : null);
     setRoundOff(n(existing.round_off)); setTcs(n(existing.tcs_collected));
     setRemark(existing.remark);
@@ -387,13 +393,13 @@ export function PurchaseFormPage() {
       pcs, g, net, pure, mcAmt: R(mcAmt), pr: R(pr), stone: R(stone), misc: R(misc), bill, hmTaxValue, hmTaxWithCharge,
       headerTax, totalWithTax, tdsAmt, payAmt: R(totalWithTax - tdsAmt),
       s, problems: [...stoneRows, ...taxRowProblems(taxType, mainTaxRow, sgstTaxRow, taxDay, kept != null),
-        ...(legacy ? [] : ratePerGramProblems(sLines)),
+        ...(legacy ? [] : ratePerGramProblems(sLines)), ...(legacy ? [] : gstBasisProblems(twoSupply, txnAdjustType, taxBasis)),
         ...settlementProblems(txnAdjustType, sLines, s, tax, totals),
         ...(legacy ? [] : roundOffProblems(s.hasMonetary ? m(roundOff) : 0, heldRoundOff, s))],
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rows, taxRate, taxes, billValueBy, currentRate, hallmarkCharge, hmTaxPct, taxDetailId, taxSgstId, taxBasis, taxType,
-    txnAdjustType, tcs, roundOff, tdsApplicable, tdsSlab, legacy, heldRoundOff, kept, taxDay]);
+    txnAdjustType, tcs, roundOff, tdsApplicable, tdsSlab, legacy, heldRoundOff, kept, taxDay, twoSupply]);
   const roundOffOn = legacy || calc.s.hasMonetary;
   // What this purchase settles and adds to the dealer's outstanding balance.
   const currValue = legacy ? n(existing?.cr_dr.curr_txn_value) : calc.s.netPayable;
@@ -476,7 +482,7 @@ export function PurchaseFormPage() {
       // purchase-level tax and send Round Off only with a monetary settlement.
       ...(legacy ? {} : {
         tax_basis: taxBasis, tax_type: taxType, tax_detail_id: taxDetailId,
-        tax_detail_sgst_id: taxType === "CGST + SGST" ? taxSgstId : null,
+        tax_detail_sgst_id: taxType === "CGST + SGST" ? taxSgstId : null, reverse_charge: reverseCharge,
       }),
       round_off: String(roundOffOn ? roundOff : 0), tcs_collected: String(tcs),
       // Cash and Carry: the payments (its Payment Mode is derived from them by the server).
@@ -915,6 +921,12 @@ export function PurchaseFormPage() {
               Take the dealer's present GSTIN, State and registration type into this purchase
             </Checkbox>
           )}
+          {!legacy && (register?.reverse_charge || reverseCharge) && (
+            <Checkbox checked={reverseCharge} disabled={readOnly} style={{ marginBottom: 8 }} onChange={(e) => {
+              setReverseCharge(e.target.checked);
+              if (e.target.checked) { setTaxBasis(""); setTaxType(""); setTaxDetailId(null); setTaxSgstId(null); }
+            }}>Reverse charge: the dealer charges no GST and the shop pays it. Posting makes a Self-Invoice.</Checkbox>
+          )}
           <Row gutter={[14, 12]}>
             {legacy ? (<>
               <Col xs={12} md={5}><L>Tax Details</L><Select disabled style={{ width: "100%" }} value={taxDetailId ?? undefined} options={(taxes ?? []).map((t) => ({ value: t.id, label: t.label }))} /></Col>
@@ -923,13 +935,13 @@ export function PurchaseFormPage() {
             </>) : (<>
               <Col xs={12} md={5}>
                 <L>Tax Basis</L>
-                <Select allowClear placeholder="No tax" style={{ width: "100%" }} value={taxBasis || undefined}
+                <Select allowClear placeholder="No tax" disabled={readOnly || reverseCharge} style={{ width: "100%" }} value={taxBasis || undefined}
                   onChange={(v) => setTaxBasis(v ?? "")}
-                  options={TAX_BASES.map((b) => ({ value: b, label: b === "Whole Purchase" ? "Tax on Whole Purchase" : "Tax Only on Other Charges" }))} />
+                  options={TAX_BASES.filter((b) => b === "Whole Purchase" || b === taxBasis || !basisIsWhole(twoSupply, txnAdjustType)).map((b) => ({ value: b, label: b === "Whole Purchase" ? "Tax on Whole Purchase" : "Tax Only on Other Charges" }))} />
               </Col>
               <Col xs={12} md={4}>
                 <L>Tax Type</L>
-                <Select allowClear placeholder="Select" style={{ width: "100%" }} value={taxType || undefined}
+                <Select allowClear placeholder="Select" disabled={readOnly || reverseCharge} style={{ width: "100%" }} value={taxType || undefined}
                   onChange={(v) => { setTaxType(v ?? ""); setTaxDetailId(null); setTaxSgstId(null); }}
                   options={TAX_TYPES.map((t) => ({ value: t, label: t }))} />
               </Col>
@@ -1113,6 +1125,7 @@ export function PurchaseFormPage() {
         <BackButton fallback="/dealers-purchase" icon={null}>{mode === "view" ? "Back" : "Cancel"}</BackButton>
       </Space>
 
+      {existing && existing.status !== "draft" && existing.reverse_charge && <PurchaseDocuments id={existing.id} />}
       <PurchaseHistoryDrawer purchaseId={pid} receiptNo={existing?.receipt_no} open={historyOpen} onClose={() => setHistoryOpen(false)} />
     </div>
   );

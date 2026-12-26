@@ -16,6 +16,7 @@ import { MONEY_MODES } from "@/features/sales/saleRules";
 import { fmtDate, fmtMoney } from "@/features/sales/SalesListPage";
 import { useChit, useChitWrite, useClosurePreview, usePaymentVersions, useSchemeRate, type ChitDetail, type Disbursement, type SchemePayment } from "./api";
 import { ChitStatus, COLLECTION_TYPES, CREDIBILITY, ENROLMENT_TYPES } from "./ChitsPages";
+import { GiftForm } from "./GiftForm";
 import { addRupees, closureInr, ENTRY_KIND_LABEL, gramsFor, instalmentsAmount, paymentProblems, type EntryKind } from "./schemeRules";
 import { bonusText } from "./SchemeTypesPage";
 
@@ -151,27 +152,8 @@ function VersionsModal({ payment, onClose }: { payment: SchemePayment; onClose: 
 }
 
 function GiftModal({ chit, onClose }: { chit: ChitDetail; onClose: () => void }) {
-  const employees = useEmployeeOptions();
-  const [item, setItem] = useState("");
-  const [qty, setQty] = useState(1);
-  const [date, setDate] = useState(dayjs().format("YYYY-MM-DD"));
-  const [emp, setEmp] = useState<number | null>(null);
-  const [remarks, setRemarks] = useState("");
   const { run, busy } = useWrite(onClose);
-  return (
-    <Modal open title={`Gift issue · ${chit.chit_no}`} onCancel={onClose} okText="Issue Gift" confirmLoading={busy} okButtonProps={{ disabled: !item.trim() }}
-      onOk={() => run(`/chits/${chit.id}/gifts`, { item, quantity: qty, issue_date: date, employee_id: emp, remarks }, "Gift recorded")}>
-      <Row gutter={[12, 10]}>
-        <Col span={16}><L>Item *</L><Input maxLength={120} value={item} onChange={(e) => setItem(e.target.value)} /></Col>
-        <Col span={8}><L>Quantity</L><InputNumber min={1} max={100} style={{ width: "100%" }} value={qty} onChange={(v) => setQty(v ?? 1)} /></Col>
-        <Col span={12}><L>Issue date</L><DatePicker style={{ width: "100%" }} format="DD-MM-YYYY" allowClear={false} value={dayjs(date)}
-          disabledDate={(d) => d.isAfter(dayjs(), "day")} onChange={(d) => d && setDate(d.format("YYYY-MM-DD"))} /></Col>
-        <Col span={12}><L>Employee</L><Select allowClear showSearch optionFilterProp="label" style={{ width: "100%" }} value={emp ?? undefined} onChange={(v) => setEmp(v ?? null)}
-          options={(employees.data ?? []).map((e) => ({ value: e.id, label: e.name }))} /></Col>
-        <Col span={24}><L>Remarks</L><Input maxLength={1000} value={remarks} onChange={(e) => setRemarks(e.target.value)} /></Col>
-      </Row>
-    </Modal>
-  );
+  return <GiftForm title={`Gift issue · ${chit.chit_no}`} busy={busy} onClose={onClose} onSave={(body) => run(`/chits/${chit.id}/gifts`, body, "Gift recorded")} />;
 }
 
 function DetailsModal({ chit, onClose }: { chit: ChitDetail; onClose: () => void }) {

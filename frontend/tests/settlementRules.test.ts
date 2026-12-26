@@ -113,3 +113,9 @@ test("bill credit rows (owner 2026-12-19): their own key and the bill's id in th
   assert.equal(settleable("pay", "203.16"), true);
   assert.equal(settleable("receive", "203.16"), false);
 });
+
+test("the open GST of a silver entry is its own row (GST Phase 1B)", () => {
+  const row = { target: "metal_gst", purchase_id: null, sale_id: null, purchase_return_id: null, gst_txn_id: 5 };
+  assert.equal(rowKey(row), "g5");
+  assert.deepEqual(allocationIds(row), { target: "metal_gst", purchase_id: null, sale_id: null, purchase_return_id: null, gst_txn_id: 5 });
+});

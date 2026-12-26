@@ -9,6 +9,7 @@ import { Alert, DatePicker, Segmented, Tabs, Typography } from "antd";
 import dayjs from "dayjs";
 import { type DataColumn } from "@/components/DataTable";
 import { SummaryStrip } from "@/components/SummaryStrip";
+import { useAuth } from "@/core/auth";
 import { fmtDate, fmtMoney } from "@/features/sales/SalesListPage";
 import { fetchReport, type ReportName, type ReportParams, useReport } from "@/features/reports/api";
 import { PageActions, PagedTable, PeriodBar, ReportCard, Section, dateCol, g, intCol, moneyCol, textCol, today, usePaged,
@@ -393,36 +394,47 @@ export function UnusedDisbursementsPage() {
 
 // ================================================================== 8. Gift Register
 interface GiftRow {
-  id: number; issue_date: string; chit_id: number; chit_no: string; customer_name: string; scheme_name: string; item: string; quantity: number;
+  id: number; issue_date: string; chit_id: number | null; chit_no: string; sale_id: number | null; bill_no: string; customer_name: string;
+  scheme_name: string; item: string; hsn_code: string; tagged: boolean; unit_cost: string | null; gst_amount: string | null; quantity: number;
   employee_name: string; remarks: string; status: string;
 }
 
 export function GiftRegisterPage() {
+  const { can } = useAuth();
   const [sp] = useSearchParams();
   const [range, setRange, ok] = usePresetRange();
   const { f, setF } = useFilters();
   const cols: DataColumn<GiftRow>[] = [
     dateCol("issue_date", "Date", (r) => r.issue_date, fmtDate, { sorter: true, alwaysVisible: true }),
-    chitLink<GiftRow>(),
-    textCol("customer_name", "Customer", (r) => r.customer_name, { sorter: true }),
+    { ...textCol<GiftRow>("chit_no", "Given with", (r) => r.chit_no || r.bill_no, { sorter: true }),
+      render: (r: GiftRow) => (r.sale_id ? <Link to={`/sales/${r.sale_id}`}>Bill {r.bill_no}</Link> : <Link to={`/schemes/${r.chit_id}`}>Chit {r.chit_no}</Link>) },
+    textCol("customer_name", "Given to", (r) => r.customer_name, { sorter: true }),
     textCol("scheme_name", "Scheme", (r) => r.scheme_name, { defaultHidden: true }),
     textCol("item", "Gift", (r) => r.item, { sorter: true }),
+    textCol("tagged", "From", (r) => (r.tagged ? "Stock (tag)" : "Bought article")),
+    textCol("hsn_code", "HSN", (r) => r.hsn_code, { defaultHidden: true }),
+    ...(can("sale:view_cost") ? [
+      textCol<GiftRow>("unit_cost", "Cost of one (₹)", (r) => (r.unit_cost == null ? "Not known" : fmtMoney(r.unit_cost))),
+      textCol<GiftRow>("gst_amount", "GST paid on it (₹)", (r) => (r.gst_amount == null ? "" : fmtMoney(r.gst_amount)), { defaultHidden: true }),
+    ] : []),
     intCol("quantity", "Qty", (r) => r.quantity, { sorter: true }),
     textCol("employee_name", "Given by", (r) => r.employee_name, { sorter: true }),
     textCol("remarks", "Remarks", (r) => r.remarks, { defaultHidden: true }),
     textCol("status", "Status", (r) => (r.status === "cancelled" ? "Cancelled" : "Issued"), { sorter: true }),
   ];
   return (
-    <ReportCard title="Gift Register" note="Gifts given to scheme members (no gift stock is kept), and the active chits that have not had a gift yet.">
+    <ReportCard title="Gift Register" note="Every gift, given with a sale bill or to a scheme member, and the active chits that have not had a gift yet. Only silver pieces are counted in stock.">
       <Tabs defaultActiveKey={sp.get("tab") === "pending" ? "pending" : "issued"} items={[
         { key: "issued", label: "Gifts issued", children: (
           <>
             <PeriodBar range={range} onChange={setRange} onReset={() => setF({})}>
               <Pick placeholder="Issued and cancelled" value={f.status} onChange={(v) => setF({ ...f, status: v })} width={170}
                 options={[{ value: "issued", label: "Issued" }, { value: "cancelled", label: "Cancelled" }]} />
+              <Pick placeholder="Bills and schemes" value={f.source} onChange={(v) => setF({ ...f, source: v })} width={170}
+                options={[{ value: "sale", label: "With a sale bill" }, { value: "chit", label: "With a scheme" }]} />
             </PeriodBar>
             <PagedReport<GiftRow> name="Gift register" report="scheme/gifts" params={{ ...range, ...f }} enabled={ok} columns={cols}
-              idOf={(r) => r.id} search="Search chit, customer, gift…">
+              idOf={(r) => r.id} search="Search bill, chit, customer, gift…">
               {(d) => (
                 <SummaryStrip items={[
                   { label: "Gifts issued", value: Number(d?.summary.issues ?? 0) }, { label: "Quantity", value: Number(d?.summary.quantity ?? 0) },

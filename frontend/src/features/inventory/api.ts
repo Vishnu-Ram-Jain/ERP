@@ -131,7 +131,7 @@ export interface InventoryFilters {
   section_id: number | null;
   product_type_id: number | null;
   /** In stock by default; reversed / returned / voided pieces are kept for traceability. */
-  status: "in_stock" | "reversed" | "returned" | "voided" | "all";
+  status: "in_stock" | "gifted" | "reversed" | "returned" | "voided" | "all";
 }
 
 export const EMPTY_INVENTORY_FILTERS: InventoryFilters = {

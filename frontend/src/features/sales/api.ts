@@ -216,6 +216,7 @@ export interface DealerSettlement {
   version: number;
   value_by_money: string;
   value_by_metal: string;
+  value_by_gst: string;      // the GST of that silver (GST Phase 1B)
   conversion_rate: string | null;
 }
 

@@ -59,7 +59,7 @@ export interface ProfitLoss {
   period: Period; bills: number; net_sales: string; gst: string; known_bills: number; known_net_sales: string;
   known_cost: string; gross_profit: string; gross_margin_pct: string | null; incomplete_bills: number;
   incomplete_net_sales: string; incomplete: IncompleteBill[]; incomplete_items: IncompleteItem[]; expenses: string;
-  expenses_by_category: { category: string; amount: string }[]; net_profit: string; is_complete: boolean; warning: string;
+  expenses_by_category: { category: string; amount: string }[]; gifts_given: string; gifts_unknown: string[]; net_profit: string; is_complete: boolean; warning: string;
   own_product_takebacks: number; own_product_takeback_value: string; notes: string[];
   gross_sales: string; discount: string; operating_margin_pct: string | null; by_month: PLMonth[]; by_category: PLCategory[];
   /** Savings Scheme (P7): each part apart; their total is taken from the net profit. */
@@ -68,7 +68,7 @@ export interface ProfitLoss {
 export interface PLMonth {
   month: string; net_sales: string; known_net_sales: string; known_cost: string; gross_profit: string; expenses: string;
   net_profit: string; gross_margin_pct: string | null; operating_margin_pct: string | null; incomplete_bills: number;
-  scheme_costs: string;
+  scheme_costs: string; gifts_given: string;
 }
 export interface PLCategory { category: string; items: number; value: string; cost: string; gross_profit: string; margin_pct: string | null }
 

@@ -2,20 +2,24 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tansta
 import { api } from "@/core/api";
 import { filterParams } from "@/core/listFilters";
 import type { ListQuery } from "@/core/listState";
+import type { TaxDocument } from "@/features/gst/api";
+import type { PlannedDocument } from "@/features/sales/api";
 import type { Direction } from "./settlementRules";
 
 /** A liability the dealer transaction can settle. Sale bills (Stage 5, ERP-DEV-042) are the
  * dealer's active sale bills with an amount due, and Purchase Return Notes what a return leaves
  * owed by the dealer: Debits settled only by a Receive. A bill credit (``sale_credit``, owner
  * 2026-12-19) is what a dealer sale bill left the dealer (money kept on a cancelled bill, an
- * exchange excess kept as credit): a Credit settled only by a Pay. */
-export type Target = "opening" | "purchase" | "sale" | "purchase_return" | "sale_credit";
+ * exchange excess kept as credit): a Credit settled only by a Pay. ``metal_gst`` (GST Phase 1B) is the GST of a
+ * silver entry that no settled row took: money only. */
+export type Target = "opening" | "purchase" | "sale" | "purchase_return" | "sale_credit" | "metal_gst";
 
 export interface OutstandingRow {
   target: Target;
   purchase_id: number | null;
   sale_id?: number | null;
   purchase_return_id?: number | null;
+  gst_txn_id?: number | null;
   ref: string;
   date: string | null;
   txn_adjust_type: string;
@@ -53,9 +57,11 @@ export interface Allocation {
   purchase_id: number | null;
   sale_id?: number | null;
   purchase_return_id?: number | null;
+  gst_txn_id?: number | null;
   ref: string;
   value_by_money: string;
   value_by_metal: string;
+  value_by_gst: string;           // settled with the GST of the silver (GST Phase 1B)
   metal_by_metal: string;
   metal_by_money: string;
   conversion_rate: string | null;
@@ -75,6 +81,19 @@ export interface Exchange {
   pure_wt: string;
 }
 
+/** GST on the silver of one version (GST Phase 1B). */
+export interface MetalGstInfo {
+  kind: "given" | "received"; hsn_code: string; pure_wt: string; rate_per_gram: string; tax_rate: string; supply: "intra" | "inter";
+  taxable: string; cgst: string; sgst: string; igst: string; round_off: string; gst: string;
+  supplier_invoice_no: string; supplier_invoice_date: string | null; open_value: string;
+}
+export interface SupplierGst {
+  taxable: string; cgst: string; sgst: string; igst: string; round_off: string; invoice_no: string; invoice_date: string | null;
+}
+export interface GstPreview {
+  gst: MetalGstInfo | null; charges_gst: boolean; rows: { ref: string; value: string }[]; documents: PlannedDocument[]; warnings: string[];
+}
+
 export interface TxnVersion {
   version: number;
   conversion_rate: string | null;
@@ -85,6 +104,7 @@ export interface TxnVersion {
   metal_total: string;
   value_movement: string;
   metal_movement: string;
+  gst: MetalGstInfo | null;
 }
 
 export interface DealerTxn {
@@ -110,6 +130,7 @@ export interface DealerTxn {
 export interface DealerTxnDetail extends DealerTxn {
   cancel_reason: string;
   cancelled_at: string | null;
+  metal_two_supply: boolean | null;   // the setting saved with the entry; null before the GST register
   current: TxnVersion;
   versions: TxnVersion[];
   history: { action: string; created_at: string | null; actor_name: string; reason: string; version: number | null }[];
@@ -185,10 +206,32 @@ function useInvalidate() {
   const qc = useQueryClient();
   return () => {
     for (const key of ["dealer-transactions", "dealer-transaction", "dealer-outstanding", "dealer-balance", "dealers",
-      "dealer", "purchases", "purchase", "dashboard-summary", "purchase-returns", "purchase-return"]) {
+      "dealer", "purchases", "purchase", "dashboard-summary", "purchase-returns", "purchase-return", "gst"]) {
       qc.invalidateQueries({ queryKey: [key] });
     }
   };
+}
+
+/** What saving would do for GST; the query key is the entry itself, so an unchanged entry is not asked twice. */
+export function useGstPreview(txnId: number | undefined, body: Record<string, unknown> | null) {
+  return useQuery({
+    queryKey: ["dealer-txn-gst", txnId ?? null, body], enabled: body != null, retry: false, staleTime: 0,
+    placeholderData: (prev?: GstPreview) => prev,
+    queryFn: async () => (await api.post<GstPreview>(`/dealer-transactions/${txnId ? `${txnId}/` : ""}gst-preview`, body)).data,
+  });
+}
+
+export function useTxnDocuments(id: number) {
+  return useQuery({ queryKey: ["gst", "txn-documents", id], queryFn: async () => (await api.get<TaxDocument[]>(`/dealer-transactions/${id}/documents`)).data });
+}
+
+export function useAddSupplierInvoice(id: number) {
+  const invalidate = useInvalidate();
+  return useMutation({
+    mutationFn: async (body: { invoice_no: string; invoice_date: string }) =>
+      (await api.post<DealerTxnDetail>(`/dealer-transactions/${id}/supplier-invoice`, body)).data,
+    onSuccess: invalidate,
+  });
 }
 
 export function useCreateDealerTxn() {

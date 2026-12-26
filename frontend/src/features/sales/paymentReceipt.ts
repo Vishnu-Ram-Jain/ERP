@@ -42,6 +42,9 @@ const money = (v: unknown) => (Math.round(Number(v ?? 0) * 100) / 100).toFixed(2
 const dmy = (iso: string) => iso.slice(0, 10).split("-").reverse().join("-");
 
 /** The collection entries of a bill, newest first: [event no, date, total]. */
+/** A gift is an "edit" event in the history that does not change the invoice (backend sales.models.is_revision). */
+const isRevision = (e: ReceiptSale["events"][number]) => e.kind === "edit" && !e.details?.gift;
+
 export function collections(s: Pick<ReceiptSale, "payments">): { eventNo: number; date: string; total: number }[] {
   const by = new Map<number, { eventNo: number; date: string; total: number }>();
   for (const p of s.payments) {
@@ -67,7 +70,7 @@ export function collectionReceipt(s: ReceiptSale, eventNo: number): CollectionRe
   const later = s.events.filter((e) => e.event_no > eventNo);
   const laterChanges = [
     ...later.filter((e) => e.kind === "collection").map((e) => `Further payment received on ${dmy(e.date)}.`),
-    ...later.filter((e) => e.kind === "edit").map((e) => `The invoice was revised on ${dmy(e.date)}.`),
+    ...later.filter(isRevision).map((e) => `The invoice was revised on ${dmy(e.date)}.`),
     ...later.filter((e) => e.kind === "cancel").map((e) => `The invoice was CANCELLED on ${dmy(e.date)}; money received was refunded or kept as credit at the cancellation.`),
   ];
   return {
@@ -86,7 +89,7 @@ export function collectionReceipt(s: ReceiptSale, eventNo: number): CollectionRe
  * pieces it kept. Nothing is stored or recalculated.
  */
 export function invoiceAtPayment(s: ReceiptSale, eventNo: number): InvoiceAtPayment {
-  const edits = s.events.filter((e) => e.kind === "edit" && e.event_no > eventNo).sort((a, b) => a.event_no - b.event_no);
+  const edits = s.events.filter((e) => isRevision(e) && e.event_no > eventNo).sort((a, b) => a.event_no - b.event_no);
   const piece = (i: ReceiptSale["items"][number]) => ({ tag: i.tag_number, item: i.item_name || i.category_name, purity: i.purity, netWt: i.net_wt });
   if (!edits.length) {
     return { revisedAfter: null, billTotal: money(s.bill_total), netPayable: money(s.net_payable), items: s.items.filter((i) => i.is_active).map(piece) };
