@@ -1,8 +1,8 @@
 """Where imported records came from, and the protection of imported tax documents (GST Phase 1A).
 
 The import itself is a later project with its own approval; it uses ``register``. A document already reported
-through the old system, or not yet classified, cannot be edited or cancelled here: its GST was filed elsewhere, and
-the proper adjustment (a credit or debit note) comes with Phase 1B.
+through the old system, or not yet classified, cannot be edited or cancelled here: its GST was filed elsewhere. Once the GST register has started, a bill already
+reported can change again, because the change issues a credit or debit note (Phase 1B); one not yet classified cannot.
 """
 import datetime as dt
 
@@ -80,15 +80,16 @@ async def _of(session: AsyncSession, entity_type: str, entity_id: int) -> Import
         .execution_options(populate_existing=True))).scalar_one_or_none()
 
 
-async def blocker(session: AsyncSession, entity_type: str, entity_id: int) -> str | None:
-    """Why an imported tax document cannot be edited or cancelled; None when it can (or was not imported)."""
+async def blocker(session: AsyncSession, entity_type: str, entity_id: int, *, notes: bool = False) -> str | None:
+    """Why an imported tax document cannot be edited or cancelled; None when it can (or was not imported). ``notes``: a
+    change issues a credit or debit note, so a document already reported elsewhere may change (GST Phase 1B)."""
     r = await _of(session, entity_type, entity_id)
-    if r is None or r.gst_status == REPORTABLE:
+    if r is None or r.gst_status == REPORTABLE or (notes and r.gst_status == REPORTED):
         return None
     shown = f"It was imported from {r.source_system.title()}" + (f" as {r.source_doc_no}" if r.source_doc_no else "")
     if r.gst_status == REPORTED:
         return (f"{shown} and its GST was already reported there, so it cannot be edited or cancelled. A later change "
-                "needs a credit or debit note, which comes with the next GST release.")
+                "needs a credit or debit note, which is made once the GST register has started.")
     return (f"{shown} and it is not yet decided whether its GST was already reported, so it cannot be edited or "
             "cancelled. Decide it under Settings → GST first.")
 

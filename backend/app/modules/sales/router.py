@@ -13,15 +13,20 @@ from app.modules.print_settings import catalog
 from app.modules.print_settings import service as print_settings
 from app.modules.sales import cancel as cancel_service
 from app.modules.sales import collection
+from app.modules.sales import correct as correct_service
 from app.modules.sales import edit as edit_service
 from app.modules.sales import invoice, non_tag, service
 from app.modules.inventory.schemas import ProductCreate
+from app.modules.gst import document_views
 from app.modules.sales.schemas import (
     BalanceHistory,
     BalanceOut,
     CancelPreview,
     CollectIn,
+    CorrectionPreview,
     DeliverIn,
+    InvoiceCorrection,
+    InvoiceCorrectionDraft,
     InvoiceOut,
     PagedSoldItems,
     PagedSales,
@@ -45,6 +50,7 @@ CAN_CANCEL = require_permission("sale:cancel")
 CAN_EDIT = require_permission("sale:edit")
 # The Silver Rate, employees and piece lookup serve Add Sale and (ERP-DEV-070) Edit Bill.
 CAN_CREATE_OR_EDIT = require_permission("sale:create", "sale:edit")
+CAN_CORRECT = require_permission("gst:correct")
 CAN_COLLECT = require_permission("sale:collect")      # collect payments, mark items delivered
 CAN_VIEW_BILL = require_permission("sale:read", "sale:create")
 CAN_SEE_BALANCE = require_permission("customer:read", "sale:create")
@@ -59,6 +65,8 @@ class PrintableInvoice(BaseModel):
     # Invoice formats (owner 2026-12-24): which digital-copy images are uploaded.
     has_heading_artwork: bool = False
     has_watermark: bool = False
+    # GST Phase 1B: the saved tax invoice this is a copy of; its images come from the document. None = built now.
+    document_id: int | None = None
 
 
 @router.get("/context", response_model=SaleContext)
@@ -217,13 +225,52 @@ async def get_sale(sale_id: int, session: AsyncSession = Depends(get_session), u
 
 
 @router.get("/{sale_id}/invoice", response_model=PrintableInvoice)
-async def get_invoice(sale_id: int, session: AsyncSession = Depends(get_session), _: User = Depends(CAN_VIEW_BILL)):
-    """The customer-safe invoice of the saved bill, with the current print settings."""
+async def get_invoice(sale_id: int, statement: bool = False, session: AsyncSession = Depends(get_session),
+                      _: User = Depends(CAN_VIEW_BILL)):
+    """The customer-safe invoice of the saved bill. A bill of the GST register: the saved copy of its tax invoice, as it
+    was issued; ``statement``: the Bill Statement, the bill as it is today. Any other bill: built from the bill with the
+    current print settings."""
+    d = await document_views.invoice_of_sale(session, sale_id)
+    if d is not None and not statement:
+        c = await document_views.printable(session, d)
+        return PrintableInvoice(invoice=c.invoice, settings=c.settings, settings_version=c.settings_version,
+                                has_logo=c.has_logo, has_heading_artwork=c.has_heading_artwork,
+                                has_watermark=c.has_watermark, document_id=d.id)
     inv = await invoice.build(session, sale_id)
+    inv.statement = d is not None
     settings, version, has_logo = await print_settings.current(session)
     art = print_settings.artwork_keys(settings)
     return PrintableInvoice(invoice=inv, settings=settings, settings_version=version, has_logo=has_logo,
                             has_heading_artwork=bool(art.heading), has_watermark=bool(art.watermark))
+
+
+@router.get("/{sale_id}/documents", response_model=list[document_views.DocumentRow])
+async def sale_documents(sale_id: int, session: AsyncSession = Depends(get_session), _: User = Depends(CAN_VIEW_BILL)):
+    """The bill's tax invoice, its revisions, notes, added invoices and Purchase Voucher (GST Phase 1B)."""
+    return await document_views.of_sale(session, sale_id)
+
+
+@router.post("/{sale_id}/correct-preview", response_model=CorrectionPreview)
+async def correction_preview(sale_id: int, body: InvoiceCorrectionDraft, session: AsyncSession = Depends(get_session),
+                             _: User = Depends(CAN_CORRECT)):
+    """The tax documents a correction would issue. Nothing is saved."""
+    return await correct_service.preview(session, sale_id, body)
+
+
+@router.post("/{sale_id}/correct", response_model=SaleDetail)
+async def correct_invoice(
+    sale_id: int,
+    body: InvoiceCorrection,
+    response: Response,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    session: AsyncSession = Depends(get_session),
+    user: User = Depends(CAN_CORRECT),
+):
+    """Correct the tax type, the buyer's GSTIN or an item's code (reason required). The bill total never changes."""
+    sid, replayed = await correct_service.correct(session, sale_id, body, user, idempotency_key=idempotency_key)
+    if replayed:
+        response.headers["Idempotent-Replayed"] = "true"
+    return await service.detail(session, sid, user)
 
 
 @router.get("/{sale_id}/cancel-preview", response_model=CancelPreview)

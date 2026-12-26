@@ -183,6 +183,7 @@ async def collect(session: AsyncSession, sale_id: int, body: CollectIn, actor: U
     done = await _replay(session, key, req_hash, actor.id, EV_COLLECTION)     # re-checked under the locks
     if done is not None:
         await session.rollback()
+        await session.refresh(actor)                 # expired by the rollback; the answer needs their rights
         return done, True
     sale = await service.load(session, sale_id)                               # re-read under the locks
     if sale.status == CANCELLED:

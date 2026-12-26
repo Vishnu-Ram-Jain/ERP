@@ -6,10 +6,13 @@ internal cost field (Purchase Value, purchase rates or MC, markup): those values
 read here, so they cannot reach a printed bill for anyone, Admin included.
 """
 import datetime as dt
+from decimal import Decimal
+from typing import TYPE_CHECKING
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.dates import business_tz
+from app.modules.gst.documents import place_name
 from app.modules.sales import service
 from app.modules.sales.models import ACTIVE, EV_CANCEL, Sale, SaleEvent, SaleItem
 from app.modules.sales.schemas import (
@@ -21,19 +24,17 @@ from app.modules.sales.schemas import (
     InvoiceSeller,
 )
 
+if TYPE_CHECKING:
+    from app.modules.gst.documents import Draft
+
+_ZERO = Decimal("0")
+
 
 async def build(session: AsyncSession, sale_id: int) -> InvoiceOut:
     s = await service.load(session, sale_id)
     seller = s.seller or {}
     events = await service.events_of(session, s.id)
-    lines = [InvoiceLine(
-        serial=n, tag=i.tag_number, category=i.category_name, description=i.subcategory_name or i.item_name,
-        hsn=i.hsn_code, purity=i.purity, pcs=i.pcs, gross_wt=i.gross_wt, net_wt=i.net_wt, rate=i.line_rate,
-        silver_rate=i.silver_rate,
-        wastage=i.wastage, wastage_type=i.wastage_type, wastage_wt=i.wastage_wt, sale_mc=i.sale_mc,
-        mc_type=i.mc_type, mc_value=i.mc_value, pricing=i.pricing, sale_value=i.sale_value,
-        discount=i.discount_amount, amount=i.line_value, delivered=i.delivered, order_price=i.order_price)
-        for n, i in enumerate(_printed_items(s, events), start=1)]
+    lines = [_line(n, i) for n, i in enumerate(_printed_items(s, events), start=1)]
     exchange = [InvoiceExchange(
         serial=x.line_no, own_product=x.own_product,
         description=(f"Our product {x.tag_number}" if x.own_product else
@@ -64,6 +65,46 @@ async def build(session: AsyncSession, sale_id: int) -> InvoiceOut:
         scheme_paid=s.scheme_paid, scheme_ref=await _scheme_ref(session, s),
         repair_charge=s.repair_charge, repair_summary=await service.repair_summary(session, s),
         repair_code=next((t["code"] for t in s.taxes or [] if t.get("code")), ""))
+
+
+def _line(n: int, i: SaleItem) -> InvoiceLine:
+    return InvoiceLine(
+        serial=n, tag=i.tag_number, category=i.category_name, description=i.subcategory_name or i.item_name,
+        hsn=i.hsn_code, purity=i.purity, pcs=i.pcs, gross_wt=i.gross_wt, net_wt=i.net_wt, rate=i.line_rate,
+        silver_rate=i.silver_rate,
+        wastage=i.wastage, wastage_type=i.wastage_type, wastage_wt=i.wastage_wt, sale_mc=i.sale_mc,
+        mc_type=i.mc_type, mc_value=i.mc_value, pricing=i.pricing, sale_value=i.sale_value,
+        discount=i.discount_amount, amount=i.line_value, delivered=i.delivered, order_price=i.order_price)
+
+
+async def of_document(session: AsyncSession, sale: Sale, d: "Draft", *, whole: bool) -> InvoiceOut:
+    """What the tax invoice ``d`` prints (GST Phase 1B). ``whole``: it covers the bill as it is. Otherwise only its own
+    lines, with the values it is issued for; payments are on the bill it was added to."""
+    inv = await build(session, sale.id)
+    by_relation = {r.relation: r.no for r in d.related}
+    fields = dict(revision_no=d.revision, place_of_supply=place_name(d.place), delivery_address=d.delivery_address,
+                  supply_date=d.supply_date, round_off=d.round_off, added_to=by_relation.get("added_to", ""),
+                  replaces=", ".join(r.no for r in d.related if r.relation == "replaces"))
+    if whole:
+        return inv.model_copy(update=fields)
+    items = {i.id: i for i in sale.items}
+    lines = []
+    for ln in d.lines:
+        if ln.key:
+            i = items[ln.key]
+            lines.append(_line(len(lines) + 1, i).model_copy(update={
+                "amount": ln.taxable, "discount": max(i.sale_value - ln.taxable, _ZERO), "hsn": ln.hsn}))
+    a = d.amounts()
+    shown = sum((x.discount for x in lines), _ZERO)
+    return inv.model_copy(update={
+        **fields, "bill_no": d.number, "bill_date": d.day, "bill_time": "",
+        "revised_on": inv.revised_on if d.revision > 1 else None,
+        "lines": lines, "exchange": [], "payments": [], "subtotal": a["taxable"] + shown, "line_discount": shown,
+        "bill_discount": _ZERO, "taxable_value": a["taxable"], "cgst": a["cgst"], "sgst": a["sgst"], "igst": a["igst"],
+        "bill_total": a["total"], "exchange_value": _ZERO, "net_payable": a["total"], "exchange_excess": _ZERO,
+        "amount_paid": _ZERO, "credit_used": _ZERO, "amount_due": _ZERO, "due_date": None, "excess_settlement": "",
+        "excess_payout_mode": "", "order_advance": _ZERO, "scheme_paid": _ZERO, "scheme_ref": "",
+        **({} if any(not ln.key for ln in d.lines) else {"repair_charge": None, "repair_summary": "", "repair_code": ""})})
 
 
 def _printed_items(s: Sale, events: list[SaleEvent]) -> list[SaleItem]:

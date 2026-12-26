@@ -69,7 +69,8 @@ from app.modules.customers.models import Customer
 from app.modules.dealer_transactions import guards
 from app.modules.dealers import ledger as dledger
 from app.modules.dealers.models import Dealer
-from app.modules.gst import imports as gst_imports
+from app.modules.gst import sale_documents as tax_docs
+from app.modules.gst import service as gst
 from app.modules.hsn_codes import service as hsn_codes
 from app.modules.inventory import service as inventory
 from app.modules.inventory.models import Product
@@ -617,7 +618,7 @@ async def preview(session: AsyncSession, sale_id: int, draft: SaleEditDraft, use
                 payout_modes=list(service.PAYOUT_MODES), order_id=sale.order_id)
     if sale.status == CANCELLED:
         return _unpriced(sale, base, [f"Bill {sale.bill_no} is cancelled; it cannot be edited."], "")
-    if (why := await gst_imports.blocker(session, "sale", sale.id)) is not None:
+    if (why := await tax_docs.import_blocker(session, sale.id)) is not None:
         return _unpriced(sale, base, [why], "")
     try:
         sch = await scheme.edit_use(session, sale) if _changes_money(sale, draft) else None
@@ -630,6 +631,10 @@ async def preview(session: AsyncSession, sale_id: int, draft: SaleEditDraft, use
         return _unpriced(sale, base, [e.message], "")
     entries = await _open_entries(session, sale)
     blocked = await _blockers(session, sale, p, entries, credit_kept=_ZERO, sch=sch)
+    try:
+        planned, warnings = await tax_docs.preview(session, sale, await tax_docs.planned_bill(session, sale, p))
+    except ConflictError as e:
+        planned, warnings, blocked = [], [], [*blocked, e.message]
     keep_setl = sale.exchange_excess > 0 and p.t.exchange_excess > 0
     return EditPreview(
         **base, can_edit=not blocked, blocked=blocked, removed=[i.tag_number for i in p.removed],
@@ -645,7 +650,8 @@ async def preview(session: AsyncSession, sale_id: int, draft: SaleEditDraft, use
         extra_payout=p.extra_payout if keep_setl else _ZERO,
         added=[AddedLineOut(product_id=a.product.id, tag_number=a.product.tag_number, item_name=a.product.name or "",
                             pricing=a.lp.pricing, line_rate=a.lp.line_rate, sale_value=a.lp.sale_value)
-               for a in p.added], silver_rate=add_rate, lines=_lines_out(p), **_scheme_out(sale, sch, p))
+               for a in p.added], silver_rate=add_rate, lines=_lines_out(p), documents=planned, warnings=warnings,
+        **_scheme_out(sale, sch, p))
 
 
 def _scheme_out(sale: Sale, sch: scheme.EditUse | None, p: Plan) -> dict:
@@ -723,16 +729,19 @@ async def edit(session: AsyncSession, sale_id: int, body: SaleEdit, actor: User,
         await lock_row(session, Purchase, pid, "updated_at")
     await lock_row(session, Sale, sale.id)
     await scheme.lock_sources(session, [(SRC_SALE, sale.id)])     # lock order: sale bill -> chit -> disbursement
+    if await tax_docs.active(session):
+        await gst.lock_branch(session)                            # an added invoice takes the next bill number
     await lock_row(session, Customer if sale.party_type == CUSTOMER else Dealer,
                    sale.customer_id if sale.party_type == CUSTOMER else sale.dealer_id, "updated_at")
     done = await _replay(session, key, req_hash, actor.id)          # re-checked under the locks
     if done is not None:
         await session.rollback()
+        await session.refresh(actor)                 # expired by the rollback; the answer needs their rights
         return done, True
     sale = await service.load(session, sale_id)
     if sale.status == CANCELLED:
         raise ConflictError(f"Bill {sale.bill_no} is cancelled; it cannot be edited.")
-    await gst_imports.guard(session, "sale", sale.id)                # GST Phase 1A: reported or unclassified import
+    await tax_docs.import_guard(session, sale.id)                    # GST Phase 1A: reported or unclassified import
     # Savings scheme (owner-approved 2026-12-23): when the goods or discount change, the bill's use is returned
     # exactly and reapplied to the edited bill, in this same transaction.
     sch = await scheme.edit_use(session, sale) if _changes_money(sale, body) else None
@@ -817,6 +826,10 @@ async def edit(session: AsyncSession, sale_id: int, body: SaleEdit, actor: User,
         raise ConflictError("Cannot edit this bill: " + " ".join(blocked), details={"blocked": blocked})
 
     today = business_today()
+    if p.extra_payout > 0:
+        await tax_docs.check_cash(session, sale.party_type, sale.customer_id or sale.dealer_id, today, p.extra_payout,
+                                  p.payout_mode)
+    issued = await tax_docs.before(session, sale, today)
     before = _snapshot(sale)
     event_no = (max((e.event_no for e in await service.events_of(session, sale.id)), default=0)) + 1
     event = SaleEvent(sale_id=sale.id, event_no=event_no, kind=EV_EDIT, event_date=today, idempotency_key=key,
@@ -1011,5 +1024,6 @@ async def edit(session: AsyncSession, sale_id: int, body: SaleEdit, actor: User,
                        entity_id=sale.id, before=before,
                        after={"bill_no": sale.bill_no, "reason": body.reason,
                               **{k: v for k, v in event.details.items() if k != "previous"}})
+    await tax_docs.on_changed(session, issued, sale, event, actor.id, reason=body.reason)
     await session.commit()
     return sale.id, False

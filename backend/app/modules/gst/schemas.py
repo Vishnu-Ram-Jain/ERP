@@ -174,3 +174,44 @@ class ImportOut(BaseModel):
 class ImportStatusIn(_In):
     gst_status: Literal["review", "reported_elsewhere", "reportable"]
     reason: Reason
+
+
+# ------------------------------------------------------------------ options and documents (GST Phase 1B)
+class OptionIn(_In):
+    option_key: Literal["register", "metal_two_supply", "reverse_charge", "job_work", "cash_limit", "metal_invoice_hsn"]
+    value: str = Field(min_length=1, max_length=40)
+    valid_from: dt.date
+    reason: Reason
+
+
+class OptionOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    option_key: str
+    value: str
+    valid_from: dt.date
+    valid_to: dt.date | None
+    reason: str
+    updated_at: dt.datetime
+
+
+class RegisterState(BaseModel):
+    """What the screens need to know. ``active``: a bill saved today makes tax documents."""
+    starts_on: dt.date | None
+    active: bool
+    metal_two_supply: bool
+    reverse_charge: bool
+    cash_limit: Decimal | None
+    today: dt.date
+    shop_state: str
+
+
+class BuyerState(BaseModel):
+    state_code: str
+    address_missing: bool
+
+
+class AddressIn(_In):
+    address: str = Field(min_length=3, max_length=500)
+    state_code: str
+    reason: Reason

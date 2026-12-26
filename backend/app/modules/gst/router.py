@@ -1,25 +1,38 @@
 """Settings → GST: registration, code and rate reference, missing details, imported documents (GST Phase 1A)."""
 import datetime as dt
+from typing import Literal
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
+from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.deps import get_current_user, require_permission
 from app.common.dates import business_today
 from app.common.gst_states import STATES
+from app.common.list_query import MAX_PAGE_SIZE, ListParams
 from app.core.database import get_session
-from app.modules.gst import imports, service
+from app.core.exceptions import NotFoundError
+from app.core.uploads import file_response
+from app.modules.customers.models import Customer
+from app.modules.dealers.models import Dealer
+from app.modules.gst import document_views, imports, options, sale_documents, service
+from app.modules.gst.document_models import METAL_TWO_SUPPLY, REVERSE_CHARGE, GstOption
 from app.modules.gst.models import GstRate, ImportRecord
 from app.modules.gst.schemas import (
+    AddressIn,
+    BuyerState,
     ComparisonRow,
     ImportOut,
     ImportStatusIn,
     MissingOut,
+    OptionIn,
+    OptionOut,
     RateEdit,
     RateIn,
     RateOut,
     RegistrationIn,
     RegistrationOut,
+    RegisterState,
 )
 from app.rbac.models import User
 
@@ -85,3 +98,106 @@ async def list_imports(status: str | None = None, session: AsyncSession = Depend
 async def set_import_status(record_id: int, body: ImportStatusIn, session: AsyncSession = Depends(get_session),
                             user: User = Depends(CHANGE)) -> ImportRecord:
     return await imports.set_status(session, record_id, body.gst_status, body.reason, user.id)
+
+
+# ------------------------------------------------------------------ options (GST Phase 1B)
+@router.get("/state", response_model=RegisterState)
+async def register_state(on: dt.date | None = None, session: AsyncSession = Depends(get_session),
+                         _: User = Depends(get_current_user)):
+    """Whether the GST register runs, for the screens that behave differently from its start date on."""
+    day = on or business_today()
+    reg = await service.registration_on(session, day)
+    return RegisterState(
+        starts_on=await options.register_start(session), active=await options.register_active(session, day),
+        metal_two_supply=await options.is_on(session, METAL_TWO_SUPPLY, day),
+        reverse_charge=await options.is_on(session, REVERSE_CHARGE, day), cash_limit=await options.cash_limit(session, day),
+        today=business_today(), shop_state=reg.state_code if reg is not None else "")
+
+
+@router.get("/buyer", response_model=BuyerState)
+async def buyer_state(party_type: Literal["customer", "dealer"], party_id: int, session: AsyncSession = Depends(get_session),
+                      _: User = Depends(require_permission("sale:create"))):
+    """The buyer's State and whether the address is recorded: Add Sale fills the tax type in from it."""
+    if await session.get(Customer if party_type == "customer" else Dealer, party_id) is None:
+        raise NotFoundError("Not found")
+    party = await sale_documents.party_details(session, party_type, party_id)
+    return BuyerState(state_code=party.state_code or "", address_missing=party.address_missing)
+
+
+@router.get("/options", response_model=list[OptionOut])
+async def list_options(session: AsyncSession = Depends(get_session), _: User = Depends(READ)) -> list[GstOption]:
+    return await options.rows(session)
+
+
+@router.post("/options", response_model=list[OptionOut], status_code=201)
+async def set_option(body: OptionIn, session: AsyncSession = Depends(get_session), user: User = Depends(CHANGE)
+                     ) -> list[GstOption]:
+    await options.set_option(session, body.option_key, body.value, body.valid_from, body.reason, user.id)
+    return await options.rows(session)
+
+
+# ------------------------------------------------------------------ tax documents (GST Phase 1B)
+class PagedDocuments(BaseModel):
+    items: list[document_views.DocumentRow]
+    total: int
+    page: int
+    page_size: int
+
+
+@router.get("/documents", response_model=PagedDocuments)
+async def list_documents(
+    search: str | None = None,
+    sort_by: str | None = None,
+    sort_dir: str = Query("desc", pattern="^(asc|desc)$"),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=1, le=MAX_PAGE_SIZE),
+    period: str | None = Query(None, pattern="^[0-9]{4}-[0-9]{2}$"),
+    doc_type: str | None = Query(None, pattern="^(INV|CN|DN|MI|SI|PV)$"),
+    status: str | None = Query(None, pattern="^(issued|superseded|cancelled)$"),
+    statutory: bool | None = None,
+    party_name: str | None = None,
+    address_missing: bool = False,
+    session: AsyncSession = Depends(get_session),
+    _: User = Depends(READ),
+):
+    params = ListParams(search=search, sort_by=sort_by, sort_dir=sort_dir, page=page, page_size=page_size)
+    rows, total = await document_views.listing(session, params, document_views.DocumentFilters(
+        period=period, doc_type=doc_type, status=status, statutory=statutory, party_name=party_name,
+        address_missing=address_missing))
+    return PagedDocuments(items=rows, total=total, page=page, page_size=page_size)
+
+
+@router.get("/documents/{document_id}", response_model=document_views.DocumentPrint)
+async def print_document(document_id: int, session: AsyncSession = Depends(get_session),
+                         user: User = Depends(get_current_user)):
+    """The document as it was issued: its saved copy, never today's settings."""
+    d = await document_views.load(session, document_id)
+    document_views.may_read(user, d)
+    return await document_views.printable(session, d)
+
+
+@router.get("/documents/{document_id}/files/{kind}")
+async def document_file(document_id: int, kind: str, session: AsyncSession = Depends(get_session),
+                        user: User = Depends(get_current_user)):
+    """The logo, heading or watermark printed on the document."""
+    d = await document_views.load(session, document_id)
+    document_views.may_read(user, d)
+    key = document_views.file_key(d, kind) if kind in document_views.FILES else ""
+    if not key:
+        raise NotFoundError("This document has no such image.")
+    return file_response(key, download_name=kind, attachment=False)
+
+
+@router.post("/documents/{document_id}/sent", response_model=document_views.DocumentRow)
+async def document_sent(document_id: int, session: AsyncSession = Depends(get_session),
+                        user: User = Depends(require_permission("sale:edit"))):
+    d = await document_views.mark_sent(session, document_id, user.id)
+    return (await document_views.rows_out(session, [d]))[0]
+
+
+@router.post("/documents/{document_id}/address", response_model=document_views.DocumentPrint)
+async def document_address(document_id: int, body: AddressIn, session: AsyncSession = Depends(get_session),
+                           user: User = Depends(require_permission("customer:update"))):
+    """Add the customer's address to a note issued without it (decision D4)."""
+    d = await document_views.add_address(session, document_id, body.address, body.state_code, body.reason, user.id)
+    return await document_views.printable(session, d)

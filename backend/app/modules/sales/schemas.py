@@ -11,6 +11,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.common import gstin as gstin_rules
+from app.common.gst_states import STATES
 from app.common.money import Money
 
 MAX_LINES = 200
@@ -103,6 +104,19 @@ class SaleCreate(_In):
     advance_excess: Literal["refund", "credit"] | None = None
     advance_refunds: list[PaymentIn] = Field(default_factory=list, max_length=10)
     scheme: SchemePayIn | None = None
+    # GST Phase 1B: how the goods leave, for the place of supply; used only once the GST register has started.
+    delivery_mode: Literal["collected", "delivered", "courier"] | None = None
+    delivery_address: str = Field(default="", max_length=500)
+    delivery_state_code: str | None = None
+    # Required when the tax type differs from the place-of-supply rule; listed for the accountant.
+    supply_reason: str = Field(default="", max_length=500)
+
+    @field_validator("delivery_state_code")
+    @classmethod
+    def _state(cls, v: str | None) -> str | None:
+        if v and v not in STATES:
+            raise ValueError("Choose a State from the list")
+        return v or None
 
     @field_validator("buyer_gstin")
     @classmethod
@@ -311,6 +325,10 @@ class SaleDetail(BaseModel):
     b2b: bool
     buyer_gstin: str
     supply: str
+    delivery_mode: str = ""
+    delivery_address: str = ""
+    delivery_state_code: str | None = None
+    supply_reason: str = ""
     silver_rate: Decimal | None
     taxes: list | None
     cgst_rate: Decimal
@@ -475,6 +493,19 @@ class CancelPreview(BaseModel):
     needs_settlement: bool
     refund_modes: list[str]
     cost_review: list[str] = Field(default_factory=list)
+    # GST Phase 1B: the tax documents saving will issue, and warnings that never stop it.
+    documents: list["PlannedDocumentOut"] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+
+
+class PlannedDocumentOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    kind: str
+    text: str
+    number: str
+    taxable: Decimal
+    tax: Decimal
+    total: Decimal
 
 
 class SupplyTaxes(BaseModel):
@@ -671,6 +702,15 @@ class InvoiceOut(BaseModel):
     repair_charge: Decimal | None = None
     repair_summary: str = ""
     repair_code: str = ""                    # the service code (SAC) printed on the repair line
+    # GST Phase 1B, on the saved copy of a tax invoice. ``bill_no`` is then the invoice's own number.
+    revision_no: int = 0                      # 0 = not a saved copy (before the GST register, or the Bill Statement)
+    place_of_supply: str = ""                 # e.g. "36-Telangana"
+    delivery_address: str = ""
+    supply_date: dt.date | None = None        # a missed sale billed later
+    round_off: Decimal = Decimal("0")
+    added_to: str = ""                        # "Added to bill S2627-00040": payments are on that bill
+    replaces: str = ""                        # the invoice this one replaces after a correction
+    statement: bool = False                   # the Bill Statement: the bill as it is today, not a tax invoice
 
 
 class EditPreview(BaseModel):
@@ -728,6 +768,8 @@ class EditPreview(BaseModel):
     order_advance: Decimal = Decimal("0")   # its advance still applied after the edit
     # ERP-DEV-074: each remaining or added line after the edit (discount share, line value).
     lines: list["EditLineOut"] = Field(default_factory=list)
+    documents: list["PlannedDocumentOut"] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
 
 
 class AddedLineOut(BaseModel):
@@ -754,6 +796,7 @@ class EditLineOut(BaseModel):
 
 
 EditPreview.model_rebuild()
+CancelPreview.model_rebuild()
 
 
 # ------------------------------------------------------------------ Stage 4: delivery, collection, Sold Items
@@ -828,3 +871,46 @@ class PagedSoldItems(BaseModel):
 
 
 SaleDetail.model_rebuild()
+
+
+# ------------------------------------------------------------------ correct an invoice (GST Phase 1B)
+class HsnCorrection(_In):
+    sale_item_id: int = Field(ge=1)
+    hsn_code: str = Field(pattern=r"^([0-9]{4}|[0-9]{6}|[0-9]{8})$")
+
+
+class InvoiceCorrectionDraft(_In):
+    """The bill's tax details as they should be. ``buyer_gstin`` empty: a consumer's bill."""
+    supply: Literal["intra", "inter"]
+    buyer_gstin: str = ""
+    # A wrongly written name on the invoice; the customer's account stays the same. Empty = as it is.
+    buyer_name: str = Field(default="", max_length=200)
+    delivery_mode: Literal["collected", "delivered", "courier"] = "collected"
+    delivery_address: str = Field(default="", max_length=500)
+    delivery_state_code: str | None = None
+    supply_reason: str = Field(default="", max_length=500)
+    hsn: list[HsnCorrection] = Field(default_factory=list, max_length=MAX_LINES)
+
+    @field_validator("delivery_state_code")
+    @classmethod
+    def _state(cls, v: str | None) -> str | None:
+        return SaleCreate._state(v)
+
+    @field_validator("buyer_gstin")
+    @classmethod
+    def _gstin(cls, v: str) -> str:
+        return gstin_rules.check(v)
+
+
+class InvoiceCorrection(InvoiceCorrectionDraft):
+    reason: str = Field(min_length=REASON_MIN, max_length=REASON_MAX)
+
+
+class CorrectionPreview(BaseModel):
+    documents: list[PlannedDocumentOut]
+    warnings: list[str]
+    taxable_value: Decimal
+    cgst: Decimal
+    sgst: Decimal
+    igst: Decimal
+    bill_total: Decimal
