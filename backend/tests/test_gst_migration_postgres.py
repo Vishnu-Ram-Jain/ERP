@@ -170,7 +170,7 @@ def test_phase_1b_up_down_and_up_again(shop):
     alembic(shop, "upgrade", "head")
 
 
-@pytest.mark.parametrize(("revision", "table", "sql", "text"), REFUSED_DOWNGRADES)
+@pytest.mark.parametrize(("revision", "table", "sql", "text"), REFUSED_DOWNGRADES, ids=[r[1] for r in REFUSED_DOWNGRADES])
 def test_phase_1b_downgrade_is_refused_by_any_gst_record(shop, revision, table, sql, text):
     alembic(shop, "upgrade", "head")
     run(sql)
