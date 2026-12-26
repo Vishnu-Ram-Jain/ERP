@@ -11,7 +11,7 @@
 * ``scheme_payments``          one row per receipt (the current version). Several whole instalments per
                                receipt; a Weight receipt converts its whole amount once (3 dp, half-up).
 * ``scheme_payment_versions``  every version of every receipt (corrections never overwrite history).
-* ``scheme_gift_issues``       gifts handed to a member (no gift inventory).
+* ``scheme_gift_issues``       gifts handed to a member or, since GST Phase 1B, with a sale bill.
 * ``scheme_disbursements``     Batch B: the closure of a chit (Dis. ID). It freezes the closing figures and
                                keeps what is left in three parts (offer, bonus, principal) plus the cost basis
                                of the principal; one active disbursement per chit.
@@ -301,9 +301,26 @@ class SchemeGiftIssue(PKMixin, Base):
     __table_args__ = (
         CheckConstraint("quantity >= 1", name="quantity_positive"),
         CheckConstraint("status IN ('issued', 'cancelled')", name="status_valid"),
+        CheckConstraint("(chit_id IS NULL) <> (sale_id IS NULL)", name="one_source"),
+        CheckConstraint("product_id IS NULL OR (quantity = 1 AND gift_item_id IS NULL)", name="one_piece"),
+        CheckConstraint("(unit_cost IS NULL OR unit_cost >= 0) AND (gst_rate IS NULL OR gst_rate >= 0) "
+                        "AND (gst_amount IS NULL OR gst_amount >= 0)", name="amounts_not_negative"),
+        Index("ux_scheme_gift_issues_piece", "product_id", unique=True,
+              sqlite_where=text("status = 'issued'"), postgresql_where=text("status = 'issued'")),
     )
 
-    chit_id: Mapped[int] = mapped_column(ForeignKey("scheme_chits.id"), nullable=False, index=True)
+    # A gift to a scheme member, or (GST Phase 1B) with a sale bill: one register for both.
+    chit_id: Mapped[int | None] = mapped_column(ForeignKey("scheme_chits.id"), nullable=True, index=True)
+    sale_id: Mapped[int | None] = mapped_column(ForeignKey("sales.id"), nullable=True, index=True)
+    gift_item_id: Mapped[int | None] = mapped_column(ForeignKey("gift_items.id"), nullable=True, index=True)
+    # A tagged piece from stock: its status is "gifted" while the gift stands.
+    product_id: Mapped[int | None] = mapped_column(ForeignKey("products.id"), nullable=True, index=True)
+    hsn_code: Mapped[str] = mapped_column(String(8), default="", server_default="", nullable=False)
+    recipient_name: Mapped[str] = mapped_column(String(200), default="", server_default="", nullable=False)
+    # Kept as they were on the day; empty = not recorded, never taken as 0.
+    unit_cost: Mapped[Decimal | None] = mapped_column(_MONEY, nullable=True)
+    gst_rate: Mapped[Decimal | None] = mapped_column(Numeric(6, 3), nullable=True)
+    gst_amount: Mapped[Decimal | None] = mapped_column(_MONEY, nullable=True)
     item: Mapped[str] = mapped_column(String(120), nullable=False)
     quantity: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     issue_date: Mapped[dt.date] = mapped_column(Date, nullable=False)

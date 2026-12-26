@@ -19,6 +19,7 @@ from app.common.money import money
 from app.core.exceptions import ConflictError
 from app.modules.dealer_transactions.models import (
     ACTIVE,
+    METAL_GST,
     OPENING,
     PAY,
     PURCHASE,
@@ -46,26 +47,27 @@ def active_join():
 async def moves(session: AsyncSession, *where) -> dict[tuple[str, int | None], tuple[Decimal, Decimal]]:
     """Signed ledger movement of every active settlement matching ``where``, by row:
     {("opening", None) | ("purchase", purchase_id) | ("sale", sale_id) | ("purchase_return",
-    return_id): (value, metal)}. A Pay settles a Credit balance (movement -), a Receive settles
+    return_id) | ("metal_gst", transaction_id): (value, metal)}, the GST of silver included. A Pay settles a Credit balance (movement -), a Receive settles
     a Debit balance (movement +)."""
     rows = await session.execute(
-        select(A.target, A.purchase_id, A.sale_id, A.purchase_return_id, T.direction,
-               func.coalesce(func.sum(A.value_by_money + A.value_by_metal), 0),
+        select(A.target, A.purchase_id, A.sale_id, A.purchase_return_id, A.gst_txn_id, T.direction,
+               func.coalesce(func.sum(A.value_by_money + A.value_by_metal + A.value_by_gst), 0),
                func.coalesce(func.sum(A.metal_by_metal + A.metal_by_money), 0))
         .join(T, active_join())
         .where(*where)
-        .group_by(A.target, A.purchase_id, A.sale_id, A.purchase_return_id, T.direction))
+        .group_by(A.target, A.purchase_id, A.sale_id, A.purchase_return_id, A.gst_txn_id, T.direction))
     out: dict[tuple[str, int | None], tuple[Decimal, Decimal]] = {}
-    for target, pid, sid, rid, direction, value, metal in rows:
+    for target, pid, sid, rid, gid, direction, value, metal in rows:
         sign = -1 if direction == PAY else 1
-        key = (target, source_id(target, pid, sid, rid))
+        key = (target, source_id(target, pid, sid, rid, gid))
         v, m = out.get(key, (_ZERO, _ZERO))
         out[key] = (money(v + sign * money(value)), _w(m + sign * _w(metal)))
     return out
 
 
-def source_id(target: str, purchase_id, sale_id, return_id) -> int | None:
-    return {PURCHASE: purchase_id, SALE: sale_id, SALE_CREDIT: sale_id, PURCHASE_RETURN: return_id}.get(target)
+def source_id(target: str, purchase_id, sale_id, return_id, gst_txn_id=None) -> int | None:
+    return {PURCHASE: purchase_id, SALE: sale_id, SALE_CREDIT: sale_id, PURCHASE_RETURN: return_id,
+            METAL_GST: gst_txn_id}.get(target)
 
 
 async def _txn_nos(session: AsyncSession, *where) -> list[str]:

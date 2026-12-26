@@ -13,6 +13,7 @@ from app.core.exceptions import NotFoundError, ValidationError
 from app.core.uploads import discard, file_response, store_image
 from app.modules.branches.models import Branch
 from app.modules.dealers.models import Dealer
+from app.modules.gst import document_views
 from app.modules.purchases import service
 from app.modules.purchases.schemas import (
     ChangeLogOut,
@@ -121,6 +122,12 @@ async def purchase_history(
 ):
     """Field-level change history (posting, amendments, deletion)."""
     return await service.history(session, purchase_id)
+
+
+@router.get("/{purchase_id}/documents", response_model=list[document_views.DocumentRow])
+async def purchase_documents(purchase_id: int, session: AsyncSession = Depends(get_session), _: User = Depends(CAN_READ)):
+    """The Self-Invoice of a reverse charge purchase, with its revisions."""
+    return await document_views.of_source(session, purchase_id=purchase_id)
 
 
 @router.post("", response_model=PurchaseDetail, status_code=201)

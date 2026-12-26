@@ -1,8 +1,10 @@
 {
  "sqlite": [
+  "tests/test_gst_migration_postgres.py::test_phase_1b_downgrade_is_refused_by_any_gst_record[gift_items]",
   "tests/test_gst_migration_postgres.py::test_phase_1b_downgrade_is_refused_by_any_gst_record[gst_document_series]",
   "tests/test_gst_migration_postgres.py::test_phase_1b_downgrade_is_refused_by_any_gst_record[gst_options]",
   "tests/test_gst_migration_postgres.py::test_phase_1b_downgrade_is_refused_by_any_gst_record[gst_periods]",
+  "tests/test_gst_migration_postgres.py::test_phase_1b_downgrade_is_refused_by_any_gst_record[purchases]",
   "tests/test_gst_migration_postgres.py::test_phase_1b_up_down_and_up_again",
   "tests/test_gst_migration_postgres.py::test_the_database_allows_one_current_registration",
   "tests/test_gst_migration_postgres.py::test_the_refusals_change_nothing",

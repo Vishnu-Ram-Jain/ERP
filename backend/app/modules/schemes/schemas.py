@@ -3,7 +3,7 @@ import datetime as dt
 from decimal import Decimal
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_serializer
 
 from app.common.money import Money
 from app.modules.sales.schemas import InvoiceSeller
@@ -241,15 +241,25 @@ class PaymentVersionOut(BaseModel):
 
 
 class GiftIn(_In):
-    item: str = Field(min_length=1, max_length=120)
+    # One of: a tagged piece from stock, a gift item the shop buys, or (as before) a description.
+    item: str = Field(default="", max_length=120)
+    tag_number: str = Field(default="", max_length=60)
+    gift_item_id: int | None = Field(default=None, ge=1)
+    unit_cost: Money | None = Field(default=None, ge=0)      # of a gift item, when it is not the usual cost
     quantity: int = Field(default=1, ge=1, le=100)
     issue_date: dt.date | None = None
     employee_id: int | None = Field(default=None, ge=1)
     remarks: str = Field(default="", max_length=1000)
 
+    @model_serializer(mode="wrap")
+    def _as_before(self, handler):
+        """The new fields count only when used, so other requests keep the hash they always had."""
+        return {k: v for k, v in handler(self).items() if v or k not in ("tag_number", "gift_item_id", "unit_cost")}
+
 
 class GiftOut(BaseModel):
     id: int
+    tagged: bool = False
     item: str
     quantity: int
     issue_date: dt.date
@@ -624,11 +634,18 @@ class UnusedRow(BaseModel):
 class GiftRow(BaseModel):
     id: int
     issue_date: dt.date
-    chit_id: int
+    # Given with a chit, or with a sale bill (GST Phase 1B).
+    chit_id: int | None
     chit_no: str
+    sale_id: int | None = None
+    bill_no: str = ""
     customer_name: str
     scheme_name: str
     item: str
+    hsn_code: str = ""
+    tagged: bool = False
+    unit_cost: Decimal | None = None      # holders of the cost permission only
+    gst_amount: Decimal | None = None
     quantity: int
     employee_name: str
     remarks: str

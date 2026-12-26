@@ -106,7 +106,7 @@ HEADER_FIELDS = [
     "invoice_no", "supplier_invoice_date", "dealer_id", "product_type_id", "received_type", "txn_type",
     "txn_adjust_type", "business_model", "cr_days", "credit_date", "transaction_date",
     "bill_value_by", "hallmark_charge", "hm_tax_pct", "current_rate", "tax_basis", "tax_type",
-    "tax_detail_id", "tax_detail_sgst_id", "round_off", "tcs_collected", "payment_mode", "remark",
+    "tax_detail_id", "tax_detail_sgst_id", "reverse_charge", "round_off", "tcs_collected", "payment_mode", "remark",
     "tds_applicable_amt", "tds_slab_pct",
 ]
 # Root classification: drives HSN, purity masters, categories and tag numbering
@@ -610,6 +610,13 @@ async def ensure_invoice_unique(session: AsyncSession, purchase: Purchase) -> No
             f"{shown} - Invoice Already Generated. Try Another",
             details={"invoice_no": shown, "dealer_id": purchase.dealer_id},
         )
+    from app.modules.gst.metal import invoice_used_by   # no import cycle
+    day = purchase.supplier_invoice_date or purchase.transaction_date or business_today()
+    if used := await invoice_used_by(session, purchase.dealer_id, purchase.invoice_no, day):
+        raise DuplicateInvoiceError(
+            f"{(purchase.invoice_no or '').strip()} is already entered as the dealer's invoice for silver on {used}.",
+            details={"invoice_no": (purchase.invoice_no or "").strip(), "dealer_id": purchase.dealer_id},
+        )
 
 
 _HEADER_REFS = (("dealer_id", "Dealer", Dealer), ("product_type_id", "Product Type", ProductType),
@@ -745,7 +752,9 @@ async def tax_selection_problems(session: AsyncSession, purchase: Purchase, *, p
     the rows it was posted with may since have been switched off or replaced (GST Phase 1A)."""
     if not purchase.is_settlement:
         return []
-    problems: list[str] = [] if tax_kept else await gst_snapshot.row_date_problems(session, purchase)
+    from app.modules.gst.self_invoice import problems as gst_problems   # no import cycle
+    problems = await gst_problems(session, purchase, posting=posting)
+    problems += [] if tax_kept else await gst_snapshot.row_date_problems(session, purchase)
     rows = {f: (await session.get(Tax, getattr(purchase, f)) if getattr(purchase, f) else None)
             for f in ("tax_detail_id", "tax_detail_sgst_id")}
     if purchase.tax_type:

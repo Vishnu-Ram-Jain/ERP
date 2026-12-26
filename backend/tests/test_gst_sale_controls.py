@@ -64,11 +64,13 @@ async def test_the_register_starts_on_the_first_of_a_coming_month(client, admin_
         await put("register", "on", today.replace(day=1), 422)
         assert "register start date" in (await put("metal_two_supply", "on", coming, 422))["message"]
         await put("register", "on", coming, 201)
+        assert "Metal Invoice code" in (await put("metal_two_supply", "on", coming, 422))["message"]
+        await put("metal_invoice_hsn", "7106", coming, 201)
         await put("metal_two_supply", "on", coming, 201)
         assert "not built" in (await put("job_work", "on", coming, 422))["message"]
         await put("cash_limit", "-5", today, 422)
         rows = await put("cash_limit", "10000", today, 201)
-        assert {r["option_key"] for r in rows} == {"register", "metal_two_supply", "cash_limit"}
+        assert {r["option_key"] for r in rows} == {"register", "metal_invoice_hsn", "metal_two_supply", "cash_limit"}
         s = (await client.get("/api/gst/state", headers=h)).json()
         assert (s["starts_on"], s["active"], s["cash_limit"], s["shop_state"]) == (str(coming), False, "10000", "36")
         # Before it starts the date may still move; nothing exists yet.

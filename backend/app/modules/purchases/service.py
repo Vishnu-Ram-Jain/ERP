@@ -30,6 +30,8 @@ from app.modules.dealer_transactions import guards as dt_guards
 from app.modules.dealers import ledger
 from app.modules.dealers.models import Dealer
 from app.modules.gst import imports as gst_imports
+from app.modules.gst import metal as metal_gst
+from app.modules.gst import self_invoice
 from app.modules.purchase_returns import service as pr_service
 from app.modules.purchases import gst_snapshot, lifecycle, pricing, receipts
 from app.modules.inventory.models import Product
@@ -717,9 +719,11 @@ async def post_purchase(
                                          dealer.short_code if dealer else None)
     # GST Phase 1A: the purchase keeps its own rates, parts and supplier details from now on.
     gst = gst_snapshot.freeze(purchase, dealer, await _tax_rate_map(session, set(pricing.tax_row_ids(purchase))))
+    purchase.metal_two_supply = await metal_gst.two_supply(session, purchase.transaction_date)
     await lifecycle.post(session, purchase, actor=actor_user_id, receipt_no=receipt_no)
     # Same transaction: the purchase and its ledger entry commit (or roll back) together.
     entries = await ledger.sync_purchase(session, purchase, operation=ledger.OP_POST, actor=actor_user_id)
+    await self_invoice.sync(session, purchase, actor_user_id)
     await record_audit(
         session, actor_user_id=actor_user_id, action="post",
         entity_type="purchase", entity_id=purchase.id,
@@ -793,6 +797,7 @@ async def amend_purchase(
     # Reversal + replacement when what is outstanding (or the dealer) changed.
     entries = await ledger.sync_purchase(session, purchase, operation=ledger.OP_AMEND,
                                          actor=actor_user_id, amendment_no=amendment_no)
+    await self_invoice.sync(session, purchase, actor_user_id, reason=reason)
     await record_audit(
         session, actor_user_id=actor_user_id, action="amend",
         entity_type="purchase", entity_id=purchase.id,
@@ -917,6 +922,7 @@ async def cancel_purchase(
     )
     entries = await ledger.sync_purchase(session, purchase, operation=ledger.OP_CANCEL_REVERSAL,
                                          actor=actor_user_id, amendment_no=cancel_no)
+    await self_invoice.sync(session, purchase, actor_user_id, reason=reason)
     await record_audit(
         session, actor_user_id=actor_user_id, action="cancel",
         entity_type="purchase", entity_id=purchase.id,

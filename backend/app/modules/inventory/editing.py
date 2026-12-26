@@ -311,7 +311,7 @@ async def edit_product(session: AsyncSession, product_id: int, body: ProductEdit
         raise NotFoundError("Product not found")
     if product.status != service.STATUS_IN_STOCK or product.is_deleted:
         state = {"voided": "voided", "reversed": "reversed (its purchase was cancelled)",
-                 "returned": "returned to its dealer (Purchase Return)"}.get(
+                 "returned": "returned to its dealer (Purchase Return)", "gifted": "given as a gift"}.get(
             product.status, f"'{product.status}'")
         raise ConflictError(
             f"Inventory item {product.tag_number} is {state} and cannot be edited.")

@@ -27,7 +27,7 @@ from app.core.exceptions import NotFoundError
 from app.core.uploads import _resolve, storage_root
 from app.modules.print_settings import service as print_settings
 from app.modules.sales import service as sales
-from app.modules.sales.models import ACTIVE, CUSTOMER, EV_EDIT, Sale
+from app.modules.sales.models import ACTIVE, CUSTOMER, EV_EDIT, Sale, is_revision
 from app.modules.whatsapp import pdf, render
 from app.modules.whatsapp.models import WhatsAppDocument, WhatsAppMessage
 from app.modules.whatsapp.pdf import RenderError
@@ -46,8 +46,9 @@ class NotEligible(RenderError):
 async def bill_state(session: AsyncSession, sale: Sale) -> tuple[str, bool]:
     """(state, revised): e.g. ("active:ev3", True). A different state means a different invoice."""
     events = await sales.events_of(session, sale.id)
+    events = [e for e in events if e.kind != EV_EDIT or is_revision(e)]         # a gift is not on the invoice
     last = events[-1].event_no if events else 0
-    return f"{sale.status}:ev{last}", any(e.kind == EV_EDIT for e in events)
+    return f"{sale.status}:ev{last}", any(is_revision(e) for e in events)
 
 
 async def eligible_sale(session: AsyncSession, sale_id: int) -> Sale:

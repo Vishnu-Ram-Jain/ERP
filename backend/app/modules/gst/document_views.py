@@ -167,8 +167,13 @@ async def of_sale(session: AsyncSession, sale_id: int) -> list[DocumentRow]:
     """Every document of a bill, newest revision of each first; earlier revisions stay readable."""
     if await session.get(Sale, sale_id) is None:
         raise NotFoundError("Bill not found")
+    return await of_source(session, sale_id=sale_id)
+
+
+async def of_source(session: AsyncSession, **source) -> list[DocumentRow]:
+    """The documents of one bill, silver entry (``dealer_transaction_id``) or purchase (``purchase_id``)."""
     return await rows_out(session, list((await session.execute(
-        select(GstDocument).where(GstDocument.sale_id == sale_id).order_by(GstDocument.id))).scalars()))
+        select(GstDocument).filter_by(**source).order_by(GstDocument.id))).scalars()))
 
 
 async def load(session: AsyncSession, document_id: int) -> GstDocument:
@@ -223,8 +228,11 @@ async def invoice_of_sale(session: AsyncSession, sale_id: int) -> GstDocument | 
 
 
 # ------------------------------------------------------------------ what may be added later
-async def mark_sent(session: AsyncSession, document_id: int, actor: int) -> GstDocument:
-    d = await load(session, document_id)
+async def mark_sent(session: AsyncSession, document_id: int, user: User) -> GstDocument:
+    """Whoever may change the bill, or the dealer entry, ticks that its buyer has the document."""
+    d, actor = await load(session, document_id), user.id
+    if not {"*", "sale:edit" if d.sale_id else "dealer_transaction:update"} & set(user.effective_permission_codes):
+        raise PermissionDeniedError("You do not have permission to perform this action.")
     if d.sent_at is None:
         d.sent_at, d.sent_by = dt.datetime.now(dt.timezone.utc), actor
         await session.flush()

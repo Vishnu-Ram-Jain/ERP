@@ -34,6 +34,7 @@ from app.modules.gst.schemas import (
     RegistrationOut,
     RegisterState,
 )
+from app.modules.schemes import gifts
 from app.rbac.models import User
 
 router = APIRouter(prefix="/gst", tags=["gst"])
@@ -44,6 +45,25 @@ CHANGE = require_permission("gst:settings")
 @router.get("/states", response_model=dict[str, str])
 async def states(_: User = Depends(get_current_user)):
     return STATES
+
+
+@router.get("/gift-items", response_model=list[gifts.GiftItemOut])
+async def list_gift_items(active_only: bool = False, session: AsyncSession = Depends(get_session),
+                          user: User = Depends(require_permission("gst:read", "scheme_gift:issue"))):
+    return await gifts.items(session, user, active_only=active_only)
+
+
+@router.post("/gift-items", response_model=list[gifts.GiftItemOut], status_code=201)
+async def add_gift_item(body: gifts.GiftItemIn, session: AsyncSession = Depends(get_session), user: User = Depends(CHANGE)):
+    await gifts.save_item(session, body, user.id)
+    return await gifts.items(session, user)
+
+
+@router.put("/gift-items/{item_id}", response_model=list[gifts.GiftItemOut])
+async def edit_gift_item(item_id: int, body: gifts.GiftItemIn, session: AsyncSession = Depends(get_session),
+                         user: User = Depends(CHANGE)):
+    await gifts.save_item(session, body, user.id, item_id)
+    return await gifts.items(session, user)
 
 
 @router.get("/registrations", response_model=list[RegistrationOut])
@@ -190,8 +210,8 @@ async def document_file(document_id: int, kind: str, session: AsyncSession = Dep
 
 @router.post("/documents/{document_id}/sent", response_model=document_views.DocumentRow)
 async def document_sent(document_id: int, session: AsyncSession = Depends(get_session),
-                        user: User = Depends(require_permission("sale:edit"))):
-    d = await document_views.mark_sent(session, document_id, user.id)
+                        user: User = Depends(require_permission("sale:edit", "dealer_transaction:update"))):
+    d = await document_views.mark_sent(session, document_id, user)
     return (await document_views.rows_out(session, [d]))[0]
 
 

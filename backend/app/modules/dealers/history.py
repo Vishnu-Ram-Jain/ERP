@@ -54,6 +54,7 @@ OPERATION_LABELS = {
     ("dealer_txn", "dt_amend"): "Dealer Transaction amended",
     ("dealer_txn", "dt_amend_rev"): "Reversal (Dealer Transaction amended)",
     ("dealer_txn", "dt_cancel_rev"): "Reversal (Dealer Transaction cancelled)",
+    ("dealer_txn", "dt_gst"): "GST on silver",
     ("sale", "sale_due"): "Sale bill balance due",
     ("sale", "exchange_credit"): "Exchange credit",
     ("sale", "credit_used"): "Dealer balance used",

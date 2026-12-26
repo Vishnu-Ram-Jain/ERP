@@ -25,7 +25,7 @@ Eligibility is the established "in stock" rule of asset editing (``inventory/edi
 from decimal import ROUND_HALF_UP, Decimal
 
 from app.modules.inventory.models import Product
-from app.modules.inventory.service import STATUS_IN_STOCK, STATUS_REVERSED, STATUS_VOIDED, is_tagged
+from app.modules.inventory.service import STATUS_GIFTED, STATUS_IN_STOCK, STATUS_REVERSED, STATUS_VOIDED, is_tagged
 from app.modules.sales.service import STATUS_SOLD
 from app.modules.tag_print.catalog import CATALOG, TagPrintConfig
 
@@ -65,6 +65,8 @@ def refusal(product: Product | None, product_id: int) -> str | None:
         return f"Tag Number {tag} has been sold."
     if product.status == STATUS_REVERSED:
         return f"Tag Number {tag} is not in stock: its purchase was cancelled."
+    if product.status == STATUS_GIFTED:
+        return f"Tag Number {tag} was given as a gift."
     if product.status != STATUS_IN_STOCK:
         return f"Tag Number {tag} is '{product.status}' and is not in stock."
     if not is_tagged(product):

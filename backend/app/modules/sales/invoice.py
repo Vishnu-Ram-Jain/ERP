@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.common.dates import business_tz
 from app.modules.gst.documents import place_name
 from app.modules.sales import service
-from app.modules.sales.models import ACTIVE, EV_CANCEL, Sale, SaleEvent, SaleItem
+from app.modules.sales.models import ACTIVE, EV_CANCEL, Sale, SaleEvent, SaleItem, is_revision
 from app.modules.sales.schemas import (
     InvoiceExchange,
     InvoiceLine,
@@ -43,7 +43,7 @@ async def build(session: AsyncSession, sale_id: int) -> InvoiceOut:
     payments = [InvoicePayment(date=e.event_date, kind=p.kind, mode=p.mode, amount=p.amount,
                                reference=p.reference or "")
                 for p, e in await service.payments_of(session, s.id)]
-    edits = [e for e in events if e.kind == "edit"]
+    edits = [e for e in events if is_revision(e)]
     return InvoiceOut(
         bill_no=s.bill_no, bill_date=s.bill_date, bill_time=_saved_at(s.created_at), status=s.status, cancelled_at=s.cancelled_at,
         revised_on=edits[-1].event_date if edits else None,

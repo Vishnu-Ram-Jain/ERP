@@ -165,6 +165,8 @@ class PurchaseBase(BaseModel):
     tax_type: TaxType = ""
     tax_detail_id: int | None = None
     tax_detail_sgst_id: int | None = None
+    # The shop pays the GST itself (GST Phase 1B): no tax of the dealer, a Self-Invoice instead. Off by its setting.
+    reverse_charge: bool = False
     round_off: Money = Decimal("0")
     tcs_collected: Money = Decimal("0")
     # Credit: the single Payment Mode. Cash and Carry: ignored, derived from ``payments``.
@@ -334,6 +336,8 @@ class PurchaseDetail(PurchaseListRow):
     gst_warning: str = ""                 # "Credit pending: ..." (never blocks a save)
     tax_choice_needed: bool = False       # an amendment must choose the tax: no rate was kept
     import_blocked: str = ""              # why an imported purchase cannot be amended or cancelled
+    reverse_charge: bool = False
+    metal_two_supply: bool | None = None  # "silver settlement as two sales" as it was at posting
     metal_value: Decimal = Decimal("0")
     other_charges: Decimal = Decimal("0")
     gross_value: Decimal = Decimal("0")

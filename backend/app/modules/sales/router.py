@@ -18,6 +18,8 @@ from app.modules.sales import edit as edit_service
 from app.modules.sales import invoice, non_tag, service
 from app.modules.inventory.schemas import ProductCreate
 from app.modules.gst import document_views
+from app.modules.schemes import gifts
+from app.modules.schemes.schemas import GiftIn, ReasonIn
 from app.modules.sales.schemas import (
     BalanceHistory,
     BalanceOut,
@@ -51,6 +53,8 @@ CAN_EDIT = require_permission("sale:edit")
 # The Silver Rate, employees and piece lookup serve Add Sale and (ERP-DEV-070) Edit Bill.
 CAN_CREATE_OR_EDIT = require_permission("sale:create", "sale:edit")
 CAN_CORRECT = require_permission("gst:correct")
+CAN_GIVE = require_permission("scheme_gift:issue")          # one gift record for bills and schemes
+CAN_TAKE_BACK = require_permission("scheme_gift:cancel")
 CAN_COLLECT = require_permission("sale:collect")      # collect payments, mark items delivered
 CAN_VIEW_BILL = require_permission("sale:read", "sale:create")
 CAN_SEE_BALANCE = require_permission("customer:read", "sale:create")
@@ -332,3 +336,25 @@ async def collect_payment(
     if replayed:
         response.headers["Idempotent-Replayed"] = "true"
     return await service.detail(session, sid, user)
+
+
+# ------------------------------------------------------------------ gifts given with a bill (GST Phase 1B)
+@router.get("/{sale_id}/gifts", response_model=list[gifts.SaleGiftOut])
+async def sale_gifts(sale_id: int, session: AsyncSession = Depends(get_session), user: User = Depends(CAN_READ)):
+    return await gifts.of_sale(session, sale_id, user)
+
+
+@router.post("/{sale_id}/gifts", response_model=list[gifts.SaleGiftOut], status_code=201)
+async def give_gift(sale_id: int, body: GiftIn, idempotency_key: str | None = Header(None, alias="Idempotency-Key"),
+                    session: AsyncSession = Depends(get_session), user: User = Depends(CAN_GIVE)):
+    """Record a gift with the bill. It is not on the invoice; a tagged piece leaves stock."""
+    await gifts.give(session, sale_id, body, user, key=idempotency_key)
+    return await gifts.of_sale(session, sale_id, user)
+
+
+@router.post("/{sale_id}/gifts/{gift_id}/cancel", response_model=list[gifts.SaleGiftOut])
+async def take_gift_back(sale_id: int, gift_id: int, body: ReasonIn,
+                         idempotency_key: str | None = Header(None, alias="Idempotency-Key"),
+                         session: AsyncSession = Depends(get_session), user: User = Depends(CAN_TAKE_BACK)):
+    await gifts.take_back(session, sale_id, gift_id, body.reason, user, key=idempotency_key)
+    return await gifts.of_sale(session, sale_id, user)

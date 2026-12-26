@@ -313,6 +313,8 @@ async def not_sellable_reason(session: AsyncSession, p: Product | None, tag: str
     if p.status == STATUS_SOLD:
         bill = await _active_bill_of(session, p.id)
         return f"{p.tag_number} is already sold{f' on bill {bill}' if bill else ''}."
+    if p.status == inventory.STATUS_GIFTED:
+        return f"{p.tag_number} was given as a gift and cannot be sold. Cancel the gift first if it came back."
     if p.status != inventory.STATUS_IN_STOCK or p.is_deleted or not inventory.is_tagged(p):
         return f"{p.tag_number} is not in stock ({p.status})."
     held = (await reservations.reserved_for(session, [p.id])).get(p.id)
@@ -1055,6 +1057,7 @@ async def dealer_settlements_of(session: AsyncSession, sale_id: int) -> list[Dea
         .order_by(DealerTransaction.txn_date, DealerTransaction.id))).all()
     return [DealerSettlementOut(transaction_id=t.id, txn_no=t.txn_no, txn_date=t.txn_date, version=t.version,
                                 value_by_money=a.value_by_money, value_by_metal=a.value_by_metal,
+                                value_by_gst=a.value_by_gst,
                                 conversion_rate=a.conversion_rate) for a, t in rows]
 
 

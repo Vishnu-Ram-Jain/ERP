@@ -65,7 +65,7 @@ from app.modules.inventory import costing
 from app.modules.inventory.models import Product
 from app.modules.inventory.service import STATUS_IN_STOCK, STATUS_RETURNED
 from app.modules.orders import reservations
-from app.modules.purchase_returns import lots, queries
+from app.modules.purchase_returns import credit_notes, lots, queries
 from app.modules.purchase_returns.models import (
     ACTIVE,
     CANCELLED,
@@ -852,6 +852,7 @@ async def cancel(session: AsyncSession, return_id: int, body: ReturnCancel, acto
     _ensure_current(ret, body.version, "cancel")
     await gst_imports.guard(session, "purchase_return", ret.id)
     await _settled_blocker(session, ret, "it cannot be cancelled")
+    await credit_notes.guard_cancel(session, ret)
     prev = await _current_items(session, ret)
     reversed_ids = await _reverse(session, ret, OP_CANCEL_REVERSAL, actor, ret.version)
     await session.execute(update(I).where(I.return_id == ret.id).values(is_current=False)
@@ -884,7 +885,7 @@ async def refresh_settled(session: AsyncSession, return_ids, *, actor: int, txn_
         return []
     await session.flush()
     rows = dict(((rid, (money(v), w3(m))) for rid, v, m in (await session.execute(
-        select(A.purchase_return_id, func.coalesce(func.sum(A.value_by_money + A.value_by_metal), 0),
+        select(A.purchase_return_id, func.coalesce(func.sum(A.value_by_money + A.value_by_metal + A.value_by_gst), 0),
                func.coalesce(func.sum(A.metal_by_metal + A.metal_by_money), 0))
         .join(DealerTransaction, active_join())
         .where(A.target == DT_RETURN, A.purchase_return_id.in_(ids))

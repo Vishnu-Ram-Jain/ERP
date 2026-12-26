@@ -46,7 +46,7 @@ async def settled_by_allocations(session: AsyncSession, sale_ids) -> dict[int, D
     if not ids:
         return {}
     rows = (await session.execute(
-        select(A.sale_id, func.coalesce(func.sum(A.value_by_money + A.value_by_metal), 0))
+        select(A.sale_id, func.coalesce(func.sum(A.value_by_money + A.value_by_metal + A.value_by_gst), 0))
         .join(DealerTransaction, active_join())
         .where(A.target == SALE, A.sale_id.in_(ids))
         .group_by(A.sale_id))).all()

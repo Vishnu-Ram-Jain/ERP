@@ -19,9 +19,10 @@ from app.common.locking import lock_row
 from app.common.money import money
 from app.core.exceptions import ConflictError
 from app.core.uploads import _resolve
-from app.modules.gst import periods
+from app.modules.gst import notes, periods
 from app.modules.gst import service as gst
 from app.modules.gst.document_models import (
+    ADJUSTS,
     CN,
     DN,
     DOC_CANCELLED,
@@ -248,6 +249,52 @@ async def cancel(session: AsyncSession, doc: GstDocument, reason: str, actor: in
     await session.flush()
     await record_audit(session, actor_user_id=actor, action="cancel", entity_type=ENTITY, entity_id=doc.id,
                        before={"status": ISSUED}, after={"status": DOC_CANCELLED, "doc_no": doc.doc_no, "reason": reason})
+
+
+@dataclass
+class Standing:
+    """What the invoices of one bill or silver entry still stand for, after their notes."""
+    issued: list[notes.Issued]
+    current: GstDocument | None                # the invoice of the running month
+    documented: Decimal                        # the total of every document of an ended month
+    originals: dict[int | None, Related]
+    dates: dict[int | None, dt.date]
+
+
+def note_line(row, **amounts) -> Line:
+    return Line(key=row.sale_item_id or 0, description=row.description, hsn=row.hsn_code, unit=row.unit_code,
+                quantity=row.quantity, pcs=row.pcs, gross=row.gross_wt, net=row.net_wt, purity=row.purity, **amounts)
+
+
+async def standing(session: AsyncSession, documents: list[GstDocument], doc_type: str, today: dt.date) -> Standing:
+    """``documents``: every document of the source, oldest first. ``doc_type``: its invoices (INV or MI)."""
+    live = [d for d in documents if d.status == ISSUED]
+    lines = await lines_of(session, [d.id for d in live])
+    changed: dict[int, list] = {}
+    for d in live:
+        for ln in lines[d.id] if d.doc_type in (CN, DN) else []:
+            if ln.original_line_id is not None:
+                changed.setdefault(ln.original_line_id, []).append((1 if d.doc_type == DN else -1, ln))
+    month = periods.month_of(today)
+    s = Standing([], None, _ZERO, {}, {})
+    newest: dict[int, int] = {}
+    for d in live:
+        if d.doc_type != doc_type:
+            continue
+        running = d.reporting_period >= month
+        s.current = d if running else s.current
+        s.originals[d.id] = Related(ADJUSTS, d.id, d.doc_no, d.document_date)
+        s.dates[d.id] = d.document_date
+        for ln in lines[d.id]:
+            left = {k: getattr(ln, k) + sum((sign * getattr(x, k) for sign, x in changed.get(ln.id, [])), _ZERO)
+                    for k in ("taxable", *notes.TAXES)}
+            newest[ln.sale_item_id or 0] = len(s.issued)
+            s.issued.append(notes.Issued(note_line(ln, **left), d.id, ln.id, running))
+    for n, i in enumerate(s.issued):
+        i.active = newest[i.line.key] == n
+    s.documented = sum(((-1 if d.doc_type == CN else 1) * d.total for d in live
+                        if d.doc_type in (doc_type, CN, DN) and d is not s.current), _ZERO)
+    return s
 
 
 async def lines_of(session: AsyncSession, document_ids) -> dict[int, list[GstDocumentLine]]:

@@ -24,11 +24,13 @@ class AllocationIn(BaseModel):
     """What this transaction settles on one row: the opening balance, one purchase, (Stage
     5, Receive only) one dealer sale bill or (Receive only) what one Purchase Return Note
     leaves owed by the dealer or (Pay only) credit a dealer sale bill left the dealer
-    (``sale_credit``, with ``sale_id``)."""
-    target: Literal["opening", "purchase", "sale", "purchase_return", "sale_credit"]
+    (``sale_credit``, with ``sale_id``), or the open GST of a silver entry (``metal_gst``, with
+    ``gst_txn_id``; money only)."""
+    target: Literal["opening", "purchase", "sale", "purchase_return", "sale_credit", "metal_gst"]
     purchase_id: int | None = None
     sale_id: int | None = None
     purchase_return_id: int | None = None
+    gst_txn_id: int | None = None
     value_by_money: Money = Field(default=Decimal("0"), ge=0)   # Rs of the row settled with money
     value_by_metal: Money = Field(default=Decimal("0"), ge=0)   # Rs of the row settled with metal
     metal_by_metal: Weight = Field(default=Decimal("0"), ge=0)  # g of the row settled with metal
@@ -48,6 +50,23 @@ class MetalIn(BaseModel):
     purity_pct: Decimal = Field(gt=0, le=100)
 
 
+class SupplierGst(BaseModel):
+    """The dealer's invoice for silver received (GST Phase 1B). Its number and date may follow later."""
+    taxable: Money = Field(ge=0)
+    cgst: Money = Field(default=Decimal("0"), ge=0)
+    sgst: Money = Field(default=Decimal("0"), ge=0)
+    igst: Money = Field(default=Decimal("0"), ge=0)
+    round_off: Money = Field(default=Decimal("0"), ge=-1, le=1)
+    invoice_no: Annotated[str, StringConstraints(strip_whitespace=True, max_length=60)] = ""
+    invoice_date: dt.date | None = None
+
+
+class SupplierInvoice(BaseModel):
+    """The number and date of the dealer's invoice, when it arrives after the silver."""
+    invoice_no: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=60)]
+    invoice_date: dt.date
+
+
 class _Body(BaseModel):
     txn_date: dt.date | None = None
     conversion_rate: Money | None = Field(default=None, gt=0)
@@ -55,6 +74,7 @@ class _Body(BaseModel):
     payments: list[MoneyIn] = []
     metals: list[MetalIn] = []
     remark: Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)] = ""
+    supplier_gst: SupplierGst | None = None
 
 
 class DealerTxnCreate(_Body):
@@ -76,10 +96,11 @@ class DealerTxnCancel(BaseModel):
 # ------------------------------------------------------------------ outstanding
 class OutstandingRow(BaseModel):
     """One liability of the dealer. Signed: + Credit (shop owes dealer), - Debit."""
-    target: Literal["opening", "purchase", "sale", "purchase_return", "sale_credit"]
+    target: Literal["opening", "purchase", "sale", "purchase_return", "sale_credit", "metal_gst"]
     purchase_id: int | None = None
     sale_id: int | None = None
     purchase_return_id: int | None = None
+    gst_txn_id: int | None = None
     ref: str                      # "Opening Balance", the Purchase ID, the sale Bill No or the Return ID
     date: dt.date | None = None
     txn_adjust_type: str = ""
@@ -123,9 +144,11 @@ class AllocationOut(BaseModel):
     purchase_id: int | None
     sale_id: int | None = None
     purchase_return_id: int | None = None
+    gst_txn_id: int | None = None
     ref: str = ""
     value_by_money: Decimal
     value_by_metal: Decimal
+    value_by_gst: Decimal = Decimal("0")
     metal_by_metal: Decimal
     metal_by_money: Decimal
     conversion_rate: Decimal | None
@@ -146,6 +169,35 @@ class ExchangeOut(BaseModel):
     pure_wt: Decimal
 
 
+class GstOut(BaseModel):
+    """GST on the silver of one version. ``open_value``: what no settled row took; it is an item of its own."""
+    model_config = ConfigDict(from_attributes=True)
+    kind: str
+    hsn_code: str
+    pure_wt: Decimal
+    rate_per_gram: Decimal
+    tax_rate: Decimal
+    supply: str
+    taxable: Decimal
+    cgst: Decimal
+    sgst: Decimal
+    igst: Decimal
+    round_off: Decimal
+    gst: Decimal
+    supplier_invoice_no: str = ""
+    supplier_invoice_date: dt.date | None = None
+    open_value: Decimal = Decimal("0")
+
+
+class GstPreview(BaseModel):
+    """What saving would do for GST. ``gst`` is None when the entry has none."""
+    gst: GstOut | None = None
+    charges_gst: bool = False                     # silver received: whether the dealer may charge GST
+    rows: list[dict] = []                         # {"ref", "value"}: what the GST takes off each settled row
+    documents: list[dict] = []
+    warnings: list[str] = []
+
+
 class VersionOut(BaseModel):
     version: int
     conversion_rate: Decimal | None
@@ -156,6 +208,7 @@ class VersionOut(BaseModel):
     metal_total: Decimal
     value_movement: Decimal       # signed ledger movement of this version
     metal_movement: Decimal
+    gst: GstOut | None = None
 
 
 class HistoryOut(BaseModel):
@@ -189,6 +242,7 @@ class DealerTxnListRow(BaseModel):
 class DealerTxnDetail(DealerTxnListRow):
     cancel_reason: str = ""
     cancelled_at: dt.datetime | None = None
+    metal_two_supply: bool | None = None
     current: VersionOut
     versions: list[VersionOut]
     history: list[HistoryOut]
