@@ -8,7 +8,8 @@ import pytest
 
 from app.core.database import engine
 from tests.migration_db import alembic, alembic_run
-from tests.test_gst_documents_migration import REFUSED_DOWNGRADES
+from tests.test_gst_documents_migration import (CREDIT_RECORDS, PORTAL, REFUSED_DOWNGRADES, RETURNS, parents,
+                                                returns_with_notes)
 from tests.test_gst_migration import BEFORE, CATEGORIES, KEPT, THIS, fill, only_one_current_registration
 
 pytestmark = pytest.mark.skipif(engine.dialect.name != "postgresql", reason="needs PostgreSQL: set TEST_POSTGRES_URL")
@@ -41,13 +42,14 @@ def run(sql: str) -> list[tuple]:
     return _with(NAME, work)
 
 
-def _fill() -> None:
+def _fill(rows_of=fill) -> None:
+    """The rows ``rows_of(add)`` asks for."""
     async def work(con):
         columns: dict[str, list] = {}
         for r in await con.fetch("SELECT table_name, column_name, data_type FROM information_schema.columns WHERE table_schema = "
                                  "'public' AND is_nullable = 'NO' AND column_default IS NULL AND is_identity = 'NO'"):
             columns.setdefault(r[0], []).append((r[1], r[2]))
-        rows = []                                           # fill() is not async: note the rows, then insert them in order
+        rows = []                                           # rows_of() is not async: note the rows, then insert them in order
         ids: dict[str, int] = {}
         for (table,) in await con.fetch("SELECT table_name FROM information_schema.columns "
                                         "WHERE table_schema = 'public' AND column_name = 'id'"):
@@ -62,7 +64,7 @@ def _fill() -> None:
             rows.append((table, values, ids[table]))
             return ids[table]
 
-        fill(add)
+        rows_of(add)
         for table, values, expected in rows:
             literals = ", ".join("'" + str(v).replace("'", "''") + "'" for v in values.values())    # PostgreSQL gives each its type
             row_id = await con.fetchval(f"INSERT INTO {table} ({', '.join(values)}) VALUES ({literals}) RETURNING id")
@@ -177,4 +179,38 @@ def test_phase_1b_downgrade_is_refused_by_any_gst_record(shop, revision, table, 
     before, shape = contents(), structure()
     r = alembic_run(shop, "downgrade", THIS)
     assert r.returncode != 0 and "nothing was changed" in r.stderr and text in r.stderr, r.stderr[-1500:]
+    assert contents() == before and structure() == shape
+
+
+# ------------------------------------------------------------------ GST Phase 2
+@pytest.mark.parametrize(("revision", "before", "table", "sql", "text"), CREDIT_RECORDS, ids=[f"{c[0]}-{c[2]}" for c in CREDIT_RECORDS])
+def test_a_phase_2_record_refuses_its_downgrade(shop, revision, before, table, sql, text):
+    """From the newest revision, as the shop would be: the steps above the refusing one are undone as well."""
+    alembic(shop, "upgrade", "head")
+    _fill(lambda add: parents(add, revision))
+    run(sql)
+    records, shape = contents(), structure()
+    r = alembic_run(shop, "downgrade", before)
+    assert r.returncode != 0 and "nothing was changed" in r.stderr and text in r.stderr, r.stderr[-1500:]
+    assert f"before revision {revision}" in r.stderr                                        # this migration refused, not another
+    assert contents() == records and structure() == shape
+    assert run("SELECT version_num FROM alembic_version") == [(PORTAL,)]
+
+
+def test_phase_2_steps_back_alone_and_keeps_every_phase_1b_record(shop):
+    alembic(shop, "upgrade", RETURNS)
+    for _, _, sql, _ in REFUSED_DOWNGRADES:
+        run(sql)
+    dealer = []
+
+    def rows(add):
+        dealer.append(add("dealers", name="E", short_code="E1", unique_id="E1", is_active="true", is_deleted="false"))
+        returns_with_notes(add, dealer[0], ("AB/1", "2027-03-31"), ("ab/1", "2027-04-01"))  # one number in two years
+    _fill(rows)
+    before, shape = contents(), structure()
+    alembic(shop, "upgrade", "head")
+    assert run("SELECT note_no, kind, dealer_id, fy, purchase_id FROM purchase_return_credit_notes ORDER BY id") == [
+        ("AB/1", "CN", dealer[0], "2627", None), ("ab/1", "CN", dealer[0], "2728", None)]
+    assert run("SELECT count(*) FROM dealer_ledger_entries WHERE operation LIKE 'pr\\_note%'") == [(0,)]        # nothing is posted
+    alembic(shop, "downgrade", RETURNS)
     assert contents() == before and structure() == shape
