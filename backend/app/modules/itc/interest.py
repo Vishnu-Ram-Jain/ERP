@@ -28,9 +28,13 @@ from app.modules.itc.models import (
     CLAIMED,
     CREDIT,
     HEADS,
+    MISTAKE,
     MOVE,
+    NOT_RECEIVED,
     PERMANENT,
+    PERSONAL,
     POSTED,
+    RULE_BLOCKED,
     TEMPORARY,
     UNPAID,
     WITHDRAWN,
@@ -229,6 +233,13 @@ async def of_entries(session: AsyncSession, entry_ids, assumed: dict[str, dt.dat
             a, b = method_a(mine, per_year), method_b({i}, lots, lines, per_year)
         out[i] = Interest(by_id[i], mine[0].given_back_on if mine else business_today(), a, b, chosen)
     return out
+
+
+def may_owe(e: ItcEntry) -> bool:
+    """Credit that should not have been claimed, given back for another reason than the 180 days. Whether interest is due
+    depends on the case: a person reviews it, and no method is needed for that. A gift or a credit note is not one."""
+    return e.kind == MOVE and e.from_state == CLAIMED and e.to_state in (TEMPORARY, PERMANENT) and e.cause in (
+        MISTAKE, NOT_RECEIVED, PERSONAL, RULE_BLOCKED)
 
 
 def needs_interest(e: ItcEntry) -> bool:

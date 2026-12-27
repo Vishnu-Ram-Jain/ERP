@@ -402,6 +402,7 @@ NOTES = [
     "GST that the shop can claim back, GST collected on sales and GST paid to the government are never income or cost. GST "
     "that can never be claimed is a cost once: with the piece when it is sold (GST in cost), in its own expense category, or, "
     "when it becomes known after the sale or belongs to silver received, as GST not recoverable in that month.",
+    "Interest and late fee of a GSTR-3B are a cost on the day the return was filed, also when a balance on the portal paid them.",
     "Expenses here leave out GST that can still be claimed. The Day Book and the Expense Report show the full amount paid.",
     "Not in scope: a money value for melting loss (kept in grams), stock valuation adjustments, opening / closing "
     "stock, depreciation and statutory accounts.",
@@ -468,7 +469,8 @@ async def profit_loss(session: AsyncSession, date_from: dt.date, date_to: dt.dat
         gifts, gift_months[_month(day)] = money(gifts + amount), gift_months.get(_month(day), _ZERO) + amount
     lost = money(sum((amount for _, amount in costs.lost), _ZERO))
     complete = not incomplete and not gifts_unknown
-    net_profit = money(gross - lost - expenses - gifts - scheme["total"])
+    late = money(sum((amount for _, amount in costs.interest), _ZERO))
+    net_profit = money(gross - lost - late - expenses - gifts - scheme["total"])
     by_month = await _pl_months(session, where, set(bad_ids), costs, scheme["by_month"], gift_months)
     by_category = await _pl_categories(session, where, bad_ids)
     warning = "" if not incomplete else (
@@ -480,7 +482,8 @@ async def profit_loss(session: AsyncSession, date_from: dt.date, date_to: dt.dat
                                                 f"Gifts given: {', '.join(gifts_unknown[:5])}.") if x)
     return ProfitLoss(
         period=p, bills=int(n), net_sales=money(net), gst=money(gst), known_bills=int(kn), known_net_sales=known_sales,
-        known_cost=known_cost, gst_in_cost=gst_in_cost, gst_not_recoverable=lost, gross_profit=gross, gross_margin_pct=margin, incomplete_bills=len(incomplete),
+        known_cost=known_cost, gst_in_cost=gst_in_cost, gst_not_recoverable=lost,
+        gst_interest=late, gross_profit=gross, gross_margin_pct=margin, incomplete_bills=len(incomplete),
         incomplete_net_sales=money(sum((b.taxable for b in incomplete), _ZERO)), incomplete=incomplete,
         incomplete_items=items, expenses=expenses, expenses_by_category=by_cat, gifts_given=gifts,
         gifts_unknown=gifts_unknown, net_profit=net_profit,
@@ -518,7 +521,7 @@ def _month(day: dt.date) -> str:
 async def _pl_months(session: AsyncSession, where, bad: set[int], costs: "gst_costs.Costs",
                      scheme: dict[str, Decimal], gifts: dict[str, Decimal]) -> list[PLMonth]:
     s = func.sum
-    acc: dict[str, list] = defaultdict(lambda: [_ZERO, _ZERO, _ZERO, _ZERO, 0, _ZERO, _ZERO])
+    acc: dict[str, list] = defaultdict(lambda: [_ZERO, _ZERO, _ZERO, _ZERO, 0, _ZERO, _ZERO, _ZERO])
     ok = Sale.id.not_in(bad) if bad else literal(True)
     c = func.coalesce
     for d, tx, ktx, kpv, nb, kg in (await session.execute(
@@ -536,17 +539,19 @@ async def _pl_months(session: AsyncSession, where, bad: set[int], costs: "gst_co
         acc[_month(d)][3] += amount
     for d, amount in costs.lost:
         acc[_month(d)][6] += amount
+    for d, amount in costs.interest:
+        acc[_month(d)][7] += amount
     for m in (*scheme, *gifts):
         acc[m]                                         # a month with nothing else in it
     out = []
     for k in sorted(acc):
-        ns, ks, kc, ex, nb, kg, lost = acc[k]
+        ns, ks, kc, ex, nb, kg, lost, late = acc[k]
         gp = money(ks - kc - kg)
         sc = scheme.get(k, _ZERO)
         given = gifts.get(k, _ZERO)
-        npf = money(gp - lost - ex - given - sc)
+        npf = money(gp - lost - late - ex - given - sc)
         out.append(PLMonth(month=k, net_sales=money(ns), known_net_sales=money(ks), known_cost=money(kc), gst_in_cost=money(kg),
-                           gst_not_recoverable=money(lost), gross_profit=gp, expenses=money(ex), net_profit=npf, scheme_costs=money(sc), gifts_given=money(given),
+                           gst_not_recoverable=money(lost), gst_interest=money(late), gross_profit=gp, expenses=money(ex), net_profit=npf, scheme_costs=money(sc), gifts_given=money(given),
                            gross_margin_pct=_pct(gp, ks), operating_margin_pct=_pct(npf, ks),
                            incomplete_bills=nb))
     return out

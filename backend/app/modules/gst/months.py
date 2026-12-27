@@ -9,15 +9,14 @@ import datetime as dt
 from decimal import Decimal
 
 from pydantic import BaseModel
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit.service import record_audit
 from app.common.dates import business_today
 from app.common.gstin import normalise
 from app.core.exceptions import ConflictError, NotFoundError, ValidationError
-from app.modules.gst import corrections, options, periods, reconcile, registers, returns
-from app.modules.gst.dealer_models import RECEIVED
+from app.modules.gst import corrections, gstr3b, periods, reconcile, returns
 from app.modules.gst.document_models import (
     GSTR1_FILED,
     GSTR3B_FILED,
@@ -48,13 +47,14 @@ from app.modules.gst.return_models import (
     GstFilingDocument,
     GstPeriodFiling,
 )
+from app.modules.gst.options import check_month, register_months
 from app.modules.gst.returns import FIGURES, Figures, Month
 from app.modules.gst.statutory import ENTITY as POINT
 from app.modules.gst.statutory import POINTS
 from app.modules.itc import engine as itc
 from app.modules.itc import filing as credit_filing
+from app.modules.itc.amounts import Tax
 from app.modules.itc.models import ELIGIBLE, PLANNED, ItcDocument, ItcEntry
-from app.modules.schemes.models import GIFT_ISSUED, SchemeGiftIssue
 
 ENTITY = "gst_period"
 FORM_NAMES = {GSTR1: "GSTR-1", GSTR1A: "GSTR-1A", GSTR3B: "GSTR-3B"}
@@ -118,24 +118,6 @@ def _late(status: str, period: str, today: dt.date) -> str:
     return "GSTR-3B" if today > _due(period, 20) else ""
 
 
-async def register_months(session: AsyncSession, today: dt.date | None = None) -> list[str]:
-    """Every month from the register's start to today, oldest first; none before the start."""
-    today = today or business_today()
-    start = await options.register_start(session)
-    out = []
-    if start is not None:
-        p = periods.month_of(start)
-        while p <= periods.month_of(today):
-            out.append(p)
-            p = returns.next_month(p)
-    return out
-
-
-async def check_month(session: AsyncSession, period: str) -> None:
-    if period not in await register_months(session):
-        raise NotFoundError("This month is not in the GST register.")
-
-
 async def rows(session: AsyncSession, wanted: list[str]) -> list[MonthRow]:
     from app.modules.sales.service import user_names
     today = business_today()
@@ -195,40 +177,6 @@ def review_blockers(status: str, checks: list[reconcile.Check], found: list[reco
     return out
 
 
-async def paper_3b(session: AsyncSession, m: Month) -> returns.Gstr3b:
-    """The provisional GSTR-3B with everything it does not settle (section 3.18)."""
-    out = returns.gstr3b(m, await returns.gstr1(session, m))
-    bought = await registers.purchases(session, m.period)
-    end = returns.last_day(m.period)
-    advances = await reconcile.repair_advances(session, m.period)
-    waiting = await registers.waiting_returns(session, min(end, business_today()))
-    silver = await reconcile.silver_without_invoice(session, m.period)
-    received = [r for r in bought if r.kind == "silver"]
-    goods = [r for r in bought if r.kind == "purchase"]
-    gifts = (await session.execute(select(func.count()).select_from(SchemeGiftIssue).where(
-        SchemeGiftIssue.status == GIFT_ISSUED, SchemeGiftIssue.product_id.is_not(None),
-        SchemeGiftIssue.issue_date.between(returns.first_day(m.period), end)))).scalar_one()
-
-    def total(items) -> Decimal | None:
-        items = [i for i in items if i is not None]
-        return sum(items, _ZERO) if items else None
-    M = returns.Missing
-    out.missing = [
-        M(code="purchases", text="GST on purchases, recorded but not confirmed as credit", count=len(goods),
-          value=total(r.taxable for r in goods), tax=total(r.tax for r in goods)),
-        M(code=RECEIVED, text="GST on silver received from dealers, recorded but not confirmed as credit", count=len(received),
-          value=total(r.taxable for r in received), tax=total(r.tax for r in received)),
-        M(code="dealer_notes", text="Purchase returns waiting for the dealer's credit note", count=len(waiting),
-          value=total(v for _, v, _ in waiting), tax=total(t for *_, t in waiting)),
-        M(code="gifts", text="Credit to reverse on pieces given as gifts (see the Gift Register)", count=gifts),
-        M(code="expenses", text="GST on expenses: the ERP does not record it yet"),
-        M(code="repair_advances", text="Repair advances held over the month end, with the GST inside", count=len(advances),
-          value=total(a.amount for a in advances), tax=total(a.tax for a in advances)),
-        M(code="silver_without_invoice", text="Silver given to dealers without a Metal Invoice", count=len(silver)),
-    ]
-    return out
-
-
 # ------------------------------------------------------------------ steps
 def _refuse(field: str, message: str) -> None:
     raise ValidationError(message, details={"field_errors": {field: message}})
@@ -280,7 +228,8 @@ async def _filings(session: AsyncSession, period: str) -> dict[str, GstPeriodFil
 
 
 async def record_filing(session: AsyncSession, period: str, *, form: str, arn: str, filed_on: dt.date, portal: Figures,
-                        left_out: dict[int, str], reason: str, version: int, actor: int) -> None:
+                        left_out: dict[int, str], reason: str, version: int, actor: int,
+                        filed: gstr3b.Filed3b | None = None, seen_net: Tax | None = None) -> None:
     """What the accountant filed on the portal. The figures and the document list of this moment are kept for good."""
     name = FORM_NAMES[form]
     row = await _locked(session, period, version)
@@ -307,15 +256,23 @@ async def record_filing(session: AsyncSession, period: str, *, form: str, arn: s
         figures, listed, corrected = await _gstr1a(session, m, done[GSTR1])
     else:
         await _claims_in_time(session, period, filed_on)
+        listed, corrected = await _gstr3b(session, m, done), []
+        if filed is None:
+            _refuse("tables", "Enter every table of the GSTR-3B as it was filed.")
         reversals = await credit_filing.before_filing(session, period, filed_on)
-        figures, listed, corrected = await _gstr3b(session, m, done)
+        paper = await gstr3b.work(session, period, filed_on)
+        if Tax.of(paper.line("4C").calculated) != seen_net:
+            raise ConflictError("The input credit of this month changed meanwhile. Load the return again and compare it. Nothing was saved.")
+        figures, open_points = _summary(paper, filed, reason)
         figures["credit_reversals"] = reversals
-    open_points = [e for e in await reconcile.exceptions(session, m) if e.stops_review and not e.carried] if form == GSTR1 else []
+    if form != GSTR3B:
+        open_points = [e for e in await reconcile.exceptions(session, m) if e.stops_review and not e.carried] if form == GSTR1 else []
     if form == GSTR1 and (row.status != REVIEWED or open_points) and len(reason.strip()) < 5:
         _refuse("reason", f"{period} is not reviewed, or has open points. If it was filed all the same, enter the reason (at least "
                           "5 characters).")
     f = GstPeriodFiling(period_id=row.id, form=form, arn=arn, filed_on=filed_on, figures=figures,
-                        portal_totals=portal.model_dump(mode="json"), open_exceptions=[e.model_dump(mode="json") for e in open_points],
+                        portal_totals={**portal.model_dump(mode="json"), **({"tables": filed.model_dump(mode="json")} if form == GSTR3B else {})},
+                        open_exceptions=[e.model_dump(mode="json") for e in open_points],
                         reason=reason.strip(), created_by=actor)
     session.add(f)
     await session.flush()
@@ -384,7 +341,27 @@ async def _gstr1a(session: AsyncSession, m: Month, first: GstPeriodFiling):
     return figures, [(d.id, m.tables[d.id], "") for _, d in pairs if d.id in out], [(c, C_REPORTED) for c, _ in pairs]
 
 
-async def _gstr3b(session: AsyncSession, m: Month, done: dict[str, GstPeriodFiling]):
+def _summary(paper: gstr3b.Return3b, filed: gstr3b.Filed3b, reason: str) -> tuple[dict, list[reconcile.ExceptionRow]]:
+    """The frozen copy of a GSTR-3B: what the ERP worked out, what was filed, the balances after it and what stayed open."""
+    if wrong := gstr3b.use_problems(paper, filed):
+        _refuse("use", "The credit cannot have been used like this. " + " ".join(wrong))
+    differs = gstr3b.with_filed(paper, filed)
+    left = [p for p in paper.points if gstr3b.is_open(p)]
+    if (left or differs) and len(reason.strip()) < 5:
+        _refuse("reason", "The return has open points or was filed with other figures. If it was filed all the same, enter the reason "
+                          "(at least 5 characters)." + (" " + "; ".join(differs[:3]) + "." if differs else ""))
+    if differs:
+        left.append(reconcile.ExceptionRow(
+            key=f"{paper.period}:r3_filed_differs::", period=paper.period, code="r3_filed_differs", type=reconcile.TO_EXPLAIN,
+            title="GSTR-3B was filed with other figures", text="; ".join(differs) + f". {reason.strip()}",
+            amount=filed.net.total - Decimal(paper.line("4C").calculated.tax)))
+    figures = paper.model_dump(mode="json")
+    figures |= {"total": figures["outward"], "held": figures["credit"]["held"],
+                "closing": {k: v.model_dump(mode="json") for k, v in gstr3b.closings(paper, filed).items()}}
+    return figures, left
+
+
+async def _gstr3b(session: AsyncSession, m: Month, done: dict[str, GstPeriodFiling]) -> list[tuple[int, str, str]]:
     waiting = await returns.corrections(session, GstCorrection.period == m.period, GstCorrection.route == R_GSTR1A,
                                         GstCorrection.status == C_OPEN)
     if waiting:
@@ -392,10 +369,9 @@ async def _gstr3b(session: AsyncSession, m: Month, done: dict[str, GstPeriodFili
                             "withdraw the correction.")
     inside = set((await session.execute(select(GstFilingDocument.document_id).where(
         GstFilingDocument.filing_id.in_([f.id for f in done.values()]), GstFilingDocument.included.is_(True)))).scalars())
-    paper = (await paper_3b(session, m)).model_dump(mode="json")
     listed = [(d.id, "3.1d" if d.doc_type == SI else "3.1a", "" if d.id in inside else NOT_IN_GSTR1) for d in m.counted]
     listed += [(d.id, "3.1a", NO_EFFECT) for d in m.no_effect]
-    return {**paper, "total": paper["outward"]}, listed, []
+    return listed
 
 
 # ------------------------------------------------------------------ corrections
@@ -519,6 +495,8 @@ async def add_notes(session: AsyncSession, period: str, keys: list[str], *, stat
         if not reference.strip():
             _refuse("reference", "Enter where it is written (letter, e-mail or file).")
     found = {e.key: e for e in await reconcile.exceptions(session, await returns.month(session, period))}
+    if any(":r3_" in k and k not in found for k in keys):
+        found |= {e.key: e for e in (await gstr3b.work(session, period)).points}
     for key in dict.fromkeys(keys):
         e = found.get(key)
         if e is None:

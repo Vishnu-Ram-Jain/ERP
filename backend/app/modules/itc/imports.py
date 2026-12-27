@@ -21,7 +21,7 @@ from app.audit.service import record_audit
 from app.common.dates import business_today
 from app.core.exceptions import ConflictError, ValidationError
 from app.core.uploads import FileTooLargeError, storage_root
-from app.modules.gst import months, periods
+from app.modules.gst import options, periods
 from app.modules.gst import service as gst
 from app.modules.gst.returns import last_day
 from app.modules.itc import engine, gstr2b_file, matching
@@ -117,7 +117,7 @@ def sections(totals: dict) -> list[SectionOut]:
 async def _allowed(session: AsyncSession, f: gstr2b_file.File, period: str) -> None:
     if f.period != period:
         raise ValidationError(f"This file is the GSTR-2B of {f.period}, not of {period}. Nothing was saved.")
-    await months.check_month(session, period)
+    await options.check_month(session, period)
     reg = await gst.registration_on(session, _day_of(period))
     if reg is None:
         raise ValidationError("The shop's GST registration is not entered. Nothing was saved.")

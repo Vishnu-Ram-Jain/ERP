@@ -77,6 +77,7 @@ class InterestRow(BaseModel):
     doc_no: str
     supplier_name: str
     period: str
+    cause: str = UNPAID                        # for 180 days the confirmed method counts, otherwise a person chooses
     amount: TaxOut
     given_back_on: dt.date
     planned: bool
@@ -117,12 +118,13 @@ def _result(r: interest.Result) -> ResultOut:
 async def interest_rows(session: AsyncSession, period: str | None = None, filed_on: dt.date | None = None) -> list[InterestRow]:
     """The reversals that carry interest: those of one month, or every one whose return is still open."""
     E = ItcEntry
-    where = [E.kind == MOVE, E.from_state == CLAIMED, E.to_state == TEMPORARY, E.cause == UNPAID, E.status != WITHDRAWN,
+    where = [E.kind == MOVE, E.from_state == CLAIMED, E.status != WITHDRAWN,
              E.period == period if period else E.status == PLANNED]
     rows = [tuple(r) for r in (await session.execute(select(E, ItcDocument).join(ItcDocument, ItcDocument.id == E.document_id).where(*where)
                                                      .order_by(E.period, E.id))).all()]
+    rows = [(e, d) for e, d in rows if interest.needs_interest(e) or interest.may_owe(e)]
     worked = await interest.of_entries(session, [e.id for e, _ in rows], {period: filed_on} if period and filed_on else None)
     return [InterestRow(entry_id=e.id, document_id=d.id, ref=d.source_ref, doc_no=d.doc_no, supplier_name=d.supplier_name, period=e.period,
-                        amount=Tax.of(e).out(), given_back_on=worked[e.id].given_back_on, planned=e.status == PLANNED,
+                        cause=e.cause, amount=Tax.of(e).out(), given_back_on=worked[e.id].given_back_on, planned=e.status == PLANNED,
                         method_a=_result(worked[e.id].a), method_b=_result(worked[e.id].b), method=worked[e.id].method, reviewed=e.interest)
             for e, d in rows]

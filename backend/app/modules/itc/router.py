@@ -113,10 +113,14 @@ def _amount(a: TaxIn | None) -> Tax | None:
 @router.get("/input-credit", response_model=PagedRegister)
 async def list_register(period: str | None = Query(None, pattern=PERIOD),
                         state: Literal["ready", "waiting", "decide", "pending", "eligible", "claimed", "blocked", "temporary",
-                                       "permanent", "reduced"] | None = None,
-                        source: Literal["purchase", "silver", "bill", "note"] | None = None, params: ListParams = Depends(_params),
+                                       "permanent", "reduced", "lost"] | None = None,
+                        source: Literal["purchase", "silver", "bill", "note"] | None = None,
+                        supplier: str = Query("", max_length=100), place: str = Query("", pattern="^([0-9]{2})?$"),
+                        result: views.Result = "", claimed_in: list[Annotated[str, Field(pattern=PERIOD)]] = Query([], max_length=12),
+                        params: ListParams = Depends(_params),
                         session: AsyncSession = Depends(get_session), _: User = Depends(READ)):
-    r = registers.page(await views.register(session, views.Filter(period, state, source)), params,
+    r = registers.page(await views.register(session, views.Filter(
+        period, state, source, supplier, place, result, tuple(claimed_in))), params,
                        ("ref", "supplier_name", "supplier_gstin", "doc_no"), (*views.AMOUNTS, "ready"))
     return PagedRegister(items=r.items, total=r.total, totals=r.totals)
 

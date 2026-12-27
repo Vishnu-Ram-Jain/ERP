@@ -10,6 +10,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.common.money import money
 from app.modules.expenses.models import ACTIVE as EXP_ACTIVE
 from app.modules.expenses.models import Expense, ExpenseCategory
+from app.modules.gst.document_models import GstPeriod
+from app.modules.gst.return_models import GSTR3B, GstPeriodFiling
 from app.modules.inventory.models import Product
 from app.modules.itc.models import (
     ACTIVE,
@@ -34,7 +36,7 @@ from app.modules.schemes.models import GIFT_ISSUED, SchemeGiftIssue
 
 C, D, E, G = GstCostEntry, ItcDocument, ItcEntry, SchemeGiftIssue
 LOST = (AT_SOLD, AT_METAL, AT_OTHER)
-IN_COST, NOT_RECOVERABLE, IN_GIFTS, IN_EXPENSES = "in_cost", "not_recoverable", "gifts", "expenses"
+IN_COST, NOT_RECOVERABLE, IN_GIFTS, IN_EXPENSES, INTEREST = "in_cost", "not_recoverable", "gifts", "expenses", "interest"
 _WHERE = {AT_SOLD: "Sold before it was known", AT_METAL: "Silver received", AT_OTHER: "No goods of it in the ERP"}
 
 
@@ -43,7 +45,22 @@ class Costs:
     expenses: list[tuple[dt.date, str, Decimal]] = field(default_factory=list)      # (day, category, amount)
     gifts: list[tuple[dt.date, Decimal]] = field(default_factory=list)
     lost: list[tuple[dt.date, Decimal]] = field(default_factory=list)
+    interest: list[tuple[dt.date, Decimal]] = field(default_factory=list)           # interest and late fee of filed returns
     rows: list[GstCostRow] = field(default_factory=list)
+
+
+async def _interest(session: AsyncSession, out: Costs, date_from: dt.date, date_to: dt.date) -> None:
+    """Interest and late fee as filed in a GSTR-3B, once, on the day it was filed: also when a balance on the portal paid them."""
+    F = GstPeriodFiling
+    for f, period in (await session.execute(select(F, GstPeriod.period).join(GstPeriod, GstPeriod.id == F.period_id).where(
+            F.form == GSTR3B, F.filed_on >= date_from, F.filed_on <= date_to).order_by(F.filed_on, F.id))).all():
+        tables = f.portal_totals.get("tables") or {}
+        for key, name in (("interest", "Interest"), ("late_fee", "Late fee")):
+            amount = money(sum((Decimal(v) for v in (tables.get(key) or {}).values()), Decimal("0")))
+            if amount:
+                out.interest.append((f.filed_on, amount))
+                out.rows.append(GstCostRow(line=INTEREST, day=f.filed_on, amount=amount, about=f"{name} in the GSTR-3B of {period}",
+                                           supplier="Government", doc_no=f.arn))
 
 
 async def of(session: AsyncSession, date_from: dt.date, date_to: dt.date) -> Costs:
@@ -60,6 +77,7 @@ async def of(session: AsyncSession, date_from: dt.date, date_to: dt.date) -> Cos
         .group_by(Expense.expense_date, ExpenseCategory.name).order_by(Expense.expense_date, ExpenseCategory.name))).all()
     out.expenses = [(day, cat, money(money(amount) - money(tax))) for day, cat, amount, tax in paid]
 
+    await _interest(session, out, date_from, date_to)
     # What the bill of an expense says belongs to the day of the expense, a gift to the day it was given; a later decision
     # to the day it was made.
     day = case((and_(C.place == AT_EXPENSE, E.cause.in_((ON_THE_BILL, RECORDED, AMENDED))), Expense.expense_date),
