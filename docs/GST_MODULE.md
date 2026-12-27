@@ -315,10 +315,24 @@ date, and no earlier purchase, expense or return gets a credit record.
 
 | Change | Rule | Where |
 |---|---|---|
-| **Interest of a missed sale** | Whole GST of the sale × rate × days ÷ 365, one rounding, then divided over its taxes. Days run from the day after the due date (the 20th) of the sale's own month to the day the return is filed; also when credit pays the GST. Rate: the late-interest option, else 18%. In table 5.1 with its working; frozen with the return. Only an invoice of a missed sale entered in that month counts, never a later correction of it | `gst/gstr3b.py`, `Gstr3bTab.tsx` |
-| **No day twice** | When the return itself is late, the GST of its missed sales is taken out of the cash tax before the ordinary late interest. The accountant has to confirm this (register, point 26) | `gst/gstr3b.py` |
+| **Interest of a missed sale** | Whole GST of the sale × rate × days ÷ 365, one rounding, then divided over its taxes. Days run from the day after the due date (the 20th) of the sale's own month to the day its tax was paid; also when credit pays the GST. **The payment day is not the filing day**: it is entered when the return is recorded (`tax_paid_on`, compulsory with a missed sale, from the first day of the return's month to the filing day; the day the ledger was debited, not the day of a challan). Until then the likely filing day stands in, and the screen says so. Rate: the late-interest option, else 18%. In table 5.1 with its working; frozen with the return. Only an invoice of a missed sale entered in that month counts, never a later correction of it | `gst/gstr3b.py`, `Gstr3bTab.tsx` |
+| **No day twice** | When the return itself is late, the GST of its missed sales is taken out of the cash tax before the ordinary late interest, which runs to the filing day. An invoice of a missed sale belongs to one month only, so no second return charges it. When credit pays a part of the return, the cash left counts for the missed sale first. The accountant has to confirm this (register, point 26) | `gst/gstr3b.py` |
 | **Code of silver given** | 7106 or 7112, chosen on the Dealer Transaction or on the Cash and Carry purchase; first filled from the setting, afterwards from the saved entry. One code for one entry. A changed code issues the Metal Invoice again: a revision in its month, a credit note and a new invoice after it | `gst/metal.py`, `SilverCodeSelect.tsx` |
 | **180-day interest adjusted** | `gst:itc` (Admin) enters another amount with a reason. Calculated, adjusted, difference, working, method, filing day, person and time stay in the audit history (`adjust_interest`), and the first two and the reason in the recorded return. Another filing day asks for a new review. Other causes than the 180 days: only the two worked out results | `itc/filing.py`, `UnpaidTab.tsx` |
-| **Highest late fee by turnover** | Needs four more option keys in `gst_options`: **waits for the owner's approval of the schema change** | not built |
+| **Highest late fee by turnover** | Days × fee for a day, up to the highest fee; half CGST, half SGST. **Nil return** = no tax to pay before credit is used: a return that credit pays in full is not nil. A nil return has its own fee for a day and its own highest fee. Otherwise the highest fee follows the turnover group of the financial year before the return's (`turnover_band`, "2526@small"; only the group is stored, never the turnover), used for the returns of the next year only. No group, or no amount for it: the highest fee is not known, nothing is assumed, and the return keeps an open point. `late_fee_cap` keeps limiting the fee as before in that case, and is the highest fee above ₹5 crore. Settings start on a date, older values stay, and a recorded return keeps its working (`late_fee_work`) | `gst/gstr3b.py` (`late_fee`), `gst/options.py`, `OptionsTab.tsx`; migration `e4a7c1d9f2b8` |
 
-Worked example: GST ₹300 of an April sale was due on 20 May and is paid on 18 June: 29 days, 300 × 18% × 29 ÷ 365 = **₹4.29**.
+Highest fees to enter in Settings → GST → Register and options, after the accountant has confirmed them (register, point 27).
+Reference: Notification 19/2021 – Central Tax for the reduced amounts, section 47 above ₹5 crore; the total assumes an equal State fee.
+
+| Return | Setting | Central | With State |
+|---|---|---|---|
+| No tax to pay | `late_fee_cap_nil` | ₹250 | ₹500 |
+| Turnover up to ₹1.5 crore | `late_fee_cap_small` | ₹1,000 | ₹2,000 |
+| Above ₹1.5 crore, up to ₹5 crore | `late_fee_cap_medium` | ₹2,500 | ₹5,000 |
+| Above ₹5 crore | `late_fee_cap` | ₹5,000 | ₹10,000 |
+
+Examples at ₹50 a day (₹20 for a nil return), turnover up to ₹1.5 crore: 5 days late **₹250**; 50 days ₹2,500, limited to **₹2,000**;
+a nil return 30 days late ₹600, limited to **₹500**.
+
+Worked example: GST ₹300 of an April sale was due on 20 May and is paid on 18 June: 29 days, 300 × 18% × 29 ÷ 365 = **₹4.29**. Paid on 10 June and
+filed on 18 June: 21 days, **₹3.11**.
