@@ -229,7 +229,7 @@ async def _filings(session: AsyncSession, period: str) -> dict[str, GstPeriodFil
 
 async def record_filing(session: AsyncSession, period: str, *, form: str, arn: str, filed_on: dt.date, portal: Figures,
                         left_out: dict[int, str], reason: str, version: int, actor: int,
-                        filed: gstr3b.Filed3b | None = None, seen_net: Tax | None = None) -> None:
+                        filed: gstr3b.Filed3b | None = None, seen_net: Tax | None = None, tax_paid_on: dt.date | None = None) -> None:
     """What the accountant filed on the portal. The figures and the document list of this moment are kept for good."""
     name = FORM_NAMES[form]
     row = await _locked(session, period, version)
@@ -260,7 +260,9 @@ async def record_filing(session: AsyncSession, period: str, *, form: str, arn: s
         if filed is None:
             _refuse("tables", "Enter every table of the GSTR-3B as it was filed.")
         reversals = await credit_filing.before_filing(session, period, filed_on)
-        paper = await gstr3b.work(session, period, filed_on)
+        paper = await gstr3b.work(session, period, filed_on, tax_paid_on)
+        if paper.missed_sales and tax_paid_on is None:
+            _refuse("tax_paid_on", "This return holds a missed sale. Enter the day its tax was paid: its interest ends on that day.")
         if Tax.of(paper.line("4C").calculated) != seen_net:
             raise ConflictError("The input credit of this month changed meanwhile. Load the return again and compare it. Nothing was saved.")
         figures, open_points = _summary(paper, filed, reason)
@@ -293,6 +295,7 @@ async def record_filing(session: AsyncSession, period: str, *, form: str, arn: s
     row.status = {GSTR1: GSTR1_FILED, GSTR1A: row.status, GSTR3B: GSTR3B_FILED}[form]
     row.version, row.updated_by = row.version + 1, actor
     await _audit(session, row, "record_filing", was, reason.strip(), actor, form=form, arn=arn, filed_on=str(filed_on),
+                 **({"tax_paid_on": str(tax_paid_on)} if tax_paid_on and form == GSTR3B else {}),
                  portal=portal.model_dump(mode="json"), documents=len(listed), open_exceptions=len(open_points))
     await session.commit()
 

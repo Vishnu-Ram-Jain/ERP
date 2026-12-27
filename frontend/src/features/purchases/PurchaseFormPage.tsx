@@ -218,8 +218,9 @@ export function PurchaseFormPage() {
   const [showRequired, setShowRequired] = useState(false);
   // Cash and Carry, silver settlement as two sales: the silver given. A draft does not keep it, so a refused Save & Post
   // hands it to the draft's page.
-  const handed = (useLocation().state as { silver?: MetalRow[] } | null)?.silver;
-  const [silver, setSilver] = useState<MetalRow[]>(handed ?? []);
+  const handed = useLocation().state as { silver?: MetalRow[]; silverHsn?: string | null } | null;
+  const [silver, setSilver] = useState<MetalRow[]>(handed?.silver ?? []);
+  const [silverHsn, setSilverHsn] = useState<string | null>(handed?.silverHsn ?? null);     // null = the saved code, else the setting
   const [remark, setRemark] = useState("");
   const [tdsApplicable, setTdsApplicable] = useState(0);
   const [tdsSlab, setTdsSlab] = useState(0);
@@ -421,7 +422,7 @@ export function PurchaseFormPage() {
     && (silverRows.length > 0 || (mode === "amend" && savedSilver?.status === "active"));
   const silverAsk = useSilverPreview(askSilver ? {
     purchase_id: mode === "amend" ? pid : null, dealer_id: dealerId, transaction_date: txnDate.format("YYYY-MM-DD"),
-    silver: silverRows, refresh_supplier: refreshSupplier,
+    silver: silverRows, silver_hsn: silverRows.length ? silverHsn : null, refresh_supplier: refreshSupplier,
   } : null);
   const silverFigures = readOnly ? savedSilver : silverRows.length ? silverAsk.data?.figures ?? null : null;
   const silverError = askSilver && silverAsk.isError ? errorMessage(silverAsk.error) : "";
@@ -584,12 +585,12 @@ export function PurchaseFormPage() {
       return;
     }
     try {
-      const p = await post.mutateAsync({ id: savedId!, silver: silverRows });
+      const p = await post.mutateAsync({ id: savedId!, silver: silverRows, silver_hsn: silverRows.length ? silverHsn : null });
       message.success(`Posted — Purchase ID ${p.receipt_no}. The purchase is now locked.`);
       navigate("/dealers-purchase");
     } catch (e) {
       reportError(e);
-      if (!isEdit) navigate(`/dealers-purchase/${savedId}/edit`, { state: { silver: silverRows } }); // kept as a draft
+      if (!isEdit) navigate(`/dealers-purchase/${savedId}/edit`, { state: { silver: silverRows, silverHsn } }); // kept as a draft
     }
   }
 
@@ -618,7 +619,7 @@ export function PurchaseFormPage() {
     try {
       await amend.mutateAsync({
         ...buildPayload(), reason: reason.trim(), refresh_supplier: refreshSupplier,
-        tax_selected: choiceNeeded && (legacy ? taxConfirmed : true), ...(twoSales ? { silver: silverRows } : {}),
+        tax_selected: choiceNeeded && (legacy ? taxConfirmed : true), ...(twoSales ? { silver: silverRows, silver_hsn: silverRows.length ? silverHsn : null } : {}),
       });
       message.success("Amendment saved and recorded in the change history.");
       setReason("");
@@ -1030,7 +1031,7 @@ export function PurchaseFormPage() {
             <Col xs={24} md={12}><L>Remark</L><Input.TextArea rows={2} value={remark} onChange={(e) => setRemark(e.target.value)} /></Col>
           </Row>
           {twoSales && (
-            <SilverGiven rows={silver} onChange={setSilver} readOnly={readOnly} draft={mode === "new" || mode === "draft"} figures={silverFigures}
+            <SilverGiven rows={silver} onChange={setSilver} on={txnDate.format("YYYY-MM-DD")} code={silverHsn} onCode={setSilverHsn} readOnly={readOnly} draft={mode === "new" || mode === "draft"} figures={silverFigures}
               preview={askSilver ? silverAsk.data : undefined} error={silverError} saved={readOnly || savedSilver?.status === "active" ? savedSilver : null}
               invoice={invoice} metalInvoice={silverTotal} net={netPayable} dealerOwes={settled.dealerOwes} />
           )}

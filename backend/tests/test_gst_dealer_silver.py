@@ -408,3 +408,78 @@ async def test_the_database_keeps_the_gst_record(client, h, silver):
         with pytest.raises(Exception, match="(?i)gst"):
             async with engine.begin() as c:
                 await c.execute(text(sql), {"i": t["id"]})
+
+
+# ------------------------------------------------------------------ the code of the silver, chosen on the entry (2026-12-27)
+async def hsn_of(client, h, t) -> list[tuple]:
+    """Each document of the entry, its status and the code on its printed line."""
+    out = []
+    for d in await docs_of(client, h, t["id"]):
+        paper = (await copy(client, h, d["id"]))["paper"]
+        out.append((d["doc_type"], d["status"], paper["lines"][0]["hsn"], str(d["taxable"])))
+    return out
+
+
+async def test_the_screens_get_both_silver_codes_with_their_names(client, h, silver):
+    s = (await client.get("/api/gst/state", headers=h)).json()
+    assert [(x["code"], x["description"]) for x in s["silver_codes"]] == [
+        ("7106", "Silver bars, bullion and refined silver"), ("7112", "Unrefined silver scrap and melting waste")]
+    assert s["silver_code"] == "7106"
+
+
+async def test_the_code_chosen_is_kept_on_the_entry_and_its_metal_invoice(client, h, silver):
+    """7112 on this entry only: the setting stays 7106, and a later change of the setting changes no saved document."""
+    await rate(client, h, silver.today, 100)
+    did = await dealer_of(client, h, credit_value="5000", credit_metal="100")
+    row = [opening(metal_by_metal=20)]
+    scrap = {"hsn_code": "7112", **grams(20)}
+    assert (await preview(client, h, {"dealer_id": did, "direction": "pay", "allocations": row, **scrap}))["gst"]["hsn_code"] == "7112"
+    t = await _save(client, h, did, row, **scrap)
+    usual = await _save(client, h, did, row, **grams(20))
+    assert (t["current"]["gst"]["hsn_code"], usual["current"]["gst"]["hsn_code"]) == ("7112", "7106")
+    assert t["current"]["gst"]["tax_rate"] == usual["current"]["gst"]["tax_rate"] == "3.000"
+    assert await hsn_of(client, h, t) == [("MI", "issued", "7112", "2000.00")]
+    # An edit that does not name the code keeps it.
+    t = await amend(client, h, t, [opening(metal_by_metal=10)], **grams(10))
+    assert t["current"]["gst"]["hsn_code"] == "7112"
+    assert await hsn_of(client, h, t) == [("MI", "superseded", "7112", "2000.00"), ("MI", "issued", "7112", "1000.00")]
+
+
+async def test_only_the_code_is_corrected_in_the_month_and_after_it(client, h, silver):
+    """The amounts, the ledger and the stock stay. In its month the invoice is revised; afterwards it is credited in full
+    and issued again, as for every other correction of an invoice."""
+    await rate(client, h, silver.today, 100)
+    did = await dealer_of(client, h, credit_value="5000", credit_metal="100")
+    row = [opening(metal_by_metal=20)]
+    t = await _save(client, h, did, row, **grams(20))
+    balance, held = await _balance(client, h, did), await stock()
+    t = await amend(client, h, t, row, hsn_code="7112", **grams(20))
+    assert await hsn_of(client, h, t) == [("MI", "superseded", "7106", "2000.00"), ("MI", "issued", "7112", "2000.00")]
+    await amend(client, h, t, row, status=422, hsn_code="7112", **grams(20))        # nothing changed
+    silver.go(1)
+    day = t["txn_date"]
+    p = await preview(client, h, {"allocations": row, "version": t["version"], "reason": REASON, "txn_date": day, "hsn_code": "7106",
+                                  **grams(20)}, t)
+    assert any("HSN code" in w for w in p["warnings"])
+    t = await amend(client, h, t, row, hsn_code="7106", txn_date=day, **grams(20))
+    assert sorted((await hsn_of(client, h, t))[2:]) == [("CN", "issued", "7112", "2000.00"), ("MI", "issued", "7106", "2000.00")]
+    assert await _balance(client, h, did) == balance and await stock() == held
+
+
+async def test_the_code_of_silver_received_and_what_is_refused(client, h, silver):
+    await rate(client, h, silver.today, 100)
+    did = await dealer_of(client, h, debit_metal="100")
+    row = [opening(metal_by_metal=20)]
+    bill = {"taxable": "2000", "cgst": "30", "sgst": "30", "invoice_no": "S-7112", "invoice_date": str(silver.today)}
+    t = await _save(client, h, did, row, direction="receive", hsn_code="7112", supplier_gst=bill, **grams(20))
+    assert (t["current"]["gst"]["kind"], t["current"]["gst"]["hsn_code"]) == ("received", "7112")
+    r = await client.post(f"{URL}/gst-preview", headers=h, json={
+        "dealer_id": did, "direction": "receive", "allocations": row, "hsn_code": "711311", **grams(20)})
+    assert r.status_code == 422 and "7106 or 7112" in r.json()["message"]
+
+
+async def test_no_code_is_taken_while_the_setting_is_off(client, h, clock):  # noqa: F811
+    did = await dealer_of(client, h, credit_metal="100")
+    r = await client.post(URL, headers={**h, "Idempotency-Key": _key()}, json={
+        "dealer_id": did, "direction": "pay", "allocations": [opening(metal_by_metal=20)], "hsn_code": "7112", **grams(20)})
+    assert r.status_code == 422 and "hsn_code" in r.json()["details"]["field_errors"]

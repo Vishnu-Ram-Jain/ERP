@@ -18,6 +18,10 @@ TaxType = Literal["", "IGST", "CGST + SGST"]
 Reason = Annotated[str, StringConstraints(strip_whitespace=True, min_length=5, max_length=500)]
 
 
+# The code of the silver given to the dealer (7106 or 7112); not sent = the saved one, else the one in Settings.
+SilverHsn = Annotated[str, StringConstraints(strip_whitespace=True, max_length=8)] | None
+
+
 class LabelRef(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: int
@@ -209,11 +213,13 @@ class PurchaseAmend(PurchaseBase):
     refresh_supplier: bool = False
     # Cash and Carry: the silver given to the dealer. None (not sent) keeps it; [] takes it off.
     silver: list[MetalIn] | None = Field(default=None, max_length=20)
+    silver_hsn: SilverHsn = None
 
 
 class PurchasePost(BaseModel):
     """Posting. ``silver``: what was given to the dealer on a Cash and Carry purchase (see ``purchases.silver``)."""
     silver: list[MetalIn] = Field(default=[], max_length=20)
+    silver_hsn: SilverHsn = None
 
 
 class SilverPreviewIn(BaseModel):
@@ -222,6 +228,7 @@ class SilverPreviewIn(BaseModel):
     dealer_id: int
     transaction_date: dt.date
     silver: list[MetalIn] = Field(max_length=20)
+    silver_hsn: SilverHsn = None
     refresh_supplier: bool = False
 
 
@@ -232,6 +239,7 @@ class SilverRow(BaseModel):
 
 
 class SilverFigures(BaseModel):
+    hsn_code: str
     rate_per_gram: Decimal
     tax_rate: Decimal
     supply: str

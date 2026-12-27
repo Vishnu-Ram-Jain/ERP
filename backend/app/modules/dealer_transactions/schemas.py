@@ -75,6 +75,8 @@ class _Body(BaseModel):
     metals: list[MetalIn] = []
     remark: Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)] = ""
     supplier_gst: SupplierGst | None = None
+    # The code of the silver given or received (7106 or 7112); not sent = the saved one, else the one in Settings.
+    hsn_code: Annotated[str, StringConstraints(strip_whitespace=True, max_length=8)] | None = None
 
 
 class DealerTxnCreate(_Body):

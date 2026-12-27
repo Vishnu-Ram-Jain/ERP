@@ -73,6 +73,8 @@ export interface GstOption {
 export interface RegisterState {
   starts_on: string | null; active: boolean; metal_two_supply: boolean; reverse_charge: boolean; cash_limit: string | null;
   today: string; shop_state: string;
+  /** The codes silver to a dealer may carry, and the one of the setting. */
+  silver_codes: { code: string; description: string }[]; silver_code: string;
 }
 export interface TaxDocument {
   id: number; doc_type: "INV" | "CN" | "DN" | "MI" | "SI" | "PV"; title: string; doc_no: string; revision_no: number;

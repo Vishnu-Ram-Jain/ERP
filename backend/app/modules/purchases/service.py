@@ -732,7 +732,8 @@ async def post_purchase(
     # Before validation and before any Receipt No is generated: only a draft posts.
     lifecycle.ensure_can(purchase, "post")
     two = await metal_gst.two_supply(session, purchase.transaction_date) if purchase.transaction_date else None
-    given = await silver.for_posting(session, purchase, two, [r.model_dump() for r in body.silver] if body else [])
+    given = await silver.for_posting(session, purchase, two, [r.model_dump() for r in body.silver] if body else [],
+                                     body.silver_hsn if body else None)
     silver.set_net_payable(purchase, two, given.total)
     await lifecycle.validate_for_posting(session, purchase)
     # Serialise Receipt No issuance per branch: without this, simultaneous posts read
@@ -794,6 +795,8 @@ async def amend_purchase(
     sent = None if data.silver is None else [r.model_dump() for r in data.silver]
     if sent is not None and not silver.same_rows(sent, held.rows):
         changes.append(lifecycle.Change("Silver given", silver.describe(held.rows), silver.describe(sent)))
+    if data.silver_hsn is not None and held.hsn and sent != [] and data.silver_hsn != held.hsn:
+        changes.append(lifecycle.Change("HSN code of the silver given", held.hsn, data.silver_hsn))
     if held.txn is not None or sent:
         # A Dealer Transaction may be written: its number and the dealer's balance, in the usual lock order.
         await lock_row(session, Branch, purchase.branch_id, "code")
@@ -809,7 +812,8 @@ async def amend_purchase(
     lifecycle.validate_pricing(purchase, previous_adjust_type=adjust_before)
     await lifecycle.validate_tax_selection(session, purchase, tax_kept=tax_kept)
     rates = await _recompute(session, purchase, tax_kept=tax_kept)
-    given = await silver.for_amendment(session, purchase, sent, held, date_before, refresh=data.refresh_supplier)
+    given = await silver.for_amendment(session, purchase, sent, held, date_before, refresh=data.refresh_supplier,
+                                       hsn=data.silver_hsn)
     silver.set_net_payable(purchase, purchase.metal_two_supply, given.total)
     gst_snapshot.amended(purchase, before, rates, kept=tax_kept, needed=tax_needed, refresh=refresh,
                          dealer=await session.get(Dealer, purchase.dealer_id) if purchase.dealer_id else None)
@@ -869,7 +873,7 @@ async def preview_silver(session: AsyncSession, body: SilverPreviewIn) -> Silver
         await metal_gst.check_dates(session, two, body.transaction_date)
         held = silver.Given()
         target = Purchase(dealer_id=body.dealer_id, transaction_date=body.transaction_date)
-        given = await silver.work_out(session, target, rows, held, body.transaction_date)
+        given = await silver.work_out(session, target, rows, held, body.transaction_date, body.silver_hsn)
     else:
         saved = await lifecycle.load(session, body.purchase_id)
         held = await silver.current(session, saved.id)
@@ -879,7 +883,8 @@ async def preview_silver(session: AsyncSession, body: SilverPreviewIn) -> Silver
         target = Purchase(id=saved.id, receipt_no=saved.receipt_no, calc_version=saved.calc_version, metal_two_supply=True,
                           dealer_id=body.dealer_id, transaction_date=body.transaction_date,
                           business_model=pricing.CASH_AND_CARRY)
-        given = await silver.for_amendment(session, target, rows, held, saved.transaction_date, refresh=body.refresh_supplier)
+        given = await silver.for_amendment(session, target, rows, held, saved.transaction_date, refresh=body.refresh_supplier,
+                                           hsn=body.silver_hsn)
     dealer = await session.get(Dealer, body.dealer_id)
     return await silver.preview(session, given, dealer)
 

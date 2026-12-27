@@ -18,6 +18,7 @@ from tests.test_itc_register import ZERO, clock, detail, file_month, h, invarian
 from tests.test_gst_returns import file
 from tests.test_purchase_returns import _one, untagged
 from tests.test_purchase_transaction_type import _create, _ctx, _post, _resubmit, cgst_sgst, payload, piece_line
+from tests.test_sales import _db
 
 API = "/api/gst"
 RULE = f"{API}/unpaid-180"
@@ -451,3 +452,76 @@ async def test_a_payment_racing_the_decision_never_leaves_a_wrong_reversal(clien
         assert (row["proposal"]["kind"], row["proposal"]["amount"]["total"]) == ("reclaim", "3000.00")
     else:
         assert row is None and states(await detail(client, h, i)) == {"claimed": "3000.00"}
+
+
+# ------------------------------------------------------------------ the interest changed by hand (2026-12-27)
+async def test_the_180_day_interest_can_be_adjusted_with_a_reason(client, h, clock):  # noqa: F811
+    """The ERP's own figure, the adjusted one, the difference, who, when and why all stay; the return takes the adjusted one."""
+    from tests.test_gst_gstr3b import table, three
+    did, p, i = await bought(client, h, clock, "AD-1", pcs=20)
+    for n in range(7):
+        await file_month(client, h, clock, n)
+    clock.go(8, 20)
+    seven, url = clock.period(7), f"{API}/reversal-interest"
+    await file(client, h, seven, reason="Filed by the accountant")
+    await decide(client, h, i)
+    await set_option(client, h, "reversal_interest", "18", clock.today)
+    await set_option(client, h, "interest_method", "a", clock.today, confirmed_by="A. Consultant", confirmed_on=str(clock.today))
+
+    async def row(day=None):
+        out = (await client.get(url, headers=h, params={"period": seven, "filed_on": str(day or clock.today)})).json()
+        return next(x for x in out if x["document_id"] == i)
+
+    async def send(status=204, **kw):
+        r = await client.post(f"{url}/{x['entry_id']}", headers=h, json={"filed_on": str(clock.today), "interest": worked, **kw})
+        assert r.status_code == status, r.text
+        return r
+    x = await row()
+    worked = x["method_a"]["interest"]
+    assert (x["adjustment"], x["adjustments"]) == (None, [])
+    r = await send(422, adjusted="25.00", reason="  no ")
+    assert "reason" in r.json()["details"]["field_errors"]
+    await send(422, adjusted="-1", reason="Below zero is no interest")
+    r = await client.post(f"{url}/{x['entry_id']}", headers=h, json={
+        "filed_on": str(clock.today), "interest": "1.00", "adjusted": "25.00", "reason": "An old screen"})
+    assert r.status_code == 409 and "is now" in r.json()["message"]                # the calculation has to be the present one
+    reader = await _reader(client, h)
+    assert (await client.post(f"{url}/{x['entry_id']}", headers=reader, json={
+        "filed_on": str(clock.today), "interest": worked, "adjusted": "25.00", "reason": "Not allowed"})).status_code == 403
+
+    await send(adjusted="25.00", reason="Consultant's letter of today")
+    x = await row()
+    a = x["adjustment"]
+    assert (x["reviewed"], a["calculated"], a["adjusted"], D(a["difference"]), a["reason"], a["filed_on"]) == (
+        "25.00", worked, "25.00", D("25.00") - D(worked), "Consultant's letter of today", str(clock.today))
+    assert a["actor_name"] and a["at"] and x["method_a"]["interest"] == worked
+    r3 = await three(client, h, seven, filed_on=str(clock.today))
+    assert table(r3, "5.1i") == ("0.00", "12.50", "12.50")
+    # Another filing day is another calculation: the adjustment is looked at again.
+    assert "adjusted to 25.00" in str((await client.get(f"{API}/months/{seven}/gstr3b", headers=h, params={
+        "filed_on": str(clock.today + dt.timedelta(days=1))})).json()["points"])
+    # The ERP's figure confirmed instead, then adjusted once more: nothing of it is lost.
+    await send()
+    assert ((await row())["adjustment"], (await row())["reviewed"]) == (None, worked)
+    await send(adjusted="30.00", reason="Second letter of the consultant")
+    x = await row()
+    assert [y["adjusted"] for y in x["adjustments"]] == ["25.00", "30.00"] and x["adjustment"]["adjusted"] == "30.00"
+    await file(client, h, seven, "GSTR3B", portal=ZERO)
+    kept = (await _db(lambda s: _figures_of(s, seven)))["credit_reversals"]
+    mine = next(y for y in kept if y["entry_id"] == x["entry_id"])
+    assert (mine["interest"], mine["interest_calculated"], mine["interest_reason"]) == ("30.00", worked, "Second letter of the consultant")
+    await send(409, adjusted="1.00", reason="After the return was filed")
+
+
+async def _reader(client, h):  # noqa: F811
+    from tests.test_inventory_edit import _user
+    return await _user(client, h, ["gst:read"])
+
+
+async def _figures_of(s, period):
+    from sqlalchemy import select
+
+    from app.modules.gst.document_models import GstPeriod
+    from app.modules.gst.return_models import GstPeriodFiling
+    return (await s.execute(select(GstPeriodFiling.figures).join(GstPeriod, GstPeriod.id == GstPeriodFiling.period_id).where(
+        GstPeriod.period == period, GstPeriodFiling.form == "GSTR3B"))).scalar_one()

@@ -13,9 +13,9 @@ import { MONEY_MODES } from "@/features/sales/saleRules";
 import { fmtMoney } from "@/features/sales/SalesListPage";
 import { day, money } from "./gstKit";
 import { NoteForm } from "./GstReconciliationPage";
-import { HEAD_NAME, HEADS, type Heads, headsTotal, holdsUp, type Line3b, sameHeads, WAY_LIST, WAYS } from "./gstr3bRules";
+import { HEAD_NAME, HEADS, type Heads, headsTotal, holdsUp, interestOf, lateFeeSteps, type Line3b, sameHeads, WAY_LIST, WAYS } from "./gstr3bRules";
 import { monthName, POINT_STATE, POINT_TYPE } from "./returnRules";
-import { type BridgeLine, type CreditLine, type GstPayment, type Gstr3b, type Ledger, type MissingItem, type OpenPoint, type PlaceRow, useCancelGstPayment, useGstPayments, useGstr3b, usePayGst, useSetBalance } from "./returnsApi";
+import { type BridgeLine, type CreditLine, type GstPayment, type Gstr3b, type Ledger, type MissedInterest, type MissingItem, type OpenPoint, type PlaceRow, useCancelGstPayment, useGstPayments, useGstr3b, usePayGst, useSetBalance } from "./returnsApi";
 
 const muted = { fontSize: 12, color: "#64748b" };
 const headColumns = <T extends object>(of: (r: T) => Heads | null | undefined) => HEADS.map((h) => ({
@@ -41,12 +41,14 @@ export function Gstr3bTab({ period }: { period: string }) {
         ...(data.complete ? [{ label: "Paid with credit", value: fmtMoney(WAY_LIST.reduce((t, w) => t + Number((f?.use ?? data.use)[w]), 0).toFixed(2)) },
           { label: "Reverse charge, in cash", value: fmtMoney(headsTotal(f?.reverse ?? data.cash_reverse)) }] : []),
         ...(data.complete && !f ? [{ label: "Tax in cash", value: fmtMoney((Number(headsTotal(data.cash)) + Number(headsTotal(data.cash_reverse))).toFixed(2)) },
-          { label: "Interest and late fee", value: data.interest_known && data.late_fee_known ? fmtMoney((Number(headsTotal(data.interest_late)) + Number(headsTotal(data.interest_reversals)) + Number(headsTotal(data.late_fee))).toFixed(2)) : "Not known yet" },
+          { label: "Interest and late fee", value: data.interest_known && data.late_fee_known ? fmtMoney((Number(headsTotal(interestOf(data))) + Number(headsTotal(data.late_fee))).toFixed(2)) : "Not known yet" },
           { label: "To pay in all", value: fmtMoney(data.total_cash) }] : [])]} />
       {!data.complete && <Alert type="info" showIcon style={{ marginTop: 12 }} message="This return was recorded before the ERP worked out the input credit. Only its sales part is kept here." />}
       {data.points.length > 0 && <Points data={data} />}
       {data.complete && <Lines data={data} />}
       {data.complete && <Payment data={data} />}
+      {data.missed_sales.length > 0 && <Missed rows={data.missed_sales} period={period} paid={data.state === "filed" || Boolean(data.tax_paid_on)} />}
+      {data.late_fee_work && <Card size="small" title="How the late fee is worked out" style={{ marginTop: 12 }}>{lateFeeSteps(data.late_fee_work, fmtMoney).map((x) => <div key={x}>{x}</div>)}</Card>}
       {data.complete && <Balances data={data} />}
       <Payments period={period} />
       {(data.credit?.bridge.length ?? 0) > 0 && <Section<BridgeLine> title="Why 4(A)(5) is not the figure of the GSTR-2B" name={`GSTR-3B ${period} GSTR-2B differences`}
@@ -131,7 +133,7 @@ function Payment({ data }: { data: Gstr3b }) {
     { key: "d", name: <>Tax that credit may pay{Number(headsTotal(data.added)) > 0 && <div style={muted}>With {fmtMoney(headsTotal(data.added))} given back above the credit there was</div>}</>, h: data.due },
     ...HEADS.map((h) => ({ key: h, name: `Paid with ${HEAD_NAME[h]} credit`, h: paidWith(h) })),
     ...(data.filed ? [] : [{ key: "c", name: "Left to pay in cash", h: data.cash, strong: true }, { key: "r", name: "Reverse charge, always in cash", h: data.cash_reverse, strong: true },
-      { key: "i", name: "Interest", h: { igst: (Number(data.interest_late.igst) + Number(data.interest_reversals.igst)).toFixed(2), cgst: (Number(data.interest_late.cgst) + Number(data.interest_reversals.cgst)).toFixed(2), sgst: (Number(data.interest_late.sgst) + Number(data.interest_reversals.sgst)).toFixed(2) } },
+      { key: "i", name: "Interest", h: interestOf(data) },
       { key: "l", name: "Late fee", h: data.late_fee }, { key: "p", name: "Still missing in the cash ledger (tax)", h: data.to_pay, strong: true }]),
   ];
   return (
@@ -140,6 +142,20 @@ function Payment({ data }: { data: Gstr3b }) {
         { title: "Total", align: "right", render: (_v, r) => <b>{fmtMoney(headsTotal(r.h))}</b> }]} />
       <Typography.Paragraph type="secondary" style={{ margin: "8px 0 0" }}>IGST credit is used up first. CGST credit never pays SGST, and SGST credit never pays CGST. The proposal needs the least cash; the accountant may split IGST credit in another way.</Typography.Paragraph>
     </Card>
+  );
+}
+
+function Missed({ rows, period, paid }: { rows: MissedInterest[]; period: string; paid: boolean }) {
+  return (
+    <Section<MissedInterest> title="Interest on missed sales" name={`GSTR-3B ${period} missed sales interest`} rows={rows} rowKey="document_id"
+      note={`On the whole GST of the sale, also when credit pays it: GST × rate × days ÷ 365, from the day after the due date to the day the tax is paid. It is part of table 5.1.${paid ? "" : " The payment day is not entered yet: the likely day of filing stands in for it."}`}
+      columns={[{ title: "Invoice", render: (_v, r) => <Link to={`/sales/${r.sale_id}`}>{r.doc_no}</Link> }, { title: "Sold on", render: (_v, r) => day(r.sold_on) },
+        { title: "Belongs to", render: (_v, r) => monthName(r.period) }, { title: "GST was due on", render: (_v, r) => day(r.due_on) }, { title: paid ? "Tax paid on" : "Worked out to", render: (_v, r) => day(r.paid_on) },
+        { title: "Days late", align: "right", dataIndex: "days" }, { title: "Rate", align: "right", render: (_v, r) => `${Number(r.rate)}% a year` },
+        { title: "GST of the sale", align: "right", render: (_v, r) => money(headsTotal(r.tax)) }, { title: "Interest", align: "right", render: (_v, r) => <b>{money(headsTotal(r.interest))}</b> }]}
+      exportColumns={[{ key: "no", title: "Invoice", kind: "text", value: (r) => r.doc_no }, { key: "sold", title: "Sold on", kind: "date", value: (r) => r.sold_on }, { key: "due", title: "GST was due on", kind: "date", value: (r) => r.due_on },
+        { key: "paid", title: paid ? "Tax paid on" : "Worked out to", kind: "date", value: (r) => r.paid_on }, { key: "days", title: "Days late", kind: "int", value: (r) => r.days }, { key: "rate", title: "Rate %", kind: "number", value: (r) => r.rate },
+        { key: "tax", title: "GST of the sale", kind: "money", value: (r) => headsTotal(r.tax) }, { key: "i", title: "Interest", kind: "money", value: (r) => headsTotal(r.interest) }]} />
   );
 }
 

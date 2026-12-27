@@ -9,12 +9,12 @@ import { useAuth } from "@/core/auth";
 import type { ExportColumn as XCol } from "@/core/listExport";
 import { ExcelButton, PdfButton } from "@/features/reports/reportKit";
 import {
-  type EarlierPurchase, type FilingDocument, type InterestResult, type InterestRow, type LedgerLine, type SupplierFiling, type UnpaidRow, useCreditLedger, useCreditProblems,
+  type EarlierPurchase, type FilingDocument, type InterestAdjustment, type InterestResult, type InterestRow, type LedgerLine, type SupplierFiling, type UnpaidRow, useCreditLedger, useCreditProblems,
   useEarlier, useGstPost, useInterest, useSupplierFiling, useUnpaid,
 } from "./creditApi";
 import { useRegisterState } from "./api";
 import { CreditDrawer, TextTag } from "./CreditRegister";
-import { daysText, filingYears, PROPOSAL, UNPAID_STATE, urgency } from "./creditRules";
+import { daysText, filingYears, interestDifference, PROPOSAL, UNPAID_STATE, urgency } from "./creditRules";
 import { ddmmyyyy } from "./gstRules";
 import { day, money } from "./gstKit";
 import { monthName, shortMonth } from "./returnRules";
@@ -118,6 +118,7 @@ function Interest({ period }: { period: string }) {
   const { message } = App.useApp();
   const post = useGstPost();
   const [filed, setFiled] = useState<Dayjs>(() => dayjs(`${period}-20`).add(1, "month"));
+  const [changing, setChanging] = useState<InterestRow | null>(null);
   const { data } = useInterest(filed.format("YYYY-MM-DD"), period);
   if (!data?.length) return null;
   const none = data.some((r) => r.cause === "unpaid_180" && r.method == null);
@@ -135,14 +136,55 @@ function Interest({ period }: { period: string }) {
         { title: "Why", render: (_v, r) => (r.cause === "unpaid_180" ? "Unpaid after 180 days" : <Tooltip title="Whether interest is due depends on the case. A person chooses the result, or explains in Returns → GSTR-3B why there is none.">Claimed by mistake</Tooltip>) }, { title: "Given back", align: "right", render: (_v, r) => <>{money(r.amount.total)}<div style={muted}>on {day(r.given_back_on)}</div></> },
         { title: <Tooltip title="On the whole amount, from the claim">Method A</Tooltip>, render: (_v, r) => <Working r={r.method_a} chosen={r.method === "a"} /> },
         { title: <Tooltip title="Only on the credit that was really used, from its use. It needs the lines of the Credit Ledger.">Method B</Tooltip>, render: (_v, r) => <Working r={r.method_b} chosen={r.method === "b"} /> },
-        { title: "Reviewed", render: (_v, r) => (r.reviewed == null ? <Tag color="orange">Not yet</Tag> : <Tag color="green">{money(r.reviewed)}</Tag>) },
+        { title: "Reviewed", render: (_v, r) => (r.reviewed == null ? <Tag color="orange">Not yet</Tag> : <><Tag color={r.adjustment ? "blue" : "green"}>{money(r.reviewed)}</Tag>{r.adjustments.map((a) => <Adjusted key={a.at + a.adjusted} a={a} now={a.at === r.adjustment?.at} />)}</>) },
         ...(can("gst:itc") ? [{ title: "", className: "no-print", render: (_v: unknown, r: InterestRow) => {
           const may = r.cause !== "unpaid_180" ? [r.method_a, r.method_b] : r.method === "a" ? [r.method_a] : r.method === "b" ? [r.method_b] : [];
           const open = r.planned ? may.filter((x, i) => x.interest != null && x.interest !== r.reviewed && may.findIndex((y) => y.interest === x.interest) === i) : [];
-          return <Space size={4}>{open.map((x) => <Button key={x.interest} size="small" loading={post.isPending} onClick={() => review(r, x)}>Confirm {money(x.interest)}</Button>)}</Space>;
+          return <Space size={4}>{open.map((x) => <Button key={x.interest} size="small" loading={post.isPending} onClick={() => review(r, x)}>Confirm {money(x.interest)}</Button>)}
+            {r.planned && r.cause === "unpaid_180" && may.some((x) => x.interest != null) && <Button size="small" onClick={() => setChanging(r)}>Adjust</Button>}</Space>;
         } }] : []),
       ]} />
+      {changing && <AdjustForm row={changing} filedOn={filed.format("YYYY-MM-DD")} onClose={() => setChanging(null)} />}
     </Card>
+  );
+}
+
+const Adjusted = ({ a, now }: { a: InterestAdjustment; now: boolean }) => (
+  <div style={{ ...muted, maxWidth: 260, textDecoration: now ? undefined : "line-through" }}>
+    Adjusted from {money(a.calculated)} to {money(a.adjusted)} ({interestDifference(a.calculated, a.adjusted)}) by {a.actor_name}, {dayjs(a.at).format("DD-MM-YYYY HH:mm")}: {a.reason}
+  </div>
+);
+
+/** The interest of a 180-day reversal, changed by the Admin. The ERP's own figure stays beside it. */
+function AdjustForm({ row, filedOn, onClose }: { row: InterestRow; filedOn: string; onClose: () => void }) {
+  const { message } = App.useApp();
+  const post = useGstPost();
+  const [form] = Form.useForm();
+  const adjusted = Form.useWatch("adjusted", form) as string | null | undefined;
+  const calculated = (row.method === "b" ? row.method_b : row.method_a).interest!;
+  async function submit() {
+    const v = await form.validateFields().catch(() => null);
+    if (!v) return;
+    try {
+      await post.mutateAsync({ path: `reversal-interest/${row.entry_id}`, body: { filed_on: filedOn, interest: calculated, adjusted: v.adjusted, reason: v.reason.trim() } });
+      message.success("Interest adjusted");
+      onClose();
+    } catch (e) { message.error(errorMessage(e), 8); }
+  }
+  return (
+    <Modal open title={`Adjust the interest of ${row.ref}`} okText="Save" onOk={submit} onCancel={onClose} confirmLoading={post.isPending}>
+      <Descriptions size="small" bordered column={1} style={{ marginBottom: 12 }}>
+        <Descriptions.Item label={`Worked out for ${ddmmyyyy(filedOn)}`}>{money(calculated)}</Descriptions.Item>
+        <Descriptions.Item label="Difference">{adjusted == null || adjusted === "" ? "—" : interestDifference(calculated, String(adjusted))}</Descriptions.Item>
+      </Descriptions>
+      <Form form={form} layout="vertical">
+        <Form.Item name="adjusted" label="Interest to pay" rules={[{ required: true, message: "Enter the amount" },
+          { validator: (_r, v) => (v != null && v !== "" && Number(v) === Number(calculated) ? Promise.reject(new Error("This is the worked out amount: use Confirm instead.")) : Promise.resolve()) }]}>
+          <InputNumber stringMode min="0" precision={2} style={{ width: "100%" }} /></Form.Item>
+        <Form.Item name="reason" label="Reason" rules={REASON}><Input.TextArea rows={2} maxLength={500} /></Form.Item>
+      </Form>
+      <Typography.Text type="secondary">Both amounts, the difference, your name and the time are kept. If the return is filed on another day, look at it again.</Typography.Text>
+    </Modal>
   );
 }
 

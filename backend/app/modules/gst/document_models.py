@@ -58,9 +58,14 @@ RCM_CASES = (RCM_RENT, RCM_TRANSPORT, RCM_ADVOCATE, RCM_SECURITY)
 MATCH_TOLERANCE, ANNUAL_RETURN = "match_tolerance", "annual_return"
 INTEREST_METHOD, REVERSAL_INTEREST, NOTE_TABLE = "interest_method", "reversal_interest", "note_table"
 LATE_INTEREST, LATE_FEE_DAY, LATE_FEE_NIL_DAY, LATE_FEE_CAP = "late_interest", "late_fee_day", "late_fee_nil_day", "late_fee_cap"
+# The highest late fee of one return: without tax to pay, and by the turnover of the financial year before (``turnover_band``:
+# "2627@small", never the turnover itself). ``late_fee_cap`` is the highest fee when that turnover is above ₹5 crore.
+TURNOVER_BAND, LATE_FEE_CAP_NIL = "turnover_band", "late_fee_cap_nil"
+LATE_FEE_CAP_SMALL, LATE_FEE_CAP_MEDIUM = "late_fee_cap_small", "late_fee_cap_medium"
+LATE_FEE_KEYS = (LATE_FEE_DAY, LATE_FEE_NIL_DAY, LATE_FEE_CAP, LATE_FEE_CAP_NIL, LATE_FEE_CAP_SMALL, LATE_FEE_CAP_MEDIUM)
 OPTION_KEYS = (REGISTER, METAL_TWO_SUPPLY, REVERSE_CHARGE, JOB_WORK, CASH_LIMIT, METAL_INVOICE_HSN, *RCM_CASES, MATCH_TOLERANCE,
-               ANNUAL_RETURN, INTEREST_METHOD, REVERSAL_INTEREST, NOTE_TABLE, LATE_INTEREST, LATE_FEE_DAY, LATE_FEE_NIL_DAY,
-               LATE_FEE_CAP)
+               ANNUAL_RETURN, INTEREST_METHOD, REVERSAL_INTEREST, NOTE_TABLE, LATE_INTEREST, *LATE_FEE_KEYS,
+               TURNOVER_BAND)
 
 
 def _in(column: str, values: tuple[str, ...]) -> str:

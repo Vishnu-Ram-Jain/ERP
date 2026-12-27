@@ -17,8 +17,9 @@ from app.core.uploads import file_response
 from app.modules.customers.models import Customer
 from app.modules.dealers.models import Dealer
 from app.modules.gst import document_views, imports, options, sale_documents, service
-from app.modules.gst.document_models import METAL_TWO_SUPPLY, REVERSE_CHARGE, GstOption
+from app.modules.gst.document_models import METAL_INVOICE_HSN, METAL_TWO_SUPPLY, REVERSE_CHARGE, GstOption
 from app.modules.gst.models import GstRate, ImportRecord
+from app.modules.gst.reference import SILVER_CODES
 from app.modules.gst.schemas import (
     AddressIn,
     BuyerState,
@@ -34,6 +35,7 @@ from app.modules.gst.schemas import (
     RegistrationIn,
     RegistrationOut,
     RegisterState,
+    SilverCode,
 )
 from app.modules.schemes import gifts
 from app.rbac.models import User
@@ -132,7 +134,10 @@ async def register_state(on: dt.date | None = None, session: AsyncSession = Depe
         starts_on=await options.register_start(session), active=await options.register_active(session, day),
         metal_two_supply=await options.is_on(session, METAL_TWO_SUPPLY, day),
         reverse_charge=await options.is_on(session, REVERSE_CHARGE, day), cash_limit=await options.cash_limit(session, day),
-        today=business_today(), shop_state=reg.state_code if reg is not None else "")
+        today=business_today(), shop_state=reg.state_code if reg is not None else "",
+        silver_codes=[SilverCode(code=r.code, description=r.description) for r in [
+            await service.rate_on(session, c, day) for c in SILVER_CODES] if r is not None],
+        silver_code=await options.value_on(session, METAL_INVOICE_HSN, day) or "")
 
 
 @router.get("/buyer", response_model=BuyerState)

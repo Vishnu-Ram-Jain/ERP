@@ -69,6 +69,7 @@ export function SavedGst({ txn, edit }: { txn: DealerTxnDetail; edit: boolean })
       extra={received && edit && txn.status === "active" && !g.supplier_invoice_no && <Button size="small" onClick={() => setOpen(true)}>Add the dealer's invoice</Button>}>
       <Descriptions size="small" column={{ xs: 1, md: 3 }}>
         <Descriptions.Item label="Silver">{Number(g.pure_wt).toFixed(3)} g pure at ₹{fmtMoney(g.rate_per_gram)}/g</Descriptions.Item>
+        {!received && g.hsn_code && <Descriptions.Item label="HSN code">{g.hsn_code}</Descriptions.Item>}
         <Descriptions.Item label="Taxable value">₹{fmtMoney(g.taxable)}</Descriptions.Item>
         <Descriptions.Item label={`GST ${Number(g.tax_rate)}%`}>{taxes(g).map(([n, v]) => `${n} ₹${fmtMoney(v)}`).join(" · ")}{Number(g.round_off) ? ` · round off ${fmtMoney(g.round_off)}` : ""}</Descriptions.Item>
         {Number(g.open_value) > 0 && <Descriptions.Item label="Left open to settle">₹{fmtMoney(g.open_value)}</Descriptions.Item>}

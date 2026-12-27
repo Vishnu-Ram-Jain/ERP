@@ -18,10 +18,10 @@ the screen shows it to the accountant.
 
 | Phase | Contents | State |
 |---|---|---|
-| **1A Foundation** | Registration settings; HSN / SAC and dated rates; customer and dealer GST details; purchase tax saved on the purchase; markers for imported records; cancelled-invoice print fix; documents corrected | **Built and merged into the integration branch 2026-12-26 (PR #68). Not released: five statutory confirmations come first** ([design](proposals/GST_PHASE_1A.md), §7) |
+| **1A Foundation** | Registration settings; HSN / SAC and dated rates; customer and dealer GST details; purchase tax saved on the purchase; markers for imported records; cancelled-invoice print fix; documents corrected | **Built and merged into the integration branch 2026-12-26 (PR #68). Not released**; its five confirmations (points 13–17) were answered on 2026-12-27 (§7.6) ([design](proposals/GST_PHASE_1A.md), §7) |
 | **Zinger import** (planned January 2027) | The old ERP's data (§5) | Own approval |
-| **1B Documents and returns** | Credit / debit notes, fresh invoices, old silver purchase vouchers, dealer metal tax invoices, self-invoices, exact reprints; periods; registers; GSTR-1, provisional GSTR-3B; Accountant role; gifts register | [Design](proposals/GST_PHASE_1B.md) approved 2026-12-26, "Start changes". Built in three batches (§6), pull requests open; **merge, release and start date each wait for the owner** |
-| **2 Input tax credit** | Credit on purchases and expenses, GSTR-2B upload, GST on purchase returns, the complete liability | [Design](proposals/GST_PHASE_2.md) approved 2026-12-26, "Start changes". Built in four batches (§7); **merge, release and start date each wait for the owner** |
+| **1B Documents and returns** | Credit / debit notes, fresh invoices, old silver purchase vouchers, dealer metal tax invoices, self-invoices, exact reprints; periods; registers; GSTR-1, provisional GSTR-3B; Accountant role; gifts register | [Design](proposals/GST_PHASE_1B.md) approved 2026-12-26, "Start changes". Built in three batches (§6) and merged into the integration branch 2026-12-26 (PRs #69–#71); **release and start date each wait for the owner** |
+| **2 Input tax credit** | Credit on purchases and expenses, GSTR-2B upload, GST on purchase returns, the complete liability | [Design](proposals/GST_PHASE_2.md) approved 2026-12-26, "Start changes". Built in four batches (§7) and merged into the integration branch 2026-12-27 (PRs #72–#74, #79); **release and start date each wait for the owner**. Final enhancements (§7.7): merged 2026-12-27 (PR #80). Remaining accountant confirmations: points 26 and 27 (§7.6) |
 | **Job Work** | Silver sent to smiths: challans, returns, scrap, making charge | Deferred; setting starts Off |
 
 ## 3. ERP-DEV-050, 080 and 096: where each recorded item went
@@ -302,11 +302,46 @@ date, and no earlier purchase, expense or return gets a credit record.
 
 ### 7.6 Still open before the release
 
+**Remaining accountant confirmations (owner 2026-12-27): register points 26 and 27.** The other points of the register were answered;
+the owner enters each answer in Settings → GST with who gave it and when, and until then the ERP shows it as not confirmed.
+
+- **Point 26**: a late return that also holds a missed sale. Is it right to leave that GST out of the ordinary late interest, and does
+  the cash count for the missed sale first when credit pays a part?
+- **Point 27**: the highest late fees (table in §7.7), whether the State fee equals the central one, and that a return which credit pays
+  in full is not a nil return.
+
 | Open | Who |
 |---|---|
-| Interest on credit given back: method A or B | GST consultant |
-| GSTR-3B table for a dealer's credit note reversed by hand | accountant |
+| Interest on credit given back: method A was advised on 2026-12-27; the name and day are entered in Settings → GST | owner |
+| GSTR-3B table for a dealer's credit note reversed by hand: 4(A)(5) was advised on 2026-12-27; the name and day are entered in Settings → GST | owner |
 | The GSTR-2B reader proved with a sanitised real portal file | shop, accountant |
-| Codes, rates and dates of each reverse charge case; late-filing rate and fees | shop, accountant |
+| Point 15: the exact entry of repairs under 9987 and its date; shown as “Not confirmed” until entered | owner, accountant |
+| Codes, rates and dates of each reverse charge case; highest late fees by turnover, after point 27 | shop, accountant |
 | Rules 36, 37 and 37A were read in official summaries, not in the full official text | accountant to confirm |
 | The start date, and the release to `master` and the shop database | owner, separate approval |
+
+### 7.7 Final enhancements (owner 2026-12-27, after the accountant's answers; `feature/gst-final-enhancements`, PR #80)
+
+| Change | Rule | Where |
+|---|---|---|
+| **Interest of a missed sale** | Whole GST of the sale × rate × days ÷ 365, one rounding, then divided over its taxes. Days run from the day after the due date (the 20th) of the sale's own month to the day its tax was paid; also when credit pays the GST. **The payment day is not the filing day**: it is entered when the return is recorded (`tax_paid_on`, compulsory with a missed sale, from the first day of the return's month to the filing day; the day the ledger was debited, not the day of a challan). Until then the likely filing day stands in, and the screen says so. Rate: the late-interest option, else 18%. In table 5.1 with its working; frozen with the return. Only an invoice of a missed sale entered in that month counts, never a later correction of it | `gst/gstr3b.py`, `Gstr3bTab.tsx` |
+| **No day twice** | When the return itself is late, the GST of its missed sales is taken out of the cash tax before the ordinary late interest, which runs to the filing day. An invoice of a missed sale belongs to one month only, so no second return charges it. When credit pays a part of the return, the cash left counts for the missed sale first. The accountant has to confirm this (register, point 26) | `gst/gstr3b.py` |
+| **Code of silver given** | 7106 or 7112, chosen on the Dealer Transaction or on the Cash and Carry purchase; first filled from the setting, afterwards from the saved entry. One code for one entry. A changed code issues the Metal Invoice again: a revision in its month, a credit note and a new invoice after it | `gst/metal.py`, `SilverCodeSelect.tsx` |
+| **180-day interest adjusted** | `gst:itc` (Admin) enters another amount with a reason. Calculated, adjusted, difference, working, method, filing day, person and time stay in the audit history (`adjust_interest`), and the first two and the reason in the recorded return. Another filing day asks for a new review. Other causes than the 180 days: only the two worked out results | `itc/filing.py`, `UnpaidTab.tsx` |
+| **Highest late fee by turnover** | Days × fee for a day, up to the highest fee; half CGST, half SGST. **Nil return** = no tax to pay before credit is used: a return that credit pays in full is not nil. A nil return has its own fee for a day and its own highest fee. Otherwise the highest fee follows the turnover group of the financial year before the return's (`turnover_band`, "2526@small"; only the group is stored, never the turnover), used for the returns of the next year only. No group, or no amount for it: the highest fee is not known, nothing is assumed, and the return keeps an open point. `late_fee_cap` keeps limiting the fee as before in that case, and is the highest fee above ₹5 crore. Settings start on a date, older values stay, and a recorded return keeps its working (`late_fee_work`) | `gst/gstr3b.py` (`late_fee`), `gst/options.py`, `OptionsTab.tsx`; migration `e4a7c1d9f2b8` |
+
+Highest fees to enter in Settings → GST → Register and options, after the accountant has confirmed them (register, point 27).
+Reference: Notification 19/2021 – Central Tax for the reduced amounts, section 47 above ₹5 crore; the total assumes an equal State fee.
+
+| Return | Setting | Central | With State |
+|---|---|---|---|
+| No tax to pay | `late_fee_cap_nil` | ₹250 | ₹500 |
+| Turnover up to ₹1.5 crore | `late_fee_cap_small` | ₹1,000 | ₹2,000 |
+| Above ₹1.5 crore, up to ₹5 crore | `late_fee_cap_medium` | ₹2,500 | ₹5,000 |
+| Above ₹5 crore | `late_fee_cap` | ₹5,000 | ₹10,000 |
+
+Examples at ₹50 a day (₹20 for a nil return), turnover up to ₹1.5 crore: 5 days late **₹250**; 50 days ₹2,500, limited to **₹2,000**;
+a nil return 30 days late ₹600, limited to **₹500**.
+
+Worked example: GST ₹300 of an April sale was due on 20 May and is paid on 18 June: 29 days, 300 × 18% × 29 ÷ 365 = **₹4.29**. Paid on 10 June and
+filed on 18 June: 21 days, **₹3.11**.

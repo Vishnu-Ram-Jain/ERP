@@ -19,4 +19,6 @@ GST_RATES = [
 
 # The service code printed on a repair bill.
 REPAIR_CODE = "9987"
+# What silver given to or received from a dealer may be (accountant, 2026-12-27): chosen on each entry.
+SILVER_CODES = ("7106", "7112")
 UNITS = ("", "GMS", "PCS", "NOS", "KGS")

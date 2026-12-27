@@ -504,3 +504,37 @@ async def test_returned_goods_leave_the_settled_silver_alone(client, h, silver):
     await cancel(client, h, p)
     assert await stock() == before
     await is_square(client, h, did)
+
+
+# ------------------------------------------------------------------ the code of the silver (2026-12-27)
+async def code_of(client, h, p) -> list[tuple]:  # noqa: F811
+    from tests.gst_register import copy
+    docs = (await client.get(f"/api/purchases/{p['id']}/documents", headers=h)).json()
+    return [(d["doc_type"], d["status"], (await copy(client, h, d["id"]))["paper"]["lines"][0]["hsn"]) for d in docs]
+
+
+async def test_the_code_of_the_silver_is_chosen_on_the_purchase(client, h, silver):  # noqa: F811
+    c, did, before = await shop(client, h, silver)
+    pid = await draft(client, h, body(c, silver.today, did, pay("2060")))
+    look = await client.post("/api/purchases/silver-preview", headers=h, json={
+        "dealer_id": did, "transaction_date": str(silver.today), "silver": rows(100), "silver_hsn": "7112"})
+    assert look.json()["figures"]["hsn_code"] == "7112"
+    r = await client.post(f"/api/purchases/{pid}/post", headers=h, json={"silver": rows(100), "silver_hsn": "7112"})
+    assert r.status_code == 200 and r.json()["silver"]["hsn_code"] == "7112", r.text
+    p = {"id": pid}
+    assert await code_of(client, h, p) == [("MI", "issued", "7112")]
+    # Kept by an amendment that does not name it, also when the weight changes.
+    await amend(client, h, p, pay("7210"), silver=[50])
+    assert await code_of(client, h, p) == [("MI", "superseded", "7112"), ("MI", "issued", "7112")]
+    # Only the code: the same money, stock and balance; the change history names it.
+    now = (await client.get(f"/api/purchases/{pid}", headers=h)).json()
+    r = await client.put(f"/api/purchases/{pid}/amend", headers=h, json={
+        **_resubmit(now), "payments": [pay("7210")], "reason": REASON, "silver_hsn": "7106"})
+    assert r.status_code == 200, r.text
+    assert (r.json()["silver"]["hsn_code"], r.json()["pay_amount"]) == ("7106", "7210.00")
+    assert (await code_of(client, h, p))[-1] == ("MI", "issued", "7106")
+    assert await stock() == before - 50
+    await is_square(client, h, did)
+    log = (await client.get(f"/api/purchases/{pid}/history", headers=h)).json()
+    log = log if isinstance(log, list) else log.get("items", log)
+    assert "HSN code of the silver given" in str(log)
