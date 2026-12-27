@@ -1,5 +1,8 @@
 # GST Phase 1B: detailed design
 
+> **Changed on 2026-12-28** ([GST_MODULE.md §7.9](../GST_MODULE.md)): the accountant's list of §7 is answered and no longer in the program;
+> "Exceptions" is "Open lines" with three kinds, and nothing waits for a written position.
+>
 > Design record of 2026-12-26. **Changed on 2026-12-27** ([GST_MODULE.md §7.8](../GST_MODULE.md)): silver jewellery is **7113**, not 711311; options have no
 > start day; the options `job_work` and `metal_invoice_hsn` are gone.
 

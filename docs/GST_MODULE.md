@@ -135,21 +135,20 @@ register's start date** (Settings → GST → Register and options), which is no
 | Month status, review, recorded returns (ARN, portal totals, the ERP's figures of that moment) | `gst/months.py`, `gst/return_models.py` |
 | GSTR-1 tables, HSN, documents issued, provisional GSTR-3B | `gst/returns.py` (pure), `gst/registers.py` |
 | Corrections of a filed return; a sale missed in its month | `gst/corrections.py`, `sales/service.create_missed` |
-| Ten checks and the open points | `gst/reconcile.py` |
-| The accountant's list of 20 points, with its answers | `gst/statutory.py` |
+| Ten checks and the open lines (three kinds, §7.9) | `gst/reconcile.py`, `pointHelp.ts` |
 | Accountant pack (one workbook) | `gst/pack.py`, `frontend/src/features/gst/pack.ts` |
 | Screens: GST → Overview, Registers, Returns, Reconciliation, Periods | `frontend/src/features/gst/` |
 
 - **Status**: Running → Ended (by date) → Reviewed → GSTR-1 filed → Filed (GSTR-3B). Review needs every check to agree and no
-  blocking or unanswered point. Months are recorded in order. **The ERP files nothing**: it records what the accountant filed.
+  line that must be put right or still needs a reason (§7.9). Months are recorded in order. **The ERP files nothing**: it records what the accountant filed.
 - **A document counts once per return type**: GSTR-1 (or its GSTR-1A / later amendment) and GSTR-3B each have their own rows in
   `gst_filing_documents`. A recorded return, its figures and its documents never change; the database refuses it.
 - **Portal and ERP figures are kept side by side.** Other figures, left-out documents and open points need a reason; they stay
-  open and follow into the next month until they are reported or the accountant's position is written down.
+  open and follow into the next month until they are reported or a reason is written after the filing.
 - **Corrections**: before GSTR-3B is recorded → GSTR-1A of the same month (a wrong GSTIN: a later GSTR-1); after → amendment in a
   later GSTR-1. The bill and its documents stay as issued.
-- **Missed sale** (`gst:close`; Add Sale from GST Periods): dated today, real date and reason on the invoice, reported this month, listed
-  for the accountant. A forgotten delivery of a Product Order or repair is entered the same way, from the order's delivery screen;
+- **Missed sale** (`gst:close`; Add Sale from GST Periods): dated today, real date and reason on the invoice, reported this month, shown
+  in Reconciliation. A forgotten delivery of a Product Order or repair is entered the same way, from the order's delivery screen;
   its real date is not before the day the order was taken.
 - **GSTR-3B is provisional**: purchase credit, expenses and gift reversals are listed as "not settled"; no payable amount is shown.
 - **Permissions**: `gst:export` (Excel, PDF, print, pack) and `gst:close` (review, record returns, answers, missed sale) are new.
@@ -172,7 +171,7 @@ register's start date** (Settings → GST → Register and options), which is no
 8. A Purchase Return cannot be cancelled while a dealer's credit note is recorded against it.
 9. The GST of a silver entry cannot be taken back while a later payment settles it: cancel that payment first.
 10. A month may be recorded as filed without a review, with a reason: the portal's facts are recorded even when the ERP is not ready.
-11. The accountant's answers to the 20 points are stored as notes (`gst_exception_notes`), newest counts, older ones kept.
+11. Reasons are stored as notes (`gst_exception_notes`): the newest counts, older ones are kept.
 
 ## 7. Phase 2 as built
 
@@ -283,7 +282,7 @@ date, and no earlier purchase, expense or return gets a credit record.
 | Screens | `features/gst/{Gstr3bTab,Filing3bForm,GstCards}.tsx`, rules in `gstr3bRules.ts` |
 
 - **Three figures side by side** for each table and each tax: calculated, portal, filed. A difference stays visible after the filing.
-- **Ready to file** only when nothing "Must be put right" is left and every "To explain" has a note. It is recorded all the same with
+- **Ready to file** only when nothing "Must be put right" is left and every "Needs your reason" has one. It is recorded all the same with
   a reason, except for the confirmations that nobody can skip (7.1 no. 3): undecided 180-day cases.
 - **Table 4.** 4(A) shows the credit of the GSTR-2B in full. What can never be claimed goes out in 4(B)(1), what only waits in
   4(B)(2), and comes back in 4(A)(5) and 4(D)(1). Credit the portal calls time-barred or not available is in 4(D)(2) only.
@@ -301,8 +300,8 @@ date, and no earlier purchase, expense or return gets a credit record.
 
 ### 7.6 Still open before the release
 
-**Register points 26 and 27 were settled on 2026-12-27.** The owner keeps the accountant's answers outside the ERP: typing them into
-GST → Reconciliation → For the Accountant is optional, no calculation or return waits for that list.
+**Register points 26 and 27 were settled on 2026-12-27.** The accountant's answers are kept outside the ERP; since
+2026-12-28 it has no screen for them (§7.9).
 
 - **Point 26** (accountant, passed on by the owner): the GST of a missed sale stays out of the ordinary interest of the late return, and
   the cash counts for the missed sale first when credit pays a part. As built.
@@ -316,7 +315,7 @@ GST → Reconciliation → For the Accountant is optional, no calculation or ret
 | Open | Who |
 |---|---|
 | The GSTR-2B reader proved with a sanitised real portal file | shop, accountant |
-| Point 15: the exact entry of repairs under 9987 and its date; shown as “Not confirmed” until entered | owner, accountant |
+| Point 15: the exact entry of repairs under 9987 and its date; shown as “not verified” until entered, which blocks nothing | owner, accountant |
 | Codes, rates and dates of each reverse charge case | shop, accountant |
 | Rules 36, 37 and 37A were read in official summaries, not in the full official text | accountant to confirm |
 | The start date, and the release to `master` and the shop database | owner, separate approval |
@@ -365,3 +364,38 @@ filed on 18 June: 21 days, **₹3.11**.
 
 Migration `f5b8d2a6c3e1` adds the missing rows of the HSN list and one unique index; no table, no column and no existing row changes. The
 columns `product_type_id`, `hsn_type`, `tax_id` and `tax_pct` of `hsn_codes` stay in the database and are read by nothing.
+
+### 7.9 Three kinds of open lines; the register's first day; codes by category (owner 2026-12-28; `feature/gst-review-simplification`)
+
+**GST → Reconciliation → Open lines** (and the lines of a GSTR-3B) has three kinds. Each line has a short title and an ⓘ that says what
+happened and what to do (`pointHelp.ts`; a test compares its codes with the server's).
+
+| Kind | Holds up the month | Lines |
+|---|---|---|
+| **Must be put right** | until corrected; a reason does not settle it | a check that differs, missing HSN code or GSTIN, an open correction, an earlier filed month that no longer agrees; in GSTR-3B: GSTR-1, GSTR-2B, undecided credit, cash and the like |
+| **Needs your reason** | until a reason is written (one for several lines is possible) | a bill or dealer silver without its GST invoice, a consumer total below zero, Self-Invoices and a Self-Invoice that differs, GSTR-3B different from GSTR-1, GSTR-3B differences |
+| **To know** | no | everything the accountant answered (below), and reminders |
+
+- **No accountant section.** "For the Accountant", its answers and `gst/statutory.py` are gone, also from Overview, Periods and the
+  Excel pack. An answer that was saved before stays readable on its line and counts as a reason.
+- **What the accountant answered** is now only shown: an invoice revised in its month keeps its number; cancelling is enough after goods
+  came back in the month; a counter sale to a customer of another State has CGST + SGST; no GST on a repair advance; a credit note without
+  address is allowed; a missed sale counts in the present month; notes on bills from before the register are reported by the accountant;
+  silver for an older purchase gets its Metal Invoice; silver for returned goods comes with the dealer's own invoice.
+- **Still to ask before filing**: how Self-Invoices go into Table 13. They exist only with reverse charge, and need a reason.
+- **Carried lines.** What a GSTR-1 was filed with open follows into the later months until a reason is written **after** that filing.
+  Lines that are only to know are not carried. What must be put right stays so in its own month, whatever was written.
+
+**The register's first day.** Registers, checks, open lines and missing details count purchases, silver, returns, advances and gifts from
+the first day of the register, also inside a month. Not touched: opening balances, the records themselves, and what the owner added by
+hand to the input credit register from before that day; these still count. A dealer's credit note received on or after that day is listed,
+also for goods sent back before it. (`registers.since`, `registers.counted`, `purchases/gst_snapshot.incomplete`)
+
+**A changed HSN code follows the category.** One wrong code may have served several categories. Each old line gets the code its own
+category has now; the entered code goes only to the categories that had the wrong one. When a category has no usable code, or one with
+another GST rate, the line is named in the preview ("Please check these") and left as it is, and the wrong code stays switched on, so the
+change can be repeated. A category without any wrong line never changes. Everything of §7.8 stays: preview, reason, audit, saved tax,
+earlier and filed months. Records corrected before 2026-12-28 are not corrected again (sample data). (`hsn_codes/correct.py`)
+
+**The official date of 9987** is not verified: Settings shows "not verified" in grey, no return or bill uses that date, and it stays empty
+until somebody has read it in the notification. No migration, no new permission.
