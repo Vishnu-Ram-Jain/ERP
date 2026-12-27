@@ -32,7 +32,7 @@ _KEPT = ("party_name", "supply", "b2b", "buyer_gstin", "cgst", "sgst", "igst", "
          "delivery_state_code", "supply_rule", "supply_reason")
 
 
-def _snapshot(sale: Sale) -> dict:
+def snapshot(sale: Sale) -> dict:
     return {**{k: None if getattr(sale, k) is None else str(getattr(sale, k)) for k in _KEPT},
             "hsn": {i.tag_number: i.hsn_code for i in sale.items if i.is_active}}
 
@@ -40,7 +40,7 @@ def _snapshot(sale: Sale) -> dict:
 async def _apply(session: AsyncSession, sale: Sale, body: InvoiceCorrectionDraft) -> tuple[dict, dict]:
     """Change the bill's tax details in this transaction. Returns them before and after."""
     errors: dict[str, str] = {}
-    before = _snapshot(sale)
+    before = snapshot(sale)
     today = business_today()
     party = await service.load_party(session, sale.party_type, sale.customer_id, sale.dealer_id)
     gstin = body.buyer_gstin
@@ -77,7 +77,7 @@ async def _apply(session: AsyncSession, sale: Sale, body: InvoiceCorrectionDraft
         sale.buyer_state_code, sale.delivery_mode = place.buyer_state, place.delivery_mode
         sale.delivery_address, sale.delivery_state_code = place.delivery_address, place.delivery_state
         sale.supply_rule, sale.supply_reason = place.rule, place.reason
-    after = _snapshot(sale)
+    after = snapshot(sale)
     if after == before:
         raise ValidationError("No changes to save.")
     await session.flush()

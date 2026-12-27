@@ -145,7 +145,7 @@ _LABEL = {
 }
 _FK_MODELS = {
     "dealer_id": (Dealer, "name"), "product_type_id": (ProductType, "name"),
-    "hsn_id": (HsnCode, "hsn_name"), "category_id": (ProductCategory, "name"),
+    "hsn_id": (HsnCode, "hsn_code"), "category_id": (ProductCategory, "name"),
     "subcategory_id": (ProductSubcategory, "name"), "section_id": (ProductSection, "name"),
     "tax_id": (Tax, "label"), "tax_detail_id": (Tax, "label"), "tax_detail_sgst_id": (Tax, "label"),
 }
@@ -624,6 +624,21 @@ _HEADER_REFS = (("dealer_id", "Dealer", Dealer), ("product_type_id", "Product Ty
 _LINE_REFS = (("hsn_id", "HSN", HsnCode), ("category_id", "Category", ProductCategory),
               ("subcategory_id", "Subcategory", ProductSubcategory), ("section_id", "Section", ProductSection),
               ("tax_id", "Tax", Tax))
+
+
+async def follow_category_codes(session: AsyncSession, purchase: Purchase, lines) -> None:
+    """The HSN code of a line is the code of its category (owner 2026-12-27). ``lines``: sent lines, or the purchase's own when
+    it is posted. A posted line keeps the code it has: only another category, or Change code, gives it another one."""
+    stored = {it.id: it for it in purchase.items if it.id is not None}
+    ids = {x.category_id for x in lines if x.category_id}
+    codes = dict((await session.execute(select(ProductCategory.id, ProductCategory.hsn_id).where(
+        ProductCategory.id.in_(ids)))).all()) if ids else {}
+    for x in lines:
+        old = stored.get(x.id) if x.id is not None else None
+        if purchase.status == STATUS_POSTED and old is not None and old.hsn_id is not None and old.category_id == x.category_id:
+            x.hsn_id = old.hsn_id
+        elif code := codes.get(x.category_id):
+            x.hsn_id = code
 
 
 async def validate_master_references(session: AsyncSession, purchase: Purchase, data) -> None:
@@ -1187,13 +1202,6 @@ async def posted_state_problems(
         for f, (name, allowed) in SUPPORTED_LINE_VALUES.items():
             if getattr(it, f) not in allowed:
                 problems.append(f"Line {it.line_no}: {name} '{getattr(it, f)}' is not supported")
-        if it.hsn_id and purchase.product_type_id:
-            hsn = await session.get(HsnCode, it.hsn_id)
-            category = await session.get(ProductCategory, it.category_id) if it.category_id else None
-            # The category's own code is always right for its pieces (GST Phase 1A).
-            if (hsn is not None and hsn.product_type_id not in (None, purchase.product_type_id)
-                    and (category is None or category.hsn_id != it.hsn_id)):
-                problems.append(f"Line {it.line_no}: HSN does not belong to the selected Product Type")
     problems.extend(await line_classification_problems(session, purchase, tagged))
     # The stored value was checked when it was saved; a historical legacy type stays valid.
     problems.extend(pricing.adjust_type_problems(purchase, kept=purchase.txn_adjust_type))

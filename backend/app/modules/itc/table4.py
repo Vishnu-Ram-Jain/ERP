@@ -20,7 +20,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.gst.document_models import CN
-from app.modules.itc import engine, filing, matching
+from app.modules.itc import engine, matching
 from app.modules.itc.amounts import NONE, Tax
 from app.modules.itc.models import (
     ACTIVE,
@@ -45,8 +45,8 @@ from app.modules.itc.models import (
     ItcEntry,
 )
 
-A3, A5, B1, B2, D1, D2, WAITING = "4A3", "4A5", "4B1", "4B2", "4D1", "4D2", "wait"
-TABLES = (A3, A5, B1, B2, WAITING, D1, D2)
+A3, A5, B1, B2, D1, D2 = "4A3", "4A5", "4B1", "4B2", "4D1", "4D2"
+TABLES = (A3, A5, B1, B2, D1, D2)
 _ZERO = Decimal("0")
 KINDS = {
     "claimed": "Claimed", "reclaimed": "Claimed again: the reason has ended", "from_hold": "Was on hold in an earlier return",
@@ -116,8 +116,8 @@ class Credit(BaseModel):
 
     @property
     def net(self) -> Tax:
-        """4(C). What waits for its table is taken off too, wherever it will go."""
-        return self.of(A3).plus(self.of(A5)).minus(self.of(B1)).minus(self.of(B2)).minus(self.of(WAITING))
+        """4(C)."""
+        return self.of(A3).plus(self.of(A5)).minus(self.of(B1)).minus(self.of(B2))
 
     @property
     def liability(self) -> Tax:
@@ -149,7 +149,6 @@ class _Work:
     groups: dict[str, _Group]
     joined: dict[int, str]                     # {our document: the invoice of the GSTR-2B it is joined to}
     note_months: dict[int, str]                # {supplier's credit note: the month of the GSTR-2B that shows it}
-    by_hand: str | None                        # the confirmed table for a note no GSTR-2B shows
     docs: dict[int, ItcDocument] = field(default_factory=dict)
     entries: dict[int, list[ItcEntry]] = field(default_factory=dict)
     fresh: dict[str, Tax] = field(default_factory=dict)            # {invoice of this GSTR-2B: newly claimed}
@@ -173,7 +172,7 @@ class _Work:
         self.out.held[key] = _amount(self.out.held[key].tax.plus(tax) if key in self.out.held else tax)
 
     # .............................................. the movements of the register
-    def movement(self, e: ItcEntry, d: ItcDocument, note_table: str | None) -> None:
+    def movement(self, e: ItcEntry, d: ItcDocument) -> None:
         tax, reverse = Tax.of(e), d.route == REVERSE
         above = A3 if reverse else A5
         if e.to_state == CLAIMED and e.from_state in (TEMPORARY, REDUCED):
@@ -204,20 +203,16 @@ class _Work:
             self.row(A5, "note", NONE.minus(tax), d)
             self.taken[e.credit_note_id] = self.taken.get(e.credit_note_id, NONE).plus(tax)
         elif e.from_state == CLAIMED and e.to_state == REDUCED:
-            self.by_hand_note(tax, d, note_table, gross=False)
+            self.by_hand_note(tax, d, gross=False)
         elif e.from_state == CLAIMED:
             self.row(B1, "lost", tax, d)
 
-    def by_hand_note(self, tax: Tax, d: ItcDocument, table: str | None, *, gross: bool) -> None:
-        """A note that no GSTR-2B shows yet. ``gross``: the invoice was never claimed, but its GSTR-2B line counts in full."""
-        if table == A5:
-            if not gross:
-                self.row(A5, "note_by_hand", NONE.minus(tax), d)
-            self.differs("note_by_hand", KINDS["note_by_hand"], NONE.minus(tax), d)
-        elif gross:
-            self.pair(table or WAITING, "note_by_hand", tax, d, None)
-        else:
-            self.row(table or WAITING, "note_by_hand", tax, d)
+    def by_hand_note(self, tax: Tax, d: ItcDocument, *, gross: bool) -> None:
+        """A note that no GSTR-2B shows yet, taken off 4(A)(5) (accountant, 2026-12-27). ``gross``: the invoice was never
+        claimed, but its GSTR-2B line counts in full."""
+        if not gross:
+            self.row(A5, "note_by_hand", NONE.minus(tax), d)
+        self.differs("note_by_hand", KINDS["note_by_hand"], NONE.minus(tax), d)
 
     # .............................................. the lines of the GSTR-2B
     def invoice(self, key: str, g: _Group) -> None:
@@ -240,7 +235,7 @@ class _Work:
                 elif seen is not None and seen < self.period:
                     self.differs("note_before", f"Its credit note was in the GSTR-2B of {seen}", NONE.minus(part), x)
                 else:
-                    self.by_hand_note(part, x, self.by_hand, gross=True)
+                    self.by_hand_note(part, x, gross=True)
         for x in docs:
             part = engine.balance(self.entries[x.id]).now[BLOCKED].lower(rest)
             rest = rest.minus(part)
@@ -345,10 +340,9 @@ async def month(session: AsyncSession, period: str, held: dict[str, Amount]) -> 
     uploaded = (await session.execute(select(Gstr2bImport.id).where(Gstr2bImport.period == period, Gstr2bImport.status == CURRENT)
                                       )).scalar_one_or_none() is not None
     out = Credit(period=period, uploaded=uploaded, held={k: v.model_copy() for k, v in held.items()})
-    w = _Work(period, out, groups, joined, {notes[d]: m for d, m in months.items() if d in notes}, await filing.manual_note_table(session),
-              docs, await engine.entries_of(session, docs))
+    w = _Work(period, out, groups, joined, {notes[d]: m for d, m in months.items() if d in notes}, docs, await engine.entries_of(session, docs))
     for e, d in moves:
-        w.movement(e, d, w.by_hand)
+        w.movement(e, d)
     for key, g in groups.items():
         if g.lines[0].doc_type != CN:
             w.invoice(key, g)

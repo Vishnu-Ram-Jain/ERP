@@ -127,6 +127,8 @@ async def save(session: AsyncSession, kind: str, source_id: int | None, ref: str
     """A new GST bill, or a new version of ``current``. The caller holds the lock of its entry and of the branch."""
     case = await reverse_charge.case_on(session, body.reverse_charge_case, day) if body.reverse_charge_case else None
     kind_of_supply = await _check(session, body, day, total, current, case)
+    if case is not None and (current is None or current.reverse_charge_case != case.key) and not await options.register_on(session):
+        _refuse({"reverse_charge_case": "The GST register is switched off, so no Self-Invoice can be made (Settings → GST → Options)."})
     tax, rate, code = body.tax, body.rate, body.hsn_code
     if case is not None:
         rate, code = case.rate, case.code

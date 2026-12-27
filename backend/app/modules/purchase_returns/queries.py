@@ -104,11 +104,11 @@ async def return_nos_for_purchase(session: AsyncSession, purchase_id: int) -> li
         .where(I.purchase_id == purchase_id, I.is_current.is_(True)).distinct().order_by(R.return_no))).scalars())
 
 
-async def returned_line_ids(session: AsyncSession, purchase_id: int) -> dict[int, list[str]]:
-    """{purchase_item_id: [Return IDs]} of the purchase's lines that are on an active return."""
+async def returned_line_ids(session: AsyncSession, *purchase_ids: int) -> dict[int, list[str]]:
+    """{purchase_item_id: [Return IDs]} of the purchases' lines that are on an active return."""
     rows = (await session.execute(
         select(I.purchase_item_id, R.return_no).join(R, I.return_id == R.id)
-        .where(I.purchase_id == purchase_id, I.is_current.is_(True)).distinct())).all()
+        .where(I.purchase_id.in_(purchase_ids), I.is_current.is_(True)).distinct())).all()
     out: dict[int, list[str]] = {}
     for line_id, no in rows:
         out.setdefault(line_id, []).append(no)

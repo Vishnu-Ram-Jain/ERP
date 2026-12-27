@@ -1,6 +1,5 @@
 """What must be settled about credit before a month's GSTR-3B is recorded (GST Phase 2, owner safeguard 3). Nobody can pass
-over these points, the Admin included: a reversal that is due and undecided, interest whose method nobody confirmed or
-whose amount nobody reviewed, and a credit note reversed by hand while its table in the return is not confirmed.
+over these points, the Admin included: a reversal that is due and undecided, and interest whose amount nobody reviewed.
 
 Only the return waits. Sales, purchases and payments are never stopped by this.
 """
@@ -14,17 +13,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit.models import AuditLog
 from app.audit.service import record_audit
-from app.common.dates import business_today
 from app.core.exceptions import ConflictError, NotFoundError, ValidationError
-from app.modules.gst import options
-from app.modules.gst.document_models import NOTE_TABLE
-from app.modules.itc import engine, interest, matching, unpaid
+from app.modules.itc import engine, interest, unpaid
 from app.modules.itc.amounts import Tax
-from app.modules.itc.models import CLAIMED, MOVE, NOTE, PLANNED, REDUCED, Gstr2bImport, ItcDocument, ItcEntry
+from app.modules.itc.models import CLAIMED, MOVE, NOTE, PLANNED, REDUCED, ItcDocument, ItcEntry
 
-IN_2B = "4A5"                                  # the portal has already taken it off the credit it shows
+NOTES = "4A5"                                  # the table of a supplier's credit note
 REVIEW, ADJUST = "review_interest", "adjust_interest"      # the actions in the audit history
-TABLES = {"4a5": "4A5", "4b1": "4B1", "4b2": "4B2"}
 
 
 class Problem(BaseModel):
@@ -78,29 +73,10 @@ async def _plans(session: AsyncSession, period: str) -> list[tuple[ItcEntry, Itc
         .order_by(ItcEntry.id).execution_options(populate_existing=True))).all()]
 
 
-async def _notes_in_2b(session: AsyncSession, note_ids: set[int], period: str) -> set[int]:
-    """The credit notes that the GSTR-2B of the same month already shows."""
-    if not note_ids:
-        return set()
-    M, L = matching.M, matching.L
-    return set((await session.execute(
-        select(ItcDocument.credit_note_id).join(M, M.itc_document_id == ItcDocument.id).join(L, L.id == M.gstr2b_document_id)
-        .join(Gstr2bImport, Gstr2bImport.id == L.import_id)
-        .where(ItcDocument.credit_note_id.in_(note_ids), M.status == "active", M.decision == "linked",
-               Gstr2bImport.status == "current", Gstr2bImport.period == period))).scalars())
-
-
-async def manual_note_table(session: AsyncSession) -> str | None:
-    """The table the accountant confirmed for a note reversed by hand; None = not confirmed."""
-    return TABLES.get(await options.value_on(session, NOTE_TABLE, business_today()) or "")
-
-
-async def note_tables(session: AsyncSession, plans: list[tuple[ItcEntry, ItcDocument]], period: str) -> dict[int, str | None]:
-    """{planned credit note reversal: its table, or None while the accountant has not confirmed it}."""
-    mine = [e for e, _ in plans if e.to_state == REDUCED and e.cause == NOTE]
-    shown = await _notes_in_2b(session, {e.credit_note_id for e in mine}, period)
-    by_hand = await manual_note_table(session)
-    return {e.id: IN_2B if e.credit_note_id in shown else by_hand for e in mine}
+def note_tables(plans: list[tuple[ItcEntry, ItcDocument]]) -> dict[int, str]:
+    """{planned credit note reversal: its table}. Always 4(A)(5) (accountant, 2026-12-27): the portal takes a note of the
+    GSTR-2B off itself, and one entered by hand is taken off the same table, so it is never reversed twice."""
+    return {e.id: NOTES for e, _ in plans if e.to_state == REDUCED and e.cause == NOTE}
 
 
 async def problems(session: AsyncSession, period: str, filed_on: dt.date | None = None) -> list[Problem]:
@@ -117,11 +93,7 @@ async def problems(session: AsyncSession, period: str, filed_on: dt.date | None 
         made = await adjustments(session, {i: d.id for i, d in owing.items()})
         for i, d in owing.items():
             x = worked[i]
-            if x.chosen is None:
-                text = "the interest method is not confirmed by the GST consultant (Settings → GST → Options)."
-            elif x.chosen.interest is None:
-                text = f"the interest is not known. {x.chosen.problem}"
-            elif x.entry.interest is None:
+            if x.entry.interest is None:
                 text = "nobody has reviewed the interest yet."
             elif (a := made[i].now) is not None:
                 if a.calculated == x.chosen.interest:
@@ -134,12 +106,6 @@ async def problems(session: AsyncSession, period: str, filed_on: dt.date | None 
             else:
                 continue
             out.append(Problem(code="interest", document_id=d.id, entry_id=i, ref=d.source_ref, text=f"{d.source_ref}: {text}"))
-    waiting = [i for i, table in (await note_tables(session, plans, period)).items() if table is None]
-    for e, d in plans:
-        if e.id in waiting:
-            out.append(Problem(code="note_table", document_id=d.id, entry_id=e.id, ref=d.source_ref,
-                               text=f"{d.source_ref}: {Tax.of(e).total:,.2f} is reversed for a credit note that the GSTR-2B of this month "
-                                    "does not show. Its table in GSTR-3B awaits the accountant's confirmation (Settings → GST → Options)."))
     return out
 
 
@@ -152,7 +118,7 @@ async def before_filing(session: AsyncSession, period: str, filed_on: dt.date) -
                             details={"problems": [p.model_dump() for p in found]})
     plans = await _plans(session, period)
     await engine.lock(session, {d.id for _, d in plans})
-    tables = await note_tables(session, plans, period)
+    tables = note_tables(plans)
     owing = [e.id for e, _ in plans if interest.needs_interest(e)]
     worked = await interest.of_entries(session, owing, {period: filed_on}) if owing else {}
     made = await adjustments(session, {e.id: d.id for e, d in plans if e.id in worked})
@@ -197,11 +163,6 @@ async def review_interest(session: AsyncSession, entry_id: int, filed_on: dt.dat
         # Another reason than the 180 days: the person chooses which result applies. "None" is a note on the open point.
         if expected not in [r.interest for r in (x.a, x.b) if r.interest is not None]:
             raise ConflictError(f"Choose one of the two results for {filed_on:%d-%m-%Y}. Load the page again. Nothing was saved.")
-    elif x.chosen is None:
-        raise ConflictError("The GST consultant has not confirmed the interest method yet. The Admin enters it in Settings → GST → "
-                            "Options. Until then both results are only for comparison.")
-    elif x.chosen.interest is None:
-        raise ConflictError(f"The interest is not known. {x.chosen.problem}")
     elif x.chosen.interest != expected:
         raise ConflictError(f"The interest for {filed_on:%d-%m-%Y} is now {x.chosen.interest:,.2f}. Load the page again. Nothing was saved.")
     before, e.interest = e.interest, expected if adjusted is None else adjusted

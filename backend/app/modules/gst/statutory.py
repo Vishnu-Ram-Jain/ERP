@@ -53,7 +53,7 @@ POINTS = (
     Point(12, "GST on silver received counts in the dealer's account at once",
           "Silver received against goods we sent back: the dealer's invoice, or our credit note on the Metal Invoice?",
           "Records the dealer's invoice; the credit stays pending.", START),
-    Point(13, "Codes 711311, 7114, 7118, 7106, 7112 and 9987", "Are all six right for the shop's goods and services?",
+    Point(13, "Codes 7113, 7114, 7118, 7106, 7112 and 9987", "Are all six right for the shop's goods and services?",
           "Uses the codes in Settings → GST.", RELEASE),
     Point(14, "3% on goods, 18% on repairs", "Are the rates right, with no later change?", "Uses the rates by date.", RELEASE),
     Point(15, "Repairs under 9987", "Which entry applies since April 2019, and from which date?", "Shown as “Not confirmed”.", RELEASE),
@@ -72,12 +72,12 @@ POINTS = (
     Point(22, "Interest on credit given back after 180 days",
           "Method A (section 50(1): the whole amount from the claim) or method B (section 50(3) and Rule 88B(3): only the credit "
           "used, from its use)? For B: is the total balance compared for CGST and SGST credit too, and does a part once used stay "
-          "used?", "Works out both. None enters a return until the method is entered in Settings, with who confirmed it. The Admin may adjust "
-          "the amount with a reason; the ERP's own figure is kept.", RETURN),
+          "used?", "Uses method A and shows method B for information. The Admin may adjust the amount with a reason; the ERP's own figure is "
+          "kept.", RETURN),
     Point(23, "A dealer's credit note lowers the credit in the month it is received",
           "The month of receipt is the shop's own conservative policy, not a deadline of the law. In which table of GSTR-3B is a note "
           "reversed by hand, before the GSTR-2B shows it?",
-          "Stands on its own line; the return waits until the table is entered in Settings.", RETURN),
+          "Lowers table 4(A)(5), and is not counted again when the GSTR-2B shows it.", RETURN),
     Point(24, "Suppliers who did not file their GSTR-3B (Rule 37A)",
           "Is one check a year, before 30 September, enough?", "Lists each supplier; the answer from the portal is recorded.", RETURN),
     Point(25, "Reverse charge on rent, transport, an advocate or security",

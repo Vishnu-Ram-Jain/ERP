@@ -59,8 +59,8 @@ CATEGORIES: list[tuple[str, str, str]] = [
     ("SILVER COIN", "Non Sale Purchase", "7118"),
     ("SILVER PHOTO FRAME", "Silver Articles", "7114"),
     ("AGARBATHI STANDS", "Silver Articles", "7114"),
-    ("LINKS", "Silver", "711311"),
-    ("HOOKS", "Silver", "711311"),
+    ("LINKS", "Silver", "7113"),
+    ("HOOKS", "Silver", "7113"),
 ]
 
 # Subcategories (name, category, product type, tag prefix, short code) — the tag
@@ -107,15 +107,6 @@ SECTIONS: list[tuple[str, str]] = [
     ("Necklace Section", "Ground Floor"), ("Anklet Section", "Ground Floor"),
     ("Braclet Section", "Ground Floor"), ("Pendant Section", "Ground Floor"),
     ("Mozonite Section", "Ground Floor"),
-]
-
-# HSN codes (hsn_name, hsn_code, product_type, hsn_type, tax_pct). 7106 and 7118 have no product type:
-# their categories point to them (GST Phase 1A).
-HSN_CODES: list[tuple[str, str, str | None, str, str]] = [
-    ("Silver Jewellery", "711311", "Silver", "Receipt", "3"),
-    ("Silver Articles", "7114", "Silver Articles", "Issue", "3"),
-    ("Silver Bars and Bullion", "7106", None, "Issue", "3"),
-    ("Silver Coins", "7118", None, "Issue", "3"),
 ]
 
 LOOKUPS: dict[str, list[str]] = {
@@ -361,18 +352,11 @@ async def _seed_gst_rates(session) -> None:
     await session.flush()
 
 
-async def _seed_hsn_codes(session, types: dict[str, ProductType]) -> None:
+async def _seed_hsn_codes(session) -> None:
+    """The goods codes a category can point to: the same list as the GST rates."""
     if (await session.execute(select(HsnCode.id).limit(1))).first():
         return
-    for hsn_name, hsn_code, type_name, hsn_type, tax_pct in HSN_CODES:
-        pt = types.get(type_name or "")
-        session.add(
-            HsnCode(
-                hsn_name=hsn_name, hsn_code=hsn_code,
-                product_type_id=pt.id if pt else None,
-                hsn_type=hsn_type, tax_pct=Decimal(tax_pct),
-            )
-        )
+    session.add_all([HsnCode(hsn_name=description, hsn_code=code) for code, kind, description, *_ in GST_RATES if kind == "HSN"])
     await session.flush()
 
 
@@ -432,7 +416,7 @@ async def seed() -> None:
         await _seed_purities(session, types)
         await _seed_metal_standards(session, types)
         await _seed_gst_rates(session)
-        await _seed_hsn_codes(session, types)
+        await _seed_hsn_codes(session)
         await _seed_categories(session, types)
         await _seed_subcategories(session, types)
         await _seed_product_labels(session)

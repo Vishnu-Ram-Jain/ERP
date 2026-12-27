@@ -171,7 +171,8 @@ def review_blockers(status: str, checks: list[reconcile.Check], found: list[reco
         return ["The month is still running."]
     out = [f"Check {c.no} does not agree: {c.title}." for c in checks if c.state == reconcile.DIFFERS]
     for kind, what in ((reconcile.BLOCKING, "blocking point(s) must be put right"),
-                       (reconcile.STATUTORY, "point(s) wait for the accountant's written position")):
+                       (reconcile.STATUTORY, "point(s) wait for the accountant's written position"),
+                       (reconcile.TO_EXPLAIN, "bill(s) without a GST invoice: make the invoice, or explain it")):
         if n := sum(e.stops_review and e.type == kind and e.code != "check_failed" for e in found):
             out.append(f"{n} {what}.")
     return out

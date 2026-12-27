@@ -14,11 +14,10 @@ from app.auth.deps import require_permission
 from app.common.dates import business_today
 from app.common.list_query import MAX_PAGE_SIZE, ListParams
 from app.core.database import get_session
-from app.modules.gst import dashboard, gstr3b, months, options, pack, portal, registers, returns
+from app.modules.gst import dashboard, gstr3b, missed_invoices, months, options, pack, portal, registers, returns, service
 from app.modules.gst.credit_use import Use
-from app.modules.gst.document_models import REVERSE_CHARGE
 from app.modules.gst.returns import Figures
-from app.modules.gst.schemas import Reason, _In
+from app.modules.gst.schemas import MissingOut, Reason, _In
 from app.modules.itc import views
 from app.modules.itc.amounts import Tax
 from app.modules.itc.table4 import Amount as Heads
@@ -184,16 +183,51 @@ class WithdrawIn(_In):
 class Overview(BaseModel):
     starts_on: dt.date | None
     today: dt.date
+    register_on: bool
     reverse_charge: bool
+    missed_invoices: int                       # bills without an invoice that nobody explained
+    missing: MissingOut                        # dealers and purchases without all GST details; also before the register starts
     months: list[months.MonthDetail]           # the running month and the one before
 
 
 @router.get("/overview", response_model=Overview)
 async def overview(session: AsyncSession = Depends(get_session), _: User = Depends(READ)):
     today = business_today()
-    return Overview(starts_on=await options.register_start(session), today=today,
-                    reverse_charge=await options.is_on(session, REVERSE_CHARGE, today),
+    return Overview(starts_on=await options.register_start(session), today=today, register_on=await options.register_on(session),
+                    reverse_charge=await options.reverse_charge_on(session, today),
+                    missed_invoices=sum(not b.explained for b in (await missed_invoices.preview(session)).items),
+                    missing=await service.missing(session),
                     months=[await months.detail(session, p) for p in reversed((await months.register_months(session, today))[-2:])])
+
+
+class MakeInvoicesIn(_In):
+    sale_ids: list[Annotated[int, Field(ge=1)]] = Field(min_length=1, max_length=missed_invoices.AT_ONCE)
+
+
+class ExcludedPage(BaseModel):
+    items: list[missed_invoices.Excluded]
+    total: int
+
+
+@router.get("/missed-invoices", response_model=missed_invoices.Missed)
+async def list_missed_invoices(session: AsyncSession = Depends(get_session), _: User = Depends(READ)):
+    """The bills without a GST invoice: the preview before they are made."""
+    return await missed_invoices.preview(session)
+
+
+@router.post("/missed-invoices", response_model=missed_invoices.Missed, status_code=201)
+async def make_missed_invoices(body: MakeInvoicesIn, session: AsyncSession = Depends(get_session),
+                               user: User = Depends(require_permission("gst:settings"))):
+    await missed_invoices.make(session, body.sale_ids, user.id)
+    return await missed_invoices.preview(session)
+
+
+@router.get("/excluded", response_model=ExcludedPage)
+async def list_excluded(page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=200),
+                        session: AsyncSession = Depends(get_session), _: User = Depends(READ)):
+    """Everything saved while the register was switched off, and what became of it."""
+    items, total = await missed_invoices.excluded(session, page, page_size)
+    return ExcludedPage(items=items, total=total)
 
 
 @router.get("/dashboard", response_model=dashboard.Dashboard)

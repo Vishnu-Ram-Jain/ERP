@@ -16,8 +16,8 @@ from app.core.exceptions import NotFoundError
 from app.core.uploads import file_response
 from app.modules.customers.models import Customer
 from app.modules.dealers.models import Dealer
-from app.modules.gst import document_views, imports, options, sale_documents, service
-from app.modules.gst.document_models import METAL_INVOICE_HSN, METAL_TWO_SUPPLY, REVERSE_CHARGE, GstOption
+from app.modules.gst import document_views, imports, metal, options, rate_change, sale_documents, service
+from app.modules.gst.document_models import GstOption
 from app.modules.gst.models import GstRate, ImportRecord
 from app.modules.gst.reference import SILVER_CODES
 from app.modules.gst.schemas import (
@@ -29,6 +29,7 @@ from app.modules.gst.schemas import (
     MissingOut,
     OptionIn,
     OptionOut,
+    RateChangeIn,
     RateEdit,
     RateIn,
     RateOut,
@@ -102,6 +103,13 @@ async def edit_rate(row_id: int, body: RateEdit, session: AsyncSession = Depends
     return await service.edit_rate(session, row_id, body, user.id)
 
 
+@router.post("/rates/change", response_model=list[RateOut])
+async def change_rate(body: RateChangeIn, session: AsyncSession = Depends(get_session), user: User = Depends(CHANGE)) -> list[GstRate]:
+    """A new GST rate of the law, entered once: every code of the group and the tax rates of bills and purchases follow."""
+    await rate_change.change(session, body.group, body.rate, body.valid_from, body.reason, body.reference, user.id)
+    return await service.rates(session)
+
+
 @router.get("/comparison", response_model=list[ComparisonRow])
 async def comparison(on: dt.date | None = None, session: AsyncSession = Depends(get_session), _: User = Depends(READ)):
     return await service.comparison(session, on or business_today())
@@ -132,12 +140,12 @@ async def register_state(on: dt.date | None = None, session: AsyncSession = Depe
     reg = await service.registration_on(session, day)
     return RegisterState(
         starts_on=await options.register_start(session), active=await options.register_active(session, day),
-        metal_two_supply=await options.is_on(session, METAL_TWO_SUPPLY, day),
-        reverse_charge=await options.is_on(session, REVERSE_CHARGE, day), cash_limit=await options.cash_limit(session, day),
+        register_on=await options.register_on(session), metal_two_supply=bool(await metal.two_supply(session, day)),
+        reverse_charge=await options.reverse_charge_on(session, day), cash_limit=await options.cash_limit(session, day),
         today=business_today(), shop_state=reg.state_code if reg is not None else "",
         silver_codes=[SilverCode(code=r.code, description=r.description) for r in [
             await service.rate_on(session, c, day) for c in SILVER_CODES] if r is not None],
-        silver_code=await options.value_on(session, METAL_INVOICE_HSN, day) or "")
+        silver_code=SILVER_CODES[0])
 
 
 @router.get("/buyer", response_model=BuyerState)
@@ -158,9 +166,13 @@ async def list_options(session: AsyncSession = Depends(get_session), _: User = D
 @router.post("/options", response_model=list[OptionOut], status_code=201)
 async def set_option(body: OptionIn, session: AsyncSession = Depends(get_session), user: User = Depends(CHANGE)
                      ) -> list[GstOption]:
-    await options.set_option(session, body.option_key, body.value, body.valid_from, body.reason, user.id,
-                             confirmed_by=body.confirmed_by, confirmed_on=body.confirmed_on)
+    await options.set_option(session, body.option_key, body.value, body.reason, user, body.valid_from)
     return await options.rows(session)
+
+
+@router.get("/options/history", response_model=list[options.OptionChange])
+async def option_history(session: AsyncSession = Depends(get_session), _: User = Depends(READ)):
+    return await options.history(session)
 
 
 # ------------------------------------------------------------------ tax documents (GST Phase 1B)

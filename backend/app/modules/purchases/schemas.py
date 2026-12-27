@@ -18,7 +18,7 @@ TaxType = Literal["", "IGST", "CGST + SGST"]
 Reason = Annotated[str, StringConstraints(strip_whitespace=True, min_length=5, max_length=500)]
 
 
-# The code of the silver given to the dealer (7106 or 7112); not sent = the saved one, else the one in Settings.
+# The code of the silver given to the dealer (7106 or 7112); not sent = the saved one, else 7106.
 SilverHsn = Annotated[str, StringConstraints(strip_whitespace=True, max_length=8)] | None
 
 
@@ -118,11 +118,6 @@ class PurchaseItemRow(BaseModel):
     pending_qty: int = 0
     # Fields that can no longer change because pieces are tagged from this line.
     locked_fields: list[str] = Field(default_factory=list)
-
-    # HSN uses hsn_name; expose it as {id, label}
-    @staticmethod
-    def hsn_label(hsn) -> "LabelRef | None":
-        return LabelRef(id=hsn.id, label=hsn.hsn_name) if hsn else None
 
 
 # ---------- Payments (Cash and Carry) ----------

@@ -45,6 +45,7 @@ ADDRESS_NEEDED = (f"A bill of {ADDRESS_FROM:,.0f} or more needs the customer's a
                   "to the customer and save again.")
 # gst_documents.reason_code
 R_EDIT, R_CANCEL, R_CORRECT, R_ADDED = "edit", "cancel", "correction", "added_item"
+EXCLUDED = "gst_excluded"                      # audit action: saved while the register was switched off
 
 
 @dataclass
@@ -300,11 +301,14 @@ async def documents_of(session: AsyncSession, sale_id: int) -> list[GstDocument]
 
 
 async def before(session: AsyncSession, sale: Sale, today: dt.date | None = None) -> Before | None:
-    """What was issued for the bill so far; None while the register has not started."""
+    """What was issued for the bill so far; None while the register has not started. Also None for a bill saved while it was
+    switched off: its one invoice comes later, as the bill is then (``missed_invoices``)."""
     today = today or business_today()
     if not await active(session, today):
         return None
     every = await documents_of(session, sale.id)
+    if not any(d.doc_type == INV for d in every) and await active(session, sale.bill_date) and not await _imported(session, sale.id):
+        return None
     s = await docs.standing(session, every, INV, today)
     total = s.documented
     if sale.bill_no not in {d.doc_no for d in every if d.doc_type == INV}:
@@ -319,14 +323,18 @@ async def before(session: AsyncSession, sale: Sale, today: dt.date | None = None
     return Before(today, shop, sale.buyer_gstin, s.issued, s.current, voucher, total, s.originals, s.dates)
 
 
+async def _imported(session: AsyncSession, sale_id: int) -> ImportRecord | None:
+    return (await session.execute(select(ImportRecord).where(ImportRecord.entity_type == "sale", ImportRecord.entity_id == sale_id))
+            ).scalar_one_or_none()
+
+
 async def _old_bill(session: AsyncSession, sale: Sale, issued: list[notes.Issued], originals: dict, dates: dict) -> None:
     """The lines of a bill from before the register, from its own saved figures (section 3.14)."""
     bill = await bill_of(session, sale)
     done = {i.line.key for i in issued}
     rest = notes.Bill([ln for ln in bill.lines if ln.key not in done], *(
         getattr(bill, t) - sum((getattr(i.line, t) for i in issued), _ZERO) for t in notes.TAXES), bill.total, bill.rates)
-    origin = (await session.execute(select(ImportRecord).where(
-        ImportRecord.entity_type == "sale", ImportRecord.entity_id == sale.id))).scalar_one_or_none()
+    origin = await _imported(session, sale.id)
     issued += [notes.Issued(ln, None, None, False) for ln in notes.with_tax(rest)]
     day = (origin.source_doc_date if origin else None) or sale.bill_date
     originals[None] = docs.Related(ADJUSTS, None, (origin.source_doc_no if origin else "") or sale.bill_no, day)
@@ -374,15 +382,26 @@ async def _issue_invoice(session: AsyncSession, sale: Sale, event: SaleEvent, li
 
 
 async def on_created(session: AsyncSession, sale: Sale, event: SaleEvent, actor: int) -> None:
-    """The invoice and the Purchase Voucher of a new bill."""
+    """The invoice and the Purchase Voucher of a new bill. While the register is switched off there are none, and the audit
+    log says so."""
     if not await active(session, sale.bill_date):
         return
+    if await options.register_on(session):
+        await issue_first(session, sale, event, actor)
+        return
+    await record_audit(session, actor_user_id=actor, action=EXCLUDED, entity_type="sale", entity_id=sale.id, after={
+        "ref": sale.bill_no, "date": sale.bill_date.isoformat(), "taxable": str(money(sale.taxable_value)),
+        "tax": str(money(sale.cgst + sale.sgst + sale.igst)), "total": str(money(sale.bill_total))})
+
+
+async def issue_first(session: AsyncSession, sale: Sale, event: SaleEvent, actor: int) -> None:
+    """The first documents of a bill, dated as the bill."""
     bill = await bill_of(session, sale)
     lines = notes.with_tax(bill)
     await _issue_invoice(session, sale, event, lines, sale.bill_date, actor, number=sale.bill_no,
                          shop=(sale.seller or {}).get("state_code", ""),
                          round_off=bill.total - sum((ln.total for ln in lines), _ZERO))
-    await _voucher(session, sale, event, None, sale.bill_date, actor)
+    await _voucher(session, sale, event, None, sale.bill_date, actor, first=True)
 
 
 async def on_changed(session: AsyncSession, b: Before | None, sale: Sale, event: SaleEvent, actor: int, *,
@@ -469,7 +488,7 @@ async def _links(session: AsyncSession, document_id: int) -> list[docs.Related]:
 
 
 async def _voucher(session: AsyncSession, sale: Sale, event: SaleEvent, old: GstDocument | None, day: dt.date, actor: int,
-                   *, reason: str = "") -> GstDocument | None:
+                   *, reason: str = "", first: bool = False) -> GstDocument | None:
     """The internal Purchase Voucher of the old silver on a bill. It is never part of a return."""
     await session.refresh(sale, ["old_silver"])
     if sale.status == CANCELLED:
@@ -484,7 +503,7 @@ async def _voucher(session: AsyncSession, sale: Sale, event: SaleEvent, old: Gst
              "kept_as_credit": str(money(sale.exchange_excess) - paid_out)}
     if old is not None and {k: old.snapshot["paper"].get(k) for k in extra} == extra:
         return None
-    if old is None and event.event_no > 1:
+    if old is None and not first:
         return None                                   # a bill from before the register: none is made later
     lines = [notes.Line(key=0, description=(f"Our product {x.tag_number}" if x.own_product else " / ".join(
         v for v in (x.category_name, x.subcategory_name) if v) or "Old silver"), hsn="", unit="GMS",

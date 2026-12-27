@@ -44,6 +44,7 @@ from app.modules.gst.document_models import (
     GstDocumentSeries,
     GstPeriod,
 )
+from app.modules.gst.models import REPORTED, ImportRecord
 from app.modules.gst.reference import REPAIR_CODE
 from app.modules.gst.return_models import (
     C_OPEN,
@@ -76,7 +77,8 @@ _ZERO = Decimal("0")
 PAISA = Decimal("0.05")
 AGREES, DIFFERS, WAITING = "agrees", "differs", "waiting"
 BLOCKING, STATUTORY, INFORMATION = "blocking", "statutory", "information"
-TO_EXPLAIN = "to_explain"                      # only in the GSTR-3B: a difference that a written explanation settles
+TO_EXPLAIN = "to_explain"                      # a written explanation settles it: a difference in the GSTR-3B, a bill without invoice
+NO_INVOICE = "bill_without_invoice"
 D, S, T, G = GstDocument, Sale, DealerTransaction, DealerTransactionGst
 _SIGN = case((D.doc_type == CN, -1), else_=1)
 
@@ -116,7 +118,8 @@ class ExceptionRow(BaseModel):
 
     @property
     def stops_review(self) -> bool:
-        return self.type == BLOCKING or (self.type == STATUTORY and self.state != POSITION)
+        return (self.type == BLOCKING or self.type == STATUTORY and self.state != POSITION
+                or self.type == TO_EXPLAIN and self.state == "open")
 
 
 def _day(d: dt.date) -> str:
@@ -285,6 +288,9 @@ async def _numbers(session: AsyncSession, period: str) -> list[str]:
     for t, have in numbers.items():
         # Invoices continue the bill numbers, which began before the register; the other series begin at 1.
         want = set(range(min(have) if t == INV else 1, max(max(have), last.get(t, 0)) + 1))
+        if t == INV:                                # a bill without its invoice is listed as such, not as a gap
+            have |= {returns.number_of(no) for no in (await session.execute(select(S.bill_no).where(
+                S.bill_no.startswith(f"{prefix[t]}-", autoescape=True)))).scalars()}
         if missing := sorted(want - have):
             shown = ", ".join(f"{prefix[t]}-{n:05d}" for n in missing[:5])
             out.append(f"Missing number{'s' if len(missing) > 1 else ''}: {shown}"
@@ -311,11 +317,8 @@ def _tax(m: Month) -> list[str]:
 
 async def _complete(session: AsyncSession, m: Month) -> list[str]:
     out = [f"{d.doc_no} is dated {_day(d.document_date)}" for d in m.documents if f"{d.document_date:%Y-%m}" != m.period]
-    start = await options.register_start(session)
-    has = select(D.id).where(D.sale_id == S.id, D.doc_type == INV).exists()
-    out += [f"Bill {no} has no tax invoice" for no in (await session.execute(select(S.bill_no).where(
-        S.is_deleted.is_(False), S.bill_date >= max(first_day(m.period), start or first_day(m.period)),
-        S.bill_date <= last_day(m.period), ~has))).scalars()]
+    missing = [missing_invoice(s) for s in await without_invoice(session, first_day(m.period), last_day(m.period)) if s.status != CANCELLED]
+    out += [f"Bill {r.ref} has no tax invoice" for r in await with_notes(session, missing) if r.state == "open"]
     listed = dict((await session.execute(
         select(GstFilingDocument.document_id, func.count()).join(GstPeriodFiling, GstPeriodFiling.id == GstFilingDocument.filing_id)
         .join(GstPeriod, GstPeriod.id == GstPeriodFiling.period_id)
@@ -327,6 +330,39 @@ async def _complete(session: AsyncSession, m: Month) -> list[str]:
             D.reporting_period == m.period, GstFilingDocument.included.is_(True), GstFilingDocument.family == OUTWARD)
         .group_by(D.id, D.doc_no).having(func.count() > 1))).scalars().all()
     return out + [f"{no} is reported twice" for no in twice]
+
+
+async def without_invoice(session: AsyncSession, since: dt.date, until: dt.date | None) -> list:
+    """The bills dated from the register's first day on that have no invoice of their own: saved while it was switched off, or
+    earlier on its first day. One that was already reported in the old system is not among them."""
+    start = await options.register_start(session)
+    if start is None:
+        return []
+    has = select(D.id).where(D.sale_id == S.id, D.doc_type == INV).exists()
+    elsewhere = select(ImportRecord.id).where(ImportRecord.entity_type == "sale", ImportRecord.entity_id == S.id,
+                                              ImportRecord.gst_status == REPORTED).exists()
+    return list((await session.execute(
+        select(S.id, S.bill_no, S.bill_date, S.status, S.party_name, S.taxable_value, S.cgst, S.sgst, S.igst, S.bill_total).where(
+            S.is_deleted.is_(False), S.bill_date >= max(since, start), *([S.bill_date <= until] if until else []), ~has, ~elsewhere)
+        .order_by(S.bill_date, S.id))).all())
+
+
+def missing_invoice(s) -> ExceptionRow:
+    """The open point of such a bill. Its invoice settles it, or a written explanation."""
+    p, gone = f"{s.bill_date:%Y-%m}", s.status == CANCELLED
+    return ExceptionRow(
+        key=f"{p}:{NO_INVOICE}:sale:{s.id}", period=p, code=NO_INVOICE, type=INFORMATION if gone else TO_EXPLAIN,
+        title="Cancelled bill without a GST invoice" if gone else "Bill without a GST invoice",
+        text=f"{s.bill_no} of {_day(s.bill_date)}, {s.party_name}: " + (
+            "cancelled before an invoice was made." if gone else "make its invoice (GST → Overview), or explain it."),
+        ref=s.bill_no, entity_type="sale", entity_id=s.id, amount=_ZERO if gone else money(s.taxable_value), open_type="sale", open_id=s.id)
+
+
+async def said_about(session: AsyncSession, wanted: set[tuple[str, int]]) -> dict[tuple[str, int], str]:
+    """The last note on a bill without invoice, or on silver without its Metal Invoice."""
+    N = GstExceptionNote
+    return {(n.entity_type, n.entity_id): n.note for n in (await session.execute(select(N).where(
+        N.code.in_((NO_INVOICE, "silver_without_invoice"))).order_by(N.id))).scalars() if (n.entity_type, n.entity_id) in wanted}
 
 
 async def _has_filing(session: AsyncSession, period: str, form: str) -> bool:
@@ -391,9 +427,10 @@ async def _vouchers(session: AsyncSession, period: str) -> list[str]:
         return []
     have = {i: money(v) for i, v in (await session.execute(select(D.sale_id, func.sum(D.total)).where(
         D.doc_type == PV, D.status == ISSUED).group_by(D.sale_id))).all()}
+    invoiced = select(D.id).where(D.sale_id == S.id, D.doc_type == INV).exists()       # without one it is listed already
     return [f"Bill {no}: old silver {value:,.2f}, voucher {have.get(i, _ZERO):,.2f}" for i, no, value in (await session.execute(
         select(S.id, S.bill_no, S.exchange_value).where(
-            S.is_deleted.is_(False), S.status != CANCELLED, S.bill_date >= max(a, start), S.bill_date <= b))).all()
+            invoiced, S.is_deleted.is_(False), S.status != CANCELLED, S.bill_date >= max(a, start), S.bill_date <= b))).all()
             if have.get(i, _ZERO) != value]
 
 
@@ -460,6 +497,7 @@ async def exceptions(session: AsyncSession, m: Month, found: list[Check] | None 
             add("check_failed", BLOCKING, f"Check {c.no} does not agree: {c.title}",
                 "; ".join(c.problems[:3]) + (f"; and {len(c.problems) - 3} more" if len(c.problems) > 3 else ""),
                 entity_type="check", entity_id=c.no)
+    out += [missing_invoice(s) for s in await without_invoice(session, first_day(p), last_day(p))]
     issued = [d for d in m.documents if d.status == ISSUED]
     b2b = set((await session.execute(select(S.id).where(S.id.in_({d.sale_id for d in issued if d.sale_id}),
                                                         S.b2b.is_(True)))).scalars())
@@ -558,7 +596,7 @@ async def exceptions(session: AsyncSession, m: Month, found: list[Check] | None 
                 f"{t.txn_no}: the dealer's invoice, or our credit note?", point=12, **kw)
     for t, grams in await silver_without_invoice(session, p):
         add("silver_without_invoice", STATUTORY, "Silver given without a Metal Invoice",
-            f"{t.txn_no}: {grams} g, while silver as two sales was off.", point=11, ref=t.txn_no, entity_type="dealer_transaction",
+            f"{t.txn_no}: {grams} g, while the register or silver as two sales was off.", point=11, ref=t.txn_no, entity_type="dealer_transaction",
             entity_id=t.id, open_type="dealer_transaction", open_id=t.id)
     for r in returns.consumers(m):
         if any(getattr(r, k) < 0 for k in FIGURES):

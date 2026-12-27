@@ -14,7 +14,6 @@ from app.audit.service import record_audit
 from app.common.crud import soft_delete_row
 from app.core.exceptions import ConflictError, NotFoundError, ValidationError
 from app.modules.gst.service import lock_branch, values
-from app.modules.hsn_codes.models import HsnCode
 from app.modules.taxes.models import Tax
 
 _DAY = dt.timedelta(days=1)
@@ -38,7 +37,7 @@ async def listing(session: AsyncSession) -> list[Tax]:
 
 
 async def used_by(session: AsyncSession, tax_id: int) -> str:
-    """What uses the row: "a purchase", "a sales bill", "an HSN code", or "" when nothing does."""
+    """What uses the row: "a purchase", "a sales bill", or "" when nothing does."""
     from app.modules.purchases.models import Purchase, PurchaseItem
     from app.modules.sales.models import Sale
 
@@ -46,8 +45,7 @@ async def used_by(session: AsyncSession, tax_id: int) -> str:
             ("a purchase", select(Purchase.id).where(or_(Purchase.tax_detail_id == tax_id, Purchase.tax_detail_sgst_id == tax_id))),
             ("a purchase", select(PurchaseItem.id).where(PurchaseItem.tax_id == tax_id)),
             # Sale.taxes is the bill's own copy: [{"id": 9, "label": ...}, ...]
-            ("a sales bill", select(Sale.id).where(cast(Sale.taxes, String).like(f'%"id": {tax_id},%'))),
-            ("an HSN code", select(HsnCode.id).where(HsnCode.tax_id == tax_id, HsnCode.is_deleted.is_(False)))):
+            ("a sales bill", select(Sale.id).where(cast(Sale.taxes, String).like(f'%"id": {tax_id},%')))):
         if (await session.execute(where.limit(1))).first():
             return what
     return ""
@@ -116,7 +114,15 @@ async def delete(session: AsyncSession, tax_id: int, actor: int) -> None:
 
 
 async def new_rate(session: AsyncSession, purpose: str, total: Decimal, valid_from: dt.date, reason: str, actor: int) -> list[Tax]:
-    """A new GST rate of one purpose from a date: CGST, SGST and IGST change together, in one step."""
+    out = await put_rate(session, purpose, total, valid_from, reason, actor)
+    await session.commit()
+    return out
+
+
+async def put_rate(session: AsyncSession, purpose: str, total: Decimal, valid_from: dt.date, reason: str, actor: int, *,
+                   instead_of: Decimal | None = None) -> list[Tax]:
+    """A new GST rate of one purpose from a date, in the caller's transaction: CGST, SGST and IGST change together.
+    ``instead_of``: only rows of this total rate end; a purchase may offer other rates beside it."""
     half = total / 2
     if half != half.quantize(Decimal("0.001")):
         raise ValidationError("This rate cannot be split into equal CGST and SGST.", details={"field_errors": {"rate": "cannot be split"}})
@@ -125,7 +131,8 @@ async def new_rate(session: AsyncSession, purpose: str, total: Decimal, valid_fr
     out = []
     for part in PARTS[purpose]:
         rate = (total if part == "IGST" else half).normalize()
-        for old in (t for t in rows if t.tax_type == part):
+        for old in (t for t in rows if t.tax_type == part and (
+                instead_of is None or Decimal(t.rate) == (instead_of if part == "IGST" else instead_of / 2))):
             if old.valid_from and old.valid_from >= valid_from:
                 raise ConflictError(f"{old.label} already starts on {old.valid_from:%d-%m-%Y}; the new rate must start later.",
                                     details={"field_errors": {"valid_from": "must be later"}})
@@ -142,5 +149,4 @@ async def new_rate(session: AsyncSession, purpose: str, total: Decimal, valid_fr
         await session.flush()
         await record_audit(session, actor_user_id=actor, action="create", entity_type="tax", entity_id=row.id, after=values(row))
         out.append(row)
-    await session.commit()
     return out
