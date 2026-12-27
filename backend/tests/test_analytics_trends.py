@@ -211,6 +211,11 @@ async def test_a_repair_bill_is_its_own_category(client, admin_token):
     assert cat(after)["pieces"] == 0
     assert n(cat(after)["value"]) == next(n(x["value"]) for x in rep["by_category"] if x["category"] == "Repair Services")
     assert n(after["money_collected"]["value"]) == n(rep["extra"]["net_received"])
+    # Cancel it: a cancelled repair bill leaves the trends, and today's shared data keeps one repair bill
+    # (test_repair_orders::test_the_owners_example expects only its own).
+    x = await cancel(client, h, r.json()["id"], settlement="credit")
+    assert x.status_code == 200, x.text
+    assert n((await trends(client, h))["sales"]["net_sales"]["value"]) == n(before["net_sales"]["value"])
 
 
 async def test_a_coupon_is_a_discount(client, shop):  # noqa: F811
