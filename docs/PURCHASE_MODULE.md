@@ -157,6 +157,7 @@ and Remove Payment. Below it: Net Payable, Total Paid, Remaining (or **Overpaid*
   Round Off − TDS for every Txn Adjust Type (`pricing.invoice_total`, `silver.set_net_payable`; mirror `invoiceTotal`,
   `netAfterSilver`). So without silver the **whole** invoice is paid in money. `silver: [{gross_wt, purity_pct}]` is sent to
   post and amend (amend: omitted = keep, `[]` = take off); `POST /purchases/silver-preview` shows the Metal Invoice first.
+  `silver_hsn` (7106 or 7112) is its code; omitted = the saved code, else the setting.
   A draft does not store it. Its value is grams × the ERP's 99.9 rate of the purchase date, kept by later corrections.
   The dealer and Business Model cannot change while silver is on the purchase. Rules: [GST_MODULE.md §6.2](GST_MODULE.md).
 

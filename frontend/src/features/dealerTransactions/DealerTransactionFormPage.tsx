@@ -20,6 +20,7 @@ import { figures, GstPreviewCard, SavedGst, SupplierInvoiceCard } from "./MetalG
 import { DocumentsCard } from "@/features/gst/DocumentsCard";
 import { useRegisterState } from "@/features/gst/api";
 import { CreditCard } from "@/features/gst/CreditCard";
+import { SilverCodeSelect } from "@/features/gst/SilverCodeSelect";
 import { DIRECTION_LABEL, PRINT_LABEL, confirmCancelTxn, printDealerTxn } from "./DealerTransactionListPage";
 import {
   EMPTY_SETTLE, formatMg, fillSetOff, formatPaise, isEmpty, mg, needed, oldestFirst, paise, pureOf, purchaseViewLink, type MetalRow, rowProblem, setOff, settleable,
@@ -101,6 +102,7 @@ function TxnForm({ txn }: { txn?: DealerTxnDetail }) {
   const savedGst = txn?.current.gst;
   const [supplier, setSupplier] = useState<SupplierGst | null>(savedGst?.kind === "received"
     ? { ...figures(savedGst), invoice_no: savedGst.supplier_invoice_no, invoice_date: savedGst.supplier_invoice_date } : null);
+  const [silverCode, setSilverCode] = useState<string | null>(null);          // null = the saved code, else the setting
   const register = useRegisterState(date);
   const keyRef = useRef(newIdempotencyKey());
   const dealers = useDealerPicker();
@@ -171,6 +173,7 @@ function TxnForm({ txn }: { txn?: DealerTxnDetail }) {
       ...(direction === "receive" && metalTotal > 0 && invoice ? { supplier_gst: {
         taxable: invoice.taxable || "0", cgst: invoice.cgst || "0", sgst: invoice.sgst || "0", igst: invoice.igst || "0", round_off: invoice.round_off || "0",
         invoice_no: invoice.invoice_no.trim(), invoice_date: invoice.invoice_date } } : {}),
+      ...(direction === "pay" && metalTotal > 0 && gstRuns && silverCode ? { hsn_code: silverCode } : {}),
     };
   }
 
@@ -377,6 +380,10 @@ function TxnForm({ txn }: { txn?: DealerTxnDetail }) {
               </Card>
             </Col>
           </Row>}
+          {!adjust && gstRuns && direction === "pay" && metalTotal > 0 && <Card size="small" title="Metal Invoice of the silver given" style={{ marginBottom: 12 }}>
+            <SilverCodeSelect on={date} value={silverCode} saved={savedGst?.kind === "given" ? savedGst.hsn_code : undefined} onChange={setSilverCode} />
+            <div style={{ fontSize: 12, color: "#64748b", marginTop: 6 }}>One code for all the silver of this entry. Give refined silver and scrap in two entries.</div>
+          </Card>}
           {invoiceShown && <SupplierInvoiceCard chargesGst={gst.data?.charges_gst ?? true} typed={supplier != null} onChange={setSupplier}
             value={supplier ?? { taxable: "", cgst: "", sgst: "", igst: "", round_off: "", ...(suggested ? figures(suggested) : {}), invoice_no: "", invoice_date: null }} />}
           {askGst && <GstPreviewCard preview={shownGst} error={gstError} pay={direction === "pay"} />}

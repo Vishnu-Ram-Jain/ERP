@@ -58,6 +58,7 @@ class Given:
     save writes them."""
     rows: list[dict] = field(default_factory=list)
     total: Decimal = _ZERO                     # the Metal Invoice, GST included
+    hsn: str = ""
     txn: DealerTransaction | None = None
     day: dt.date | None = None
     plan: dt_service.Plan | None = None
@@ -88,7 +89,7 @@ async def current(session: AsyncSession, purchase_id: int) -> Given:
     if txn is None:
         return Given()
     g = await metal_gst.current(session, txn.id, txn.version)
-    return Given(await _rows(session, txn), money(g.taxable + g.gst), txn, txn.txn_date)
+    return Given(await _rows(session, txn), money(g.taxable + g.gst), g.hsn_code, txn, txn.txn_date)
 
 
 async def movement(session: AsyncSession, purchase_id: int, dealer_id: int) -> tuple[Decimal, Decimal]:
@@ -149,9 +150,11 @@ def same_rows(a, b) -> bool:
     return _key(a) == _key(b)
 
 
-async def work_out(session: AsyncSession, purchase: Purchase, rows: list[dict], held: Given, day: dt.date) -> Given:
+async def work_out(session: AsyncSession, purchase: Purchase, rows: list[dict], held: Given, day: dt.date,
+                   hsn: str | None = None) -> Given:
     """The Metal Invoice of ``rows``: grams x the ERP's 99.9 rate of the day, by the approved rules (``gst.metal``). A
-    correction that keeps the date keeps the rate the silver was first valued at."""
+    correction that keeps the date keeps the rate the silver was first valued at. ``hsn``: the code chosen; None keeps the
+    saved one, or takes the one in Settings."""
     if not rows:
         return Given(txn=held.txn, changed=held.txn is not None)
     dealer = await session.get(Dealer, purchase.dealer_id, populate_existing=True)
@@ -176,21 +179,22 @@ async def work_out(session: AsyncSession, purchase: Purchase, rows: list[dict], 
         "metal_by_metal": _ZERO, "metal_by_money": _ZERO, "conversion_rate": money(rate), "move": (-value, w3(0)),
         # The whole GST belongs to this purchase, also what exceeds its invoice: the dealer then owes it on the same row.
         "left": Decimal("Infinity"), "value_by_gst": _ZERO}])
-    m = await metal_gst.work_out(session, dealer, PAY, day, p, prev=prev)
+    m = await metal_gst.work_out(session, dealer, PAY, day, p, prev=prev, code=metal_gst.chosen_code(hsn, held.hsn))
     m.rate = money(rate)
-    return Given(metals, money(m.taxable + m.gst), held.txn, day, p, m, changed=True)
+    return Given(metals, money(m.taxable + m.gst), m.hsn, held.txn, day, p, m, changed=True)
 
 
-async def for_posting(session: AsyncSession, purchase: Purchase, two: bool | None, rows: list[dict]) -> Given:
+async def for_posting(session: AsyncSession, purchase: Purchase, two: bool | None, rows: list[dict],
+                      hsn: str | None = None) -> Given:
     refuse_unless_allowed(purchase, two, rows)
     if not rows:
         return Given()
     await metal_gst.check_dates(session, two, purchase.transaction_date)
-    return await work_out(session, purchase, rows, Given(), purchase.transaction_date)
+    return await work_out(session, purchase, rows, Given(), purchase.transaction_date, hsn)
 
 
 async def for_amendment(session: AsyncSession, purchase: Purchase, rows: list[dict] | None, held: Given,
-                        date_before: dt.date | None, *, refresh: bool) -> Given:
+                        date_before: dt.date | None, *, refresh: bool, hsn: str | None = None) -> Given:
     """``rows`` None keeps the silver as saved. Silver added when the purchase's month has ended is given today. The silver
     follows a new Transaction Date while both months are open; afterwards it keeps the day it was given."""
     two = purchase.metal_two_supply
@@ -212,7 +216,7 @@ async def for_amendment(session: AsyncSession, purchase: Purchase, rows: list[di
             day = held.day
         if day != held.day:
             await metal_gst.check_dates(session, two, day, held.day)
-        if same_rows(rows, held.rows) and day == held.day:
+        if same_rows(rows, held.rows) and day == held.day and hsn in (None, held.hsn):
             if not refresh:
                 return held
             g = await work_out(session, purchase, rows, held, day)       # the dealer's GST details may have changed
@@ -220,7 +224,7 @@ async def for_amendment(session: AsyncSession, purchase: Purchase, rows: list[di
                                   await metal_gst.last_invoice(session, held.txn.id),
                                   await session.get(Dealer, purchase.dealer_id))
             return held if same else g
-    return await work_out(session, purchase, rows, held, day)
+    return await work_out(session, purchase, rows, held, day, hsn)
 
 
 def guard_owner(purchase: Purchase, held: Given, *, dealer_before: int | None, model_before: str) -> None:
@@ -250,7 +254,7 @@ async def preview(session: AsyncSession, g: Given, dealer: Dealer) -> dict:
 def _figures(x, total: Decimal) -> dict:
     """``x``: the figures worked out now, or the saved record."""
     m = isinstance(x, metal_gst.MetalGst)
-    return {"rate_per_gram": x.rate if m else x.rate_per_gram, "pure_wt": x.pure if m else x.pure_wt, "tax_rate": x.tax_rate,
+    return {"hsn_code": x.hsn if m else x.hsn_code, "rate_per_gram": x.rate if m else x.rate_per_gram, "pure_wt": x.pure if m else x.pure_wt, "tax_rate": x.tax_rate,
             "supply": x.supply, "taxable": x.taxable, "cgst": x.cgst, "sgst": x.sgst, "igst": x.igst, "total": total}
 
 

@@ -147,7 +147,7 @@ export interface PurchasePayment {
 
 /** The Metal Invoice of silver given on a Cash and Carry purchase (owner 2026-12-26). */
 export interface SilverFigures {
-  rate_per_gram: string; tax_rate: string; supply: string; pure_wt: string;
+  hsn_code: string; rate_per_gram: string; tax_rate: string; supply: string; pure_wt: string;
   taxable: string; cgst: string; sgst: string; igst: string; total: string;
 }
 export interface SilverOut extends SilverFigures {
@@ -354,8 +354,8 @@ function useInvalidatePurchase() {
 export function usePostPurchase() {
   const invalidate = useInvalidatePurchase();
   return useMutation({
-    mutationFn: async ({ id, silver = [] }: { id: number; silver?: MetalRow[] }) =>
-      (await api.post<PurchaseDetail>(`/purchases/${id}/post`, { silver })).data,
+    mutationFn: async ({ id, silver = [], silver_hsn = null }: { id: number; silver?: MetalRow[]; silver_hsn?: string | null }) =>
+      (await api.post<PurchaseDetail>(`/purchases/${id}/post`, { silver, silver_hsn })).data,
     onSuccess: (d) => invalidate(d.id),
   });
 }

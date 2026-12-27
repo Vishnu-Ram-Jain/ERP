@@ -40,6 +40,7 @@ from app.modules.gst.document_models import (
     REPLACES,
     GstDocument,
 )
+from app.modules.gst.reference import SILVER_CODES
 from app.modules.itc import register as itc_register
 from app.modules.purchases.lifecycle import INVOICE_RESERVING_STATUSES, invoice_key
 from app.modules.purchases.models import Purchase
@@ -83,6 +84,11 @@ class MetalGst:
         half = self.tax_rate / 2
         return ({"cgst": _ZERO, "sgst": _ZERO, "igst": self.tax_rate} if self.supply == supply.INTER
                 else {"cgst": half, "sgst": half, "igst": _ZERO})
+
+
+def chosen_code(sent: str | None, saved: str) -> str | None:
+    """The code of an edit: what was sent, else the saved one also when the date moves; None = the one in Settings."""
+    return sent or (saved if saved in SILVER_CODES else None)
 
 
 def _refuse(field: str, message: str) -> None:
@@ -138,10 +144,11 @@ def _parts(taxable: Decimal, m: MetalGst) -> dict[str, Decimal]:
 
 async def work_out(session: AsyncSession, dealer: Dealer, direction: str, day: dt.date, p, supplier=None, *,
                    prev: DealerTransactionGst | None = None, prev_grams: bool = False, day_rate=None,
-                   exclude_txn_id: int | None = None) -> MetalGst | None:
+                   exclude_txn_id: int | None = None, code: str | None = None) -> MetalGst | None:
     """The GST of the silver in a validated plan ``p``; it is shared over the plan's rows (``value_by_gst``).
     ``supplier``: the dealer's invoice figures, for silver received. ``prev``: the record of the version being edited,
-    when the date stays (the same supply keeps its rates). ``day_rate(day)``: the ERP's 99.9 rate of a day."""
+    when the date stays (the same supply keeps its rates). ``day_rate(day)``: the ERP's 99.9 rate of a day.
+    ``code``: the HSN code chosen on the entry; without one it keeps the saved code, or takes the one in Settings."""
     if p.metal_total <= 0:
         if supplier is not None:
             _refuse("supplier_gst", "The dealer's invoice is entered only when silver is received.")
@@ -149,14 +156,20 @@ async def work_out(session: AsyncSession, dealer: Dealer, direction: str, day: d
     given = direction == PAY
     if given and supplier is not None:
         _refuse("supplier_gst", "The dealer's invoice is entered only when silver is received.")
-    if prev is not None:
+    if prev is not None and code in (None, prev.hsn_code):
         hsn, tax_rate = prev.hsn_code, Decimal(prev.tax_rate)
         rate_row = await gst.rate_on(session, hsn, day)
     else:
         hsn = await options.value_on(session, METAL_INVOICE_HSN, day)
+        if code is not None and code != hsn:
+            if code not in SILVER_CODES:
+                _refuse("hsn_code", f"Choose the code of the silver: {' or '.join(SILVER_CODES)}.")
+            hsn = code
         rate_row = await gst.rate_on(session, hsn, day) if hsn else None
         if rate_row is None:
             raise ValidationError(
+                f"The code {hsn} has no GST rate on {day:%d-%m-%Y}. The Admin adds it in Settings → GST → GST codes and rates. "
+                "Nothing was saved." if hsn else
                 "The GST code of silver given to dealers is not set for this date, or has no GST rate. The Admin sets it in "
                 "Settings → GST → Options. Nothing was saved.", details={"field_errors": {"txn_date": "no Metal Invoice code"}})
         tax_rate = Decimal(rate_row.rate)
@@ -347,6 +360,7 @@ class Needed:
     standing: docs.Standing
     correct: bool
     quantity: Decimal                          # grams of the invoices left before this save
+    code_changed: bool = False
 
 
 async def needed(session: AsyncSession, txn: DealerTransaction | None, dealer: Dealer, m: MetalGst | None,
@@ -369,8 +383,9 @@ async def needed(session: AsyncSession, txn: DealerTransaction | None, dealer: D
         i.active = i.active and (i.current or i.line.taxable > 0)
     last = next((d for d in reversed(every) if d.doc_type == MI and d.status == ISSUED), None)
     gstin = (dealer.gstin_number or "").strip().upper()
+    billed_as = (await docs.lines_of(session, [last.id]))[last.id][0].hsn_code if last is not None else ""
     correct = m is not None and last is not None and any(i.active for i in s.issued) and (
-        last.supply != m.supply or last.party_gstin != gstin or last.place_of_supply != m.place)
+        last.supply != m.supply or last.party_gstin != gstin or last.place_of_supply != m.place or billed_as != m.hsn)
     if m is None:
         bill = notes.Bill([], _ZERO, _ZERO, _ZERO, _ZERO, {t: _ZERO for t in notes.TAXES})
     else:
@@ -384,7 +399,7 @@ async def needed(session: AsyncSession, txn: DealerTransaction | None, dealer: D
         for c, moved in [(c, held - now) for c in r.credits] + [(c, now - held) for c in r.debits]:
             if len(r.credits) + len(r.debits) == 1:
                 c.line.quantity = max(moved, _ZERO)                    # the grams taken back or added, not only the value
-    return Needed(r, s, correct, held)
+    return Needed(r, s, correct, held, correct and billed_as != m.hsn)
 
 
 def _draft(txn: DealerTransaction, party: docs.PartyDetails, doc_type: str, day: dt.date, lines, version: int, **kw
@@ -451,7 +466,9 @@ async def preview(session: AsyncSession, txn: DealerTransaction | None, dealer: 
     warnings = []
     if sale_documents.dealer_party(dealer).address_missing:
         warnings.append("The dealer's address or State is missing. Add it so that the Metal Invoice is complete.")
-    if n.correct:
+    if n.correct and n.code_changed:
+        warnings.append("The HSN code of the silver changed, so the Metal Invoice is issued again.")
+    elif n.correct:
         warnings.append("The dealer's GSTIN or State changed since the Metal Invoice was issued, so it is issued again.")
     return [{k: v if isinstance(v, str) else str(v) for k, v in asdict(x).items()} for x in plans], warnings
 
@@ -501,8 +518,8 @@ def same(m: MetalGst | None, row: DealerTransactionGst | None, last: GstDocument
         return True
     if last is not None and last.party_gstin != (dealer.gstin_number or "").strip().upper():
         return False
-    return (m.supply, m.taxable, m.cgst, m.sgst, m.igst, m.round_off, m.invoice_no, m.invoice_date) == (
-        row.supply, row.taxable, row.cgst, row.sgst, row.igst, row.round_off, row.supplier_invoice_no,
+    return (m.hsn, m.supply, m.taxable, m.cgst, m.sgst, m.igst, m.round_off, m.invoice_no, m.invoice_date) == (
+        row.hsn_code, row.supply, row.taxable, row.cgst, row.sgst, row.igst, row.round_off, row.supplier_invoice_no,
         row.supplier_invoice_date)
 
 

@@ -640,7 +640,7 @@ async def _write_version(session: AsyncSession, txn: T, p: Plan, operation: str,
 
 def _summary(p: Plan, m: metal_gst.MetalGst | None = None) -> dict:
     gst = {} if m is None else {"gst": {
-        "kind": m.kind, "taxable": str(m.taxable), "cgst": str(m.cgst), "sgst": str(m.sgst), "igst": str(m.igst),
+        "kind": m.kind, "hsn_code": m.hsn, "taxable": str(m.taxable), "cgst": str(m.cgst), "sgst": str(m.sgst), "igst": str(m.igst),
         "round_off": str(m.round_off), "on_rows": [str(a["value_by_gst"]) for a in p.allocations], "open": str(m.open),
         "supplier_invoice_no": m.invoice_no}}
     return {
@@ -678,7 +678,7 @@ def _key(key: str | None) -> str:
 def _hash(body: DealerTxnCreate) -> str:
     data = body.model_dump(mode="json")
     # GST fields count only when used, so other bodies hash as they always did.
-    for holder, f in [(data, "supplier_gst"), *((a, "gst_txn_id") for a in data["allocations"])]:
+    for holder, f in [(data, "supplier_gst"), (data, "hsn_code"), *((a, "gst_txn_id") for a in data["allocations"])]:
         if holder.get(f) is None:
             holder.pop(f, None)
     canonical = json.dumps(data, sort_keys=True, separators=(",", ":"))
@@ -726,17 +726,22 @@ async def _gst(session: AsyncSession, dealer: Dealer, direction: str, day: dt.da
         if body.supplier_gst is not None:
             raise ValidationError("GST on silver received is recorded only while silver settlement counts as two sales. "
                                   "Nothing was saved.", details={"field_errors": {"supplier_gst": "not used on this date"}})
+        if body.hsn_code is not None:
+            raise ValidationError("The HSN code of silver is chosen only while silver settlement counts as two sales. "
+                                  "Nothing was saved.", details={"field_errors": {"hsn_code": "not used on this date"}})
         return None
     if not preview and direction != PAY and body.metals and body.supplier_gst is None and metal_gst.charges_gst(dealer):
         raise ValidationError("Confirm the taxable value and GST of the dealer's invoice for the silver received. "
                               "Nothing was saved.", details={"field_errors": {"supplier_gst": "confirm the dealer's invoice"}})
+    saved = await metal_gst.current(session, txn.id, txn.version) if txn is not None else None
     prev, grams = None, False
     if txn is not None and day == txn.txn_date:
-        prev = await metal_gst.current(session, txn.id, txn.version)
+        prev = saved
         grams = bool((await session.execute(select(func.count()).select_from(A).where(
             A.transaction_id == txn.id, A.version == txn.version, A.metal_by_metal > 0))).scalar_one())
     return await metal_gst.work_out(session, dealer, direction, day, p, body.supplier_gst, prev=prev, prev_grams=grams,
-                                    day_rate=today_rate, exclude_txn_id=txn.id if txn is not None else None)
+                                    day_rate=today_rate, exclude_txn_id=txn.id if txn is not None else None,
+                                    code=metal_gst.chosen_code(body.hsn_code, saved.hsn_code if saved is not None else ""))
 
 
 async def gst_preview(session: AsyncSession, body, *, direction: str | None = None, txn_id: int | None = None) -> GstPreview:

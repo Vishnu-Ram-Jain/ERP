@@ -62,7 +62,7 @@ export const DOC_STATUS: Record<string, { label: string; color: string }> = {
 export const OPTIONS: { key: string; label: string; kind: "switch" | "amount" | "code" | "case" | "percent" | "confirmed"; help: string; choices?: { value: string; label: string }[]; by?: string }[] = [
   { key: "register", label: "GST register", kind: "switch", help: "From its start date every bill makes its tax invoice, notes and vouchers, and earlier months can no longer be changed." },
   { key: "metal_two_supply", label: "Silver to and from dealers as two sales", kind: "switch", help: "Silver given to a dealer against a purchase makes a tax invoice, and its GST is added to the dealer's balance." },
-  { key: "metal_invoice_hsn", label: "Code of Metal Invoices", kind: "code", help: "The HSN code used for silver given to dealers: 7106 for bars and refined silver, 7112 for scrap." },
+  { key: "metal_invoice_hsn", label: "Code of Metal Invoices", kind: "code", help: "The HSN code filled in first for silver given to dealers: 7106 for bars and refined silver, 7112 for scrap. It can be changed on each entry." },
   { key: "cash_limit", label: "Daily cash limit for old silver", kind: "amount", help: "The most cash paid out to one person in a day for old silver. More must be paid by UPI or bank, or kept as credit." },
   { key: "reverse_charge", label: "Reverse charge purchases", kind: "switch", help: "Purchases on which the shop itself pays the GST. A Self-Invoice is made for a dealer without a GSTIN." },
   { key: "rcm_rent", label: "Reverse charge: shop rent from a landlord without GST", kind: "case", help: "The shop pays the GST on the rent itself. Off until the accountant has given the service code and the rate." },
@@ -73,16 +73,19 @@ export const OPTIONS: { key: string; label: string; kind: "switch" | "amount" | 
   { key: "interest_method", label: "Interest when credit is given back after 180 days", kind: "confirmed", by: "GST consultant",
     help: "The ERP works out both methods side by side. A return with such interest waits until the GST consultant has confirmed one of them.",
     choices: [{ value: "a", label: "Method A: on the whole amount, from the claim" }, { value: "b", label: "Method B: on the part really used, from its use" }] },
-  { key: "reversal_interest", label: "Interest rate for credit given back", kind: "percent", help: "Yearly rate. Without a setting: 18%." },
+  { key: "reversal_interest", label: "Interest rate for credit given back", kind: "percent", help: "Yearly rate, confirmed as 18% by the accountant. A return with such interest waits until it is entered here." },
   { key: "note_table", label: "GSTR-3B table for a dealer's credit note entered by hand", kind: "confirmed", by: "accountant",
     help: "Only for a note that the GSTR-2B of the month does not show yet. Such a return waits until the accountant has confirmed the table.",
     choices: [{ value: "4a5", label: "4(A)(5): lower the credit itself" }, { value: "4b1", label: "4(B)(1): given back for good" }, { value: "4b2", label: "4(B)(2): given back, may come again" }] },
-  { key: "late_interest", label: "Late GSTR-3B: interest rate", kind: "percent", help: "Yearly rate on tax paid in cash after the due date. Without a setting the ERP does not work it out: the portal's figure is typed." },
+  { key: "late_interest", label: "Late GSTR-3B: interest rate", kind: "percent", help: "Yearly rate on tax paid in cash after the due date. Without a setting the ERP does not work it out: the portal's figure is typed. The interest of a missed sale uses this rate too, or 18% without a setting." },
   { key: "late_fee_day", label: "Late GSTR-3B: fee for each day", kind: "amount", help: "Central and state fee together, for a return with tax to pay. Without a setting the ERP does not work it out." },
   { key: "late_fee_nil_day", label: "Late GSTR-3B: fee for each day of a nil return", kind: "amount", help: "Central and state fee together, when there is no tax to pay." },
   { key: "late_fee_cap", label: "Late GSTR-3B: highest fee", kind: "amount", help: "The most for one return, central and state fee together." },
   { key: "job_work", label: "Job work", kind: "switch", help: "Not built yet: it stays off." },
 ];
+/** The two codes silver to a dealer may carry, as the choices of a list: "7106 – Silver bars, bullion and refined silver". */
+export const silverCodeOptions = (codes: { code: string; description: string }[] | undefined) =>
+  (codes ?? []).map((c) => ({ value: c.code, label: c.description ? `${c.code} – ${c.description}` : c.code }));
 export const optionText = (key: string, value: string) =>
   (OPTIONS.find((o) => o.key === key)?.choices?.find((c) => c.value === value)?.label ?? optionValue(key, value));
 const optionValue = (key: string, value: string) =>

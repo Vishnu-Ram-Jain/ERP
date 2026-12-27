@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { gstinCheckCharacter, gstinProblem, gstinState } from "../src/core/gstin.ts";
-import { optionText, period, pct, purposeLabel } from "../src/features/gst/gstRules.ts";
+import { optionText, period, pct, purposeLabel, silverCodeOptions } from "../src/features/gst/gstRules.ts";
 import {
   keptTaxRates, lineHsnCodes, matchingSgst, purchaseTaxOptions, taxAppliesOn, taxRowProblems, type SavedTax, type TaxRow,
 } from "../src/features/purchases/purchaseRules.ts";
@@ -75,4 +75,10 @@ test("interest and note table are settings a professional confirms (GST Phase 2)
   assert.equal(optionText("note_table", "4b2"), "4(B)(2): given back, may come again");
   assert.equal(optionText("reversal_interest", "18"), "18% a year");
   assert.equal(optionText("register", "on"), "On");
+});
+
+test("silver to a dealer: the two codes with their descriptions", () => {
+  assert.deepEqual(silverCodeOptions([{ code: "7106", description: "Silver bars" }, { code: "7112", description: "" }]),
+    [{ value: "7106", label: "7106 – Silver bars" }, { value: "7112", label: "7112" }]);
+  assert.deepEqual(silverCodeOptions(undefined), []);
 });

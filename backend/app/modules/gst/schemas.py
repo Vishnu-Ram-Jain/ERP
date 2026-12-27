@@ -199,6 +199,11 @@ class OptionOut(BaseModel):
     updated_at: dt.datetime
 
 
+class SilverCode(BaseModel):
+    code: str
+    description: str
+
+
 class RegisterState(BaseModel):
     """What the screens need to know. ``active``: a bill saved today makes tax documents."""
     starts_on: dt.date | None
@@ -208,6 +213,8 @@ class RegisterState(BaseModel):
     cash_limit: Decimal | None
     today: dt.date
     shop_state: str
+    silver_codes: list[SilverCode] = []        # for silver given to or received from a dealer, from GST codes and rates
+    silver_code: str = ""                      # the one the Admin set: filled in first
 
 
 class BuyerState(BaseModel):
