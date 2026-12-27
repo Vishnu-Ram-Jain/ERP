@@ -43,6 +43,7 @@ tests/test_tag_print_requests.py
 tests/test_tag_print_v2_schema.py
 tests/test_tag_print_without_p6.py
 tests/test_whatsapp_numbers.py
+tests/test_whatsapp_pdf_check.py
 tests/test_whatsapp_render.py
 tests/test_whatsapp_send.py
 tests/test_whatsapp_settings.py
