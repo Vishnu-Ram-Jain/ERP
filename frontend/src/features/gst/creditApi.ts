@@ -60,7 +60,7 @@ export interface SavedBill extends GstBill {
 export interface ReverseCase { key: string; name: string; code: string; rate: string; only_unregistered: boolean }
 
 type Body = Record<string, unknown>;
-const get = async <T,>(path: string, params?: Body) => (await api.get<T>(path, { params })).data;
+const get = async <T,>(path: string, params?: Body) => (await api.get<T>(path, { params, paramsSerializer: { indexes: null } })).data;
 
 export const fetchCredit = (params: Body) => get<Paged<CreditRow>>("/gst/input-credit", params);
 export const useCredit = (params: Body) => useQuery({
@@ -97,7 +97,7 @@ export interface UnpaidRow {
 }
 export interface InterestResult { interest: string | null; problem: string; parts: { amount: string; since: string; until: string; days: number; interest: string }[] }
 export interface InterestRow {
-  entry_id: number; document_id: number; ref: string; doc_no: string; supplier_name: string; period: string; amount: TaxSum; given_back_on: string;
+  entry_id: number; document_id: number; ref: string; doc_no: string; supplier_name: string; period: string; cause: string; amount: TaxSum; given_back_on: string;
   planned: boolean; method_a: InterestResult; method_b: InterestResult; method: "a" | "b" | null; reviewed: string | null;
 }
 export interface CreditProblem { code: string; text: string; document_id: number | null; entry_id: number | null; ref: string }

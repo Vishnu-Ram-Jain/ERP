@@ -15,6 +15,7 @@ tests/test_gst_cash_carry_silver.py
 tests/test_gst_cost.py
 tests/test_gst_dealer_silver.py
 tests/test_gst_gifts.py
+tests/test_gst_gstr3b.py
 tests/test_gst_imports.py
 tests/test_gst_masters.py
 tests/test_gst_migration_postgres.py

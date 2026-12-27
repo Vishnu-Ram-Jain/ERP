@@ -18,6 +18,7 @@ RETURNS = "f1a6d3c8e5b7"
 CREDIT = "b7d2f4a9c6e1"                                                   # GST Phase 2
 DEALER_CREDIT = "d3f8b1c6a4e2"
 COST = "a9e4c2f7d5b1"
+PORTAL = "c8d2f5a1e7b4"
 # (revision, table, a record entered since the release, how the refusal names it)
 REFUSED_DOWNGRADES = [
     (DOCUMENTS, "gst_options", "INSERT INTO gst_options (option_key, value, valid_from, reason) VALUES "
@@ -40,6 +41,8 @@ _CREDIT_RECORDS = [
     ("gstr2b_imports", "INSERT INTO gstr2b_imports (period, version, sha256, file_key, layout, parts, document_count, totals, status, "
      "created_by) VALUES ('2027-04', 1, '" + "a" * 64 + "', 'gstr2b/aa.zip', 'totals', 1, 0, '{}', 'current', 1)",
      "1 uploaded GSTR-2B file(s)"),
+    ("itc_documents", "INSERT INTO itc_documents (purchase_id, dealer_id, doc_type, entry_date, supplier_name, taxable) VALUES "
+     "(1, 1, 'INV', '2027-04-05', 'D', 1000)", "1 input credit record(s)"),
     ("gst_options", "INSERT INTO gst_options (option_key, value, valid_from, reason) VALUES ('rcm_rent', '997212@18', '2027-04-01', "
      "'Set by the owner')", "1 GST setting(s) of this release"),
 ]
@@ -50,11 +53,43 @@ _DEALER_RECORDS = [
      "VALUES ('DT9', 1, '2027-04-05', 'adjust', 'active', 1, '0')", "1 set-off entr(ies) with a dealer"),
     ("purchase_return_credit_notes", "INSERT INTO purchase_return_credit_notes (kind, dealer_id, fy, purchase_id, note_no, note_date, "
      "received_on, taxable, cgst, sgst, igst) VALUES ('DN', 1, '2728', 1, 'DN/1', '2027-04-05', '2027-04-05', 10, 0, 0, 0)", "1 dealer note(s) for a changed price"),
+    ("purchase_return_applications", "INSERT INTO purchase_return_applications (return_id, version, target, value, credit_note_id) "
+     "VALUES (1, 1, 'return', 10, 1)", "1 credit note(s) posted to a dealer's account"),
+    ("itc_documents", "INSERT INTO itc_documents (credit_note_id, dealer_id, doc_type, entry_date, supplier_name, taxable) VALUES "
+     "(1, 1, 'CN', '2027-04-05', 'D', 100)", "1 credit note(s) in the credit register"),
+]
+_PORTAL_RECORDS = [
+    ("gst_portal_balances", "INSERT INTO gst_portal_balances (period, ledger, kind, cgst, sgst, igst, created_by) VALUES "
+     "('2027-04', 'credit', 'opening', 5, 5, 0, 1)", "1 portal balance(s)"),
+    ("gst_payments", "INSERT INTO gst_payments (period, paid_on, cgst, sgst, igst, interest, late_fee, mode, reference, idempotency_key, "
+     "request_hash, created_by) VALUES ('2027-04', '2027-05-20', 5, 5, 0, 0, 0, 'Cash', 'CPIN1', 'k1', 'h1', 1)", "1 GST payment(s)"),
+    ("gst_options", "INSERT INTO gst_options (option_key, value, valid_from, reason) VALUES ('late_fee_day', '50', '2027-04-01', "
+     "'Set by the owner')", "1 setting(s) for a late GSTR-3B"),
 ]
 # (revision, the one before it, table, record, how the refusal names it)
 CREDIT_RECORDS = [(CREDIT, RETURNS, *r) for r in _CREDIT_RECORDS] + [(DEALER_CREDIT, CREDIT, *r) for r in _DEALER_RECORDS] + [
     (COST, DEALER_CREDIT, "gst_cost_entries", "INSERT INTO gst_cost_entries (document_id, place, entry_date, amount, created_by) "
-     "VALUES (1, 'other', '2027-05-20', 30, 1)", "1 entr(ies) of GST in cost")]
+     "VALUES (1, 'other', '2027-05-20', 30, 1)", "1 entr(ies) of GST in cost")] + [(PORTAL, COST, *r) for r in _PORTAL_RECORDS]
+
+
+def parents(add, revision: str) -> None:
+    """What the records of ``revision`` above belong to; none of it stops that downgrade by itself."""
+    if revision == DEALER_CREDIT:
+        returns_with_notes(add, 1, ("AB/1", "2027-04-01"), fy="2728", dealer_id=1)
+    elif revision == COST:
+        add("itc_documents", purchase_id=1, dealer_id=1, doc_type="INV", entry_date="2027-04-05", supplier_name="D", taxable="1000")
+    elif revision == PORTAL:
+        add("users", username="owner", full_name="Owner", is_active="1", is_deleted="0", role_id=add("roles", name="Owner"))
+
+
+def returns_with_notes(add, dealer: int, *notes, **columns) -> None:
+    """Returns of one dealer with a credit note each, as Phase 1B recorded them; ``columns``: what Phase 2 adds to a note."""
+    batch = add("purchase_return_batches", idempotency_key="returns")
+    for n, (no, day) in enumerate(notes, start=1):
+        rid = add("purchase_returns", return_no=f"PR/{n}", batch_id=batch, branch_id=1, dealer_id=dealer, return_date=day,
+                  method="value", status="active", version=1)
+        add("purchase_return_credit_notes", purchase_return_id=rid, note_no=no, note_date=day, received_on=day, taxable="100",
+            cgst="1.50", sgst="1.50", status="active", **columns)
 
 
 def migration(revision: str):
@@ -120,10 +155,12 @@ def test_any_gst_record_refuses_the_downgrade_before_anything_changes(shop, revi
     _refused(shop, START, text)
 
 
-@pytest.mark.parametrize(("revision", "before", "table", "sql", "text"), CREDIT_RECORDS, ids=[c[2] for c in CREDIT_RECORDS])
+@pytest.mark.parametrize(("revision", "before", "table", "sql", "text"), CREDIT_RECORDS, ids=[f"{c[0]}-{c[2]}" for c in CREDIT_RECORDS])
 def test_a_phase_2_record_refuses_its_downgrade(shop, revision, before, table, sql, text):
     alembic(shop, "upgrade", revision)
+    _add(shop, lambda add: parents(add, revision))
     run(shop, sql)
+    assert run(shop, "PRAGMA foreign_key_check") == []                      # a record the shop could have
     _refused(shop, before, text)
 
 
@@ -141,15 +178,15 @@ def test_phase_2_steps_back_alone_and_keeps_every_phase_1b_record(shop):
     assert same_as_before(before, shop)
 
 
-def _notes(shop, *notes) -> None:
-    """Two returns of one dealer with a credit note each, as Phase 1B recorded them."""
+def _add(shop, work) -> None:
     con = sqlite3.connect(shop)
-    for n, (no, day) in enumerate(notes, start=1):
-        rid = insert(con, "purchase_returns", return_no=f"PR/{n}", dealer_id=7, return_date=day, method="value", status="active", version=1)
-        insert(con, "purchase_return_credit_notes", purchase_return_id=rid, note_no=no, note_date=day, received_on=day, taxable="100",
-               cgst="1.50", sgst="1.50", status="active")
+    work(lambda table, **values: insert(con, table, **values))
     con.commit()
     con.close()
+
+
+def _notes(shop, *notes) -> None:
+    _add(shop, lambda add: returns_with_notes(add, 7, *notes))
 
 
 def test_one_note_on_two_returns_stops_the_upgrade(shop):
@@ -177,7 +214,8 @@ def _refused(shop, target, text):
     (RETURNS, "gst.return_models", ("REFUSED_UPDATES", "LOOKUPS", "NO_DELETE")),
     (CREDIT, "itc.models", ("REFUSED_UPDATES", "LOOKUPS", "NO_DELETE")),
     (DEALER_CREDIT, "itc.models", ("LEDGER_REFUSED", "", "LEDGER_NO_DELETE")),
-    (COST, "itc.models", ("COST_REFUSED", "", "COST_NO_DELETE"))])
+    (COST, "itc.models", ("COST_REFUSED", "", "COST_NO_DELETE")),
+    (PORTAL, "gst.portal_models", ("REFUSED_UPDATES", "", "NO_DELETE"))])
 def test_the_migrations_own_triggers_are_the_models(revision, module, names):
     from app.modules.gst import triggers
     models = importlib.import_module(f"app.modules.{module}")

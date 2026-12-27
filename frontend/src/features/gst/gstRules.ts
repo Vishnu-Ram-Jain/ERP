@@ -77,12 +77,16 @@ export const OPTIONS: { key: string; label: string; kind: "switch" | "amount" | 
   { key: "note_table", label: "GSTR-3B table for a dealer's credit note entered by hand", kind: "confirmed", by: "accountant",
     help: "Only for a note that the GSTR-2B of the month does not show yet. Such a return waits until the accountant has confirmed the table.",
     choices: [{ value: "4a5", label: "4(A)(5): lower the credit itself" }, { value: "4b1", label: "4(B)(1): given back for good" }, { value: "4b2", label: "4(B)(2): given back, may come again" }] },
+  { key: "late_interest", label: "Late GSTR-3B: interest rate", kind: "percent", help: "Yearly rate on tax paid in cash after the due date. Without a setting the ERP does not work it out: the portal's figure is typed." },
+  { key: "late_fee_day", label: "Late GSTR-3B: fee for each day", kind: "amount", help: "Central and state fee together, for a return with tax to pay. Without a setting the ERP does not work it out." },
+  { key: "late_fee_nil_day", label: "Late GSTR-3B: fee for each day of a nil return", kind: "amount", help: "Central and state fee together, when there is no tax to pay." },
+  { key: "late_fee_cap", label: "Late GSTR-3B: highest fee", kind: "amount", help: "The most for one return, central and state fee together." },
   { key: "job_work", label: "Job work", kind: "switch", help: "Not built yet: it stays off." },
 ];
 export const optionText = (key: string, value: string) =>
   (OPTIONS.find((o) => o.key === key)?.choices?.find((c) => c.value === value)?.label ?? optionValue(key, value));
 const optionValue = (key: string, value: string) =>
-  (key === "reversal_interest" ? `${Number(value)}% a year` : value === "on" ? "On" : value === "off" ? "Off" : key === "cash_limit" ? `₹${Number(value).toLocaleString("en-IN")} a day` : key === "match_tolerance" ? `₹${Number(value)}`
+  (value !== "off" && (key === "reversal_interest" || key === "late_interest") ? `${Number(value)}% a year` : value !== "off" && key.startsWith("late_fee") ? `₹${Number(value).toLocaleString("en-IN")}${key === "late_fee_cap" ? "" : " a day"}` : value === "on" ? "On" : value === "off" ? "Off" : key === "cash_limit" ? `₹${Number(value).toLocaleString("en-IN")} a day` : key === "match_tolerance" ? `₹${Number(value)}`
     : value.includes("@") ? `On: code ${value.split("@")[0]}, ${Number(value.split("@")[1])}%` : value);
 /** A reverse charge case as it is saved: "997212@18". Null when the code or the rate is not usable. */
 export const caseValue = (code: string, rate: string | number | null | undefined): string | null =>

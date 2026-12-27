@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/core/api";
 import type { TaxDocument } from "./api";
 import type { Pack } from "./pack";
+import type { CardFilter, CreditUse, Filed3b, Heads, Line3b } from "./gstr3bRules";
 import type { Figures, Form, MonthStatus } from "./returnRules";
 
 export interface Filing {
@@ -18,7 +19,7 @@ export interface Check {
   right_label: string; right: string | null; problems: string[];
 }
 export interface OpenPoint {
-  key: string; period: string; code: string; type: "blocking" | "statutory" | "information"; title: string; text: string; ref: string;
+  key: string; period: string; code: string; type: "blocking" | "statutory" | "to_explain" | "information"; title: string; text: string; ref: string;
   entity_type: string; entity_id: number | null; amount: string | null; point: number | null; open_type: string; open_id: number | null;
   carried: boolean; state: "open" | "explained" | "accountant_position"; note: string; given_by: string; given_on: string | null;
   reference: string;
@@ -43,7 +44,26 @@ export interface Gstr1 {
   consumers: PlaceRow[]; amendments: AmendmentRow[]; hsn: HsnRow[]; series: SeriesRow[]; no_effect: ReturnRow[];
 }
 export interface MissingItem { code: string; text: string; count: number | null; value: string | null; tax: string | null }
-export interface Gstr3b { period: string; heading: string; outward: Figures; inward_reverse: Figures; other_states: PlaceRow[]; missing: MissingItem[] }
+export interface PortalBalance extends Heads { version: number; reason: string; created_at: string; created_by_name: string }
+export interface Ledger {
+  ledger: "credit" | "cash" | "reclaim" | "reverse_charge"; name: string; typed_opening: PortalBalance | null; typed_closing: PortalBalance | null;
+  previous: Heads | null; previous_filed: boolean; opening: Heads; known: boolean; closing: Heads;
+}
+export interface CreditLine extends Heads { table: string; kind: string; text: string; document_id: number | null; ref: string; supplier_name: string; doc_no: string }
+export interface BridgeLine extends Heads { kind: string; text: string; open: boolean; line_id: number | null; document_id: number | null; ref: string; supplier_name: string; doc_no: string }
+export interface Gstr3b {
+  period: string; heading: string; outward: Figures; inward_reverse: Figures; other_states: PlaceRow[]; missing: MissingItem[];
+  state: "ready" | "provisional" | "filed"; complete: boolean; lines: Line3b[];
+  credit: { uploaded: boolean; rows: CreditLine[]; bridge: BridgeLine[]; liabilities: (Heads & { document_id: number; ref: string; supplier_name: string; taxable: string })[] } | null;
+  ledgers: Ledger[]; due: Heads; added: Heads; available: Heads; use: CreditUse; cash: Heads; cash_reverse: Heads; interest_late: Heads; interest_reversals: Heads;
+  interest_known: boolean; late_fee: Heads; late_fee_known: boolean; days_late: number; paid: Heads; paid_interest: string; paid_late_fee: string; to_pay: Heads;
+  total_cash: string; points: OpenPoint[]; filed: Filed3b | null; arn: string; filed_on: string | null;
+}
+export interface GstPayment extends Heads {
+  id: number; period: string; paid_on: string; interest: string; late_fee: string; total: string; mode: string; reference: string; status: "active" | "cancelled";
+  cancel_reason: string; created_at: string; created_by_name: string;
+}
+export interface Dashboard { months: string[]; cards: { key: string; count: number; amount: string | null }[]; opening_credit: string | null; unread: boolean }
 export interface Correction {
   id: number; kind: string; period: string; doc_no: string; document_id: number | null; sale_id: number | null; party_name: string;
   filed: Figures; filed_gstin: string; correct: Figures; change: Figures; route: string; target_period: string; status: string;
@@ -75,7 +95,15 @@ export const useGstOverview = () => useMenu<Overview>(["overview"], "/gst/overvi
 export const useGstMonths = () => useMenu<MonthRow[]>(["months"], "/gst/months");
 export const useGstMonth = (p: string | null) => useMenu<MonthDetail>(["month", p], `/gst/months/${p}`, Boolean(p));
 export const useGstr1 = (p: string | null) => useMenu<Gstr1>(["gstr1", p], `/gst/months/${p}/gstr1`, Boolean(p));
-export const useGstr3b = (p: string | null) => useMenu<Gstr3b>(["gstr3b", p], `/gst/months/${p}/gstr3b`, Boolean(p));
+/** ``filedOn``: worked out for a filing on that day. */
+export const useGstr3b = (p: string | null, filedOn?: string) => useQuery({
+  queryKey: [...MENU, "gstr3b", p, filedOn], queryFn: () => get<Gstr3b>(`/gst/months/${p}/gstr3b`, { filed_on: filedOn }), enabled: Boolean(p), staleTime: 0,
+  placeholderData: (prev?: Gstr3b) => (prev?.period === p ? prev : undefined),
+});
+export const useGstPayments = (p: string) => useQuery({ queryKey: [...MENU, "payments", p], queryFn: () => get<GstPayment[]>("/gst/payments", { period: p }), staleTime: 0 });
+export const useDashboard = (f: CardFilter) => useQuery({
+  queryKey: [...MENU, "dashboard", f], queryFn: () => get<Dashboard>("/gst/dashboard", { ...f }), staleTime: 0, placeholderData: (prev?: Dashboard) => prev,
+});
 export const useCorrections = () => useMenu<Correction[]>(["corrections"], "/gst/corrections");
 export const useStatutoryPoints = () => useMenu<StatutoryPoint[]>(["points"], "/gst/points");
 export const fetchPack = (p: string) => get<Pack>(`/gst/months/${p}/pack`);
@@ -101,6 +129,9 @@ export const useReview = () => useStep(({ period, body }: { period: string; body
 export const useReopen = () => useStep(({ period, body }: { period: string; body: Body }) => api.post(`/gst/months/${period}/reopen`, body));
 export const useRecordFiling = () => useStep(({ period, body }: { period: string; body: Body }) => api.post(`/gst/months/${period}/filings`, body));
 export const useAddNotes = () => useStep(({ period, body }: { period: string; body: Body }) => api.post(`/gst/months/${period}/notes`, body));
+export const useSetBalance = () => useStep(({ period, body }: { period: string; body: Body }) => api.post(`/gst/months/${period}/balances`, body));
+export const usePayGst = () => useStep(({ key, body }: { key: string; body: Body }) => api.post("/gst/payments", body, { headers: { "Idempotency-Key": key } }));
+export const useCancelGstPayment = () => useStep(({ id, reason }: { id: number; reason: string }) => api.post(`/gst/payments/${id}/cancel`, { reason }));
 export const useAnswerPoint = () => useStep(({ no, body }: { no: number; body: Body }) => api.post(`/gst/points/${no}`, body));
 export const useAddCorrection = () => useStep((body: Body) => api.post("/gst/corrections", body));
 export const useWithdrawCorrection = () => useStep(({ id, body }: { id: number; body: Body }) => api.post(`/gst/corrections/${id}/withdraw`, body));

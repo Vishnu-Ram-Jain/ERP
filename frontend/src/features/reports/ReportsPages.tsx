@@ -538,6 +538,7 @@ export function ExpenseReportPage() {
 // ------------------------------------------------------------------ Profit & Loss
 const GST_LINES: Record<GstCostRow["line"], string> = {
   in_cost: "GST in cost of goods sold", not_recoverable: "GST not recoverable", gifts: "Gifts given", expenses: "Operating expenses",
+  interest: "GST interest and late fee",
 };
 
 export function ProfitLossPage() {
@@ -550,7 +551,7 @@ export function ProfitLossPage() {
       <Col style={{ fontWeight: opts.bold ? 700 : 400, color: opts.muted ? "#7C8A83" : undefined }}>{value}</Col>
     </Row>
   );
-  const anyGst = (d?.by_month ?? []).some((m) => Number(m.gst_in_cost) || Number(m.gst_not_recoverable));
+  const anyGst = (d?.by_month ?? []).some((m) => Number(m.gst_in_cost) || Number(m.gst_not_recoverable) || Number(m.gst_interest));
   const itemsOf = (b: IncompleteBill) => (d?.incomplete_items ?? []).filter((i) => i.sale_id === b.sale_id);
   return (
     <ReportCard title="Profit & Loss (management report)" error={error}>
@@ -570,6 +571,7 @@ export function ProfitLossPage() {
               {Number(d.gst_in_cost) !== 0 && line("GST in cost of goods sold", `− ${fmtMoney(d.gst_in_cost)}`, { indent: true })}
               {line(<>Gross profit{d.gross_margin_pct !== null ? ` (${d.gross_margin_pct} %)` : ""}</>, fmtMoney(d.gross_profit), { bold: true })}
               {Number(d.gst_not_recoverable) !== 0 && line("GST not recoverable", `− ${fmtMoney(d.gst_not_recoverable)}`)}
+              {Number(d.gst_interest) !== 0 && line("GST interest and late fee", `− ${fmtMoney(d.gst_interest)}`)}
               {line("Operating expenses", `− ${fmtMoney(d.expenses)}`)}
               {d.expenses_by_category.map((e) => line(e.category, fmtMoney(e.amount), { indent: true, muted: true, key: e.category }))}
               {(Number(d.gifts_given) !== 0 || d.gifts_unknown.length > 0) && line("Gifts given (silver pieces from stock, at cost)", `− ${fmtMoney(d.gifts_given)}`)}
@@ -605,7 +607,8 @@ export function ProfitLossPage() {
               ...(anyGst ? [{ title: "GST in cost", align: "right" as const, render: (_: unknown, m: PLMonth) => fmtMoney(m.gst_in_cost) }] : []),
               { title: "Gross profit", align: "right", render: (_, m) => fmtMoney(m.gross_profit) },
               { title: "GP %", align: "right", render: (_, m) => pct(m.gross_margin_pct) },
-              ...(anyGst ? [{ title: "GST not recoverable", align: "right" as const, render: (_: unknown, m: PLMonth) => fmtMoney(m.gst_not_recoverable) }] : []),
+              ...(anyGst ? [{ title: "GST not recoverable", align: "right" as const, render: (_: unknown, m: PLMonth) => fmtMoney(m.gst_not_recoverable) },
+                { title: "GST interest and late fee", align: "right" as const, render: (_: unknown, m: PLMonth) => fmtMoney(m.gst_interest) }] : []),
               { title: "Expenses", align: "right", render: (_, m) => fmtMoney(m.expenses) },
               { title: "Gifts given", align: "right", render: (_, m) => fmtMoney(m.gifts_given) },
               { title: "Scheme costs", align: "right", render: (_, m) => fmtMoney(m.scheme_costs) },
@@ -616,6 +619,7 @@ export function ProfitLossPage() {
               { key: "ns", title: "Net sales", kind: "money", value: (m) => m.net_sales }, { key: "ks", title: "Known-cost sales", kind: "money", value: (m) => m.known_net_sales },
               { key: "c", title: "Cost", kind: "money", value: (m) => m.known_cost },
               { key: "gc", title: "GST in cost", kind: "money", value: (m) => m.gst_in_cost }, { key: "gl", title: "GST not recoverable", kind: "money", value: (m) => m.gst_not_recoverable },
+              { key: "gi", title: "GST interest and late fee", kind: "money", value: (m) => m.gst_interest },
               { key: "gp", title: "Gross profit", kind: "money", value: (m) => m.gross_profit },
               { key: "gm", title: "GP %", kind: "number", value: (m) => m.gross_margin_pct }, { key: "e", title: "Expenses", kind: "money", value: (m) => m.expenses },
               { key: "g", title: "Gifts given", kind: "money", value: (m) => m.gifts_given },

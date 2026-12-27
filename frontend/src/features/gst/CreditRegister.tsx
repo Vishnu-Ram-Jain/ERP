@@ -23,7 +23,7 @@ const parts = (t: TaxParts) => (Number(t.igst) ? `IGST ${money(t.igst)}` : `CGST
 const VIEWS = [
   { value: "", label: "All" }, { value: "ready", label: "Ready to confirm" }, { value: "waiting", label: "Waiting" }, { value: "decide", label: "To decide" },
   { value: "eligible", label: "Eligible, not claimed yet" }, { value: "claimed", label: "Claimed" }, { value: "blocked", label: "Blocked" },
-  { value: "temporary", label: "Given back for now" }, { value: "permanent", label: "Given back for good" },
+  { value: "temporary", label: "Given back for now" }, { value: "permanent", label: "Given back for good" }, { value: "lost", label: "Can never be claimed" },
 ];
 
 export function CreditRegister({ period }: { period: string }) {
@@ -31,13 +31,19 @@ export function CreditRegister({ period }: { period: string }) {
   const { can } = useAuth();
   const { message } = App.useApp();
   const paged = usePaged();
-  const [every, setEvery] = useState(false);
+  const [every, setEvery] = useState(sp.get("all") === "1");
   const [earlier, setEarlier] = useState(false);
-  const [state, setState] = useState("");
-  const [source, setSource] = useState("");
+  const [state, setState] = useState(sp.get("state") ?? "");
+  const [source, setSource] = useState(sp.get("source") ?? "");
+  // More filters of a card of the Overview; the tag above the table removes them.
+  const more = { supplier: sp.get("supplier") ?? "", place: sp.get("place") ?? "", result: sp.get("result") ?? "", claimed_in: (sp.get("claimed_in") ?? "").split(",").filter(Boolean) };
+  const moreText = [more.supplier && `supplier “${more.supplier}”`, more.place && `state ${more.place}`, more.result && (more.result === "none" ? "not in a GSTR-2B" : `GSTR-2B: ${RESULT_2B[more.result]?.label}`),
+    more.claimed_in.length > 0 && `claimed in ${more.claimed_in.map(shortMonth).join(", ")}`].filter(Boolean).join(" · ");
+  const clearMore = () => setSp((prev) => { const n = new URLSearchParams(prev); ["supplier", "place", "result", "claimed_in", "state", "source", "all"].forEach((k) => n.delete(k)); return n; }, { replace: true });
   const open = Number(sp.get("credit")) || null;
   const setOpen = (id: number | null) => setSp((prev) => { const n = new URLSearchParams(prev); if (id) n.set("credit", String(id)); else n.delete("credit"); return n; }, { replace: true });
-  const params = { ...(every ? {} : { period }), state: state || undefined, source: source || undefined };
+  const params = { ...(every ? {} : { period }), state: state || undefined, source: source || undefined,
+    ...(moreText ? { supplier: more.supplier || undefined, place: more.place || undefined, result: more.result || undefined, claimed_in: more.claimed_in } : {}) };
   const { data, isFetching, error } = useCredit({ ...params, ...paged.params });
   const month = useMonthCredit(period).data;
   const many = useConfirmMany();
@@ -78,6 +84,7 @@ export function CreditRegister({ period }: { period: string }) {
         <Select aria-label="State" style={{ width: 210 }} value={state} onChange={(v) => { setState(v); reset(); }} options={VIEWS} />
         <Select aria-label="Source" style={{ width: 170 }} value={source} onChange={(v) => { setSource(v); reset(); }}
           options={[{ value: "", label: "Every source" }, ...Object.entries(SOURCE_NAME).filter(([k]) => k !== "note").map(([value, label]) => ({ value, label }))]} />
+        {moreText && <Tag closable color="blue" onClose={(e) => { e.preventDefault(); clearMore(); reset(); }}>Only {moreText}</Tag>}
         {can("gst:itc") && <Tooltip title="Only records that agree with the GSTR-2B. A difference is confirmed one by one, with a reason.">
           <Button type="primary" disabled={!sure.length} loading={many.isPending} onClick={confirmAll}>Confirm all that agree on this page ({sure.length})</Button></Tooltip>}
         {can("gst:itc") && <Button onClick={() => setEarlier(true)}>Earlier purchases</Button>}

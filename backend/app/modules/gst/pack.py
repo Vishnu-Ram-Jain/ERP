@@ -11,15 +11,22 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit.service import record_audit
 from app.common.dates import business_tz
-from app.modules.gst import document_views, months, registers, returns
+from app.modules.gst import credit_use, document_views, gstr3b, months, portal, registers, returns
 from app.modules.gst.document_models import CN, DN, INV, MI, PV, SI, SUPERSEDED, GstDocument
 from app.modules.gst.returns import FIGURES, first_day, last_day
+from app.modules.itc import unpaid_views, views
+from app.modules.itc.models import HEADS
+from app.modules.sales import service as sales
+from app.rbac.models import User
 
 STATUS = {"open": "Month still running", "ended": "Ended, not reviewed", "reviewed": "Reviewed", "gstr1_filed": "GSTR-1 filed",
           "gstr3b_filed": "GSTR-3B filed"}
 _TAX = [("Taxable", "money"), ("CGST", "money"), ("SGST", "money"), ("IGST", "money")]
 _DOC = [("Number", "text"), ("Revision", "int"), ("Date", "date"), ("Party", "text"), ("GSTIN", "text"), ("Place of supply", "text"),
         *_TAX, ("Total", "money"), ("Status", "text")]
+
+
+_THREE = [("CGST", "money"), ("SGST", "money"), ("IGST", "money")]
 
 
 class Sheet(BaseModel):
@@ -39,11 +46,71 @@ def _figures(x) -> list:
     return [getattr(x, k) for k in FIGURES]
 
 
-async def build(session: AsyncSession, period: str, actor: int) -> Pack:
+async def credit_sheets(session: AsyncSession, period: str, r: gstr3b.Return3b, cost: bool, add) -> None:
+    """The sheets of Phase 2: GSTR-3B, credit use and the lists behind them."""
+    def heads(x) -> list:
+        return [x.cgst, x.sgst, x.igst]
+    cols = [(f"{who} {k}", "money") for who in ("Calculated", "Portal", "Filed") for k in ("taxable", "CGST", "SGST", "IGST")]
+    add("GSTR-3B", [("Table", "text"), *cols], [
+        [r.heading, *[None] * 12],
+        *([x.title, *(v for f in (x.calculated, x.portal, x.filed) for v in (_figures(f) if f is not None else [None] * 4))] for x in r.lines),
+        *([f"3.2 Consumers in {x.place_of_supply}", *_figures(x), *[None] * 8] for x in r.other_states),
+        *([f"To look at: {x.text} ({x.count or 0})", x.value, None, None, None, *[None] * 8] for x in r.missing if x.count)])
+    use = r.filed.use if r.filed else r.use
+    state = "filed" if r.filed else "proposed"
+    add("Credit use", [("Item", "text"), *_THREE, ("Total", "money"), ("Note", "text")], [
+        *([f"{x.name}: opening", *heads(x.opening), x.opening.tax.total, "" if x.known else "NOT ENTERED"] for x in r.ledgers),
+        ["Credit that can be used", *heads(r.available), r.available.tax.total, ""],
+        ["Tax that credit may pay", *heads(r.due), r.due.tax.total, ""],
+        *([f"Paid with {credit_use.NAMES[k]} credit", *(getattr(use, f"{k}_{h}", None) for h in HEADS),
+           sum((getattr(use, w) for w, ends in credit_use.WAYS.items() if ends[0] == k), Decimal("0")), state] for k in ("igst", "cgst", "sgst")),
+        ["Tax paid in cash, reverse charge included", *gstr3b.cash_tax(r), gstr3b.cash_tax(r).total, state],
+        *([f"{x.name}: closing", *heads(x.closing), x.closing.tax.total, "calculated"] for x in r.ledgers)])
+    add("GST payments", [("Paid on", "date"), ("Challan", "text"), ("Mode", "text"), *_THREE, ("Interest", "money"), ("Late fee", "money"),
+                         ("Total", "money"), ("Status", "text")],
+        ([x.paid_on, x.reference, x.mode, *heads(x), x.interest, x.late_fee, x.total, x.status]
+         for x in await portal.payments(session, portal.P.period == period)))
+    add("GSTR-3B open points", [("Title", "text"), ("Details", "text"), ("Amount", "money"), ("State", "text"), ("Note", "text")],
+        ([x.title, x.text, x.amount, "OPEN" if gstr3b.is_open(x) else "Explained", x.note] for x in r.points))
+
+    every = await views.register(session, views.Filter())
+    # The month's own entries, and every older one that still waits or moved in this return.
+    moved = {x.document_id for x in (r.credit.rows if r.credit else []) if x.document_id}
+    add("Input credit register", [
+        ("Record", "text"), ("Entry date", "date"), ("Supplier", "text"), ("GSTIN", "text"), ("Invoice", "text"), ("Invoice date", "date"),
+        ("Taxable", "money"), ("GST", "money"), ("Pending", "money"), ("Confirmed", "money"), ("Claimed", "money"), ("Blocked", "money"),
+        ("Given back for now", "money"), ("Given back for good", "money"), ("Credit notes", "money"), ("GSTR-2B", "text"),
+        ("Waiting for", "text"), ("Time limit", "date")],
+        ([x.ref, x.entry_date, x.supplier_name, x.supplier_gstin, x.doc_no, x.doc_date, x.taxable, x.tax, x.pending, x.eligible, x.claimed,
+          x.blocked, x.temporary, x.permanent, x.reduced, x.match_result, x.waiting_for, x.claim_limit]
+         for x in every if x.period == period or x.id in moved or x.period < period and (x.pending or x.eligible)))
+    found = await views.compare(session, period)
+    add("GSTR-2B reconciliation", [("Result", "text"), ("Supplier", "text"), ("GSTIN", "text"), ("Invoice", "text"), ("Invoice date", "date"),
+                                   ("Our record", "text"), ("GST in GSTR-2B", "money"), ("Our GST", "money"), ("Difference", "money"),
+                                   ("Decision", "text"), ("Reason", "text")],
+        ([x.result, x.supplier_name, x.supplier_gstin, x.doc_no, x.doc_date, x.ref, x.line.tax if x.line else None, x.our_tax, x.difference,
+          x.decision, x.reason] for x in found.rows))
+    add("180 days", [("Record", "text"), ("Supplier", "text"), ("Invoice", "text"), ("Last day", "date"), ("Invoice total", "money"),
+                     ("Unpaid", "money"), ("GST at risk", "money"), ("Given back", "money"), ("State", "text")],
+        ([x.ref, x.supplier_name, x.doc_no, x.last_day, x.invoice, x.unpaid, x.at_risk, x.reversed, x.state]
+         for x in await unpaid_views.listing(session)))
+    rows = r.credit.rows if r.credit else []
+
+    def lines(keep) -> list:
+        return [[gstr3b.TITLES[x.table], x.text, x.ref, x.supplier_name, x.doc_no, *heads(x), x.tax.total] for x in rows if keep(x)]
+    listed = [("Table", "text"), ("Why", "text"), ("Record", "text"), ("Supplier", "text"), ("Invoice", "text"), *_THREE, ("GST", "money")]
+    add("Reversals and reclaims", listed, lines(lambda x: x.kind in ("temporary", "reclaimed", "restored", "lost", "from_hold", "held", "note", "note_by_hand")))
+    add("Blocked GST", listed + ([("GST in cost", "money")] if cost else []),
+        [x + ([x[-1]] if cost else []) for x in lines(lambda x: x.table in ("4B1", "4D2"))])
+    add("Reverse charge", [("Record", "text"), ("Supplier", "text"), ("Value", "money"), *_THREE, ("GST", "money")],
+        ([x.ref, x.supplier_name, x.taxable, *heads(x), x.tax.total] for x in (r.credit.liabilities if r.credit else [])))
+
+
+async def build(session: AsyncSession, period: str, user: User) -> Pack:
     d = await months.detail(session, period)
     m = await returns.month(session, period)
     one = await returns.gstr1(session, m)
-    three = await months.paper_3b(session, m)
+    three = await gstr3b.work(session, period)
     rows = [r for r in await document_views.rows_out(session, m.documents) if r.status != SUPERSEDED]
     vouchers = await document_views.rows_out(session, list((await session.execute(select(GstDocument).where(
         GstDocument.doc_type == PV, GstDocument.status != SUPERSEDED, GstDocument.document_date >= first_day(period),
@@ -101,13 +168,7 @@ async def build(session: AsyncSession, period: str, actor: int) -> Pack:
     add("Documents issued", [("Series", "text"), ("Nature (to check)", "text"), ("First", "text"), ("Last", "text"), ("Total", "int"),
                              ("Cancelled", "int"), ("Net", "int")],
         ([r.doc_type, r.nature, r.first_no, r.last_no, r.total, r.cancelled, r.net] for r in one.series))
-    add("GSTR-3B provisional", [("Item", "text"), ("Count", "int"), ("Value", "money"), ("GST", "money"), ("CGST", "money"),
-                                ("SGST", "money"), ("IGST", "money")], [
-        [three.heading, None, None, None, None, None, None],
-        *([label, None, x.taxable, x.tax, x.cgst, x.sgst, x.igst] for label, x in (
-            ("3.1(a) Sales", three.outward), ("3.1(d) Reverse charge", three.inward_reverse))),
-        *([f"3.2 Consumers in {r.place_of_supply}", None, r.taxable, r.tax, None, None, r.igst] for r in three.other_states),
-        *([f"Not settled: {x.text}", x.count, x.value, x.tax, None, None, None] for x in three.missing)])
+    await credit_sheets(session, period, three, sales.can_view_cost(user), add)
     add("Reconciliation", [("Check", "int"), ("Title", "text"), ("Rule", "text"), ("Result", "text"), ("Left", "money"),
                            ("Right", "money"), ("Details", "text")],
         ([c.no, c.title, c.rule, {"agrees": "Agrees", "differs": "DIFFERS", "waiting": "Not filed yet"}[c.state], c.left, c.right,
@@ -126,7 +187,7 @@ async def build(session: AsyncSession, period: str, actor: int) -> Pack:
                                ("Answered", "text"), ("Answer", "text"), ("Given by", "text"), ("Given on", "date")],
         ([p.no, p.title, p.question, p.done, p.needed_for, "yes" if p.answered else "NOT CONFIRMED", p.note, p.given_by, p.given_on]
          for p in await months.points(session)))
-    await record_audit(session, actor_user_id=actor, action="export", entity_type="gst_pack", entity_id=None,
+    await record_audit(session, actor_user_id=user.id, action="export", entity_type="gst_pack", entity_id=None,
                        after={"period": period, "status": d.status})
     await session.commit()
     # Numbers go out as text of exact decimals, never as floats.

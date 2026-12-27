@@ -61,12 +61,33 @@ async def file(client, h, period, form="GSTR1", portal=None, day=None, status=20
     m = await month(client, h, period)
     if portal is None:
         portal = of((await paper(client, h, period))["total"])
+    if form == "GSTR3B":                       # the other tables as the ERP shows them; the test says what differs
+        r = await client.get(f"/api/gst/months/{period}/gstr3b", headers=h, params={"filed_on": str(day)} if day else {})
+        assert r.status_code == 200, r.text
+        kw = {"tables": tables_of(r.json(), portal), "reason": "Filed on the portal by the accountant", **kw}
     from app.common.dates import business_today
     r = await client.post(f"/api/gst/months/{period}/filings", headers=h, json={
         "form": form, "arn": f"AA36{abs(hash((period, form))) % 10**10:010d}", "filed_on": str(day or business_today()),
         "portal": portal, "version": m["version"], **kw})
     assert r.status_code == status, r.text
     return r.json()
+
+
+def tables_of(b3, sales=None) -> dict:
+    """The form of a GSTR-3B filled with the ERP's figures. ``sales``: 3.1(a) as filed, when it is something else."""
+    from app.modules.gst import credit_use
+    from app.modules.itc.amounts import Tax
+
+    def heads(d) -> dict:
+        return {k: d[k] for k in ("cgst", "sgst", "igst")}
+    by = {x["table"]: x["calculated"] for x in b3["lines"]}
+    use = b3["use"]
+    if sales is not None and heads(sales) != heads(by["3.1a"]):
+        due = Tax(*(max(D(sales[k]), D(0)) + D(b3["added"][k]) for k in ("cgst", "sgst", "igst")))
+        use = credit_use.propose(Tax(*(D(b3["available"][k]) for k in ("cgst", "sgst", "igst"))), due).model_dump(mode="json")
+    return {"reverse": of(by["3.1d"]), **{k: heads(by[t]) for k, t in (("a3", "4A3"), ("a5", "4A5"), ("b1", "4B1"), ("b2", "4B2"),
+            ("d1", "4D1"), ("d2", "4D2"), ("interest", "5.1i"), ("late_fee", "5.1f"))}, "use": use,
+            "seen_net": heads(by["4C"])}
 
 
 async def review(client, h, period, status=200):
@@ -277,7 +298,7 @@ async def test_each_document_has_one_table(client, h, clock):
     assert [(r["place_of_supply"], r["supply"], r["taxable"], r["igst"]) for r in p["consumers"]] == [
         ("36-Telangana", "intra", "3600.00", "0.00"), ("27-Maharashtra", "inter", "7000.00", "210.00")]
     b3 = await paper(client, h, p0, "gstr3b")
-    assert b3["heading"] == "Provisional working paper: not a return-ready liability"
+    assert b3["heading"] == "Provisional: not ready to file"
     assert of(b3["outward"]) == of(p["total"]) and [(r["place_of_supply"], r["taxable"]) for r in b3["other_states"]] == [
         ("27-Maharashtra", "132000.00")]
     assert {(x["business"], x["taxable"]) for x in p["hsn"]} == {(True, "5000.00"), (False, "135600.00")}
@@ -646,7 +667,8 @@ async def test_the_accountant_reads_and_exports_and_changes_nothing(client, h, c
     assert r.status_code == 200, r.text
     pack = r.json()
     names = [x["name"] for x in pack["sheets"]]
-    assert {"Sales", "Credit Notes", "Purchases", "GSTR-1 tables", "GSTR-3B provisional", "Reconciliation", "Open points",
+    assert {"Sales", "Credit Notes", "Purchases", "GSTR-1 tables", "GSTR-3B", "Credit use", "GST payments", "GSTR-3B open points",
+            "Input credit register", "GSTR-2B reconciliation", "180 days", "Reversals and reclaims", "Blocked GST", "Reverse charge", "Reconciliation", "Open points",
             "For the accountant"} <= set(names) and all(len(n) <= 31 for n in names)
     assert all(len(row) == len(x["columns"]) for x in pack["sheets"] for row in x["rows"])
     assert mobile not in r.text and "purchase_value" not in r.text and "markup" not in r.text

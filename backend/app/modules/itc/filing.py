@@ -51,11 +51,16 @@ async def _notes_in_2b(session: AsyncSession, note_ids: set[int], period: str) -
                Gstr2bImport.status == "current", Gstr2bImport.period == period))).scalars())
 
 
+async def manual_note_table(session: AsyncSession) -> str | None:
+    """The table the accountant confirmed for a note reversed by hand; None = not confirmed."""
+    return TABLES.get(await options.value_on(session, NOTE_TABLE, business_today()) or "")
+
+
 async def note_tables(session: AsyncSession, plans: list[tuple[ItcEntry, ItcDocument]], period: str) -> dict[int, str | None]:
     """{planned credit note reversal: its table, or None while the accountant has not confirmed it}."""
     mine = [e for e, _ in plans if e.to_state == REDUCED and e.cause == NOTE]
     shown = await _notes_in_2b(session, {e.credit_note_id for e in mine}, period)
-    by_hand = TABLES.get(await options.value_on(session, NOTE_TABLE, business_today()) or "")
+    by_hand = await manual_note_table(session)
     return {e.id: IN_2B if e.credit_note_id in shown else by_hand for e in mine}
 
 
@@ -122,7 +127,7 @@ async def before_filing(session: AsyncSession, period: str, filed_on: dt.date) -
 async def review_interest(session: AsyncSession, entry_id: int, filed_on: dt.date, expected: Decimal, actor: int) -> None:
     """A person has checked the interest of one reversal for the day the return is filed."""
     e = await session.get(ItcEntry, entry_id)
-    if e is None or not interest.needs_interest(e):
+    if e is None or not (interest.needs_interest(e) or interest.may_owe(e)):
         raise NotFoundError("This reversal carries no interest.")
     await engine.lock_unfiled(session, e.period)
     await engine.lock(session, [e.document_id])
@@ -130,12 +135,16 @@ async def review_interest(session: AsyncSession, entry_id: int, filed_on: dt.dat
     if e.status != PLANNED:
         raise ConflictError("This reversal is not open any more. Load the page again.")
     x = (await interest.of_entries(session, [e.id], {e.period: filed_on}))[e.id]
-    if x.chosen is None:
+    if not interest.needs_interest(e):
+        # Another reason than the 180 days: the person chooses which result applies. "None" is a note on the open point.
+        if expected not in [r.interest for r in (x.a, x.b) if r.interest is not None]:
+            raise ConflictError(f"Choose one of the two results for {filed_on:%d-%m-%Y}. Load the page again. Nothing was saved.")
+    elif x.chosen is None:
         raise ConflictError("The GST consultant has not confirmed the interest method yet. The Admin enters it in Settings → GST → "
                             "Options. Until then both results are only for comparison.")
-    if x.chosen.interest is None:
+    elif x.chosen.interest is None:
         raise ConflictError(f"The interest is not known. {x.chosen.problem}")
-    if x.chosen.interest != expected:
+    elif x.chosen.interest != expected:
         raise ConflictError(f"The interest for {filed_on:%d-%m-%Y} is now {x.chosen.interest:,.2f}. Load the page again. Nothing was saved.")
     before, e.interest = e.interest, expected
     await session.flush()

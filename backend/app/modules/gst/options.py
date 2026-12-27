@@ -13,12 +13,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit.service import record_audit
 from app.common.dates import business_today
-from app.core.exceptions import ConflictError, ValidationError
+from app.core.exceptions import ConflictError, NotFoundError, ValidationError
 from app.modules.gst import service
 from app.modules.gst.document_models import (
     CASH_LIMIT,
     INTEREST_METHOD,
     JOB_WORK,
+    LATE_FEE_CAP,
+    LATE_FEE_DAY,
+    LATE_FEE_NIL_DAY,
+    LATE_INTEREST,
     METAL_INVOICE_HSN,
     MATCH_TOLERANCE,
     METAL_TWO_SUPPLY,
@@ -54,6 +58,22 @@ async def register_start(session: AsyncSession) -> dt.date | None:
     """The approved first day of the GST register, also when it is still to come."""
     return (await session.execute(select(GstOption.valid_from).where(
         GstOption.option_key == REGISTER, GstOption.value == ON).order_by(GstOption.valid_from).limit(1))).scalar_one_or_none()
+
+
+async def register_months(session: AsyncSession, today: dt.date | None = None) -> list[str]:
+    """Every month from the register's start to today, oldest first; none before the start."""
+    today = today or business_today()
+    start = await register_start(session)
+    out = []
+    while start is not None and start <= today:
+        out.append(f"{start:%Y-%m}")
+        start = (start.replace(day=1) + dt.timedelta(days=32)).replace(day=1)
+    return out
+
+
+async def check_month(session: AsyncSession, period: str) -> None:
+    if period not in await register_months(session):
+        raise NotFoundError("This month is not in the GST register.")
 
 
 async def register_active(session: AsyncSession, day: dt.date) -> bool:
@@ -104,7 +124,15 @@ async def _check(session: AsyncSession, key: str, value: str, start: dt.date) ->
         if value not in ("4a5", "4b1", "4b2"):
             _refuse("value", "Choose table 4(A)(5), 4(B)(1) or 4(B)(2), as the accountant confirmed.")
         return value
-    if key == REVERSAL_INTEREST:
+    if key in (LATE_FEE_DAY, LATE_FEE_NIL_DAY, LATE_FEE_CAP):
+        try:
+            amount = Decimal(value)
+        except InvalidOperation:
+            amount = Decimal("-1")
+        if not amount.is_finite() or not 0 <= amount <= 100000 or amount != amount.quantize(Decimal("0.01")):
+            _refuse("value", "Enter the amount in rupees, central and state fee together.")
+        return f"{amount:f}"
+    if key in (REVERSAL_INTEREST, LATE_INTEREST):
         try:
             percent = Decimal(value)
         except InvalidOperation:

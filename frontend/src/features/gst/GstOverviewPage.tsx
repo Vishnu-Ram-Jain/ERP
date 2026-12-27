@@ -1,14 +1,16 @@
-/** GST → Overview: the running month and the last one, with their status, sales GST, open points and filing dates. */
+/** GST → Overview: the cards of the input credit and the return, then the running month and the last one, with their status, sales GST, open points and filing dates. */
 import { Link } from "react-router-dom";
 import { Alert, Card, Col, Descriptions, Row, Space, Spin, Tag } from "antd";
 import { useAuth } from "@/core/auth";
 import { PageActions, ReportCard } from "@/features/reports/reportKit";
+import { GstCards } from "./GstCards";
 import { day, money, NotStarted, StatusTag } from "./gstKit";
 import { FORM_NAME, monthName, taxOf } from "./returnRules";
-import { MENU, type MonthDetail, useGstOverview } from "./returnsApi";
+import { MENU, type MonthDetail, useGstMonths, useGstOverview } from "./returnsApi";
 
 export function GstOverviewPage() {
   const { data, isLoading, error } = useGstOverview();
+  const { data: all } = useGstMonths();
   const { can } = useAuth();
   const waiting = data?.starts_on && data.starts_on > data.today;
   return (
@@ -16,6 +18,7 @@ export function GstOverviewPage() {
       {isLoading ? <Spin /> : !data ? null : waiting ? <Alert type="info" showIcon message={`The GST register starts on ${day(data.starts_on)}`} />
         : !data.months.length ? <NotStarted /> : <>
           <Space className="no-print" style={{ marginBottom: 12 }}><PageActions queryKey={MENU} /></Space>
+          <GstCards months={(all ?? []).map((m) => m.period)} />
           <Row gutter={[16, 16]}>{data.months.map((m) => <Col xs={24} lg={12} key={m.period}><MonthCard m={m} running={m.status === "open"} /></Col>)}</Row>
         </>}
     </ReportCard>

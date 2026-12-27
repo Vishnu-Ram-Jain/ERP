@@ -7,10 +7,13 @@ from sqlalchemy import func, select
 
 from app.modules.inventory.models import Product
 from app.modules.itc.models import AT_PIECE, AT_SOLD, GstCostEntry
+from app.modules.metal_stock.models import ShopMetalStock
 from app.modules.sales.models import SaleItem
 from tests.gst_credit import CREDIT, D, act, credit_of, expense, gst_bill, states, supplier
-from tests.gst_register import bill, filing_clock  # noqa: F401
+from tests.gst_register import bill, filing_clock, option  # noqa: F401
 from tests.test_dealer_ledger import _balance
+from tests.test_dealer_transactions import _save, opening
+from tests.test_gst_dealer_silver import dealer_of, grams, invoice
 from tests.test_gst_gifts import back, give
 from tests.test_gst_sale_documents import ADDRESS, edited
 from tests.test_inventory_edit import _user
@@ -312,6 +315,25 @@ async def test_pieces_bought_for_an_order(client, h, clock):  # noqa: F811
     r = await client.post("/api/orders/tag", headers={**h, "Idempotency-Key": f"order-cost-{a}"}, json=b)
     assert r.status_code in (200, 201), r.text
     assert await carried([r.json()["created"][0]["id"]]) == ["114.00"]
+
+
+async def test_silver_received_whose_gst_is_never_claimed(client, h, clock):  # noqa: F811
+    """Example 11: the dealer owes 97,850 and gives 500 g with an invoice of 95,000 + 2,850. The 2,850 becomes GST not recoverable;
+    the balance and the grams of Shop Metal Stock do not move again."""
+    async def stands():
+        return await _balance(client, h, did), await _db(lambda s: s.scalar(select(ShopMetalStock.balance)))
+    await option("metal_two_supply", "on", clock.first)
+    await option("metal_invoice_hsn", "7106", clock.first)
+    did = await dealer_of(client, h, debit_value="97850")
+    (value, *_), grams_before = await stands()
+    t = await _save(client, h, did, [opening(value_by_metal=95000)], supplier_gst=invoice(95000, 2850), direction="receive", rate=190,
+                    **grams(500))
+    before = await stands()
+    assert (value, before[0][0], before[1] - grams_before) == ("-97850.00", "0.00", 500)
+    d = (await client.get(f"{CREDIT}/of/silver/{t['id']}", headers=h)).json()
+    await act(client, h, d, "block", **LAW)
+    assert await places(d["row"]["id"]) == {"metal": "2850.00"} and await stands() == before
+    assert (await pl(client, h, clock))["gst_not_recoverable"] == "2850.00"
 
 
 # ------------------------------------------------------------------ the whole month of section 7

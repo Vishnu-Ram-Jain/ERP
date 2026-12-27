@@ -125,7 +125,7 @@ function PositionFields({ required }: { required: boolean }) {
 }
 const NOTE_RULES = [{ required: true, whitespace: true, min: 5, message: "At least 5 characters" }];
 
-function NoteForm({ period, points, onClose }: { period: string; points: OpenPoint[]; onClose: (done: boolean) => void }) {
+export function NoteForm({ period, points, onClose }: { period: string; points: OpenPoint[]; onClose: (done: boolean) => void }) {
   const { message } = App.useApp();
   const add = useAddNotes();
   const [form] = Form.useForm();

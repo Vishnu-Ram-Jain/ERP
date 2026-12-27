@@ -25,6 +25,8 @@ record (one row per payment, nothing derived):
   entered now) on the day it was entered, marked "entered later"; a corrected receipt is marked
   "corrected". Imported history from the old system and voided receipts are never listed. A refund
   of a disbursement (the exception, Batch B) is money out on the day it was paid.
+* GST paid to the government (GST Phase 2): active challans, by the day they were paid (money out). Using a balance that is
+  already on the portal is no movement of money and is never listed.
 
 Each source is shown only to a user who may read that module (``SOURCES``); a user sees neither
 the rows nor the totals of a source they cannot read. Cancelled or superseded records count
@@ -48,6 +50,8 @@ from app.modules.dealer_transactions.models import DealerTransaction, DealerTran
 from app.modules.dealers.models import Dealer
 from app.modules.expenses.models import ACTIVE as EXP_ACTIVE
 from app.modules.expenses.models import Expense, ExpensePayment
+from app.modules.gst.portal_models import ACTIVE as GST_ACTIVE
+from app.modules.gst.portal_models import GstPayment
 from app.modules.orders.models import (
     ACQ_ACTIVE, K_ADVANCE, REPAIR, ProductOrder, ProductOrderAcquisition, ProductOrderAcquisitionPayment, ProductOrderEvent,
     ProductOrderPayment,
@@ -76,6 +80,7 @@ EXPENSE = "expense"
 ORDER = "order"
 ORDER_COST = "order_cost"
 SCHEME = "scheme"
+GST = "gst"
 # source -> (label, the permission that shows it)
 SOURCES = {
     SALE: ("Sales", "sale:read"),
@@ -85,6 +90,7 @@ SOURCES = {
     ORDER: ("Order advances", "order:read"),
     ORDER_COST: ("Order acquisitions", "sale:view_cost"),
     SCHEME: ("Savings Scheme", "scheme:read"),
+    GST: ("GST paid", "gst:read"),
 }
 
 NOTES = [
@@ -99,6 +105,8 @@ NOTES = [
     "Order advances are money received for a Product Order, not sales; the delivery bill shows only what was paid at "
     "delivery. Order acquisitions are what was paid for pieces bought directly for an order; they are neither expenses "
     "nor purchases, and are listed once, against the Order ID.",
+    "GST paid is a payment to the government (challan), not an expense. Only its interest and late fee are a cost, in Profit "
+    "& Loss when the return is filed.",
     "This is not a cash book: there is no opening cash or bank balance, so no closing cash-on-hand or bank balance "
     "is shown. The Cash filter shows the cash movement only.",
 ]
@@ -230,7 +238,18 @@ def _scheme_refund_rows(p: Period):
         .where(E.kind == SCH_REFUND, E.entry_date >= p.date_from, E.entry_date <= p.date_to))
 
 
-_BUILDERS = {SCHEME: _scheme_rows, ORDER: _order_rows, ORDER_COST: _order_cost_rows, SALE: _sale_rows, DEALER_TXN: _dealer_rows, PURCHASE: _purchase_rows, EXPENSE: _expense_rows}
+def _gst_rows(p: Period):
+    G = GstPayment
+    return (select(
+        G.paid_on.label("day"), literal(GST).label("source"), literal("GST paid").label("txn_type"), G.reference.label("doc_no"),
+        G.id.label("doc_id"), (literal("Government, GST for ") + func.substr(G.period, 6, 2) + "-" + func.substr(G.period, 1, 4)).label("party"), G.mode.label("mode"),
+        G.reference.label("reference"), literal(0).label("money_in"),
+        (G.cgst + G.sgst + G.igst + G.interest + G.late_fee).label("money_out"), G.created_by.label("user_id"), G.status.label("status"),
+        G.created_at.label("created_at"), (literal("g") + cast(G.id, String)).label("key"))
+        .where(G.status == GST_ACTIVE, G.paid_on >= p.date_from, G.paid_on <= p.date_to))
+
+
+_BUILDERS = {GST: _gst_rows, SCHEME: _scheme_rows, ORDER: _order_rows, ORDER_COST: _order_cost_rows, SALE: _sale_rows, DEALER_TXN: _dealer_rows, PURCHASE: _purchase_rows, EXPENSE: _expense_rows}
 
 
 def _union(p: Period, sources: list[str]):

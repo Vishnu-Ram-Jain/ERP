@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.audit.service import record_audit
 from app.common.dates import business_today
 from app.core.exceptions import ConflictError, NotFoundError, ValidationError
-from app.modules.gst import months, periods
+from app.modules.gst import options, periods
 from app.modules.gst import service as gst
 from app.modules.gst.returns import first_day, next_month
 from app.modules.itc import cost, engine, matching, payments, unpaid
@@ -231,7 +231,7 @@ async def _begin(session: AsyncSession, document_id: int, period: str | None, ac
     # Without a choice: the claim's own month, or the one of a later step that is not filed yet.
     steps = [e.period for e in (await engine.entries_of(session, [d.id]))[d.id] if e.status == PLANNED and e.to_state == TEMPORARY]
     month = period or await engine.open_month(session, max([claim_month(f), *steps]))
-    await months.check_month(session, month)
+    await options.check_month(session, month)
     await cost.lock_goods(session, d)
     await engine.lock_unfiled(session, month)
     ids = {d.id}

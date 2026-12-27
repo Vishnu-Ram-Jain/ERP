@@ -8,7 +8,7 @@ import pytest
 from app.modules.itc import interest
 from app.modules.itc.amounts import Tax
 from tests.gst_credit import D, act, confirm, content, half, line, states, supplier, upload
-from tests.gst_register import filing_clock, option  # noqa: F401
+from tests.gst_register import filing_clock, option, this_century  # noqa: F401
 from tests.test_dealer_ledger import _balance
 from tests.test_dealer_transactions import URL as TXN
 from tests.test_dealer_transactions import _save, cash, metal, opening, purchase
@@ -355,7 +355,7 @@ async def test_method_b_reads_the_credit_ledger(client, h, clock):  # noqa: F811
 
 
 # ------------------------------------------------------------------ suppliers who did not file; earlier purchases
-async def test_the_yearly_list_of_suppliers(client, h, clock):  # noqa: F811
+async def test_the_yearly_list_of_suppliers(client, h, this_century, clock):  # noqa: F811
     _, _, i = await bought(client, h, clock, "S-1")
     await file_month(client, h, clock, 0)
     y = clock.month(0).year

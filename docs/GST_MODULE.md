@@ -270,3 +270,43 @@ date, and no earlier purchase, expense or return gets a credit record.
 - **Markup** = line value − (Purchase Value + GST in cost). Seen only with `sale:view_cost`.
 - **Expenses** in the Profit & Loss leave out GST that can still be claimed. The Day Book and the Expense Report show the full payment.
 - Not in stock reports: the stock value stays the Purchase Value. Shop Metal Stock keeps grams only.
+
+### 7.5 Batch 4: the complete GSTR-3B, the cards, the accountant pack (migration `c8d2f5a1e7b4`)
+
+| Part | Where |
+|---|---|
+| Table 4 from the credit register, and why it differs from the GSTR-2B | `itc/table4.py` |
+| How credit pays the tax; interest and late fee of a late return | `gst/credit_use.py` |
+| The return: calculated, portal, filed; its open points; the recording | `gst/gstr3b.py`, `gst/months.py` |
+| Balances of the portal (four statements, opening and closing) and GST payments | `gst/portal.py`, tables `gst_portal_balances`, `gst_payments` |
+| Cards of the Overview; ten more sheets in the accountant pack | `gst/dashboard.py`, `gst/pack.py` |
+| Screens | `features/gst/{Gstr3bTab,Filing3bForm,GstCards}.tsx`, rules in `gstr3bRules.ts` |
+
+- **Three figures side by side** for each table and each tax: calculated, portal, filed. A difference stays visible after the filing.
+- **Ready to file** only when nothing "Must be put right" is left and every "To explain" has a note. It is recorded all the same with
+  a reason, except for the confirmations that nobody can skip (7.1 no. 3): undecided 180-day cases, the interest method, the
+  table of a note reversed by hand.
+- **Table 4.** 4(A) shows the credit of the GSTR-2B in full. What can never be claimed goes out in 4(B)(1), what only waits in
+  4(B)(2), and comes back in 4(A)(5) and 4(D)(1). Credit the portal calls time-barred or not available is in 4(D)(2) only.
+- **Credit pays** IGST first with IGST credit, then with the shop's CGST and SGST credit for their own tax. CGST never pays SGST. Reverse charge,
+  interest and late fee are always paid in cash. Of all allowed ways the program proposes the one that needs the least cash.
+- **Late filing.** Interest = tax not already in the cash ledger × rate × days late ÷ 365; the rate and the fees are options with a date.
+  Without them the ERP says "not known" and the portal's figure is typed.
+- **Opening balances** are copied from the portal and are never new credit or a payment. A balance is changed by a new version with a reason.
+- **GST payments** are money that left the shop: once in the Day Book as "GST paid", never an expense, never on a dealer's
+  balance. Interest and late fee come into the Profit & Loss from the recorded return, on the day it was filed, also when an older
+  cash balance paid them.
+- **Recording** stops when the credit changed since the form was opened. A recorded return never changes; a mistake goes into a later
+  month. Returns recorded before this batch keep their sales part only.
+- **Accountant**: reads everything here, enters nothing.
+
+### 7.6 Still open before the release
+
+| Open | Who |
+|---|---|
+| Interest on credit given back: method A or B | GST consultant |
+| GSTR-3B table for a dealer's credit note reversed by hand | accountant |
+| The GSTR-2B reader proved with a sanitised real portal file | shop, accountant |
+| Codes, rates and dates of each reverse charge case; late-filing rate and fees | shop, accountant |
+| Rules 36, 37 and 37A were read in official summaries, not in the full official text | accountant to confirm |
+| The start date, and the release to `master` and the shop database | owner, separate approval |

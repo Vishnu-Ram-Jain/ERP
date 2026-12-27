@@ -50,6 +50,7 @@ from app.modules.gst.return_models import (
     C_REPORTED,
     GSTR1,
     GSTR1A,
+    GSTR3B,
     OUTWARD,
     POSITION,
     R_GSTR1A,
@@ -75,6 +76,7 @@ _ZERO = Decimal("0")
 PAISA = Decimal("0.05")
 AGREES, DIFFERS, WAITING = "agrees", "differs", "waiting"
 BLOCKING, STATUTORY, INFORMATION = "blocking", "statutory", "information"
+TO_EXPLAIN = "to_explain"                      # only in the GSTR-3B: a difference that a written explanation settles
 D, S, T, G = GstDocument, Sale, DealerTransaction, DealerTransactionGst
 _SIGN = case((D.doc_type == CN, -1), else_=1)
 
@@ -603,7 +605,7 @@ async def exceptions(session: AsyncSession, m: Month, found: list[Check] | None 
                 open_id=r.id)
     out += await _self_invoices(session, m)
     out += await _carried(session, since, p)
-    return await _with_notes(session, out)
+    return await with_notes(session, out)
 
 
 async def _self_invoices(session: AsyncSession, m: Month) -> list[ExceptionRow]:
@@ -629,11 +631,13 @@ async def _carried(session: AsyncSession, since: str, period: str) -> list[Excep
             GstPeriod.period >= since, GstPeriod.period < period).order_by(GstPeriod.period, GstPeriodFiling.id))).scalars():
         for e in f.open_exceptions:
             row = ExceptionRow.model_validate(e)
-            out[row.key] = row.model_copy(update={"type": STATUTORY, "carried": True, "state": "open", "note": ""})
+            # What a GSTR-3B was filed with stays visible, but does not hold up the sales of later months.
+            out[row.key] = row.model_copy(update={"type": INFORMATION if f.form == GSTR3B else STATUTORY, "carried": True,
+                                                  "state": "open", "note": ""})
     return list(out.values())
 
 
-async def _with_notes(session: AsyncSession, rows: list[ExceptionRow]) -> list[ExceptionRow]:
+async def with_notes(session: AsyncSession, rows: list[ExceptionRow]) -> list[ExceptionRow]:
     """The last note on each point. A changed amount opens it again; a carried point that was settled is dropped."""
     N = GstExceptionNote
     notes = {}
@@ -648,5 +652,5 @@ async def _with_notes(session: AsyncSession, rows: list[ExceptionRow]) -> list[E
             r = r.model_copy(update={"state": n.state, "note": n.note, "given_by": n.given_by, "given_on": n.given_on,
                                      "reference": n.reference})
         out.append(r)
-    order = {BLOCKING: 0, STATUTORY: 1, INFORMATION: 2}
+    order = {BLOCKING: 0, STATUTORY: 1, TO_EXPLAIN: 1, INFORMATION: 2}
     return sorted(out, key=lambda r: (order[r.type], r.carried, r.code, r.entity_id or 0))

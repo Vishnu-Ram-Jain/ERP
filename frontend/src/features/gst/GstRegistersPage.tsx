@@ -36,7 +36,7 @@ export function GstRegistersPage() {
         items={[
           ...["sales", "credit", "debit", "metal"].map((k) => ({ key: k, label: KINDS[k].label, children: documents(k) })),
           { key: "purchases", label: "Purchases", children: <Purchases key={p} period={p} /> },
-          { key: "input-credit", label: "Input credit", children: <CreditRegister key={p} period={p} /> },
+          { key: "input-credit", label: "Input credit", children: <CreditRegister key={[p, ...["state", "source", "supplier", "place", "result", "claimed_in", "all"].map((k) => sp.get(k))].join("|")} period={p} /> },
           { key: "dealer-notes", label: "Dealer Credit Notes", children: <DealerNotes key={p} period={p} /> },
           { key: "vouchers", label: KINDS.vouchers.label, children: documents("vouchers") },
           { key: "hsn", label: "HSN / SAC", children: <Hsn period={p} /> },

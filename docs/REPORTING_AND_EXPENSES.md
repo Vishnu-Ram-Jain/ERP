@@ -77,7 +77,7 @@ be rebuilt for a past date, open items and stock status cannot).
     their affected items and reasons, **left out of the profit and never costed at 0**, with an incomplete-profit
     warning.
   - Gross profit = Σ (taxable value − Purchase Value − GST in cost) of complete-cost bills; margin = gross profit / their net sales.
-  - Net profit = gross profit − GST not recoverable − active expenses dated in the period (by category) − gifts given − scheme
+  - Net profit = gross profit − GST not recoverable − GST interest and late fee (of returns filed in the period) − active expenses dated in the period (by category) − gifts given − scheme
     costs. Expenses are without the GST that can still be claimed (GST Phase 2, [GST_MODULE.md §7.4](GST_MODULE.md)); a list shows
     every amount of GST in the figures.
   - Exchange (old silver and own products) reduces what the customer pays, not the sales; the silver is stock under
@@ -118,7 +118,7 @@ filters) and Print. Totals always cover every matching row, not the page. Charts
 - **Day Book**: money by the date it moved. In: sale payments, customer collections, exchange payouts returned
   (`paid_back`), Dealer Transaction **Receive** money. Out: customer refunds, exchange excess paid out, Dealer
   Transaction **Pay** money (current version of active transactions), Cash and Carry purchase payments (posted, by
-  transaction date), expense payments (current version of active expenses). Customer Balance, exchange, metal and
+  transaction date), expense payments (current version of active expenses), GST paid to the government (`gst:read`). Customer Balance, exchange, metal and
   credit purchases are not money and are not listed. Filters: source, mode, in / out, search. Totals by mode and by
   source; with mode Cash the net is the **net cash movement** (no opening cash: no cash balance is recorded).
 - **Customer Outstanding**: receivable = Σ amount due of active customer bills; credit = net ledger balance +

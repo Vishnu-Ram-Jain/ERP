@@ -120,9 +120,8 @@ function Interest({ period }: { period: string }) {
   const [filed, setFiled] = useState<Dayjs>(() => dayjs(`${period}-20`).add(1, "month"));
   const { data } = useInterest(filed.format("YYYY-MM-DD"), period);
   if (!data?.length) return null;
-  const none = data.every((r) => r.method == null);
-  async function review(r: InterestRow) {
-    const x = r.method === "a" ? r.method_a : r.method_b;
+  const none = data.some((r) => r.cause === "unpaid_180" && r.method == null);
+  async function review(r: InterestRow, x: InterestResult) {
     try { await post.mutateAsync({ path: `reversal-interest/${r.entry_id}`, body: { filed_on: filed.format("YYYY-MM-DD"), interest: x.interest } }); message.success("Interest reviewed"); }
     catch (e) { message.error(errorMessage(e), 8); }
   }
@@ -132,13 +131,15 @@ function Interest({ period }: { period: string }) {
       {none && <Alert type="warning" showIcon style={{ marginBottom: 12 }} message="The interest method is not confirmed. Both results are only for comparison, and the return waits."
         description="Once the GST consultant has confirmed method A or B, the Admin enters it in Settings → GST → Options." />}
       <Table<InterestRow> size="small" rowKey="entry_id" dataSource={data} pagination={false} scroll={{ x: true }} columns={[
-        { title: "Record", render: (_v, r) => <>{r.ref}<div style={muted}>{r.supplier_name}</div></> }, { title: "Given back", align: "right", render: (_v, r) => <>{money(r.amount.total)}<div style={muted}>on {day(r.given_back_on)}</div></> },
+        { title: "Record", render: (_v, r) => <>{r.ref}<div style={muted}>{r.supplier_name}</div></> },
+        { title: "Why", render: (_v, r) => (r.cause === "unpaid_180" ? "Unpaid after 180 days" : <Tooltip title="Whether interest is due depends on the case. A person chooses the result, or explains in Returns → GSTR-3B why there is none.">Claimed by mistake</Tooltip>) }, { title: "Given back", align: "right", render: (_v, r) => <>{money(r.amount.total)}<div style={muted}>on {day(r.given_back_on)}</div></> },
         { title: <Tooltip title="On the whole amount, from the claim">Method A</Tooltip>, render: (_v, r) => <Working r={r.method_a} chosen={r.method === "a"} /> },
         { title: <Tooltip title="Only on the credit that was really used, from its use. It needs the lines of the Credit Ledger.">Method B</Tooltip>, render: (_v, r) => <Working r={r.method_b} chosen={r.method === "b"} /> },
         { title: "Reviewed", render: (_v, r) => (r.reviewed == null ? <Tag color="orange">Not yet</Tag> : <Tag color="green">{money(r.reviewed)}</Tag>) },
         ...(can("gst:itc") ? [{ title: "", className: "no-print", render: (_v: unknown, r: InterestRow) => {
-          const x = r.method === "a" ? r.method_a : r.method === "b" ? r.method_b : null;
-          return r.planned && x?.interest != null && x.interest !== r.reviewed && <Button size="small" loading={post.isPending} onClick={() => review(r)}>Confirm {money(x.interest)}</Button>;
+          const may = r.cause !== "unpaid_180" ? [r.method_a, r.method_b] : r.method === "a" ? [r.method_a] : r.method === "b" ? [r.method_b] : [];
+          const open = r.planned ? may.filter((x, i) => x.interest != null && x.interest !== r.reviewed && may.findIndex((y) => y.interest === x.interest) === i) : [];
+          return <Space size={4}>{open.map((x) => <Button key={x.interest} size="small" loading={post.isPending} onClick={() => review(r, x)}>Confirm {money(x.interest)}</Button>)}</Space>;
         } }] : []),
       ]} />
     </Card>

@@ -17,7 +17,7 @@ from tests.test_expenses import body as expense_body
 from tests.test_expenses import add, category
 from tests.test_gst_dealer_purchases import dated, silver_code
 from tests.test_gst_dealer_silver import dealer_of
-from tests.test_gst_returns import figures, file
+from tests.test_gst_returns import figures, file, tables_of
 from tests.test_non_tag_piece_rate import _piece_body
 from tests.test_product_orders import get, order, tag_body
 from tests.test_purchase_transaction_type import _create, _ctx, _h, _post, _resubmit, cgst_sgst
@@ -524,13 +524,15 @@ async def test_confirming_races_the_filing_of_the_return(client, h, clock):
     clock.go(1, 20)
     await file(client, h, p, reason="Filed by the accountant")
     m = (await client.get(f"/api/gst/months/{p}", headers=h)).json()
-    filing = {"form": "GSTR3B", "arn": "AA360000000001", "filed_on": str(clock.today), "portal": ZERO, "version": m["version"]}
+    filing = {"form": "GSTR3B", "arn": "AA360000000001", "filed_on": str(clock.today), "portal": ZERO, "version": m["version"],
+              "tables": tables_of((await client.get(f"/api/gst/months/{p}/gstr3b", headers=h)).json()), "reason": "Filed by the accountant"}
     c, f = await asyncio.gather(
         client.post(f"{CREDIT}/{d['row']['id']}/confirm", headers=h, json={"amount": {"cgst": "90", "sgst": "90"}, "period": p}),
         client.post(f"/api/gst/months/{p}/filings", headers=h, json=filing))
-    assert f.status_code == 201 and c.status_code in (200, 409), (c.text, f.text)
+    # Confirmed first: the figures typed for the return are out of date, so nothing is recorded.
+    assert {c.status_code, f.status_code} in ({200, 409}, {409, 201}), (c.text, f.text)
     d = await credit_of(client, h, e)
-    assert d["filed"]["claimed"]["total"] == ("180.00" if c.status_code == 200 else "0.00")
+    assert d["filed"]["claimed"]["total"] == "0.00" and states(d) == {"eligible" if c.status_code == 200 else "pending": "180.00"}
     assert states(d) == ({"claimed": "180.00"} if c.status_code == 200 else {"pending": "180.00"})
 
 

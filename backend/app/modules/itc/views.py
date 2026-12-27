@@ -2,6 +2,7 @@
 import datetime as dt
 from dataclasses import dataclass
 from decimal import Decimal
+from typing import Literal
 
 from pydantic import BaseModel
 from sqlalchemy import select
@@ -30,6 +31,7 @@ from app.modules.itc.models import (
     PENDING,
     PERMANENT,
     PLANNED,
+    POSTED,
     PROBABLE,
     REDUCED,
     REJECTED,
@@ -47,6 +49,8 @@ from app.modules.itc.models import (
 _ZERO = Decimal("0")
 AMOUNTS = ("tax", "pending", "eligible", "claimed", "blocked", "temporary", "permanent", "reduced")
 READY, WAITING, DONE, NEEDS = "ready", "waiting", "done", "decide"
+NO_RESULT = "none"
+Result = Literal["", "none", "exact", "difference", "probable", "amended", "later", "duplicate"]
 ONLY_2B, ONLY_ERP, REPLACED = "only_gstr2b", "only_erp", "replaced"
 
 
@@ -198,6 +202,24 @@ class Filter:
     period: str | None = None                  # month of our entry
     state: str | None = None                   # pending, eligible, claimed, ... or ready / waiting / decide
     source: str | None = None
+    supplier: str = ""                         # part of the name or GSTIN
+    place: str = ""                            # state code in the GSTIN
+    result: str = ""                           # of the GSTR-2B; NO_RESULT = should be there and is not
+    claimed_in: tuple[str, ...] = ()           # months of the return that claims it
+
+    def fits(self, name: str, gstin: str) -> bool:
+        text = self.supplier.strip().lower()
+        return (not text or text in name.lower() or text in gstin.lower()) and (not self.place or gstin[:2] == self.place)
+
+
+async def claimed_in(session: AsyncSession, months) -> dict[int, Decimal]:
+    """{record: GST claimed for the first time in the recorded returns of these months}"""
+    out: dict[int, Decimal] = {}
+    for e in (await session.execute(select(ItcEntry).where(ItcEntry.period.in_(list(months)), ItcEntry.kind == MOVE,
+                                                           ItcEntry.from_state == ELIGIBLE, ItcEntry.to_state == CLAIMED,
+                                                           ItcEntry.status == POSTED))).scalars():
+        out[e.document_id] = out.get(e.document_id, _ZERO) + Tax.of(e).total
+    return out
 
 
 async def register(session: AsyncSession, flt: Filter) -> list[RegisterRow]:
@@ -214,8 +236,18 @@ async def register(session: AsyncSession, flt: Filter) -> list[RegisterRow]:
     rows = [_row(facts[d.id], filed) for d in docs]
     # A cancelled entry whose GST was never claimed says nothing any more.
     rows = [r for r in rows if r.status == ACTIVE or r.claimed or r.temporary or r.permanent or r.blocked]
+    rows = [r for r in rows if flt.fits(r.supplier_name, r.supplier_gstin)]
+    if flt.result == NO_RESULT:
+        rows = [r for r in rows if not r.match_result and r.route != REVERSE]
+    elif flt.result:
+        rows = [r for r in rows if r.match_result == flt.result]
+    if flt.claimed_in:
+        found = await claimed_in(session, flt.claimed_in)
+        rows = [r for r in rows if r.id in found]
     if flt.state in (READY, WAITING, NEEDS):
         rows = [r for r in rows if r.state == flt.state]
+    elif flt.state == "lost":
+        rows = [r for r in rows if r.blocked or r.permanent]
     elif flt.state:
         rows = [r for r in rows if getattr(r, flt.state)]
     return rows

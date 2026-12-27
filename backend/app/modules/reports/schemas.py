@@ -224,7 +224,7 @@ class ExpenseCategoryTotal(BaseModel):
 
 class GstCostRow(BaseModel):
     """One amount of GST that can never be claimed, behind a line of the Profit & Loss."""
-    line: str                       # in_cost, not_recoverable, gifts, expenses
+    line: str                       # in_cost, not_recoverable, gifts, expenses, interest
     day: dt.date
     amount: Decimal
     about: str
@@ -254,13 +254,14 @@ class ProfitLoss(BaseModel):
     incomplete_items: list[IncompleteItem]
     # GST that became a cost after its goods were sold, or of silver received: in the month it became known.
     gst_not_recoverable: Decimal = Decimal("0")
+    gst_interest: Decimal = Decimal("0")    # interest and late fee of the GSTR-3B returns filed in the period
     # Operating expenses dated in the period (active), without the GST that can still be claimed.
     expenses: Decimal
     expenses_by_category: list[ExpenseCategoryTotal]
     # Tagged pieces given away, at their Purchase Value (GST Phase 1B). Articles bought as gifts are in the expenses.
     gifts_given: Decimal = Decimal("0")
     gifts_unknown: list[str] = []   # given away with no known cost: never counted as 0
-    net_profit: Decimal             # gross profit (known-cost bills) - GST not recoverable - expenses - gifts given - scheme costs
+    net_profit: Decimal             # gross profit (known-cost bills) - GST not recoverable - GST interest and late fee - expenses - gifts given - scheme costs
     is_complete: bool
     warning: str
     # Own products taken back in an exchange in the period (ERP-DEV-077): not a loss or income.
@@ -288,6 +289,7 @@ class PLMonth(BaseModel):
     gst_in_cost: Decimal = Decimal("0")
     gross_profit: Decimal           # known-cost bills only
     gst_not_recoverable: Decimal = Decimal("0")
+    gst_interest: Decimal = Decimal("0")
     expenses: Decimal
     net_profit: Decimal
     gross_margin_pct: Decimal | None

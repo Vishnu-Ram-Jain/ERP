@@ -40,6 +40,7 @@ export const arnProblem = (v: string) => (/^[A-Za-z0-9]{10,20}$/.test(v.trim()) 
 export const POINT_TYPE: Record<string, { label: string; color: string; help: string }> = {
   blocking: { label: "Must be put right", color: "red", help: "The month cannot be reviewed until the records are corrected." },
   statutory: { label: "Accountant", color: "orange", help: "The rule is not confirmed. The accountant's written position is needed." },
+  to_explain: { label: "To explain", color: "orange", help: "The return is ready once a note explains it." },
   information: { label: "To know", color: "default", help: "It does not stop the review." },
 };
 export const POINT_STATE: Record<string, { label: string; color: string }> = {
