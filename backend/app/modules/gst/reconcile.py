@@ -11,6 +11,7 @@ from decimal import Decimal
 from pydantic import BaseModel
 from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from app.common.money import money
 from app.modules.dealer_transactions.models import (
@@ -650,10 +651,11 @@ async def exceptions(session: AsyncSession, m: Month, found: list[Check] | None 
 async def _self_invoices(session: AsyncSession, m: Month) -> list[ExceptionRow]:
     """A purchase changed after the month of its Self-Invoice: how that is corrected is not verified (point 18)."""
     out = []
-    for d in m.documents:
-        if d.doc_type != SI or d.status != ISSUED or d.purchase_id is None:
-            continue
-        p = await session.get(Purchase, d.purchase_id)
+    issued = [d for d in m.documents if d.doc_type == SI and d.status == ISSUED and d.purchase_id is not None]
+    purchases = {p.id: p for p in (await session.execute(select(Purchase).options(selectinload(Purchase.items)).where(
+        Purchase.id.in_({d.purchase_id for d in issued})))).scalars()} if issued else {}
+    for d in issued:
+        p = purchases[d.purchase_id]
         if p.status != "posted" or not p.reverse_charge or sum((money(i.sub_total) for i in p.active_items), _ZERO) != d.taxable:
             out.append(ExceptionRow(key=f"{m.period}:self_invoice_differs:gst_document:{d.id}", period=m.period, code="self_invoice_differs",
                                     type=STATUTORY, title="Self-Invoice differs from its purchase",

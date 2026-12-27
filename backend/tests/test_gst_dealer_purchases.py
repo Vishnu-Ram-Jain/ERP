@@ -90,11 +90,19 @@ async def test_reverse_charge_makes_a_self_invoice_and_leaves_the_dealer_balance
     assert r.status_code == 200, r.text
     assert [(x["doc_no"] == d["doc_no"], *y[1:4]) for x, y in zip(await docs(), short(await docs()))] == [
         (True, 1, "superseded", "975.00"), (True, 2, "issued", "1000.00")]
+
+    async def differs():
+        r = await client.get(f"/api/gst/months/{month}", headers=h)
+        assert r.status_code == 200, r.text
+        return [e["ref"] for e in r.json()["exceptions"] if e["code"] == "self_invoice_differs"]
+    month = clock.period(0)
+    assert d["doc_no"] not in await differs()
     # After the month the Self-Invoice stays as issued, whatever happens to the purchase.
     clock.go(1)
     r = await client.post(f"/api/purchases/{p['id']}/cancel", headers=h, json={"reason": "Goods sent back at once"})
     assert r.status_code == 200, r.text
     assert [x["status"] for x in await docs()] == ["superseded", "issued"]
+    assert d["doc_no"] in await differs()                                       # and the month says so
     # In the same month it is cancelled with the purchase.
     body = dated(c, clock.today, dealer_id=did, reverse_charge=True)
     p2 = await _post(client, h, (await _create(client, h, body))["id"])
