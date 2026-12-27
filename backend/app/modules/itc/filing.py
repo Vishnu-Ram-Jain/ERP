@@ -5,15 +5,17 @@ whose amount nobody reviewed, and a credit note reversed by hand while its table
 Only the return waits. Sales, purchases and payments are never stopped by this.
 """
 import datetime as dt
+from dataclasses import dataclass, field
 from decimal import Decimal
 
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.audit.models import AuditLog
 from app.audit.service import record_audit
 from app.common.dates import business_today
-from app.core.exceptions import ConflictError, NotFoundError
+from app.core.exceptions import ConflictError, NotFoundError, ValidationError
 from app.modules.gst import options
 from app.modules.gst.document_models import NOTE_TABLE
 from app.modules.itc import engine, interest, matching, unpaid
@@ -21,6 +23,7 @@ from app.modules.itc.amounts import Tax
 from app.modules.itc.models import CLAIMED, MOVE, NOTE, PLANNED, REDUCED, Gstr2bImport, ItcDocument, ItcEntry
 
 IN_2B = "4A5"                                  # the portal has already taken it off the credit it shows
+REVIEW, ADJUST = "review_interest", "adjust_interest"      # the actions in the audit history
 TABLES = {"4a5": "4A5", "4b1": "4B1", "4b2": "4B2"}
 
 
@@ -30,6 +33,42 @@ class Problem(BaseModel):
     document_id: int | None = None
     entry_id: int | None = None
     ref: str = ""
+
+
+class Adjustment(BaseModel):
+    """The interest of a 180-day reversal that an authorised person changed: the ERP's own figure stays beside it."""
+    calculated: Decimal
+    adjusted: Decimal
+    difference: Decimal                        # adjusted less calculated
+    reason: str
+    filed_on: dt.date
+    actor_user_id: int | None
+    at: dt.datetime
+
+
+@dataclass
+class Adjusted:
+    """Every adjustment of one reversal, oldest first, and the one in force: None when the ERP's figure was confirmed after it."""
+    every: list[Adjustment] = field(default_factory=list)
+    now: Adjustment | None = None
+
+
+async def adjustments(session: AsyncSession, entries: dict[int, int]) -> dict[int, Adjusted]:
+    """Read from the audit history. ``entries``: {entry id: document id}."""
+    out = {i: Adjusted() for i in entries}
+    if entries:
+        for log in (await session.execute(select(AuditLog).where(
+                AuditLog.entity_type == "itc_document", AuditLog.entity_id.in_(set(entries.values())),
+                AuditLog.action.in_((REVIEW, ADJUST))).order_by(AuditLog.id))).scalars():
+            a = log.after
+            if (mine := out.get(a["entry_id"])) is None:
+                continue
+            mine.now = None if log.action == REVIEW else Adjustment(
+                calculated=a["calculated"], adjusted=a["interest"], difference=a["difference"], reason=a["reason"],
+                filed_on=a["filed_on"], actor_user_id=log.actor_user_id, at=log.created_at)
+            if mine.now is not None:
+                mine.every.append(mine.now)
+    return out
 
 
 async def _plans(session: AsyncSession, period: str) -> list[tuple[ItcEntry, ItcDocument]]:
@@ -75,6 +114,7 @@ async def problems(session: AsyncSession, period: str, filed_on: dt.date | None 
     owing = {e.id: d for e, d in plans if interest.needs_interest(e)}
     if owing:
         worked = await interest.of_entries(session, owing, {period: filed_on} if filed_on else None)
+        made = await adjustments(session, {i: d.id for i, d in owing.items()})
         for i, d in owing.items():
             x = worked[i]
             if x.chosen is None:
@@ -83,6 +123,11 @@ async def problems(session: AsyncSession, period: str, filed_on: dt.date | None 
                 text = f"the interest is not known. {x.chosen.problem}"
             elif x.entry.interest is None:
                 text = "nobody has reviewed the interest yet."
+            elif (a := made[i].now) is not None:
+                if a.calculated == x.chosen.interest:
+                    continue
+                text = (f"the interest was adjusted to {a.adjusted:,.2f} when the ERP worked out {a.calculated:,.2f}, but on "
+                        f"{x.given_back_on:%d-%m-%Y} that is {x.chosen.interest:,.2f}. Review it again for that day.")
             elif x.entry.interest != x.chosen.interest:
                 text = (f"the interest was reviewed as {x.entry.interest:,.2f}, but on {x.given_back_on:%d-%m-%Y} it is "
                         f"{x.chosen.interest:,.2f}. Review it again for that day.")
@@ -110,8 +155,10 @@ async def before_filing(session: AsyncSession, period: str, filed_on: dt.date) -
     tables = await note_tables(session, plans, period)
     owing = [e.id for e, _ in plans if interest.needs_interest(e)]
     worked = await interest.of_entries(session, owing, {period: filed_on}) if owing else {}
+    made = await adjustments(session, {e.id: d.id for e, d in plans if e.id in worked})
     out = []
     for e, d in plans:
+        a = made[e.id].now if e.id in made else None
         if e.id in tables:
             e.report_table = tables[e.id]
         x = worked.get(e.id)
@@ -119,13 +166,22 @@ async def before_filing(session: AsyncSession, period: str, filed_on: dt.date) -
                     **Tax.of(e).text(), "table": e.report_table, "interest": f"{e.interest:.2f}" if e.interest is not None else None,
                     **({"interest_method": x.method, "interest_parts": [
                         {"amount": f"{p.amount:.2f}", "from": p.since.isoformat(), "to": p.until.isoformat(), "days": p.days,
-                         "interest": f"{p.interest:.2f}"} for p in x.chosen.parts]} if x is not None else {})})
+                         "interest": f"{p.interest:.2f}"} for p in x.chosen.parts]} if x is not None else {}),
+                    **({"interest_calculated": f"{a.calculated:.2f}", "interest_reason": a.reason} if a is not None else {})})
     await session.flush()
     return out
 
 
-async def review_interest(session: AsyncSession, entry_id: int, filed_on: dt.date, expected: Decimal, actor: int) -> None:
-    """A person has checked the interest of one reversal for the day the return is filed."""
+async def review_interest(session: AsyncSession, entry_id: int, filed_on: dt.date, expected: Decimal, actor: int, *,
+                          adjusted: Decimal | None = None, reason: str = "") -> None:
+    """A person has checked the interest of one reversal for the day the return is filed. ``adjusted``: another amount than the
+    worked out one (``expected``), only for the 180 days and only with a reason; both are kept in the audit history."""
+    reason = reason.strip()
+    if adjusted == expected:
+        adjusted = None
+    if adjusted is not None and len(reason) < 5:
+        raise ValidationError("Enter the reason for the adjustment (at least 5 characters).",
+                              details={"field_errors": {"reason": "at least 5 characters"}})
     e = await session.get(ItcEntry, entry_id)
     if e is None or not (interest.needs_interest(e) or interest.may_owe(e)):
         raise NotFoundError("This reversal carries no interest.")
@@ -136,6 +192,8 @@ async def review_interest(session: AsyncSession, entry_id: int, filed_on: dt.dat
         raise ConflictError("This reversal is not open any more. Load the page again.")
     x = (await interest.of_entries(session, [e.id], {e.period: filed_on}))[e.id]
     if not interest.needs_interest(e):
+        if adjusted is not None:
+            raise ConflictError("Only the interest of the 180 days can be adjusted. Nothing was saved.")
         # Another reason than the 180 days: the person chooses which result applies. "None" is a note on the open point.
         if expected not in [r.interest for r in (x.a, x.b) if r.interest is not None]:
             raise ConflictError(f"Choose one of the two results for {filed_on:%d-%m-%Y}. Load the page again. Nothing was saved.")
@@ -146,8 +204,12 @@ async def review_interest(session: AsyncSession, entry_id: int, filed_on: dt.dat
         raise ConflictError(f"The interest is not known. {x.chosen.problem}")
     elif x.chosen.interest != expected:
         raise ConflictError(f"The interest for {filed_on:%d-%m-%Y} is now {x.chosen.interest:,.2f}. Load the page again. Nothing was saved.")
-    before, e.interest = e.interest, expected
+    before, e.interest = e.interest, expected if adjusted is None else adjusted
     await session.flush()
-    await record_audit(session, actor_user_id=actor, action="review_interest", entity_type="itc_document", entity_id=e.document_id,
+    await record_audit(session, actor_user_id=actor, action=REVIEW if adjusted is None else ADJUST, entity_type="itc_document", entity_id=e.document_id,
                        before={"interest": str(before) if before is not None else None},
-                       after={"entry_id": e.id, "interest": str(expected), "method": x.method, "filed_on": filed_on.isoformat()})
+                       after={"entry_id": e.id, "interest": str(e.interest), "method": x.method, "filed_on": filed_on.isoformat(),
+                              **({} if adjusted is None else {
+                                  "calculated": str(expected), "difference": str(adjusted - expected), "reason": reason,
+                                  "parts": [{"amount": str(p.amount), "since": p.since.isoformat(), "until": p.until.isoformat(),
+                                             "days": p.days, "interest": str(p.interest)} for p in x.chosen.parts]})})

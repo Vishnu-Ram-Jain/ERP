@@ -1,7 +1,7 @@
 /** Input credit, GSTR-2B files and the GST bill block (GST Phase 2, batch 1). Run with: npm test */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { daysText, filingYears, urgency,
+import { daysText, filingYears, interestDifference, urgency,
   actionsOf, billBody, billForm, billProblems, billServerErrors, billTotal, CREDIT_STATE, fileProblem, newBill, otherState, partProblem, RESULT_2B, RESULT_ORDER, withTax,
 } from "../src/features/gst/creditRules.ts";
 import { caseValue, OPTIONS, optionText } from "../src/features/gst/gstRules.ts";
@@ -94,4 +94,10 @@ test("the 180-day list counts days and offers the years to check", () => {
   assert.deepEqual(filingYears("2027-03-31"), ["2026-27", "2025-26", "2024-25", "2023-24"]);
   assert.equal(filingYears("2027-04-01")[0], "2027-28");
   assert.equal(filingYears("2099-04-01")[0], "2099-00");
+});
+
+test("an adjusted interest shows its difference with the sign", () => {
+  assert.equal(interestDifference("20.50", "25.00"), "+4.50");
+  assert.equal(interestDifference("20.50", "0"), "-20.50");
+  assert.equal(interestDifference("20.10", "20.10"), "0.00");
 });

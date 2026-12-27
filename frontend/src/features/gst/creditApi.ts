@@ -96,9 +96,12 @@ export interface UnpaidRow {
   proposal: { kind: string; period: string; as_of: string; amount: TaxSum; invoice: string; returned: string; kept: string; unpaid: string; redo: boolean; can_decide: boolean } | null;
 }
 export interface InterestResult { interest: string | null; problem: string; parts: { amount: string; since: string; until: string; days: number; interest: string }[] }
+export interface InterestAdjustment { calculated: string; adjusted: string; difference: string; reason: string; filed_on: string; actor_name: string; at: string }
 export interface InterestRow {
   entry_id: number; document_id: number; ref: string; doc_no: string; supplier_name: string; period: string; cause: string; amount: TaxSum; given_back_on: string;
   planned: boolean; method_a: InterestResult; method_b: InterestResult; method: "a" | "b" | null; reviewed: string | null;
+  /** The adjustment behind the reviewed amount, and every one ever made. */
+  adjustment: InterestAdjustment | null; adjustments: InterestAdjustment[];
 }
 export interface CreditProblem { code: string; text: string; document_id: number | null; entry_id: number | null; ref: string }
 export interface LedgerLine {

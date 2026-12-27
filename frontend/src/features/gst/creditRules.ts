@@ -194,6 +194,11 @@ export const UNPAID_STATE: Record<string, TagText> = {
   reversed: { label: "Given back", color: "purple", help: "It can be claimed again when the dealer is paid." },
   waiting: { label: "Not claimed", color: "default", help: "180 days have passed. The GST of the unpaid part cannot be claimed until the dealer is paid." },
 };
+/** Adjusted less calculated interest, with its sign: "+4.50", "-4.50", "0.00". */
+export const interestDifference = (calculated: string, adjusted: string | null): string => {
+  const p = Math.round(Number(adjusted ?? 0) * 100) - Math.round(Number(calculated) * 100);
+  return `${p > 0 ? "+" : ""}${(p / 100).toFixed(2)}`;
+};
 export const PROPOSAL: Record<string, string> = { reversal: "Give back", reclaim: "Claim again", changed: "Change the plan to" };
 
 /** "in 12 days", "today", "5 days ago". */

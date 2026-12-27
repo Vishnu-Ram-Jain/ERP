@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.common.dates import business_today
 from app.common.money import money
 from app.modules.gst import periods
-from app.modules.itc import engine, interest, unpaid
+from app.modules.itc import engine, filing, interest, unpaid
 from app.modules.itc.amounts import Tax, TaxOut
 from app.modules.itc.models import CLAIMED, MOVE, PENDING, PLANNED, TEMPORARY, UNPAID, WITHDRAWN, ItcDocument, ItcEntry
 from app.modules.itc.views import _source
@@ -70,6 +70,10 @@ class ResultOut(BaseModel):
     parts: list[PartOut]
 
 
+class AdjustmentOut(filing.Adjustment):
+    actor_name: str = ""
+
+
 class InterestRow(BaseModel):
     entry_id: int
     document_id: int
@@ -85,6 +89,8 @@ class InterestRow(BaseModel):
     method_b: ResultOut
     method: str | None                         # null = not confirmed by the consultant
     reviewed: Decimal | None
+    adjustment: AdjustmentOut | None = None    # the reviewed amount is not the worked out one
+    adjustments: list[AdjustmentOut] = []      # every one that was ever made, oldest first
 
 
 async def listing(session: AsyncSession) -> list[UnpaidRow]:
@@ -117,6 +123,7 @@ def _result(r: interest.Result) -> ResultOut:
 
 async def interest_rows(session: AsyncSession, period: str | None = None, filed_on: dt.date | None = None) -> list[InterestRow]:
     """The reversals that carry interest: those of one month, or every one whose return is still open."""
+    from app.modules.sales.service import user_names          # no import cycle
     E = ItcEntry
     where = [E.kind == MOVE, E.from_state == CLAIMED, E.status != WITHDRAWN,
              E.period == period if period else E.status == PLANNED]
@@ -124,7 +131,13 @@ async def interest_rows(session: AsyncSession, period: str | None = None, filed_
                                                      .order_by(E.period, E.id))).all()]
     rows = [(e, d) for e, d in rows if interest.needs_interest(e) or interest.may_owe(e)]
     worked = await interest.of_entries(session, [e.id for e, _ in rows], {period: filed_on} if period and filed_on else None)
+    made = await filing.adjustments(session, {e.id: d.id for e, d in rows})
+    names = await user_names(session, {a.actor_user_id for v in made.values() for a in v.every})
+
+    def shown(a: filing.Adjustment | None) -> AdjustmentOut | None:
+        return None if a is None else AdjustmentOut(**a.model_dump(), actor_name=names.get(a.actor_user_id, ""))
     return [InterestRow(entry_id=e.id, document_id=d.id, ref=d.source_ref, doc_no=d.doc_no, supplier_name=d.supplier_name, period=e.period,
                         cause=e.cause, amount=Tax.of(e).out(), given_back_on=worked[e.id].given_back_on, planned=e.status == PLANNED,
-                        method_a=_result(worked[e.id].a), method_b=_result(worked[e.id].b), method=worked[e.id].method, reviewed=e.interest)
+                        method_a=_result(worked[e.id].a), method_b=_result(worked[e.id].b), method=worked[e.id].method, reviewed=e.interest,
+                        adjustment=shown(made[e.id].now), adjustments=[shown(a) for a in made[e.id].every])
             for e, d in rows]

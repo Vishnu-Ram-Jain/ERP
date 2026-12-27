@@ -31,7 +31,9 @@ class DecideIn(_In):
 
 class InterestIn(_In):
     filed_on: dt.date
-    interest: Decimal = Field(ge=0, max_digits=14, decimal_places=2)
+    interest: Decimal = Field(ge=0, max_digits=14, decimal_places=2)               # as the ERP worked it out
+    adjusted: Decimal | None = Field(default=None, ge=0, max_digits=14, decimal_places=2)
+    reason: str = Field(default="", max_length=500)
 
 
 class LedgerIn(_In):
@@ -79,7 +81,8 @@ async def list_interest(period: str | None = Query(None, pattern=PERIOD), filed_
 
 @router.post("/reversal-interest/{entry_id}", status_code=204)
 async def review_interest(entry_id: int, body: InterestIn, session: AsyncSession = Depends(get_session), user: User = Depends(DECIDE)) -> None:
-    await filing.review_interest(session, entry_id, body.filed_on, body.interest, user.id)
+    await filing.review_interest(session, entry_id, body.filed_on, body.interest, user.id, adjusted=body.adjusted,
+                                 reason=body.reason)
     await session.commit()
 
 
