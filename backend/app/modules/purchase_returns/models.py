@@ -200,3 +200,5 @@ class PurchaseReturnApplication(PKMixin, Base):
     value: Mapped[Decimal] = mapped_column(_MONEY, nullable=False, default=_ZERO)
     metal: Mapped[Decimal] = mapped_column(_METAL, nullable=False, default=_ZERO)
     ledger_entry_id: Mapped[int | None] = mapped_column(ForeignKey("dealer_ledger_entries.id"), nullable=True)
+    # GST Phase 2: this row is the GST of the dealer's credit note, not goods. It counts while that note is active.
+    credit_note_id: Mapped[int | None] = mapped_column(ForeignKey("purchase_return_credit_notes.id"), nullable=True, index=True)

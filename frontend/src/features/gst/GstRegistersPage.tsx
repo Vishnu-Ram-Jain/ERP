@@ -137,9 +137,11 @@ function DealerNotes({ period }: { period: string }) {
       search="Return, dealer, GSTIN or note…"
       strip={(d) => [{ label: "Notes and waiting returns", value: d.total }, ...totals(d.totals), { label: "GST of notes received", value: fmtMoney(d.totals.tax) }]}
       columns={[
-        { ...textCol<DealerNoteRow>("return_no", "Return No", (r) => r.return_no, s), alwaysVisible: true,
-          render: (r) => <RecordLink type="purchase_return" id={r.return_id}>{r.return_no}</RecordLink> },
-        dateCol<DealerNoteRow>("return_date", "Return Date", (r) => r.return_date, ddmmyyyy, s),
+        { ...textCol<DealerNoteRow>("return_no", "Return or purchase", (r) => r.return_no, s), alwaysVisible: true,
+          render: (r) => <><RecordLink type={r.return_id ? "purchase_return" : "purchase"} id={r.return_id ?? r.purchase_id}>{r.return_no}</RecordLink>
+            {!r.return_id && <div style={{ fontSize: 12, color: "#64748b" }}>price changed</div>}</> },
+        textCol<DealerNoteRow>("kind", "Kind", (r) => (r.kind === "DN" ? "Debit note" : "Credit note")),
+        dateCol<DealerNoteRow>("return_date", "Its Date", (r) => r.return_date, ddmmyyyy, s),
         textCol<DealerNoteRow>("dealer_name", "Dealer", (r) => r.dealer_name, s),
         textCol<DealerNoteRow>("dealer_gstin", "GSTIN", (r) => r.dealer_gstin, s),
         textCol<DealerNoteRow>("note_no", "Dealer Note", (r) => r.note_no, s),

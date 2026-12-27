@@ -463,6 +463,12 @@ post entries. Full details and examples: [DEALER_LEDGER_AND_ACCOUNTING.md](DEALE
 A Purchase Return debits the dealer against the purchase its goods came from, never more than the purchase still has
 open ([PURCHASE_RETURN_MODULE.md](PURCHASE_RETURN_MODULE.md)).
 
+### 10.1 A price changed after the purchase (GST Phase 2)
+
+Amend the purchase to the new price, then add the dealer's credit or debit note on the purchase page ("Dealer's note for the changed
+price"). The amendment changes balance and cost; the note is only its GST document and is refused when it is for more GST than the
+amendments changed. While a note is linked the purchase is not cancelled and keeps its dealer. [GST_MODULE.md §7.3](GST_MODULE.md).
+
 ## 11. Tests
 
 | Area | Backend (`backend/tests/`) | Frontend (`frontend/tests/`) |

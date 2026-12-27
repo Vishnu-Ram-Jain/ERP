@@ -1,7 +1,7 @@
 /** Input credit, GSTR-2B files and the GST bill block (GST Phase 2, batch 1). Run with: npm test */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import {
+import { daysText, filingYears, urgency,
   actionsOf, billBody, billForm, billProblems, billServerErrors, billTotal, CREDIT_STATE, fileProblem, newBill, otherState, partProblem, RESULT_2B, RESULT_ORDER, withTax,
 } from "../src/features/gst/creditRules.ts";
 import { caseValue, OPTIONS, optionText } from "../src/features/gst/gstRules.ts";
@@ -86,4 +86,12 @@ test("a reverse charge case is saved as code@rate and is off until then", () => 
   assert.equal(optionText("rcm_rent", "997212@18"), "On: code 997212, 18%");
   assert.equal(optionText("match_tolerance", "2.50"), "₹2.5");
   assert.equal(OPTIONS.filter((o) => o.kind === "case").length, 4);
+});
+
+test("the 180-day list counts days and offers the years to check", () => {
+  assert.deepEqual([daysText(12), daysText(1), daysText(0), daysText(-1), daysText(-5), daysText(null)], ["in 12 days", "in 1 day", "today", "1 day ago", "5 days ago", ""]);
+  assert.deepEqual([urgency(-3), urgency(6), urgency(7), urgency(30)], ["#dc2626", "#dc2626", "#ea580c", "#64748b"]);
+  assert.deepEqual(filingYears("2027-03-31"), ["2026-27", "2025-26", "2024-25", "2023-24"]);
+  assert.equal(filingYears("2027-04-01")[0], "2027-28");
+  assert.equal(filingYears("2099-04-01")[0], "2099-00");
 });

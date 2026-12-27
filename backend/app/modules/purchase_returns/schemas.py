@@ -269,6 +269,7 @@ class ReturnDetail(BlockOut):
     version: int
     reason: str
     document: dict
+    goods_due_value: Decimal                   # ``due_value`` without the GST of the dealer's credit notes, as printed
     dealer_settled_value: Decimal
     dealer_settled_metal: Decimal
     settled_by: list[str]

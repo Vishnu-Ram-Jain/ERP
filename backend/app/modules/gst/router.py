@@ -153,7 +153,8 @@ async def list_options(session: AsyncSession = Depends(get_session), _: User = D
 @router.post("/options", response_model=list[OptionOut], status_code=201)
 async def set_option(body: OptionIn, session: AsyncSession = Depends(get_session), user: User = Depends(CHANGE)
                      ) -> list[GstOption]:
-    await options.set_option(session, body.option_key, body.value, body.valid_from, body.reason, user.id)
+    await options.set_option(session, body.option_key, body.value, body.valid_from, body.reason, user.id,
+                             confirmed_by=body.confirmed_by, confirmed_on=body.confirmed_on)
     return await options.rows(session)
 
 

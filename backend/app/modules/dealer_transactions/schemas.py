@@ -17,7 +17,7 @@ def _weight(v: Decimal) -> Decimal:
 # Grams, 3 dp ROUND_HALF_UP (the weight rule of the settlement rules).
 Weight = Annotated[Decimal, AfterValidator(_weight)]
 Reason = Annotated[str, StringConstraints(strip_whitespace=True, min_length=5, max_length=500)]
-Direction = Literal["pay", "receive"]
+Direction = Literal["pay", "receive", "adjust"]
 
 
 class AllocationIn(BaseModel):
@@ -152,6 +152,7 @@ class AllocationOut(BaseModel):
     metal_by_metal: Decimal
     metal_by_money: Decimal
     conversion_rate: Decimal | None
+    side: str | None = None                   # Adjust only: credit = the shop owed it, debit = the dealer owed it
     ledger_entry_id: int | None
 
 
@@ -208,6 +209,8 @@ class VersionOut(BaseModel):
     metal_total: Decimal
     value_movement: Decimal       # signed ledger movement of this version
     metal_movement: Decimal
+    value_adjusted: Decimal = Decimal("0")     # Adjust: the amount set off, counted once
+    metal_adjusted: Decimal = Decimal("0")
     gst: GstOut | None = None
 
 

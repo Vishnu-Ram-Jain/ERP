@@ -49,7 +49,7 @@ export interface Suggestion2b {
 export interface CompareRow {
   key: string; result: string; line: Line2b | null; document_id: number | null; documents: number; ref: string; supplier_name: string;
   supplier_gstin: string; doc_no: string; doc_date: string | null; our_taxable: string | null; our_tax: string | null; difference: string | null;
-  match_id: number | null; decision: string; reason: string; automatic: boolean; portal_action: string; suggestions: Suggestion2b[];
+  match_id: number | null; decision: string; reason: string; automatic: boolean; portal_action: string; already_reversed: string; suggestions: Suggestion2b[];
 }
 export interface Comparison extends Paged<CompareRow> { period: string; uploaded: boolean; summary: { result: string; count: number; tax: string }[] }
 
@@ -89,6 +89,43 @@ export const useReverseCases = (enabled: boolean) => useQuery({
   queryKey: ["gst", "reverse-charge-cases"], queryFn: () => get<ReverseCase[]>("/gst/reverse-charge-cases"), enabled, staleTime: 60_000,
 });
 
+export interface UnpaidRow {
+  document_id: number; source: string; source_id: number; ref: string; supplier_name: string; supplier_gstin: string; doc_no: string;
+  doc_date: string | null; last_day: string | null; days_left: number | null; invoice: string; returned: string; unpaid: string; tax: string;
+  claimed: string; pending: string; at_risk: string; reversed: string; state: string;
+  proposal: { kind: string; period: string; as_of: string; amount: TaxSum; invoice: string; returned: string; kept: string; unpaid: string; redo: boolean; can_decide: boolean } | null;
+}
+export interface InterestResult { interest: string | null; problem: string; parts: { amount: string; since: string; until: string; days: number; interest: string }[] }
+export interface InterestRow {
+  entry_id: number; document_id: number; ref: string; doc_no: string; supplier_name: string; period: string; amount: TaxSum; given_back_on: string;
+  planned: boolean; method_a: InterestResult; method_b: InterestResult; method: "a" | "b" | null; reviewed: string | null;
+}
+export interface CreditProblem { code: string; text: string; document_id: number | null; entry_id: number | null; ref: string }
+export interface LedgerLine {
+  id: number; entry_date: string; line_no: number; reference: string; kind: "credit" | "debit"; return_period: string | null; cgst: string; sgst: string;
+  igst: string; balance_cgst: string; balance_sgst: string; balance_igst: string; status: string; reason: string; follows: boolean;
+}
+export interface FilingDocument { id: number; ref: string; doc_no: string; doc_date: string | null; period: string; claimed: string; state: string; note: string }
+export interface SupplierFiling { supplier_gstin: string; supplier_name: string; claimed: string; to_check: number; documents: FilingDocument[] }
+export interface FilingYear { fy: string; check_by: string; reverse_by: string; suppliers: SupplierFiling[] }
+export interface EarlierPurchase {
+  purchase_id: number; ref: string; entry_date: string; dealer_name: string; invoice_no: string; invoice_date: string | null; tax: string; on_credit: boolean;
+}
+export const useUnpaid = () => useQuery({ queryKey: [...MENU, "unpaid"], queryFn: () => get<UnpaidRow[]>("/gst/unpaid-180"), staleTime: 0 });
+export const useInterest = (filedOn: string | null, period: string) => useQuery({
+  queryKey: [...MENU, "interest", period, filedOn], queryFn: () => get<InterestRow[]>("/gst/reversal-interest", { period, filed_on: filedOn ?? undefined }), staleTime: 0,
+});
+export const useCreditProblems = (p: string) => useQuery({
+  queryKey: [...MENU, "credit-problems", p], queryFn: () => get<CreditProblem[]>(`/gst/months/${p}/credit-problems`), enabled: Boolean(p), staleTime: 0,
+});
+export const useCreditLedger = () => useQuery({ queryKey: [...MENU, "credit-ledger"], queryFn: () => get<LedgerLine[]>("/gst/credit-ledger"), staleTime: 0 });
+export const useSupplierFiling = (fy: string) => useQuery({
+  queryKey: [...MENU, "supplier-filing", fy], queryFn: () => get<FilingYear>("/gst/supplier-filing", { fy }), staleTime: 0,
+});
+export const useEarlier = (enabled: boolean) => useQuery({
+  queryKey: [...MENU, "earlier"], queryFn: () => get<EarlierPurchase[]>("/gst/earlier-purchases"), enabled, staleTime: 0,
+});
+
 /** One step; the GST screens are read again, also after a refusal (someone else may have been first). */
 function useStep<V, R = unknown>(send: (v: V) => Promise<R>) {
   const qc = useQueryClient();
@@ -97,6 +134,7 @@ function useStep<V, R = unknown>(send: (v: V) => Promise<R>) {
 export const useCreditStep = () => useStep(async ({ id, what, body }: { id: number; what: string; body: Body }) =>
   (await api.post<CreditDetail>(`/gst/input-credit/${id}/${what}`, body)).data);
 export const useConfirmMany = () => useStep(async (ids: number[]) => (await api.post<number>("/gst/input-credit/confirm", { ids })).data);
+export const useGstPost = () => useStep(({ path, body }: { path: string; body: Body }) => api.post(`/gst/${path}`, body));
 export const useLineStep = () => useStep(({ path, body }: { path: string; body: Body }) => api.post(`/gst/gstr2b/${path}`, body));
 
 const form = (files: File[], more: Record<string, string> = {}) => {

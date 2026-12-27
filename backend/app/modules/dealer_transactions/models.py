@@ -33,7 +33,11 @@ _ZERO = Decimal("0")
 
 PAY = "pay"            # the shop pays money / gives metal: settles Credit (+) balances
 RECEIVE = "receive"    # the shop receives money / metal: settles Debit (-) balances
-DIRECTIONS = (PAY, RECEIVE)
+# Set-off (GST Phase 2, owner decision 4): what the shop owes against what the dealer owes. Nothing changes hands and the
+# dealer's total stays the same, so every row carries its own ``side``.
+ADJUST = "adjust"
+DIRECTIONS = (PAY, RECEIVE, ADJUST)
+CREDIT_SIDE, DEBIT_SIDE = "credit", "debit"
 ACTIVE = "active"
 CANCELLED = "cancelled"
 OPENING = "opening"
@@ -49,7 +53,7 @@ METAL = "metal"
 class DealerTransaction(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, Base):
     __tablename__ = "dealer_transactions"
     __table_args__ = (
-        CheckConstraint("direction IN ('pay', 'receive')", name="direction_valid"),
+        CheckConstraint("direction IN ('pay', 'receive', 'adjust')", name="direction_valid"),
         CheckConstraint("status IN ('active', 'cancelled')", name="status_valid"),
         CheckConstraint("conversion_rate IS NULL OR conversion_rate > 0", name="rate_positive"),
         CheckConstraint("version >= 1", name="version_positive"),
@@ -95,6 +99,7 @@ class DealerTransactionAllocation(PKMixin, Base):
             name="target_matches_source"),
         CheckConstraint("value_by_money >= 0 AND value_by_metal >= 0 AND metal_by_metal >= 0 "
                         "AND metal_by_money >= 0 AND value_by_gst >= 0", name="amounts_not_negative"),
+        CheckConstraint("side IN ('credit', 'debit')", name="side_valid"),
         Index("ix_dealer_transaction_allocations_txn_version", "transaction_id", "version"),
     )
 
@@ -114,6 +119,7 @@ class DealerTransactionAllocation(PKMixin, Base):
     value_by_gst: Mapped[Decimal] = mapped_column(_MONEY, nullable=False, default=_ZERO, server_default="0")
     gst_txn_id: Mapped[int | None] = mapped_column(ForeignKey("dealer_transactions.id"), nullable=True, index=True)
     conversion_rate: Mapped[Decimal | None] = mapped_column(_RATE, nullable=True)
+    side: Mapped[str | None] = mapped_column(String(6), nullable=True)      # Adjust only: the balance this row settles
     ledger_entry_id: Mapped[int | None] = mapped_column(ForeignKey("dealer_ledger_entries.id"), nullable=True)
     created_at: Mapped[dt.datetime] = mapped_column(UTCDateTime(), server_default=func.now(), nullable=False)
 

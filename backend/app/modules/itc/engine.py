@@ -13,8 +13,9 @@ and no amount can be in two states.
   far as that is not enough.
 """
 import datetime as dt
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
+from decimal import Decimal
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -34,6 +35,7 @@ from app.modules.itc.models import (
     ELIGIBLE,
     FILED_CLAIM,
     MOVE,
+    NOTE,
     PENDING,
     PERMANENT,
     PLANNED,
@@ -44,6 +46,7 @@ from app.modules.itc.models import (
     REMOVED,
     STATES,
     TEMPORARY,
+    UNPAID,
     WITHDRAWN,
     ItcDocument,
     ItcEntry,
@@ -271,31 +274,45 @@ class Register:
         """A new reason. The claimed part it adds to what is already reversed goes back in ``period``."""
         r = await self._add(kind=REASON, from_state=None, to_state=TEMPORARY, cause=cause, period=period, status=PLANNED,
                             reason=reason, **amount.heads(), calculation=evidence.get("calculation"))
-        if self.balance.now[ELIGIBLE].total or self._plans(ELIGIBLE, CLAIMED):
+        if any(e.period >= period for e in self._plans(ELIGIBLE, CLAIMED)):      # an earlier return keeps its claim
             await self._trim_claim(reason)
         await self.settle(cause, period, reason, **evidence)
         return r
 
-    async def cure(self, r: ItcEntry, period: str, reason: str, calculation: dict | None = None) -> None:
+    async def cure(self, r: ItcEntry, period: str, reason: str, calculation: dict | None = None, *, keep: bool = False) -> None:
         """End one reason. What no other reason holds may be claimed again (``settle``). One whose return is not recorded yet
-        is simply withdrawn."""
+        is simply withdrawn, unless ``keep``: the return must show it and its end."""
         if r not in self.balance.reasons:
             raise ConflictError("This reason has already ended. Load the page again. Nothing was saved.")
-        if r.status == PLANNED:
+        if r.status == PLANNED and not keep:
             await self.withdraw(r)
             return
         await self._add(kind=REASON, from_state=None, to_state=TEMPORARY, cause=CURED, period=period, status=PLANNED, reason=reason,
                         reverses_id=r.id, calculation=calculation, **Tax.of(r).heads())
 
-    async def settle(self, cause: str, period: str, reason: str, **evidence) -> Tax:
-        """Bring the credit given back to what the open reasons ask for. A plan the other way that is not filed yet is taken
-        back first, so one return never shows a reversal and its reclaim. Returns what was newly planned."""
+    async def rehold(self, cause: str, amount: Tax, period: str, reason: str, *, redo: bool, calculation: dict | None = None) -> None:
+        """The reason ``cause`` now holds ``amount``: more, less, or nothing. ``redo``: a decision whose return is not filed
+        yet was wrong and is made again in the same return. Otherwise the return keeps both steps, as the law reports them."""
+        was = next((r for r in self.balance.reasons if r.cause == cause), None)
+        if was is not None:
+            await self.cure(was, period, reason, calculation, keep=not redo)
+        if amount.total:
+            await self._add(kind=REASON, from_state=None, to_state=TEMPORARY, cause=cause, period=period, status=PLANNED,
+                            reason=reason, calculation=calculation, **amount.heads())
+            if any(e.period >= period for e in self._plans(ELIGIBLE, CLAIMED)):
+                await self._trim_claim(reason)
+        more = self.balance.to_be_reversed.minus(self.balance.now[TEMPORARY]).above_zero().total
+        await self.settle(cause if more else CURED, period, reason, net=redo, calculation=calculation)
+
+    async def settle(self, cause: str, period: str, reason: str, *, net: bool = True, **evidence) -> Tax:
+        """Bring the credit given back to what the open reasons ask for. ``net``: a plan the other way that is not filed yet
+        is taken back first, so one return never shows a reversal and its reclaim. Returns what was newly planned."""
         change = self.balance.to_be_reversed.minus(self.balance.now[TEMPORARY])
         out = NONE
         for amount, source, target in ((change.above_zero(), CLAIMED, TEMPORARY), (NONE.minus(change).above_zero(), TEMPORARY, CLAIMED)):
             if not amount.total:
                 continue
-            for e in reversed(self._plans(target, source)):
+            for e in reversed(self._plans(target, source)) if net else ():
                 back = Tax.of(e)
                 if not amount.above_zero().lower(back).total:
                     continue
@@ -325,6 +342,78 @@ class Register:
         keep = planned.lower(self.balance.claimable)
         if keep.total:
             await self.confirm(keep, period, reason)
+
+    # .............................................. the supplier's credit note
+    async def reduce(self, amount: Tax, note_id: int, period: str, reason: str, unpaid: Callable[[Tax], Tax]) -> Tax:
+        """The supplier took ``amount`` of this GST off with a credit note received in ``period``. First what is already given
+        back beyond the unpaid share of what is kept, so nothing is reversed twice; then the claimed credit, which goes back
+        in ``period``; then what was never claimed. ``unpaid``: what the 180-day rule holds of the GST left. A claim planned
+        for ``period`` or later is lowered instead. Returns what could not be taken off."""
+        plans = [e for e in self._plans(ELIGIBLE, CLAIMED) if e.period >= period]
+        planned = self.planned_claims() if plans else NONE
+        if plans:
+            await self.unconfirm(reason)
+        b = self.balance
+        used = amount.lower(b.in_play)
+        kept = b.in_play.minus(used)
+        given_back, claimed = b.now[TEMPORARY], b.now[CLAIMED]
+        others = NONE
+        for r in b.reasons:
+            if r.cause != UNPAID:
+                others = others.higher(Tax.of(r))
+        held = unpaid(kept).higher(others).lower(kept)
+        pending = b.now[PENDING].minus(used.minus(given_back.plus(claimed)).above_zero()).above_zero()
+        still = held.minus(pending).above_zero().lower(kept)
+        left = amount
+        # The first three cover everything still in play; a larger note goes on to what is blocked or lost for good.
+        for source, most, plan in ((TEMPORARY, given_back.minus(still).above_zero(), True), (CLAIMED, claimed, True),
+                                   (PENDING, b.now[PENDING], False), (BLOCKED, b.now[BLOCKED], False), (PERMANENT, b.now[PERMANENT], True)):
+            part = left.lower(most)
+            await self.move(part, source, REDUCED, NOTE, period=period, planned=plan, reason=reason, credit_note_id=note_id)
+            left = left.minus(part)
+        await self.keep_unpaid(unpaid(self.balance.in_play), period, reason)
+        if planned.total:
+            again = planned.lower(self.balance.claimable)
+            if again.total:
+                await self.confirm(again, plans[0].period, reason)
+        return left
+
+    async def restore(self, note_id: int, period: str, reason: str, unpaid: Callable[[Tax], Tax]) -> None:
+        """The credit note was cancelled: what it took off comes back. A step already filed is answered in ``period``."""
+        mine = [e for e in self.entries if e.credit_note_id == note_id and e.kind == MOVE and e.to_state == REDUCED
+                and e.status != WITHDRAWN]
+        for e in mine:
+            if e.status == PLANNED:
+                e.status = WITHDRAWN
+            else:
+                await self.move(Tax.of(e), REDUCED, e.from_state, CORRECTION, period=period, reason=reason, credit_note_id=note_id,
+                                planned=e.from_state in (CLAIMED, TEMPORARY, PERMANENT), reverses_id=e.id)
+        self._whole()
+        await self.session.flush()
+        await self.keep_unpaid(unpaid(self.balance.in_play), period, reason)
+
+    async def keep_unpaid(self, hold: Tax, period: str, reason: str) -> None:
+        """After a credit note, the 180-day reason holds the unpaid share of what is left. Nothing is claimed again by this:
+        what is given back beyond that share stays held until a person confirms the reclaim."""
+        b = self.balance
+        was = next((r for r in b.reasons if r.cause == UNPAID), None)
+        others = NONE
+        for r in b.reasons:
+            if r is not was:
+                others = others.higher(Tax.of(r))
+        back, pending = b.now[TEMPORARY], b.now[PENDING].plus(b.now[ELIGIBLE])
+        explained = others.minus(pending).above_zero()
+        beyond = Tax(*(p + t if t > x else Decimal(0) for p, t, x in zip(pending, back, explained)))
+        if was is None and not beyond.total:
+            return
+        want = hold.higher(beyond).lower(b.in_play)
+        if was is not None:
+            if Tax.of(was) == want:
+                return
+            await self.cure(was, period, reason, None)
+        if want.total:
+            await self._add(kind=REASON, from_state=None, to_state=TEMPORARY, cause=UNPAID, period=period, status=PLANNED,
+                            reason=reason, **want.heads())
 
     async def lose(self, amount: Tax, cause: str, period: str, reason: str, *, given_back: bool = False) -> None:
         """Lost for good. Normally from the claimed credit: what an open reason holds back stays held. ``given_back``: it is

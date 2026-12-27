@@ -19,6 +19,7 @@ from tests.test_gst_dealer_purchases import dated, silver_code
 from tests.test_gst_dealer_silver import dealer_of
 from tests.test_gst_returns import figures, file
 from tests.test_non_tag_piece_rate import _piece_body
+from tests.test_product_orders import get, order, tag_body
 from tests.test_purchase_transaction_type import _create, _ctx, _h, _post, _resubmit, cgst_sgst
 from tests.test_sales import _db
 
@@ -473,7 +474,6 @@ async def test_a_piece_without_an_inward_date_takes_the_day_it_was_entered(clien
 
 
 async def test_pieces_bought_for_an_order_with_a_gst_bill(client, h, clock):
-    from tests.test_product_orders import get, order, tag_body
     c, a = await _ctx(client, h), supplier()
     o = await order(client, h, c, delivery_date=str(clock.today + dt.timedelta(days=20)))
     g = gst_bill(a, "OR-1", clock.today, "3800", "3")

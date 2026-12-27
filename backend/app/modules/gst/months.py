@@ -52,6 +52,7 @@ from app.modules.gst.returns import FIGURES, Figures, Month
 from app.modules.gst.statutory import ENTITY as POINT
 from app.modules.gst.statutory import POINTS
 from app.modules.itc import engine as itc
+from app.modules.itc import filing as credit_filing
 from app.modules.itc.models import ELIGIBLE, PLANNED, ItcDocument, ItcEntry
 from app.modules.schemes.models import GIFT_ISSUED, SchemeGiftIssue
 
@@ -305,7 +306,10 @@ async def record_filing(session: AsyncSession, period: str, *, form: str, arn: s
     elif form == GSTR1A:
         figures, listed, corrected = await _gstr1a(session, m, done[GSTR1])
     else:
+        await _claims_in_time(session, period, filed_on)
+        reversals = await credit_filing.before_filing(session, period, filed_on)
         figures, listed, corrected = await _gstr3b(session, m, done)
+        figures["credit_reversals"] = reversals
     open_points = [e for e in await reconcile.exceptions(session, m) if e.stops_review and not e.carried] if form == GSTR1 else []
     if form == GSTR1 and (row.status != REVIEWED or open_points) and len(reason.strip()) < 5:
         _refuse("reason", f"{period} is not reviewed, or has open points. If it was filed all the same, enter the reason (at least "
@@ -320,7 +324,6 @@ async def record_filing(session: AsyncSession, period: str, *, form: str, arn: s
                                        left_out_reason=why) for i, table, why in listed])
     await session.flush()
     if form == GSTR3B:
-        await _claims_in_time(session, period, filed_on)
         await itc.post_month(session, period, f.id)
     for c, status in corrected:
         before_c = corrections.values(c)

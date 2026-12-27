@@ -13,6 +13,7 @@ import { Section } from "@/features/reports/reportKit";
 import { ddmmyyyy } from "./gstRules";
 import { DocLink, FiguresText, figureColumns, figureExport, money, MonthPage, Provisional, useMonth } from "./gstKit";
 import { Hsn, Series } from "./GstRegistersPage";
+import { CreditProblems } from "./UnpaidTab";
 import { packWorkbook } from "./pack";
 import { type Figures, isZero, monthName, shortMonth, taxOf } from "./returnRules";
 import { type AmendmentRow, fetchPack, type Gstr1, type MissingItem, type PlaceRow, type ReturnRow, type TableRow, useGstr1, useGstr3b } from "./returnsApi";
@@ -132,6 +133,7 @@ function Gstr3bTab({ period }: { period: string }) {
   return (
     <>
       <Provisional text={data.heading} />
+      <CreditProblems period={period} />
       <SummaryStrip title="3.1(a) Sales" items={strip(data.outward)} />
       {!isZero(data.inward_reverse) && <SummaryStrip title="3.1(d) Reverse charge" items={strip(data.inward_reverse)} />}
       <Section<PlaceRow> title="3.2 Consumers of other States" name={`GSTR-3B ${period} other States`} rows={data.other_states} rowKey="place_of_supply"

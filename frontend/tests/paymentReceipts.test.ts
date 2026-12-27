@@ -88,7 +88,7 @@ test("a voucher keeps money and metal apart, with the conversion and its rate", 
   const v = dealerVoucher(txn);
   assert.deepEqual([v.title, v.pay, v.moneyTotal, v.metalPure], ["Payment Voucher", true, "6000.00", "10.000"]);
   assert.deepEqual(v.metals, [{ gross: "10.500", purity: "95.24", pure: "10.000" }]);
-  assert.deepEqual(v.rows[1], { ref: "Y2627STR0002", valueByMoney: "1000.00", valueByMetal: "955.00", valueByGst: "0.00", metalByMetal: "0.000", metalByMoney: "2.000", rate: "95.50" });
+  assert.deepEqual(v.rows[1], { ref: "Y2627STR0002", valueByMoney: "1000.00", valueByMetal: "955.00", valueByGst: "0.00", metalByMetal: "0.000", metalByMoney: "2.000", rate: "95.50", owedBy: "" });
   assert.deepEqual(v.totals, { valueByMoney: "6000.00", valueByMetal: "955.00", valueByGst: "0.00", metalByMetal: "10.000", metalByMoney: "2.000", value: "6955.00", metal: "12.000" });
   assert.equal(v.conversion, true);
   assert.equal(dealerVoucher({ ...txn, current: { ...txn.current, allocations: [alloc("Y1", "10", "0", "1", "0")] } }).conversion, false);
@@ -109,6 +109,14 @@ test("a receive transaction is a Receipt; a cancelled or amended one says so", (
   assert.deepEqual(dealerVoucher({ ...txn, status: "cancelled", cancel_reason: "Wrong dealer", cancelled_at: "2026-12-23T05:00:00" }).cancelled,
     { reason: "Wrong dealer", at: "2026-12-23T05:00:00" });
   assert.equal(dealerVoucher({ ...txn, version: 2 }).version, 2);
+});
+
+test("an Adjust entry is a Set-off Note: what was set off counts once and nothing changes hands (GST Phase 2)", () => {
+  const side = (ref: string, value: string, metal: string, s: string) => ({ ...alloc(ref, value, "0", metal, "0"), side: s });
+  const v = dealerVoucher({ ...txn, direction: "adjust", current: { conversion_rate: null, payments: [], metals: [],
+    allocations: [side("Y1", "300", "2", "credit"), side("Y2", "200", "0", "credit"), side("PR1", "500", "2", "debit")] } });
+  assert.deepEqual([v.title, v.setOff, v.totals.value, v.totals.metal, v.moneyTotal, v.conversion], ["Set-off Note", true, "500.00", "2.000", "0.00", false]);
+  assert.deepEqual(v.rows.map((r) => r.owedBy), ["The shop", "The shop", "The dealer"]);
 });
 
 test("receipts carry no internal cost: no purchase value, markup or cost field anywhere", () => {

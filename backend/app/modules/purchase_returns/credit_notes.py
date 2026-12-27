@@ -1,23 +1,23 @@
-"""The dealer's own GST credit notes for goods sent back (GST Phase 1B, section 3.10).
+"""The dealer's own GST credit notes for goods sent back: what is expected, received and still waiting.
 
-Our Purchase Return Note is an internal paper; the dealer's credit note is the GST document. Its details are only
-recorded: no ledger entry, no balance and no stock follows from them. The credit reversal and the dealer's GST adjustment
-belong to Phase 2.
+Our Purchase Return Note is an internal paper and settles the goods; the dealer's credit note is the GST document and
+settles their GST. ``dealer_notes`` enters and cancels notes.
 """
 import datetime as dt
+from dataclasses import dataclass
 from decimal import Decimal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.audit.service import record_audit
 from app.common.dates import business_today
-from app.common.locking import lock_row
 from app.common.money import Money, money
-from app.core.exceptions import ConflictError, NotFoundError, ValidationError
-from app.modules.gst.dealer_models import NOTE_ACTIVE, NOTE_CANCELLED, PurchaseReturnCreditNote
-from app.modules.purchase_returns.models import ACTIVE, PurchaseReturn, PurchaseReturnItem
+from app.core.exceptions import ConflictError, NotFoundError
+from app.modules.gst.dealer_models import NOTE_ACTIVE, PurchaseReturnCreditNote
+from app.modules.itc.amounts import NONE, Tax
+from app.modules.purchase_returns.models import ACTIVE, PurchaseReturn, PurchaseReturnApplication, PurchaseReturnItem
+from app.modules.purchase_returns.settlement import share
 from app.modules.purchases import pricing
 from app.modules.purchases.models import Purchase
 
@@ -71,6 +71,7 @@ class CreditNoteOut(BaseModel):
     reason: str
     cancel_reason: str
     cancelled_at: dt.datetime | None
+    posted: bool = True                                # its GST is on the dealer's account and in the credit register
 
 
 class CreditNotesOut(BaseModel):
@@ -78,37 +79,117 @@ class CreditNotesOut(BaseModel):
     # The value and GST of the returned goods on their purchases; None = not known for some of them.
     expected_taxable: Decimal | None
     expected_tax: Decimal | None
+    received_tax: Decimal = _ZERO
+    still_waiting: Decimal | None = None               # GST of the goods no note covers yet
     has_gst: bool                                      # the goods were bought with GST
     waiting: bool
     waiting_days: int
 
 
-async def expected(session: AsyncSession, ret: PurchaseReturn) -> tuple[Decimal | None, Decimal | None, bool]:
-    """(value, GST, bought with GST) of the goods on the return, from their purchases' saved figures and rates."""
-    items = list((await session.execute(select(PurchaseReturnItem).where(
-        PurchaseReturnItem.return_id == ret.id, PurchaseReturnItem.version == ret.version))).scalars())
-    purchases = {p.id: p for p in (await session.execute(select(Purchase).where(
-        Purchase.id.in_({i.purchase_id for i in items})))).unique().scalars()}
-    value, tax, known_tax, has_gst = _ZERO, _ZERO, True, False
+@dataclass
+class Share:
+    """The goods of one purchase on one return: their value and GST; None = not known."""
+    value: Decimal | None = _ZERO
+    tax: Tax | None = NONE
+
+
+async def _items(session: AsyncSession, *where) -> list[tuple[PurchaseReturn, PurchaseReturnItem]]:
+    return [tuple(r) for r in (await session.execute(
+        select(PurchaseReturn, PurchaseReturnItem).join(PurchaseReturnItem, and_(
+            PurchaseReturnItem.return_id == PurchaseReturn.id, PurchaseReturnItem.version == PurchaseReturn.version)).where(*where)
+        .order_by(PurchaseReturn.id, PurchaseReturnItem.line_no))).unique().all()]
+
+
+async def _purchases(session: AsyncSession, ids) -> dict[int, Purchase]:
+    return {p.id: p for p in (await session.execute(select(Purchase).where(Purchase.id.in_(set(ids))))).unique().scalars()}
+
+
+def _shares(items: list[PurchaseReturnItem], purchases: dict[int, Purchase]) -> dict[int, Share]:
+    """From the saved figures and rates of the purchases; an old purchase whose rate was not kept is never guessed."""
+    out: dict[int, Share] = {}
     for i in items:
-        p = purchases[i.purchase_id]
-        has_gst = has_gst or money(p.tax_amount) != 0
-        if value is not None:
-            value = None if i.purchase_value is None else value + i.purchase_value
-        if money(p.tax_amount) == 0:
+        p, s = purchases[i.purchase_id], out.setdefault(i.purchase_id, Share())
+        if s.value is not None:
+            s.value = None if i.purchase_value is None else money(s.value + i.purchase_value)
+        if money(p.tax_amount) == 0 or s.tax is None:
             continue
         rates = [getattr(p, f"{t}_rate") for t in TAXES]
         base = i.mc_amount if p.tax_basis == pricing.TAX_BASIS_CHARGES else i.purchase_value
-        if base is None or None in rates or not p.tax_basis:
-            known_tax = False                          # an old purchase whose rate was not kept: never guessed
-            continue
-        tax += sum((money(base * r / 100) for r in rates), _ZERO)
-    return None if value is None else money(value), money(tax) if known_tax else None, has_gst
+        s.tax = (None if base is None or None in rates or not p.tax_basis
+                 else s.tax.plus(Tax(*(money(base * r / 100) for r in rates))))
+    return out
 
 
-async def _active(session: AsyncSession, return_id: int) -> list[N]:
-    return list((await session.execute(select(N).where(N.purchase_return_id == return_id, N.status == NOTE_ACTIVE)
-                                       .execution_options(populate_existing=True))).scalars())
+async def expected(session: AsyncSession, ret: PurchaseReturn) -> tuple[Decimal | None, Decimal | None, bool]:
+    """(value, GST, bought with GST) of the goods on the return."""
+    items = [i for _, i in await _items(session, PurchaseReturn.id == ret.id)]
+    purchases = await _purchases(session, {i.purchase_id for i in items})
+    shares = list(_shares(items, purchases).values())
+    return (None if any(s.value is None for s in shares) else sum((s.value for s in shares), _ZERO),
+            None if any(s.tax is None for s in shares) else sum((s.tax.total for s in shares), _ZERO),
+            any(money(p.tax_amount) != 0 for p in purchases.values()))
+
+
+def split(tax: Tax, shares: dict[int, Share]) -> dict[int, Tax]:
+    """The GST of a note over the purchases the goods came from, by the GST expected for each."""
+    ids = sorted(shares)
+    whole = [(shares[i].tax or NONE).total for i in ids]
+    if not any(whole):
+        whole = [shares[i].value or _ZERO for i in ids]
+    out = dict.fromkeys(ids, NONE)
+    for k, head in enumerate(TAXES):
+        parts = [(shares[i].tax or NONE)[k] for i in ids]
+        for i, v in zip(ids, share(tax[k], parts if any(parts) else whole)):
+            out[i] = out[i]._replace(**{head: v})
+    return out
+
+
+@dataclass
+class Returned:
+    """What one return took off one purchase."""
+    return_id: int
+    ref: str
+    day: dt.date
+    value: Decimal
+    tax: Tax                                           # the GST of these goods
+    waiting: Tax                                       # the part no credit note covers yet
+
+
+async def posted_ids(session: AsyncSession, return_ids) -> set[int]:
+    """The notes whose GST is on the dealer's account."""
+    P = PurchaseReturnApplication
+    return set((await session.execute(select(P.credit_note_id).where(
+        P.return_id.in_(return_ids), P.credit_note_id.is_not(None)))).scalars())
+
+
+async def returned(session: AsyncSession, purchase_ids) -> dict[int, list[Returned]]:
+    """{purchase id: its goods on active returns}. A note counts once its GST is posted."""
+    from app.modules.itc.matching import tolerance                                       # no import cycle
+    mine = PurchaseReturnItem
+    ids = set((await session.execute(select(mine.return_id).where(
+        mine.purchase_id.in_(set(purchase_ids)), mine.is_current.is_(True)))).scalars())
+    if not ids:
+        return {}
+    rows = await _items(session, PurchaseReturn.id.in_(ids), PurchaseReturn.status == ACTIVE, PurchaseReturn.is_deleted.is_(False))
+    purchases = await _purchases(session, {i.purchase_id for _, i in rows})
+    posted, within = await posted_ids(session, ids), await tolerance(session)
+    notes: dict[int, Tax] = {}
+    for n in (await session.execute(select(N).where(N.purchase_return_id.in_(ids), N.status == NOTE_ACTIVE))).scalars():
+        if n.id in posted:
+            notes[n.purchase_return_id] = notes.get(n.purchase_return_id, NONE).plus(Tax.of(n))
+    by_return: dict[int, tuple[PurchaseReturn, list]] = {}
+    for r, i in rows:
+        by_return.setdefault(r.id, (r, []))[1].append(i)
+    out: dict[int, list[Returned]] = {}
+    for r, items in by_return.values():
+        shares, noted = _shares(items, purchases), notes.get(r.id, NONE)
+        got = split(noted, shares)
+        done = noted.total and sum(((s.tax or NONE).total for s in shares.values()), _ZERO) - noted.total <= within
+        for pid, s in shares.items():
+            tax = s.tax or NONE
+            out.setdefault(pid, []).append(Returned(r.id, r.return_no, r.return_date, s.value or _ZERO, tax,
+                                                    NONE if done else tax.minus(got[pid]).above_zero()))
+    return out
 
 
 async def of_return(session: AsyncSession, return_id: int) -> CreditNotesOut:
@@ -116,84 +197,32 @@ async def of_return(session: AsyncSession, return_id: int) -> CreditNotesOut:
     if ret is None or ret.is_deleted:
         raise NotFoundError("Purchase Return not found")
     rows = list((await session.execute(select(N).where(N.purchase_return_id == ret.id).order_by(N.id))).scalars())
+    posted = await posted_ids(session, [ret.id])
     value, tax, has_gst = await expected(session, ret)
     waiting = has_gst and ret.status == ACTIVE and not any(r.status == NOTE_ACTIVE for r in rows)
-    return CreditNotesOut(notes=[CreditNoteOut.model_validate(r) for r in rows], expected_taxable=value, expected_tax=tax,
+    notes = []
+    for r in rows:
+        n = CreditNoteOut.model_validate(r)
+        n.posted = r.id in posted or not Tax.of(r).total
+        notes.append(n)
+    got = sum((Tax.of(r).total for r in rows if r.status == NOTE_ACTIVE), _ZERO)
+    return CreditNotesOut(notes=notes, expected_taxable=value, expected_tax=tax, received_tax=got,
+                          still_waiting=None if tax is None else max(money(tax - got), _ZERO) if ret.status == ACTIVE else _ZERO,
                           has_gst=has_gst, waiting=waiting,
                           waiting_days=max((business_today() - ret.return_date).days, 0) if waiting else 0)
 
 
-async def _locked(session: AsyncSession, return_id: int) -> PurchaseReturn:
-    ret = await session.get(PurchaseReturn, return_id)
-    if ret is None or ret.is_deleted:
-        raise NotFoundError("Purchase Return not found")
-    await lock_row(session, PurchaseReturn, return_id)
-    await session.refresh(ret)
-    return ret
-
-
-def _refuse(field: str, message: str) -> None:
-    raise ValidationError(message, details={"field_errors": {field: message}})
-
-
-async def add(session: AsyncSession, return_id: int, body: CreditNoteIn, actor: int) -> None:
-    ret = await _locked(session, return_id)
-    if ret.status != ACTIVE:
-        raise ConflictError(f"{ret.return_no} is cancelled; it takes no credit note.")
-    today = business_today()
-    received = body.received_on or today
-    if body.note_date > today:
-        _refuse("note_date", "The date of the credit note cannot be in the future.")
-    if received > today:
-        _refuse("received_on", "The day it was received cannot be in the future.")
-    if body.igst and (body.cgst or body.sgst):
-        _refuse("igst", "A credit note has either CGST and SGST, or IGST, not both.")
-    if not (body.taxable or body.cgst or body.sgst or body.igst):
-        _refuse("taxable", "Enter the taxable value of the credit note.")
-    rows = await _active(session, ret.id)
-    if any(r.note_no.lower() == body.note_no.lower() for r in rows):
-        raise ConflictError(f"The credit note {body.note_no} is already entered on {ret.return_no}.")
-    value, tax, _ = await expected(session, ret)
-    given = body.taxable + sum((r.taxable for r in rows), _ZERO)
-    given_tax = body.cgst + body.sgst + body.igst + sum((r.cgst + r.sgst + r.igst for r in rows), _ZERO)
-    reason = body.reason.strip()
-    if len(reason) < 5:
-        if value is None or tax is None:
-            _refuse("reason", "The value or GST of some returned goods is not known, so it cannot be compared. "
-                              "Enter a reason to save this credit note.")
-        if given > value or given_tax > tax:
-            _refuse("reason", f"The credit notes come to {given:,.2f} and GST {given_tax:,.2f}, more than the returned goods "
-                              f"cost ({value:,.2f} and GST {tax:,.2f}). Enter a reason to save it.")
-    row = N(purchase_return_id=ret.id, note_no=body.note_no, note_date=body.note_date, received_on=received,
-            taxable=body.taxable, cgst=body.cgst, sgst=body.sgst, igst=body.igst, reason=reason, created_by=actor,
-            updated_by=actor)
-    session.add(row)
-    await session.flush()
-    await record_audit(session, actor_user_id=actor, action="dealer_credit_note", entity_type="purchase_return",
-                       entity_id=ret.id, after={"return_no": ret.return_no, "note_no": row.note_no,
-                                                "note_date": row.note_date.isoformat(), "taxable": str(row.taxable),
-                                                "cgst": str(row.cgst), "sgst": str(row.sgst), "igst": str(row.igst),
-                                                "reason": reason})
-    await session.commit()
-
-
-async def cancel(session: AsyncSession, return_id: int, note_id: int, reason: str, actor: int) -> None:
-    """A wrong entry stays in the list as cancelled; the right one is entered again."""
-    ret = await _locked(session, return_id)
-    row = next((r for r in await _active(session, ret.id) if r.id == note_id), None)
-    if row is None:
-        raise NotFoundError("No active credit note with this number on the return")
-    row.status, row.cancel_reason, row.cancelled_by, row.updated_by = NOTE_CANCELLED, reason, actor, actor
-    row.cancelled_at = dt.datetime.now(dt.timezone.utc)
-    await session.flush()
-    await record_audit(session, actor_user_id=actor, action="dealer_credit_note_cancel", entity_type="purchase_return",
-                       entity_id=ret.id, after={"return_no": ret.return_no, "note_no": row.note_no, "reason": reason})
-    await session.commit()
-
-
-async def guard_cancel(session: AsyncSession, ret: PurchaseReturn) -> None:
-    """The dealer's note and the goods cannot disagree: the note is cancelled before the return."""
+async def guard_change(session: AsyncSession, ret: PurchaseReturn) -> None:
+    """The dealer's note and the goods cannot disagree: the note is cancelled before the return changes."""
     n = (await session.execute(select(func.count()).select_from(N).where(
         N.purchase_return_id == ret.id, N.status == NOTE_ACTIVE))).scalar_one()
     if n:
         raise ConflictError(f"{ret.return_no} has a credit note of the dealer. Cancel that credit note first.")
+
+
+async def guard_purchase(session: AsyncSession, purchase: Purchase, what: str) -> None:
+    """While a note for a changed price is linked, the purchase is not cancelled and keeps its dealer."""
+    nos = list((await session.execute(select(N.note_no).where(N.purchase_id == purchase.id, N.status == NOTE_ACTIVE)
+                                      .order_by(N.id))).scalars())
+    if nos:
+        raise ConflictError(f"{purchase.receipt_no} has the dealer's note {', '.join(nos)}, so {what}. Cancel that note first.")

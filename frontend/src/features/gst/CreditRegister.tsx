@@ -14,6 +14,7 @@ import { actionsOf, BLOCK_CAUSES, CREDIT_STATE, HOLD_CAUSES, NEXT_STEP, partProb
 import { ddmmyyyy } from "./gstRules";
 import { day, money, RecordLink } from "./gstKit";
 import { shortMonth } from "./returnRules";
+import { EarlierPurchases } from "./UnpaidTab";
 
 const muted = { fontSize: 12, color: "#64748b" };
 export const TextTag = ({ of, more }: { of?: TagText; more?: string }) => (of ? <Tooltip title={of.help}><Tag color={of.color}>{of.label}{more}</Tag></Tooltip> : null);
@@ -31,6 +32,7 @@ export function CreditRegister({ period }: { period: string }) {
   const { message } = App.useApp();
   const paged = usePaged();
   const [every, setEvery] = useState(false);
+  const [earlier, setEarlier] = useState(false);
   const [state, setState] = useState("");
   const [source, setSource] = useState("");
   const open = Number(sp.get("credit")) || null;
@@ -78,10 +80,12 @@ export function CreditRegister({ period }: { period: string }) {
           options={[{ value: "", label: "Every source" }, ...Object.entries(SOURCE_NAME).filter(([k]) => k !== "note").map(([value, label]) => ({ value, label }))]} />
         {can("gst:itc") && <Tooltip title="Only records that agree with the GSTR-2B. A difference is confirmed one by one, with a reason.">
           <Button type="primary" disabled={!sure.length} loading={many.isPending} onClick={confirmAll}>Confirm all that agree on this page ({sure.length})</Button></Tooltip>}
+        {can("gst:itc") && <Button onClick={() => setEarlier(true)}>Earlier purchases</Button>}
       </Space>
       <PagedTable<CreditRow> name="Input credit" rowKey="id" columns={columns} rows={data?.items ?? []} total={data?.total ?? 0} loading={isFetching} paged={paged}
         idOf={(r) => r.id} searchPlaceholder="Record, supplier, GSTIN or invoice…" fetchPage={(page, size) => fetchCredit({ ...params, ...paged.params, page, page_size: size })} />
       {open && <CreditDrawer id={open} onClose={() => setOpen(null)} />}
+      {earlier && <EarlierPurchases onClose={() => setEarlier(false)} />}
     </>
   );
 }

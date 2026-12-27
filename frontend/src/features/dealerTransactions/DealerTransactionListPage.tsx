@@ -22,7 +22,9 @@ import { DealerFilterSelect } from "@/components/EntityFilterSelect";
 const wt = (v: string) => Number(v).toFixed(3);
 const money = (v: string) => Number(v).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const d = (v: string | null) => (v ? dayjs(v).format("DD-MM-YYYY") : "—");
-export const DIRECTION_LABEL: Record<string, string> = { pay: "Pay (to dealer)", receive: "Receive (from dealer)" };
+export const DIRECTION_LABEL: Record<string, string> = { pay: "Pay (to dealer)", receive: "Receive (from dealer)", adjust: "Adjust (set-off)" };
+/** What its print is called. */
+export const PRINT_LABEL: Record<string, string> = { pay: "Payment Voucher", receive: "Receipt", adjust: "Set-off Note" };
 
 /** Open a Dealer Transaction's Payment Voucher / Receipt (A4; printing saves nothing). */
 export function printDealerTxn(t: { id: number } | number) {
@@ -101,7 +103,7 @@ export function DealerTransactionListPage() {
         const active = row.status === "active" && !row.owner_purchase_id;   // silver of a purchase: changed only there
         const items = [
           { key: "view", icon: <EyeOutlined />, label: "View", onClick: () => navigate(`/dealers-transaction/${row.id}`) },
-          { key: "print", icon: <PrinterOutlined />, label: row.direction === "pay" ? "Print Payment Voucher" : "Print Receipt", onClick: () => printDealerTxn(row.id) },
+          { key: "print", icon: <PrinterOutlined />, label: `Print ${PRINT_LABEL[row.direction]}`, onClick: () => printDealerTxn(row.id) },
           ...(active && can("dealer_transaction:update")
             ? [{ key: "edit", icon: <EditOutlined />, label: "Edit", onClick: () => navigate(`/dealers-transaction/${row.id}/edit`) }] : []),
           ...(active && can("dealer_transaction:cancel")
@@ -173,7 +175,7 @@ export function DealerTransactionListPage() {
               <FilterField label="Contact Number"><TypeAheadInput value={draft.contact_number} onChange={(v) => set("contact_number", v)} queryKey={["dealer-contact"]} fetchSuggestions={suggestDealerContacts} /></FilterField>
               <FilterField label="Type">
                 <Select style={{ width: "100%" }} value={draft.direction} onChange={(v) => set("direction", v)}
-                  options={[{ value: "", label: "All" }, { value: "pay", label: "Pay" }, { value: "receive", label: "Receive" }]} />
+                  options={[{ value: "", label: "All" }, { value: "pay", label: "Pay" }, { value: "receive", label: "Receive" }, { value: "adjust", label: "Adjust" }]} />
               </FilterField>
               <FilterField label="Status">
                 <Select style={{ width: "100%" }} value={draft.status} onChange={(v) => set("status", v)}

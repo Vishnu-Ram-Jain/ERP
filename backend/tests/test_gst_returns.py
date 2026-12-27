@@ -671,7 +671,7 @@ async def test_reading_does_not_allow_exporting(client, h, clock):
 
 async def test_an_answer_of_the_accountant_is_kept_with_its_history(client, h, clock):
     rows = (await client.get("/api/gst/points", headers=h)).json()
-    assert [r["no"] for r in rows] == list(range(1, 21))
+    assert [r["no"] for r in rows] == list(range(1, 26))
     body = {"note": "Revision before filing is accepted", "given_by": "The accountant", "given_on": str(clock.today), "reference": "Letter 9"}
     r = await client.post("/api/gst/points/1", headers=h, json={**body, "given_on": str(clock.month(2))})
     assert r.status_code == 422

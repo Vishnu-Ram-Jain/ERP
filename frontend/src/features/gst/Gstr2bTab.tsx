@@ -105,6 +105,7 @@ function Compare({ period }: { period: string }) {
     moneyCol<CompareRow>("taxable", "GSTR-2B taxable", (r) => r.line?.taxable, fmtMoney), moneyCol<CompareRow>("tax", "GSTR-2B GST", (r) => r.line?.tax, fmtMoney),
     moneyCol<CompareRow>("our_taxable", "Our taxable", (r) => r.our_taxable, fmtMoney, s), moneyCol<CompareRow>("our_tax", "Our GST", (r) => r.our_tax, fmtMoney, s),
     moneyCol<CompareRow>("difference", "Difference", (r) => r.difference, fmtMoney, s),
+    moneyCol<CompareRow>("already_reversed", "Already lowered by us", (r) => (Number(r.already_reversed) ? r.already_reversed : null), fmtMoney),
     { ...textCol<CompareRow>("ref", "Our record", (r) => r.ref, s), render: (r) => (r.document_id ? <a onClick={() => setCredit(r.document_id)}>{r.ref}</a>
       : r.suggestions.map((x) => <div key={x.document_id}>{x.ref}?<div style={muted}>{x.why}</div></div>)) },
     { ...textCol<CompareRow>("portal_action", "On the portal", (r) => r.portal_action, s), title: "On the portal" },

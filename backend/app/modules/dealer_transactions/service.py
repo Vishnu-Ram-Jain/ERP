@@ -18,6 +18,9 @@ Owner rules (2026-12-09; design: docs/proposals/DEALER_TRANSACTIONS_DESIGN.md)
 * Conversion rate R (Rs per ledger gram; D-B: today's 99.9 rate applied as it is,
   editable, > 0, stored and never recalculated): metal settled with money costs
   round2(g x R); value settled with metal costs round3(Rs / R) of pure metal.
+* An Adjust (set-off, GST Phase 2, owner decision 4) settles Credit rows against Debit rows of
+  the same dealer: equal rupees and equal grams on both sides, no money, no metal, no
+  conversion. The dealer's total stays the same.
 * The money rows (existing payment modes, one per mode, reference <= 60) add up exactly
   to the money that changes hands; the metal rows' pure weight (gross x purity / 100,
   3 dp) adds up exactly to the metal that changes hands.
@@ -57,7 +60,10 @@ from app.modules.branches.models import Branch
 from app.modules.dealer_transactions import guards, sale_bills
 from app.modules.dealer_transactions.models import (
     ACTIVE,
+    ADJUST,
     CANCELLED,
+    CREDIT_SIDE,
+    DEBIT_SIDE,
     METAL,
     METAL_GST,
     MONEY,
@@ -65,6 +71,7 @@ from app.modules.dealer_transactions.models import (
     PAY,
     PURCHASE,
     PURCHASE_RETURN,
+    RECEIVE,
     SALE,
     SALE_CREDIT,
     DealerTransaction,
@@ -336,7 +343,9 @@ async def plan(session: AsyncSession, dealer: Dealer, direction: str, body, *,
     (re-read by the caller under the locks). Raises one 422 with every problem."""
     rows = await rows_of(session, dealer, exclude_txn_id=exclude_txn_id)
     errors: dict[str, str] = {}
-    sign = -1 if direction == PAY else 1
+    if direction == ADJUST:
+        return _plan_adjust(rows, body)
+    sign = guards.sign_of(direction)
     side = "Cr" if direction == PAY else "Dr"
     # ERP-DEV-076: each converting row converts at its own Silver Rate; a row without one uses
     # the transaction's rate (default: the day's 99.9 rate on a pure gram).
@@ -469,6 +478,60 @@ async def plan(session: AsyncSession, dealer: Dealer, direction: str, body, *,
     return out
 
 
+def _plan_adjust(rows: dict, body) -> Plan:
+    """A set-off: the rows say themselves which side they are on, and both sides must be equal."""
+    errors: dict[str, str] = {}
+    out, seen = Plan(rate=None), set()
+    sums = {CREDIT_SIDE: [_ZERO, _ZERO], DEBIT_SIDE: [_ZERO, _ZERO]}
+    for i, a in enumerate(body.allocations):
+        name = f"allocations.{i}"
+        source = guards.source_id(a.target, a.purchase_id, a.sale_id, a.purchase_return_id, a.gst_txn_id)
+        row = rows.get((a.target, source))
+        if (a.target, source) in seen:
+            errors[name] = "Each row can be settled only once per transaction."
+            continue
+        seen.add((a.target, source))
+        if row is None or row.remaining == (_ZERO, _ZERO):
+            errors[name] = "Nothing is outstanding here with this dealer."
+            continue
+        value, metal = money(a.value_by_money), _w(a.metal_by_metal)
+        if a.value_by_metal > 0 or a.metal_by_money > 0:
+            errors[name] = f"{row.ref}: a set-off does not convert between money and metal."
+        elif not value and not metal:
+            errors[name] = f"{row.ref}: enter an amount to set off."
+        rem_v, rem_m = row.remaining
+        for amount, rem, is_metal, label in ((value, rem_v, False, "value"), (metal, rem_m, True, "metal")):
+            if amount and amount > abs(rem):
+                errors[name] = (f"{row.ref}: {_cr(amount, is_metal)} is more than the {label} outstanding "
+                                f"({_cr(rem, is_metal)}). Advances are not allowed.")
+        if value and metal and (rem_v > 0) != (rem_m > 0):
+            errors[name] = f"{row.ref}: its value and its metal are on different sides. Set them off in two transactions."
+        if name in errors:
+            continue
+        side = CREDIT_SIDE if (rem_v if value else rem_m) > 0 else DEBIT_SIDE
+        sums[side][0] += value
+        sums[side][1] += metal
+        sign = guards.sign_of(ADJUST, side)
+        out.allocations.append({
+            "target": a.target, "purchase_id": a.purchase_id if a.target == PURCHASE else None,
+            "sale_id": a.sale_id if a.target in (SALE, SALE_CREDIT) else None,
+            "purchase_return_id": a.purchase_return_id if a.target == PURCHASE_RETURN else None,
+            "gst_txn_id": a.gst_txn_id if a.target == METAL_GST else None, "ref": row.ref, "left": _ZERO, "value_by_gst": _ZERO,
+            "value_by_money": value, "value_by_metal": _ZERO, "metal_by_metal": metal, "metal_by_money": _ZERO,
+            "conversion_rate": None, "side": side, "move": (money(sign * value), _w(sign * metal))})
+    if body.payments:
+        errors["payments"] = "No money changes hands in a set-off."
+    if body.metals:
+        errors["metals"] = "No metal changes hands in a set-off."
+    if not errors:
+        (cv, cm), (dv, dm) = sums[CREDIT_SIDE], sums[DEBIT_SIDE]
+        if cv != dv or cm != dm:
+            errors["allocations"] = (f"Both sides must be equal. What the shop owes: {cv:,.2f} and {cm:,.3f} g. What the dealer "
+                                     f"owes: {dv:,.2f} and {dm:,.3f} g.")
+    raise_field_errors(errors, "Cannot save this transaction: ")
+    return out
+
+
 async def _sale_problem(session: AsyncSession, dealer: Dealer, sale_id: int) -> str:
     """Why a sale bill cannot be settled by this dealer's transaction."""
     sale = (await session.execute(select(Sale).where(Sale.id == sale_id, Sale.is_deleted.is_(False)))
@@ -543,6 +606,9 @@ async def _reverse(session: AsyncSession, txn: T, operation: str, actor: int, ve
     return [e.id for e in new]
 
 
+_NAMES = {PAY: "Payment", RECEIVE: "Receipt", ADJUST: "Adjustment"}
+
+
 async def _write_version(session: AsyncSession, txn: T, p: Plan, operation: str, actor: int) -> list[int]:
     """Allocation, exchange and ledger rows of the transaction's current version."""
     entry_ids = []
@@ -551,7 +617,7 @@ async def _write_version(session: AsyncSession, txn: T, p: Plan, operation: str,
             dealer_id=txn.dealer_id, entry_date=txn.txn_date, source_type=SOURCE, source_id=txn.id,
             source_ref=txn.txn_no, operation=operation, amendment_no=txn.version,
             value=a["move"][0], metal=a["move"][1],
-            narration=f"{'Payment' if txn.direction == PAY else 'Receipt'} {txn.txn_no} against {a['ref']}",
+            narration=f"{_NAMES[txn.direction]} {txn.txn_no} against {a['ref']}",
             created_by=actor)
         session.add(entry)
         await session.flush()
@@ -561,7 +627,7 @@ async def _write_version(session: AsyncSession, txn: T, p: Plan, operation: str,
                       value_by_gst=a["value_by_gst"],
                       value_by_money=a["value_by_money"], value_by_metal=a["value_by_metal"],
                       metal_by_metal=a["metal_by_metal"], metal_by_money=a["metal_by_money"],
-                      conversion_rate=a["conversion_rate"], ledger_entry_id=entry.id))
+                      conversion_rate=a["conversion_rate"], side=a.get("side"), ledger_entry_id=entry.id))
     for n, m in enumerate(p.payments, 1):
         session.add(X(transaction_id=txn.id, version=txn.version, kind=MONEY, line_no=n, mode=m["mode"],
                       amount=m["amount"], reference=m["reference"]))
@@ -992,7 +1058,8 @@ async def _refs(session: AsyncSession, allocations) -> dict[tuple[str, int], str
 
 
 def _version_out(txn: T, version: int, allocations, exchanges, refs, gst: DealerTransactionGst | None = None) -> VersionOut:
-    sign = -1 if txn.direction == PAY else 1
+    def signed(a, amount) -> Decimal:
+        return guards.sign_of(txn.direction, a.side) * amount
     al = [a for a in allocations if a.version == version]
     ex = [x for x in exchanges if x.version == version]
     outs = []
@@ -1020,8 +1087,10 @@ def _version_out(txn: T, version: int, allocations, exchanges, refs, gst: Dealer
         allocations=outs, payments=pays, metals=metals, gst=gst_out,
         money_total=money(sum((money(x.amount) for x in pays), _ZERO)),
         metal_total=_w(sum((_w(x.pure_wt) for x in metals), _ZERO)),
-        value_movement=money(sign * sum((money(a.value_by_money + a.value_by_metal + a.value_by_gst) for a in al), _ZERO)),
-        metal_movement=_w(sign * sum((_w(a.metal_by_metal + a.metal_by_money) for a in al), _ZERO)))
+        value_movement=money(sum((signed(a, money(a.value_by_money + a.value_by_metal + a.value_by_gst)) for a in al), _ZERO)),
+        metal_movement=_w(sum((signed(a, _w(a.metal_by_metal + a.metal_by_money)) for a in al), _ZERO)),
+        value_adjusted=money(sum((money(a.value_by_money) for a in al if a.side == CREDIT_SIDE), _ZERO)),
+        metal_adjusted=_w(sum((_w(a.metal_by_metal) for a in al if a.side == CREDIT_SIDE), _ZERO)))
 
 
 async def detail(session: AsyncSession, txn_id: int) -> DealerTxnDetail:
@@ -1052,7 +1121,8 @@ def _row_fields(txn: T, v: VersionOut, names: dict) -> dict:
         id=txn.id, txn_no=txn.txn_no, txn_date=txn.txn_date, dealer_id=txn.dealer_id,
         dealer_name=txn.dealer.name if txn.dealer else "", short_code=(txn.dealer.short_code or "") if txn.dealer else "",
         direction=txn.direction, status=txn.status, version=txn.version, money_total=v.money_total,
-        metal_total=v.metal_total, value_settled=abs(v.value_movement), metal_settled=abs(v.metal_movement),
+        metal_total=v.metal_total, value_settled=v.value_adjusted or abs(v.value_movement),
+        metal_settled=v.metal_adjusted or abs(v.metal_movement),
         conversion_rate=txn.conversion_rate, remark=txn.remark or "", owner_purchase_id=guards.owner_id(txn),
         created_by_name=names.get(txn.created_by, ""), created_at=txn.created_at)
 
@@ -1091,6 +1161,10 @@ class TxnFilters:
         return out
 
 
+# An Adjust settles the same amount on both sides: totals count it once.
+_ONCE = or_(A.side.is_(None), A.side == CREDIT_SIDE)
+
+
 def _list_sorts() -> dict:
     """Sort-only keys of the Dealer Transactions list (owner 2026-12-20): the current version's totals,
     as the rows show them (settled amounts unsigned)."""
@@ -1101,8 +1175,8 @@ def _list_sorts() -> dict:
     return {
         "money_total": total(X.amount, X, X.kind == MONEY),
         "metal_total": total(X.pure_wt, X, X.kind == METAL),
-        "value_settled": total(A.value_by_money + A.value_by_metal + A.value_by_gst, A),
-        "metal_settled": total(A.metal_by_metal + A.metal_by_money, A),
+        "value_settled": total(A.value_by_money + A.value_by_metal + A.value_by_gst, A, _ONCE),
+        "metal_settled": total(A.metal_by_metal + A.metal_by_money, A, _ONCE),
         "created_by_name": user_name_of(T.created_by),
     }
 
@@ -1141,7 +1215,7 @@ async def list_transactions(session: AsyncSession, params: ListParams, panel: Tx
         select(func.coalesce(func.sum(A.value_by_money + A.value_by_metal + A.value_by_gst), 0),
                func.coalesce(func.sum(A.metal_by_metal + A.metal_by_money), 0))
         .join(T, (A.transaction_id == T.id) & (A.version == T.version))
-        .where(T.id.in_(matching), T.status == ACTIVE))).one()
+        .where(T.id.in_(matching), T.status == ACTIVE, _ONCE))).one()
     count = (await session.execute(select(func.count()).select_from(T).where(T.id.in_(matching), T.status == ACTIVE))
              ).scalar_one()
     summary = DealerTxnSummary(count=count, money_total=money(money_total), metal_total=_w(metal_total),

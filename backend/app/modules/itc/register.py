@@ -16,6 +16,8 @@ from app.common.dates import business_today
 from app.common.gstin import normalise
 from app.modules.dealers.models import Dealer
 from app.modules.gst import options, periods
+from app.modules.gst.dealer_models import NOTE_ACTIVE, PurchaseReturnCreditNote
+from app.modules.gst.document_models import CN
 from app.modules.gst.service import values
 from app.modules.itc import engine, reverse_charge
 from app.modules.itc.amounts import NONE, Tax
@@ -24,6 +26,8 @@ from app.modules.itc.models import (
     AMENDED,
     BLOCKED,
     CANCELLED,
+    CLAIMED,
+    FILED_CLAIM,
     MOVE,
     ON_THE_BILL,
     OTHER,
@@ -79,7 +83,7 @@ class Source:
             "supplier_name": self.name[:200], "supplier_type": self.supplier_type, "dealer_id": self.dealer_id,
             "doc_no": self.doc_no, "doc_key": doc_key(self.doc_no), "doc_date": day, "fy": fy_code(day) if day else "",
             "route": self.route, "taxable": self.taxable, **self.tax.heads(),
-            "last_day_180": day + dt.timedelta(days=DAYS) if day and not rcm and self.doc_type != "CN" else None,
+            "last_day_180": day + dt.timedelta(days=DAYS) if day and not rcm and self.doc_type != CN else None,
             "claim_limit": claim_limit(self.time_of_supply if rcm else day),
             "liability_period": periods.month_of(self.time_of_supply) if rcm else None}
 
@@ -90,12 +94,14 @@ async def of(session: AsyncSession, column: str, source_id: int) -> ItcDocument 
     )).scalar_one_or_none()
 
 
-async def _sync(session: AsyncSession, s: Source, actor: int, reason: str) -> ItcDocument:
+async def _sync(session: AsyncSession, s: Source, actor: int, reason: str, before_erp: tuple | None = None) -> ItcDocument:
+    """``before_erp``: (GST claimed before the register started, the day of that return)."""
     doc = await of(session, s.field, s.id)
     new = doc is None
     before = None
     if new:
-        doc = ItcDocument(**{s.field: s.id}, **s.columns(), status=ACTIVE, version=1, created_by=actor, updated_by=actor)
+        doc = ItcDocument(**{s.field: s.id}, **s.columns(), status=ACTIVE, version=1, before_erp=before_erp is not None,
+                          created_by=actor, updated_by=actor)
         session.add(doc)
         await session.flush()
     reg = (await engine.opened(session, [doc.id], actor))[doc.id]
@@ -111,10 +117,11 @@ async def _sync(session: AsyncSession, s: Source, actor: int, reason: str) -> It
         for k, v in wanted.items():
             setattr(doc, k, v)
         doc.version, doc.updated_by = doc.version + 1, actor
-    if new:
-        await reg.record(s.tax)
-    else:
-        await reg.record(s.tax, AMENDED, reason)
+    if new and before_erp is not None and before_erp[0].total:
+        claimed, day = before_erp
+        await reg.move(claimed, None, CLAIMED, FILED_CLAIM, period=periods.month_of(day), entry_date=day, reason=reason)
+    if s.doc_type != CN:                       # a credit note holds no credit: it lowers that of its invoice (``itc.notes``)
+        await reg.record(s.tax, *(() if new else (AMENDED, reason)))
     await _mark(reg, s)
     await session.flush()
     await record_audit(session, actor_user_id=actor, action="create" if new else "update", entity_type=ENTITY, entity_id=doc.id,
@@ -153,7 +160,8 @@ async def drop(session: AsyncSession, column: str, source_id: int, actor: int, r
     before = values(reg.doc)
     from app.modules.itc import matching
     await matching.forget(session, reg, reason or "Our record was cancelled", always=True)
-    await reg.record(NONE, AMENDED, reason)
+    if reg.doc.doc_type != CN:
+        await reg.record(NONE, AMENDED, reason)
     reg.doc.status, reg.doc.version, reg.doc.updated_by = CANCELLED, reg.doc.version + 1, actor
     await session.flush()
     await record_audit(session, actor_user_id=actor, action="cancel", entity_type=ENTITY, entity_id=reg.doc.id, before=before,
@@ -161,13 +169,15 @@ async def drop(session: AsyncSession, column: str, source_id: int, actor: int, r
 
 
 # ------------------------------------------------------------------ the sources
-async def sync_purchase(session: AsyncSession, p: Purchase, actor: int, *, reason: str = "") -> None:
-    """After a purchase was posted, amended or cancelled."""
+async def sync_purchase(session: AsyncSession, p: Purchase, actor: int, *, reason: str = "", before: tuple | None = None
+                        ) -> ItcDocument | None:
+    """After a purchase was posted, amended or cancelled. ``before``: the Admin adds one from before the start of the register
+    (``start_list``); from then on it is followed like any other."""
     if p.status != STATUS_POSTED:
         await drop(session, "purchase_id", p.id, actor, reason)
-        return
-    if not await options.register_active(session, p.transaction_date):
-        return
+        return None
+    if before is None and not await options.register_active(session, p.transaction_date) and await of(session, "purchase_id", p.id) is None:
+        return None
     dealer = await session.get(Dealer, p.dealer_id)
     common = dict(field="purchase_id", id=p.id, ref=p.receipt_no, entry_date=p.transaction_date, name=dealer.name,
                   gstin=normalise(p.supplier_gstin), doc_no=(p.invoice_no or "").strip(), dealer_id=p.dealer_id,
@@ -176,19 +186,30 @@ async def sync_purchase(session: AsyncSession, p: Purchase, actor: int, *, reaso
         from app.modules.gst import self_invoice
         figures = await self_invoice.figures(session, p)
         if figures is None:                    # its Self-Invoice belongs to a month that has ended: it stays as issued
-            return
+            return None
         taxable, tax = figures
         paid = min((x.created_at.date() for x in p.active_payments), default=None)
         day, _ = reverse_charge.goods(received_on=p.transaction_date, paid_on=paid, invoice_date=p.supplier_invoice_date,
                                       recorded=business_today())
-        await _sync(session, Source(**common, taxable=taxable, tax=tax, doc_date=p.supplier_invoice_date or p.transaction_date,
-                                    route=REVERSE, time_of_supply=day), actor, reason)
-        return
-    tax = Tax(p.cgst or 0, p.sgst or 0, p.igst or 0) if p.tax_source else NONE
+        return await _sync(session, Source(**common, taxable=taxable, tax=tax, route=REVERSE, time_of_supply=day,
+                                           doc_date=p.supplier_invoice_date or p.transaction_date), actor, reason)
+    tax, taxable = Tax(p.cgst or 0, p.sgst or 0, p.igst or 0) if p.tax_source else NONE, p.tax_base or 0
+    for n in (await session.execute(select(PurchaseReturnCreditNote).where(
+            PurchaseReturnCreditNote.purchase_id == p.id, PurchaseReturnCreditNote.status == NOTE_ACTIVE))).scalars():
+        # A dealer's note for the changed price is a document of its own: the invoice keeps the GST it was issued with.
+        sign = 1 if n.kind == CN else -1
+        tax, taxable = tax.plus(Tax(*(sign * v for v in Tax.of(n)))), taxable + sign * n.taxable
     if not tax.total:
         await drop(session, "purchase_id", p.id, actor, reason)
-        return
-    await _sync(session, Source(**common, taxable=p.tax_base or 0, tax=tax, doc_date=p.supplier_invoice_date), actor, reason)
+        return None
+    return await _sync(session, Source(**common, taxable=taxable, tax=tax, doc_date=p.supplier_invoice_date), actor, reason, before)
+
+
+async def sync_note(session: AsyncSession, n: PurchaseReturnCreditNote, *, gstin: str, name: str, supplier_type: str, actor: int) -> None:
+    """The dealer's own note, to be compared with the GSTR-2B. A debit note carries GST of its own to claim."""
+    await _sync(session, Source(field="credit_note_id", id=n.id, ref=n.note_no, entry_date=n.received_on, name=name, gstin=gstin,
+                                taxable=n.taxable, tax=Tax.of(n), doc_no=n.note_no, doc_date=n.note_date, doc_type=n.kind,
+                                dealer_id=n.dealer_id, supplier_type=supplier_type), actor, n.reason)
 
 
 async def sync_silver(session: AsyncSession, txn, dealer: Dealer, g, actor: int, *, reason: str = "") -> None:

@@ -76,9 +76,10 @@ async def build(session: AsyncSession, period: str, actor: int) -> Pack:
         ([("Purchase" if r.kind == "purchase" else "Silver received"), r.ref, r.date, r.dealer_name, r.dealer_gstin, r.invoice_no,
           r.invoice_date, r.taxable, r.cgst, r.sgst, r.igst, r.tax, "yes" if r.reverse_charge else "", "; ".join(r.warnings)]
          for r in await registers.purchases(session, period)))
-    add("Dealer Credit Notes", [("Return", "text"), ("Return date", "date"), ("Dealer", "text"), ("GSTIN", "text"), ("Dealer note", "text"),
+    add("Dealer Credit Notes", [("Return or purchase", "text"), ("Its date", "date"), ("Dealer", "text"), ("GSTIN", "text"),
+                                ("Kind", "text"), ("Dealer note", "text"),
                                 ("Note date", "date"), ("Received", "date"), *_TAX, ("GST", "money"), ("State", "text")],
-        ([r.return_no, r.return_date, r.dealer_name, r.dealer_gstin, r.note_no, r.note_date, r.received_on, r.taxable, r.cgst, r.sgst,
+        ([r.return_no, r.return_date, r.dealer_name, r.dealer_gstin, "Debit note" if r.kind == "DN" else "Credit note", r.note_no, r.note_date, r.received_on, r.taxable, r.cgst, r.sgst,
           r.igst, r.tax, r.state] for r in await registers.dealer_notes(session, period)))
     add("Purchase Vouchers", [("Number", "text"), ("Date", "date"), ("Party", "text"), ("Bill", "text"), ("Value", "money"),
                               ("Status", "text"), ("Note", "text")],
