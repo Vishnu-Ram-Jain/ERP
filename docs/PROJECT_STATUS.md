@@ -1,5 +1,11 @@
 # Project Status
 
+**2026-12-27**: **Business analytics and forecasting, Phase 0 (specification)** (ERP-DEV-098; owner approved the final
+plan), branch `feature/data-analysis` from `master` `7c3b2b0`. Documentation only: [ANALYTICS_MODULE.md](ANALYTICS_MODULE.md)
+(two new Dashboard tabs, Business Trends and Forecast & Suggestions; Summary, Orders and Savings Scheme unchanged; every
+figure from existing Reports functions; availability labels for the short history; forecast minimums). No code, migration,
+permission or dependency. Phases 1–6 each need their own pull request and approval.
+
 **2026-12-27**: **WhatsApp-only release to `master` prepared** (owner: release only the completed WhatsApp improvements,
 not the integration branch), branch `release/whatsapp-improvements` from `master` `a19426f`, PR to `master`, not merged.
 PRs #75, #76 and #77 are cherry-picked commit by commit and adapted to `master`, which has no GST module: the cancel
@@ -144,6 +150,7 @@ Every open, deferred or recently closed tracked item. Anything open here needs t
 |---|---|---|---|
 | ERP-DEV-016 | Dependency security: frontend findings, extended to the backend (2026-12-13) | **Done** (PR #23), except react-router (see next row) | Final (2026-12-15): axios 1.7.9 → 1.20.0; react-router-dom 6.28.0 → 6.30.6 (react-router 6.30.6, @remix-run/router 1.23.4); follow-redirects → 1.16.3; source-map-js 1.2.1 → 1.3.0 (build only, via Vite → postcss); PyJWT 2.10.1 → 2.15.0; python-multipart 0.0.19 → 0.0.31; Pillow 11.3.0 → 13.0.0; FastAPI 0.115.5 → 0.133.0 with Starlette 0.41.3 → 1.3.1 (now pinned); pytest 8.3.4 → 9.0.3 with pytest-asyncio 0.24.0 → 1.3.0 (dev). Backend audit: 0 advisories in 45 packages. Frontend: only react-router |
 | ERP-DEV-016 (react-router) | react-router 6.30.6: four advisories with no 6.x fix | **Mitigated in the app; the package stays vulnerable** | GHSA-wrjc-x8rr-h8h6 (open redirect via backslash, applies only to the post-login return path): `safeInternalPath`. GHSA-x8j4-g9rr-8j87 (polynomial route matching, browser only: a crafted link could freeze the tab that opens it): `routablePath` collapses slash runs and caps the path at 2,048 characters before the router starts. GHSA-337j-9hxr-rhxg (SSR) and GHSA-7m2v-44vx-v55w (`redirect()` in data routers): not applicable, the app is a client-only declarative `<BrowserRouter>`. **Future technical requirement: migrate to react-router 7** (major), which fixes all four |
+| ERP-DEV-098 | Business analytics and forecasting dashboard (owner 2026-12-27): Business Trends and Forecast & Suggestions tabs | **Phase 0 (specification)**, branch `feature/data-analysis` | [ANALYTICS_MODULE.md](ANALYTICS_MODULE.md); phases 1–6 each need a pull request and approval; no migration, permission or dependency planned |
 | ERP-DEV-017 | Dealer address layout warning | Open | Named by the owner; not investigated yet |
 | ERP-DEV-050 | Statutory GST item (named by the owner, linked to ERP-DEV-080) | **Pending the accountant** | Do not implement |
 | ERP-DEV-052 | Migration downgrade permission cleanup: downgrading `e3b9d5a7c2f4` / `d2f7b4a9c1e6` leaves the `sale:edit` and `sale:view_cost` permission rows | Open, Low | Additive cleanup in the next migration that touches permissions (deployed migrations are not rewritten), plus a migration-test assertion |
@@ -205,6 +212,7 @@ Every open, deferred or recently closed tracked item. Anything open here needs t
 | ERP-DEV-080 | **GST adjustments, credit / debit notes and monthly GST filing support** — pending accountant confirmation; **High, before commercial production**. Linked to decision 9 and ERP-DEV-050. Proposed scope and the open accountant questions: [DECISION_LOG](DECISION_LOG.md) (2026-12-12, GST). Not implemented; no proposed GST treatment is an approved rule |
 | ~~ERP-DEV-089~~ | ~~**Dealer cancel credit**~~: decided 2026-12-19 (owner: Option B, a migration), done as ERP-DEV-090. Was: credit kept from a cancelled dealer sale bill is not an open item in Dealer Transactions (it cannot be selected to settle); Dealer Outstanding shows it as Unexplained. Add it as an open item? |
 | ERP-DEV-089 | **Expense Remarks**: a separate Remarks field on expenses (consolidated specification §4) needs a migration (one nullable column). Until approved, Description is used |
+| ERP-DEV-098 | **Business analytics open decisions**: release path to `master` (CLAUDE.md §4 exception), thresholds (slow-moving age, cover target, purchase lead time, margin-hide coverage, "about the same" band), best-seller level, average bill on customer bills only, 5-minute Trends cache. Recommendations: [ANALYTICS_MODULE.md](ANALYTICS_MODULE.md) §8 |
 
 ## 6. Known limitations
 
