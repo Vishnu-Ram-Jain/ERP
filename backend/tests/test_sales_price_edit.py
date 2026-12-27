@@ -7,7 +7,6 @@ only. The asset never changes; the original and edited figures are kept with the
 Design piece (tests.test_sales.weight_pieces): net 6 g, purity 92.5, Sale Wastage 0.3 g, Sale MC 15 /gm, Silver Rate
 185: line rate 171.13, metal 1,078.12, MC 90.00, Sale Value 1,168.12.
 """
-import json
 from decimal import Decimal
 
 import pytest
@@ -174,9 +173,35 @@ async def test_fixed_price_below_cost_is_allowed_and_the_cost_stays_hidden(clien
     pv = await preview(client, editor, s, reprice=[{"product_id": pc, "sale_value": "250"}])
     r = await edit(client, editor, s, reprice=[{"product_id": pc, "sale_value": "250"}], settlement="credit")
     assert r.status_code == 200, r.text
-    for text in (json.dumps(pv), r.text, (await client.get(f"/api/sales/{s['id']}", headers=editor)).text):
-        assert "350" not in text and '"purchase_value":"' not in text.replace(" ", "") and '"markup":"' not in text.replace(" ", "")
+    for doc in (pv, r.json(), (await client.get(f"/api/sales/{s['id']}", headers=editor)).json()):
+        assert cost_leaks(doc, D("350")) == [], doc
     assert line(r.json())["sale_value"] == "250.00"
+
+
+def cost_leaks(doc, cost: Decimal, path: str = "") -> list[str]:
+    """Where a response shows the cost: a filled ``purchase_value`` / ``markup``, or any value equal to the cost.
+
+    Values are compared as numbers, never as text, so a timestamp or a tag number that happens to contain the
+    cost's digits is not a leak."""
+    if isinstance(doc, dict):
+        return [p for k, v in doc.items()
+                for p in ([f"{path}.{k}"] if k in ("purchase_value", "markup") and v is not None
+                          else cost_leaks(v, cost, f"{path}.{k}"))]
+    if isinstance(doc, list):
+        return [p for i, v in enumerate(doc) for p in cost_leaks(v, cost, f"{path}[{i}]")]
+    if isinstance(doc, (int, float, str)) and not isinstance(doc, bool):
+        try:
+            return [path] if Decimal(str(doc)) == cost else []
+        except ArithmeticError:
+            return []
+    return []
+
+
+async def test_cost_leaks_compares_numbers_not_text():
+    """The flaky case (CI 2026-12-27): "350" inside a timestamp's microseconds is not the cost."""
+    assert cost_leaks({"at": "2026-12-27T00:05:38.335085Z", "tag": "10003501", "total": "257.50"}, D("350")) == []
+    assert cost_leaks({"lines": [{"cost": "350.00"}]}, D("350")) == [".lines[0].cost"]
+    assert cost_leaks({"lines": [{"purchase_value": "1.00", "markup": None}]}, D("350")) == [".lines[0].purchase_value"]
 
 
 async def test_discounts_apply_to_the_edited_value(client, admin_token):

@@ -14,7 +14,9 @@ Stages of an attempt, each committed before the next begins; network calls never
 - **Recovery** after a crash: ``rendering`` with an expired lease goes back to ``pending``; ``uploading`` is simply
   claimed again; ``sending`` with an expired lease becomes ``uncertain``.
 - The bill is checked again when it is claimed for rendering and for sending: a bill cancelled after the request,
-  or the integration switched off, fails the attempt (stage ``eligibility``).
+  or the integration switched off, fails the attempt (stage ``eligibility``). The send claim takes the bill's row
+  lock and checks the bill in its own transaction, so a cancellation committed before the claim always stops the
+  send (``_claim_send``).
 - Housekeeping once a day: expired PDF files, old render tickets.
 
 Nothing here writes to Sales, payments, ledgers, coupons or the Day Book.
@@ -27,10 +29,12 @@ import uuid
 from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.common.locking import lock_row
 from app.core import database
 from app.core.config import settings
 from app.core.uploads import _resolve
 from app.modules.print_settings import service as print_settings
+from app.modules.sales.models import Sale
 from app.modules.whatsapp import client, documents, render
 from app.modules.whatsapp import settings as wa_settings
 from app.modules.whatsapp.models import (
@@ -107,17 +111,51 @@ async def _later(mid: int, token: str, back_to: str, attempts: int, message: str
                                               next_attempt_at=now() + BACKOFF[attempts]))
 
 
-async def _eligibility(mid: int) -> str | None:
-    """Why this attempt may not go on (integration off, bill cancelled or a dealer bill), or None."""
-    async with database.AsyncSessionLocal() as s:
-        if not (await wa_settings.state(s))["active"]:
-            return "WhatsApp sending was switched off before this invoice was sent."
-        m = await s.get(WhatsAppMessage, mid)
-        try:
-            await documents.eligible_sale(s, m.sale_id)
-        except documents.NotEligible as exc:
-            return "The bill was cancelled." if "cancelled" in str(exc) else str(exc)
+async def _reason(s: AsyncSession, sale_id: int) -> str | None:
+    """Why an attempt for this bill may not go on (integration off, bill cancelled or a dealer bill), or None."""
+    if not (await wa_settings.state(s))["active"]:
+        return "WhatsApp sending was switched off before this invoice was sent."
+    try:
+        await documents.eligible_sale(s, sale_id)
+    except documents.NotEligible as exc:
+        return "The bill was cancelled." if "cancelled" in str(exc) else str(exc)
     return None
+
+
+async def _eligibility(mid: int) -> str | None:
+    """Why this attempt may not go on, or None. A quick check before a stage; the send claim checks again."""
+    async with database.AsyncSessionLocal() as s:
+        m = await s.get(WhatsAppMessage, mid)
+        return await _reason(s, m.sale_id)
+
+
+async def _claim_send(mid: int, sale_id: int) -> tuple[str | None, str | None]:
+    """``ready_to_send`` → ``sending``, serialised with the bill's cancellation. Returns (lease token, None), or
+    (None, reason) after failing the attempt, or (None, None) when another worker has it.
+
+    One transaction: first the bill's row lock (``lock_row``, the same lock Sales cancellation takes first; with
+    ``updated_at`` so the bill row is left unchanged), then the bill and the switch are read again, then the claim.
+    A cancellation committed before it is seen here, and Meta is never called. One that comes after it finds the
+    attempt ``sending`` and is refused until the send ends (``guards.sending_guard``). The transaction ends before
+    the call to Meta, so no lock is held during it."""
+    token, t = uuid.uuid4().hex, now()
+    due = (WhatsAppMessage.id == mid, WhatsAppMessage.status == READY,
+           or_(WhatsAppMessage.lease_until.is_(None), WhatsAppMessage.lease_until < t),
+           or_(WhatsAppMessage.next_attempt_at.is_(None), WhatsAppMessage.next_attempt_at <= t))
+    async with database.AsyncSessionLocal() as s:
+        await lock_row(s, Sale, sale_id, "updated_at")      # first statement: lock before reading
+        reason = await _reason(s, sale_id)
+        if reason:
+            await s.execute(update(WhatsAppMessage).where(*due).values(**_released(
+                status=FAILED, failure_stage="eligibility", error_code="", error_title=reason[:200],
+                error_detail="", next_attempt_at=None, failed_at=t)).execution_options(synchronize_session=False))
+            await s.commit()
+            return None, reason
+        r = await s.execute(update(WhatsAppMessage).where(*due)
+                            .values(status=SENDING, lease_token=token, lease_until=t + LEASE, send_started_at=t)
+                            .execution_options(synchronize_session=False))
+        await s.commit()
+        return (token if r.rowcount == 1 else None), None
 
 
 async def _message(mid: int) -> WhatsAppMessage:
@@ -220,8 +258,8 @@ async def _send(mid: int) -> None:
         body = client.template_body(m.recipient_e164, template=m.template_name, language=m.template_language,
                                     media_id=up.provider_media_id, filename=documents.file_name(doc),
                                     values=await _values(s, m))
-        attempts = m.auto_attempts
-    token = await _claim(mid, READY, SENDING, send_started_at=now())       # write-ahead, committed before the call
+        attempts, sale_id = m.auto_attempts, m.sale_id
+    token, _ = await _claim_send(mid, sale_id)            # write-ahead, committed before the call
     if token is None:
         return
     try:

@@ -1,9 +1,10 @@
 import { useState } from "react";
 import { Alert, App, Button, Card, Descriptions, Space, Switch, Table, Tag, Typography } from "antd";
-import { ApiOutlined, CheckCircleFilled, CloseCircleFilled } from "@ant-design/icons";
+import { ApiOutlined, CheckCircleFilled, CloseCircleFilled, FilePdfOutlined } from "@ant-design/icons";
 import dayjs from "dayjs";
 import { errorMessage } from "@/core/api";
-import { type TestResult, useSaveWhatsAppSettings, useTestWhatsApp, useWhatsAppSettings } from "./api";
+import { type TestResult, useCheckPdfPrinter, useSaveWhatsAppSettings, useTestWhatsApp, useWhatsAppSettings } from "./api";
+import { pdfPrinterView } from "./pdfCheckRules";
 
 const when = (v: string | null) => (v ? dayjs(v).format("DD-MM-YYYY HH:mm") : "Never");
 
@@ -17,10 +18,12 @@ export function WhatsAppSettingsPage() {
   const { data, error, isLoading } = useWhatsAppSettings();
   const save = useSaveWhatsAppSettings();
   const test = useTestWhatsApp();
+  const pdfCheck = useCheckPdfPrinter();
   const [result, setResult] = useState<TestResult | null>(null);
   if (error) return <Alert type="error" showIcon message={errorMessage(error)} />;
   if (isLoading || !data) return <Card loading />;
   const { configuration: c, state: s } = data;
+  const printer = pdfPrinterView(data.pdf_printer, when);
 
   const change = (enabled: boolean, webhooks_enabled: boolean) =>
     save.mutate({ base_version: s.version, enabled, webhooks_enabled }, {
@@ -75,6 +78,12 @@ export function WhatsAppSettingsPage() {
           </Space>
         </Descriptions.Item>
         <Descriptions.Item label="Invoice PDFs are kept for">{c.pdf_retention_days} days</Descriptions.Item>
+        <Descriptions.Item label="PDF printer (this API)">
+          <Space direction="vertical" size={4}>
+            <Tag color={printer.color}>{printer.tag}</Tag>
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>{printer.detail}</Typography.Text>
+          </Space>
+        </Descriptions.Item>
         <Descriptions.Item label="Last connection test">
           {s.last_test_at
             ? <Space>{s.last_test_ok ? <Tag color="green">Passed</Tag> : <Tag color="red">Failed</Tag>}{when(s.last_test_at)}</Space>
@@ -88,6 +97,15 @@ export function WhatsAppSettingsPage() {
           Test connection
         </Button>
         <Typography.Text type="secondary">Reads the business number and the template from Meta. Sends no message.</Typography.Text>
+      </Space>
+      <Space style={{ marginBottom: 16, display: "flex" }}>
+        <Button icon={<FilePdfOutlined />} loading={pdfCheck.isPending}
+          onClick={() => pdfCheck.mutate(undefined, { onError: (e) => message.error(errorMessage(e)) })}>
+          Check PDF printer
+        </Button>
+        <Typography.Text type="secondary">
+          Prints a sample invoice (not a real bill) with the current print settings. Sends nothing; the PDF is not kept.
+        </Typography.Text>
       </Space>
       {result && (
         <Alert style={{ marginBottom: 16 }} type={result.ok ? "success" : "error"} showIcon
