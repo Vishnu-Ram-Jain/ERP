@@ -69,7 +69,7 @@ export function ChangeCode({ row, category, onClose }: { row: HsnCode; category?
         : <Button key="p" type="primary" loading={preview.isPending} onClick={look}>Show what changes</Button>]}>
       <Typography.Paragraph type="secondary">
         {category ? `Only ${category.name} gets another code. ${row.hsn_code} stays for everything else.`
-          : `For a code that was wrong. Everything that has ${row.hsn_code} gets the right one, and ${row.hsn_code} is switched off. Prices, tax and balances stay the same.`}
+          : `For a code that was wrong. Every record with ${row.hsn_code} gets the right code of its own category, and ${row.hsn_code} is switched off. Prices, tax and balances stay the same.`}
       </Typography.Paragraph>
       <Form form={form} layout="vertical" onValuesChange={(v) => { if (!("reason" in v)) setSeen(null); }}>
         <Row gutter={12}>
@@ -93,15 +93,18 @@ function Changes({ c }: { c: CodeChange }) {
     c.gift_items.length > 0 && say(c.gift_items.length, "gift item"),
     c.purchases_total > 0 && `${say(c.purchases_total, "purchase")}: only the code; the saved tax stays, and the change is in the history of each`,
     c.drafts > 0 && say(c.drafts, "purchase draft"),
+    c.others.length > 0 && `Old records of these categories get the code their category has now: ${c.others.join(", ")}`,
     c.bills_total > 0 && `${say(c.bills_total, "bill")} of this month${c.revisions ? `; ${say(c.revisions, "GST invoice")} issued again with the same number as a new revision` : ""}`,
   ].filter(Boolean) as string[];
   const lists = [["Categories", c.categories.map((n) => ({ ref: n, day: null, note: "" })), c.categories.length], ["Purchases that change", c.purchases, c.purchases_total],
     ["Bills that change", c.bills, c.bills_total]] as const;
+  const list = (rows: CodeChange["left"], total: number) => <ul style={{ margin: 0, paddingLeft: 18, maxHeight: 160, overflow: "auto" }}>
+    {rows.map((x, i) => <li key={i}>{x.ref}{x.day ? ` of ${ddmmyyyy(x.day)}` : ""}: {x.note}</li>)}{total > rows.length && <li>and {total - rows.length} more</li>}</ul>;
   return (<>
     <Alert type="info" showIcon message={`These get ${c.to_code} (${c.to_name})`} description={<ul style={{ margin: 0, paddingLeft: 18 }}>{rows.map((r) => <li key={r}>{r}</li>)}</ul>} />
-    {c.left_total > 0 && <Alert type="warning" showIcon style={{ marginTop: 8 }} message="These keep their code"
-      description={<ul style={{ margin: 0, paddingLeft: 18, maxHeight: 160, overflow: "auto" }}>{c.left.map((x, i) => <li key={i}>{x.ref}{x.day ? ` of ${ddmmyyyy(x.day)}` : ""}: {x.note}</li>)}
-        {c.left_total > c.left.length && <li>and {c.left_total - c.left.length} more</li>}</ul>} />}
+    {c.unclear_total > 0 && <Alert type="error" showIcon style={{ marginTop: 8 }} message="Please check these: their category gives no right code"
+      description={<>{list(c.unclear, c.unclear_total)}They are not changed, and {c.from_code} stays switched on. Give the category its code, then change {c.from_code} again.</>} />}
+    {c.left_total > 0 && <Alert type="warning" showIcon style={{ marginTop: 8 }} message="These keep their code" description={list(c.left, c.left_total)} />}
     <Collapse size="small" ghost items={lists.filter(([, , n]) => n > 0).map(([title, list, n]) => ({ key: title, label: `${title} (${n})`,
       children: <div style={{ maxHeight: 180, overflow: "auto", fontSize: 12 }}>{list.map((x) => <div key={x.ref}>{x.ref}{x.day ? ` · ${ddmmyyyy(x.day)}` : ""}{x.note ? ` · ${x.note}` : ""}</div>)}{n > list.length && <div>and {n - list.length} more</div>}</div> }))} />
   </>);
