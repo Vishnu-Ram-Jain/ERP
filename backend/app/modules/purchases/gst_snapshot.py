@@ -19,7 +19,7 @@ from app.common.dates import business_today
 from app.common.money import money
 from app.core.exceptions import ValidationError
 from app.modules.dealers.models import UNREGISTERED, Dealer
-from app.modules.gst.models import ImportRecord
+from app.modules.gst.models import REPORTABLE, ImportRecord
 from app.modules.gst.schemas import MissingRow
 from app.modules.purchases import pricing
 from app.modules.purchases.models import STATUS_POSTED, Purchase, PurchaseItem
@@ -150,9 +150,13 @@ def warning(p: Purchase, dealer: Dealer | None) -> str:
 
 
 async def incomplete(session: AsyncSession) -> list[MissingRow]:
-    """Posted purchases whose GST details are not complete. Listed only, never corrected."""
+    """Posted purchases whose GST details are not complete: from the register's first day on, and earlier ones that still count
+    (in the input credit register, or imported to be reported here). Listed only, never corrected."""
+    from app.modules.gst import registers                                                  # no import cycle
+    to_report = select(ImportRecord.id).where(ImportRecord.entity_type == "purchase", ImportRecord.entity_id == Purchase.id,
+                                              ImportRecord.gst_status == REPORTABLE).exists()
     rows = (await session.execute(select(Purchase).where(
-        Purchase.is_deleted.is_(False), Purchase.status == STATUS_POSTED, or_(Purchase.tax_amount != 0, Purchase.tax_source == IMPORTED))
+        or_(await registers.counted(session), to_report), Purchase.is_deleted.is_(False), Purchase.status == STATUS_POSTED, or_(Purchase.tax_amount != 0, Purchase.tax_source == IMPORTED))
         .order_by(Purchase.id.desc()))).unique().scalars().all()
     no_code = set((await session.execute(select(PurchaseItem.purchase_id).where(
         PurchaseItem.is_deleted.is_(False), PurchaseItem.hsn_id.is_(None)).distinct())).scalars())

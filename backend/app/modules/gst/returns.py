@@ -39,7 +39,7 @@ AMENDS = {B2B: "9A", LARGE_B2C: "9A", NOTES: "9C", CONSUMER: "10"}
 TABLES = {B2B: "Business sales", LARGE_B2C: "Large other-State consumer sales", CONSUMER: "Other consumer sales",
           NOTES: "Notes to business buyers and on Table 5 invoices", "9A": "Corrected invoices of earlier months",
           "9C": "Corrected notes of earlier months", "10": "Corrected consumer sales of earlier months"}
-# Table 13: nature of the document, as far as it is known; the exact types are to be checked on the portal.
+# Table 13: nature of the document. Only how Self-Invoices go into it is not confirmed yet.
 SERIES = {INV: "Invoices for outward supply", MI: "Metal Invoices (outward supply)", DN: "Debit Notes", CN: "Credit Notes",
           SI: "Self-Invoices (to check)"}
 PROVISIONAL = "Provisional working paper: not a return-ready liability"

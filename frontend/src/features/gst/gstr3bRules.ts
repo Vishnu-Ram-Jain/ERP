@@ -112,7 +112,7 @@ export const CARDS: Record<string, { title: string; help: string; count: string 
   output: { title: "GST on sales", help: "3.1(a) of the GSTR-3B.", count: "" },
   net: { title: "GST to pay in cash", help: "After credit, reverse charge included; without interest and late fee.", count: "" },
   not_filed: { title: "Months not filed", help: "Ended months without a recorded GSTR-3B.", count: "months" },
-  points: { title: "Open points", help: "Of the month and its GSTR-3B.", count: "points" },
+  points: { title: "Open lines", help: "Of the month and its GSTR-3B.", count: "lines" },
 };
 /** The list behind a card, with the same filters. */
 export function cardLink(key: string, months: string[], f: CardFilter): string {

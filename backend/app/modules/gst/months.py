@@ -38,7 +38,6 @@ from app.modules.gst.return_models import (
     GSTR3B,
     MISSED_SALE,
     OUTWARD,
-    POSITION,
     R_GSTR1A,
     R_LATER,
     SUMMARY,
@@ -49,8 +48,6 @@ from app.modules.gst.return_models import (
 )
 from app.modules.gst.options import check_month, register_months
 from app.modules.gst.returns import FIGURES, Figures, Month
-from app.modules.gst.statutory import ENTITY as POINT
-from app.modules.gst.statutory import POINTS
 from app.modules.itc import engine as itc
 from app.modules.itc import filing as credit_filing
 from app.modules.itc.amounts import Tax
@@ -170,11 +167,10 @@ def review_blockers(status: str, checks: list[reconcile.Check], found: list[reco
     if status == OPEN:
         return ["The month is still running."]
     out = [f"Check {c.no} does not agree: {c.title}." for c in checks if c.state == reconcile.DIFFERS]
-    for kind, what in ((reconcile.BLOCKING, "blocking point(s) must be put right"),
-                       (reconcile.STATUTORY, "point(s) wait for the accountant's written position"),
-                       (reconcile.TO_EXPLAIN, "bill(s) without a GST invoice: make the invoice, or explain it")):
-        if n := sum(e.stops_review and e.type == kind and e.code != "check_failed" for e in found):
-            out.append(f"{n} {what}.")
+    for kind, what in ((reconcile.BLOCKING, "line(s) must be put right"), (reconcile.TO_EXPLAIN, "line(s) need your reason")):
+        lines = [e.title for e in found if e.stops_review and e.type == kind and e.code != "check_failed"]
+        if lines:
+            out.append(f"{len(lines)} {what}: {', '.join(dict.fromkeys(lines))}.")
     return out
 
 
@@ -271,7 +267,7 @@ async def record_filing(session: AsyncSession, period: str, *, form: str, arn: s
     if form != GSTR3B:
         open_points = [e for e in await reconcile.exceptions(session, m) if e.stops_review and not e.carried] if form == GSTR1 else []
     if form == GSTR1 and (row.status != REVIEWED or open_points) and len(reason.strip()) < 5:
-        _refuse("reason", f"{period} is not reviewed, or has open points. If it was filed all the same, enter the reason (at least "
+        _refuse("reason", f"{period} is not reviewed, or has open lines. If it was filed all the same, enter the reason (at least "
                           "5 characters).")
     f = GstPeriodFiling(period_id=row.id, form=form, arn=arn, filed_on=filed_on, figures=figures,
                         portal_totals={**portal.model_dump(mode="json"), **({"tables": filed.model_dump(mode="json")} if form == GSTR3B else {})},
@@ -352,7 +348,7 @@ def _summary(paper: gstr3b.Return3b, filed: gstr3b.Filed3b, reason: str) -> tupl
     differs = gstr3b.with_filed(paper, filed)
     left = [p for p in paper.points if gstr3b.is_open(p)]
     if (left or differs) and len(reason.strip()) < 5:
-        _refuse("reason", "The return has open points or was filed with other figures. If it was filed all the same, enter the reason "
+        _refuse("reason", "The return has open lines or was filed with other figures. If it was filed all the same, enter the reason "
                           "(at least 5 characters)." + (" " + "; ".join(differs[:3]) + "." if differs else ""))
     if differs:
         left.append(reconcile.ExceptionRow(
@@ -487,82 +483,20 @@ async def withdraw(session: AsyncSession, correction_id: int, reason: str, actor
 
 
 # ------------------------------------------------------------------ notes on open points
-async def add_notes(session: AsyncSession, period: str, keys: list[str], *, state: str, note: str, given_by: str,
-                    given_on: dt.date | None, reference: str, actor: int) -> None:
-    """An explanation, or the accountant's written position, on one or more points shown for the month."""
+async def add_notes(session: AsyncSession, period: str, keys: list[str], *, note: str, actor: int) -> None:
+    """The shop's reason, on one or more points shown for the month."""
     await check_month(session, period)
-    if state == POSITION:
-        if not given_by.strip():
-            _refuse("given_by", "Enter who gave the position.")
-        if given_on is None or given_on > business_today():
-            _refuse("given_on", "Enter the day it was given.")
-        if not reference.strip():
-            _refuse("reference", "Enter where it is written (letter, e-mail or file).")
     found = {e.key: e for e in await reconcile.exceptions(session, await returns.month(session, period))}
     if any(":r3_" in k and k not in found for k in keys):
         found |= {e.key: e for e in (await gstr3b.work(session, period)).points}
     for key in dict.fromkeys(keys):
         e = found.get(key)
         if e is None:
-            raise ConflictError("One of these points is not open any more. Load the page again. Nothing was saved.")
-        if e.type == reconcile.BLOCKING and state == POSITION:
-            raise ConflictError(f"“{e.title}” must be put right; a position does not settle it.")
-        await _note(session, GstExceptionNote(
-            period=e.period, code=e.code, entity_type=e.entity_type, entity_id=e.entity_id, amount=e.amount, state=state, note=note,
-            created_by=actor, **_position(state, given_by, given_on, reference)))
-    await session.commit()
-
-
-def _position(state: str, given_by: str, given_on: dt.date | None, reference: str) -> dict:
-    if state == EXPLAINED:
-        return {}
-    return {"given_by": given_by.strip(), "given_on": given_on, "reference": reference.strip()}
-
-
-async def _note(session: AsyncSession, n: GstExceptionNote) -> None:
-    session.add(n)
-    await session.flush()
-    await record_audit(session, actor_user_id=n.created_by, action="note", entity_type="gst_exception", entity_id=n.id,
-                       after={k: getattr(n, k) if not isinstance(getattr(n, k), (dt.date, Decimal)) else str(getattr(n, k))
-                              for k in ("period", "code", "entity_type", "entity_id", "amount", "state", "note", "given_by",
-                                        "given_on", "reference")})
-
-
-class PointOut(BaseModel):
-    no: int
-    title: str
-    question: str
-    done: str
-    needed_for: str
-    answered: bool
-    note: str = ""
-    given_by: str = ""
-    given_on: dt.date | None = None
-    reference: str = ""
-
-
-async def points(session: AsyncSession) -> list[PointOut]:
-    N = GstExceptionNote
-    last = {n.entity_id: n for n in (await session.execute(select(N).where(N.entity_type == POINT).order_by(N.id))).scalars()}
-    out = []
-    for p in POINTS:
-        n = last.get(p.no)
-        out.append(PointOut(no=p.no, title=p.title, question=p.question, done=p.done, needed_for=p.needed_for,
-                            answered=n is not None and n.state == POSITION, note=n.note if n else "", given_by=n.given_by if n else "",
-                            given_on=n.given_on if n else None, reference=n.reference if n else ""))
-    return out
-
-
-async def answer_point(session: AsyncSession, no: int, *, note: str, given_by: str, given_on: dt.date, reference: str, actor: int
-                       ) -> None:
-    """The accountant's written answer to one point of the list, typed in by the Admin. It settles no month by itself: each
-    case is still confirmed in its own month."""
-    today = business_today()
-    if no not in {p.no for p in POINTS}:
-        raise NotFoundError("This point is not on the list.")
-    if given_on > today:
-        _refuse("given_on", "The day cannot be in the future.")
-    await _note(session, GstExceptionNote(period=periods.month_of(today), code="statutory_point", entity_type=POINT, entity_id=no,
-                                          state=POSITION, note=note, given_by=given_by.strip(), given_on=given_on,
-                                          reference=reference.strip(), created_by=actor))
+            raise ConflictError("One of these lines is not open any more. Load the page again. Nothing was saved.")
+        said = dict(period=e.period, code=e.code, entity_type=e.entity_type, entity_id=e.entity_id, state=EXPLAINED, note=note)
+        n = GstExceptionNote(**said, amount=e.amount, created_by=actor)
+        session.add(n)
+        await session.flush()
+        await record_audit(session, actor_user_id=actor, action="note", entity_type="gst_exception", entity_id=n.id,
+                           after={**said, "amount": None if e.amount is None else str(e.amount)})
     await session.commit()

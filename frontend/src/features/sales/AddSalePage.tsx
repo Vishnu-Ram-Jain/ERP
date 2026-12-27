@@ -497,7 +497,7 @@ export function AddSalePage() {
       {missed && (
         <Card size="small" style={{ marginBottom: 12 }}>
           <Alert type="warning" showIcon style={{ marginBottom: 12 }} message="For a sale of an earlier month that was never entered"
-            description="The bill, its invoice, stock and payments are dated today, and the real date is printed on the invoice. It is reported in this month and listed for the accountant."
+            description="The bill, its invoice, stock and payments are dated today, and the real date is printed on the invoice. It is reported in this month and shown in GST → Reconciliation."
             action={orderId ? undefined : <Link to="/products/orders">It was an order: open it and choose Deliver</Link>} />
           <Row gutter={[16, 12]}>
             <Col xs={24} lg={6}>

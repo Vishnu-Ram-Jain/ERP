@@ -1,8 +1,9 @@
 """Whether the GST month agrees with the bills, dealer entries, stock and ledgers, and what is still open in it (GST Phase 1B,
 section 3.19). Worked out fresh each time from the records; only what a person said about an open point is stored.
 
-An exception is ``blocking`` (it must be put right), ``statutory`` (it needs the accountant's written position) or
-``information``. A case the law does not settle is never shown as filing-ready.
+An exception is ``blocking`` (it must be put right), ``to_explain`` (the shop writes a short reason: a document is missing or
+two figures differ) or ``information``. What the accountant has answered is information and holds up no month (owner
+2026-12-28; the answers are in docs/GST_MODULE.md, not in the program).
 """
 import datetime as dt
 from collections import defaultdict
@@ -50,6 +51,7 @@ from app.modules.gst.reference import REPAIR_CODE
 from app.modules.gst.return_models import (
     C_OPEN,
     C_REPORTED,
+    EXPLAINED,
     GSTR1,
     GSTR1A,
     GSTR3B,
@@ -77,9 +79,13 @@ _ZERO = Decimal("0")
 # A bill and its documents may differ by a few paise that no note took yet (notes.PAISA).
 PAISA = Decimal("0.05")
 AGREES, DIFFERS, WAITING = "agrees", "differs", "waiting"
-BLOCKING, STATUTORY, INFORMATION = "blocking", "statutory", "information"
-TO_EXPLAIN = "to_explain"                      # a written explanation settles it: a difference in the GSTR-3B, a bill without invoice
+BLOCKING, TO_EXPLAIN, INFORMATION = "blocking", "to_explain", "information"
 NO_INVOICE = "bill_without_invoice"
+# Settled by the accountant's answers. A return recorded before 2026-12-28 may still name one as open.
+ANSWERED = frozenset({
+    "revised_business_invoice", "revised_consumer_invoices", "cancelled_after_delivery", "counter_sale_other_state", "tax_type_chosen",
+    "repair_advance", "note_without_address", "address_added_later", "missed_sale", "historical_note", "metal_invoice_older_purchase",
+    "silver_for_return"})
 D, S, T, G = GstDocument, Sale, DealerTransaction, DealerTransactionGst
 _SIGN = case((D.doc_type == CN, -1), else_=1)
 
@@ -107,20 +113,16 @@ class ExceptionRow(BaseModel):
     entity_type: str = ""
     entity_id: int | None = None
     amount: Decimal | None = None
-    point: int | None = None                   # the statutory list, section 7
     open_type: str = ""                        # which record opens from the row
     open_id: int | None = None
     carried: bool = False                      # from an earlier month that was filed with it open
-    state: str = "open"                        # open | explained | accountant_position
+    state: str = "open"                        # open | explained
     note: str = ""
-    given_by: str = ""
-    given_on: dt.date | None = None
-    reference: str = ""
+    note_id: int | None = None
 
     @property
     def stops_review(self) -> bool:
-        return (self.type == BLOCKING or self.type == STATUTORY and self.state != POSITION
-                or self.type == TO_EXPLAIN and self.state == "open")
+        return self.type == BLOCKING or self.type == TO_EXPLAIN and self.state == "open"
 
 
 def _day(d: dt.date) -> str:
@@ -412,7 +414,7 @@ async def _purchases(session: AsyncSession, period: str) -> list[str]:
            if r.cgst is not None and abs(r.cgst + r.sgst + r.igst - r.tax) > PAISA]
     a, b = first_day(period), last_day(period)
     want = money((await session.execute(select(func.coalesce(func.sum(Purchase.tax_amount), 0)).where(
-        Purchase.is_deleted.is_(False), Purchase.status == "posted", Purchase.transaction_date.between(a, b)))).scalar_one())
+        Purchase.is_deleted.is_(False), Purchase.status == "posted", await registers.counted(session), Purchase.transaction_date.between(a, b)))).scalar_one())
     want += money((await session.execute(select(func.coalesce(func.sum(G.cgst + G.sgst + G.igst), 0)).join(
         T, (T.id == G.transaction_id) & (T.version == G.version)).where(
         T.status == ACTIVE, G.kind == RECEIVED, T.txn_date.between(a, b)))).scalar_one())
@@ -435,7 +437,7 @@ async def _vouchers(session: AsyncSession, period: str) -> list[str]:
             if have.get(i, _ZERO) != value]
 
 
-# ------------------------------------------------------------------ repair advances held (statutory point 4)
+# ------------------------------------------------------------------ repair advances held
 class Advance(BaseModel):
     order_id: int
     order_no: str
@@ -445,7 +447,7 @@ class Advance(BaseModel):
 
 async def repair_advances(session: AsyncSession, period: str) -> list[Advance]:
     """Repair advances received in the month, less refunds, whose repair was not billed when the month ended."""
-    a, b = first_day(period), last_day(period)
+    a, b = await registers.since(session, first_day(period)), last_day(period)
     P, E, O = ProductOrderPayment, ProductOrderEvent, ProductOrder
     billed = select(S.id).where(S.order_id == O.id, S.status != CANCELLED, S.bill_date <= b).exists()
     rows = (await session.execute(
@@ -464,7 +466,7 @@ async def repair_advances(session: AsyncSession, period: str) -> list[Advance]:
 
 async def silver_without_invoice(session: AsyncSession, period: str) -> list[tuple[DealerTransaction, Decimal]]:
     """Silver given to dealers in the month while "two sales" was off, with its pure grams."""
-    a, b = first_day(period), last_day(period)
+    a, b = await registers.since(session, first_day(period)), last_day(period)
     X = DealerTransactionExchange
     has = select(G.id).where(G.transaction_id == T.id, G.version == T.version).exists()
     # a subquery, not GROUP BY: the entity loads its related names too, and PostgreSQL would want each of them grouped
@@ -527,99 +529,94 @@ async def exceptions(session: AsyncSession, m: Month, found: list[Check] | None 
                 "Enter a correction for the difference (Periods).", entity_type="gst_period", entity_id=int(earlier.replace("-", "")),
                 ref=earlier, amount=diff)
 
-    # Statutory
+    # Changed or special documents of the month
     consumers_revised = [d for d in issued if d.doc_type == INV and d.revision_no > 1 and not d.party_gstin]
     for d in issued:
         if d.doc_type == INV and d.revision_no > 1 and d.party_gstin:
-            add("revised_business_invoice", STATUTORY, "Business invoice revised in its own month",
-                f"{d.doc_no}, revision {d.revision_no}, {d.party_name}.", point=1, **doc(d))
+            add("revised_business_invoice", INFORMATION, "Business invoice changed before its month ended",
+                f"{d.doc_no}, revision {d.revision_no}, {d.party_name}.", **doc(d))
     if consumers_revised:
-        add("revised_consumer_invoices", STATUTORY, "Consumer invoices revised in their own month",
+        add("revised_consumer_invoices", INFORMATION, "Consumer invoices changed before their month ended",
             f"{len(consumers_revised)} invoice(s): " + ", ".join(d.doc_no for d in consumers_revised[:10])
-            + (" …" if len(consumers_revised) > 10 else ""), point=1,
+            + (" …" if len(consumers_revised) > 10 else ""),
             amount=sum((d.taxable for d in consumers_revised), _ZERO))
     gone = [d for d in m.documents if d.status == DOC_CANCELLED and d.doc_type == INV]
     back = {i for i, x in (await session.execute(select(SaleEvent.sale_id, SaleEvent.details).where(
         SaleEvent.kind == EV_CANCEL, SaleEvent.sale_id.in_({d.sale_id for d in gone})))).all() if (x or {}).get("items_returned")}
     for d in gone:
         if d.sale_id in back:
-            add("cancelled_after_delivery", STATUTORY, "Bill cancelled in its month after delivery",
-                f"{d.doc_no}: the goods had been delivered and came back.", point=2, **doc(d))
+            add("cancelled_after_delivery", INFORMATION, "Bill cancelled after the goods were handed over",
+                f"{d.doc_no}: the goods came back.", **doc(d))
     counter = [d for d in issued if d.doc_type == INV and d.supply_rule == COUNTER_OTHER_STATE and d.supply == "intra"]
     if counter:
-        add("counter_sale_other_state", STATUTORY, "Counter sales to consumers of other States",
+        add("counter_sale_other_state", INFORMATION, "Counter sales to customers of other States",
             f"{len(counter)} invoice(s) with CGST + SGST: " + ", ".join(d.doc_no for d in counter[:10])
-            + (" …" if len(counter) > 10 else ""), point=3, amount=sum((d.taxable for d in counter), _ZERO))
+            + (" …" if len(counter) > 10 else ""), amount=sum((d.taxable for d in counter), _ZERO))
     for d in issued:
         if d.supply_reason:
-            add("tax_type_chosen", STATUTORY, "Tax type chosen against the rule", f"{d.doc_no}: {d.supply_reason}", point=3,
-                **doc(d))
+            add("tax_type_chosen", INFORMATION, "Tax type chosen by hand", f"{d.doc_no}. Reason on the bill: {d.supply_reason}", **doc(d))
     for x in await repair_advances(session, p):
-        add("repair_advance", STATUTORY, "Repair advance held over the month end",
+        add("repair_advance", INFORMATION, "Repair advance held at the end of the month",
             f"{x.order_no}: {x.amount:,.2f} received, not billed by the month end"
-            + (f"; GST inside {x.tax:,.2f}." if x.tax is not None else "."), point=4, ref=x.order_no, entity_type="product_order",
+            + (f"; GST inside {x.tax:,.2f}." if x.tax is not None else "."), ref=x.order_no, entity_type="product_order",
             entity_id=x.order_id, amount=x.amount, open_type="product_order", open_id=x.order_id)
     missing = set((await session.execute(select(D.id).where(D.reporting_period == p, *document_views.missing_address()))).scalars())
     added = set((await session.execute(select(GstDocumentDetail.document_id).where(
         GstDocumentDetail.document_id.in_([d.id for d in issued])))).scalars())
     for d in issued:
         if d.id in missing:
-            add("note_without_address", STATUTORY, "Note without the customer's address", f"{d.doc_no}, {d.party_name}.", point=5,
-                **doc(d))
+            add("note_without_address", INFORMATION, "Credit note without the customer's address", f"{d.doc_no}, {d.party_name}.", **doc(d))
         elif d.id in added:
-            add("address_added_later", STATUTORY, "Customer's address added after the note was issued",
-                f"{d.doc_no}: the note itself is unchanged.", point=5, **doc(d))
+            add("address_added_later", INFORMATION, "Customer's address added after the note was issued",
+                f"{d.doc_no}: the note itself is unchanged.", **doc(d))
         if d.supply_date and d.doc_type == INV:
-            add("missed_sale", STATUTORY, "Missed sale of an earlier month", f"{d.doc_no}: sold on {_day(d.supply_date)}. Its interest is in "
-                "GSTR-3B, table 5.1.", point=6,
-                **doc(d))
+            add("missed_sale", INFORMATION, "Missed sale of an earlier month", f"{d.doc_no}: sold on {_day(d.supply_date)}. Its interest is "
+                "in GSTR-3B, table 5.1.", **doc(d))
         if d.doc_type in (CN, DN) and any(k.related_document_id is None for k in m.links.get(d.id, [])):
-            add("historical_note", STATUTORY, "Note on a bill from before the register",
-                f"{d.doc_no} for {', '.join(k.original_no for k in m.links[d.id])}.", point=10, **doc(d))
-    A = DealerTransactionAllocation
+            add("historical_note", INFORMATION, "Note on a bill from before the register",
+                f"{d.doc_no} for {', '.join(k.original_no for k in m.links[d.id])}.", **doc(d))
+    A, begin = DealerTransactionAllocation, await registers.since(session, first_day(p))
     targets = (await session.execute(
         select(T, G, A.target, Purchase.transaction_date, Purchase.receipt_no)
         .join(G, (G.transaction_id == T.id) & (G.version == T.version))
         .join(A, (A.transaction_id == T.id) & (A.version == T.version))
         .outerjoin(Purchase, Purchase.id == A.purchase_id)
-        .where(T.status == ACTIVE, T.txn_date >= first_day(p), T.txn_date <= last_day(p)).order_by(T.id))).unique().all()
+        .where(T.status == ACTIVE, T.txn_date >= begin, T.txn_date <= last_day(p)).order_by(T.id))).unique().all()
     seen = set()
     for t, g, target, day, no in targets:
         kw = {"entity_type": "dealer_transaction", "entity_id": t.id, "ref": t.txn_no, "amount": g.taxable,
               "open_type": "dealer_transaction", "open_id": t.id}
         if g.kind == GIVEN and (target == OPENING or (target == PURCHASE and start and day and day < start)) and (t.id, 11) not in seen:
             seen.add((t.id, 11))
-            add("metal_invoice_older_purchase", STATUTORY, "Metal Invoice for silver of an older purchase",
-                f"{t.txn_no} settles {no or 'the opening balance'}, from before the register.", point=11, **kw)
+            add("metal_invoice_older_purchase", INFORMATION, "Metal Invoice for silver of an older purchase",
+                f"{t.txn_no} settles {no or 'the opening balance'}, from before the register.", **kw)
         if g.kind == RECEIVED and target == PURCHASE_RETURN and (t.id, 12) not in seen:
             seen.add((t.id, 12))
-            add("silver_for_return", STATUTORY, "Silver received against goods we sent back",
-                f"{t.txn_no}: the dealer's invoice, or our credit note?", point=12, **kw)
+            add("silver_for_return", INFORMATION, "Silver received for goods we sent back", f"{t.txn_no}.", **kw)
     for t, grams in await silver_without_invoice(session, p):
-        add("silver_without_invoice", STATUTORY, "Silver given without a Metal Invoice",
-            f"{t.txn_no}: {grams} g, while the register or silver as two sales was off.", point=11, ref=t.txn_no, entity_type="dealer_transaction",
+        add("silver_without_invoice", TO_EXPLAIN, "Silver given to a dealer without a GST invoice", f"{t.txn_no}: {grams} g.", ref=t.txn_no, entity_type="dealer_transaction",
             entity_id=t.id, open_type="dealer_transaction", open_id=t.id)
     for r in returns.consumers(m):
         if any(getattr(r, k) < 0 for k in FIGURES):
-            add("negative_consumer_total", STATUTORY, "Consumer total below zero",
-                f"{r.place_of_supply or 'Unknown State'} at {r.rate.normalize():f}%.", point=19, amount=r.taxable,
+            add("negative_consumer_total", TO_EXPLAIN, "Consumer total below zero",
+                f"{r.place_of_supply or 'Unknown State'} at {r.rate.normalize():f}%.", amount=r.taxable,
                 entity_type=f"table7:{r.supply}:{r.rate.normalize():f}"[:30], entity_id=int(r.place_of_supply[:2] or 0))
     if any(d.doc_type == SI for d in issued):
-        add("self_invoices", STATUTORY, "Self-Invoices in the month", "How they are reported in Table 13 is not confirmed.", point=18,
+        add("self_invoices", TO_EXPLAIN, "Self-Invoices in the month", "Ask the accountant how they go into Table 13 before filing.",
             amount=sum((d.taxable for d in issued if d.doc_type == SI), _ZERO))
     f = await filed(session, p)
     if f.gstr3b is not None and not f.gstr3b.agrees(f.portal_gstr1.plus(f.gstr1a)):
-        add("gstr3b_differs", STATUTORY, "GSTR-3B differs from GSTR-1",
+        add("gstr3b_differs", TO_EXPLAIN, "GSTR-3B differs from GSTR-1",
             f"GSTR-3B sales GST {f.gstr3b.tax:,.2f}; GSTR-1 with GSTR-1A {f.portal_gstr1.plus(f.gstr1a).tax:,.2f}.",
             entity_type="gst_period", entity_id=int(p.replace("-", "")), amount=f.gstr3b.plus(f.portal_gstr1.plus(f.gstr1a), -1).tax)
 
     # Information
     for d in m.no_effect:
-        add("note_no_effect", INFORMATION, "Credit note too late to lower the GST", f"{d.doc_no}, {d.party_name}.", point=7, **doc(d))
+        add("note_no_effect", INFORMATION, "Credit note too late to lower the GST", f"{d.doc_no}, {d.party_name}.", **doc(d))
     for d in issued:
         if d.doc_type == CN and d.party_gstin and d.gst_effective:
             add("business_credit_note", INFORMATION, "The business buyer must reverse the credit", f"{d.doc_no}, {d.party_name}.",
-                point=7, **doc(d))
+                **doc(d))
     rows = await document_views.rows_out(session, [d for d in m.documents if d.party_gstin])
     for r in rows:
         if r.to_send:
@@ -627,11 +624,11 @@ async def exceptions(session: AsyncSession, m: Month, found: list[Check] | None 
             add("not_sent", INFORMATION, "Changed business document not marked as sent", f"{r.doc_no}, {r.party_name}.", **doc(by_id))
     for c in (await session.execute(select(GstCorrection).where(GstCorrection.kind == TAX_TYPE, GstCorrection.target_period == p))
               ).scalars():
-        add("tax_type_corrected", INFORMATION, "Tax type corrected by credit note and new invoice", c.reason, point=8,
+        add("tax_type_corrected", INFORMATION, "Tax type corrected by credit note and new invoice", c.reason,
             entity_type="gst_correction", entity_id=c.id, open_type="sale", open_id=c.sale_id)
     for g, no in (await session.execute(select(SchemeGiftIssue, S.bill_no).join(S, S.id == SchemeGiftIssue.sale_id).where(
             SchemeGiftIssue.status == GIFT_ISSUED, S.status == CANCELLED, SchemeGiftIssue.issue_date.between(
-                first_day(p), last_day(p))))).all():
+                begin, last_day(p))))).all():
         add("gift_on_cancelled_bill", INFORMATION, "Gift still with the customer of a cancelled bill", f"{g.item}, bill {no}.",
             ref=no, entity_type="gift", entity_id=g.id, open_type="sale", open_id=g.sale_id)
     for r, value, _ in await registers.waiting_returns(session, last_day(p), first_day(p)):
@@ -649,7 +646,7 @@ async def exceptions(session: AsyncSession, m: Month, found: list[Check] | None 
 
 
 async def _self_invoices(session: AsyncSession, m: Month) -> list[ExceptionRow]:
-    """A purchase changed after the month of its Self-Invoice: how that is corrected is not verified (point 18)."""
+    """A purchase changed after the month of its Self-Invoice: nobody has confirmed how that is corrected."""
     out = []
     issued = [d for d in m.documents if d.doc_type == SI and d.status == ISSUED and d.purchase_id is not None]
     purchases = {p.id: p for p in (await session.execute(select(Purchase).options(selectinload(Purchase.items)).where(
@@ -658,28 +655,29 @@ async def _self_invoices(session: AsyncSession, m: Month) -> list[ExceptionRow]:
         p = purchases[d.purchase_id]
         if p.status != "posted" or not p.reverse_charge or sum((money(i.sub_total) for i in p.active_items), _ZERO) != d.taxable:
             out.append(ExceptionRow(key=f"{m.period}:self_invoice_differs:gst_document:{d.id}", period=m.period, code="self_invoice_differs",
-                                    type=STATUTORY, title="Self-Invoice differs from its purchase",
+                                    type=TO_EXPLAIN, title="Self-Invoice differs from its purchase",
                                     text=f"{d.doc_no}: the purchase {p.receipt_no} was changed or cancelled later.", ref=d.doc_no,
-                                    entity_type="gst_document", entity_id=d.id, amount=d.taxable, point=18, open_type="purchase",
+                                    entity_type="gst_document", entity_id=d.id, amount=d.taxable, open_type="purchase",
                                     open_id=p.id))
     return out
 
 
 async def _carried(session: AsyncSession, since: str, period: str) -> list[ExceptionRow]:
-    """Open points that earlier returns were filed with. They stay until the accountant's position is recorded."""
+    """Open points that earlier returns were filed with. They stay until a reason is written after the filing."""
     out: dict[str, ExceptionRow] = {}
     for f in (await session.execute(select(GstPeriodFiling).join(GstPeriod, GstPeriod.id == GstPeriodFiling.period_id).where(
             GstPeriod.period >= since, GstPeriod.period < period).order_by(GstPeriod.period, GstPeriodFiling.id))).scalars():
         for e in f.open_exceptions:
             row = ExceptionRow.model_validate(e)
             # What a GSTR-3B was filed with stays visible, but does not hold up the sales of later months.
-            out[row.key] = row.model_copy(update={"type": INFORMATION if f.form == GSTR3B else STATUTORY, "carried": True,
-                                                  "state": "open", "note": ""})
+            out[row.key] = row.model_copy(update={"type": INFORMATION if f.form == GSTR3B or row.code in ANSWERED else TO_EXPLAIN,
+                                                  "carried": True, "state": "open", "note": ""})
     return list(out.values())
 
 
 async def with_notes(session: AsyncSession, rows: list[ExceptionRow]) -> list[ExceptionRow]:
-    """The last note on each point. A changed amount opens it again; a carried point that was settled is dropped."""
+    """The last note on each point. A changed amount opens it again; a carried point that was settled is dropped. ``note_id`` of
+    a carried point is the note it was filed with: that one is shown, but only a later one settles it."""
     N = GstExceptionNote
     notes = {}
     for n in (await session.execute(select(N).where(N.period.in_({r.period for r in rows})).order_by(N.id))).scalars():
@@ -688,10 +686,11 @@ async def with_notes(session: AsyncSession, rows: list[ExceptionRow]) -> list[Ex
     for r in rows:
         n = notes.get((r.period, r.code, r.entity_type, r.entity_id))
         if n is not None and (n.amount is None) == (r.amount is None) and (r.amount is None or money(n.amount) == money(r.amount)):
-            if r.carried and n.state == POSITION:
+            if r.carried and n.id > (r.note_id or 0):
                 continue
-            r = r.model_copy(update={"state": n.state, "note": n.note, "given_by": n.given_by, "given_on": n.given_on,
-                                     "reference": n.reference})
+            # Until 2026-12-28 a note could also be the accountant's written position: who gave it stays readable.
+            by = f" ({n.given_by}, {_day(n.given_on)}, {n.reference})" if n.state == POSITION else ""
+            r = r.model_copy(update={"state": "open" if r.carried else EXPLAINED, "note": n.note + by, "note_id": n.id})
         out.append(r)
-    order = {BLOCKING: 0, STATUTORY: 1, TO_EXPLAIN: 1, INFORMATION: 2}
+    order = {BLOCKING: 0, TO_EXPLAIN: 1, INFORMATION: 2}
     return sorted(out, key=lambda r: (order[r.type], r.carried, r.code, r.entity_id or 0))

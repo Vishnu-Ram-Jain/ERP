@@ -164,7 +164,7 @@ class Return3b(Gstr3b):
 
 def is_open(p: ExceptionRow) -> bool:
     """A point that keeps the return from being ready."""
-    return p.type == BLOCKING or p.type == TO_EXPLAIN and p.state == "open"
+    return p.stops_review
 
 
 # ------------------------------------------------------------------ one month after the other

@@ -152,7 +152,7 @@ async def check_supply(session: AsyncSession, day: dt.date, *, supply_type: str,
     names = {supply.INTRA: "CGST + SGST", supply.INTER: "IGST"}
     if s.supply != supply_type and len(reason.strip()) < 5:
         errors["supply_reason"] = (f"This sale should have {names[s.supply]}. To save it with {names[supply_type]}, enter "
-                                   "the reason (at least 5 characters); it is listed for the accountant.")
+                                   "the reason (at least 5 characters); it is shown in GST → Reconciliation.")
     if supply_type == supply.INTER and supply.place_of(supply_type, reg.state_code, gstin=gstin, buyer_state=buyer_state,
                                                        delivery_state=delivery_state) is None:
         errors["supply"] = "An IGST bill needs the other State: enter the customer's State or where the goods are sent."

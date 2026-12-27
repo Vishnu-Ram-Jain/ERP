@@ -12,9 +12,9 @@ import { Section } from "@/features/reports/reportKit";
 import { MONEY_MODES } from "@/features/sales/saleRules";
 import { fmtMoney } from "@/features/sales/SalesListPage";
 import { day, money } from "./gstKit";
-import { NoteForm } from "./GstReconciliationPage";
 import { HEAD_NAME, HEADS, type Heads, headsTotal, holdsUp, interestOf, lateFeeSteps, type Line3b, sameHeads, WAY_LIST, WAYS } from "./gstr3bRules";
-import { monthName, POINT_STATE, POINT_TYPE } from "./returnRules";
+import { NoteForm, PointState, PointText } from "./points";
+import { monthName, POINT_TYPE } from "./returnRules";
 import { type BridgeLine, type CreditLine, type GstPayment, type Gstr3b, type Ledger, type MissedInterest, type MissingItem, type OpenPoint, type PlaceRow, useCancelGstPayment, useGstPayments, useGstr3b, usePayGst, useSetBalance } from "./returnsApi";
 
 const muted = { fontSize: 12, color: "#64748b" };
@@ -36,7 +36,7 @@ export function Gstr3bTab({ period }: { period: string }) {
       <Alert showIcon style={{ marginBottom: 12 }} type={data.state === "provisional" ? "warning" : "success"} message={data.heading}
         description={data.state === "filed" ? `ARN ${data.arn}, filed on ${day(data.filed_on)}. Nothing here changes any more.`
           : data.state === "ready" ? "The accountant can file it on the portal. Then the Admin records it in Periods."
-            : `${open} point${open === 1 ? "" : "s"} below keep${open === 1 ? "s" : ""} it from being ready.`} />
+            : `${open} line${open === 1 ? "" : "s"} below keep${open === 1 ? "s" : ""} it from being ready.`} />
       <SummaryStrip items={[{ label: "GST on sales", value: fmtMoney(headsTotal(f?.outward ?? data.outward)) },
         ...(data.complete ? [{ label: "Paid with credit", value: fmtMoney(WAY_LIST.reduce((t, w) => t + Number((f?.use ?? data.use)[w]), 0).toFixed(2)) },
           { label: "Reverse charge, in cash", value: fmtMoney(headsTotal(f?.reverse ?? data.cash_reverse)) }] : []),
@@ -74,7 +74,7 @@ function LookAt({ rows }: { rows: MissingItem[] }) {
   );
 }
 
-// ------------------------------------------------------------------ open points
+// ------------------------------------------------------------------ open lines
 const OPENS: Record<string, (p: OpenPoint) => string> = {
   itc_document: (p) => `/gst/registers?month=${p.period}&tab=input-credit&all=1&credit=${p.open_id}`, gstr2b: (p) => `/gst/reconciliation?month=${p.period}&tab=gstr2b`,
 };
@@ -85,14 +85,14 @@ function Points({ data }: { data: Gstr3b }) {
   const may = can("gst:close") && data.state !== "filed";
   const explainable = data.points.filter((p) => p.type === "to_explain");
   return (
-    <Card size="small" title="Open points of this return" style={{ marginTop: 12 }}
-      extra={may && explainable.length > 0 && <Button size="small" disabled={!picked.length} onClick={() => setWriting(true)}>Explain{picked.length ? ` (${picked.length})` : ""}</Button>}>
+    <Card size="small" title="Open lines of this return" style={{ marginTop: 12 }}
+      extra={may && explainable.length > 0 && <Button size="small" disabled={!picked.length} onClick={() => setWriting(true)}>Write a reason{picked.length ? ` (${picked.length})` : ""}</Button>}>
       <Table<OpenPoint> size="small" rowKey="key" dataSource={data.points} scroll={{ x: true }} pagination={data.points.length > 20 ? { pageSize: 20 } : false}
         rowSelection={may && explainable.length > 0 ? { selectedRowKeys: picked, onChange: (k) => setPicked(k as string[]), getCheckboxProps: (p) => ({ disabled: p.type !== "to_explain" }) } : undefined}
         columns={[{ title: "Type", render: (_v, p) => <Tooltip title={p.type === "blocking" ? "The return cannot be ready before this is done. A note does not settle it." : POINT_TYPE[p.type].help}><Tag color={POINT_TYPE[p.type].color}>{POINT_TYPE[p.type].label}</Tag></Tooltip> },
-          { title: "Point", render: (_v, p) => <><b>{p.title}</b><div style={{ fontSize: 12 }}>{p.text}</div></> },
+          { title: "What", render: (_v, p) => <PointText point={p} /> },
           { title: "", render: (_v, p) => (OPENS[p.open_type] && data.state !== "filed" ? <Link to={OPENS[p.open_type](p)}>Open</Link> : null) },
-          { title: "State", render: (_v, p) => (p.type === "blocking" && !p.note ? null : <><Tag color={POINT_STATE[p.state].color}>{POINT_STATE[p.state].label}</Tag>{p.note && <div style={{ fontSize: 12, maxWidth: 320 }}>{p.note}</div>}</>) }]} />
+          { title: "Your reason", render: (_v, p) => <PointState point={p} /> }]} />
       {writing && <NoteForm period={data.period} points={data.points.filter((p) => picked.includes(p.key))} onClose={(done) => { setWriting(false); if (done) setPicked([]); }} />}
     </Card>
   );

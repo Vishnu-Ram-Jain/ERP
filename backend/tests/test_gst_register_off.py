@@ -174,7 +174,7 @@ async def test_a_month_waits_for_the_missing_invoices_and_a_filed_one_never_chan
     assert set(rows) == {a["bill_no"], b["bill_no"]} and not m["may_review"] and "invoice" in " ".join(m["review_blockers"])
     await review(client, h, p0, status=409)
     r = await client.post(f"{URL}/months/{p0}/notes", headers=h, json={
-        "keys": [rows[a["bill_no"]]["key"]], "state": "explained", "note": "Reported in Zinger"})
+        "keys": [rows[a["bill_no"]]["key"]], "note": "Reported in Zinger"})
     assert r.status_code == 201, r.text
     await review(client, h, p0, status=409)                                       # the other one is still open
     # An earlier month's bill gets its invoice in its own month as long as that is open.
@@ -251,3 +251,54 @@ async def test_before_the_register_nothing_is_missing(client, h):
         assert (await missed(client, h, [s["id"]]))[s["id"]]["can_make"] and await state(client, h) == (str(dates.business_today()), True, True)
     finally:
         await clean()
+
+
+async def test_a_register_that_starts_inside_a_month_counts_from_its_first_day(client, h, clock):  # noqa: F811
+    """Owner 2026-12-28: what was saved earlier in that month is on no GST list and in no check. The same records of a later
+    day are, and a purchase from before the start still counts once it is added to the input credit register by hand."""
+    from sqlalchemy import update
+
+    from app.modules.gst.document_models import GstOption
+    from tests import test_gst_dealer_silver as T
+    from tests.test_purchase_returns import _one, untagged
+    from tests.test_purchase_transaction_type import _create, _ctx, _post, cgst_sgst, gm_line, payload
+    from tests.test_repair_orders import repair
+    start, p0 = clock.first.replace(day=15), clock.period(0)
+    await _db(lambda s: s.execute(update(GstOption).where(GstOption.option_key == "register").values(valid_from=start)))
+    c, cust = await _ctx(client, h), await customer(client, h)
+    did = await T.dealer_of(client, h, credit_metal="500")
+    soon = str(clock.month(1))
+
+    async def records(day) -> dict:
+        clock.go(0, day)
+        await T.rate(client, h, clock.today, 185)
+        body = payload(c, [gm_line(c)], transaction_date=str(clock.today), credit_date=str(clock.today), dealer_id=did, invoice_no=f"I-{day}",
+                       supplier_invoice_date=str(clock.today), **cgst_sgst(c))
+        p, q = [await _post(client, h, (await _create(client, h, {**body, "invoice_no": f"{n}-{day}"}))["id"]) for n in "IJ"]
+        await _db(lambda s: s.execute(update(Purchase).where(Purchase.id.in_((p["id"], q["id"]))).values(supplier_gstin="")))
+        return {"bill": (await saved(client, h, bill(cust, await pieces(client, h, "1000"))))["bill_no"], "purchase": p["receipt_no"], "id": p["id"],
+                "return": (await _one(client, h, did, [untagged(p["items"][0]["id"], 1, "5")], method="value"))["return_no"],
+                "silver": (await T._save(client, h, did, [T.opening(metal_by_metal=20)], **T.grams(20)))["txn_no"],
+                "repair": (await repair(client, h, c, cust=cust, delivery_date=soon))["order_no"], "other": q["id"], "other_no": q["receipt_no"]}
+    from app.modules.purchases.models import Purchase
+    old, new = await records(5), await records(20)
+
+    async def seen() -> set[str]:
+        m = await get(client, h, f"months/{p0}")
+        assert [(x["no"], x["problems"]) for x in m["checks"] if x["state"] == "differs"] == []
+        rows = [*(await get(client, h, "registers/purchases", period=p0, page_size=200))["items"],
+                *(await get(client, h, "registers/dealer-credit-notes", period=p0, page_size=200))["items"]]
+        missing = (await get(client, h, "missing"))["purchases"]["items"]
+        return ({e["ref"] for e in m["exceptions"]} | {r.get("ref") or r["return_no"] for r in rows}
+                | {x["name"].split(" · ")[0] for x in missing} | {x["bill_no"] for x in (await get(client, h, "missed-invoices"))["items"]})
+    refs = await seen()
+    assert {new[k] for k in ("purchase", "return", "silver", "repair", "other_no")} <= refs
+    assert not {old[k] for k in ("bill", "purchase", "return", "silver", "repair", "other_no")} & refs
+    three = {x["code"]: x["count"] for x in (await get(client, h, f"months/{p0}/gstr3b"))["missing"]}
+    assert (three["silver_without_invoice"], three["repair_advances"]) == (1, 1)
+
+    # The Admin says the earlier purchase still counts: it is on the lists again, and so is its return.
+    r = await client.post(f"{URL}/earlier-purchases", headers=h, json={"purchase_id": old["id"], "reason": "Its credit was not claimed yet"})
+    assert r.status_code == 201, r.text
+    refs = await seen()
+    assert {old["purchase"], old["return"]} <= refs and not {old[k] for k in ("bill", "silver", "repair", "other_no")} & refs

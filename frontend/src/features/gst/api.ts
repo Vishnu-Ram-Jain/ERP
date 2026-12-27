@@ -143,7 +143,7 @@ export const useExcluded = (page: number) => useQuery({
 interface Affected { ref: string; day: string | null; note: string }
 export interface CodeChange {
   from_code: string; to_code: string; to_name: string; new_code: boolean; gst_rate: string | null; categories: string[]; in_stock: number; gift_items: string[];
-  purchases: Affected[]; purchases_total: number; drafts: number; bills: Affected[]; bills_total: number; revisions: number; left: Affected[]; left_total: number;
+  purchases: Affected[]; purchases_total: number; drafts: number; bills: Affected[]; bills_total: number; revisions: number; others: string[]; unclear: Affected[]; unclear_total: number; left: Affected[]; left_total: number;
   token: string;
 }
 type ToRow = { id: number; body: Body };

@@ -251,6 +251,63 @@ async def test_only_one_category_is_moved_to_another_code(client, h, clock, code
     assert (await look(client, h, here, there, status=404, category_id=c["cat"]))["message"].endswith(f"the code {here}.")
 
 
+async def _move(category, hsn_id) -> None:
+    from app.modules.product_categories.models import ProductCategory
+    await _db(lambda s: s.execute(update(ProductCategory).where(ProductCategory.id == category).values(hsn_id=hsn_id)))
+
+
+async def test_old_records_get_the_code_of_their_own_category(client, h, clock, codes):  # noqa: F811
+    """Owner 2026-12-28: links, coins and frames all had the wrong code once. Coins have their own code by now, so an old
+    record of a coin gets that one, never the code entered for the links. Without a usable code nothing is guessed."""
+    wrong, right, coins, five = await codes(), await codes(), await codes(), await codes("5")
+    c, coin, bare, dear = [await goods(client, h, wrong) for _ in range(4)]
+    did, cust = await dealer_of(client, h), await customer(client, h)
+    r = await _create(client, h, payload(c, [gm_line(c), gm_line(coin)], transaction_date=str(clock.today), credit_date=str(clock.today),
+                                         dealer_id=did, invoice_no="OWN-CODE-1", **cgst_sgst(c)))
+    mixed = await purchase(client, h, await _post(client, h, r["id"]))
+    only = await bought(client, h, coin, clock.today, did, invoice_no="OWN-CODE-2", **cgst_sgst(c))
+    none = await bought(client, h, bare, clock.today, did, invoice_no="OWN-CODE-3", **cgst_sgst(c))
+    other = await bought(client, h, dear, clock.today, did, invoice_no="OWN-CODE-4", **cgst_sgst(c))
+    (a,), (b,), (x,) = [await weight_pieces(client, h, k, 1) for k in (c, coin, bare)]
+    s, t = await saved(client, h, bill(cust, [a, b])), await saved(client, h, bill(cust, [x]))
+    await _move(coin["cat"], (await listed(client, h, coins))["id"])
+    await _move(bare["cat"], None)
+    await _move(dear["cat"], (await listed(client, h, five))["id"])
+
+    mixed = await purchase(client, h, mixed)
+    seen = await look(client, h, wrong, right)
+    assert len(seen["categories"]) == 1 and len(seen["others"]) == 1 and seen["others"][0].endswith(f": {coins}")
+    notes = {x["ref"]: x["note"] for x in seen["purchases"]}
+    assert notes[mixed["receipt_no"]] == ", ".join(sorted((right, coins))) and notes[only["receipt_no"]] == coins
+    unclear = {x["ref"]: x["note"] for x in seen["unclear"]}
+    assert "no HSN code in use" in unclear[none["receipt_no"]] and "no HSN code in use" in unclear[t["bill_no"]]
+    assert "another GST rate" in unclear[other["receipt_no"]]
+    assert not {none["receipt_no"], other["receipt_no"]} & set(notes)
+    await change(client, h, wrong, right, seen["token"])
+
+    async def of(p):
+        return [i["hsn"]["label"] for i in (await purchase(client, h, p))["items"]]
+    after = await purchase(client, h, mixed)
+    assert await of(mixed) == [right, coins] and but_the_code(after) == but_the_code(mixed)
+    assert (await of(only), await of(none), await of(other)) == ([coins], [wrong], [wrong])
+    docs = await documents(client, h, s["id"])
+    assert [(d["revision_no"], d["status"], await line_codes(client, h, d["id"])) for d in docs] == [
+        (1, "superseded", [wrong, wrong]), (2, "issued", [right, coins])]
+    assert len(await documents(client, h, t["id"])) == 1
+    row = await listed(client, h, wrong)
+    assert row["is_active"] and row["categories"] == []                    # still on: two lines wait for their category
+
+    # The categories are put right, and the same change does the rest.
+    await _move(bare["cat"], (await listed(client, h, coins))["id"])
+    await _move(dear["cat"], (await listed(client, h, right))["id"])
+    seen = await look(client, h, wrong, right)
+    assert seen["unclear_total"] == 0
+    await change(client, h, wrong, right, seen["token"])
+    assert (await of(none), await of(other), await of(mixed)) == ([coins], [right], [right, coins])
+    assert await line_codes(client, h, (await documents(client, h, t["id"]))[-1]["id"]) == [coins]
+    assert not (await listed(client, h, wrong))["is_active"]
+
+
 async def test_a_code_is_never_corrected_to_one_with_another_rate(client, h, codes):
     here, five, later = await codes(), await codes("5"), await codes()
     for to, text in ((five, "has 5% GST"), (here, "already"), ("998311", "services"), ("711319", "4 digits")):

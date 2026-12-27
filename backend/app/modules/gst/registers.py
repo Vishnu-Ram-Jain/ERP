@@ -1,13 +1,16 @@
 """The purchase side of the GST registers (Phase 1B, section 2): purchases and silver received with the GST saved on each,
 and the credit notes of dealers for goods sent back. Read only. The GST shown is recorded, not confirmed as credit: that
 belongs to Phase 2. Piece cost and markup are never part of it.
+
+Nothing from before the register's first day is listed or warned about, also when that day is inside a month (owner
+2026-12-28). A purchase that was added to the input credit register by hand (``itc.start_list``) still counts.
 """
 import datetime as dt
 from dataclasses import dataclass
 from decimal import Decimal
 
 from pydantic import BaseModel
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.dates import business_today
@@ -15,10 +18,11 @@ from app.common.list_query import ListParams, SortParams, sort_items
 from app.common.money import money
 from app.modules.dealer_transactions.models import ACTIVE, DealerTransaction
 from app.modules.dealers.models import Dealer
+from app.modules.gst import options
 from app.modules.gst.dealer_models import NOTE_ACTIVE, RECEIVED, DealerTransactionGst, PurchaseReturnCreditNote
 from app.modules.gst.returns import first_day, last_day
 from app.modules.purchase_returns import credit_notes
-from app.modules.purchase_returns.models import PurchaseReturn
+from app.modules.purchase_returns.models import PurchaseReturn, PurchaseReturnItem
 from app.modules.purchases.models import STATUS_POSTED, Purchase
 
 _ZERO = Decimal("0")
@@ -71,11 +75,29 @@ class Listed:
     totals: dict[str, Decimal]
 
 
+async def since(session: AsyncSession, day: dt.date) -> dt.date:
+    """``day``, or the register's first day when that is later."""
+    start = await options.register_start(session)
+    return day if start is None else max(day, start)
+
+
+def _added():
+    """The purchase is in the input credit register."""
+    from app.modules.itc.models import ACTIVE as KEPT, ItcDocument                         # no import cycle
+    return select(ItcDocument.id).where(ItcDocument.purchase_id == Purchase.id, ItcDocument.status == KEPT).exists()
+
+
+async def counted(session: AsyncSession):
+    """The purchases the GST pages look at, as a condition."""
+    start = await options.register_start(session)
+    return _added() if start is None else or_(Purchase.transaction_date >= start, _added())
+
+
 async def purchases(session: AsyncSession, period: str) -> list[PurchaseRow]:
     a, b = first_day(period), last_day(period)
     out = []
     for p in (await session.execute(select(Purchase).where(
-            Purchase.is_deleted.is_(False), Purchase.status == STATUS_POSTED, Purchase.transaction_date >= a,
+            Purchase.is_deleted.is_(False), Purchase.status == STATUS_POSTED, await counted(session), Purchase.transaction_date >= a,
             Purchase.transaction_date <= b).order_by(Purchase.transaction_date, Purchase.id))).unique().scalars():
         tax = Decimal(p.tax_amount or 0)
         known = bool(p.tax_source)
@@ -113,13 +135,18 @@ async def silver(session: AsyncSession, period: str, kind: str) -> list[tuple[De
                T.txn_date <= last_day(period)).order_by(T.txn_date, T.id))).unique().all()]
 
 
-async def waiting_returns(session: AsyncSession, until: dt.date, since: dt.date | None = None) -> list[tuple[PurchaseReturn, Decimal | None, Decimal | None]]:
+async def waiting_returns(session: AsyncSession, until: dt.date, from_day: dt.date | None = None
+                          ) -> list[tuple[PurchaseReturn, Decimal | None, Decimal | None]]:
     """Active returns of goods bought with GST whose GST no credit note of the dealer covers yet, with the value and GST that is
     still missing."""
     from app.modules.itc.matching import tolerance                                       # no import cycle
     where = [PurchaseReturn.is_deleted.is_(False), PurchaseReturn.status == ACTIVE, PurchaseReturn.return_date <= until]
-    if since is not None:
-        where.append(PurchaseReturn.return_date >= since)
+    if from_day is not None:
+        where.append(PurchaseReturn.return_date >= from_day)
+    if (start := await options.register_start(session)) is not None:
+        I = PurchaseReturnItem
+        where.append(or_(PurchaseReturn.return_date >= start, select(I.id).join(Purchase, Purchase.id == I.purchase_id).where(
+            I.return_id == PurchaseReturn.id, I.version == PurchaseReturn.version, _added()).exists()))
     N = PurchaseReturnCreditNote
     got = {r[0]: r[1:] for r in (await session.execute(select(N.purchase_return_id, func.sum(N.taxable), func.sum(
         N.cgst + N.sgst + N.igst)).where(N.status == NOTE_ACTIVE, N.purchase_return_id.is_not(None)).group_by(N.purchase_return_id))).all()}
@@ -138,7 +165,7 @@ async def waiting_returns(session: AsyncSession, until: dt.date, since: dt.date 
 
 async def dealer_notes(session: AsyncSession, period: str) -> list[DealerNoteRow]:
     """The notes received in the month, and every return still waiting for one at its end (today, in the running month)."""
-    a, b = first_day(period), last_day(period)
+    a, b = await since(session, first_day(period)), last_day(period)
     N, R, P = PurchaseReturnCreditNote, PurchaseReturn, Purchase
     rows = [DealerNoteRow(
         key=f"n{n.id}", kind=n.kind, return_id=n.purchase_return_id, purchase_id=n.purchase_id, dealer_name=d.name,

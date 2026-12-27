@@ -1,10 +1,12 @@
 /** The GST menu (Phase 1B, batch 3): months, returns, links, who sees it, and the Accountant pack file. */
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { strFromU8, unzipSync } from "fflate";
 import { flattenNav, visibleNav } from "../src/components/navigation/navConfig.tsx";
 import { packWorkbook } from "../src/features/gst/pack.ts";
-import { arnProblem, isZero, minus, monthName, nextForms, recordPath, same, shortMonth, taxOf } from "../src/features/gst/returnRules.ts";
+import { POINT_HELP } from "../src/features/gst/pointHelp.ts";
+import { arnProblem, isZero, minus, monthName, nextForms, POINT_TYPE, recordPath, same, shortMonth, taxOf, textAfterRef } from "../src/features/gst/returnRules.ts";
 
 const f = (taxable: string, cgst = "0", sgst = "0", igst = "0") => ({ taxable, cgst, sgst, igst });
 
@@ -46,6 +48,26 @@ test("the accountant sees the GST menu and its settings; an employee does not se
   assert.deepEqual(nav(["gst:read", "gst:export"]).filter((p) => p !== "/"),
     ["/gst", "/gst/registers", "/gst/returns", "/gst/reconciliation", "/gst/periods", "/settings/gst"]);
   assert.ok(!nav(["sale:read", "sale:create", "inventory:read"]).some((p) => p.includes("gst")));
+});
+
+test("every line of the month and of the GSTR-3B is explained, and nothing asks for the accountant's position", () => {
+  const read = (path: string) => readFileSync(`../backend/app/modules/${path}`, "utf8");
+  const month = read("gst/reconcile.py"), three = read("gst/gstr3b.py");
+  const codes = new Set([...month.matchAll(/add\("(\w+)", [A-Z]/g), ...month.matchAll(/code="(\w+)"/g), ...month.matchAll(/NO_INVOICE = "(\w+)"/g)].map((m) => m[1]));
+  for (const m of [...three.matchAll(/ add\("(\w+)", [A-Z]/g), ...read("itc/filing.py").matchAll(/Problem\(code="(\w+)"/g)]) codes.add(`r3_${m[1]}`);
+  for (const c of ["purchase_gstin", "purchase_number", "purchase_split", "r3_filed_differs"]) codes.add(c);        // put together from parts
+  assert.ok(codes.size > 45);
+  assert.deepEqual([...codes].filter((c) => !POINT_HELP[c]), []);
+  assert.deepEqual(Object.keys(POINT_HELP).filter((c) => !codes.has(c)), []);
+  assert.deepEqual(Object.keys(POINT_TYPE), ["blocking", "to_explain", "information"]);
+  assert.ok(Object.values(POINT_HELP).every((t) => t.endsWith(".") && t.length < 330 && !/point \d|written position/i.test(t)));
+});
+
+test("the number a line begins with becomes its link and is not shown twice", () => {
+  assert.equal(textAfterRef("DT2627-1", "DT2627-1: 134.000 g."), "134.000 g.");
+  assert.equal(textAfterRef("S2627-00001", "S2627-00001, Rama."), "Rama.");
+  assert.equal(textAfterRef("S2627-00001", "S2627-000012, Rama."), null);
+  assert.equal(textAfterRef("", "36-Telangana at 3%."), null);
 });
 
 test("the pack is one workbook with the month above every table", () => {
