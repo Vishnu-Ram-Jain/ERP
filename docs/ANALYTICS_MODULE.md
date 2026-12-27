@@ -1,7 +1,8 @@
 # Business Analytics and Forecasting (ERP-DEV-098)
 
 Owner approval 2026-12-27: the final plan (owner's decisions 1–4 below). **Status: Phase 1 (Business Trends: sales
-and money) merged into `master` (PR #85, `d038480`, 2026-12-27, CI green); Phases 2–6 not started.** Each phase needs
+and money) merged into `master` (PR #85, `d038480`, 2026-12-27, CI green); Phase 2 (purchases, stock, customers, silver
+rate) implemented on `feature/data-analysis`, not merged; Phases 3–6 not started.** Each phase needs
 its own pull request and the owner's approval.
 
 This document is the specification for the code. When the code and this document disagree, the code wins and this document
@@ -38,7 +39,8 @@ Dashboard tabs, in order: **Summary** (opens first, unchanged) · **Business Tre
     - customers;
     - silver rate.
   - **Shown to** users with any of `sale:read`, `purchase:read`, `inventory:read`. Each section has its own permission (§3.2), and sections a user may not read come back empty.
-  - **Phase 1 as built:** the tab is listed for `sale:read` only, because its only sections so far are sales and money (the endpoint already accepts any of the three permissions; Phase 2 widens the tab). The sixth KPI card is Discounts given (S5) until Phase 3 adds gross profit; Going well / Needs attention, stock, bought/sold, customers and silver rate follow in their phases.
+  - **Phase 1 as built:** the tab is listed for `sale:read` only, because its only sections so far are sales and money (the endpoint already accepts any of the three permissions; Phase 2 widens the tab). The sixth KPI card is Discounts given (S5) until Phase 3 adds gross profit; Going well / Needs attention follows in Phase 5.
+  - **Phase 2 as built:** the tab is listed for any of `sale:read`, `purchase:read`, `inventory:read`. Below the sales sections: Stock health (K1 cost only with `sale:view_cost`, K2 Stock Ageing with the opening-stock note, K3, K5) and Pieces in and out by week (K6); Purchases (P1, P2 with `dealer:read`) with owed to dealers (P4, `dealer_transaction:read`); Bought compared with sold (P3, also `sale:read`); Customers (C1–C3, walk-in check); Silver rate (R1, `metal_rate:read`). Each comes back null without its permission. Differences from this text: DECISION_LOG "Phase 2 as built".
 - **Forecast & Suggestions**
   - **Sections, top to bottom:** a banner stating the basis (dates, number of bills); estimate cards, or "waiting" cards that give the date they become available; the weekly chart; the stock outlook; suggestions; what is still waiting.
   - **No period picker.** It works "as of yesterday", from complete days only.
@@ -97,7 +99,7 @@ The "Taken from" column names the existing function whose value is passed throug
 | G5 | Profit by category | `profit_loss().by_category` | `profit_loss()` | P&L | `report:profit_loss` |
 | G6 | Monthly profit, expenses | `profit_loss(window).by_month`; a partial month is marked | `profit_loss()` | P&L monthly | `report:profit_loss` |
 | G7 | Expenses by category | `profit_loss().expenses_by_category` | `profit_loss()` | P&L; Expense Report | `expense:read` |
-| C1 | Buying customers | Distinct `customer_id` of customer bills of B(p). A customer record used for many bills (walk-in) is excluded, with a note | `series` | Sales Report per customer | `sale:read` |
+| C1 | Buying customers | Distinct `customer_id` of customer bills of B(p). A record with ≥ 20 bills and ≥ 10% of the period's customer bills is named in a note (it may be a shared walk-in record); it is still counted (owner 2026-12-27) | `series` | Sales Report per customer | `sale:read` |
 | C2 | First bill in Silvix / returning | First = the customer's first active bill falls in p; returning = an active bill exists before p. Never called "new customer" | `series` | C1 = first + returning | `sale:read` |
 | C3 | Top 10 customers' share | Σ `taxable_value` of the top 10 ÷ Σ of customer bills | `series` | Sales Report | `sale:read` |
 | C4 | Repeat rate | Customers with bills on ≥ 2 days in the last 180 days ÷ customers with ≥ 1 | `series` | — | `sale:read` |
@@ -164,7 +166,7 @@ The backend works out each label from the records: D0, complete weeks (Monday–
 | C2, G6 | Ready 01-07-2027 |
 
 Known limitations:
-- Pieces tagged at go-live look new in K2 (checked in Phase 2).
+- Pieces tagged at go-live look new in K2: Inward Date is the tagging day. Stock health notes how many in-stock pieces were tagged on or before D0 (owner 2026-12-27).
 - Customers' purchases before go-live are not in Silvix (C2).
 - M2 and P4 have no as-of history.
 - Any test bills dated before the real go-live would move D0. The coverage panel shows D0 for the owner to check. Records are never deleted.
@@ -241,7 +243,8 @@ It is shown only to users who may see all of its evidence.
 
 The router is registered with one line in `app/main.py`. The endpoints are read-only:
 - `GET /api/analytics/trends?date_from&date_to[&basis=week|month|fy|custom][&refresh=true]` (Phase 1; a `basis` whose shape the period does not have is a 422): the coverage (D0, days, complete weeks, early),
-  the comparison period and state, and the sales section (null without `sale:read`). Coverage is part of this response; a
+  the comparison period and state, and the sales section (null without `sale:read`); Phase 2 adds `purchases`, `dealers_owed`,
+  `stock`, `customers` and `silver_rate`, each null without its permission (§3.2). Coverage is part of this response; a
   separate `/coverage` is added only if the Forecast tab needs it.
 - `/forecast`
 - `/insights?date_from&date_to`
@@ -252,7 +255,9 @@ The router is registered with one line in `app/main.py`. The endpoints are read-
 - `components/charts/`: `LineChart` and `BarList` (Phase 1), plus `InsightCard`, `WaitingCard` later. The KPI card is local to `TrendsTab.tsx` until a second tab needs it.
 - Phase 1 tests: `backend/tests/test_analytics_trends.py` (rules with worked examples; reconciliation with Sales Report,
   P&L and Customer Outstanding; bills, cancellation and coupon deltas; cache, permissions, period checks) and
-  `frontend/tests/analyticsRules.test.ts`.
+  `frontend/tests/analyticsRules.test.ts`. Phase 2: `backend/tests/test_analytics_phase2.py` (rules; reconciliation with
+  Purchase, Dealer Outstanding, Stock, Stock Ageing, Sales and Summary; K5 and R1 against the Silver Rate; the walk-in
+  check; cost and section permissions); `TrendsSections.tsx` holds the Phase 2 sections.
 
 ### 6.1 Reconciliation with the GST work
 
