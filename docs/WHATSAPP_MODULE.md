@@ -51,6 +51,8 @@ Required to switch sending on: `WHATSAPP_ACCESS_TOKEN` (secret), `WHATSAPP_PHONE
 `WHATSAPP_BUSINESS_ACCOUNT_ID`, `WHATSAPP_GRAPH_API_VERSION`, `WHATSAPP_TEMPLATE_NAME`, `WHATSAPP_TEMPLATE_LANGUAGE`,
 `WHATSAPP_RENDER_BASE_URL`. Optional: `WHATSAPP_PDF_RETENTION_DAYS` (90, provisional), `WHATSAPP_WORKER_ENABLED`
 (true), `WHATSAPP_GRAPH_BASE_URL`. For delivery status only: `WHATSAPP_APP_SECRET`, `WHATSAPP_WEBHOOK_VERIFY_TOKEN`.
+What a machine needs to send (Playwright, the browser, the render address, network, PDF storage, restart and a
+verification checklist): [WHATSAPP_SETUP.md §5](WHATSAPP_SETUP.md).
 
 ## 6. The two switches (Settings → WhatsApp Integration)
 
@@ -62,7 +64,7 @@ Required to switch sending on: `WHATSAPP_ACCESS_TOKEN` (secret), `WHATSAPP_PHONE
   Nothing else in the application changes when it is switched on.
 
 **Test connection** reads the business number and the template (approved, Utility, Document header, four body values)
-from Meta. It sends no message.
+from Meta. It sends no message. **Check PDF printer** (§10d) checks the PDF side.
 
 ## 7. API (`/api/whatsapp`)
 
@@ -105,7 +107,11 @@ from Meta. It sends no message.
   or foreign tickets, and non-local callers, all get the same 404. Tickets older than a day are purged.
 - **Isolation**: a fresh incognito context per render; every request is blocked except the render page's own files
   and the one `POST /api/whatsapp/render`, so the page cannot reach `/api/sales/*` or any other site. One render at
-  a time, 30 s at most; the result must be a PDF of at most 5 MB with at least one page. The render runs in a thread
+  a time; the result must be a PDF of at most 5 MB with at least one page. **Deadlines** (`pdf.TIMEOUT_S` = 60 s,
+  2026-12-27): 60 s for each browser step (start, page load, waiting for the page, Playwright's default for any other
+  step), 65 s for the whole render, 70 s to wait for an earlier render, and the API stops waiting for the render
+  thread after 145 s; each ends as a retryable "Preparing the PDF took too long." (or "still busy"), never a wait
+  without end, and within the 5-minute send lease. The render runs in a thread
   with its own event loop (uvicorn `--reload` on Windows uses a loop that cannot start the browser).
 - **Revisions** (`documents.py`): a bill's latest PDF is reused while the bill's **status and latest bill event** are
   unchanged and the file exists. Any edit, collection, delivery or cancellation is a bill event and can change the
@@ -141,6 +147,17 @@ from Meta. It sends no message.
   190 "WhatsApp connection needs the Admin…", template codes "Invoice message template is not approved…", and others.
 - **Checked again** before rendering and before sending: a bill cancelled after the request, or the integration
   switched off, fails the attempt (stage `eligibility`) without calling Meta.
+- **Send claim and cancellation** (2026-12-26): the claim `ready_to_send` → `sending` is one transaction that first
+  takes the bill's row lock (`lock_row(Sale, …, "updated_at")`, the lock Sales cancellation takes first; the bill row
+  is not changed), then reads the bill and the switch again, then claims. A cancellation committed before the claim
+  always fails the attempt without calling Meta. The transaction ends before the call to Meta: no lock is held during
+  it. Retries, backoff and Not confirmed are unchanged.
+- **Cancellation while sending** (`guards.py`, owner approval 2026-12-26): Sales cancellation takes the bill's lock,
+  then `sending_guard` refuses (409 "Its invoice is being sent on WhatsApp right now. Try again in a moment.") while
+  an attempt is `sending` with a live lease; the cancel preview shows the same reason. So a claim committed first
+  always finishes its send before the bill can be cancelled; after a retryable error the next claim sees the
+  cancelled bill. An attempt that is Not confirmed, or `sending` with an expired lease (the API stopped during it),
+  does not block: the preview warns that WhatsApp may already have accepted the invoice.
 - **The message**: the approved template, the PDF as its Document header ("Invoice <bill no>.pdf" or "… (revised).pdf"),
   and four values: customer name, shop name (the bill's seller snapshot, as printed; else the print settings company
   name), bill number, bill date DD-MM-YYYY. No amounts.
@@ -178,11 +195,35 @@ from Meta. It sends no message.
   server-side sorting and paging, Excel / PDF / print of the list, bill links (with `sale:read`), the sent PDF or
   "PDF expired". Delivered and Read columns appear while delivery status is on.
 
+## 10d. PDF printer check (2026-12-26)
+
+- `POST /api/whatsapp/settings/pdf-check` (`whatsapp_settings:manage`; `preflight.py`): prints a built-in **sample**
+  invoice (bill "SAMPLE", "Sample Customer", one line; seller from the print settings) with the current sale-invoice
+  print settings, logo and artwork, through the real path: headless Chromium (`pdf.render`), the render page on
+  `WHATSAPP_RENDER_BASE_URL`, `POST /render`, and the PDF checks (`pdf.check`). Works before the Meta values are set.
+- **Sends and keeps nothing**: Meta's client is not used; no message, document, upload or render-ticket row; no file;
+  the PDF is dropped after the checks. One audit row per check (`pdf_check`, ok and the message). One check at a time
+  (409).
+- **Ticket**: one use, 60 s, in the API process's memory as a SHA-256 only (a render-ticket row needs a bill and a
+  message; no migration). `POST /render` accepts it from a local caller only and answers it with the sample.
+- **Status** (`pdf_printer` in `GET /settings`, shown as "PDF printer (this API)"): the last result in this process
+  (state, when, pages, size, time, message; "Not checked since the API started" after a restart) and whether the
+  Playwright package can be imported now.
+- **Messages** (also on a real send): no package: "The PDF printer (the Playwright package) is not installed for
+  this API: install it, then restart the API." (not retried); no browser: "The PDF printer (Chromium) is not
+  installed on this computer."; render page unreachable: "The invoice page could not be opened at
+  WHATSAPP_RENDER_BASE_URL: check that the frontend is running there."; too slow: "Preparing the PDF took too long."
+- **One API process** (WHATSAPP_SETUP §5.1): the ticket is in this process's memory. When the page fails and the
+  ticket was never spent here (its call went to another `--workers` process, or to no API), the check says "The
+  invoice page did not reach this API with its ticket: run the API as one process (no --workers) …". The check
+  always answers: every wait of the render is bounded, and the one-at-a-time flag is released.
+
 ## 11. Code
 
 `backend/app/modules/whatsapp/`: `models.py`, `numbers.py` (phase 2), `render.py`, `pdf.py`, `documents.py`
 (phase 3), `service.py`, `worker.py` (phase 4), `webhook.py` (phase 4b), `phone.py` (E.164 rules; India 10 digits starting 6–9 → `+91`, other
-countries only with `+`), `client.py` (Graph API via `httpx`: connection test, upload, send), `settings.py`, `schemas.py`, `router.py`. Frontend:
+countries only with `+`), `client.py` (Graph API via `httpx`: connection test, upload, send), `settings.py`, `preflight.py` (PDF printer check),
+`schemas.py`, `router.py`. Frontend:
 `frontend/src/features/whatsapp/` (`api.ts`, `phoneRules.ts` mirroring `phone.py`, `numberRules.ts`,
 `WhatsAppSettingsPage.tsx`, `WhatsAppCapture.tsx`, `CustomerWhatsAppTab.tsx`, `InvoiceRenderPage.tsx` on route
 `/render/invoice` outside the signed-in layout; phase 5: `sendRules.ts`, `SendInvoiceDialog.tsx`,

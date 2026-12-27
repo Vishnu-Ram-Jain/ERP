@@ -37,9 +37,21 @@ class SettingsState(BaseModel):
     last_webhook_at: dt.datetime | None = None
 
 
+class PdfPrinterOut(BaseModel):
+    """The PDF printer as the running API process sees it: the Playwright package now, the last check since start."""
+    state: Literal["not_checked", "ok", "failed"]
+    checked_at: dt.datetime | None
+    pages: int | None
+    size_bytes: int | None
+    duration_ms: int | None
+    message: str
+    package_installed: bool
+
+
 class SettingsOut(BaseModel):
     configuration: Configuration
     state: SettingsState
+    pdf_printer: PdfPrinterOut
 
 
 class SettingsIn(BaseModel):
