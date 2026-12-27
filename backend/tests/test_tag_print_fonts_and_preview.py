@@ -16,6 +16,7 @@ from app.audit.models import AuditLog
 from app.modules.tag_print import fontfile, renderer
 from app.modules.tag_print.models import TagPrintLog, TagPrintRequest
 from app.modules.tag_print.physical_models import TagPrintRequestPhysical
+from tests._hsn import code_id
 from tests._nontag import nontag_refs
 from tests._tag_physical import confirm_p0, make_ready
 from tests.test_purchase_transaction_type import _h
@@ -225,7 +226,7 @@ async def test_the_16_character_product_rule_never_replaces_the_width_check(clie
 
     async def item(category: str) -> int:
         cat = (await client.post("/api/product-categories", headers=h, json={
-            "name": category, "product_type_id": refs["product_type_id"]})).json()["id"]
+            "name": category, "product_type_id": refs["product_type_id"], "hsn_id": await code_id(client, h)})).json()["id"]
         sub = (await client.post("/api/product-subcategories", headers=h, json={
             "name": "Fit test", "category_id": cat, "product_type_id": refs["product_type_id"]})).json()["id"]
         r = await client.post("/api/inventory", headers=h, json={

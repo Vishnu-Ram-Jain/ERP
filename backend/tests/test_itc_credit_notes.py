@@ -3,6 +3,7 @@ credit of the invoice once, in the month the note is received, whichever of the 
 import asyncio
 
 import pytest
+from sqlalchemy import select
 
 from tests.gst_credit import D, act, compared, content, half, line, states, supplier, upload
 from tests.gst_register import filing_clock  # noqa: F401
@@ -44,15 +45,14 @@ async def test_a_partial_return_with_two_notes(client, h, clock):  # noqa: F811
     r = (await client.get(f"{API}/registers/dealer-credit-notes", headers=h, params={"period": one, "page_size": 100})).json()["items"]
     mine = sorted((x["state"], x["tax"]) for x in r if x["return_no"] == ret["return_no"])
     assert mine == [("received", "800.00"), ("waiting", "400.00")]
-    # Reversed by hand: its table in the return waits for the accountant, and nobody can pass over that.
-    assert await problems(client, h, one) == ["note_table"]
+    # Entered by hand: always table 4(A)(5) (accountant, 2026-12-27), so nothing waits, and there is no setting for it.
+    assert await problems(client, h, one) == []
     clock.go(2, 20)
     await file(client, h, one, reason="Filed by the accountant")
-    refused = await file(client, h, one, "GSTR3B", portal=ZERO, status=409)
-    assert "awaits the accountant's confirmation" in refused["message"]
     await set_option(client, h, "note_table", "4b2", clock.today, 422)
-    await set_option(client, h, "note_table", "4b2", clock.today, confirmed_by="The accountant", confirmed_on=str(clock.today))
     await file(client, h, one, "GSTR3B", portal=ZERO)
+    from app.modules.itc.models import NOTE, ItcEntry
+    assert await _db(lambda s: s.scalar(select(ItcEntry.report_table).where(ItcEntry.document_id == i, ItcEntry.cause == NOTE))) == "4A5"
     # The GSTR-2B shows the note a month later: matched, and nothing is lowered a second time.
     two, gstin = clock.period(2), d["row"]["supplier_gstin"]
     await upload(client, h, two, content(two, [line(gstin, "K-1", clock.month(1).replace(day=20), D(80000) / 3, 800, typ="C")], mark="K1"))

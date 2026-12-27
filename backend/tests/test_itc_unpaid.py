@@ -138,7 +138,6 @@ async def test_silver_and_a_set_off_count_as_payment(client, h, clock):  # noqa:
     """Example 5: 400 g at 150 is a Metal Invoice of 61,800 with GST, so 41,200 of 1,03,000 stays unpaid. The GST we charge on
     the silver and the credit of the purchase are never netted. Then half of the rest is set off."""
     await option("metal_two_supply", "on", clock.first)
-    await option("metal_invoice_hsn", "7106", clock.first)
     did, p, i = await bought(client, h, clock, "U-5")
     await _save(client, h, did, [purchase(p["id"], value_by_metal=60000)], rate=150, metals=[metal("400", "100")])
     assert (await _balance(client, h, did))[0] == "41200.00"
@@ -271,13 +270,15 @@ async def ledger_line(client, h, day, kind, tax, balance, status=201, **kw):  # 
 
 
 async def set_option(client, h, key, value, start, status=201, **kw):  # noqa: F811
-    r = await client.post(f"{API}/options", headers=h, json={"option_key": key, "value": value, "valid_from": str(start),
-                                                            "reason": "Entered for the shop", **kw})
+    from app.modules.gst.options import LEGAL
+    r = await client.post(f"{API}/options", headers=h, json={"option_key": key, "value": value, "reason": "Entered for the shop",
+                                                            **({"valid_from": str(start)} if key in LEGAL else {}), **kw})
     assert r.status_code == status, r.text
     return r.json()
 
 
 async def test_a_return_waits_for_the_decision_the_method_and_the_review(client, h, clock):  # noqa: F811
+    """The method is A (accountant, 2026-12-27): it needs no setting and cannot be changed by one."""
     did, p, i = await bought(client, h, clock, "F-1", pcs=20)                      # GST 600
     for n in range(7):
         await file_month(client, h, clock, n)
@@ -290,27 +291,20 @@ async def test_a_return_waits_for_the_decision_the_method_and_the_review(client,
         assert all(t in r["message"] for t in texts), r["message"]
     await refused("180 days", "Decide it first")
     await decide(client, h, i)
-    await refused("method is not confirmed")
+    await refused("nobody has reviewed")
     url = f"{API}/reversal-interest"
 
     async def row(**params):
         out = (await client.get(url, headers=h, params={"period": seven, "filed_on": str(clock.today), **params})).json()
         return next(x for x in out if x["document_id"] == i)
+    # Method A at the rate of the law (18%), without any setting; method B is only shown (accountant, 2026-12-27).
     x = await row()
-    assert (x["method"], x["method_a"]["interest"], x["method_b"]["interest"]) == (None, None, None) and "rate" in x["method_a"]["problem"]
-    await set_option(client, h, "reversal_interest", "18", clock.today)
-    x = await row()
+    assert x["method"] == "a"
     days = (clock.today - (clock.month(1) + dt.timedelta(days=19))).days
     want = (D("600") * 18 * days / 36500).quantize(D("0.01"), "ROUND_HALF_UP")
     assert (x["method_a"]["interest"], x["method_b"]["interest"]) == (str(want), None)
     review = {"filed_on": str(clock.today), "interest": str(want)}
-    r = await client.post(f"{url}/{x['entry_id']}", headers=h, json=review)
-    assert r.status_code == 409 and "has not confirmed the interest method" in r.json()["message"], r.text
-    # The method is entered with who confirmed it and when; the ERP never chooses one.
-    await set_option(client, h, "interest_method", "a", clock.today, 422)
-    opts = await set_option(client, h, "interest_method", "a", clock.today, confirmed_by="A. Consultant", confirmed_on=str(clock.today))
-    assert any(o["option_key"] == "interest_method" and "Confirmed by A. Consultant on" in o["reason"] for o in opts)
-    await refused("nobody has reviewed")
+    await set_option(client, h, "interest_method", "b", clock.today, 422)           # no choice of the method any more
     r = await client.post(f"{url}/{x['entry_id']}", headers=h, json={**review, "interest": "0"})
     assert r.status_code == 409 and "is now" in r.json()["message"], r.text
     r = await client.post(f"{url}/{x['entry_id']}", headers=h, json=review)
@@ -465,8 +459,6 @@ async def test_the_180_day_interest_can_be_adjusted_with_a_reason(client, h, clo
     seven, url = clock.period(7), f"{API}/reversal-interest"
     await file(client, h, seven, reason="Filed by the accountant")
     await decide(client, h, i)
-    await set_option(client, h, "reversal_interest", "18", clock.today)
-    await set_option(client, h, "interest_method", "a", clock.today, confirmed_by="A. Consultant", confirmed_on=str(clock.today))
 
     async def row(day=None):
         out = (await client.get(url, headers=h, params={"period": seven, "filed_on": str(day or clock.today)})).json()

@@ -4,7 +4,7 @@ import datetime as dt
 from decimal import Decimal
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from app.audit.models import AuditLog
 from tests.gst_register import SAME_STATE, clock, copy, option, short  # noqa: F401
@@ -25,7 +25,7 @@ def dated(c, day, **kw):
 
 async def silver_code(client, h) -> int:  # noqa: F811
     rows = (await client.get("/api/hsn-codes", headers=h, params={"page_size": 100})).json()
-    return next(r["id"] for r in rows if r["hsn_code"] == "711311")
+    return next(r["id"] for r in rows if r["hsn_code"] == "7113")
 
 
 async def _amend(client, h, p, **kw):  # noqa: F811
@@ -63,10 +63,13 @@ async def test_reverse_charge_makes_a_self_invoice_and_leaves_the_dealer_balance
     await option("reverse_charge", "on", clock.first)
     r = await client.post("/api/purchases", headers=h, json={**body, **cgst_sgst(c)})
     assert r.status_code == 422 and "charges no GST" in r.json()["message"], r.text
+    from app.modules.product_categories.models import ProductCategory
+    hsn = await silver_code(client, h)
+    await _db(lambda s: s.execute(update(ProductCategory).where(ProductCategory.id == c["cat"]).values(hsn_id=None)))      # an older category
     draft = await _create(client, h, body)
     r = await client.post(f"/api/purchases/{draft['id']}/post", headers=h)
     assert r.status_code == 422 and "HSN code" in r.json()["message"], r.text
-    body["items"][0]["hsn_id"] = hsn = await silver_code(client, h)
+    await _db(lambda s: s.execute(update(ProductCategory).where(ProductCategory.id == c["cat"]).values(hsn_id=hsn)))
     p = await _post(client, h, (await _create(client, h, {**body, "invoice_no": "RC-2"}))["id"])
     assert p["reverse_charge"] is True and await _balance(client, h, did) == ("50.00", "9.250")     # as without GST
     url = f"/api/purchases/{p['id']}/documents"
@@ -94,7 +97,6 @@ async def test_reverse_charge_makes_a_self_invoice_and_leaves_the_dealer_balance
     assert [x["status"] for x in await docs()] == ["superseded", "issued"]
     # In the same month it is cancelled with the purchase.
     body = dated(c, clock.today, dealer_id=did, reverse_charge=True)
-    body["items"][0]["hsn_id"] = hsn
     p2 = await _post(client, h, (await _create(client, h, body))["id"])
     r = await client.post(f"/api/purchases/{p2['id']}/cancel", headers=h, json={"reason": "Goods sent back at once"})
     assert r.status_code == 200, r.text

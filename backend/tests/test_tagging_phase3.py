@@ -16,6 +16,7 @@ from decimal import Decimal
 import pytest
 
 from app.modules.inventory.numbering import is_valid_tag_number
+from tests._hsn import code_id
 from tests._idem import tag_headers
 from tests._unique import uniq
 from tests.test_purchase_transaction_type import _create, _ctx, _h, _post, _resubmit, gm_line, payload, piece_line
@@ -54,7 +55,7 @@ async def _second_class(client, h, c, prefix):
     """Another Category with its own Subcategory (Tag Prefix ``prefix``) and another Section."""
     run = uniq(5).upper()
     cat = (await client.post("/api/product-categories", headers=h, json={
-        "name": f"P3 Cat {run}", "product_type_id": c["silver"]})).json()["id"]
+        "name": f"P3 Cat {run}", "product_type_id": c["silver"], "hsn_id": await code_id(client, h)})).json()["id"]
     sub = (await client.post("/api/product-subcategories", headers=h, json={
         "name": f"P3 Sub {run}", "category_id": cat, "product_type_id": c["silver"], "tag_prefix": prefix})).json()["id"]
     sec = await client.post("/api/product-sections", headers=h, json={"name": f"P3 Section {run}"})

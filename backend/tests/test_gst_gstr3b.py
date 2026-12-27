@@ -83,7 +83,7 @@ async def confirmed(client, h, clock, what, source_id):  # noqa: F811
 # ------------------------------------------------------------------ example 13
 async def test_the_complete_return_of_the_worked_month(client, h, clock):  # noqa: F811
     await option("metal_two_supply", "on", clock.first)
-    await option("metal_invoice_hsn", "7106", clock.first)
+    await option("reverse_charge", "on", clock.first)
     await option("rcm_rent", "997212@18", clock.first)
     # Months 0 to 6: an invoice never paid (GST 600), a sold piece that comes back, and two pieces with claimed credit.
     _, _, unpaid = await bought(client, h, clock, "E-0", pcs=20)
@@ -151,8 +151,6 @@ async def test_the_complete_return_of_the_worked_month(client, h, clock):  # noq
 
     # What the portal shows as opening credit, and the interest of the 180 days once its method is confirmed.
     assert "interest" in open_points(await three(client, h, p))
-    await set_option(client, h, "reversal_interest", "18", clock.today)
-    await set_option(client, h, "interest_method", "a", clock.today, confirmed_by="A. Consultant", confirmed_on=str(clock.today))
     listed = (await client.get(f"{API}/reversal-interest", headers=h, params={"period": p, "filed_on": str(clock.today)})).json()
     mine = next(x for x in listed if x["document_id"] == unpaid)
     interest = D(mine["method_a"]["interest"])
@@ -298,7 +296,7 @@ async def test_a_mistake_found_after_the_filing(client, h, clock):  # noqa: F811
     url, q = f"{API}/reversal-interest", {"period": p, "filed_on": str(clock.today)}
     x = next(x for x in (await client.get(url, headers=h, params=q)).json() if x["document_id"] == d["row"]["id"])
     want = x["method_a"]["interest"]
-    assert (x["cause"], x["method"]) == ("personal", None) and D(want) > 0
+    assert (x["cause"], x["method"]) == ("personal", "a") and D(want) > 0
     r = await client.post(f"{url}/{x['entry_id']}", headers=h, json={"filed_on": q["filed_on"], "interest": "1"})
     assert r.status_code == 409 and "one of the two results" in r.json()["message"]
     r = await client.post(f"{url}/{x['entry_id']}", headers=h, json={"filed_on": q["filed_on"], "interest": want})
@@ -309,17 +307,15 @@ async def test_a_mistake_found_after_the_filing(client, h, clock):  # noqa: F811
 
 
 async def test_a_note_reversed_by_hand_goes_to_the_table_the_accountant_confirmed(client, h, clock):  # noqa: F811
+    """Table 4(A)(5), once, and without a setting (accountant, 2026-12-27)."""
     did, p, i = await bought(client, h, clock, "NT-1")
     await file_month(client, h, clock, 0)
     ret = await gave_back(client, h, did, p, 40)
     one = clock.period(1)
     await note(client, h, ret, "NT-CN", clock.today, "1200")
     r3 = await three(client, h, one)
-    assert table(r3, "wait") == ("0.00", "600.00", "600.00") == tuple(x.lstrip("-") for x in table(r3, "4C")) and "note_table" in open_points(r3)
-    await set_option(client, h, "note_table", "4b1", clock.today, confirmed_by="The accountant", confirmed_on=str(clock.today))
-    r3 = await three(client, h, one)
-    assert table(r3, "4B1") == ("0.00", "600.00", "600.00") and "note_table" not in open_points(r3)
-    assert all(x["table"] != "wait" for x in r3["lines"]) and table(r3, "4B2") == ("0.00",) * 3
+    assert table(r3, "4A5") == table(r3, "4C") == ("0.00", "-600.00", "-600.00") and "note_table" not in open_points(r3)
+    assert all(x["table"] != "wait" for x in r3["lines"]) and table(r3, "4B1") == table(r3, "4B2") == ("0.00",) * 3
 
 
 async def test_credit_not_confirmed_is_on_hold_and_comes_back_once(client, h, clock):  # noqa: F811
@@ -400,7 +396,7 @@ async def test_a_saved_amount_wins_over_the_law_from_its_own_day(client, h, cloc
         return got, before, after
     day = clock.today
     got, before, after = await _db(work)
-    assert got == before == [D(v) for v in FEES.values()] and set(options.LEGAL) == set(FEES)
+    assert got == before == [D(v) for v in FEES.values()] and set(options.LEGAL) == {*FEES, "reversal_interest"}
     assert after == {k: D(0) if k == "late_fee_day" else D(7) for k in FEES}      # also a saved 0
 
 

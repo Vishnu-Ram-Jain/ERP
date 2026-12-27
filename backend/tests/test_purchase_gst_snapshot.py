@@ -167,19 +167,21 @@ async def test_incomplete_purchases_are_listed(client, admin_token):
     c = await _ctx(client, h)
     p = await _posted(client, h, c)
     await _forget(p["id"])
+    from app.modules.purchases.models import PurchaseItem
+    await _db(lambda s: s.execute(update(PurchaseItem).where(PurchaseItem.purchase_id == p["id"]).values(hsn_id=None)))      # an older line
     row = next(x for x in (await _get(client, h, "gst/missing"))["purchases"]["items"] if x["id"] == p["id"])
     assert "GST split not available" in row["missing"] and "HSN code on a line" in row["missing"]
 
 
 async def test_a_line_may_use_its_categorys_code(client, admin_token):
-    """The code of the category is right for its pieces even when it is listed under another product type."""
+    """The product type of the purchase plays no part (owner 2026-12-27)."""
     from app.modules.product_categories.models import ProductCategory
     h = _h(admin_token)
     c = await _ctx(client, h)
     codes = {x["hsn_code"]: x["id"] for x in await _get(client, h, "hsn-codes")}
     line = {**gm_line(c), "hsn_id": codes["7114"]}
     d = await _create(client, h, payload(c, [line]))
-    assert (await client.post(f"/api/purchases/{d['id']}/post", headers=h)).status_code == 422
+    assert d["items"][0]["hsn"]["label"] == "7113"                                # the category's, not the one sent
     await _db(lambda s: s.execute(update(ProductCategory).where(ProductCategory.id == c["cat"]).values(hsn_id=codes["7114"])))
     assert (await _post(client, h, d["id"]))["items"][0]["hsn"]["id"] == codes["7114"]
 

@@ -168,10 +168,9 @@ check("Tagged piece with no purity although its line has one",
 check("Purchase line subcategory not under its category",
       "select i.id, i.category_id, s.category_id sub_cat from purchase_items i join product_subcategories s "
       "on s.id=i.subcategory_id where s.category_id is not null and s.category_id!=i.category_id", level="WARN")
-check("Posted purchase line with HSN of another product type (drafts are validated at posting)",
-      "select i.id, p.product_type_id, h.product_type_id hsn_type from purchase_items i join purchases p on p.id=i.purchase_id "
-      "join hsn_codes h on h.id=i.hsn_id where p.status!='draft' and i.is_deleted=0 "
-      "and h.product_type_id is not null and h.product_type_id!=p.product_type_id")
+check("Category without an active HSN code",
+      "select c.id, c.name, h.hsn_code from product_categories c left join hsn_codes h on h.id=c.hsn_id "
+      "where c.is_deleted=0 and (h.id is null or h.is_active=0 or h.is_deleted=1)")
 check("Posted line violating current posting rules (pcs/gross/purity/category)",
       "select i.id, p.receipt_no, i.line_no, i.pcs, i.gross_wt, i.purity, i.category_id from purchase_items i "
       "join purchases p on p.id=i.purchase_id where p.status='posted' and p.is_deleted=0 and i.is_deleted=0 "

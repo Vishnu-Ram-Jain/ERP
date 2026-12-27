@@ -45,46 +45,99 @@ async def correct(client, h, sale, key=None, preview=False, **kw):
 
 
 # ------------------------------------------------------------------ options
+async def test_the_settings_apply_at_once_and_keep_who_changed_them(client, admin_token):
+    """Owner 2026-12-27: a switch has no date. The history has the user and the exact time."""
+    h = _h(admin_token)
+    from app.common.dates import business_today
+    today = business_today()
+
+    async def put(key, value, status=201, **kw):
+        r = await client.post("/api/gst/options", headers=h, json={"option_key": key, "value": value, "reason": "Approved by the owner", **kw})
+        assert r.status_code == status, r.text
+        return r.json()
+
+    async def state():
+        return (await client.get("/api/gst/state", headers=h)).json()
+    try:
+        await clean()
+        assert "no active GST registration" in (await put("register", "on", 422))["message"]
+        await _enter(client, h)
+        # Its settings may be prepared before; they count once the register is on.
+        await put("metal_two_supply", "on")
+        await put("cash_limit", "-5", 422)
+        await put("cash_limit", "10000")
+        s = await state()
+        assert (s["starts_on"], s["active"], s["register_on"], s["metal_two_supply"], s["cash_limit"], s["shop_state"], s["silver_code"]) == (
+            None, False, False, False, "10000", "36", "7106")
+        for key in ("register", "metal_two_supply", "cash_limit", "rcm_rent"):
+            assert "has no date" in (await put(key, "on", 422, valid_from=str(today)))["message"]
+        for key in ("job_work", "metal_invoice_hsn", "interest_method", "note_table"):         # these settings are gone
+            await put(key, "on", 422)
+        rows = await put("register", "on")
+        assert {r["option_key"]: r["valid_from"] for r in rows} == {k: str(today) for k in ("register", "metal_two_supply", "cash_limit")}
+        s = await state()
+        assert (s["starts_on"], s["active"], s["register_on"], s["metal_two_supply"]) == (str(today), True, True, True)
+        assert "already" in (await put("register", "on", 409))["message"]
+        # A second change on the same day replaces the value; the history keeps both.
+        rows = await put("cash_limit", "8000")
+        assert [r["value"] for r in rows if r["option_key"] == "cash_limit"] == ["8000"]
+        seen = [x for x in (await client.get("/api/gst/options/history", headers=h)).json() if x["option_key"] == "cash_limit"][:2]
+        assert [(x["before"], x["value"]) for x in seen] == [("10000", "8000"), (None, "10000")]
+        assert all(x["by"] and x["at"] and x["reason"] == "Approved by the owner" for x in seen)
+        # An amount of the law may be entered before the day it changes.
+        await put("late_fee_day", "60", valid_from=str(today + dt.timedelta(days=30)))
+        await put("late_fee_day", "60", 422, valid_from=str(today - dt.timedelta(days=1)))
+    finally:
+        await clean()
+
+
+async def test_a_started_register_cannot_be_moved(client, admin_token):
+    """It can be switched off and on again, but the day it began stays."""
+    h = _h(admin_token)
+    from app.common.dates import business_today
+    first = business_today().replace(day=1)
+    try:
+        await clean()
+        await _enter(client, h)
+        await option("register", "on", first)
+        for value, on in (("off", False), ("on", True)):
+            for extra, status in (({"valid_from": str(first - dt.timedelta(days=31))}, 422), ({}, 201)):
+                r = await client.post("/api/gst/options", headers=h, json={"option_key": "register", "value": value, "reason": "Tried out", **extra})
+                assert r.status_code == status, r.text
+            s = (await client.get("/api/gst/state", headers=h)).json()
+            assert (s["starts_on"], s["active"], s["register_on"]) == (str(first), True, on)
+    finally:
+        await clean()
+
+
 async def test_the_register_starts_on_the_first_of_a_coming_month(client, admin_token):
+    """Saved by the version before (new switches have no date): it is shown, and can be called off or replaced by today."""
     h = _h(admin_token)
     from app.common.dates import business_today
     today = business_today()
     coming = (today.replace(day=1) + dt.timedelta(days=32)).replace(day=1)
 
-    async def put(key, value, day, status):
-        r = await client.post("/api/gst/options", headers=h, json={
-            "option_key": key, "value": value, "valid_from": str(day), "reason": "Approved by the owner"})
+    async def put(value, status=201):
+        r = await client.post("/api/gst/options", headers=h, json={"option_key": "register", "value": value, "reason": "Another plan"})
         assert r.status_code == status, r.text
-        return r.json()
+        return [(x["value"], x["valid_from"]) for x in r.json()] if status == 201 else r.json()
+
+    async def state():
+        s = (await client.get("/api/gst/state", headers=h)).json()
+        return s["starts_on"], s["active"], s["register_on"]
     try:
         await clean()
-        assert "no active GST registration" in (await put("register", "on", coming, 422))["message"]
         await _enter(client, h)
-        await put("register", "on", coming + dt.timedelta(days=1), 422)
-        await put("register", "on", today.replace(day=1), 422)
-        assert "register start date" in (await put("metal_two_supply", "on", coming, 422))["message"]
-        await put("register", "on", coming, 201)
-        assert "Metal Invoice code" in (await put("metal_two_supply", "on", coming, 422))["message"]
-        await put("metal_invoice_hsn", "7106", coming, 201)
-        await put("metal_two_supply", "on", coming, 201)
-        assert "not built" in (await put("job_work", "on", coming, 422))["message"]
-        await put("cash_limit", "-5", today, 422)
-        rows = await put("cash_limit", "10000", today, 201)
-        assert {r["option_key"] for r in rows} == {"register", "metal_invoice_hsn", "metal_two_supply", "cash_limit"}
-        s = (await client.get("/api/gst/state", headers=h)).json()
-        assert (s["starts_on"], s["active"], s["cash_limit"], s["shop_state"]) == (str(coming), False, "10000", "36")
-        # Before it starts the date may still move; nothing exists yet.
-        later = (coming + dt.timedelta(days=32)).replace(day=1)
-        await put("register", "on", later, 201)
-        assert (await client.get("/api/gst/state", headers=h)).json()["starts_on"] == str(later)
+        await option("register", "on", coming)
+        assert await state() == (str(coming), False, False)
+        assert await put("off") == [("off", str(today))] and await state() == (None, False, False)       # called off: it never started
+        assert "off already" in (await put("off", 409))["message"]
+        await clean()
+        await _enter(client, h)
+        await option("register", "on", coming)
+        assert await put("on") == [("on", str(today))] and await state() == (str(today), True, True)     # now instead
     finally:
         await clean()
-
-
-async def test_a_started_register_cannot_be_moved(client, admin_token, clock):
-    r = await client.post("/api/gst/options", headers=_h(admin_token), json={
-        "option_key": "register", "value": "off", "valid_from": str(clock.month(1)), "reason": "Try to stop it"})
-    assert r.status_code == 409 and "has started" in r.json()["message"]
 
 
 # ------------------------------------------------------------------ dates and tax type

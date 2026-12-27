@@ -12,6 +12,7 @@ tests/test_coupons_redemption.py
 tests/test_coupons_reports.py
 tests/test_coupons_schema.py
 tests/test_gst_cash_carry_silver.py
+tests/test_gst_code_change.py
 tests/test_gst_cost.py
 tests/test_gst_dealer_silver.py
 tests/test_gst_gifts.py
@@ -21,6 +22,7 @@ tests/test_gst_masters.py
 tests/test_gst_migration_postgres.py
 tests/test_gst_parties.py
 tests/test_gst_registration.py
+tests/test_gst_register_off.py
 tests/test_gst_returns.py
 tests/test_gst_sale_controls.py
 tests/test_gst_sale_documents.py

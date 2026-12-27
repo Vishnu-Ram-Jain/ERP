@@ -1,5 +1,6 @@
 {
  "sqlite": [
+  "tests/test_gst_migration_postgres.py::test_a_code_twice_stops_the_one_hsn_list",
   "tests/test_gst_migration_postgres.py::test_a_phase_2_record_refuses_its_downgrade[a9e4c2f7d5b1-gst_cost_entries]",
   "tests/test_gst_migration_postgres.py::test_a_phase_2_record_refuses_its_downgrade[b7d2f4a9c6e1-gst_options]",
   "tests/test_gst_migration_postgres.py::test_a_phase_2_record_refuses_its_downgrade[b7d2f4a9c6e1-gstr2b_imports]",
@@ -17,6 +18,7 @@
   "tests/test_gst_migration_postgres.py::test_a_phase_2_record_refuses_its_downgrade[e4a7c1d9f2b8-gst_options_late_fee_cap_nil]",
   "tests/test_gst_migration_postgres.py::test_a_phase_2_record_refuses_its_downgrade[e4a7c1d9f2b8-gst_options_late_fee_cap_small]",
   "tests/test_gst_migration_postgres.py::test_a_phase_2_record_refuses_its_downgrade[e4a7c1d9f2b8-gst_options_turnover_band]",
+  "tests/test_gst_migration_postgres.py::test_one_hsn_list_up_down_and_up",
   "tests/test_gst_migration_postgres.py::test_phase_1b_downgrade_is_refused_by_any_gst_record[gift_items]",
   "tests/test_gst_migration_postgres.py::test_phase_1b_downgrade_is_refused_by_any_gst_record[gst_document_series]",
   "tests/test_gst_migration_postgres.py::test_phase_1b_downgrade_is_refused_by_any_gst_record[gst_exception_notes]",

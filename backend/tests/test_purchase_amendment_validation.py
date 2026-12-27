@@ -1,8 +1,7 @@
 """R6: an amendment can never leave a POSTED purchase in a state posting would refuse.
 
 Audit finding (13-11-2026): PUT /purchases/{id}/amend skipped the posting validation, so
-a posted purchase could be amended to 0 pieces, 0 g, 0 % purity or an HSN of another
-Product Type. The amended purchase (lines reconciled, figures recomputed) is now checked
+a posted purchase could be amended to 0 pieces, 0 g or 0 % purity. The amended purchase (lines reconciled, figures recomputed) is now checked
 against the same rules as posting (lifecycle.posted_state_problems) before any change
 history, audit entry or inventory update is written. A rejected amendment changes
 nothing: purchase, lines, tagged pieces, history, audit log and Receipt Nos are compared
@@ -13,6 +12,8 @@ from decimal import Decimal
 
 import pytest
 
+from tests._hsn import code_id
+from tests._unique import uniq
 from tests.test_purchase_lifecycle import _amend_body, _h, _line, _payload, _posted, _refs, _tag
 from tests.test_purchase_terminal_state import _snapshot
 
@@ -31,13 +32,6 @@ async def _two_line_posted(client, h, tag_first=0):
     posted = await _posted(client, h, payload)
     created = (await _tag(client, h, posted, 0, tag_first))["created"] if tag_first else []
     return posted, created
-
-
-async def _hsn(client, h, type_name):
-    types = (await client.get("/api/product-types", headers=h)).json()
-    tid = next(t["id"] for t in types if t["name"] == type_name)
-    rows = (await client.get(f"/api/hsn-codes?product_type_id={tid}", headers=h)).json()
-    return next(r["id"] for r in rows if r["product_type_id"] == tid)
 
 
 async def _amend(client, h, pid, body):
@@ -101,25 +95,33 @@ async def test_invalid_purity_is_rejected(client, admin_token, purity, needle):
     await _assert_rejected(client, h, posted, body, needle=needle)
 
 
-# ------------------------------------------------------------------ 4. HSN / product type
+# ------------------------------------------------------------------ 4. HSN: always the code of the category
 async def test_hsn_of_another_product_type_is_rejected(client, admin_token):
+    """It is not taken: the line has the code of its category, whatever was sent (owner 2026-12-27). A posted line keeps its code; Change code corrects it."""
     h = _h(admin_token)
     posted, _ = await _two_line_posted(client, h)
     body = _amend_body(posted)
-    body["items"][0]["hsn_id"] = await _hsn(client, h, "Silver Articles")  # purchase is Silver
-    await _assert_rejected(client, h, posted, body,
-                           needle="Line 1: HSN does not belong to the selected Product Type")
+    body["items"][0]["hsn_id"] = await code_id(client, h, "7114")
+    body["remark"] = "Another remark"
+    r = await _amend(client, h, posted["id"], body)
+    assert r.status_code == 200, r.text
+    cats = {c["id"]: c["hsn_code"] for c in (await client.get("/api/product-categories", headers=h)).json()}
+    assert [i["hsn"]["label"] for i in r.json()["items"]] == [cats[i["category"]["id"]] for i in posted["items"]] != ["7114"] * 2
 
 
 async def test_hsn_of_the_same_product_type_is_accepted(client, admin_token):
+    """By moving the line to another category, whose code it takes."""
     h = _h(admin_token)
     posted, _ = await _two_line_posted(client, h)
-    silver_hsn = await _hsn(client, h, "Silver")
+    cat = (await client.post("/api/product-categories", headers=h, json={
+        "name": f"Frames {uniq(5)}", "product_type_id": posted["product_type_id"], "hsn_id": await code_id(client, h, "7114")})).json()["id"]
+    sub = (await client.post("/api/product-subcategories", headers=h, json={
+        "name": f"Frame {uniq(5)}", "category_id": cat, "product_type_id": posted["product_type_id"]})).json()["id"]
     body = _amend_body(posted)
-    body["items"][0]["hsn_id"] = silver_hsn
+    body["items"][0].update(category_id=cat, subcategory_id=sub)
     r = await _amend(client, h, posted["id"], body)
     assert r.status_code == 200, r.text
-    assert r.json()["items"][0]["hsn"]["id"] == silver_hsn
+    assert [i["hsn"]["label"] for i in sorted(r.json()["items"], key=lambda i: i["id"])] == ["7114", posted["items"][1]["hsn"]["label"]]
 
 
 # ------------------------------------------------------------------ mandatory header fields

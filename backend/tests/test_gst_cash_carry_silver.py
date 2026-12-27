@@ -443,7 +443,6 @@ async def test_nothing_changes_while_the_setting_is_off(client, h, clock):  # no
     assert "two sales" in r["message"], r
     # A purchase keeps the setting it was posted with, also after the switch.
     await option("metal_two_supply", "on", clock.first)
-    await option("metal_invoice_hsn", "7106", clock.first)
     p = await amend(client, h, p, pay("2360"), remark="Checked again")
     assert p["pay_amount"] == "2360.00" and await _balance(client, h, did) == ("0.00", "0.000")
     r = await amend(client, h, p, pay("2360"), silver=[100], status=422)
