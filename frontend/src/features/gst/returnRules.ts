@@ -1,4 +1,4 @@
-/** Pure display rules of the GST menu: months, returns, checks and open points (unit-tested). */
+/** Pure display rules of the GST menu: months, returns, checks and open lines (unit-tested). */
 export interface Figures { taxable: string; cgst: string; sgst: string; igst: string }
 export type Form = "GSTR1" | "GSTR1A" | "GSTR3B";
 export type MonthStatus = "open" | "ended" | "reviewed" | "gstr1_filed" | "gstr3b_filed";
@@ -11,7 +11,7 @@ export const shortMonth = (p: string) => `${(MONTHS[Number(p.slice(5, 7)) - 1] ?
 export const MONTH_STATUS: Record<MonthStatus, { label: string; color: string; help: string }> = {
   open: { label: "Running", color: "blue", help: "Bills of this month can still be changed; a change makes a new revision." },
   ended: { label: "Ended", color: "orange", help: "The month has ended. A change of its bills makes a credit or debit note in the running month." },
-  reviewed: { label: "Reviewed", color: "cyan", help: "Every check agrees and every open point is settled." },
+  reviewed: { label: "Reviewed", color: "cyan", help: "Every check agrees and no line is open." },
   gstr1_filed: { label: "GSTR-1 filed", color: "geekblue", help: "The figures and the list of documents are saved as filed." },
   gstr3b_filed: { label: "Filed", color: "green", help: "GSTR-3B is recorded. Later corrections go to a later month." },
 };

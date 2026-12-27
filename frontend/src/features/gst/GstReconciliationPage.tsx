@@ -29,7 +29,7 @@ export function GstReconciliationPage() {
         onChange={(k) => setSp((prev) => { const n = new URLSearchParams(prev); n.set("tab", k); return n; }, { replace: true })}
         items={[
           { key: "checks", label: "Checks", children: data && <Checks data={data} /> },
-          { key: "points", label: `Exceptions${open ? ` (${open})` : ""}`, children: data && <Exceptions key={data.period} data={data} /> },
+          { key: "points", label: `Open lines${open ? ` (${open})` : ""}`, children: data && <OpenLines key={data.period} data={data} /> },
           { key: "gstr2b", label: "GSTR-2B", children: data && <Gstr2bTab key={data.period} period={data.period} /> },
           { key: "unpaid", label: "Unpaid after 180 days", children: data && <UnpaidTab key={data.period} period={data.period} /> },
           { key: "supplier-filing", label: "Suppliers' returns", children: <SupplierFilingTab /> },
@@ -71,15 +71,15 @@ const CHECK_EXPORT = [
   { key: "problems", title: "Details", kind: "text" as const, value: (c: Check) => c.problems.join("; ") },
 ];
 
-// ------------------------------------------------------------------ open points
+// ------------------------------------------------------------------ open lines
 const POINT_EXPORT = [
-  { key: "type", title: "Type", kind: "text" as const, value: (e: OpenPoint) => POINT_TYPE[e.type].label }, { key: "title", title: "Point", kind: "text" as const, value: (e: OpenPoint) => e.title },
+  { key: "type", title: "Type", kind: "text" as const, value: (e: OpenPoint) => POINT_TYPE[e.type].label }, { key: "title", title: "What", kind: "text" as const, value: (e: OpenPoint) => e.title },
   { key: "text", title: "Details", kind: "text" as const, value: (e: OpenPoint) => e.text }, { key: "ref", title: "Reference", kind: "text" as const, value: (e: OpenPoint) => e.ref },
   { key: "amount", title: "Amount", kind: "money" as const, value: (e: OpenPoint) => e.amount }, { key: "month", title: "Month", kind: "text" as const, value: (e: OpenPoint) => e.period },
   { key: "state", title: "State", kind: "text" as const, value: (e: OpenPoint) => (e.type === "information" && !e.note ? "" : POINT_STATE[e.state].label) }, { key: "note", title: "Reason", kind: "text" as const, value: (e: OpenPoint) => e.note },
 ];
 
-function Exceptions({ data }: { data: MonthDetail }) {
+function OpenLines({ data }: { data: MonthDetail }) {
   const { can } = useAuth();
   const [picked, setPicked] = useState<string[]>([]);
   const [writing, setWriting] = useState(false);
@@ -90,8 +90,8 @@ function Exceptions({ data }: { data: MonthDetail }) {
       <SummaryStrip items={(["blocking", "to_explain", "information"] as const).map((t) => ({ label: POINT_TYPE[t].label, value: count(t) }))} />
       <Space className="no-print" style={{ margin: "12px 0" }}>
         {may && <Button type="primary" disabled={!picked.length} onClick={() => setWriting(true)}>Write a reason{picked.length ? ` (${picked.length})` : ""}</Button>}
-        <ExcelButton<OpenPoint> name={`GST exceptions ${data.period}`} rows={data.exceptions} columns={POINT_EXPORT} />
-        <PdfButton<OpenPoint> name="Exceptions" rows={data.exceptions} columns={POINT_EXPORT} />
+        <ExcelButton<OpenPoint> name={`GST open lines ${data.period}`} rows={data.exceptions} columns={POINT_EXPORT} />
+        <PdfButton<OpenPoint> name="Open lines" rows={data.exceptions} columns={POINT_EXPORT} />
       </Space>
       <Table<OpenPoint> size="small" rowKey="key" dataSource={data.exceptions} scroll={{ x: true }} pagination={data.exceptions.length > 50 ? { pageSize: 50 } : false}
         locale={{ emptyText: "Nothing is open in this month." }}

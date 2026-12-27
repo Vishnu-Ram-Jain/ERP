@@ -734,8 +734,8 @@ async def test_the_accountant_reads_and_exports_and_changes_nothing(client, h, c
     assert r.status_code == 200, r.text
     pack = r.json()
     names = [x["name"] for x in pack["sheets"]]
-    assert {"Sales", "Credit Notes", "Purchases", "GSTR-1 tables", "GSTR-3B", "Credit use", "GST payments", "GSTR-3B open points",
-            "Input credit register", "GSTR-2B reconciliation", "180 days", "Reversals and reclaims", "Blocked GST", "Reverse charge", "Reconciliation", "Open points"
+    assert {"Sales", "Credit Notes", "Purchases", "GSTR-1 tables", "GSTR-3B", "Credit use", "GST payments", "GSTR-3B open lines",
+            "Input credit register", "GSTR-2B reconciliation", "180 days", "Reversals and reclaims", "Blocked GST", "Reverse charge", "Reconciliation", "Open lines"
             } <= set(names) and "For the accountant" not in names and all(len(n) <= 31 for n in names)
     assert all(len(row) == len(x["columns"]) for x in pack["sheets"] for row in x["rows"])
     assert mobile not in r.text and "purchase_value" not in r.text and "markup" not in r.text

@@ -267,7 +267,7 @@ async def record_filing(session: AsyncSession, period: str, *, form: str, arn: s
     if form != GSTR3B:
         open_points = [e for e in await reconcile.exceptions(session, m) if e.stops_review and not e.carried] if form == GSTR1 else []
     if form == GSTR1 and (row.status != REVIEWED or open_points) and len(reason.strip()) < 5:
-        _refuse("reason", f"{period} is not reviewed, or has open points. If it was filed all the same, enter the reason (at least "
+        _refuse("reason", f"{period} is not reviewed, or has open lines. If it was filed all the same, enter the reason (at least "
                           "5 characters).")
     f = GstPeriodFiling(period_id=row.id, form=form, arn=arn, filed_on=filed_on, figures=figures,
                         portal_totals={**portal.model_dump(mode="json"), **({"tables": filed.model_dump(mode="json")} if form == GSTR3B else {})},
@@ -348,7 +348,7 @@ def _summary(paper: gstr3b.Return3b, filed: gstr3b.Filed3b, reason: str) -> tupl
     differs = gstr3b.with_filed(paper, filed)
     left = [p for p in paper.points if gstr3b.is_open(p)]
     if (left or differs) and len(reason.strip()) < 5:
-        _refuse("reason", "The return has open points or was filed with other figures. If it was filed all the same, enter the reason "
+        _refuse("reason", "The return has open lines or was filed with other figures. If it was filed all the same, enter the reason "
                           "(at least 5 characters)." + (" " + "; ".join(differs[:3]) + "." if differs else ""))
     if differs:
         left.append(reconcile.ExceptionRow(
@@ -492,7 +492,7 @@ async def add_notes(session: AsyncSession, period: str, keys: list[str], *, note
     for key in dict.fromkeys(keys):
         e = found.get(key)
         if e is None:
-            raise ConflictError("One of these points is not open any more. Load the page again. Nothing was saved.")
+            raise ConflictError("One of these lines is not open any more. Load the page again. Nothing was saved.")
         said = dict(period=e.period, code=e.code, entity_type=e.entity_type, entity_id=e.entity_id, state=EXPLAINED, note=note)
         n = GstExceptionNote(**said, amount=e.amount, created_by=actor)
         session.add(n)

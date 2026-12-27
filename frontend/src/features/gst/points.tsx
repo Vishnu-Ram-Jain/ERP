@@ -1,6 +1,6 @@
 /** One line of GST → Reconciliation or of a GSTR-3B: a short title, its explanation behind ⓘ, the record it is about, and the
  *  shop's reason. */
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { App, Button, Form, Input, Modal, Tag, Tooltip } from "antd";
 import { InfoCircleOutlined } from "@ant-design/icons";
 import { errorMessage } from "@/core/api";
@@ -9,11 +9,14 @@ import { POINT_HELP } from "./pointHelp";
 import { POINT_STATE, shortMonth, textAfterRef } from "./returnRules";
 import { type OpenPoint, useAddNotes } from "./returnsApi";
 
-/** Opens on hover and on a tap or the keyboard. */
+/** Opens with the mouse, the keyboard or a tap. A tap also sends hover and focus, so nothing here switches: each one only opens. */
 export function InfoTip({ text }: { text: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  const show = () => setOpen(true), hide = () => setOpen(false);
   return (
-    <Tooltip title={text} trigger={["hover", "focus", "click"]} overlayStyle={{ maxWidth: 360 }}>
-      <Button type="text" size="small" aria-label="What does this mean?" icon={<InfoCircleOutlined />} style={{ color: "#64748b" }} className="no-print" />
+    <Tooltip title={text} open={open} trigger="click" onOpenChange={(v) => { if (!v) hide(); }} overlayStyle={{ maxWidth: "min(360px, 90vw)" }}>
+      <Button type="text" size="small" aria-label="What does this mean?" icon={<InfoCircleOutlined />} style={{ color: "#64748b" }} className="no-print"
+        onClick={show} onMouseEnter={show} onMouseLeave={hide} onFocus={show} onBlur={hide} />
     </Tooltip>
   );
 }
@@ -56,7 +59,7 @@ export function NoteForm({ period, points, onClose }: { period: string; points: 
     <Modal open title={points.length === 1 ? points[0].title : `One reason for ${points.length} lines`} okText="Save" onOk={submit} confirmLoading={add.isPending} onCancel={() => onClose(false)}>
       <Form form={form} layout="vertical">
         <Form.Item name="note" label="Reason" rules={[{ required: true, whitespace: true, min: 5, message: "At least 5 characters" }]}
-          extra="It is kept with your name and the time. The line stays visible, but no longer holds up the month."><Input.TextArea rows={3} maxLength={500} autoFocus /></Form.Item>
+          extra="It is kept with your name and the time. The line stays visible, but no longer holds up the month."><Input.TextArea rows={3} maxLength={500} /></Form.Item>
       </Form>
     </Modal>
   );

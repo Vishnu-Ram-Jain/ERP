@@ -81,7 +81,7 @@ async def credit_sheets(session: AsyncSession, period: str, r: gstr3b.Return3b, 
                          ("Total", "money"), ("Status", "text")],
         ([x.paid_on, x.reference, x.mode, *heads(x), x.interest, x.late_fee, x.total, x.status]
          for x in await portal.payments(session, portal.P.period == period)))
-    add("GSTR-3B open points", [("Title", "text"), ("Details", "text"), ("Amount", "money"), ("State", "text"), ("Note", "text")],
+    add("GSTR-3B open lines", [("Title", "text"), ("Details", "text"), ("Amount", "money"), ("State", "text"), ("Note", "text")],
         ([x.title, x.text, x.amount, "OPEN" if gstr3b.is_open(x) else "Explained", x.note] for x in r.points))
 
     every = await views.register(session, views.Filter())
@@ -184,7 +184,7 @@ async def build(session: AsyncSession, period: str, user: User) -> Pack:
                            ("Right", "money"), ("Details", "text")],
         ([c.no, c.title, c.rule, {"agrees": "Agrees", "differs": "DIFFERS", "waiting": "Not filed yet"}[c.state], c.left, c.right,
           "; ".join(c.problems)] for c in d.checks))
-    add("Open points", [("Type", "text"), ("Title", "text"), ("Details", "text"), ("Reference", "text"), ("Amount", "money"),
+    add("Open lines", [("Type", "text"), ("Title", "text"), ("Details", "text"), ("Reference", "text"), ("Amount", "money"),
                         ("State", "text"), ("Reason", "text")],
         ([POINT_TYPES[e.type], e.title, e.text + (f" (from {e.period})" if e.carried else ""), e.ref, e.amount,
           "OPEN" if e.stops_review else "Explained" if e.note else "", e.note] for e in d.exceptions))

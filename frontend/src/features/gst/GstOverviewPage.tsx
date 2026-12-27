@@ -65,7 +65,7 @@ function MonthCard({ m, running }: { m: MonthDetail; running: boolean }) {
         { key: "1", label: "GSTR-1", children: due("GSTR1", m.gstr1_due) },
         { key: "3", label: "GSTR-3B", children: due("GSTR3B", m.gstr3b_due) },
         { key: "c", label: "Checks", children: <Link to={to("reconciliation?tab=checks")}>{differs ? <Tag color="red">{differs} do not agree</Tag> : <Tag color="green">All agree</Tag>}</Link> },
-        { key: "p", label: "Open points", children: <Link to={to("reconciliation?tab=points")}>
+        { key: "p", label: "Open lines", children: <Link to={to("reconciliation?tab=points")}>
           {blocking > 0 && <Tag color="red">{blocking} to put right</Tag>}{reasons > 0 && <Tag color="orange">{reasons} need{reasons === 1 ? "s" : ""} your reason</Tag>}
           {!blocking && !reasons && <Tag color="green">None</Tag>}</Link> },
         ...(running ? [] : [{ key: "n", label: "Next step", children: <Link to="/gst/periods">{m.status === "ended" ? "Review the month" : m.status === "reviewed" ? "Record GSTR-1 once it is filed"
