@@ -18,10 +18,10 @@ the screen shows it to the accountant.
 
 | Phase | Contents | State |
 |---|---|---|
-| **1A Foundation** | Registration settings; HSN / SAC and dated rates; customer and dealer GST details; purchase tax saved on the purchase; markers for imported records; cancelled-invoice print fix; documents corrected | **Built and merged into the integration branch 2026-12-26 (PR #68). Not released: five statutory confirmations come first** ([design](proposals/GST_PHASE_1A.md), §7) |
+| **1A Foundation** | Registration settings; HSN / SAC and dated rates; customer and dealer GST details; purchase tax saved on the purchase; markers for imported records; cancelled-invoice print fix; documents corrected | **Built and merged into the integration branch 2026-12-26 (PR #68). Not released**; its five confirmations (points 13–17) were answered on 2026-12-27 (§7.6) ([design](proposals/GST_PHASE_1A.md), §7) |
 | **Zinger import** (planned January 2027) | The old ERP's data (§5) | Own approval |
 | **1B Documents and returns** | Credit / debit notes, fresh invoices, old silver purchase vouchers, dealer metal tax invoices, self-invoices, exact reprints; periods; registers; GSTR-1, provisional GSTR-3B; Accountant role; gifts register | [Design](proposals/GST_PHASE_1B.md) approved 2026-12-26, "Start changes". Built in three batches (§6) and merged into the integration branch 2026-12-26 (PRs #69–#71); **release and start date each wait for the owner** |
-| **2 Input tax credit** | Credit on purchases and expenses, GSTR-2B upload, GST on purchase returns, the complete liability | [Design](proposals/GST_PHASE_2.md) approved 2026-12-26, "Start changes". Built in four batches (§7) and merged into the integration branch 2026-12-27 (PRs #72–#74, #79); **release and start date each wait for the owner**. Final enhancements: §7.7 |
+| **2 Input tax credit** | Credit on purchases and expenses, GSTR-2B upload, GST on purchase returns, the complete liability | [Design](proposals/GST_PHASE_2.md) approved 2026-12-26, "Start changes". Built in four batches (§7) and merged into the integration branch 2026-12-27 (PRs #72–#74, #79); **release and start date each wait for the owner**. Final enhancements (§7.7): merged 2026-12-27 (PR #80). Remaining accountant confirmations: points 26 and 27 (§7.6) |
 | **Job Work** | Silver sent to smiths: challans, returns, scrap, making charge | Deferred; setting starts Off |
 
 ## 3. ERP-DEV-050, 080 and 096: where each recorded item went
@@ -302,16 +302,25 @@ date, and no earlier purchase, expense or return gets a credit record.
 
 ### 7.6 Still open before the release
 
+**Remaining accountant confirmations (owner 2026-12-27): register points 26 and 27.** The other points of the register were answered;
+the owner enters each answer in Settings → GST with who gave it and when, and until then the ERP shows it as not confirmed.
+
+- **Point 26**: a late return that also holds a missed sale. Is it right to leave that GST out of the ordinary late interest, and does
+  the cash count for the missed sale first when credit pays a part?
+- **Point 27**: the highest late fees (table in §7.7), whether the State fee equals the central one, and that a return which credit pays
+  in full is not a nil return.
+
 | Open | Who |
 |---|---|
 | Interest on credit given back: method A was advised on 2026-12-27; the name and day are entered in Settings → GST | owner |
 | GSTR-3B table for a dealer's credit note reversed by hand: 4(A)(5) was advised on 2026-12-27; the name and day are entered in Settings → GST | owner |
 | The GSTR-2B reader proved with a sanitised real portal file | shop, accountant |
-| Codes, rates and dates of each reverse charge case; late-filing fees and their highest amounts by turnover | shop, accountant |
+| Point 15: the exact entry of repairs under 9987 and its date; shown as “Not confirmed” until entered | owner, accountant |
+| Codes, rates and dates of each reverse charge case; highest late fees by turnover, after point 27 | shop, accountant |
 | Rules 36, 37 and 37A were read in official summaries, not in the full official text | accountant to confirm |
 | The start date, and the release to `master` and the shop database | owner, separate approval |
 
-### 7.7 Final enhancements (owner 2026-12-27, after the accountant's answers; branch `feature/gst-final-enhancements`)
+### 7.7 Final enhancements (owner 2026-12-27, after the accountant's answers; `feature/gst-final-enhancements`, PR #80)
 
 | Change | Rule | Where |
 |---|---|---|
