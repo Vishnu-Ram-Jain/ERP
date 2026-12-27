@@ -18,6 +18,7 @@ from decimal import Decimal
 import pytest
 from sqlalchemy import text
 
+from tests._hsn import code_id
 from tests._required import dealer_required
 from tests._idem import tag_headers
 from tests._unique import uniq
@@ -35,7 +36,7 @@ async def _ctx(client, h):
     types = {t["name"]: t["id"] for t in (await client.get("/api/product-types", headers=h)).json()}
     run = uniq(5).upper()
     cat = (await client.post("/api/product-categories", headers=h,
-                             json={"name": f"TT Cat {run}", "product_type_id": types["Silver"]})).json()["id"]
+                             json={"name": f"TT Cat {run}", "product_type_id": types["Silver"], "hsn_id": await code_id(client, h)})).json()["id"]
     sub = (await client.post("/api/product-subcategories", headers=h, json={
         "name": f"TT Sub {run}", "category_id": cat, "product_type_id": types["Silver"],
         "tag_prefix": "TTS"})).json()["id"]

@@ -1,5 +1,5 @@
 """Interest on credit that is given back (GST Phase 2, section 5 of the design). Two readings of the law, worked out side by
-side; which one enters the return is a setting that stays empty until the GST consultant has confirmed it.
+side. Method A enters the return (accountant, 2026-12-27); an Admin may adjust it with a reason. Method B is for information.
 
 * Method A (s.50(1), conservative): on the whole amount, from the day it was claimed to the day it is given back.
 * Method B (s.50(3) with Rule 88B(3)): only on the parts of the credit that were used, each from the day it was used. The
@@ -10,7 +10,7 @@ Simple interest by days ÷ 365, each part rounded to the paisa. The functions at
 """
 import datetime as dt
 from dataclasses import dataclass, field
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.common.dates import business_today
 from app.common.money import money
 from app.modules.gst import options
-from app.modules.gst.document_models import INTEREST_METHOD, REVERSAL_INTEREST
+from app.modules.gst.document_models import REVERSAL_INTEREST
 from app.modules.gst.return_models import GstPeriodFiling
 from app.modules.gst.returns import first_day, next_month
 from app.modules.itc import engine
@@ -189,30 +189,23 @@ async def ledger_lines(session: AsyncSession) -> list[Line]:
             for g in (await session.execute(select(G).where(G.status == ACTIVE).order_by(G.entry_date, G.line_no))).scalars()]
 
 
-async def rate(session: AsyncSession) -> Decimal | None:
-    value = await options.value_on(session, REVERSAL_INTEREST, business_today())
-    try:
-        return Decimal(value) if value else None
-    except InvalidOperation:
-        return None
-
-
-async def method(session: AsyncSession) -> str | None:
-    return await options.value_on(session, INTEREST_METHOD, business_today())
+async def rate(session: AsyncSession) -> Decimal:
+    """The yearly rate of the law, until another one is saved in Settings → GST."""
+    return await options.late_value(session, REVERSAL_INTEREST, business_today())
 
 
 @dataclass
 class Interest:
-    """Both results for one reversal, and the one that counts."""
+    """Both results for one reversal. The first one counts."""
     entry: ItcEntry
     given_back_on: dt.date
     a: Result
     b: Result
-    method: str | None
+    method: str = A
 
     @property
-    def chosen(self) -> Result | None:
-        return {A: self.a, B: self.b}.get(self.method or "")
+    def chosen(self) -> Result:
+        return self.a
 
 
 async def of_entries(session: AsyncSession, entry_ids, assumed: dict[str, dt.date] | None = None) -> dict[int, Interest]:
@@ -222,16 +215,13 @@ async def of_entries(session: AsyncSession, entry_ids, assumed: dict[str, dt.dat
     rows = await engine.entries_of(session, sorted((await session.execute(moves)).scalars()))
     filed_on = dict((await session.execute(select(GstPeriodFiling.id, GstPeriodFiling.filed_on))).all())
     lots = [x for e in rows.values() for x in _lots(e, filed_on, assumed or {})]
-    per_year, chosen, lines = await rate(session), await method(session), await ledger_lines(session)
+    per_year, lines = await rate(session), await ledger_lines(session)
     by_id = {e.id: e for v in rows.values() for e in v}
     out = {}
     for i in entry_ids:
         mine = [x for x in lots if x.entry_id == i]
-        if per_year is None:
-            a = b = Result(None, problem="Enter the interest rate in Settings → GST → Options.")
-        else:
-            a, b = method_a(mine, per_year), method_b({i}, lots, lines, per_year)
-        out[i] = Interest(by_id[i], mine[0].given_back_on if mine else business_today(), a, b, chosen)
+        out[i] = Interest(by_id[i], mine[0].given_back_on if mine else business_today(), method_a(mine, per_year),
+                          method_b({i}, lots, lines, per_year))
     return out
 
 

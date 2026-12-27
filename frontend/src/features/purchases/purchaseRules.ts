@@ -505,12 +505,13 @@ export function tdsProblems(s: Pick<Settlement, "tds" | "monetary" | "hasMonetar
   return [];
 }
 
-/** The HSN codes a purchase line may use: switched on and of the purchase's product type, or the code of the line's own
- *  category; a code the line already has stays listed (GST Phase 1A). */
-export function lineHsnCodes<T extends { id: number; is_active: boolean; product_type: { id: number } | null }>(
-  codes: readonly T[], productTypeId: number | null, categoryHsnId: number | null | undefined, held: number | null): T[] {
-  return codes.filter((h) => h.id === held || (h.is_active
-    && (productTypeId == null || h.product_type?.id === productTypeId || h.id === categoryHsnId)));
+/** The HSN code of a line is the one of its category (backend lifecycle.follow_category_codes). A line of a posted purchase
+ *  keeps the code it was saved with until its category changes; Change code corrects it. */
+export function lineHsnCode(
+  line: { category_id: number | null; saved_hsn: string; saved_category_id: number | null }, posted: boolean,
+  categories: readonly { id: number; hsn_code?: string }[]): string {
+  if (posted && line.saved_hsn && line.saved_category_id === line.category_id) return line.saved_hsn;
+  return categories.find((c) => c.id === line.category_id)?.hsn_code ?? "";
 }
 
 /** A Tax master row as the purchase form sees it. */

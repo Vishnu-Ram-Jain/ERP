@@ -94,6 +94,13 @@ async def blocker(session: AsyncSession, entity_type: str, entity_id: int, *, no
             "cancelled. Decide it under Settings → GST first.")
 
 
+async def blocked_ids(session: AsyncSession, entity_type: str, *, notes: bool = False) -> set[int]:
+    """The same rule as ``blocker``, for every document of a kind at once."""
+    free = (REPORTABLE, REPORTED) if notes else (REPORTABLE,)
+    return set((await session.execute(select(ImportRecord.entity_id).where(
+        ImportRecord.entity_type == entity_type, ImportRecord.gst_status.not_in(free)))).scalars())
+
+
 async def guard(session: AsyncSession, entity_type: str, entity_id: int) -> None:
     """Called under the document's row lock by every edit, amendment and cancellation."""
     if why := await blocker(session, entity_type, entity_id):

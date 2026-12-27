@@ -1,5 +1,6 @@
 """Tests for Products / Meta Data + the Product-Type unification."""
 import pytest
+from tests._hsn import code_id
 
 pytestmark = pytest.mark.asyncio
 
@@ -80,7 +81,7 @@ async def test_create_meta_records(client, admin_token):
 
     # Category -> Subcategory -> Specification chain
     cat = (await client.post("/api/product-categories", headers=h,
-                             json={"name": "TEST CAT", "product_type_id": silver})).json()
+                             json={"name": "TEST CAT", "product_type_id": silver, "hsn_id": await code_id(client, h)})).json()
     sub = await client.post("/api/product-subcategories", headers=h,
                             json={"name": "Test Sub", "category_id": cat["id"],
                                   "product_type_id": silver, "short_code": "TSB",
@@ -122,7 +123,7 @@ async def test_subcategory_is_created_without_a_short_code(client, admin_token):
     h = await _h(admin_token)
     types = {t["name"]: t["id"] for t in (await client.get("/api/product-types", headers=h)).json()}
     cat = (await client.post("/api/product-categories", headers=h,
-                             json={"name": "SC Test Cat", "product_type_id": types["Silver"]})).json()
+                             json={"name": "SC Test Cat", "product_type_id": types["Silver"], "hsn_id": await code_id(client, h)})).json()
     r = await client.post("/api/product-subcategories", headers=h, json={
         "name": "No Code Sub", "category_id": cat["id"], "product_type_id": types["Silver"]})
     assert r.status_code == 201, r.text
@@ -149,7 +150,7 @@ async def test_subcategory_edit_without_tag_prefix_keeps_it(client, admin_token)
     h = await _h(admin_token)
     types = {t["name"]: t["id"] for t in (await client.get("/api/product-types", headers=h)).json()}
     cat = (await client.post("/api/product-categories", headers=h,
-                             json={"name": "TP Keep Cat", "product_type_id": types["Silver"]})).json()
+                             json={"name": "TP Keep Cat", "product_type_id": types["Silver"], "hsn_id": await code_id(client, h)})).json()
     sub = (await client.post("/api/product-subcategories", headers=h, json={
         "name": "TP Keep Sub", "category_id": cat["id"], "product_type_id": types["Silver"],
         "tag_prefix": "OLD"})).json()
@@ -170,7 +171,7 @@ async def test_section_and_category_edits_without_floor_keep_it(client, admin_to
     assert (r.json()["name"], r.json()["floor_id"]) == ("Floor Keep Sec 2", floor)
     types = {t["name"]: t["id"] for t in (await client.get("/api/product-types", headers=h)).json()}
     cat = (await client.post("/api/product-categories", headers=h, json={
-        "name": "Floor Keep Cat", "product_type_id": types["Silver"], "floor": "Ground"})).json()
+        "name": "Floor Keep Cat", "product_type_id": types["Silver"], "floor": "Ground", "hsn_id": await code_id(client, h)})).json()
     r = await client.put(f"/api/product-categories/{cat['id']}", headers=h, json={
         "name": "Floor Keep Cat 2", "product_type_id": types["Silver"]})
     assert r.status_code == 200, r.text

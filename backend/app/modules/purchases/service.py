@@ -665,6 +665,7 @@ async def create_purchase(
     lifecycle.prepare_inputs(purchase, data)
     lifecycle.prepare_payment_inputs(purchase, data)
     await lifecycle.validate_master_references(session, purchase, data)
+    await lifecycle.follow_category_codes(session, purchase, data.items)
     await lifecycle.validate_classification(session, purchase, data)
     lifecycle.reconcile(purchase, data, {}, locked=False)
     lifecycle.reconcile_payments(purchase, data, previous_business_model=None, actor=actor_user_id)
@@ -698,6 +699,7 @@ async def update_draft(
     lifecycle.prepare_inputs(purchase, data)
     lifecycle.prepare_payment_inputs(purchase, data)
     await lifecycle.validate_master_references(session, purchase, data)
+    await lifecycle.follow_category_codes(session, purchase, data.items)
     tagged = await lifecycle.tagged_for(session, purchase)
     await lifecycle.validate_classification(session, purchase, data, tagged)
     pair_before = lifecycle.invoice_pair(purchase)
@@ -731,6 +733,7 @@ async def post_purchase(
     purchase = await lifecycle.load(session, purchase_id, for_update=True)
     # Before validation and before any Receipt No is generated: only a draft posts.
     lifecycle.ensure_can(purchase, "post")
+    await lifecycle.follow_category_codes(session, purchase, purchase.active_items)
     two = await metal_gst.two_supply(session, purchase.transaction_date) if purchase.transaction_date else None
     given = await silver.for_posting(session, purchase, two, [r.model_dump() for r in body.silver] if body else [],
                                      body.silver_hsn if body else None)
@@ -779,6 +782,7 @@ async def amend_purchase(
     lifecycle.prepare_inputs(purchase, data)
     lifecycle.prepare_payment_inputs(purchase, data)
     await lifecycle.validate_master_references(session, purchase, data)
+    await lifecycle.follow_category_codes(session, purchase, data.items)
     tagged = await lifecycle.tagged_for(session, purchase)
     before = lifecycle.snapshot_totals(purchase)
     await lifecycle.validate_classification(session, purchase, data, tagged)

@@ -24,7 +24,6 @@ REASON = "Weighed again: correction"
 @pytest_asyncio.fixture
 async def silver(clock):  # noqa: F811
     await option("metal_two_supply", "on", clock.first)
-    await option("metal_invoice_hsn", "7106", clock.first)
     return clock
 
 
@@ -355,11 +354,12 @@ async def test_switched_off_or_before_the_register_nothing_changes(client, h, cl
     t = await _save(client, h, did, [opening(metal_by_metal=10)], **grams(10))            # register on, two sales off
     assert t["metal_two_supply"] is False and t["current"]["gst"] is None and await docs_of(client, h, t["id"]) == []
     await option("metal_two_supply", "on", clock.first)
-    r = await _save(client, h, did, [opening(metal_by_metal=10)], status=422, **grams(10))
-    assert "GST code of silver" in r["message"]
-    await option("metal_invoice_hsn", "7106", clock.first)
     t = await amend(client, h, t, [opening(metal_by_metal=20)], **grams(20))              # saved entries keep their choice
     assert t["current"]["gst"] is None and await _balance(client, h, did) == ("100.00", "80.000")
+    await rate(client, h, clock.today, 190)                                               # a new one: two sales, code 7106 filled in
+    t = await _save(client, h, did, [opening(metal_by_metal=10)], **grams(10))
+    (d,) = await docs_of(client, h, t["id"])
+    assert t["metal_two_supply"] is True and (await copy(client, h, d["id"]))["paper"]["lines"][0]["hsn"] == "7106"
 
 
 # ------------------------------------------------------------------ safeguards

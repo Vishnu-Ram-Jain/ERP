@@ -17,6 +17,7 @@ from app.core.config import settings
 from app.core.exceptions import ConflictError, NotFoundError, ValidationError
 from app.modules.branches.models import Branch
 from app.modules.gst.models import REVIEW, GstRate, GstRegistration, ImportRecord
+from app.modules.gst.document_models import TURNOVER_BAND, GstOption
 from app.modules.gst.reference import REPAIR_CODE
 from app.modules.gst.schemas import (
     ComparisonRow,
@@ -191,8 +192,44 @@ async def rate_on(session: AsyncSession, code: str, day: dt.date, variant: str =
         GstRate.code == code, GstRate.variant == variant, *within(GstRate, day)))).scalar_one_or_none()
 
 
+async def check_length(session: AsyncSession, code: str) -> None:
+    """A new code has 4 digits. Above a turnover of 5 crore the law asks for 6 (Notification 78/2020-Central Tax)."""
+    band = (await session.execute(select(GstOption.value).where(GstOption.option_key == TURNOVER_BAND)
+                                  .order_by(GstOption.valid_from.desc()).limit(1))).scalar_one_or_none() or ""
+    allowed = (4, 6) if band.endswith("@large") else (4,)
+    if len(code) not in allowed:
+        raise ValidationError(f"Enter the code with {' or '.join(map(str, allowed))} digits.",
+                              details={"field_errors": {"code": f"use {' or '.join(map(str, allowed))} digits"}})
+
+
+async def link(session: AsyncSession, code: str, name: str, actor: int, *, revive: bool = False) -> HsnCode:
+    """The row categories and purchase lines point to, made with the first rate of a goods code. ``revive``: a code that was
+    switched off is switched on again."""
+    found = list((await session.execute(select(HsnCode).where(HsnCode.hsn_code == code, HsnCode.is_deleted.is_(False))
+                                        .order_by(HsnCode.is_active.desc(), HsnCode.id))).scalars())
+    row = found[0] if found else HsnCode(hsn_code=code, hsn_name=name[:150], created_by=actor)
+    if found and (row.is_active or not revive):
+        return row
+    before = values(row) if found else None
+    row.is_active, row.note, row.updated_by = True, "", actor
+    session.add(row)
+    await session.flush()
+    await record_audit(session, actor_user_id=actor, action="update" if found else "create", entity_type="hsn_code",
+                       entity_id=row.id, before=before, after=values(row))
+    return row
+
+
 async def add_rate(session: AsyncSession, body: RateIn, actor: int) -> GstRate:
+    row = await put_rate(session, body, actor)
+    await session.commit()
+    return row
+
+
+async def put_rate(session: AsyncSession, body: RateIn, actor: int) -> GstRate:
+    """A new code, or a new rate of a code from a date, in the caller's transaction."""
     await lock_branch(session)
+    if not await known_code(session, body.code):
+        await check_length(session, body.code)
     same = [r for r in await rates(session) if (r.code, r.variant) == (body.code, body.variant)]      # newest first
     if same:
         last = same[0]
@@ -211,7 +248,8 @@ async def add_rate(session: AsyncSession, body: RateIn, actor: int) -> GstRate:
     await session.flush()
     await record_audit(session, actor_user_id=actor, action="create", entity_type="gst_rate", entity_id=row.id,
                        after={**values(row), "reason": body.reason})
-    await session.commit()
+    if row.kind == "HSN":
+        await link(session, row.code, row.description, actor)
     return row
 
 
@@ -232,6 +270,8 @@ async def edit_rate(session: AsyncSession, row_id: int, body: RateEdit, actor: i
     for f in ("description", "unit_code", "statutory_from", "reference", "valid_to"):
         setattr(row, f, getattr(body, f))
     row.updated_by = actor
+    if row.kind == "HSN" and row.valid_to is None:          # the name shown with the categories follows the description
+        (await link(session, row.code, row.description, actor)).hsn_name = row.description[:150]
     await session.flush()
     await record_audit(session, actor_user_id=actor, action="update", entity_type="gst_rate", entity_id=row.id,
                        before=before, after={**values(row), "reason": body.reason})

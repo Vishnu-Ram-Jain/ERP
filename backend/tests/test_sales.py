@@ -57,16 +57,8 @@ async def _purity_id(value: str) -> int:
 
 
 async def silver_hsn() -> str:
-    """The HSN the rule picks for Silver (decision 10): other tests may add HSN codes. The test pieces'
-    category has no code of its own."""
-    from types import SimpleNamespace
-    from app.modules.hsn_codes.service import for_pieces
-    from app.modules.product_types.models import ProductType
-
-    async def q(s):
-        tid = (await s.execute(select(ProductType.id).where(ProductType.name == "Silver"))).scalar_one()
-        return (await for_pieces(s, [SimpleNamespace(id=1, product_type_id=tid, category_id=None)]))[1]
-    return await _db(q)
+    """The code of the category the pieces of these tests are in (``tests._hsn``)."""
+    return "7113"
 
 
 async def weight_pieces(client, h, c, n=1, **fields):

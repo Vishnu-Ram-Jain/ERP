@@ -1,7 +1,7 @@
-"""The rules of the HSN Code master, and the code a piece is billed with (GST Phase 1A).
+"""The codes a product category can point to, and the code a piece is billed with.
 
-A new code must be in the GST rate reference (Settings → GST). A code used by a purchase line or a category keeps its
-number and is never deleted: it is switched off. Changes are audited.
+The list itself is Settings → GST → Codes and rates; a new goods code gets its row here at the same time (``link``). A code
+is never renamed or deleted: a wrong one is replaced by the right one (``correct``), an unused one is switched off.
 """
 from collections.abc import Iterable
 
@@ -9,100 +9,71 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit.service import record_audit
-from app.common.crud import soft_delete_row
-from app.core.exceptions import ConflictError, NotFoundError, ValidationError
-from app.modules.gst.service import known_code, lock_branch, values
+from app.common.dates import business_today
+from app.core.exceptions import ConflictError, NotFoundError
+from app.modules.gst.models import GstRate
+from app.modules.gst.reference import SILVER_CODES
+from app.modules.gst.service import lock_branch, values, within
 from app.modules.hsn_codes.models import HsnCode
 from app.modules.product_categories.models import ProductCategory
 
 
 async def get(session: AsyncSession, hsn_id: int) -> HsnCode:
     row = (await session.execute(select(HsnCode).where(HsnCode.id == hsn_id, HsnCode.is_deleted.is_(False))
-                                 .execution_options(populate_existing=True))).unique().scalar_one_or_none()
+                                 .execution_options(populate_existing=True))).scalar_one_or_none()
     if row is None:
         raise NotFoundError("HSN code not found")
     return row
 
 
-async def _category_using(session: AsyncSession, hsn_id: int) -> str | None:
+async def listing(session: AsyncSession) -> list[dict]:
+    """Every code with its description, unit and GST rate of today, and the categories that use it."""
+    today = business_today()
+    rates = {r.code: r for r in (await session.execute(select(GstRate).where(
+        GstRate.variant == "", *within(GstRate, today)))).scalars()}
+    used: dict[int, list[str]] = {}
+    for i, name in (await session.execute(select(ProductCategory.hsn_id, ProductCategory.name).where(
+            ProductCategory.hsn_id.is_not(None), ProductCategory.is_deleted.is_(False)).order_by(ProductCategory.name))).all():
+        used.setdefault(i, []).append(name)
+    return [{"id": r.id, "hsn_code": r.hsn_code, "is_active": r.is_active, "note": r.note, "categories": used.get(r.id, []),
+             "hsn_name": rates[r.hsn_code].description if r.hsn_code in rates else r.hsn_name,
+             "unit_code": rates[r.hsn_code].unit_code if r.hsn_code in rates else "",
+             "gst_rate": rates[r.hsn_code].rate if r.hsn_code in rates else None}
+            for r in (await session.execute(select(HsnCode).where(HsnCode.is_deleted.is_(False))
+                                            .order_by(HsnCode.is_active.desc(), HsnCode.hsn_code))).scalars()]
+
+
+async def category_using(session: AsyncSession, hsn_id: int) -> str | None:
     return (await session.execute(select(ProductCategory.name).where(
         ProductCategory.hsn_id == hsn_id, ProductCategory.is_deleted.is_(False)).limit(1))).scalar_one_or_none()
 
 
-async def _on_purchase(session: AsyncSession, hsn_id: int) -> bool:
-    from app.modules.purchases.models import PurchaseItem
-
-    return (await session.execute(select(PurchaseItem.id).where(PurchaseItem.hsn_id == hsn_id).limit(1))).first() is not None
-
-
-async def _check_code(session: AsyncSession, code: str) -> None:
-    if not await known_code(session, code):
-        raise ValidationError(f"{code} is not in the GST codes. Add it under Settings → GST → Codes and rates first.",
-                              details={"field_errors": {"hsn_code": "not in the GST codes"}})
-
-
-async def create(session: AsyncSession, data: dict, actor: int) -> HsnCode:
-    await lock_branch(session)
-    await _check_code(session, data["hsn_code"])
-    row = HsnCode(**data, created_by=actor, updated_by=actor)
-    session.add(row)
-    await session.flush()
-    await record_audit(session, actor_user_id=actor, action="create", entity_type="hsn_code", entity_id=row.id, after=values(row))
-    await session.commit()
-    return await get(session, row.id)
-
-
-async def update(session: AsyncSession, hsn_id: int, data: dict, actor: int) -> HsnCode:
+async def set_active(session: AsyncSession, hsn_id: int, on: bool, reason: str, actor: int) -> None:
+    """Switch an unused code off, or on again. Its records and its rates stay."""
     await lock_branch(session)
     row = await get(session, hsn_id)
-    category = await _category_using(session, hsn_id)
-    if data.get("hsn_code", row.hsn_code) != row.hsn_code:
-        if category or await _on_purchase(session, hsn_id):
-            raise ConflictError(f"{row.hsn_code} is in use, so the code itself cannot change. Add a new code instead.",
-                                details={"field_errors": {"hsn_code": "in use"}})
-        await _check_code(session, data["hsn_code"])
-    if row.is_active and data.get("is_active") is False and category:
-        raise ConflictError(f"{row.hsn_code} is the code of the category {category}. Give that category another code first.")
+    if row.is_active == on:
+        raise ConflictError(f"{row.hsn_code} is already switched {'on' if on else 'off'}.")
+    if not on and row.hsn_code in SILVER_CODES:
+        raise ConflictError(f"{row.hsn_code} is the code of silver given to or received from dealers, so it stays on.")
+    if not on and (category := await category_using(session, hsn_id)):
+        raise ConflictError(f"{row.hsn_code} is the code of the category {category}. Use Change code first.")
+    if on and (await session.execute(select(HsnCode.id).where(HsnCode.hsn_code == row.hsn_code, HsnCode.is_active.is_(True),
+                                                              HsnCode.is_deleted.is_(False)))).first():
+        raise ConflictError(f"{row.hsn_code} is already in the list.")
     before = values(row)
-    for k, v in data.items():
-        setattr(row, k, v)
-    row.updated_by = actor
+    row.is_active, row.note, row.updated_by = on, "" if on else reason[:200], actor
     await session.flush()
     await record_audit(session, actor_user_id=actor, action="update", entity_type="hsn_code", entity_id=row.id,
-                       before=before, after=values(row))
+                       before=before, after={**values(row), "reason": reason})
     await session.commit()
-    return await get(session, hsn_id)
-
-
-async def delete(session: AsyncSession, hsn_id: int, actor: int) -> None:
-    await lock_branch(session)
-    row = await get(session, hsn_id)
-    if category := await _category_using(session, hsn_id):
-        raise ConflictError(f"{row.hsn_code} is the code of the category {category} and cannot be deleted.")
-    if await _on_purchase(session, hsn_id):
-        raise ConflictError(f"{row.hsn_code} is used by a purchase and cannot be deleted. Switch it off instead.")
-    await record_audit(session, actor_user_id=actor, action="delete", entity_type="hsn_code", entity_id=row.id, before=values(row))
-    await soft_delete_row(session, HsnCode, hsn_id)
 
 
 async def for_pieces(session: AsyncSession, pieces: Iterable) -> dict[int, str]:
-    """Product id -> the HSN code it is billed with: its category's own code, otherwise the code of its product type
-    (the active "Issue" row, otherwise "Receipt"; lowest id first). "" when there is none."""
+    """Product id -> the HSN code of its category, which it is billed with; "" when there is none."""
     pieces = list(pieces)
-    types = {p.product_type_id for p in pieces if p.product_type_id}
     cats = {p.category_id for p in pieces if p.category_id}
-    linked = dict((await session.execute(select(ProductCategory.id, ProductCategory.hsn_id).where(
-        ProductCategory.id.in_(cats), ProductCategory.hsn_id.is_not(None)))).all()) if cats else {}
-    if not types and not linked:
-        return {p.id: "" for p in pieces}
-    rows = (await session.execute(select(HsnCode).where(
-        HsnCode.product_type_id.in_(types) | HsnCode.id.in_(set(linked.values())), HsnCode.is_deleted.is_(False),
-        HsnCode.is_active.is_(True)).order_by(HsnCode.id))).unique().scalars().all()
-    by_id = {r.id: (r.hsn_code or "").strip() for r in rows}
-    by_type: dict[int, str] = {}
-    for kind in ("Issue", "Receipt"):
-        for r in rows:
-            if r.hsn_type == kind and r.product_type_id in types and by_id[r.id]:
-                by_type.setdefault(r.product_type_id, by_id[r.id])
-    return {p.id: by_id.get(linked[p.category_id], "") if p.category_id in linked else by_type.get(p.product_type_id, "")
-            for p in pieces}
+    codes = dict((await session.execute(select(ProductCategory.id, HsnCode.hsn_code).join(HsnCode, HsnCode.id == ProductCategory.hsn_id)
+                                        .where(ProductCategory.id.in_(cats), HsnCode.is_active.is_(True),
+                                               HsnCode.is_deleted.is_(False)))).all()) if cats else {}
+    return {p.id: codes.get(p.category_id, "") for p in pieces}

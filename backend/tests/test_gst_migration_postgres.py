@@ -10,6 +10,7 @@ from app.core.database import engine
 from tests.migration_db import alembic, alembic_run
 from tests.test_gst_documents_migration import (CREDIT_RECORDS, LATE_FEE, PORTAL, REFUSED_DOWNGRADES, RETURNS,
                                                 late_fee_settings_up_down_and_up, parents, returns_with_notes)
+from tests.test_gst_hsn_list_migration import HSN_LIST, a_code_twice_stops_the_upgrade, error_of, one_list_up_down_and_up
 from tests.test_gst_migration import BEFORE, CATEGORIES, KEPT, THIS, fill, only_one_current_registration
 
 pytestmark = pytest.mark.skipif(engine.dialect.name != "postgresql", reason="needs PostgreSQL: set TEST_POSTGRES_URL")
@@ -156,12 +157,16 @@ def test_the_database_allows_one_current_registration(shop):
 
 # ------------------------------------------------------------------ GST Phase 1B
 def test_phase_1b_up_down_and_up_again(shop):
-    """The schema is the same as the models; empty, it goes back to exactly what it was; nothing else is touched."""
+    """The schema is the same as the models; empty, it goes back to exactly what it was; nothing else is touched, except that
+    the HSN list gets the goods codes it did not have."""
     alembic(shop, "upgrade", THIS)
     before, shape = contents(), structure()
     alembic(shop, "upgrade", "head")
     alembic(shop, "check")                                                                  # the same as the models
     after = contents()
+    known = {r["id"] for r in before["hsn_codes"]}
+    assert [r["hsn_code"] for r in after["hsn_codes"] if r["id"] not in known] == ["7112"]
+    after["hsn_codes"] = [r for r in after["hsn_codes"] if r["id"] in known]
     for table in before:
         columns = before[table][0].keys() if before[table] else ()
         assert sorted(({k: r[k] for k in columns} for r in after[table]), key=str) == before[table], table
@@ -194,7 +199,7 @@ def test_a_phase_2_record_refuses_its_downgrade(shop, revision, before, table, s
     assert r.returncode != 0 and "nothing was changed" in r.stderr and text in r.stderr, r.stderr[-1500:]
     assert f"before revision {revision}" in r.stderr                                        # this migration refused, not another
     assert contents() == records and structure() == shape
-    assert run("SELECT version_num FROM alembic_version") == [(LATE_FEE,)]
+    assert run("SELECT version_num FROM alembic_version") == [(HSN_LIST,)]
 
 
 def test_the_late_fee_settings_up_down_and_up(shop):
@@ -207,6 +212,23 @@ def test_the_late_fee_settings_up_down_and_up(shop):
         kept.append((contents(), structure()))
         return kept[0] == kept[-1]
     late_fee_settings_up_down_and_up(run, lambda *a: alembic(shop, *a), asyncpg.IntegrityConstraintViolationError, same)
+
+
+def _same():
+    kept: dict[str, tuple] = {}
+    return lambda name: kept.setdefault(name, now := (contents(), structure())) == now
+
+
+def test_one_hsn_list_up_down_and_up(shop):
+    import asyncpg
+
+    alembic(shop, "upgrade", LATE_FEE)
+    one_list_up_down_and_up(run, lambda *a: error_of(shop, *a), asyncpg.UniqueViolationError, _same())
+
+
+def test_a_code_twice_stops_the_one_hsn_list(shop):
+    alembic(shop, "upgrade", LATE_FEE)
+    a_code_twice_stops_the_upgrade(run, lambda *a: error_of(shop, *a), _same())
 
 
 def test_phase_2_steps_back_alone_and_keeps_every_phase_1b_record(shop):

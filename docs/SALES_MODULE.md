@@ -22,8 +22,7 @@ delivery are reserved for Stage 4), `sale_payments` (payments and refunds by mod
 * **Tax** (decision 2): intra-state = the Tax Master's active **CGST** and **SGST** rows with purpose "Sale";
   inter-state = the active **IGST** row with purpose "Sale_Others". Exactly one active row of each is required,
   otherwise the bill is refused. The rows and rates are copied onto the bill.
-* **HSN** (decision 10): the piece's product type's active "Issue" HSN, otherwise its "Receipt" HSN (lowest id
-  first). A piece with no HSN cannot be sold.
+* **HSN**: the code of the piece's category (owner 2026-12-27, replaces decision 10). A piece whose category has none cannot be sold.
 * A saved bill changes only through a **bill edit** (§5.1: take items off, add in-stock items, change a line's Sale MC or
   Sale Value, the employee, the discount, Due Date, Remark) or a cancellation (§5). The party never changes (cancel and
   rebill).
@@ -253,7 +252,7 @@ Customer balance: −77.80 before; after, +226.90 (refund the 200) or +426.90 (k
   name, address, GSTIN and State beside the brand in `seller`; a bill date without an active registration is refused. In
   every format the brand heading stays, the trade name and address print beside the GSTIN, and "For …" names the trade
   name. The GSTIN in Bill Print Configuration is then read-only. Saved bills keep their own copy.
-* **HSN on a line**: the category's own code, else the product type's (`hsn_codes.service.for_pieces`), saved with the bill.
+* **HSN on a line**: the category's code (`hsn_codes.service.for_pieces`), saved with the bill; [GST_MODULE §7.8](GST_MODULE.md) corrects a wrong one.
   A repair bill saves and prints 9987.
 * **Decision 9 (open):** before production use the accountant must confirm the mandatory customer invoice fields,
   the treatment of revised issued tax invoices, GST credit-note requirements, and the treatment of cancelled invoices

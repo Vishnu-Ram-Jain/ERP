@@ -88,8 +88,7 @@ P925 = next(p for p in PURITIES if p["product_type"]["id"] == SILVER and Decimal
 P70 = next(p for p in PURITIES if p["product_type"]["id"] == SILVER and Decimal(p["value"]) == Decimal("70"))
 SECTIONS = {s["name"]: s["id"] for s in call("GET", "/product-sections", ADMIN).json()}
 HSN = call("GET", "/hsn-codes", ADMIN).json()
-HSN_SILVER = next(h["id"] for h in HSN if (h.get("product_type") or {}).get("id") == SILVER)
-HSN_ARTICLES = next(h["id"] for h in HSN if (h.get("product_type") or {}).get("id") == ARTICLES)
+HSN_SILVER = next(h["id"] for h in HSN if h["is_active"] and h["hsn_code"].startswith("7113"))
 CATS = {c["name"]: c["id"] for c in call("GET", "/product-categories", ADMIN).json()}
 SUBS = {s["name"]: s for s in call("GET", "/product-subcategories", ADMIN).json()}
 DTYPE = lk("dealer_type")[0]["id"]
@@ -223,8 +222,7 @@ rec("PU05", M, "Mandatory header fields enforced at posting", "post draft withou
     r.status_code == 422 and "nvoice" in msg(r), "High", ev("POST", f"/purchases/{bad['id']}/post", r))
 for i, (lbl, ln) in enumerate([("purity 0", line(purity="0")), ("pcs 0", line(pcs=0)),
                                ("gross 0", line(gross="0")),
-                               ("toe-ring subcategory under ANKLETS", {**line(), "subcategory_id": TOE["id"]}),
-                               ("Silver Articles HSN on a Silver purchase", line(hsn_id=HSN_ARTICLES))], start=1):
+                               ("toe-ring subcategory under ANKLETS", {**line(), "subcategory_id": TOE["id"]})], start=1):
     dd = call("POST", "/purchases", CLERK, json=payload(items=[ln]))
     if dd.status_code != 201:
         rec(f"PU06.{i}", M, "Invalid line rejected (at save or post)", f"line with {lbl}", "Store Manager",

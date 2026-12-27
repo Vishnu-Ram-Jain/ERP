@@ -12,6 +12,7 @@ from decimal import Decimal
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.audit.service import record_audit
 from app.common.dates import business_today
 from app.common.gst_states import STATES, code_of
 from app.common.money import money
@@ -34,13 +35,13 @@ from app.modules.gst.document_models import (
     CN,
     DN,
     ISSUED,
-    METAL_INVOICE_HSN,
     METAL_TWO_SUPPLY,
     MI,
     REPLACES,
     GstDocument,
 )
 from app.modules.gst.reference import SILVER_CODES
+from app.modules.gst.sale_documents import EXCLUDED
 from app.modules.itc import register as itc_register
 from app.modules.purchases.lifecycle import INVOICE_RESERVING_STATUSES, invoice_key
 from app.modules.purchases.models import Purchase
@@ -87,7 +88,7 @@ class MetalGst:
 
 
 def chosen_code(sent: str | None, saved: str) -> str | None:
-    """The code of an edit: what was sent, else the saved one also when the date moves; None = the one in Settings."""
+    """The code of an edit: what was sent, else the saved one also when the date moves; None = the first of the two."""
     return sent or (saved if saved in SILVER_CODES else None)
 
 
@@ -96,11 +97,26 @@ def _refuse(field: str, message: str) -> None:
 
 
 # ------------------------------------------------------------------ dates and the setting
-async def two_supply(session: AsyncSession, day: dt.date) -> bool | None:
-    """The setting saved with a new entry or purchase; None before the GST register."""
+async def _meant(session: AsyncSession, day: dt.date) -> bool | None:
+    """Silver counts as two sales on ``day``, whether or not the register is switched on now; None before its first day."""
     if not await options.register_active(session, day):
         return None
     return await options.is_on(session, METAL_TWO_SUPPLY, day)
+
+
+async def two_supply(session: AsyncSession, day: dt.date, was: bool | None = None) -> bool | None:
+    """The setting saved with a new entry or purchase; None before the GST register, off while the register is switched off.
+    ``was``: the one the entry has already; its Metal Invoice is corrected as usual."""
+    on = await _meant(session, day)
+    return on and (bool(was) or await options.register_on(session))
+
+
+async def note_excluded(session: AsyncSession, txn: DealerTransaction, grams: Decimal, actor: int) -> None:
+    """Silver given while the register is switched off: no Metal Invoice, and the audit log says so."""
+    if (txn.direction == PAY and grams > 0 and not txn.metal_two_supply and await _meant(session, txn.txn_date)
+            and not await options.register_on(session)):
+        await record_audit(session, actor_user_id=actor, action=EXCLUDED, entity_type="dealer_transaction", entity_id=txn.id,
+                           after={"ref": txn.txn_no, "date": txn.txn_date.isoformat(), "pure_wt": str(grams)})
 
 
 async def check_dates(session: AsyncSession, on: bool | None, day: dt.date, old: dt.date | None = None) -> None:
@@ -108,8 +124,8 @@ async def check_dates(session: AsyncSession, on: bool | None, day: dt.date, old:
     today = business_today()
     if day == old:
         return
-    if old is None:
-        on = on or await two_supply(session, today)      # an earlier date is no way around the Metal Invoice
+    if old is None or await options.register_active(session, old):
+        on = on or await _meant(session, today)      # an earlier date, or a register switched off, is no way around the months
     if not on:
         return
     if day > today:
@@ -148,7 +164,7 @@ async def work_out(session: AsyncSession, dealer: Dealer, direction: str, day: d
     """The GST of the silver in a validated plan ``p``; it is shared over the plan's rows (``value_by_gst``).
     ``supplier``: the dealer's invoice figures, for silver received. ``prev``: the record of the version being edited,
     when the date stays (the same supply keeps its rates). ``day_rate(day)``: the ERP's 99.9 rate of a day.
-    ``code``: the HSN code chosen on the entry; without one it keeps the saved code, or takes the one in Settings."""
+    ``code``: the HSN code chosen on the entry; without one it keeps the saved code, or takes the first of the two."""
     if p.metal_total <= 0:
         if supplier is not None:
             _refuse("supplier_gst", "The dealer's invoice is entered only when silver is received.")
@@ -160,18 +176,14 @@ async def work_out(session: AsyncSession, dealer: Dealer, direction: str, day: d
         hsn, tax_rate = prev.hsn_code, Decimal(prev.tax_rate)
         rate_row = await gst.rate_on(session, hsn, day)
     else:
-        hsn = await options.value_on(session, METAL_INVOICE_HSN, day)
-        if code is not None and code != hsn:
-            if code not in SILVER_CODES:
-                _refuse("hsn_code", f"Choose the code of the silver: {' or '.join(SILVER_CODES)}.")
-            hsn = code
-        rate_row = await gst.rate_on(session, hsn, day) if hsn else None
+        hsn = code or SILVER_CODES[0]
+        if hsn not in SILVER_CODES:
+            _refuse("hsn_code", f"Choose the code of the silver: {' or '.join(SILVER_CODES)}.")
+        rate_row = await gst.rate_on(session, hsn, day)
         if rate_row is None:
             raise ValidationError(
                 f"The code {hsn} has no GST rate on {day:%d-%m-%Y}. The Admin adds it in Settings → GST → GST codes and rates. "
-                "Nothing was saved." if hsn else
-                "The GST code of silver given to dealers is not set for this date, or has no GST rate. The Admin sets it in "
-                "Settings → GST → Options. Nothing was saved.", details={"field_errors": {"txn_date": "no Metal Invoice code"}})
+                "Nothing was saved.", details={"field_errors": {"txn_date": "no Metal Invoice code"}})
         tax_rate = Decimal(rate_row.rate)
     reg = await gst.registration_on(session, day)
     kind_of_supply, place = _supply(dealer, reg.state_code if reg is not None else "")

@@ -8,6 +8,7 @@ import uuid
 import pytest
 
 from app.modules.inventory.numbering import is_valid_tag_number
+from tests._hsn import code_id
 from tests._required import dealer_required
 from tests._idem import tag_headers
 from tests._nontag import nontag_refs
@@ -24,9 +25,9 @@ async def _ctx(client, h):
     types = {t["name"]: t["id"] for t in (await client.get("/api/product-types", headers=h)).json()}
     run = uniq(5).upper()
     cat_a = (await client.post("/api/product-categories", headers=h,
-                               json={"name": f"RG A {run}", "product_type_id": types["Silver"]})).json()["id"]
+                               json={"name": f"RG A {run}", "product_type_id": types["Silver"], "hsn_id": await code_id(client, h)})).json()["id"]
     cat_b = (await client.post("/api/product-categories", headers=h,
-                               json={"name": f"RG B {run}", "product_type_id": types["Silver"]})).json()["id"]
+                               json={"name": f"RG B {run}", "product_type_id": types["Silver"], "hsn_id": await code_id(client, h)})).json()["id"]
     sub_a = (await client.post("/api/product-subcategories", headers=h, json={
         "name": f"RG SubA {run}", "category_id": cat_a, "product_type_id": types["Silver"], "tag_prefix": "RGA"})).json()["id"]
     sub_b = (await client.post("/api/product-subcategories", headers=h, json={

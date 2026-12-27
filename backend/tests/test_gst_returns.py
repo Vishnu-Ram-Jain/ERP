@@ -743,4 +743,4 @@ async def test_silver_given_while_two_sales_is_off_is_listed_with_its_grams(clie
     t = await T._save(client, h, dealer, [T.opening(metal_by_metal=500)], **T.grams(500))
     t = await T.amend(client, h, t, [T.opening(metal_by_metal=400)], **T.grams(400))
     (e,) = [x for x in (await month(client, h, p0))["exceptions"] if x["code"] == "silver_without_invoice"]
-    assert (e["ref"], e["point"], e["text"]) == (t["txn_no"], 11, f"{t['txn_no']}: 400.000 g, while silver as two sales was off.")
+    assert (e["ref"], e["point"], e["text"]) == (t["txn_no"], 11, f"{t['txn_no']}: 400.000 g, while the register or silver as two sales was off.")

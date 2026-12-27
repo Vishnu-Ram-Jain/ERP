@@ -124,7 +124,7 @@ register's start date** (Settings → GST → Register and options), which is no
   same document rules (revision in the month; Credit or Debit Note later). No new table or column. The two GST amounts stay
   separate; neither is a final GST liability (Phase 2). Applies only while the register and "two sales" are in force on the
   purchase's date, and follows the setting saved with the purchase; otherwise Cash and Carry works as before.
-- **Switching two sales on needs the Metal Invoice code first.** Purchases that settle grams then tax the whole purchase.
+- Purchases that settle grams while two sales is on tax the whole purchase. The Metal Invoice code is chosen on each entry; 7106 is filled in first.
 - **Gifts** never appear on an invoice and post no sale. A tagged piece moves in stock → Gifted (and back when taken back). Its
   Purchase Value is the Profit & Loss line **Gifts given**, once; bought gift articles are in expenses already.
 
@@ -184,8 +184,8 @@ date, and no earlier purchase, expense or return gets a credit record.
 1. **Reverse charge**: the month of the tax follows the time-of-supply rules, not simply the payment date. Tax recorded, tax
    paid, credit eligible and credit claimed are separate. Its credit never depends on a GSTR-2B line. Every case is off until entered.
 2. **Several reasons** can hold one credit at once. Ending one frees nothing another still holds. The same GST is never reversed twice.
-3. **Open confirmations** (interest method; table for a credit note reversed by hand) are never chosen by the program, and block
-   only the GSTR-3B that needs them, for the Admin too. Missing credit ledger data is "not known", never zero.
+3. The interest method (A) and the table of a credit note reversed by hand (4(A)(5)) are answered (accountant, 2026-12-27) and no
+   setting any more. **Undecided 180-day cases** still block the GSTR-3B that needs them, for the Admin too. Missing credit ledger data is "not known", never zero.
 4. **180 days**: by invoice and by the payments up to that date, not today's balance. New advances stay refused.
 5. **A supplier's credit note** moves the balance once and the credit once, whichever of the return, the amendment, the note and
    the GSTR-2B comes first. Filed months are not rewritten.
@@ -284,8 +284,7 @@ date, and no earlier purchase, expense or return gets a credit record.
 
 - **Three figures side by side** for each table and each tax: calculated, portal, filed. A difference stays visible after the filing.
 - **Ready to file** only when nothing "Must be put right" is left and every "To explain" has a note. It is recorded all the same with
-  a reason, except for the confirmations that nobody can skip (7.1 no. 3): undecided 180-day cases, the interest method, the
-  table of a note reversed by hand.
+  a reason, except for the confirmations that nobody can skip (7.1 no. 3): undecided 180-day cases.
 - **Table 4.** 4(A) shows the credit of the GSTR-2B in full. What can never be claimed goes out in 4(B)(1), what only waits in
   4(B)(2), and comes back in 4(A)(5) and 4(D)(1). Credit the portal calls time-barred or not available is in 4(D)(2) only.
 - **Credit pays** IGST first with IGST credit, then with the shop's CGST and SGST credit for their own tax. CGST never pays SGST. Reverse charge,
@@ -316,8 +315,6 @@ GST → Reconciliation → For the Accountant is optional, no calculation or ret
 
 | Open | Who |
 |---|---|
-| Interest on credit given back: method A was advised on 2026-12-27; the name and day are entered in Settings → GST | owner |
-| GSTR-3B table for a dealer's credit note reversed by hand: 4(A)(5) was advised on 2026-12-27; the name and day are entered in Settings → GST | owner |
 | The GSTR-2B reader proved with a sanitised real portal file | shop, accountant |
 | Point 15: the exact entry of repairs under 9987 and its date; shown as “Not confirmed” until entered | owner, accountant |
 | Codes, rates and dates of each reverse charge case | shop, accountant |
@@ -330,7 +327,7 @@ GST → Reconciliation → For the Accountant is optional, no calculation or ret
 |---|---|---|
 | **Interest of a missed sale** | Whole GST of the sale × rate × days ÷ 365, one rounding, then divided over its taxes. Days run from the day after the due date (the 20th) of the sale's own month to the day its tax was paid; also when credit pays the GST. **The payment day is not the filing day**: it is entered when the return is recorded (`tax_paid_on`, compulsory with a missed sale, from the first day of the return's month to the filing day; the day the ledger was debited, not the day of a challan). Until then the likely filing day stands in, and the screen says so. Rate: the late-interest option, else 18%. In table 5.1 with its working; frozen with the return. Only an invoice of a missed sale entered in that month counts, never a later correction of it | `gst/gstr3b.py`, `Gstr3bTab.tsx` |
 | **No day twice** | When the return itself is late, the GST of its missed sales is taken out of the cash tax before the ordinary late interest, which runs to the filing day. An invoice of a missed sale belongs to one month only, so no second return charges it. When credit pays a part of the return, the cash left counts for the missed sale first (register, point 26: confirmed) | `gst/gstr3b.py` |
-| **Code of silver given** | 7106 or 7112, chosen on the Dealer Transaction or on the Cash and Carry purchase; first filled from the setting, afterwards from the saved entry. One code for one entry. A changed code issues the Metal Invoice again: a revision in its month, a credit note and a new invoice after it | `gst/metal.py`, `SilverCodeSelect.tsx` |
+| **Code of silver given** | 7106 or 7112, chosen on the Dealer Transaction or on the Cash and Carry purchase; first filled with 7106 (pick 7112 for scrap), afterwards from the saved entry. One code for one entry. A changed code issues the Metal Invoice again: a revision in its month, a credit note and a new invoice after it | `gst/metal.py`, `SilverCodeSelect.tsx` |
 | **180-day interest adjusted** | `gst:itc` (Admin) enters another amount with a reason. Calculated, adjusted, difference, working, method, filing day, person and time stay in the audit history (`adjust_interest`), and the first two and the reason in the recorded return. Another filing day asks for a new review. Other causes than the 180 days: only the two worked out results | `itc/filing.py`, `UnpaidTab.tsx` |
 | **Highest late fee by turnover** | Days × fee for a day, up to the highest fee; half CGST, half SGST. **Nil return** = no tax to pay before credit is used: a return that credit pays in full is not nil. A nil return has its own fee for a day and its own highest fee. Otherwise the highest fee follows the turnover group of the financial year before the return's (`turnover_band`, "2526@small"; only the group is stored, never the turnover), used for the returns of the next year only. No group, or no amount for it: the highest fee is not known, nothing is assumed, and the return keeps an open point. `late_fee_cap` keeps limiting the fee as before in that case, and is the highest fee above ₹5 crore. Settings start on a date, older values stay, and a recorded return keeps its working (`late_fee_work`) | `gst/gstr3b.py` (`late_fee`), `gst/options.py`, `OptionsTab.tsx`; migration `e4a7c1d9f2b8` |
 
@@ -351,3 +348,20 @@ a nil return 30 days late ₹600, limited to **₹500**.
 
 Worked example: GST ₹300 of an April sale was due on 20 May and is paid on 18 June: 29 days, 300 × 18% × 29 ÷ 365 = **₹4.29**. Paid on 10 June and
 filed on 18 June: 21 days, **₹3.11**.
+
+### 7.8 One HSN list and simpler settings (owner 2026-12-27; `feature/gst-settings-simplification`)
+
+| Change | Rule | Where |
+|---|---|---|
+| **One HSN list** | Settings → GST → Codes and rates and Products → HSN show the same list. The code, description, unit and rates by date are in `gst_rates`; `hsn_codes` is only the row a category and a purchase line point to. New codes have 4 digits (accountant, 2026-12-25); a new installation starts with 7113 | `hsn_codes/service.py`, `gst/service.py`, `HsnList.tsx` |
+| **The category decides** | Every category has a code (compulsory for a new one, `gst:settings`). Purchase lines, stock, bills and gift items follow it; there is no choice on the line and no code of the product type any more. A posted line keeps its code until its category changes | `purchases/lifecycle.py`, `lineHsnCode` |
+| **Changing a wrong code** | Preview, reason, one transaction, nothing or all; for the whole code or for one category. Refused when the GST rate differs. Categories, stock, open orders, drafts and gift items get the right code. A posted purchase is amended: code only, saved tax unchanged, with its change history. Bills of the running month get a new invoice revision. Named in the preview and left as they are: bills of earlier months, purchases of a reviewed or filed month, those whose Self-Invoice belongs to a month that has ended, lines with goods on a purchase return, and imported documents. The wrong code is switched off, never deleted | `hsn_codes/correct.py` |
+| **New GST rate** | Entered once with its first day for all silver goods, or for repairs: every code with the present rate and the tax rows follow. One code can still have a rate of its own (Rates by date); rates, variants and treatments by date stay | `gst/rate_change.py` |
+| **Switches** | A change applies at once; there is no day to enter. The history shows who, the exact time, before, after and the reason. A start saved earlier for a later day is shown and can be called off. Only the law's amounts may start on a later day | `gst/options.py`, `OptionsTab.tsx` |
+| **Register switched off** | Superuser only, with a warning and a reason. Bills print with GST as usual; the ERP keeps no document of them. Nothing is left out silently: Overview counts them, the checks name them, and a month cannot be reviewed until each bill has its invoice or an explanation. Silver given to dealers is recorded without GST and listed. Purchase GST is still recorded, issued documents keep following the normal rules, and reviewed or filed months stay locked | `gst/options.py`, `gst/reconcile.py`, `gst/months.py` |
+| **Register switched on again** | The bills without an invoice are shown first. One step makes them: the bill's own number and date, the real time of issue, never a second one. `GET /gst/excluded` keeps the list of everything that was left out, with who, when and what became of it | `gst/missed_invoices.py`, `MissedInvoices.tsx` |
+| **Removed settings** | Code of Metal Invoices, job work, the method of the 180-day interest (always A at 18%, B for information; the Admin's adjustment stays), the table of a note reversed by hand (always 4(A)(5)). Old rows stay in `gst_options` and are not read | `options.RETIRED` |
+| **Missing details** | No tab of its own. GST → Overview lists dealers, purchases and imports with missing details, also before the register starts; the filter of the dealer list stays | `MissingDetails.tsx` |
+
+Migration `f5b8d2a6c3e1` adds the missing rows of the HSN list and one unique index; no table, no column and no existing row changes. The
+columns `product_type_id`, `hsn_type`, `tax_id` and `tax_pct` of `hsn_codes` stay in the database and are read by nothing.

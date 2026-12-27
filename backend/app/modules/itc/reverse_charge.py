@@ -15,7 +15,7 @@ from decimal import Decimal
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.gst import options
-from app.modules.gst.document_models import RCM_ADVOCATE, RCM_CASES, RCM_RENT, RCM_SECURITY, RCM_TRANSPORT
+from app.modules.gst.document_models import RCM_ADVOCATE, RCM_CASES, RCM_RENT, RCM_SECURITY, RCM_TRANSPORT, REVERSE_CHARGE
 
 NAMES = {RCM_RENT: "Shop rent from a landlord without GST", RCM_TRANSPORT: "Goods transport by road",
          RCM_ADVOCATE: "Advocate's fee", RCM_SECURITY: "Security guards"}
@@ -42,7 +42,10 @@ def parse(key: str, value: str | None) -> Case | None:
 
 
 async def case_on(session: AsyncSession, key: str, day: dt.date) -> Case | None:
-    return parse(key, await options.value_on(session, key, day)) if key in RCM_CASES else None
+    """A case counts only while reverse charge itself is on."""
+    if key not in RCM_CASES or not await options.is_on(session, REVERSE_CHARGE, day):
+        return None
+    return parse(key, await options.value_on(session, key, day))
 
 
 async def cases_on(session: AsyncSession, day: dt.date) -> list[Case]:

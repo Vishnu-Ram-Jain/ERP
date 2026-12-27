@@ -112,6 +112,15 @@ class RateEdit(_In):
     _unit_ok = field_validator("unit_code")(_unit)
 
 
+class RateChangeIn(_In):
+    """One new GST rate from a date for all silver goods, or for repairs."""
+    group: Literal["goods", "repair"]
+    rate: Decimal = Field(ge=0, le=100, max_digits=6, decimal_places=3)      # the total GST %
+    valid_from: dt.date
+    reference: str = Field(default="", max_length=200)
+    reason: Reason
+
+
 class RateOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: int
@@ -178,15 +187,12 @@ class ImportStatusIn(_In):
 
 # ------------------------------------------------------------------ options and documents (GST Phase 1B)
 class OptionIn(_In):
-    option_key: Literal["register", "metal_two_supply", "reverse_charge", "job_work", "cash_limit", "metal_invoice_hsn",
-                        "rcm_rent", "rcm_transport", "rcm_advocate", "rcm_security", "match_tolerance", "interest_method",
-                        "reversal_interest", "note_table", "late_interest", "late_fee_day", "late_fee_nil_day", "late_fee_cap",
-                        "turnover_band", "late_fee_cap_nil", "late_fee_cap_small", "late_fee_cap_medium"]
+    option_key: Literal["register", "metal_two_supply", "reverse_charge", "cash_limit", "rcm_rent", "rcm_transport", "rcm_advocate",
+                        "rcm_security", "match_tolerance", "reversal_interest", "late_interest", "late_fee_day", "late_fee_nil_day",
+                        "late_fee_cap", "turnover_band", "late_fee_cap_nil", "late_fee_cap_small", "late_fee_cap_medium"]
     value: str = Field(min_length=1, max_length=40)
-    valid_from: dt.date
+    valid_from: dt.date | None = None          # only for an amount or rate of the law that changes on a later day
     reason: Reason
-    confirmed_by: str = Field(default="", max_length=120)      # interest_method and note_table: who confirmed it, and when
-    confirmed_on: dt.date | None = None
 
 
 class OptionOut(BaseModel):
@@ -206,16 +212,18 @@ class SilverCode(BaseModel):
 
 
 class RegisterState(BaseModel):
-    """What the screens need to know. ``active``: a bill saved today makes tax documents."""
+    """What the screens need to know. ``active``: the register has started, and its rules for dates and corrections apply.
+    ``register_on``: a bill saved now gets its tax documents."""
     starts_on: dt.date | None
     active: bool
+    register_on: bool
     metal_two_supply: bool
     reverse_charge: bool
     cash_limit: Decimal | None
     today: dt.date
     shop_state: str
     silver_codes: list[SilverCode] = []        # for silver given to or received from a dealer, from GST codes and rates
-    silver_code: str = ""                      # the one the Admin set: filled in first
+    silver_code: str = ""                      # the one filled in first
 
 
 class BuyerState(BaseModel):

@@ -13,7 +13,7 @@ import dayjs from "dayjs";
 import { errorMessage } from "@/core/api";
 import { useAuth } from "@/core/auth";
 import {
-  useCategoryOptions, useHsnCodes, useProductTypeOptions, useSections,
+  useCategoryOptions, useProductTypeOptions, useSections,
   useSubcategoryOptions, useTaxes,
 } from "@/features/products/api";
 import {
@@ -34,7 +34,7 @@ import { failedDialogMessage, showFailed } from "@/components/failedDialogState"
 import {
   ADJUST_BY_TXN, PURE_WT_CHARGES_AS_WT, TAX_BASES, TAX_COMPONENTS, TAX_TYPES, adjustTypeOptions, crDr,
   SUBCATEGORY_MASTER, creditDateFor, creditDaysFor, creditFields, isAdjustTypeAllowed, keepSubcategory, lineClassificationProblems, matchingSgst,
-  basisIsWhole, gstBasisProblems, keptTaxRates, lineHsnCodes, mismatchedSubcategory, missingLineFields, purchaseTaxOptions,
+  basisIsWhole, gstBasisProblems, keptTaxRates, lineHsnCode, mismatchedSubcategory, missingLineFields, purchaseTaxOptions,
   roundWeight, roundWeightHalfEven, commonRatePerGram, ratePerGramProblems, roundOffProblems, settle, settlementProblems, subcategoriesFor, taxComplete, taxRowProblems,
   CASH_AND_CARRY, CREDIT_PAYMENT_MODE_NOTE, PAYMENT_MODES, PAYMENT_REFERENCE_MAX, availableModes, defaultPaymentAmount,
   initialPayments, invoiceTotal, netAfterSilver, paymentBalance, paymentEntryProblems, paymentProblems, paymentSummary, paymentsApply, paymentsPayload,
@@ -82,7 +82,9 @@ interface Row {
   locked: string[];
   /** Pricing method of this row; null = legacy row saved before Transaction Type. */
   transaction_type: TransactionType | null;
-  hsn_id: number | null; category_id: number | null; subcategory_id: number | null; section_id: number | null;
+  /** The code and category as saved; the code shown follows the category (lineHsnCode). */
+  saved_hsn: string; saved_category_id: number | null;
+  category_id: number | null; subcategory_id: number | null; section_id: number | null;
   pcs: number; gross_wt: number; net_wt: number; purity: number; misc_cost: number; stone_cost: number;
   /** Owner 2026-12-12: the billed purity kept by a purity correction (null = none) and the
    *  purity as saved (null on a new row); see purchaseRules.calculationPurity. */
@@ -98,7 +100,7 @@ function blank(): Row {
     id: null, tagged_qty: 0, tagged_g_wt: 0, locked: [],
     // New rows start weight-based (the form's existing behaviour); switch to Piece per row.
     transaction_type: "gm",
-    hsn_id: null, category_id: null, subcategory_id: null, section_id: null,
+    saved_hsn: "", saved_category_id: null, category_id: null, subcategory_id: null, section_id: null,
     pcs: 0, gross_wt: 0, net_wt: 0, purity: 0, misc_cost: 0, stone_cost: 0,
     billed_purity: null, saved_purity: null,
     calc_type: "Touch in %", wastage: 0, wst_type: "%", touch_pct: 0,
@@ -182,7 +184,6 @@ export function PurchaseFormPage() {
   const { data: categories } = useCategoryOptions();
   const { data: subcategories } = useSubcategoryOptions();
   const { data: sections } = useSections();
-  const { data: hsnCodes } = useHsnCodes();
   const { data: taxes } = useTaxes();
   // header state
   const [dealerId, setDealerId] = useState<number | null>(null);
@@ -290,7 +291,7 @@ export function PurchaseFormPage() {
       id: it.id, tagged_qty: it.tagged_qty ?? 0, tagged_g_wt: n(it.tagged_g_wt),
       locked: it.locked_fields ?? [],
       transaction_type: it.transaction_type ?? null,
-      hsn_id: it.hsn?.id ?? null, category_id: it.category?.id ?? null,
+      saved_hsn: it.hsn?.label ?? "", saved_category_id: it.category?.id ?? null, category_id: it.category?.id ?? null,
       subcategory_id: it.subcategory?.id ?? null, section_id: it.section?.id ?? null,
       pcs: n(it.pcs), gross_wt: n(it.gross_wt), net_wt: n(it.net_wt), purity: n(it.purity),
       billed_purity: it.billed_purity == null ? null : n(it.billed_purity), saved_purity: n(it.purity),
@@ -332,19 +333,6 @@ export function PurchaseFormPage() {
   };
 
   const dealerShort = (dealers ?? []).find((dl) => dl.id === dealerId)?.short_code ?? "";
-
-  // HSN codes of the Product Type, and the code of the line's own category, which is suggested when the category is chosen.
-  const categoryHsn = (catId: number | null) => (categories ?? []).find((c) => c.id === catId)?.hsn_id ?? null;
-  const hsnOptions = (r: Row) => lineHsnCodes(hsnCodes ?? [], productTypeId, categoryHsn(r.category_id), r.hsn_id)
-    .map((h) => ({ value: h.id, label: `${h.hsn_name} — ${h.hsn_code}` }));
-  // When Product Type changes, clear any line HSN that belongs neither to it nor to the line's category.
-  useEffect(() => {
-    if (productTypeId == null || !hsnCodes || !categories) return;
-    const typeOf = new Map(hsnCodes.map((h) => [h.id, h.product_type?.id ?? null]));
-    setRows((rs) => rs.map((r) => (r.hsn_id == null || typeOf.get(r.hsn_id) === productTypeId || r.hsn_id === categoryHsn(r.category_id)
-      ? r : { ...r, hsn_id: null })));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [productTypeId, hsnCodes, categories]);
 
   const choiceNeeded = mode === "amend" && Boolean(existing?.tax_choice_needed);
   const tax: TaxSelection = { basis: taxBasis, type: taxType, mainId: taxDetailId, sgstId: taxSgstId };
@@ -450,7 +438,7 @@ export function PurchaseFormPage() {
     const gm = r.transaction_type === "gm";
     const w = (v: number) => String(piece ? 0 : v);
     return {
-      id: r.id, transaction_type: r.transaction_type, hsn_id: r.hsn_id, category_id: r.category_id,
+      id: r.id, transaction_type: r.transaction_type, category_id: r.category_id,
       subcategory_id: r.subcategory_id, section_id: r.section_id, pcs: r.pcs,
       gross_wt: w(r.gross_wt), net_wt: w(r.net_wt), purity: w(r.purity), misc_cost: w(r.misc_cost),
       stone_cost: String(r.stone_cost), calc_type: r.calc_type, wastage: w(r.wastage), wst_type: r.wst_type,
@@ -653,8 +641,8 @@ export function PurchaseFormPage() {
   const cols = [
     { title: "#", width: 38, fixed: "left" as const, render: (_v: unknown, _r: Row, i: number) => i + 1 },
     ...(isPosted || isCancelled ? [taggedCol] : []),
-    { title: "HSN", width: 150, render: (_v: unknown, r: Row) => <Select showSearch optionFilterProp="label" placeholder={productTypeId ? "HSN" : "Select Product Type"} style={{ width: 140 }} allowClear value={r.hsn_id ?? undefined} options={hsnOptions(r)} notFoundContent={productTypeId ? "No HSN for this type" : "Select Product Type first"} onChange={(v) => setCell(r.key, { hsn_id: v ?? null })} /> },
-    { title: "Category *", width: 140, render: (_v: unknown, r: Row) => <Select showSearch optionFilterProp="label" placeholder="Category" style={{ width: 130 }} status={lineStatus(r, "category_id")} disabled={isLocked(r, "category_id")} allowClear value={r.category_id ?? undefined} options={opt(categories)} onChange={(v) => setCell(r.key, { category_id: v ?? null, subcategory_id: subOf(r.subcategory_id, v ?? null), hsn_id: categoryHsn(v ?? null) ?? r.hsn_id })} /> },
+    { title: "HSN", width: 70, render: (_v: unknown, r: Row) => <Tooltip title="The HSN code of the category">{lineHsnCode(r, isPosted || isCancelled, categories ?? []) || "—"}</Tooltip> },
+    { title: "Category *", width: 140, render: (_v: unknown, r: Row) => <Select showSearch optionFilterProp="label" placeholder="Category" style={{ width: 130 }} status={lineStatus(r, "category_id")} disabled={isLocked(r, "category_id")} allowClear value={r.category_id ?? undefined} options={opt(categories)} onChange={(v) => setCell(r.key, { category_id: v ?? null, subcategory_id: subOf(r.subcategory_id, v ?? null) })} /> },
     {
       title: "Subcategory *", width: 140,
       render: (_v: unknown, r: Row) => {

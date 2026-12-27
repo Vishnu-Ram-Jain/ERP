@@ -2,9 +2,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { gstinCheckCharacter, gstinProblem, gstinState } from "../src/core/gstin.ts";
-import { endedYears, OPTIONS, optionText, period, pct, purposeLabel, silverCodeOptions } from "../src/features/gst/gstRules.ts";
+import { endedYears, inParts, isOff, nowAndNext, OPTIONS, optionText, period, pct, purposeLabel, silverCodeOptions, toMake } from "../src/features/gst/gstRules.ts";
 import {
-  keptTaxRates, lineHsnCodes, matchingSgst, purchaseTaxOptions, taxAppliesOn, taxRowProblems, type SavedTax, type TaxRow,
+  keptTaxRates, lineHsnCode, matchingSgst, purchaseTaxOptions, taxAppliesOn, taxRowProblems, type SavedTax, type TaxRow,
 } from "../src/features/purchases/purchaseRules.ts";
 
 test("GSTIN: the last character is checked, as the backend does", () => {
@@ -52,15 +52,14 @@ test("an amendment calculates with the purchase's saved rates until another tax 
   assert.equal(keptTaxRates(none, { basis: "", type: "", mainId: null, sgstId: null })?.size, 0);
 });
 
-test("a purchase line may use its product type's codes or its category's own code", () => {
-  const codes = [
-    { id: 1, is_active: true, product_type: { id: 12 } }, { id: 2, is_active: false, product_type: { id: 12 } },
-    { id: 3, is_active: true, product_type: { id: 8 } }, { id: 4, is_active: true, product_type: null },
-  ];
-  const ids = (cat: number | null, held: number | null) => lineHsnCodes(codes, 12, cat, held).map((c) => c.id);
-  assert.deepEqual(ids(null, null), [1]);
-  assert.deepEqual(ids(3, null), [1, 3]);
-  assert.deepEqual(ids(null, 2), [1, 2]); // a code the line already has stays listed
+test("the HSN code of a purchase line is the one of its category", () => {
+  const cats = [{ id: 1, hsn_code: "7113" }, { id: 2, hsn_code: "7118" }, { id: 3, hsn_code: "" }];
+  const line = (category_id: number | null, saved_hsn = "", saved_category_id: number | null = null) => ({ category_id, saved_hsn, saved_category_id });
+  assert.deepEqual([line(1), line(2), line(3), line(null)].map((l) => lineHsnCode(l, false, cats)), ["7113", "7118", "", ""]);
+  assert.equal(lineHsnCode(line(1, "7114", 1), false, cats), "7113"); // a draft follows its category
+  assert.equal(lineHsnCode(line(1, "7114", 1), true, cats), "7114"); // a posted line keeps its code
+  assert.equal(lineHsnCode(line(2, "7114", 1), true, cats), "7118"); // until it is moved to another category
+  assert.equal(lineHsnCode(line(1, "", 1), true, cats), "7113");
 });
 
 test("periods, rates and uses as shown in Settings → GST", () => {
@@ -70,11 +69,28 @@ test("periods, rates and uses as shown in Settings → GST", () => {
   assert.deepEqual([purposeLabel("Sale_Others"), purposeLabel("")], ["Sale, other State", "—"]);
 });
 
-test("interest and note table are settings a professional confirms (GST Phase 2)", () => {
-  assert.equal(optionText("interest_method", "b"), "Method B: on the part really used, from its use");
-  assert.equal(optionText("note_table", "4b2"), "4(B)(2): given back, may come again");
-  assert.equal(optionText("reversal_interest", "18"), "18% a year");
-  assert.equal(optionText("register", "on"), "On");
+test("the settings that are left: no code of Metal Invoices, job work, interest method or note table", () => {
+  assert.deepEqual(OPTIONS.filter((o) => !o.legal).map((o) => o.key), ["register", "metal_two_supply", "reverse_charge", "rcm_rent", "rcm_transport", "rcm_advocate", "rcm_security",
+    "cash_limit", "match_tolerance", "turnover_band"]);
+  assert.deepEqual(OPTIONS.filter((o) => o.under).map((o) => o.under), Array(4).fill("reverse_charge"));
+  assert.deepEqual([optionText("reversal_interest", "18"), optionText("register", "on"), optionText("register", "off"), optionText("register", "off@2027-04-10"),
+    optionText("cash_limit", "off"), optionText("rcm_rent", "997212@18")], ["18% a year", "On", "Off", "Off", "Off", "On: code 997212, 18%"]);
+  assert.deepEqual([undefined, "off", "off@2027-04-10", "on", "10000"].map(isOff), [true, true, true, false, false]);
+});
+
+test("the value of today and the one saved for a later day", () => {
+  const row = (value: string, valid_from: string, valid_to: string | null) => ({ value, valid_from, valid_to });
+  const rows = [row("on", "2027-01-01", null), row("off", "2026-12-01", "2026-12-31")];
+  assert.deepEqual([nowAndNext(rows, "2026-12-27").now?.value, nowAndNext(rows, "2026-12-27").next?.value], ["off", "on"]);
+  assert.deepEqual([nowAndNext(rows, "2027-01-01").now?.value, nowAndNext(rows, "2027-01-01").next], ["on", undefined]);
+  assert.deepEqual(nowAndNext([], "2027-01-01"), { now: undefined, next: undefined });
+});
+
+test("missing invoices: a bill somebody explained is not ticked, and the server gets at most 200 at once", () => {
+  const b = (sale_id: number, can_make: boolean, explained: string) => ({ sale_id, can_make, explained });
+  assert.deepEqual(toMake([b(1, true, ""), b(2, true, "Reported in Zinger"), b(3, false, "")]), [1]);
+  assert.deepEqual(inParts(Array.from({ length: 401 }, (_x, i) => i)).map((p) => p.length), [200, 200, 1]);
+  assert.deepEqual(inParts([]), []);
 });
 
 test("silver to a dealer: the two codes with their descriptions", () => {
@@ -91,6 +107,6 @@ test("the turnover group of a year: only years that have ended can be chosen", (
 });
 
 test("a late return follows the law until another amount is saved; the turnover group is never assumed", () => {
-  assert.deepEqual(Object.fromEntries(OPTIONS.filter((o) => o.legal).map((o) => [o.key, o.legal])), { late_interest: "18", late_fee_day: "50", late_fee_nil_day: "20",
+  assert.deepEqual(Object.fromEntries(OPTIONS.filter((o) => o.legal).map((o) => [o.key, o.legal])), { late_interest: "18", reversal_interest: "18", late_fee_day: "50", late_fee_nil_day: "20",
     late_fee_cap_nil: "500", late_fee_cap_small: "2000", late_fee_cap_medium: "5000", late_fee_cap: "10000" });      // options.LEGAL of the backend
 });

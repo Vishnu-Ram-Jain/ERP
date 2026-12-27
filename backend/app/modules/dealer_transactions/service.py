@@ -752,7 +752,8 @@ async def gst_preview(session: AsyncSession, body, *, direction: str | None = No
     dealer = await _dealer(session, txn.dealer_id if txn is not None else body.dealer_id)
     direction = txn.direction if txn is not None else direction
     day = body.txn_date or (txn.txn_date if txn is not None else business_today())
-    two = txn.metal_two_supply if txn is not None and day == txn.txn_date else await metal_gst.two_supply(session, day)
+    two = (txn.metal_two_supply if txn is not None and day == txn.txn_date else
+           await metal_gst.two_supply(session, day, txn.metal_two_supply if txn is not None else None))
     if not two and (txn is None or await metal_gst.last_invoice(session, txn.id) is None):
         return GstPreview()
     if direction == PAY and (body.metals or txn is not None):
@@ -830,6 +831,8 @@ async def write_new(session: AsyncSession, dealer: Dealer, direction: str, day: 
                                    txn_no=txn.txn_no, action="create")
     if m is not None:
         entries += [e for e in [await metal_gst.record(session, txn, dealer, m, p, actor)] if e]
+    else:
+        await metal_gst.note_excluded(session, txn, p.metal_total, actor)
     await record_audit(session, actor_user_id=actor, action="create", entity_type=ENTITY, entity_id=txn.id,
                        after={"txn_no": txn.txn_no, "version": 1, "direction": txn.direction,
                               "txn_date": day.isoformat(), **_summary(p, m), "ledger_entries": entries,
@@ -934,7 +937,7 @@ async def amend(session: AsyncSession, txn_id: int, body: DealerTxnAmend, actor:
     _ensure_current(txn, body.version, "edit")
     dealer = await _dealer(session, txn.dealer_id)
     day = body.txn_date or txn.txn_date
-    two = txn.metal_two_supply if day == txn.txn_date else await metal_gst.two_supply(session, day)
+    two = txn.metal_two_supply if day == txn.txn_date else await metal_gst.two_supply(session, day, txn.metal_two_supply)
     old_gst = await metal_gst.current(session, txn.id, txn.version)
     if txn.direction == PAY and (body.metals or old_gst is not None):
         await metal_gst.check_dates(session, two or old_gst is not None, day, txn.txn_date)

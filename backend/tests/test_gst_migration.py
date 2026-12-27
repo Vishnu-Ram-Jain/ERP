@@ -212,7 +212,8 @@ def test_the_database_allows_one_current_registration(shop):
 
 
 def test_a_new_installation_gets_the_corrected_lists_from_the_seed(tmp_path):
-    """An empty database has no masters to correct: the seed enters the final ones, with the same reference rows."""
+    """An empty database has no masters to correct: the seed enters the final ones. Its reference rows are the ones of the
+    migration, except that silver jewellery starts with the 4-digit code (owner 2026-12-27)."""
     import os
     import subprocess
     import sys
@@ -224,7 +225,8 @@ def test_a_new_installation_gets_the_corrected_lists_from_the_seed(tmp_path):
                        env={**os.environ, "DATABASE_URL": f"sqlite+aiosqlite:///{db}"})
     assert r.returncode == 0, r.stderr[-2000:]
     codes = dict(run(db, "SELECT c.name, h.hsn_code FROM product_categories c JOIN hsn_codes h ON h.id = c.hsn_id"))
-    assert codes == {name: code for name, (_, code) in CATEGORIES.items() if name != "Rings"}
+    four = lambda code: "7113" if code == "711311" else code  # noqa: E731
+    assert codes == {name: four(code) for name, (_, code) in CATEGORIES.items() if name != "Rings"}
     assert run(db, "SELECT count(*) FROM taxes") == [(9,)]
     # The seed and the migration state the same reference rows.
     import importlib.util
@@ -232,4 +234,4 @@ def test_a_new_installation_gets_the_corrected_lists_from_the_seed(tmp_path):
     spec = importlib.util.spec_from_file_location("gst_migration", BACKEND / "alembic/versions/c7f2a9e4d1b8_gst_foundation.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    assert list(module.RATES) == GST_RATES and json.loads(json.dumps(run(db, "SELECT count(*) FROM gst_rates"))) == [[6]]
+    assert [(four(r[0]), *r[1:]) for r in module.RATES] == [tuple(r) for r in GST_RATES] and json.loads(json.dumps(run(db, "SELECT count(*) FROM gst_rates"))) == [[6]]

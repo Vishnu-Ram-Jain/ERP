@@ -41,7 +41,7 @@ from app.modules.itc import filing as credit_filing
 from app.modules.itc import interest, table4, unpaid, views
 from app.modules.itc.amounts import NONE, Tax
 from app.modules.itc.models import HEADS, MOVE, WITHDRAWN, ItcDocument, ItcEntry
-from app.modules.itc.table4 import A3, A5, B1, B2, D1, D2, WAITING, Amount
+from app.modules.itc.table4 import A3, A5, B1, B2, D1, D2, Amount
 from app.modules.purchases.receipts import fy_code
 
 _ZERO = Decimal("0")
@@ -52,7 +52,7 @@ HEADINGS = {READY: "Ready to file: every figure agrees or is explained", FILED: 
 LEDGER_NAMES = {CREDIT: "Credit ledger", CASH: "Cash ledger (tax)", RECLAIM: "Reversal and reclaim statement",
                 REVERSE_CHARGE: "Reverse charge statement"}
 TITLES = {"3.1a": "3.1(a) Sales", "3.1d": "3.1(d) Reverse charge", A3: "4(A)(3) Reverse charge credit", A5: "4(A)(5) All other credit",
-          B1: "4(B)(1) Never claimable", B2: "4(B)(2) Given back for now", WAITING: "Table awaiting confirmation", "4C": "4(C) Net credit",
+          B1: "4(B)(1) Never claimable", B2: "4(B)(2) Given back for now", "4C": "4(C) Net credit",
           D1: "4(D)(1) Claimed again", D2: "4(D)(2) Not available", "5.1i": "5.1 Interest", "5.1f": "5.1 Late fee"}
 
 
@@ -307,7 +307,7 @@ async def _reversals(session: AsyncSession, period: str, filed_on: dt.date | Non
     total, out = NONE, []
     for e, d in rows:
         amount = e.interest
-        if amount is None and interest.needs_interest(e) and worked[e.id].chosen is not None:
+        if amount is None and interest.needs_interest(e):
             amount = worked[e.id].chosen.interest
         out.append((e, d, amount is not None))
         total = total.plus(split(amount, Tax.of(e))) if amount else total
@@ -372,12 +372,12 @@ async def work(session: AsyncSession, period: str, filed_on: dt.date | None = No
     shown = {k: _figures(v.tax) for k, v in credit.portal.items()} if credit.uploaded else {}
     figures = {"3.1a": (c.paper.outward, gstr1),
                "3.1d": (_figures(credit.liability, sum((x.taxable for x in credit.liabilities), _ZERO)), None),
-               **{t: (_figures(credit.of(t)), shown.get(t)) for t in (A3, A5, B1, B2, WAITING)}, "4C": (_figures(credit.net), None),
+               **{t: (_figures(credit.of(t)), shown.get(t)) for t in (A3, A5, B1, B2)}, "4C": (_figures(credit.net), None),
                **{t: (_figures(credit.of(t)), shown.get(t)) for t in (D1, D2)},
                "5.1i": (_figures(on_late.plus(back).plus(on_missed)), None), "5.1f": (_figures(on_fee), None)}
     out = Return3b(
         **{**c.paper.model_dump(), "missing": await _missing(session, c.month), "inward_reverse": figures["3.1d"][0]}, complete=True,
-        lines=[Line3b(table=t, title=TITLES[t], calculated=a, portal=b) for t, (a, b) in figures.items() if t != WAITING or not a.zero],
+        lines=[Line3b(table=t, title=TITLES[t], calculated=a, portal=b) for t, (a, b) in figures.items()],
         credit=credit, ledgers=list(c.ledgers.values()), due=_amount(c.due), added=_amount(c.added), available=_amount(c.available), use=c.use,
         cash=_amount(c.cash), cash_reverse=_amount(credit.liability), interest_late=_amount(on_late), interest_reversals=_amount(back),
         interest_missed=_amount(on_missed), missed_sales=missed,
@@ -441,8 +441,7 @@ async def _points(session: AsyncSession, r: Return3b, c: _Core, owing, filed_on:
                 + (x.waiting_for + "." if x.waiting_for else f"{x.ready:,.2f} can be confirmed."), ref=x.ref, amount=x.ready or x.pending,
                 entity_type="itc_document", entity_id=x.id, open_type="itc_document", open_id=x.id)
     for q in await credit_filing.problems(session, p, filed_on):
-        add(q.code, BLOCKING, {"undecided_180": "180 days: credit to give back", "interest": "Interest on credit given back",
-                               "note_table": "Table awaiting confirmation"}[q.code], q.text, ref=q.ref, entity_type="itc_document",
+        add(q.code, BLOCKING, {"undecided_180": "180 days: credit to give back", "interest": "Interest on credit given back"}[q.code], q.text, ref=q.ref, entity_type="itc_document",
             entity_id=q.document_id, open_type="itc_document", open_id=q.document_id)
     for x in await unpaid.cases(session, until=returns.last_day(p)):
         if x.proposal is not None and x.proposal.kind == unpaid.CLAIM_AGAIN and x.proposal.period <= p:

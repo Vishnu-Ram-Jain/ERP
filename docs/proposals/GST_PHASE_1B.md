@@ -1,5 +1,8 @@
 # GST Phase 1B: detailed design
 
+> Design record of 2026-12-26. **Changed on 2026-12-27** ([GST_MODULE.md §7.8](../GST_MODULE.md)): silver jewellery is **7113**, not 711311; options have no
+> start day; the options `job_work` and `metal_invoice_hsn` are gone.
+
 **Approved by the owner on 2026-12-26 ("Final Design Approval and Start Changes"), decisions D1 to D5 included.** This is the
 approved design text; every figure and number in it is invented. What was built, and where it differs, is in
 [GST_MODULE.md](../GST_MODULE.md) §6. Merge, release, shop database, GST start date and Phase 2 each need their own approval.

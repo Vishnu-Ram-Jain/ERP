@@ -218,7 +218,7 @@ async def additions(session: AsyncSession, sale: Sale, draft: SaleEditDraft) -> 
         p = pieces[a.product_id]
         code = hsn[p.id]
         if not code:
-            errors[f"add_lines.{n}"] = f"{p.tag_number}: its category and product type have no HSN code."
+            errors[f"add_lines.{n}"] = f"{p.tag_number}: its category has no HSN code."
             continue
         try:
             lp, kept_mc, rec = service.price_request_line(p, rate, a)

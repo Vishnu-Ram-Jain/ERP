@@ -450,6 +450,8 @@ async def create_missed(session: AsyncSession, body: MissedSale, actor: User, *,
     start = await options.register_start(session)
     if start is None or start > today:
         raise ConflictError("A missed sale is entered only after the GST register has started. Before that, use Add Sale.")
+    if not await options.register_on(session):
+        raise ConflictError("The GST register is switched off. A missed sale needs its invoice: switch the register on first.")
     if body.bill_date not in (None, today):
         raise ValidationError("A missed sale is dated today.", details={"field_errors": {"bill_date": "must be today"}})
     if not start <= body.supply_date < today.replace(day=1):
@@ -598,7 +600,7 @@ async def _create(session: AsyncSession, body: SaleCreate, actor: User, key: str
         p = pieces[ln.product_id]
         code = hsn[p.id]
         if not code:
-            errors[f"lines.{i}"] = (f"{p.tag_number}: its category and product type have no HSN code, so it "
+            errors[f"lines.{i}"] = (f"{p.tag_number}: its category has no HSN code, so it "
                                     "cannot be billed. Add one and try again.")
             continue
         if delivery is not None:

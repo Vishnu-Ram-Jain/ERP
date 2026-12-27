@@ -323,7 +323,6 @@ async def test_silver_received_whose_gst_is_never_claimed(client, h, clock):  # 
     async def stands():
         return await _balance(client, h, did), await _db(lambda s: s.scalar(select(ShopMetalStock.balance)))
     await option("metal_two_supply", "on", clock.first)
-    await option("metal_invoice_hsn", "7106", clock.first)
     did = await dealer_of(client, h, debit_value="97850")
     (value, *_), grams_before = await stands()
     t = await _save(client, h, did, [opening(value_by_metal=95000)], supplier_gst=invoice(95000, 2850), direction="receive", rate=190,

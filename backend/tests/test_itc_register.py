@@ -143,7 +143,6 @@ async def test_silver_received_from_a_dealer(client, h, clock):
     from tests.test_dealer_transactions import _save, opening
     from tests.test_gst_dealer_silver import URL, amend, cancel, grams, invoice
     await option("metal_two_supply", "on", clock.first)
-    await option("metal_invoice_hsn", "7106", clock.first)
     did = await dealer_of(client, h, debit_value="100000")
     kw = dict(direction="receive", rate=190, **grams(500))
     t = await _save(client, h, did, [opening(value_by_metal=95000)], supplier_gst=invoice(95000, 2850), **kw)
@@ -365,11 +364,14 @@ async def test_rent_under_reverse_charge(client, h, clock):
     b = expense_body(cid, amount="10000.00", expense_date=str(clock.today))
     r = await add(client, h, {**b, "gst_bill": rent})
     assert r.status_code == 422 and "switched off" in r.json()["message"], r.text
-    r = await client.post("/api/gst/options", headers=h, json={"option_key": "rcm_rent", "value": "997212", "valid_from": str(clock.today),
-                                                               "reason": "From the accountant"})
+    r = await client.post("/api/gst/options", headers=h, json={"option_key": "rcm_rent", "value": "997212", "reason": "From the accountant"})
     assert r.status_code == 422, r.text                                           # never without its rate
-    r = await client.post("/api/gst/options", headers=h, json={"option_key": "rcm_rent", "value": "997212@18", "valid_from": str(clock.today),
-                                                               "reason": "From the accountant"})
+    r = await client.post("/api/gst/options", headers=h, json={"option_key": "rcm_rent", "value": "997212@18", "reason": "From the accountant"})
+    assert r.status_code == 201, r.text
+    # The case is under reverse charge: it counts only while that is on.
+    assert (await client.get("/api/gst/reverse-charge-cases", headers=h)).json() == []
+    assert (await add(client, h, {**b, "gst_bill": rent})).status_code == 422
+    r = await client.post("/api/gst/options", headers=h, json={"option_key": "reverse_charge", "value": "on", "reason": "From the accountant"})
     assert r.status_code == 201, r.text
     assert [c["key"] for c in (await client.get("/api/gst/reverse-charge-cases", headers=h)).json()] == ["rcm_rent"]
     r = await add(client, h, {**b, "gst_bill": {**rent, "supplier_gstin": supplier()}})

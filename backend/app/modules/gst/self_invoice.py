@@ -19,7 +19,7 @@ from app.modules.dealers.models import Dealer
 from app.modules.gst import documents as docs
 from app.modules.gst import metal, options, periods, sale_documents, supply
 from app.modules.gst import service as gst
-from app.modules.gst.document_models import ISSUED, REVERSE_CHARGE, SI, GstDocument
+from app.modules.gst.document_models import ISSUED, SI, GstDocument
 from app.modules.gst.notes import Line
 from app.modules.hsn_codes.models import HsnCode
 from app.modules.itc.amounts import Tax
@@ -44,8 +44,8 @@ async def problems(session: AsyncSession, p: Purchase, *, posting: bool) -> list
         return out
     if pricing.tax_selected(p):
         out.append("Under reverse charge the dealer charges no GST: clear the Tax Details")
-    if await _current(session, p) is None and not await options.is_on(session, REVERSE_CHARGE, day):
-        out.append("Reverse charge is switched off (Settings → GST → Options)")
+    if await _current(session, p) is None and not await options.reverse_charge_on(session, day):
+        out.append("Reverse charge or the GST register is switched off (Settings → GST → Options)")
     elif posting and not out:
         out += await _rate_problems(session, p, day)
     return out
