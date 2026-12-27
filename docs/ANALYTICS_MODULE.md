@@ -2,7 +2,7 @@
 
 Owner approval 2026-12-27: the final plan (owner's decisions 1–4 below). **Status: Phase 1 (Business Trends: sales
 and money) merged into `master` (PR #85, `d038480`, 2026-12-27, CI green); Phase 2 (purchases, stock, customers, silver
-rate) implemented on `feature/data-analysis`, not merged; Phases 3–6 not started.** Each phase needs
+rate) merged into `master` (PR #88, `1bb2bb2`, 2026-12-27, CI green); Phases 3–6 not started.** Each phase needs
 its own pull request and the owner's approval.
 
 This document is the specification for the code. When the code and this document disagree, the code wins and this document
