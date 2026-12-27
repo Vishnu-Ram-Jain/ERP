@@ -157,12 +157,16 @@ def test_the_database_allows_one_current_registration(shop):
 
 # ------------------------------------------------------------------ GST Phase 1B
 def test_phase_1b_up_down_and_up_again(shop):
-    """The schema is the same as the models; empty, it goes back to exactly what it was; nothing else is touched."""
+    """The schema is the same as the models; empty, it goes back to exactly what it was; nothing else is touched, except that
+    the HSN list gets the goods codes it did not have."""
     alembic(shop, "upgrade", THIS)
     before, shape = contents(), structure()
     alembic(shop, "upgrade", "head")
     alembic(shop, "check")                                                                  # the same as the models
     after = contents()
+    known = {r["id"] for r in before["hsn_codes"]}
+    assert [r["hsn_code"] for r in after["hsn_codes"] if r["id"] not in known] == ["7112"]
+    after["hsn_codes"] = [r for r in after["hsn_codes"] if r["id"] in known]
     for table in before:
         columns = before[table][0].keys() if before[table] else ()
         assert sorted(({k: r[k] for k in columns} for r in after[table]), key=str) == before[table], table

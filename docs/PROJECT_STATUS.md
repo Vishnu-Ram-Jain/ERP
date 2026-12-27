@@ -13,7 +13,8 @@ changes again in `sales/cancel.py`, `whatsapp/render.py`, `ci.yml` and the share
 `feature/gst-settings-simplification`, **waiting for the owner's merge approval**. Silver jewellery is 7113; Products and Settings show one
 list; a wrong code is changed everywhere after a preview; switches apply at once; the register can be switched off and on with its missing
 invoices listed and made once; four settings and the Missing details tab are gone. Migration `f5b8d2a6c3e1`. Not released, and the owner's
-local database is not migrated. [GST_MODULE.md §7.8](GST_MODULE.md).
+local database is not migrated. [GST_MODULE.md §7.8](GST_MODULE.md). Also fixed, an older fault: the page of a month with a
+Self-Invoice could fail to open (the lines of its purchase were not loaded). Tests: PR #86.
 
 **2026-12-27**: **The owner's local application updated** to the integration branch `f202cf6`, database `e4a7c1d9f2b8` (backup
 `silvix-before-gst-update-20261227-181158.db`, rows compared before and after). For testing on the development computer; not a release.
