@@ -263,11 +263,11 @@ async def test_old_records_get_the_code_of_their_own_category(client, h, clock, 
     c, coin, bare, dear = [await goods(client, h, wrong) for _ in range(4)]
     did, cust = await dealer_of(client, h), await customer(client, h)
     r = await _create(client, h, payload(c, [gm_line(c), gm_line(coin)], transaction_date=str(clock.today), credit_date=str(clock.today),
-                                         dealer_id=did, invoice_no="M-1", **cgst_sgst(c)))
+                                         dealer_id=did, invoice_no="OWN-CODE-1", **cgst_sgst(c)))
     mixed = await purchase(client, h, await _post(client, h, r["id"]))
-    only = await bought(client, h, coin, clock.today, did, invoice_no="M-2", **cgst_sgst(c))
-    none = await bought(client, h, bare, clock.today, did, invoice_no="M-3", **cgst_sgst(c))
-    other = await bought(client, h, dear, clock.today, did, invoice_no="M-4", **cgst_sgst(c))
+    only = await bought(client, h, coin, clock.today, did, invoice_no="OWN-CODE-2", **cgst_sgst(c))
+    none = await bought(client, h, bare, clock.today, did, invoice_no="OWN-CODE-3", **cgst_sgst(c))
+    other = await bought(client, h, dear, clock.today, did, invoice_no="OWN-CODE-4", **cgst_sgst(c))
     (a,), (b,), (x,) = [await weight_pieces(client, h, k, 1) for k in (c, coin, bare)]
     s, t = await saved(client, h, bill(cust, [a, b])), await saved(client, h, bill(cust, [x]))
     await _move(coin["cat"], (await listed(client, h, coins))["id"])

@@ -10,7 +10,7 @@ out. No migration; not deployed to the shop, WhatsApp stays off. The next releas
 changes again in `sales/cancel.py`, `whatsapp/render.py`, `ci.yml` and the shared docs: keep the integration side there.
 
 **2026-12-28**: **GST review made simpler, built** (ERP-DEV-080; owner: eight changes approved with six safeguards) on
-`feature/gst-review-simplification`, **waiting for the owner's merge approval**: three kinds of open lines with explanations and no section
+`feature/gst-review-simplification`, PR #89, **waiting for the owner's merge approval**: three kinds of open lines with explanations and no section
 for the accountant, everything counted from the register's first day, a changed HSN code follows the category of each record. No
 migration, no permission change; the owner's application is not updated yet. [GST_MODULE.md §7.9](GST_MODULE.md).
 
