@@ -19,6 +19,7 @@ CREDIT = "b7d2f4a9c6e1"                                                   # GST 
 DEALER_CREDIT = "d3f8b1c6a4e2"
 COST = "a9e4c2f7d5b1"
 PORTAL = "c8d2f5a1e7b4"
+LATE_FEE = "e4a7c1d9f2b8"                                                 # GST final enhancements
 # (revision, table, a record entered since the release, how the refusal names it)
 REFUSED_DOWNGRADES = [
     (DOCUMENTS, "gst_options", "INSERT INTO gst_options (option_key, value, valid_from, reason) VALUES "
@@ -66,10 +67,19 @@ _PORTAL_RECORDS = [
     ("gst_options", "INSERT INTO gst_options (option_key, value, valid_from, reason) VALUES ('late_fee_day', '50', '2027-04-01', "
      "'Set by the owner')", "1 setting(s) for a late GSTR-3B"),
 ]
+NEW_KEYS = {"turnover_band": "2627@small", "late_fee_cap_nil": "500", "late_fee_cap_small": "2000", "late_fee_cap_medium": "5000"}
+
+
+def setting(key: str, value: str) -> str:
+    return ("INSERT INTO gst_options (option_key, value, valid_from, reason) VALUES "
+            f"('{key}', '{value}', '2027-04-01', 'Set by the owner')")
+
+
 # (revision, the one before it, table, record, how the refusal names it)
 CREDIT_RECORDS = [(CREDIT, RETURNS, *r) for r in _CREDIT_RECORDS] + [(DEALER_CREDIT, CREDIT, *r) for r in _DEALER_RECORDS] + [
     (COST, DEALER_CREDIT, "gst_cost_entries", "INSERT INTO gst_cost_entries (document_id, place, entry_date, amount, created_by) "
-     "VALUES (1, 'other', '2027-05-20', 30, 1)", "1 entr(ies) of GST in cost")] + [(PORTAL, COST, *r) for r in _PORTAL_RECORDS]
+     "VALUES (1, 'other', '2027-05-20', 30, 1)", "1 entr(ies) of GST in cost")] + [(PORTAL, COST, *r) for r in _PORTAL_RECORDS] + [
+    (LATE_FEE, PORTAL, f"gst_options_{k}", setting(k, v), "1 setting(s) for the highest late fee") for k, v in NEW_KEYS.items()]
 
 
 def parents(add, revision: str) -> None:
@@ -176,6 +186,41 @@ def test_phase_2_steps_back_alone_and_keeps_every_phase_1b_record(shop):
     assert run(shop, "SELECT count(*) FROM dealer_ledger_entries WHERE operation LIKE 'pr_note%'") == [(0,)]       # nothing is posted
     alembic(shop, "downgrade", RETURNS)
     assert same_as_before(before, shop)
+
+
+def late_fee_settings_up_down_and_up(run, step, refused, same) -> None:
+    """The saved settings keep their value, date and id through every step; the four new names are accepted only above it. Both
+    databases; ``same()``: True when nothing differs from the first call."""
+    for key, value in (("late_fee_cap", "10000"), ("late_fee_day", "50"), ("cash_limit", "10000")):
+        run(setting(key, value))
+    same()
+    with pytest.raises(refused):
+        run(setting("turnover_band", "2627@small"))
+    for _ in range(2):
+        step("upgrade", LATE_FEE)
+        assert run("SELECT count(*) FROM gst_options") == [(3,)]                   # nothing is added by itself
+        with pytest.raises(refused):
+            run(setting("late_fee_cap_other", "1"))
+        with pytest.raises(refused):                                               # one current value of each: the old rule stays
+            run(setting("late_fee_cap", "9000"))
+        step("downgrade", PORTAL)
+        assert same()
+    step("upgrade", LATE_FEE)
+    for key, value in NEW_KEYS.items():
+        run(setting(key, value))
+    assert run("SELECT count(*) FROM gst_options") == [(7,)]
+
+
+def test_the_late_fee_settings_up_down_and_up(shop):
+    alembic(shop, "upgrade", PORTAL)
+    kept = []
+
+    def same() -> bool:
+        if not kept:
+            return bool(kept.append(copy_of(shop, "before.db")))
+        return same_as_before(kept[0], shop)
+    late_fee_settings_up_down_and_up(lambda sql: run(shop, sql), lambda *a: alembic(shop, *a), sqlite3.IntegrityError, same)
+    assert run(shop, "PRAGMA integrity_check") == [("ok",)]
 
 
 def _add(shop, work) -> None:

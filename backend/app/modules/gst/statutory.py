@@ -84,6 +84,14 @@ POINTS = (
           "Which cases apply to the shop, with which code, rate and conditions?",
           "Every case is off until it is entered in Settings.", RETURN),
     Point(26, "A late return that also holds a missed sale",
-          "The missed sale already carries interest on its whole GST for these days. Is it right to leave that GST out of the "
-          "ordinary interest of the late return?", "Leaves it out, so no day is charged twice.", RETURN),
+          "The missed sale already carries interest on its whole GST, up to the day the tax was paid. Is it right to leave that GST "
+          "out of the ordinary interest of the late return, which runs to the day of filing? When credit pays a part of the return, "
+          "does the cash count for the missed sale first, as here, or for the month's own sales?",
+          "Leaves it out of the cash tax, so no tax is charged twice for the same days. The payment day is entered apart from the filing "
+          "day.", RETURN),
+    Point(27, "Highest late fee of a GSTR-3B",
+          "Notification 19/2021 (Central Tax) limits the central fee: ₹250 without tax to pay, ₹1,000 up to ₹1.5 crore, ₹2,500 up to "
+          "₹5 crore of turnover in the year before; above it section 47 applies. Is the State fee the same, so that the total is double? "
+          "Is a return that credit pays in full rightly not a nil return?",
+          "Uses the amounts and the turnover group entered in Settings. Without the group the highest fee stays an open point.", RETURN),
 )

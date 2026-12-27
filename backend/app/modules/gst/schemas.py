@@ -180,7 +180,8 @@ class ImportStatusIn(_In):
 class OptionIn(_In):
     option_key: Literal["register", "metal_two_supply", "reverse_charge", "job_work", "cash_limit", "metal_invoice_hsn",
                         "rcm_rent", "rcm_transport", "rcm_advocate", "rcm_security", "match_tolerance", "interest_method",
-                        "reversal_interest", "note_table", "late_interest", "late_fee_day", "late_fee_nil_day", "late_fee_cap"]
+                        "reversal_interest", "note_table", "late_interest", "late_fee_day", "late_fee_nil_day", "late_fee_cap",
+                        "turnover_band", "late_fee_cap_nil", "late_fee_cap_small", "late_fee_cap_medium"]
     value: str = Field(min_length=1, max_length=40)
     valid_from: dt.date
     reason: Reason

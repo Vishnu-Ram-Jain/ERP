@@ -56,13 +56,18 @@ export interface MissedInterest {
   document_id: number; sale_id: number; doc_no: string; sold_on: string; period: string; due_on: string; paid_on: string; days: number; rate: string;
   tax: Heads; interest: Heads;
 }
+/** How the late fee was worked out. ``nil``: no tax to pay before credit is used; a return that credit pays in full is not nil. */
+export interface LateFee {
+  days: number; tax: string; nil: boolean; turnover_year: string; band: string; per_day: string | null; before_limit: string | null; limit: string | null; limit_name: string;
+  fee: string; missing: string[];
+}
 export interface Gstr3b {
   period: string; heading: string; outward: Figures; inward_reverse: Figures; other_states: PlaceRow[]; missing: MissingItem[];
   state: "ready" | "provisional" | "filed"; complete: boolean; lines: Line3b[];
   credit: { uploaded: boolean; rows: CreditLine[]; bridge: BridgeLine[]; liabilities: (Heads & { document_id: number; ref: string; supplier_name: string; taxable: string })[] } | null;
   ledgers: Ledger[]; due: Heads; added: Heads; available: Heads; use: CreditUse; cash: Heads; cash_reverse: Heads; interest_late: Heads; interest_reversals: Heads; interest_missed: Heads;
   missed_sales: MissedInterest[];
-  interest_known: boolean; late_fee: Heads; late_fee_known: boolean; days_late: number; paid: Heads; paid_interest: string; paid_late_fee: string; to_pay: Heads;
+  interest_known: boolean; late_fee: Heads; late_fee_known: boolean; late_fee_work: LateFee | null; tax_paid_on: string | null; days_late: number; paid: Heads; paid_interest: string; paid_late_fee: string; to_pay: Heads;
   total_cash: string; points: OpenPoint[]; filed: Filed3b | null; arn: string; filed_on: string | null;
 }
 export interface GstPayment extends Heads {
@@ -102,8 +107,8 @@ export const useGstMonths = () => useMenu<MonthRow[]>(["months"], "/gst/months")
 export const useGstMonth = (p: string | null) => useMenu<MonthDetail>(["month", p], `/gst/months/${p}`, Boolean(p));
 export const useGstr1 = (p: string | null) => useMenu<Gstr1>(["gstr1", p], `/gst/months/${p}/gstr1`, Boolean(p));
 /** ``filedOn``: worked out for a filing on that day. */
-export const useGstr3b = (p: string | null, filedOn?: string) => useQuery({
-  queryKey: [...MENU, "gstr3b", p, filedOn], queryFn: () => get<Gstr3b>(`/gst/months/${p}/gstr3b`, { filed_on: filedOn }), enabled: Boolean(p), staleTime: 0,
+export const useGstr3b = (p: string | null, filedOn?: string, taxPaidOn?: string) => useQuery({
+  queryKey: [...MENU, "gstr3b", p, filedOn, taxPaidOn], queryFn: () => get<Gstr3b>(`/gst/months/${p}/gstr3b`, { filed_on: filedOn, tax_paid_on: taxPaidOn }), enabled: Boolean(p), staleTime: 0,
   placeholderData: (prev?: Gstr3b) => (prev?.period === p ? prev : undefined),
 });
 export const useGstPayments = (p: string) => useQuery({ queryKey: [...MENU, "payments", p], queryFn: () => get<GstPayment[]>("/gst/payments", { period: p }), staleTime: 0 });

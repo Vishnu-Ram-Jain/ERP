@@ -47,6 +47,16 @@ export interface Line3b { table: string; title: string; calculated: Figures; por
 /** Table 5.1: the interest of a late return, of credit given back and of missed sales, for each tax. */
 export const interestOf = (d: { interest_late: Heads; interest_reversals: Heads; interest_missed: Heads }): Heads => Object.fromEntries(HEADS.map((h) =>
   [h, ([d.interest_late, d.interest_reversals, d.interest_missed].reduce((t, x) => t + Math.round(Number(x[h]) * 100), 0) / 100).toFixed(2)])) as unknown as Heads;
+/** The late fee in words, step by step, for a return filed after its due date. */
+export function lateFeeSteps(w: { days: number; tax: string; nil: boolean; turnover_year: string; per_day: string | null; before_limit: string | null; limit: string | null; limit_name: string; fee: string; missing: string[] }, money: (v: string) => string): string[] {
+  return [
+    w.nil ? "No tax to pay before credit: the fee of a nil return." : `Tax to pay before credit: ${money(w.tax)}. This is not a nil return, also when credit pays all of it.`,
+    ...(w.per_day !== null && w.before_limit !== null ? [`${w.days} days × ${money(w.per_day)} = ${money(w.before_limit)}`] : []),
+    ...(w.limit !== null ? [`Highest fee: ${money(w.limit)} (${w.limit_name}${w.nil || w.missing.length ? "" : `, year ${w.turnover_year}`})`] : []),
+    ...(w.per_day !== null ? [`Late fee: ${money(w.fee)}, half central and half state`] : []),
+    ...(w.missing.length ? [`Not entered in Settings yet: ${w.missing.join(", ")}`] : []),
+  ];
+}
 export interface Filed3b { outward: Figures; reverse: Figures; a3: Heads; a5: Heads; b1: Heads; b2: Heads; d1: Heads; d2: Heads; interest: Heads; late_fee: Heads; use: CreditUse }
 /** The rows of the form: [its name there, the table]. 3.1(a) and 3.1(d) also have a value. */
 export const FILED_ROWS = [["outward", "3.1a"], ["reverse", "3.1d"], ["a3", "4A3"], ["a5", "4A5"], ["b1", "4B1"], ["b2", "4B2"], ["d1", "4D1"], ["d2", "4D2"],

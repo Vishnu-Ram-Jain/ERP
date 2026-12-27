@@ -1,7 +1,7 @@
 /** The complete GSTR-3B: credit use, the form of what was filed, and the links of the Overview cards. */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { asCalculated, cardLink, cashOf, creditAndDue, type CreditUse, differing, FILED_ROWS, headsTotal, holdsUp, interestOf, type Line3b, netOf, NONE, useProblems, yearsOf } from "../src/features/gst/gstr3bRules.ts";
+import { asCalculated, cardLink, cashOf, creditAndDue, type CreditUse, differing, FILED_ROWS, headsTotal, holdsUp, interestOf, lateFeeSteps, type Line3b, netOf, NONE, useProblems, yearsOf } from "../src/features/gst/gstr3bRules.ts";
 
 const h = (igst: string, cgst: string, sgst: string) => ({ igst, cgst, sgst });
 const none: CreditUse = { igst_igst: "0", igst_cgst: "0", igst_sgst: "0", cgst_cgst: "0", cgst_igst: "0", sgst_sgst: "0", sgst_igst: "0" };
@@ -62,4 +62,15 @@ test("table 5.1 adds the interest of a late return, of credit given back and of 
   const d = { interest_late: h("0.00", "3.70", "3.70"), interest_reversals: h("0.10", "0.00", "0.20"), interest_missed: h("0.00", "2.15", "2.14") };
   assert.deepEqual(interestOf(d), h("0.10", "5.85", "6.04"));
   assert.deepEqual(interestOf({ interest_late: NONE, interest_reversals: NONE, interest_missed: NONE }), h("0.00", "0.00", "0.00"));
+});
+
+test("the late fee in words: nil only without tax to pay, and never a guessed limit", () => {
+  const rs = (v: string) => `₹${Number(v)}`;
+  const w = { days: 50, tax: "3000.00", nil: false, turnover_year: "2025-26", per_day: "50.00", before_limit: "2500.00", limit: "2000.00", limit_name: "turnover up to ₹1.5 crore", fee: "2000.00", missing: [] };
+  assert.deepEqual(lateFeeSteps(w, rs), ["Tax to pay before credit: ₹3000. This is not a nil return, also when credit pays all of it.", "50 days × ₹50 = ₹2500",
+    "Highest fee: ₹2000 (turnover up to ₹1.5 crore, year 2025-26)", "Late fee: ₹2000, half central and half state"]);
+  const nil = lateFeeSteps({ ...w, tax: "0", nil: true, days: 30, per_day: "20", before_limit: "600", limit: "500", limit_name: "a return without tax to pay", fee: "500" }, rs);
+  assert.deepEqual([nil[0], nil[2]], ["No tax to pay before credit: the fee of a nil return.", "Highest fee: ₹500 (a return without tax to pay)"]);
+  const open = lateFeeSteps({ ...w, limit: null, limit_name: "", fee: "2500.00", missing: ["the turnover group of 2025-26"] }, rs);
+  assert.deepEqual(open.slice(2), ["Late fee: ₹2500, half central and half state", "Not entered in Settings yet: the turnover group of 2025-26"]);
 });

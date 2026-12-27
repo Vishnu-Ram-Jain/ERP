@@ -19,9 +19,7 @@ from app.modules.gst.document_models import (
     CASH_LIMIT,
     INTEREST_METHOD,
     JOB_WORK,
-    LATE_FEE_CAP,
-    LATE_FEE_DAY,
-    LATE_FEE_NIL_DAY,
+    LATE_FEE_KEYS,
     LATE_INTEREST,
     METAL_INVOICE_HSN,
     MATCH_TOLERANCE,
@@ -31,12 +29,14 @@ from app.modules.gst.document_models import (
     REGISTER,
     REVERSAL_INTEREST,
     REVERSE_CHARGE,
+    TURNOVER_BAND,
     GstOption,
 )
 
 ON, OFF = "on", "off"
 _FROM_MONTH_START = (REGISTER, METAL_TWO_SUPPLY)
 _DAY = dt.timedelta(days=1)
+BANDS = {"small": "up to ₹1.5 crore", "medium": "above ₹1.5 crore, up to ₹5 crore", "large": "above ₹5 crore"}
 
 
 async def rows(session: AsyncSession) -> list[GstOption]:
@@ -48,6 +48,15 @@ async def value_on(session: AsyncSession, key: str, day: dt.date) -> str | None:
     """The option's value on ``day``; None when none applies."""
     return (await session.execute(select(GstOption.value).where(
         GstOption.option_key == key, *service.within(GstOption, day)))).scalar_one_or_none()
+
+
+async def turnover_band(session: AsyncSession, year: str, day: dt.date) -> str | None:
+    """The turnover group of the financial year ``year`` ("2526") as it was known on ``day``; None when nobody entered it. The
+    group of one year never stands in for another."""
+    v = (await session.execute(select(GstOption.value).where(
+        GstOption.option_key == TURNOVER_BAND, GstOption.valid_from <= day, GstOption.value.startswith(f"{year}@", autoescape=True))
+        .order_by(GstOption.valid_from.desc()).limit(1))).scalar_one_or_none()
+    return v and v.split("@")[1]
 
 
 async def is_on(session: AsyncSession, key: str, day: dt.date) -> bool:
@@ -124,7 +133,14 @@ async def _check(session: AsyncSession, key: str, value: str, start: dt.date) ->
         if value not in ("4a5", "4b1", "4b2"):
             _refuse("value", "Choose table 4(A)(5), 4(B)(1) or 4(B)(2), as the accountant confirmed.")
         return value
-    if key in (LATE_FEE_DAY, LATE_FEE_NIL_DAY, LATE_FEE_CAP):
+    if key == TURNOVER_BAND:
+        found = re.fullmatch(r"([0-9]{2})([0-9]{2})@(small|medium|large)", value)
+        if found is None or (int(found[1]) + 1) % 100 != int(found[2]):
+            _refuse("value", "Choose the financial year and its turnover group.")
+        if start <= dt.date(2000 + int(found[2]), 3, 31):
+            _refuse("value", f"The turnover of 20{found[1]}-{found[2]} is known only after that year has ended.")
+        return value
+    if key in LATE_FEE_KEYS:
         try:
             amount = Decimal(value)
         except InvalidOperation:

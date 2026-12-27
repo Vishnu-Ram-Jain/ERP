@@ -1,11 +1,13 @@
 """The complete GSTR-3B (GST Phase 2, section 10): worked example 13 to the paisa on real records, what keeps a return from
 being ready, the frozen copy, the balances of the portal, and GST payments with the Day Book and Profit & Loss."""
 import asyncio
+import datetime as dt
 import uuid
 
 import pytest
 
 from app.modules.gst import gstr3b
+from app.modules.gst.document_models import GstOption
 from app.modules.itc.amounts import Tax
 from tests.gst_credit import D, act, compared, confirm, content, credit_of, expense, gst_bill, line, supplier, upload
 from tests.gst_register import bill, filing_clock, option  # noqa: F401
@@ -18,7 +20,7 @@ from tests.test_itc_credit_notes import gave_back
 from tests.test_itc_register import ZERO, claimed, clock, detail, file_month, h  # noqa: F401
 from tests.test_itc_unpaid import bought, decide, note, set_option
 from tests.test_purchase_returns import _tag_pieces
-from tests.test_sales import customer, saved
+from tests.test_sales import _db, customer, saved
 from tests.test_tagging_phase3 import _stored
 
 API = "/api/gst"
@@ -346,12 +348,110 @@ async def test_a_late_return(client, h, clock):  # noqa: F811
     assert (r3["days_late"], r3["late_fee_known"]) == (5, False) and "late" in open_points(r3)
     for k, v in (("late_fee_day", "50"), ("late_fee_nil_day", "20"), ("late_fee_cap", "2000"), ("late_interest", "18")):
         await set_option(client, h, k, v, clock.today)
+    r3 = await three(client, h, p)                                                # the highest fee depends on the turnover
+    assert not r3["late_fee_known"] and "turnover group" in open_points(r3)["late"][0] and "interest rate" not in open_points(r3)["late"][0]
+    await set_option(client, h, "turnover_band", f"{turnover_year(p)}@large", clock.today)
     r3 = await three(client, h, p)
     assert table(r3, "5.1f") == ("0.00", "125.00", "125.00") and "late" not in open_points(r3)
     assert table(r3, "5.1i") == ("0.00", "3.70", "3.70")                          # 1,500 x 18% x 5 / 365
     r3 = await balance(client, h, p, "cash", cgst="500", sgst="1500")
     assert table(r3, "5.1i")[1:] == ("2.47", "0.00") and heads(r3["to_pay"]) == ("0.00", "1000.00", "0.00")
     assert (await three(client, h, p, filed_on=str(clock.month(1).replace(day=20))))["days_late"] == 0
+
+
+def turnover_year(p: str) -> str:
+    """The financial year before the one of month ``p``, as the turnover group keeps it: "2526"."""
+    y = int(p[2:4]) - (0 if p[5:] >= "04" else 1)
+    return f"{y - 1:02d}{y:02d}"
+
+
+def fee(b3) -> tuple:
+    w = b3["late_fee_work"]
+    assert sum(map(D, table(b3, "5.1f"))) == D(w["fee"]) and b3["late_fee_known"] == (not w["missing"])
+    return w["nil"], w["band"], w["limit"] and int(D(w["limit"])), int(D(w["fee"]))
+
+
+@pytest.mark.parametrize("band,days,want", [
+    ("small", 40, 2000), ("small", 41, 2000), ("small", 39, 1950), ("medium", 100, 5000), ("medium", 101, 5000), ("large", 199, 9950), ("large", 201, 10000)])
+async def test_the_highest_late_fee_follows_the_turnover_of_the_year_before(client, h, clock, band, days, want):  # noqa: F811
+    async def work(session):
+        for k, v in {**FEES, "turnover_band": f"{turnover_year(p)}@{band}"}.items():
+            session.add(GstOption(option_key=k, value=v, valid_from=day, reason="Test"))
+        await session.flush()
+        out = await gstr3b.late_fee(session, p, days, D("0.01"), day)
+        nil = await gstr3b.late_fee(session, p, days, D(0), day)
+        await session.rollback()
+        return out, nil
+    p, day = clock.period(0), clock.today
+    out, nil = await _db(work)
+    assert (out.band, out.fee, out.before_limit, out.missing) == (band, want, 50 * days, []) and out.limit == {"small": 2000, "medium": 5000, "large": 10000}[band]
+    assert (nil.nil, nil.fee, nil.missing) == (True, min(20 * days, 500), [])                    # whatever the turnover
+
+
+FEES = {"late_interest": "18", "late_fee_day": "50", "late_fee_nil_day": "20", "late_fee_cap": "10000", "late_fee_cap_nil": "500", "late_fee_cap_small": "2000", "late_fee_cap_medium": "5000"}
+
+
+async def test_the_turnover_group_is_never_guessed_and_counts_only_for_its_own_year(client, h, clock):  # noqa: F811
+    p, y = clock.period(0), turnover_year(clock.period(0))
+    await sold(client, h, "100000")
+    clock.go(3, 10)                                                               # about 50 days late: 2,550 or so
+    await file(client, h, p, reason=WHY)
+    days = (clock.today - clock.month(1).replace(day=20)).days
+    for k in ("late_fee_day", "late_fee_nil_day", "late_interest"):
+        await set_option(client, h, k, FEES[k], clock.today)
+    r3 = await three(client, h, p)
+    assert fee(r3) == (False, "", None, 50 * days) and not r3["late_fee_known"]
+    # A highest fee saved before the groups existed still limits the fee, and never passes for the answer.
+    await set_option(client, h, "late_fee_cap", "2500", clock.today)
+    r3 = await three(client, h, p)
+    assert fee(r3) == (False, "", 2500, 2500) and r3["late_fee_work"]["missing"] == [f"the turnover group of 20{y[:2]}-{y[2:]}"] and "late" in open_points(r3)
+    older = f"{int(y[:2]) - 1:02d}{y[:2]}"
+    await set_option(client, h, "turnover_band", f"{older}@small", clock.today)
+    assert (await three(client, h, p))["late_fee_work"]["band"] == ""                             # another year
+    clock.go(3, 11)
+    await set_option(client, h, "turnover_band", f"{y}@small", clock.today)
+    r3 = await three(client, h, p)                                                # the group is known, its highest fee is not
+    assert fee(r3)[1:] == ("small", 2500, 2500) and r3["late_fee_work"]["missing"] == ["the highest fee for turnover up to ₹1.5 crore"]
+    await set_option(client, h, "late_fee_cap_small", "2000", clock.today)
+    r3 = await three(client, h, p)
+    assert fee(r3) == (False, "small", 2000, 2000) and "late" not in open_points(r3) and table(r3, "5.1f") == ("0.00", "1000.00", "1000.00")
+    assert (await three(client, h, p, filed_on="%s" % clock.month(3).replace(day=10)))["late_fee_work"]["band"] == ""     # entered a day later
+    # Every value keeps its dates; a later group of another year hides nothing.
+    clock.go(3, 12)
+    await set_option(client, h, "turnover_band", f"{older}@large", clock.today)
+    assert fee(await three(client, h, p))[1] == "small"
+    kept = [x for x in (await client.get(f"{API}/options", headers=h)).json() if x["option_key"] == "turnover_band"]
+    assert [(x["value"], x["valid_to"] is None) for x in kept] == [(f"{older}@large", True), (f"{y}@small", False), (f"{older}@small", False)]
+    # Recorded: later settings change nothing in the copy.
+    await file(client, h, p, "GSTR3B")
+    done = await three(client, h, p)
+    clock.go(3, 13)
+    await set_option(client, h, "late_fee_cap_small", "1", clock.today)
+    await set_option(client, h, "turnover_band", f"{y}@large", clock.today)
+    assert await three(client, h, p) == done and fee(done) == (False, "small", 2000, 2000)
+    # Never a year that has not ended, or an unknown group.
+    running = f"{y[2:]}{int(y[2:]) + 1:02d}"
+    for value in (f"{running}@small", f"{y}@tiny", f"{y[:2]}{y[:2]}@small", "small", "off"):
+        await set_option(client, h, "turnover_band", value, clock.month(3).replace(day=20), status=422)
+    sheets = {t["name"]: t for t in (await client.get(f"{API}/months/{p}/pack", headers=h)).json()["sheets"]}
+    assert D(sheets["Late fee"]["rows"][-1][1]) == 2000
+
+
+async def test_a_return_that_credit_pays_in_full_is_not_a_nil_return(client, h, clock):  # noqa: F811
+    await claimed(client, h, clock, "NIL-1", "100000")                            # 18,000 of credit in month 0
+    await sold(client, h, "100000")                                               # 3,000 of GST
+    clock.go(3, 10)
+    p = clock.period(0)
+    await file(client, h, p, reason=WHY)
+    for k, v in {**FEES, "turnover_band": f"{turnover_year(p)}@small"}.items():
+        await set_option(client, h, k, v, clock.today)
+    r3 = await three(client, h, p)
+    assert heads(r3["cash"]) == ("0.00",) * 3 and D(r3["late_fee_work"]["tax"]) == 3000 and fee(r3) == (False, "small", 2000, 2000)
+    await file(client, h, p, "GSTR3B")
+    await file(client, h, clock.period(1), reason=WHY)
+    r3 = await three(client, h, clock.period(1))                                  # no sale at all: nil, although credit is left
+    days = (clock.today - clock.month(2).replace(day=20)).days
+    assert r3["days_late"] == days and D(r3["late_fee_work"]["tax"]) == 0 and fee(r3) == (True, "", 500, min(20 * days, 500))
 
 
 # ------------------------------------------------------------------ balances and payments
@@ -509,7 +609,6 @@ async def missed(client, h, clock, price, sold=20) -> dict:  # noqa: F811
     (("150", "150", "0"), "2027-05-21", 1, "0.15"), (("0", "0", "300"), "2027-06-18", 29, "4.29"), (("150", "150", "0"), "2027-05-05", 0, "0.00")])
 async def test_the_interest_of_a_missed_sale_counts_from_the_day_after_the_due_date(tax, paid, days, want):
     """The approved example: ₹300 GST of an April sale was due on 20 May and is paid on 18 June."""
-    import datetime as dt
     due, n, got = gstr3b.missed_interest(Tax(*map(D, tax)), "2027-04", dt.date.fromisoformat(paid), D("18"))
     assert (str(due), n, got.total) == ("2027-05-20", days, D(want)) and min(got) >= 0
 
@@ -553,6 +652,33 @@ async def test_a_late_return_with_a_missed_sale_charges_no_day_twice(client, h, 
     n = (clock.today - clock.month(1).replace(day=20)).days
     assert r3["days_late"] == 5 and heads(r3["interest_late"]) == ("0.00", "3.70", "3.70")       # 1,500 x 18% x 5 / 365, own sales only
     assert sum(map(D, heads(r3["interest_missed"]))) == (D(1500 * 18 * n) / 36500).quantize(D("0.01"))
+
+
+async def test_the_interest_of_a_missed_sale_ends_when_the_tax_is_paid_not_when_the_return_is_filed(client, h, clock):  # noqa: F811
+    """The day of payment is entered by itself. Between it and the filing neither kind of interest is charged on that tax."""
+    await file_month(client, h, clock, 0)
+    p, due0 = clock.period(1), clock.month(1).replace(day=20)
+    await sold(client, h, "100000")
+    await missed(client, h, clock, "50000")                                       # 1,500
+    clock.go(2, 25)
+    await set_option(client, h, "late_interest", "18", clock.today)
+    await file(client, h, p, reason=WHY)
+    filed, paid = clock.today, clock.month(2).replace(day=10)
+    late = await three(client, h, p, filed_on=str(filed))
+    r3 = await three(client, h, p, filed_on=str(filed), tax_paid_on=str(paid))
+    (x,) = r3["missed_sales"]
+    assert (x["paid_on"], x["days"], late["missed_sales"][0]["paid_on"], late["tax_paid_on"]) == (str(paid), (paid - due0).days, str(filed), None)
+    assert sum(map(D, heads(x["interest"]))) == (D(1500 * 18 * x["days"]) / 36500).quantize(D("0.01"))
+    assert (r3["days_late"], r3["interest_late"], r3["late_fee"]) == (5, late["interest_late"], late["late_fee"])      # still from the filing day
+    for bad in (filed + dt.timedelta(days=1), clock.month(0).replace(day=28)):
+        r = await client.get(f"{API}/months/{p}/gstr3b", headers=h, params={"filed_on": str(filed), "tax_paid_on": str(bad)})
+        assert r.status_code == 422 and "tax_paid_on" in r.json()["details"]["field_errors"]
+    refused = await file(client, h, p, "GSTR3B", tax_paid_on=None, status=422)
+    assert "tax_paid_on" in refused["details"]["field_errors"]
+    await file(client, h, p, "GSTR3B", tables=tables_of(r3), tax_paid_on=str(paid))
+    done = await three(client, h, p)
+    assert (done["filed_on"], done["tax_paid_on"], done["missed_sales"]) == (str(filed), str(paid), r3["missed_sales"])
+    assert done["interest_missed"] == r3["interest_missed"] and await three(client, h, p, tax_paid_on=str(filed)) == done
 
 
 async def test_a_cancelled_missed_sale_or_a_later_correction_of_it_owes_nothing(client, h, clock):  # noqa: F811

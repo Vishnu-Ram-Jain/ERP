@@ -58,14 +58,15 @@ def of(x) -> dict:
 
 async def file(client, h, period, form="GSTR1", portal=None, day=None, status=201, **kw):
     """Record a filing; without ``portal`` the portal shows exactly the ERP's figures."""
+    from app.common.dates import business_today
     m = await month(client, h, period)
     if portal is None:
         portal = of((await paper(client, h, period))["total"])
     if form == "GSTR3B":                       # the other tables as the ERP shows them; the test says what differs
         r = await client.get(f"/api/gst/months/{period}/gstr3b", headers=h, params={"filed_on": str(day)} if day else {})
         assert r.status_code == 200, r.text
-        kw = {"tables": tables_of(r.json(), portal), "reason": "Filed on the portal by the accountant", **kw}
-    from app.common.dates import business_today
+        paid = {"tax_paid_on": str(day or business_today())} if r.json()["missed_sales"] else {}
+        kw = {"tables": tables_of(r.json(), portal), "reason": "Filed on the portal by the accountant", **paid, **kw}
     r = await client.post(f"/api/gst/months/{period}/filings", headers=h, json={
         "form": form, "arn": f"AA36{abs(hash((period, form))) % 10**10:010d}", "filed_on": str(day or business_today()),
         "portal": portal, "version": m["version"], **kw})
@@ -693,7 +694,7 @@ async def test_reading_does_not_allow_exporting(client, h, clock):
 
 async def test_an_answer_of_the_accountant_is_kept_with_its_history(client, h, clock):
     rows = (await client.get("/api/gst/points", headers=h)).json()
-    assert [r["no"] for r in rows] == list(range(1, 27))
+    assert [r["no"] for r in rows] == list(range(1, 28))
     body = {"note": "Revision before filing is accepted", "given_by": "The accountant", "given_on": str(clock.today), "reference": "Letter 9"}
     r = await client.post("/api/gst/points/1", headers=h, json={**body, "given_on": str(clock.month(2))})
     assert r.status_code == 422

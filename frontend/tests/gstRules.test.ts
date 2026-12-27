@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { gstinCheckCharacter, gstinProblem, gstinState } from "../src/core/gstin.ts";
-import { optionText, period, pct, purposeLabel, silverCodeOptions } from "../src/features/gst/gstRules.ts";
+import { endedYears, optionText, period, pct, purposeLabel, silverCodeOptions } from "../src/features/gst/gstRules.ts";
 import {
   keptTaxRates, lineHsnCodes, matchingSgst, purchaseTaxOptions, taxAppliesOn, taxRowProblems, type SavedTax, type TaxRow,
 } from "../src/features/purchases/purchaseRules.ts";
@@ -81,4 +81,11 @@ test("silver to a dealer: the two codes with their descriptions", () => {
   assert.deepEqual(silverCodeOptions([{ code: "7106", description: "Silver bars" }, { code: "7112", description: "" }]),
     [{ value: "7106", label: "7106 – Silver bars" }, { value: "7112", label: "7112" }]);
   assert.deepEqual(silverCodeOptions(undefined), []);
+});
+
+test("the turnover group of a year: only years that have ended can be chosen", () => {
+  assert.deepEqual(endedYears("2027-04-01", 2), [{ value: "2627", label: "2026-27" }, { value: "2526", label: "2025-26" }]);
+  assert.deepEqual(endedYears("2027-03-31", 1), [{ value: "2526", label: "2025-26" }]);
+  assert.equal(optionText("turnover_band", "2627@medium"), "2026-27: above ₹1.5 crore, up to ₹5 crore");
+  assert.deepEqual([optionText("late_fee_cap_small", "2000"), optionText("late_fee_cap", "10000"), optionText("late_fee_day", "50")], ["₹2,000", "₹10,000", "₹50 a day"]);
 });

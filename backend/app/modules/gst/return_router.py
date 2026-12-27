@@ -129,6 +129,7 @@ class FilingIn(_In):
     form: Literal["GSTR1", "GSTR1A", "GSTR3B"]
     arn: str = Field(min_length=10, max_length=20, pattern="^[A-Za-z0-9]+$")
     filed_on: dt.date
+    tax_paid_on: dt.date | None = None         # GSTR-3B with a missed sale: the day its tax was really paid
     portal: PortalTotals                       # as the portal shows them; GSTR-1A: the change it made
     tables: TablesIn | None = None             # GSTR-3B only, and always with it
     left_out: list[LeftOut] = Field(default_factory=list, max_length=500)
@@ -225,11 +226,12 @@ async def month_gstr1(period: Period, session: AsyncSession = Depends(get_sessio
 
 
 @router.get("/months/{period}/gstr3b", response_model=gstr3b.Return3b)
-async def month_gstr3b(period: Period, filed_on: dt.date | None = None, session: AsyncSession = Depends(get_session),
+async def month_gstr3b(period: Period, filed_on: dt.date | None = None, tax_paid_on: dt.date | None = None,
+                       session: AsyncSession = Depends(get_session),
                        _: User = Depends(READ)):
-    """``filed_on``: work out interest and late fee for a filing on that day."""
+    """``filed_on``: work out interest and late fee for a filing on that day; ``tax_paid_on``: the tax was paid on that day."""
     await months.check_month(session, period)
-    return await gstr3b.work(session, period, filed_on)
+    return await gstr3b.work(session, period, filed_on, tax_paid_on)
 
 
 @router.post("/months/{period}/balances", response_model=gstr3b.Return3b, status_code=201)
@@ -278,7 +280,7 @@ async def reopen_month(period: Period, body: ReopenIn, session: AsyncSession = D
 
 @router.post("/months/{period}/filings", response_model=months.MonthDetail, status_code=201)
 async def record_filing(period: Period, body: FilingIn, session: AsyncSession = Depends(get_session), user: User = Depends(CLOSE)):
-    await months.record_filing(session, period, form=body.form, arn=body.arn, filed_on=body.filed_on, portal=body.portal.figures(),
+    await months.record_filing(session, period, form=body.form, arn=body.arn, filed_on=body.filed_on, tax_paid_on=body.tax_paid_on, portal=body.portal.figures(),
                                left_out={x.document_id: x.reason for x in body.left_out}, reason=body.reason, version=body.version,
                                actor=user.id, filed=body.tables.filed(body.portal.figures()) if body.tables else None,
                                seen_net=Tax(**body.tables.seen_net.model_dump()) if body.tables else None)

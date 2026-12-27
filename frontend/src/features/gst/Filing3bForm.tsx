@@ -23,7 +23,9 @@ export function Filing3bForm({ month, onClose }: { month: MonthRow; onClose: () 
   const record = useRecordFiling();
   const [form] = Form.useForm();
   const [day, setDay] = useState<Dayjs | null>(null);
-  const { data, error } = useGstr3b(month.period, day?.format("YYYY-MM-DD"));
+  const [paid, setPaid] = useState<Dayjs | null>(null);
+  const { data, error } = useGstr3b(month.period, day?.format("YYYY-MM-DD"), day && paid && !paid.isAfter(day, "day") ? paid.format("YYYY-MM-DD") : undefined);
+  const missed = (data?.missed_sales.length ?? 0) > 0;
   const filed = filedOf(Form.useWatch("filed", form));
   const opening = data?.ledgers.find((x) => x.ledger === "credit");
   const own = data ? asCalculated(data.lines, data.use) : null;
@@ -39,7 +41,7 @@ export function Filing3bForm({ month, onClose }: { month: MonthRow; onClose: () 
     if (!f || !data || !own) return;
     const { outward, ...tables } = f;
     try {
-      await record.mutateAsync({ period: month.period, body: { form: "GSTR3B", arn: v.arn.trim(), filed_on: v.filed_on.format("YYYY-MM-DD"), portal: outward, version: month.version, reason: v.reason ?? "",
+      await record.mutateAsync({ period: month.period, body: { form: "GSTR3B", arn: v.arn.trim(), filed_on: v.filed_on.format("YYYY-MM-DD"), ...(missed ? { tax_paid_on: v.tax_paid_on.format("YYYY-MM-DD") } : {}), portal: outward, version: month.version, reason: v.reason ?? "",
         tables: { ...tables, seen_net: netOf(own) } } });
       message.success(`GSTR-3B of ${monthName(month.period)} recorded`);
       onClose();
@@ -53,6 +55,9 @@ export function Filing3bForm({ month, onClose }: { month: MonthRow; onClose: () 
         <Space wrap align="start">
           <Form.Item name="arn" label="ARN" rules={[{ required: true, message: "Enter the ARN" }, { validator: (_r, v) => { const e = v && arnProblem(v); return e ? Promise.reject(new Error(e)) : Promise.resolve(); } }]}><Input maxLength={20} style={{ width: 220 }} /></Form.Item>
           <Form.Item name="filed_on" label="Filed on" rules={[{ required: true, message: "Choose the day" }]}><DatePicker format="DD-MM-YYYY" onChange={setDay} disabledDate={(d) => d.isAfter(dayjs(), "day") || d.format("YYYY-MM") <= month.period} /></Form.Item>
+          {missed && <Form.Item name="tax_paid_on" label="Tax paid on" dependencies={["filed_on"]} extra="This return holds a missed sale: its interest ends on this day. It is the day the tax was taken from the cash or credit ledger, not the day of the challan." style={{ maxWidth: 360 }}
+            rules={[{ required: true, message: "Choose the day" }, { validator: (_r, v?: Dayjs) => (v && day && v.isAfter(day, "day") ? Promise.reject(new Error("Not after the day of filing")) : Promise.resolve()) }]}>
+            <DatePicker format="DD-MM-YYYY" onChange={setPaid} disabledDate={(d) => d.isAfter(day ?? dayjs(), "day") || d.format("YYYY-MM") < month.period} /></Form.Item>}
         </Space>
         <div style={{ marginBottom: 8 }}><Checkbox checked={Boolean(filed) && !differs.length} onChange={(e) => (e.target.checked ? form.setFieldsValue({ filed: own }) : form.resetFields(["filed"]))}>I compared every table: the filed return shows the ERP's figures</Checkbox></div>
         <Table<(typeof FILED_ROWS)[number]> size="small" rowKey={(r) => r[0]} pagination={false} dataSource={[...FILED_ROWS]} scroll={{ x: true }} columns={[

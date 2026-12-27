@@ -8,8 +8,8 @@ import pytest
 
 from app.core.database import engine
 from tests.migration_db import alembic, alembic_run
-from tests.test_gst_documents_migration import (CREDIT_RECORDS, PORTAL, REFUSED_DOWNGRADES, RETURNS, parents,
-                                                returns_with_notes)
+from tests.test_gst_documents_migration import (CREDIT_RECORDS, LATE_FEE, PORTAL, REFUSED_DOWNGRADES, RETURNS,
+                                                late_fee_settings_up_down_and_up, parents, returns_with_notes)
 from tests.test_gst_migration import BEFORE, CATEGORIES, KEPT, THIS, fill, only_one_current_registration
 
 pytestmark = pytest.mark.skipif(engine.dialect.name != "postgresql", reason="needs PostgreSQL: set TEST_POSTGRES_URL")
@@ -194,7 +194,19 @@ def test_a_phase_2_record_refuses_its_downgrade(shop, revision, before, table, s
     assert r.returncode != 0 and "nothing was changed" in r.stderr and text in r.stderr, r.stderr[-1500:]
     assert f"before revision {revision}" in r.stderr                                        # this migration refused, not another
     assert contents() == records and structure() == shape
-    assert run("SELECT version_num FROM alembic_version") == [(PORTAL,)]
+    assert run("SELECT version_num FROM alembic_version") == [(LATE_FEE,)]
+
+
+def test_the_late_fee_settings_up_down_and_up(shop):
+    import asyncpg
+
+    alembic(shop, "upgrade", PORTAL)
+    kept = []
+
+    def same() -> bool:
+        kept.append((contents(), structure()))
+        return kept[0] == kept[-1]
+    late_fee_settings_up_down_and_up(run, lambda *a: alembic(shop, *a), asyncpg.IntegrityConstraintViolationError, same)
 
 
 def test_phase_2_steps_back_alone_and_keeps_every_phase_1b_record(shop):
