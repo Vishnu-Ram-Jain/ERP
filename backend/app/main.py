@@ -52,6 +52,7 @@ from app.modules.whatsapp import worker as whatsapp_worker
 from app.modules.whatsapp.router import router as whatsapp_router
 from app.modules.schemes.router import router as schemes_router
 from app.modules.dashboard.router import router as dashboard_router
+from app.modules.analytics.router import router as analytics_router
 from app.modules.taxes.router import router as taxes_router
 from app.rbac.router import router as rbac_router
 
@@ -128,3 +129,4 @@ app.include_router(coupons_router, prefix=settings.api_prefix)
 app.include_router(whatsapp_router, prefix=settings.api_prefix)
 app.include_router(schemes_router, prefix=settings.api_prefix)
 app.include_router(dashboard_router, prefix=settings.api_prefix)
+app.include_router(analytics_router, prefix=settings.api_prefix)

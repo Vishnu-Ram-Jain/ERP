@@ -1,7 +1,8 @@
 # Business Analytics and Forecasting (ERP-DEV-098)
 
-Owner approval 2026-12-27: the final plan (owner's decisions 1–4 below). **Status: Phase 0, specification only; nothing is
-implemented.** Each later phase needs its own pull request and the owner's approval.
+Owner approval 2026-12-27: the final plan (owner's decisions 1–4 below). **Status: Phase 1 (Business Trends: sales
+and money) implemented on `feature/data-analysis` (2026-12-27), not yet merged; Phases 2–6 not started.** Each phase needs
+its own pull request and the owner's approval.
 
 This document is the specification for the code. When the code and this document disagree, the code wins and this document
 is corrected in the same pull request (CLAUDE.md §1).
@@ -37,6 +38,7 @@ Dashboard tabs, in order: **Summary** (opens first, unchanged) · **Business Tre
     - customers;
     - silver rate.
   - **Shown to** users with any of `sale:read`, `purchase:read`, `inventory:read`. Each section has its own permission (§3.2), and sections a user may not read come back empty.
+  - **Phase 1 as built:** the tab is listed for `sale:read` only, because its only sections so far are sales and money (the endpoint already accepts any of the three permissions; Phase 2 widens the tab). The sixth KPI card is Discounts given (S5) until Phase 3 adds gross profit; Going well / Needs attention, stock, bought/sold, customers and silver rate follow in their phases.
 - **Forecast & Suggestions**
   - **Sections, top to bottom:** a banner stating the basis (dates, number of bills); estimate cards, or "waiting" cards that give the date they become available; the weekly chart; the stock outlook; suggestions; what is still waiting.
   - **No period picker.** It works "as of yesterday", from complete days only.
@@ -63,19 +65,19 @@ The "Taken from" column names the existing function whose value is passed throug
 
 | # | Metric | Definition | Taken from | Must equal | Permission |
 |---|---|---|---|---|---|
-| S1 | Net sales | Σ `taxable_value` over B(p) (before GST; dealer bills included) | `profit_loss().net_sales` | P&L Net sales; Sales Report taxable | `sale:read` |
+| S1 | Net sales | Σ `taxable_value` over B(p) (before GST; dealer bills included) | `sales_report().revenue.taxable` | P&L Net sales; Sales Report taxable | `sale:read` |
 | S2 | Bills | count of B(p) | `sales_report().revenue.bills` | Sales Report; Summary Bills | `sale:read` |
 | S3 | Average bill | Σ `taxable_value` ÷ count over B(p) with `party_type` = customer | `sales_report()` with that filter | Sales Report, Party = Customer | `sale:read` |
 | S4 | Items, weight sold | count, Σ `net_wt` of active items of B(p) | `sales_report()` pieces; `series` | Sales Report; Summary Items sold | `sale:read` |
-| S5 | Discounts | Σ (`line_discount` + `bill_discount`) over B(p); share = ÷ Σ `subtotal`. Coupons come off before GST (COUPON_MODULE rule 2); a Phase 1 test confirms they are in this sum | `profit_loss().discount`, `.gross_sales` | P&L Discount | `sale:read` |
+| S5 | Discounts | Σ (`line_discount` + `bill_discount`) over B(p); share = ÷ Σ `subtotal`. Coupons come off before GST (COUPON_MODULE rule 2); a Phase 1 test confirms they are in this sum | `sales_report().revenue.discount`, `.subtotal` | P&L Discount and Gross sales; Sales Report | `sale:read` |
 | S6 | Sales each day | Σ `taxable_value` per `bill_date` | `sales_report(group=day)` | Sales Report rows | `sale:read` |
 | S7 | Sales by category | Σ `line_value` of active items by `category_name`. Repair Services = Σ `repair_charge`. A line "Bill discounts and adjustments" = S1 − (categories + repairs), so the total equals S1 | Sales Report grouping | Sales Report by category; total = S1 | `sale:read` |
 | S8 | Category change | (S7 now − S7 previous) ÷ S7 previous × 100, under the comparison rule (§3.4) with ≥ 10 pieces in both periods | from S7 | S7 of both periods | `sale:read` |
 | S9 | Best sellers | Top 10 at the agreed product level (§8) by pieces, then by value | `series` | Sold Items | `sale:read` |
 | S10 | Slow sellers | ≥ 5 pieces in stock and ≤ 1 sold in the last 90 days | `series` + stock | Inventory list | `inventory:read` + `sale:read` |
 | S11 | Sales by weekday | Average daily Σ `taxable_value` per weekday over complete weeks | `series` | daily rows | `sale:read` |
-| M1 | Money collected, by mode | Summary's net received for p (received − refunded, including dealer-bill money and order advances), and Payments by mode | `dashboard.service.get_summary()` | Summary; Day Book | `sale:read` |
-| M2 | To collect | Customer ledger receivable now; bills older than 30 days counted. Current position only, so it has no "up / down" | `customer_outstanding()` | Customer Outstanding | `sale:read` |
+| M1 | Money collected, by mode | Summary's net received for p (received − refunded, including dealer-bill money and order advances), and Payments by mode | `sales_report().extra.net_received`, `.collections` (the Summary's own figures) | Summary; Day Book | `sale:read` |
+| M2 | To collect | Customer ledger receivable now, and the overdue amount and bills exactly as Customer Outstanding shows them (past their due date). Current position only, so it has no "up / down" | `customer_outstanding()` | Customer Outstanding | `sale:read` |
 | M3 | Exchange share | Σ (`bill_total` − `net_payable`) ÷ Σ `bill_total` | `sales_report().revenue` | Sales Report | `sale:read` |
 | P1 | Purchases | Posted purchases by `transaction_date`: count, Σ `gross_value` (`calc_version` 2 only; older ones counted, not valued), Σ `gross_wt`, Σ `pure_wt` | `get_summary().purchases` | Summary Purchases; Purchase Report | `purchase:read` |
 | P2 | Purchases by dealer | P1 per dealer; share of Σ `gross_value` | `series`, P1's filter | Purchase Report by dealer | `purchase:read` + `dealer:read` |
@@ -111,7 +113,12 @@ The "Taken from" column names the existing function whose value is passed throug
 
 ### 3.4 Comparison rule
 
-1. The previous period has the same number of days and ends the day before the current period starts ("Last Month": the whole month before).
+1. The previous period is calendar-aligned (owner 2026-12-27; the period buttons send it as `basis`):
+   - **Week** (This Week, Last Week): the same weekdays of the week before (Mon–Wed → Mon–Wed).
+   - **Month** (This Month, Last Month): the same dates of the month before (1–27 Dec → 1–27 Nov). A shorter month before stops at its last day (1–29, 1–30 or 1–31 Mar → 1–28 Feb; 1–29 Feb in a leap year). A complete month is compared with the complete month before (all of April → all of March), so This Month on its last day equals Last Month the next day.
+   - **FY** (This FY): the same dates of the year before (1 Apr–27 Dec 2027 → 1 Apr–27 Dec 2026). The last day of February maps to the last day of February (28 Feb 2029 → 29 Feb 2028; 29 Feb 2028 → 28 Feb 2027).
+   - **Custom**: the same number of days, ending the day before the period starts.
+   - The two periods can differ in length by a few days (month and FY edge cases); the figures are period totals, and the compared dates are always named on screen.
 2. A comparison is shown only if the whole previous period lies on or after D0. If not: "No comparison yet: Silvix records start on D0".
 3. Both periods need ≥ 20 bills (KPI cards) or ≥ 10 pieces (a category). If not: "Too few sales to compare".
 4. Change = (current − previous) ÷ previous × 100, 2 dp. A change within ±5% reads "about the same". Percentage points are used for margins and shares.
@@ -233,15 +240,19 @@ It is shown only to users who may see all of its evidence.
 - `router.py`
 
 The router is registered with one line in `app/main.py`. The endpoints are read-only:
-- `GET /api/analytics/coverage`
-- `/trends?date_from&date_to`
+- `GET /api/analytics/trends?date_from&date_to[&basis=week|month|fy|custom][&refresh=true]` (Phase 1; a `basis` whose shape the period does not have is a 422): the coverage (D0, days, complete weeks, early),
+  the comparison period and state, and the sales section (null without `sale:read`). Coverage is part of this response; a
+  separate `/coverage` is added only if the Forecast tab needs it.
 - `/forecast`
 - `/insights?date_from&date_to`
 
 **Frontend: `features/analytics/`**
 - `TrendsTab.tsx`, `ForecastTab.tsx`, `api.ts`.
 - `analyticsRules.ts`: labels and formatting only, no money arithmetic; unit-tested.
-- `components/charts/`: `LineChart` and `BarList`, plus `KpiCard`, `InsightCard`, `WaitingCard`.
+- `components/charts/`: `LineChart` and `BarList` (Phase 1), plus `InsightCard`, `WaitingCard` later. The KPI card is local to `TrendsTab.tsx` until a second tab needs it.
+- Phase 1 tests: `backend/tests/test_analytics_trends.py` (rules with worked examples; reconciliation with Sales Report,
+  P&L and Customer Outstanding; bills, cancellation and coupon deltas; cache, permissions, period checks) and
+  `frontend/tests/analyticsRules.test.ts`.
 
 ### 6.1 Reconciliation with the GST work
 
