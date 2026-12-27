@@ -8,6 +8,7 @@ import datetime as dt
 import itertools
 from decimal import Decimal
 
+import pytest
 import pytest_asyncio
 from sqlalchemy import delete, update
 
@@ -93,15 +94,36 @@ async def clock(client, admin_token, monkeypatch):
 
 
 # ``test_receipt_numbers`` expects to be the only one posting in 2041 to 2048 (a receipt number shows two digits of the year).
-_years = (n for n in itertools.count(1) if (business_today().year + n) % 100 not in range(39, 50))
+_years = (n for n in itertools.count(2) if (business_today().year + n) % 100 not in range(39, 50))
+_early_years = iter([1])
+
+
+@pytest.fixture
+def this_century():
+    """For a test whose screen takes only years of 20xx: ``filing_clock`` then gives it a year kept free for it."""
+
+
+def _later_centuries(monkeypatch) -> None:
+    """The GSTR-2B reader rightly refuses a month outside 20xx, but one run has more filing tests than years are left before
+    2100. Only the century of a test's later year is read here; everything else is the reader's own check."""
+    from app.modules.itc import gstr2b_file
+    read = gstr2b_file._month
+
+    def month(v: str, where: str) -> str:
+        if v[2:4] not in ("21", "22"):
+            return read(v, where)
+        return v[2:4] + read(f"{v[:2]}20{v[4:]}", where)[2:]
+    monkeypatch.setattr(gstr2b_file, "_month", month)
 
 
 @pytest_asyncio.fixture
-async def filing_clock(client, admin_token, monkeypatch):
+async def filing_clock(client, admin_token, monkeypatch, request):
     """Like ``clock``, in a financial year no other test uses."""
     await clean()
     await _enter(client, _h(admin_token))
-    c = Clock(monkeypatch, next(_years))
+    c = Clock(monkeypatch, next(_early_years if "this_century" in request.fixturenames else _years))
+    if c.first.year >= 2099:
+        _later_centuries(monkeypatch)
     await option("register", "on", c.first)
     yield c
     await clean()
