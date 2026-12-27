@@ -157,7 +157,7 @@ and Remove Payment. Below it: Net Payable, Total Paid, Remaining (or **Overpaid*
   Round Off − TDS for every Txn Adjust Type (`pricing.invoice_total`, `silver.set_net_payable`; mirror `invoiceTotal`,
   `netAfterSilver`). So without silver the **whole** invoice is paid in money. `silver: [{gross_wt, purity_pct}]` is sent to
   post and amend (amend: omitted = keep, `[]` = take off); `POST /purchases/silver-preview` shows the Metal Invoice first.
-  `silver_hsn` (7106 or 7112) is its code; omitted = the saved code, else the setting.
+  `silver_hsn` (7106 or 7112) is its code; omitted = the saved code, else 7106.
   A draft does not store it. Its value is grams × the ERP's 99.9 rate of the purchase date, kept by later corrections.
   The dealer and Business Model cannot change while silver is on the purchase. Rules: [GST_MODULE.md §6.2](GST_MODULE.md).
 
@@ -171,7 +171,7 @@ Each line has a **Transaction Type**:
 | **Piece** | Pcs\*, Piece Rate (PR Units fixed "Piece") | every weight, purity, wastage, touch, MC, Misc and Rate/Grm input |
 | **Legacy** (`NULL`, only on lines saved before Transaction Type existed) | the original combined inputs, including PR Units Piece/gm | — (choose Piece or gm to convert the line) |
 
-Always available: HSN (filtered by the header Product Type), Category\*, Subcategory\* (must belong to the Category),
+Always available: Category\*, Subcategory\* (must belong to the Category),
 Section\*, Pcs\*, Remark. Wastage/Wst Type are disabled when Calc Type = "Touch in %". Touch% is disabled when Calc Type = "Wastage".
 After a piece is tagged from a line, its Category, Subcategory and Transaction Type are locked (Purity can be corrected, §9.1), Pcs cannot go below
 the tagged quantity, and Gross Wt cannot go below the tagged gross weight. **There is no Stone Cost input**: the column holds
@@ -290,7 +290,7 @@ Off and TDS are allowed.
 - **Posted before Phase 1A**: "GST split not available". Its amendment clears the tax and must choose it again
   (`tax_selected`); a historical purchase confirms the shown tax instead. Nothing is filled in or inferred.
 - **Incomplete dealer**: "Credit pending" is shown and the purchase is saved.
-- **HSN**: choosing a category suggests its code; a line may use the Product Type's codes or its category's own.
+- **HSN**: shown, not chosen: the code of the category (`lifecycle.follow_category_codes`; owner 2026-12-27). A posted line keeps its code until its category changes.
 - Tax is calculated **once**, at purchase level. Tax is never converted to weight. Under *Charges As Wt* it stays money.
 - **Reverse charge** (GST Phase 1B, off by default in Settings → GST): the purchase is ticked by the user, its tax is not owed to
   the dealer, and posting it issues a **Self-Invoice**.
@@ -399,7 +399,7 @@ until those returns are (`purchase_returns.service.guard_purchase_amendment` / `
 **Posting** (`posted_state_problems` + `settlement_problems` + tax rules), also re-checked on every amendment (R6):
 - Dealer, Product Type, Purchase Invoice No, Transaction Date and Credit Date are required, plus at least one line.
 - Per line: Pcs > 0; Piece → Piece Rate > 0; gm/legacy → Gross Wt > 0 and Purity > 0; Net ≤ Gross; Purity ≤ 100;
-  supported Calc Type / Wst Type / MC Units / PR Units; HSN must belong to the Product Type; Category, Subcategory (belonging
+  supported Calc Type / Wst Type / MC Units / PR Units; the Category must have an HSN code; Category, Subcategory (belonging
   to the Category) and Section required, except a missing locked field of a tagged line (§4).
 - Rate/Grm (§4.2): every gm line > 0 and one Rate/Grm for all gm lines.
 - Txn Adjust Type rules (§7), tax completeness (§6), Round Off and TDS (§8). The monetary settlement may not be negative.

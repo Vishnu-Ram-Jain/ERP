@@ -1,5 +1,8 @@
 # GST Phase 1A: technical plan and database design
 
+> Design record of 2026-12-25. **Changed on 2026-12-27** ([GST_MODULE.md §7.8](../GST_MODULE.md)): silver jewellery is **7113** (4 digits), not
+> 711311; the category alone decides the code, without a fallback to the product type; the Missing details tab is gone.
+
 **Design approved by the owner on 2026-12-25 with six safeguards (below); built on the same branch.** Branch
 `feature/gst-foundation`, from the integration branch `895e6e7` (still its latest commit); migration head `b8e4d1f6a3c7`. Scope:
 [GST_MODULE.md](../GST_MODULE.md) §2. Commit, pull request and merge into the integration branch: approved 2026-12-26. Release, shop database, Zinger import and Phase 1B
