@@ -1,9 +1,9 @@
-/** Business analytics rules (ERP-DEV-098 Phase 1; docs/ANALYTICS_MODULE.md §3.4). */
+/** Business analytics rules (ERP-DEV-098 Phases 1–2; docs/ANALYTICS_MODULE.md §3.4). */
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  TREND_BASIS, changeLabel, comparisonNote, headline, periodLabel, shortInr, trendRange,
-  type Comparison, type Coverage,
+  TREND_BASIS, changeLabel, comparisonNote, grams, headline, monthLabel, periodLabel, ratePerDay, sharedRecordNote,
+  shortInr, trendRange, weekLabel, type Comparison, type Coverage,
 } from "../src/features/analytics/analyticsRules.ts";
 
 const TODAY = "2027-06-27"; // a Sunday
@@ -70,4 +70,25 @@ test("short money and period labels", () => {
   assert.equal(periodLabel("2027-05-01", "2027-05-27"), "1–27 May 2027");
   assert.equal(periodLabel("2027-06-27", "2027-06-27"), "27-06-2027");
   assert.equal(periodLabel("2026-12-28", "2027-01-03"), "28-12-2026 to 03-01-2027");
+});
+
+test("Phase 2 labels: grams, months, week spans", () => {
+  assert.equal(grams("1234.5"), "1,234.500 g");
+  assert.equal(monthLabel("2026-12"), "Dec 2026");
+  assert.equal(weekLabel("2026-12-21", "2026-12-27"), "21–27 Dec");
+  assert.equal(weekLabel("2026-12-28", "2027-01-03"), "28 Dec – 3 Jan");
+  assert.equal(weekLabel("2026-12-27", "2026-12-27"), "27 Dec");
+});
+
+test("Silver rate: every day of the period, a day without a rate stays a gap", () => {
+  const pts = [{ date: "2026-12-25", rate: "250.00" }, { date: "2026-12-27", rate: "252.50" }];
+  assert.deepEqual(ratePerDay(pts, "2026-12-24", "2026-12-27"), [null, 250, null, 252.5]);
+  assert.deepEqual(ratePerDay([], "2026-12-27", "2026-12-27"), [null]);
+});
+
+test("Walk-in check: a busy record is named, never left out", () => {
+  assert.equal(sharedRecordNote(null), null);
+  const note = sharedRecordNote({ name: "Counter", code: "C1", bills: 30, share_pct: "30.00" }) ?? "";
+  assert.match(note, /^Counter \(C1\) has 30 bills, 30\.00% of the period's customer bills\./);
+  assert.match(note, /counted as one/);
 });

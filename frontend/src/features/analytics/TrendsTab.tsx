@@ -1,5 +1,5 @@
 /**
- * Business Trends (ERP-DEV-098 Phase 1; docs/ANALYTICS_MODULE.md §2–§4). Read-only: everything comes
+ * Business Trends (ERP-DEV-098 Phases 1–2; docs/ANALYTICS_MODULE.md §2–§4). Read-only: everything comes
  * from GET /analytics/trends, whose money figures are the Reports figures of the same period. A
  * figure is compared with the previous period only when the history supports it; otherwise the
  * screen says why. Nothing here is an estimate.
@@ -16,6 +16,7 @@ import { BRAND } from "@/theme";
 import { BarList, type BarRow } from "@/components/charts/BarList";
 import { LineChart } from "@/components/charts/LineChart";
 import { fetchTrendsNow, useTrends, type Trends } from "./api";
+import { TrendsSections } from "./TrendsSections";
 import {
   TREND_BASIS, TREND_PERIOD_OPTIONS, changeLabel, comparisonNote, dmy, headline, inr, periodLabel, shortInr, trendRange,
   type Figure, type TrendPeriod,
@@ -93,7 +94,12 @@ function TrendsBody({ t, canOutstanding }: { t: Trends; canOutstanding: boolean 
   const note = comparisonNote(t.comparison, t.coverage);
   const text = headline(t);
   if (!s) {
-    return <Card><Typography.Text type="secondary">Your permissions do not include sales, so there are no sales trends to show.</Typography.Text></Card>;
+    return (
+      <>
+        <Typography.Paragraph type="secondary">Your permissions do not include sales, so sales figures are not shown.</Typography.Paragraph>
+        <TrendsSections t={t} />
+      </>
+    );
   }
   const none = t.comparison.state === "too_few" ? "Too few sales to compare" : t.comparison.state === "no_history" ? "No comparison yet" : undefined;
   const count = (v: string | number) => String(v);
@@ -186,6 +192,7 @@ function TrendsBody({ t, canOutstanding }: { t: Trends; canOutstanding: boolean 
           </Col>
         )}
       </Row>
+      <TrendsSections t={t} />
     </>
   );
 }

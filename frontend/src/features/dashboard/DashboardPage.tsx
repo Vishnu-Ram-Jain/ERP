@@ -167,7 +167,7 @@ export function DashboardPage() {
   const { user, can } = useAuth();
   const [params, setParams] = useSearchParams();
   const tabs = [{ key: "summary", label: "Summary" },
-    ...(can("sale:read") ? [{ key: "trends", label: "Business Trends" }] : []), ...(can("order:read") ? [{ key: "orders", label: "Orders" }] : []),
+    ...(can("sale:read") || can("purchase:read") || can("inventory:read") ? [{ key: "trends", label: "Business Trends" }] : []), ...(can("order:read") ? [{ key: "orders", label: "Orders" }] : []),
     ...(can("scheme:read") ? [{ key: "schemes", label: "Savings Scheme" }] : [])];
   const tab = tabs.some((t) => t.key === params.get("tab")) ? params.get("tab")! : "summary";
   const showOrders = tab === "orders";

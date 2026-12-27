@@ -121,3 +121,40 @@ export function headline(t: HeadlineInput): string | null {
   if (t.comparison.state === "too_few") return `${sales}. Too few sales to compare with the previous period.`;
   return `${sales}. There is not enough history yet to say whether sales are rising or falling.`;
 }
+
+// ------------------------------------------------------------------ Phase 2 (labels and formatting only)
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/** Grams, 3 dp, Indian digit grouping. */
+export function grams(v: string | number): string {
+  return `${Number(v).toLocaleString("en-IN", { minimumFractionDigits: 3, maximumFractionDigits: 3 })} g`;
+}
+
+/** "2026-12" → "Dec 2026". */
+export const monthLabel = (ym: string) => `${MONTHS[Number(ym.slice(5, 7)) - 1]} ${ym.slice(0, 4)}`;
+
+/** A week span: "21–27 Dec", or "28 Dec – 3 Jan" across months, "27 Dec" for one day. */
+export function weekLabel(from: string, to: string): string {
+  const day = (iso: string) => String(Number(iso.slice(8, 10)));
+  const mon = (iso: string) => MONTHS[Number(iso.slice(5, 7)) - 1];
+  if (from === to) return `${day(from)} ${mon(from)}`;
+  if (from.slice(0, 7) === to.slice(0, 7)) return `${day(from)}–${day(to)} ${mon(to)}`;
+  return `${day(from)} ${mon(from)} – ${day(to)} ${mon(to)}`;
+}
+
+/** Every day of the period: the rate set that day, or null (a gap is shown, never filled). */
+export function ratePerDay(points: { date: string; rate: string }[], from: string, to: string): (number | null)[] {
+  const got = new Map(points.map((p) => [p.date, Number(p.rate)]));
+  const out: (number | null)[] = [];
+  for (let d = new Date(`${from}T00:00:00Z`); d.toISOString().slice(0, 10) <= to; d.setUTCDate(d.getUTCDate() + 1)) {
+    out.push(got.get(d.toISOString().slice(0, 10)) ?? null);
+  }
+  return out;
+}
+
+/** The walk-in check (owner 2026-12-27): a record is flagged, never left out. */
+export function sharedRecordNote(r: { name: string; code: string; bills: number; share_pct: string } | null): string | null {
+  if (!r) return null;
+  return `${r.name} (${r.code}) has ${r.bills} bills, ${r.share_pct}% of the period's customer bills. `
+    + "If this is a shared walk-in record, several buyers are counted as one, so the number of buying customers is low.";
+}

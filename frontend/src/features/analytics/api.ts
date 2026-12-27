@@ -20,9 +20,42 @@ export interface SalesTrends {
   daily: DayPoint[]; previous_daily: DayPoint[] | null; categories: CategoryRow[]; category_adjustment: string;
   to_collect: { as_of: string; receivable: string; customers_owing: number; overdue: string; overdue_bills: number };
 }
+// Phase 2: each section is null without its permission (docs/ANALYTICS_MODULE.md §3.2).
+export interface PurchaseTrends {
+  purchases: number; gross_value: string; gross_wt: string; pure_wt: string; earlier_calculation: number;
+  by_dealer: { dealer_id: number | null; dealer: string; purchases: number; gross_wt: string; gross_value: string; share_pct: string | null }[] | null;
+  bought_vs_sold: { month: string; bought_wt: string; sold_wt: string }[] | null;
+}
+export interface DealersOwed {
+  as_of: string; dealers: number; money_payable: string; money_receivable: string; metal_payable: string; metal_receivable: string;
+}
+export interface StockAge { bucket: string; pieces: number; gross_wt: string; pure_wt: string; known_value: string | null; pct: string }
+export interface RateEffect {
+  state: "ok" | "waiting"; rate_date: string; then_date: string; available_from: string | null;
+  rows: { purity_id: number; purity: string; pieces: number; net_wt: string; rate_then: string; rate_now: string; effect: string }[];
+  total: string | null; left_out_pieces: number;
+}
+export interface StockTrends {
+  as_of: string; pieces: number; gross_wt: string; net_wt: string;
+  cost: { known_value: string; known_pieces: number; unknown_cost_pieces: number; coverage_pct: string | null } | null;
+  ageing: StockAge[]; tagged_by_records_start: number;
+  sell_through: { window_from: string; window_to: string; days: number; sold: number; in_stock: number; pct: string | null; early: boolean } | null;
+  rate_effect: RateEffect | null;
+  pieces_by_week: { date_from: string; date_to: string; tagged: number; sold: number }[];
+}
+export interface CustomerTrends {
+  buying: number; first_in_silvix: number; returning: number; first_early: boolean;
+  customer_bills: number; customer_net_sales: string;
+  top: { customer_id: number; name: string; code: string; bills: number; net_sales: string }[];
+  top_share_pct: string | null;
+  shared_record: { customer_id: number; name: string; code: string; bills: number; share_pct: string } | null;
+}
+export interface RateHistory { purity: string; points: { date: string; rate: string }[]; days: number; days_without_rate: number }
 export interface Trends {
   date_from: string; date_to: string; today: string; generated_at: string;
   coverage: Coverage; comparison: Comparison; sales: SalesTrends | null;
+  purchases: PurchaseTrends | null; dealers_owed: DealersOwed | null; stock: StockTrends | null;
+  customers: CustomerTrends | null; silver_rate: RateHistory | null;
 }
 
 export function useTrends(range: { from: string; to: string } | null, basis: CompareBasis) {

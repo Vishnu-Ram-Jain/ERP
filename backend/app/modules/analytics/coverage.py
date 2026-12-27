@@ -124,3 +124,48 @@ def share_pct(part: Decimal, whole: Decimal) -> Decimal | None:
     if not whole:
         return None
     return (Decimal(part) * 100 / Decimal(whole)).quantize(_PCT, rounding=ROUND_HALF_UP)
+
+
+# ------------------------------------------------------------------ Phase 2
+SELL_WINDOW_DAYS = 90           # K3 window (shorter while records are shorter: an early observation)
+RATE_EFFECT_DAYS = 30           # K5: today's rate against the rate this many days earlier
+TOP_CUSTOMERS = 10              # C3
+FIRST_READY_MONTHS = 6          # C2 is an early observation before this many complete months of records
+SHARED_MIN_BILLS = 20           # walk-in check (owner 2026-12-27): a record with at least this many bills
+SHARED_MIN_SHARE_PCT = Decimal("10")   # ... and at least this share of the period's customer bills
+
+
+def complete_months(records_start: dt.date | None, today: dt.date) -> int:
+    """Calendar months lying wholly on or after the first bill and ended before today."""
+    if records_start is None:
+        return 0
+    y, m = records_start.year, records_start.month
+    if records_start.day != 1:
+        y, m = (y + 1, 1) if m == 12 else (y, m + 1)
+    first = y * 12 + m - 1
+    last = today.year * 12 + today.month - 2          # the month before today's month
+    return max(0, last - first + 1)
+
+
+def sell_window(records_start: dt.date | None, today: dt.date) -> tuple[dt.date, int]:
+    """K3: (first day, days) of the window ending today: 90 days, or since the first bill if later."""
+    start = today - dt.timedelta(days=SELL_WINDOW_DAYS - 1)
+    if records_start is not None and records_start > start:
+        start = records_start
+    return start, (today - start).days + 1
+
+
+def week_spans(date_from: dt.date, date_to: dt.date) -> list[tuple[dt.date, dt.date]]:
+    """K6: the Monday–Sunday weeks touching the period, each clipped to it."""
+    out, a = [], date_from
+    while a <= date_to:
+        b = min(a + dt.timedelta(days=6 - a.weekday()), date_to)
+        out.append((a, b))
+        a = b + dt.timedelta(days=1)
+    return out
+
+
+def is_shared_record(bills: int, customer_bills: int) -> bool:
+    """Walk-in check: at least 20 bills and at least 10 % of the period's customer bills."""
+    return (bills >= SHARED_MIN_BILLS and customer_bills > 0
+            and Decimal(bills) * 100 >= SHARED_MIN_SHARE_PCT * customer_bills)
