@@ -1,23 +1,29 @@
 import { useState } from "react";
-import { Alert, App, Button, Card, Col, DatePicker, Form, Input, InputNumber, Modal, Row, Select, Table, Tag, Typography } from "antd";
+import { App, Button, Col, Collapse, DatePicker, Form, Input, InputNumber, Modal, Row, Select, Table, Tag, Typography } from "antd";
 import dayjs, { type Dayjs } from "dayjs";
 import { errorMessage } from "@/core/api";
+import { useAuth } from "@/core/auth";
 import { useComparison, useGstRates, useSaveRate, type ComparisonRow, type GstRate } from "./api";
 import { ddmmyyyy, pct, period, RESULT } from "./gstRules";
+import { HsnList } from "./HsnList";
 
 const UNITS = ["GMS", "PCS", "NOS", "KGS"].map((value) => ({ value, label: value }));
 const TREATMENTS = [{ value: "taxable", label: "Taxable" }, { value: "nil", label: "Nil rated" }, { value: "exempt", label: "Exempt" }, { value: "non_gst", label: "Outside GST" }];
 
+/** The first day of the running financial year: a new code covers the bills of this month too. */
+const yearStart = () => { const d = dayjs(); return dayjs(`${d.month() >= 3 ? d.year() : d.year() - 1}-04-01`); };
+
+/** The HSN list, then what is seldom needed: the rate of each code by date with its notification, and the comparison with the tax rows. */
 export function CodesTab({ edit }: { edit: boolean }) {
+  const goods = useAuth().can("product_meta:read");
   const { data, isLoading } = useGstRates();
   const [day, setDay] = useState<Dayjs>(dayjs());
   const cmp = useComparison(day.format("YYYY-MM-DD"));
   const [open, setOpen] = useState<GstRate | "new" | null>(null);
   const differs = (cmp.data ?? []).filter((r) => r.result !== "same").length;
   return (<>
-    <Alert type="info" showIcon style={{ marginBottom: 12 }} message="This list is the reference from the GST notifications. Bills are calculated with the Tax rates tab; the comparison below shows where the two differ and changes nothing." />
-    <Card size="small" title="Codes and rates by date" style={{ marginBottom: 12 }} styles={{ body: { padding: 0 } }}
-      extra={edit && <Button size="small" type="primary" onClick={() => setOpen("new")}>Add code or new rate</Button>}>
+    {goods && <HsnList onAdd={() => setOpen("new")} />}
+    <Collapse size="small" style={{ marginBottom: 12 }} defaultActiveKey={goods ? [] : ["rates"]} items={[{ key: "rates", label: "Rates by date, and the service codes", children: (
       <Table<GstRate> rowKey="id" size="small" loading={isLoading} pagination={false} dataSource={data ?? []} scroll={{ x: "max-content" }} columns={[
         { title: "Code", render: (_v, r) => <b>{r.code}{r.variant ? ` (${r.variant})` : ""}</b> },
         { title: "Kind", render: (_v, r) => (r.kind === "SAC" ? "Service" : "Goods") },
@@ -28,17 +34,14 @@ export function CodesTab({ edit }: { edit: boolean }) {
         { title: "Notified from", dataIndex: "statutory_from", render: (v: string | null) => ddmmyyyy(v) || <Tag color="orange">Not confirmed</Tag> },
         { title: "Notification", dataIndex: "reference", render: (v: string) => v || "—" },
         ...(edit ? [{ title: "", render: (_v: unknown, r: GstRate) => <Button size="small" onClick={() => setOpen(r)}>Edit</Button> }] : []),
-      ]} />
-    </Card>
-    <Card size="small" title="Comparison with the tax rates" styles={{ body: { padding: 0 } }}
-      extra={<DatePicker size="small" allowClear={false} format="DD-MM-YYYY" value={day} onChange={(v) => v && setDay(v)} />}>
-      {cmp.data && <Typography.Paragraph style={{ margin: "8px 12px" }}>{differs ? <Typography.Text type="danger">{differs} of {cmp.data.length} uses differ or are missing.</Typography.Text> : "Every use matches."}</Typography.Paragraph>}
+      ]} />) }]} />
+    <Collapse size="small" items={[{ key: "compare", label: <>Comparison with the tax rates {cmp.data && (differs ? <Tag color="red">{differs} of {cmp.data.length} differ or are missing</Tag> : <Tag color="green">Every use matches</Tag>)}</>, children: <>
+      <DatePicker size="small" allowClear={false} format="DD-MM-YYYY" value={day} onChange={(v) => v && setDay(v)} style={{ marginBottom: 8 }} />
       <Table<ComparisonRow> rowKey={(r) => `${r.code} ${r.use} ${r.tax_master_rate}`} size="small" loading={cmp.isLoading} pagination={false} dataSource={cmp.data ?? []} scroll={{ x: "max-content" }} columns={[
         { title: "Code", dataIndex: "code" }, { title: "Used for", dataIndex: "use" },
         { title: "Reference", render: (_v, r) => pct(r.reference_rate) }, { title: "Tax rates tab", render: (_v, r) => pct(r.tax_master_rate) },
         { title: "Result", render: (_v, r) => <Tag color={RESULT[r.result].color}>{RESULT[r.result].label}</Tag> },
-      ]} />
-    </Card>
+      ]} /></> }]} />
     {open && <RateForm row={open === "new" ? null : open} onClose={() => setOpen(null)} />}
   </>);
 }
@@ -68,13 +71,13 @@ function RateForm({ row, onClose }: { row: GstRate | null; onClose: () => void }
   }
 
   return (
-    <Modal open title={row ? `Edit ${row.code}` : "Add a code, or a new rate of a code"} okText="Save" width={680} onOk={submit} onCancel={onClose} confirmLoading={save.isPending}>
+    <Modal open title={row ? `Edit ${row.code}` : "Add a code"} okText="Save" width={680} onOk={submit} onCancel={onClose} confirmLoading={save.isPending}>
       <Typography.Paragraph type="secondary">
-        {row ? "The code, rate and start date never change; a new rate is added as a new line." : "For a code already in the list, the present rate ends the day before the new one starts."}
+        {row ? "The code, rate and start date never change; a new rate is added as a new line." : "4 digits. For a code already in the list this is a new rate of that code alone; a new rate for all goods is entered with New GST rate."}
       </Typography.Paragraph>
       <Form form={form} layout="vertical" initialValues={row ? {
         ...row, statutory_from: row.statutory_from ? dayjs(row.statutory_from) : null, valid_to: row.valid_to ? dayjs(row.valid_to) : null,
-      } : { treatment: "taxable" }}>
+      } : { treatment: "taxable", valid_from: yearStart() }}>
         <Row gutter={12}>
           {!row && <>
             <Col span={8}><Form.Item name="code" label="Code" rules={[{ required: true, pattern: /^(\d{4}|\d{6}|\d{8})$/, message: "4, 6 or 8 digits" }]}><Input maxLength={8} /></Form.Item></Col>

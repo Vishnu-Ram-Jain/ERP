@@ -157,7 +157,7 @@ export function useCategoryOptions() {
   return useQuery({
     queryKey: ["category-options"],
     queryFn: async () =>
-      (await api.get<{ id: number; name: string; product_type?: { id: number; label?: string } | null; hsn_id?: number | null }[]>("/product-categories")).data,
+      (await api.get<{ id: number; name: string; product_type?: { id: number; label?: string } | null; hsn_id?: number | null; hsn_code?: string }[]>("/product-categories")).data,
     staleTime: 60_000,
   });
 }
@@ -210,19 +210,17 @@ export function useSections() {
 // ---- HSN Codes (Meta Data) ----
 export interface HsnCode {
   id: number;
-  hsn_name: string;
   hsn_code: string;
-  hsn_type: string;
-  tax_pct: string;
-  product_type_id: number | null;
-  product_type: { id: number; label: string } | null;
-  tax_id: number | null;
-  tax: { id: number; label: string } | null;
+  /** The description, unit and today's rate of Settings → GST. */
+  hsn_name: string;
+  unit_code: string;
+  gst_rate: string | null;
+  categories: string[];
   is_active: boolean;
   note: string;
 }
 
-// ---- Tax master (feeds the HSN form's Tax dropdown) ----
+// ---- Tax master ----
 export interface Tax {
   id: number;
   label: string;

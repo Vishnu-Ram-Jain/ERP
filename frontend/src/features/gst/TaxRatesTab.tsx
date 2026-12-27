@@ -1,9 +1,8 @@
 import { useState } from "react";
-import { Alert, App, Button, Card, DatePicker, Form, Input, InputNumber, Modal, Select, Space, Switch, Table, Tag } from "antd";
-import type { Dayjs } from "dayjs";
+import { Alert, App, Button, Card, Form, Input, InputNumber, Modal, Select, Space, Switch, Table, Tag } from "antd";
 import { errorMessage } from "@/core/api";
 import { useTaxes, type Tax } from "@/features/products/api";
-import { useDeleteTax, useNewTaxRate, useSaveTax } from "./api";
+import { useDeleteTax, useSaveTax } from "./api";
 import { pct, period, PURPOSES, purposeLabel } from "./gstRules";
 
 /** The Tax Master: the rates bills, repairs and purchases are calculated with, by date. */
@@ -13,7 +12,7 @@ export function TaxRatesTab({ edit }: { edit: boolean }) {
   const save = useSaveTax();
   const del = useDeleteTax();
   const [off, setOff] = useState(false);
-  const [open, setOpen] = useState<"rate" | "row" | null>(null);
+  const [open, setOpen] = useState(false);
   const rows = (data ?? []).filter((t) => off || t.is_active);
 
   function toggle(t: Tax) {
@@ -38,11 +37,10 @@ export function TaxRatesTab({ edit }: { edit: boolean }) {
   }
 
   return (<>
-    <Alert type="info" showIcon style={{ marginBottom: 12 }} message="When GST changes, use New rate from a date. Bills and purchases before that date, and everything already saved, keep the old rate." />
+    <Alert type="info" showIcon style={{ marginBottom: 12 }} message="These follow the GST rate of the codes. When GST changes, enter it once in Codes and rates → New GST rate." />
     <Card size="small" title="Tax rates" styles={{ body: { padding: 0 } }} extra={<Space>
       <span>Show switched off <Switch size="small" checked={off} onChange={setOff} /></span>
-      {edit && <Button size="small" onClick={() => setOpen("row")}>Add tax</Button>}
-      {edit && <Button size="small" type="primary" onClick={() => setOpen("rate")}>New rate from a date</Button>}
+      {edit && <Button size="small" onClick={() => setOpen(true)}>Add tax</Button>}
     </Space>}>
       <Table<Tax> rowKey="id" size="small" loading={isLoading} pagination={false} dataSource={rows} scroll={{ x: "max-content" }} columns={[
         { title: "Tax", dataIndex: "label" }, { title: "Used for", dataIndex: "purpose", render: purposeLabel },
@@ -53,39 +51,11 @@ export function TaxRatesTab({ edit }: { edit: boolean }) {
         ...(edit ? [{ title: "", render: (_v: unknown, t: Tax) => <Space><Button size="small" onClick={() => toggle(t)}>{t.is_active ? "Switch off" : "Switch on"}</Button><Button size="small" danger onClick={() => remove(t)}>Delete</Button></Space> }] : []),
       ]} />
     </Card>
-    {open === "rate" && <NewRateForm onClose={() => setOpen(null)} />}
-    {open === "row" && <TaxForm onClose={() => setOpen(null)} />}
+    {open && <TaxForm onClose={() => setOpen(false)} />}
   </>);
 }
 
-function NewRateForm({ onClose }: { onClose: () => void }) {
-  const { message } = App.useApp();
-  const send = useNewTaxRate();
-  const [form] = Form.useForm();
-  const purpose = Form.useWatch("purpose", form);
-  const parts = PURPOSES.find((p) => p.value === purpose)?.parts;
-  async function submit() {
-    const v = await form.validateFields().catch(() => null);
-    if (!v) return;
-    try {
-      await send.mutateAsync({ purpose: v.purpose, rate: String(v.rate), valid_from: (v.valid_from as Dayjs).format("YYYY-MM-DD"), reason: v.reason });
-      message.success("New rate saved.");
-      onClose();
-    } catch (e) { message.error(errorMessage(e), 8); }
-  }
-  return (
-    <Modal open title="New rate from a date" okText="Save" onOk={submit} onCancel={onClose} confirmLoading={send.isPending}>
-      <Form form={form} layout="vertical">
-        <Form.Item name="purpose" label="Used for" rules={[{ required: true }]} extra={parts ? `Creates the ${parts} lines.` : undefined}><Select options={PURPOSES} /></Form.Item>
-        <Form.Item name="rate" label="Total GST %" rules={[{ required: true }]}><InputNumber style={{ width: "100%" }} min={0} max={100} precision={3} /></Form.Item>
-        <Form.Item name="valid_from" label="From" rules={[{ required: true }]}><DatePicker style={{ width: "100%" }} format="DD-MM-YYYY" /></Form.Item>
-        <Form.Item name="reason" label="Reason" rules={[{ required: true, min: 5, message: "At least 5 characters" }]}><Input maxLength={500} /></Form.Item>
-      </Form>
-    </Modal>
-  );
-}
-
-/** One more tax row (a purchase at another rate). The rate of an existing use changes with New rate from a date. */
+/** One more tax row (a purchase at another rate). The rate of an existing use changes with New GST rate. */
 function TaxForm({ onClose }: { onClose: () => void }) {
   const { message } = App.useApp();
   const save = useSaveTax();

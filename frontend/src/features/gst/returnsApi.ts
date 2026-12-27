@@ -1,7 +1,7 @@
 /** Server calls of the GST menu (GST Phase 1B, batch 3). Every query key starts with ["gst", "menu"]: one refresh reads all. */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/core/api";
-import type { TaxDocument } from "./api";
+import type { MissingDetails, TaxDocument } from "./api";
 import type { Pack } from "./pack";
 import type { CardFilter, CreditUse, Filed3b, Heads, Line3b } from "./gstr3bRules";
 import type { Figures, Form, MonthStatus } from "./returnRules";
@@ -25,7 +25,9 @@ export interface OpenPoint {
   reference: string;
 }
 export interface MonthDetail extends MonthRow { checks: Check[]; exceptions: OpenPoint[]; may_review: boolean; review_blockers: string[] }
-export interface Overview { starts_on: string | null; today: string; reverse_charge: boolean; months: MonthDetail[] }
+export interface Overview {
+  starts_on: string | null; today: string; register_on: boolean; reverse_charge: boolean; missed_invoices: number; missing: MissingDetails; months: MonthDetail[];
+}
 
 export interface ReturnRow extends Figures {
   id: number; doc_type: string; title: string; doc_no: string; document_date: string; party_name: string; party_gstin: string;

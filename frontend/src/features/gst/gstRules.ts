@@ -19,12 +19,12 @@ export const RESULT: Record<string, { label: string; color: string }> = {
 };
 
 /** What each Tax Master use means on screen. */
-export const PURPOSES: { value: string; label: string; parts: string }[] = [
-  { value: "Sale", label: "Sale, same State", parts: "CGST + SGST" },
-  { value: "Sale_Others", label: "Sale, other State", parts: "IGST" },
-  { value: "Repair", label: "Repair, same State", parts: "CGST + SGST" },
-  { value: "Repair_Others", label: "Repair, other State", parts: "IGST" },
-  { value: "Purchase", label: "Purchase", parts: "CGST + SGST and IGST" },
+export const PURPOSES: { value: string; label: string }[] = [
+  { value: "Sale", label: "Sale, same State" },
+  { value: "Sale_Others", label: "Sale, other State" },
+  { value: "Repair", label: "Repair, same State" },
+  { value: "Repair_Others", label: "Repair, other State" },
+  { value: "Purchase", label: "Purchase" },
 ];
 export const purposeLabel = (v: string) => PURPOSES.find((p) => p.value === v)?.label ?? (v || "—");
 
@@ -59,40 +59,43 @@ export const DOC_STATUS: Record<string, { label: string; color: string }> = {
   cancelled: { label: "Cancelled", color: "red" },
 };
 
-export const OPTIONS: { key: string; label: string; kind: "switch" | "amount" | "code" | "case" | "percent" | "confirmed" | "band"; help: string; choices?: { value: string; label: string }[]; by?: string;
+/** Settings → GST → Register and options. A switch changes at once; only the amounts of the law (``legal``) have a start day.
+ *  ``under``: shown under another setting and used only while that one is on. */
+export const OPTIONS: { key: string; label: string; kind: "switch" | "amount" | "case" | "percent" | "band"; help: string; under?: string;
   /** The law's amount, used until another one is saved (the backend's options.LEGAL). */ legal?: string }[] = [
-  { key: "register", label: "GST register", kind: "switch", help: "From its start date every bill makes its tax invoice, notes and vouchers, and earlier months can no longer be changed." },
+  { key: "register", label: "GST register", kind: "switch", help: "While it is on, every bill keeps a locked GST copy: its invoice, credit and debit notes, and vouchers. The returns are made from them." },
   { key: "metal_two_supply", label: "Silver to and from dealers as two sales", kind: "switch", help: "Silver given to a dealer against a purchase makes a tax invoice, and its GST is added to the dealer's balance." },
-  { key: "metal_invoice_hsn", label: "Code of Metal Invoices", kind: "code", help: "The HSN code filled in first for silver given to dealers: 7106 for bars and refined silver, 7112 for scrap. It can be changed on each entry." },
+  { key: "reverse_charge", label: "Reverse charge", kind: "switch", help: "Purchases and services on which the shop itself pays the GST. A Self-Invoice is made for a dealer without a GSTIN." },
+  { key: "rcm_rent", label: "Shop rent from a landlord without GST", kind: "case", under: "reverse_charge", help: "" },
+  { key: "rcm_transport", label: "Goods transport by road", kind: "case", under: "reverse_charge", help: "For a transporter who does not charge GST." },
+  { key: "rcm_advocate", label: "Advocate's fee", kind: "case", under: "reverse_charge", help: "" },
+  { key: "rcm_security", label: "Security guards", kind: "case", under: "reverse_charge", help: "" },
   { key: "cash_limit", label: "Daily cash limit for old silver", kind: "amount", help: "The most cash paid out to one person in a day for old silver. More must be paid by UPI or bank, or kept as credit." },
-  { key: "reverse_charge", label: "Reverse charge purchases", kind: "switch", help: "Purchases on which the shop itself pays the GST. A Self-Invoice is made for a dealer without a GSTIN." },
-  { key: "rcm_rent", label: "Reverse charge: shop rent from a landlord without GST", kind: "case", help: "The shop pays the GST on the rent itself. Off until the accountant has given the service code and the rate." },
-  { key: "rcm_transport", label: "Reverse charge: goods transport by road", kind: "case", help: "For a transporter who does not charge GST. Off until the accountant has given the service code and the rate." },
-  { key: "rcm_advocate", label: "Reverse charge: advocate's fee", kind: "case", help: "Off until the accountant has given the service code and the rate." },
-  { key: "rcm_security", label: "Reverse charge: security guards", kind: "case", help: "Off until the accountant has given the service code and the rate." },
   { key: "match_tolerance", label: "GSTR-2B: small differences allowed", kind: "amount", help: "Amounts of an invoice still match when they differ by no more than this, for rounding. Without a setting: ₹1." },
-  { key: "interest_method", label: "Interest when credit is given back after 180 days", kind: "confirmed", by: "GST consultant",
-    help: "The ERP works out both methods side by side. A return with such interest waits until the GST consultant has confirmed one of them.",
-    choices: [{ value: "a", label: "Method A: on the whole amount, from the claim" }, { value: "b", label: "Method B: on the part really used, from its use" }] },
-  { key: "reversal_interest", label: "Interest rate for credit given back", kind: "percent", help: "Yearly rate, confirmed as 18% by the accountant. A return with such interest waits until it is entered here." },
-  { key: "note_table", label: "GSTR-3B table for a dealer's credit note entered by hand", kind: "confirmed", by: "accountant",
-    help: "Only for a note that the GSTR-2B of the month does not show yet. Such a return waits until the accountant has confirmed the table.",
-    choices: [{ value: "4a5", label: "4(A)(5): lower the credit itself" }, { value: "4b1", label: "4(B)(1): given back for good" }, { value: "4b2", label: "4(B)(2): given back, may come again" }] },
-  { key: "late_interest", label: "Late GSTR-3B: interest rate", kind: "percent", legal: "18", help: "Yearly rate on tax paid in cash after the due date, and on a missed sale. The law's 18% is used until another rate is saved here." },
+  { key: "turnover_band", label: "Turnover group of a year", kind: "band", help: "Once a year, in April: the group of the year that has ended sets the highest late fee for the returns of the next one. Only the group is kept, never the turnover. Without it the ERP does not guess." },
+  { key: "late_interest", label: "Late GSTR-3B: interest", kind: "percent", legal: "18", help: "Yearly rate on tax paid in cash after the due date, and on a missed sale." },
+  { key: "reversal_interest", label: "Credit given back after 180 days: interest", kind: "percent", legal: "18", help: "Yearly rate on the whole amount, from the claim (method A)." },
   { key: "late_fee_day", label: "Late GSTR-3B: fee for each day", kind: "amount", legal: "50", help: "Central and state fee together, for a return with tax to pay, also when credit pays all of it." },
   { key: "late_fee_nil_day", label: "Late GSTR-3B: fee for each day of a nil return", kind: "amount", legal: "20", help: "Central and state fee together, only when the return has no tax to pay before credit." },
-  { key: "turnover_band", label: "Late GSTR-3B: turnover group of a year", kind: "band", help: "Only the group is kept, never the turnover. The group of one financial year sets the highest late fee for the returns of the next. Enter the new group each April; an older one stays in use for the returns of its own year. Without a group the ERP does not guess." },
-  { key: "late_fee_cap_nil", label: "Late GSTR-3B: highest fee without tax to pay", kind: "amount", legal: "500", help: "Notification 19/2021: ₹250 central and ₹250 state fee." },
-  { key: "late_fee_cap_small", label: "Late GSTR-3B: highest fee, turnover up to ₹1.5 crore", kind: "amount", legal: "2000", help: "Notification 19/2021: ₹1,000 central and ₹1,000 state fee." },
-  { key: "late_fee_cap_medium", label: "Late GSTR-3B: highest fee, turnover above ₹1.5 crore and up to ₹5 crore", kind: "amount", legal: "5000", help: "Notification 19/2021: ₹2,500 central and ₹2,500 state fee." },
-  { key: "late_fee_cap", label: "Late GSTR-3B: highest fee, turnover above ₹5 crore", kind: "amount", legal: "10000", help: "Section 47: ₹5,000 central and ₹5,000 state fee. It also limits the fee while the turnover group is not entered; the return then says that the highest fee is not known yet." },
-  { key: "job_work", label: "Job work", kind: "switch", help: "Not built yet: it stays off." },
+  { key: "late_fee_cap_nil", label: "Highest late fee without tax to pay", kind: "amount", legal: "500", help: "Notification 19/2021: ₹250 central and ₹250 state fee." },
+  { key: "late_fee_cap_small", label: "Highest late fee, turnover up to ₹1.5 crore", kind: "amount", legal: "2000", help: "Notification 19/2021: ₹1,000 central and ₹1,000 state fee." },
+  { key: "late_fee_cap_medium", label: "Highest late fee, turnover above ₹1.5 crore and up to ₹5 crore", kind: "amount", legal: "5000", help: "Notification 19/2021: ₹2,500 central and ₹2,500 state fee." },
+  { key: "late_fee_cap", label: "Highest late fee, turnover above ₹5 crore", kind: "amount", legal: "10000", help: "Section 47: ₹5,000 central and ₹5,000 state fee. It also limits the fee while the turnover group is not entered; the return then says that the highest fee is not known yet." },
 ];
+/** The value of a setting on ``today`` and the one saved for a later day, from its rows. */
+export function nowAndNext<T extends { value: string; valid_from: string; valid_to: string | null }>(rows: T[], today: string): { now?: T; next?: T } {
+  return { now: rows.find((r) => r.valid_from <= today && (!r.valid_to || r.valid_to >= today)), next: rows.find((r) => r.valid_from > today) };
+}
+/** The register keeps its first day when it is switched off: "off@2027-04-10". */
+export const isOff = (value: string | undefined) => value == null || value.startsWith("off");
+/** Bills whose invoice is made by default: possible, and nobody has explained why it is missing. */
+export const toMake = (bills: { sale_id: number; can_make: boolean; explained: string }[]) => bills.filter((b) => b.can_make && !b.explained).map((b) => b.sale_id);
+/** The server makes up to 200 invoices in one step (missed_invoices.AT_ONCE). */
+export const inParts = (ids: number[], size = 200): number[][] => Array.from({ length: Math.ceil(ids.length / size) }, (_x, i) => ids.slice(i * size, (i + 1) * size));
+
 /** The two codes silver to a dealer may carry, as the choices of a list: "7106 – Silver bars, bullion and refined silver". */
 export const silverCodeOptions = (codes: { code: string; description: string }[] | undefined) =>
   (codes ?? []).map((c) => ({ value: c.code, label: c.description ? `${c.code} – ${c.description}` : c.code }));
-export const optionText = (key: string, value: string) =>
-  (OPTIONS.find((o) => o.key === key)?.choices?.find((c) => c.value === value)?.label ?? optionValue(key, value));
 /** Turnover groups of a financial year, as Settings keeps them: "2526@small". */
 export const BANDS = [{ value: "small", label: "Up to ₹1.5 crore" }, { value: "medium", label: "Above ₹1.5 crore, up to ₹5 crore" }, { value: "large", label: "Above ₹5 crore" }];
 /** The last financial years that have ended on ``today`` (YYYY-MM-DD), newest first: { value: "2526", label: "2025-26" }. */
@@ -101,8 +104,8 @@ export function endedYears(today: string, count = 3): { value: string; label: st
   return Array.from({ length: count }, (_x, i) => { const y = running - 1 - i, end = String((y + 1) % 100).padStart(2, "0"); return { value: `${String(y % 100).padStart(2, "0")}${end}`, label: `${y}-${end}` }; });
 }
 const bandText = (value: string) => { const [y, band] = value.split("@"); return `20${y.slice(0, 2)}-${y.slice(2)}: ${BANDS.find((b) => b.value === band)?.label.toLowerCase() ?? band}`; };
-const optionValue = (key: string, value: string) =>
-  (key === "turnover_band" ? bandText(value) : value !== "off" && (key === "reversal_interest" || key === "late_interest") ? `${Number(value)}% a year` : value !== "off" && key.startsWith("late_fee") ? `₹${Number(value).toLocaleString("en-IN")}${key.startsWith("late_fee_cap") ? "" : " a day"}` : value === "on" ? "On" : value === "off" ? "Off" : key === "cash_limit" ? `₹${Number(value).toLocaleString("en-IN")} a day` : key === "match_tolerance" ? `₹${Number(value)}`
+export const optionText = (key: string, value: string) =>
+  (isOff(value) ? "Off" : key === "turnover_band" ? bandText(value) : key === "reversal_interest" || key === "late_interest" ? `${Number(value)}% a year` : key.startsWith("late_fee") ? `₹${Number(value).toLocaleString("en-IN")}${key.startsWith("late_fee_cap") ? "" : " a day"}` : value === "on" ? "On" : key === "cash_limit" ? `₹${Number(value).toLocaleString("en-IN")} a day` : key === "match_tolerance" ? `₹${Number(value)}`
     : value.includes("@") ? `On: code ${value.split("@")[0]}, ${Number(value.split("@")[1])}%` : value);
 /** A reverse charge case as it is saved: "997212@18". Null when the code or the rate is not usable. */
 export const caseValue = (code: string, rate: string | number | null | undefined): string | null =>

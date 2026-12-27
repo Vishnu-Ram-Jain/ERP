@@ -42,8 +42,7 @@ export const useRegistrations = () => useQuery({ queryKey: ["gst", "registration
 export const useGstRates = () => useQuery({ queryKey: ["gst", "rates"], queryFn: () => get<GstRate[]>("/gst/rates") });
 export const useComparison = (on: string) =>
   useQuery({ queryKey: ["gst", "comparison", on], queryFn: () => get<ComparisonRow[]>("/gst/comparison", { on }) });
-export const useMissingDetails = () => useQuery({ queryKey: ["gst", "missing"], queryFn: () => get<MissingDetails>("/gst/missing") });
-export const useImports = () => useQuery({ queryKey: ["gst", "imports"], queryFn: () => get<ImportRecord[]>("/gst/imports") });
+export const useImports = (enabled: boolean) => useQuery({ queryKey: ["gst", "imports"], queryFn: () => get<ImportRecord[]>("/gst/imports"), enabled });
 
 /** One change of the GST masters; every list that shows them is read again. */
 function useGstChange<V>(send: (v: V) => Promise<unknown>) {
@@ -63,7 +62,8 @@ export const useSaveRate = () => useGstChange(({ id, body }: { id: number | null
 export const useSaveTax = () => useGstChange(({ id, body }: { id: number | null; body: Body }) =>
   (id == null ? api.post<Tax>("/taxes", body) : api.put<Tax>(`/taxes/${id}`, body)));
 export const useDeleteTax = () => useGstChange((id: number) => api.delete(`/taxes/${id}`));
-export const useNewTaxRate = () => useGstChange((body: Body) => api.post("/taxes/new-rate", body));
+/** One new GST rate for all silver goods or for repairs: codes and tax rates follow. */
+export const useChangeRate = () => useGstChange((body: Body) => api.post("/gst/rates/change", body));
 export const useSetImportStatus = () => useGstChange(({ id, body }: { id: number; body: Body }) => api.put(`/gst/imports/${id}`, body));
 
 // ------------------------------------------------------------------ GST register and tax documents (Phase 1B)
@@ -71,9 +71,10 @@ export interface GstOption {
   id: number; option_key: string; value: string; valid_from: string; valid_to: string | null; reason: string; updated_at: string;
 }
 export interface RegisterState {
-  starts_on: string | null; active: boolean; metal_two_supply: boolean; reverse_charge: boolean; cash_limit: string | null;
+  /** ``active``: it has started, also while it is switched off. ``register_on``: a bill saved now gets its tax documents. */
+  starts_on: string | null; active: boolean; register_on: boolean; metal_two_supply: boolean; reverse_charge: boolean; cash_limit: string | null;
   today: string; shop_state: string;
-  /** The codes silver to a dealer may carry, and the one of the setting. */
+  /** The codes silver to a dealer may carry, and the one filled in first. */
   silver_codes: { code: string; description: string }[]; silver_code: string;
 }
 export interface TaxDocument {
@@ -118,6 +119,41 @@ export const useBuyerState = (type: "customer" | "dealer", id: number | null | u
 });
 export const useGstOptions = () => useQuery({ queryKey: ["gst", "options"], queryFn: () => get<GstOption[]>("/gst/options") });
 export const useSetOption = () => useGstChange((body: Body) => api.post("/gst/options", body));
+export interface OptionChange { option_key: string; before: string | null; value: string | null; valid_from: string | null; reason: string; by: string; at: string }
+export const useOptionHistory = (enabled: boolean) => useQuery({ queryKey: ["gst", "options", "history"], queryFn: () => get<OptionChange[]>("/gst/options/history"), enabled });
+
+// ------------------------------------------------------------------ bills saved while the register was off
+export interface MissedBill {
+  sale_id: number; bill_no: string; bill_date: string; party_name: string; taxable: string; tax: string; total: string; can_make: boolean;
+  why_not: string; explained: string;
+}
+export interface Missed { register_on: boolean; total: number; can_make: number; taxable: string; tax: string; items: MissedBill[] }
+export const useMissedInvoices = () => useQuery({ queryKey: ["gst", "missed-invoices"], queryFn: () => get<Missed>("/gst/missed-invoices"), staleTime: 0 });
+export const useMakeInvoices = () => useGstChange((sale_ids: number[]) => api.post("/gst/missed-invoices", { sale_ids }));
+export interface Excluded {
+  entity_type: "sale" | "dealer_transaction"; entity_id: number; ref: string; party_name: string; date: string; saved_at: string; saved_by: string;
+  taxable: string | null; tax: string | null; total: string | null; pure_wt: string | null; state: "invoiced" | "cancelled" | "explained" | "missing";
+  note: string; invoiced_at: string | null;
+}
+export const useExcluded = (page: number) => useQuery({
+  queryKey: ["gst", "excluded", page], queryFn: () => get<{ items: Excluded[]; total: number }>("/gst/excluded", { page, page_size: 50 }), staleTime: 0,
+});
+
+// ------------------------------------------------------------------ another HSN code
+interface Affected { ref: string; day: string | null; note: string }
+export interface CodeChange {
+  from_code: string; to_code: string; to_name: string; new_code: boolean; gst_rate: string | null; categories: string[]; in_stock: number; gift_items: string[];
+  purchases: Affected[]; purchases_total: number; drafts: number; bills: Affected[]; bills_total: number; revisions: number; left: Affected[]; left_total: number;
+  token: string;
+}
+type ToRow = { id: number; body: Body };
+export const useCodePreview = () => useMutation({ mutationFn: async ({ id, body }: ToRow) => (await api.post<CodeChange>(`/hsn-codes/${id}/change-preview`, body)).data });
+/** Categories, stock, purchases and bills show the new code: everything is read again. */
+export const useChangeCode = () => {
+  const qc = useQueryClient();
+  return useMutation({ mutationFn: ({ id, body }: ToRow) => api.post(`/hsn-codes/${id}/change`, body), onSuccess: () => qc.invalidateQueries() });
+};
+export const useSwitchCode = () => useGstChange(({ id, body }: ToRow) => api.put(`/hsn-codes/${id}`, body));
 
 export const useSaleDocuments = (saleId: number) => useQuery({
   queryKey: ["gst", "sale-documents", saleId], queryFn: () => get<TaxDocument[]>(`/sales/${saleId}/documents`), enabled: saleId > 0,

@@ -99,7 +99,7 @@ export interface InterestResult { interest: string | null; problem: string; part
 export interface InterestAdjustment { calculated: string; adjusted: string; difference: string; reason: string; filed_on: string; actor_name: string; at: string }
 export interface InterestRow {
   entry_id: number; document_id: number; ref: string; doc_no: string; supplier_name: string; period: string; cause: string; amount: TaxSum; given_back_on: string;
-  planned: boolean; method_a: InterestResult; method_b: InterestResult; method: "a" | "b" | null; reviewed: string | null;
+  planned: boolean; method_a: InterestResult; method_b: InterestResult; method: "a"; reviewed: string | null;
   /** The adjustment behind the reviewed amount, and every one ever made. */
   adjustment: InterestAdjustment | null; adjustments: InterestAdjustment[];
 }
