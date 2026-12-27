@@ -141,7 +141,9 @@ async def test_the_results_of_a_month(client, h, clock):
     out = await upload(client, h, p, content(p, lines, rejected=[line(s["only_theirs"], "X-2", day)]))
     assert out["joined"] == 2
     rows = await compared(client, h, p)
-    assert {k: v["result"] for k, v in rows.items()} == {
+    # Only this test's suppliers: a purchase of another test on the same day is on the list too.
+    mine = {*s.values(), branch}
+    assert {k: v["result"] for k, v in rows.items() if v["supplier_gstin"] in mine} == {
         "inv 12": "exact", "M-1": "difference", "D-1": "probable", "X-1": "only_gstr2b", "T-1": "duplicate", "T/1": "duplicate",
         "INV/12": "only_gstr2b", "X-2": "rejected", "O-1": "only_erp"}
     assert (rows["M-1"]["difference"], rows["M-1"]["our_tax"], rows["inv 12"]["ref"]) == ("-10.00", "180.00", ours["exact"]["expense_no"])
