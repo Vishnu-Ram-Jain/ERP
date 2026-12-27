@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { App, Button, Col, Collapse, DatePicker, Form, Input, InputNumber, Modal, Row, Select, Table, Tag, Typography } from "antd";
+import { App, Button, Col, Collapse, DatePicker, Form, Input, InputNumber, Modal, Row, Select, Table, Tag, Tooltip, Typography } from "antd";
 import dayjs, { type Dayjs } from "dayjs";
 import { errorMessage } from "@/core/api";
 import { useAuth } from "@/core/auth";
@@ -31,7 +31,7 @@ export function CodesTab({ edit }: { edit: boolean }) {
         { title: "Rate", render: (_v, r) => (r.treatment === "taxable" ? pct(r.rate) : TREATMENTS.find((t) => t.value === r.treatment)?.label) },
         { title: "Unit", dataIndex: "unit_code", render: (v: string) => v || "—" },
         { title: "Applies", render: (_v, r) => period(r.valid_from, r.valid_to) },
-        { title: "Notified from", dataIndex: "statutory_from", render: (v: string | null) => ddmmyyyy(v) || <Tag color="orange">Not confirmed</Tag> },
+        { title: "Notified from", dataIndex: "statutory_from", render: (v: string | null) => ddmmyyyy(v) || <Tooltip title="The date of the government notification is not verified yet. Bills and returns do not use it."><span style={{ color: "#64748b" }}>not verified</span></Tooltip> },
         { title: "Notification", dataIndex: "reference", render: (v: string) => v || "—" },
         ...(edit ? [{ title: "", render: (_v: unknown, r: GstRate) => <Button size="small" onClick={() => setOpen(r)}>Edit</Button> }] : []),
       ]} />) }]} />
@@ -88,7 +88,7 @@ function RateForm({ row, onClose }: { row: GstRate | null; onClose: () => void }
           </>}
           <Col span={16}><Form.Item name="description" label="Description" rules={[{ required: true }]}><Input maxLength={200} /></Form.Item></Col>
           <Col span={8}><Form.Item name="unit_code" label="Unit"><Select allowClear options={UNITS} /></Form.Item></Col>
-          <Col span={8}><Form.Item name="statutory_from" label="Notified from" extra="Leave empty until confirmed"><DatePicker style={{ width: "100%" }} format="DD-MM-YYYY" /></Form.Item></Col>
+          <Col span={8}><Form.Item name="statutory_from" label="Notified from" extra="Printed in the government notification; it is not today's date. Leave it empty until verified."><DatePicker style={{ width: "100%" }} format="DD-MM-YYYY" /></Form.Item></Col>
           <Col span={16}><Form.Item name="reference" label="Notification"><Input maxLength={200} /></Form.Item></Col>
           {row && <Col span={8}><Form.Item name="valid_to" label="Ends on"><DatePicker style={{ width: "100%" }} format="DD-MM-YYYY" /></Form.Item></Col>}
           <Col span={row ? 16 : 24}><Form.Item name="reason" label="Reason" rules={[{ required: true, min: 5, message: "At least 5 characters" }]}><Input maxLength={500} /></Form.Item></Col>
