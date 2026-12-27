@@ -16,7 +16,7 @@ from app.core.exceptions import ConflictError, NotFoundError, ValidationError
 from app.modules.gst import months, periods
 from app.modules.gst import service as gst
 from app.modules.gst.returns import first_day, next_month
-from app.modules.itc import engine, matching, payments, unpaid
+from app.modules.itc import cost, engine, matching, payments, unpaid
 from app.modules.itc.amounts import NONE, Tax
 from app.modules.itc.models import (
     ACTIVE,
@@ -32,7 +32,6 @@ from app.modules.itc.models import (
     NOT_FILED,
     NOT_OURS,
     NOT_RECEIVED,
-    PENDING,
     PROBABLE,
     REVERSE,
     PLANNED,
@@ -233,6 +232,7 @@ async def _begin(session: AsyncSession, document_id: int, period: str | None, ac
     steps = [e.period for e in (await engine.entries_of(session, [d.id]))[d.id] if e.status == PLANNED and e.to_state == TEMPORARY]
     month = period or await engine.open_month(session, max([claim_month(f), *steps]))
     await months.check_month(session, month)
+    await cost.lock_goods(session, d)
     await engine.lock_unfiled(session, month)
     ids = {d.id}
     if f.match is not None:
@@ -302,11 +302,7 @@ async def block(session: AsyncSession, document_id: int, amount: Tax | None, cau
         raise ConflictError(f"Only {b.in_play.total:,.2f} of this GST is still open. Nothing was saved.")
     if given_back and not amount.within(b.now[TEMPORARY]):
         raise ConflictError(f"Only {b.now[TEMPORARY].total:,.2f} of this GST stands given back. Nothing was saved.")
-    free = NONE if given_back else b.now[PENDING].plus(b.now[ELIGIBLE]).plus(reg.planned_claims())
-    first = amount.lower(free)
-    if first.total:
-        await reg.block(first, cause, month, reason)
-    await reg.lose(amount.minus(first), cause, month, reason, given_back=given_back)
+    await reg.never(amount, cause, month, reason, given_back=given_back)
     await _audit(session, reg, "block", amount, month, reason, cause=cause)
 
 

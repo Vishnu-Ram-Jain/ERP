@@ -217,6 +217,7 @@ class SellablePiece(BaseModel):
     sale_price: Decimal | None
     pricing: str
     purchase_value: Decimal | None = None
+    gst_cost: Decimal | None = None
     cost_visible: bool = False
 
 
@@ -254,6 +255,7 @@ class SaleLineOut(BaseModel):
     discount_amount: Decimal
     line_value: Decimal
     purchase_value: Decimal | None = None
+    gst_cost: Decimal | None = None
     markup: Decimal | None = None
     markup_pct: Decimal | None = None
     delivered: bool
@@ -382,6 +384,7 @@ class SaleDetail(BaseModel):
     repair_charge: Decimal | None = None     # a Repair order's bill: the Amount Charged (no lines)
     repair_summary: str = ""                 # what was repaired (the order's items)
     purchase_value: Decimal | None = None
+    gst_cost: Decimal | None = None
     markup: Decimal | None = None
     cost_visible: bool = False
     items: list[SaleLineOut]
@@ -438,6 +441,7 @@ class SaleListRow(BaseModel):
     order_advance: Decimal = Decimal("0")
     repair_charge: Decimal | None = None
     purchase_value: Decimal | None = None
+    gst_cost: Decimal | None = None
     markup: Decimal | None = None
 
 
@@ -849,7 +853,8 @@ class SoldItemRow(BaseModel):
     # ERP-DEV-075: the piece was later taken back in an own-product exchange (this sale stands).
     exchanged: bool = False
     purchase_value: Decimal | None = None   # sale:view_cost only
-    markup: Decimal | None = None           # sale:view_cost only (line value - Purchase Value)
+    gst_cost: Decimal | None = None
+    markup: Decimal | None = None           # sale:view_cost only (line value - Purchase Value - GST in cost)
     payment_status: str              # the bill's
     delivered: bool
     delivered_at: dt.datetime | None
@@ -865,6 +870,7 @@ class SoldItemSummary(BaseModel):
     delivered: int
     pending_delivery: int
     purchase_value: Decimal | None = None   # only when every matching item's cost is known
+    gst_cost: Decimal | None = None
     markup: Decimal | None = None
 
 

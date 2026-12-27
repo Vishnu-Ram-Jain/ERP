@@ -194,6 +194,7 @@ class ProductListRow(BaseModel):
     # with sale:view_cost (``strip_cost``). sale_price: Sale Rate / Sale Piece Price
     # (null = Not Set).
     purchase_value: Decimal | None = None
+    gst_cost: Decimal | None = None          # GST that can never be claimed, on top of it (GST Phase 2)
     sale_price: Decimal | None = None
     inward_type: LabelRef | None = None
     floor: LabelRef | None = None

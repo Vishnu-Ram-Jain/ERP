@@ -1,0 +1,100 @@
+"""GST in the Profit & Loss (GST Phase 2, section 7): expenses without the GST that can be claimed, and what of the GST that
+can never be claimed belongs to the period. ``itc.cost`` records each part once; this only reads it."""
+import datetime as dt
+from dataclasses import dataclass, field
+from decimal import Decimal
+
+from sqlalchemy import and_, case, func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.common.money import money
+from app.modules.expenses.models import ACTIVE as EXP_ACTIVE
+from app.modules.expenses.models import Expense, ExpenseCategory
+from app.modules.inventory.models import Product
+from app.modules.itc.models import (
+    ACTIVE,
+    AMENDED,
+    AT_EXPENSE,
+    AT_GIFT,
+    AT_METAL,
+    AT_OTHER,
+    AT_SOLD,
+    GIFT,
+    ON_THE_BILL,
+    OTHER,
+    RECORDED,
+    GstCostEntry,
+    ItcDocument,
+    ItcEntry,
+    SupplierBill,
+)
+from app.modules.reports.schemas import GstCostRow
+from app.modules.sales.models import Sale, SaleItem
+from app.modules.schemes.models import GIFT_ISSUED, SchemeGiftIssue
+
+C, D, E, G = GstCostEntry, ItcDocument, ItcEntry, SchemeGiftIssue
+LOST = (AT_SOLD, AT_METAL, AT_OTHER)
+IN_COST, NOT_RECOVERABLE, IN_GIFTS, IN_EXPENSES = "in_cost", "not_recoverable", "gifts", "expenses"
+_WHERE = {AT_SOLD: "Sold before it was known", AT_METAL: "Silver received", AT_OTHER: "No goods of it in the ERP"}
+
+
+@dataclass
+class Costs:
+    expenses: list[tuple[dt.date, str, Decimal]] = field(default_factory=list)      # (day, category, amount)
+    gifts: list[tuple[dt.date, Decimal]] = field(default_factory=list)
+    lost: list[tuple[dt.date, Decimal]] = field(default_factory=list)
+    rows: list[GstCostRow] = field(default_factory=list)
+
+
+async def of(session: AsyncSession, date_from: dt.date, date_to: dt.date) -> Costs:
+    out = Costs()
+    # The amount paid, less the GST of its bill: that comes back as a cost only when it can never be claimed. Under reverse
+    # charge the supplier is paid no GST, so there is nothing to take off.
+    gst = func.coalesce(D.cgst + D.sgst + D.igst, 0)
+    paid = (await session.execute(
+        select(Expense.expense_date, ExpenseCategory.name, func.sum(Expense.amount), func.sum(gst))
+        .join(ExpenseCategory, Expense.category_id == ExpenseCategory.id)
+        .outerjoin(SupplierBill, and_(SupplierBill.expense_id == Expense.id, SupplierBill.status == ACTIVE))
+        .outerjoin(D, and_(D.supplier_bill_id == SupplierBill.id, D.status == ACTIVE, D.route == OTHER))
+        .where(Expense.status == EXP_ACTIVE, Expense.expense_date >= date_from, Expense.expense_date <= date_to)
+        .group_by(Expense.expense_date, ExpenseCategory.name).order_by(Expense.expense_date, ExpenseCategory.name))).all()
+    out.expenses = [(day, cat, money(money(amount) - money(tax))) for day, cat, amount, tax in paid]
+
+    # What the bill of an expense says belongs to the day of the expense, a gift to the day it was given; a later decision
+    # to the day it was made.
+    day = case((and_(C.place == AT_EXPENSE, E.cause.in_((ON_THE_BILL, RECORDED, AMENDED))), Expense.expense_date),
+               (and_(C.place == AT_GIFT, E.cause == GIFT), G.issue_date), else_=C.entry_date).label("day")
+    rows = (await session.execute(
+        select(C.place, day, func.sum(C.amount), D.id, D.supplier_name, D.doc_no, D.source_ref, Product.tag_number, G.item,
+               Expense.expense_no, ExpenseCategory.name)
+        .join(D, C.document_id == D.id).outerjoin(E, C.itc_entry_id == E.id).outerjoin(G, C.gift_id == G.id)
+        .outerjoin(Product, C.product_id == Product.id).outerjoin(Expense, C.expense_id == Expense.id)
+        .outerjoin(ExpenseCategory, Expense.category_id == ExpenseCategory.id)
+        .where(day >= date_from, day <= date_to,
+               C.place.in_(LOST) | and_(C.place == AT_GIFT, G.status == GIFT_ISSUED) | and_(C.place == AT_EXPENSE, Expense.status == EXP_ACTIVE))
+        .group_by(C.place, day, D.id, D.supplier_name, D.doc_no, D.source_ref, Product.tag_number, G.item, Expense.expense_no,
+                  ExpenseCategory.name).order_by(day, D.id, Product.tag_number))).all()
+    for place, on, total, doc_id, supplier, doc_no, ref, tag, item, expense_no, category in rows:
+        if not (amount := money(total)):
+            continue
+        on = on if isinstance(on, dt.date) else dt.date.fromisoformat(on)
+        if place in LOST:
+            line, about = NOT_RECOVERABLE, f"{tag}: {_WHERE[place]}" if tag else _WHERE[place]
+            out.lost.append((on, amount))
+        elif place == AT_GIFT:
+            line, about = IN_GIFTS, item
+            out.gifts.append((on, amount))
+        else:
+            line, about = IN_EXPENSES, f"{expense_no} ({category})"
+            out.expenses.append((on, category, amount))
+        out.rows.append(GstCostRow(line=line, day=on, amount=amount, about=about, supplier=supplier, doc_no=doc_no or ref, document_id=doc_id))
+    return out
+
+
+async def sold(session: AsyncSession, known: list) -> list[GstCostRow]:
+    """The pieces behind "GST in cost of goods sold"."""
+    return [GstCostRow(line=IN_COST, day=day, amount=money(amount), about=f"{tag}: bill {no}", sale_id=sale)
+            for day, amount, tag, no, sale in (await session.execute(
+                select(Sale.bill_date, SaleItem.gst_cost, SaleItem.tag_number, Sale.bill_no, Sale.id)
+                .join(Sale, SaleItem.sale_id == Sale.id).where(*known, SaleItem.is_active.is_(True), SaleItem.gst_cost != 0)
+                .order_by(Sale.bill_date, Sale.id, SaleItem.line_no))).all()]

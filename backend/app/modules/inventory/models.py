@@ -120,6 +120,8 @@ class Product(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, Base):
     #   value); Piece-line piece: the Sale Piece Price (> 0). NULL = "Not Set".
     #   pcs_rate keeps the purchase-side Piece Rate (Purchase Piece Price on Piece lines).
     purchase_value: Mapped[Decimal | None] = mapped_column(_MONEY, nullable=True)
+    # GST of its purchase that can never be claimed: a cost beside the Purchase Value (itc/cost.py, the only writer).
+    gst_cost: Mapped[Decimal] = mapped_column(_MONEY, default=Decimal("0"), server_default="0", nullable=False)
     sale_price: Mapped[Decimal | None] = mapped_column(_MONEY, nullable=True)
     # Sale charges (owner 2026-12-12, decision E), separate from the purchase ones (``mc``,
     # ``mc_type``, ``wastage``, ``wastage_type``, which a tagged piece takes from its

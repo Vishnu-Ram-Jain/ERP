@@ -13,7 +13,7 @@ import { useDealerOptions } from "@/features/purchases/api";
 import { fmtDate, fmtMoney } from "@/features/sales/SalesListPage";
 import {
   type DealerLedgerReport, type DealerLedgerRow, type DealerPurchaseRow, type DealerReturnRow, type EmployeeRow,
-  type ExpenseGroupRow, type ExpenseReport, type IncompleteBill, type IncompleteItem, type PLCategory, type PLMonth,
+  type ExpenseGroupRow, type ExpenseReport, type IncompleteBill, type IncompleteItem, type GstCostRow, type PLCategory, type PLMonth,
   type ProfitLoss, type PurchaseItemGroup, type PurchaseReport, type PurchaseRow, type PurchaseRows, type ReportParams,
   type ReturnRow, type ReturnRows, type RevenueRow, type SaleBillRow, type SaleBillRows, type SaleGroupRow,
   type SalesReport, fetchReport, useReport,
@@ -124,7 +124,7 @@ export function SalesReportPage() {
     textCol<SaleBillRow>("pay", "Payment", (b) => b.payment_status.replace("_", " ")),
     textCol<SaleBillRow>("del", "Delivery", (b) => b.delivery_status.replace("_", " "), { defaultHidden: true }),
     ...(cost ? [moneyCol<SaleBillRow>("pv", "Purchase value", (b) => b.purchase_value, fmtMoney),
-      moneyCol<SaleBillRow>("mk", "Markup", (b) => b.markup, fmtMoney)] : []),
+      moneyCol<SaleBillRow>("gc", "GST in cost", (b) => b.gst_cost, fmtMoney, { defaultHidden: true }), moneyCol<SaleBillRow>("mk", "Markup", (b) => b.markup, fmtMoney)] : []),
   ];
   return (
     <ReportCard title="Sales Report" error={error}>
@@ -536,6 +536,10 @@ export function ExpenseReportPage() {
 }
 
 // ------------------------------------------------------------------ Profit & Loss
+const GST_LINES: Record<GstCostRow["line"], string> = {
+  in_cost: "GST in cost of goods sold", not_recoverable: "GST not recoverable", gifts: "Gifts given", expenses: "Operating expenses",
+};
+
 export function ProfitLossPage() {
   const [range, setRange, ok] = useRange();
   const { can } = useAuth();
@@ -546,6 +550,7 @@ export function ProfitLossPage() {
       <Col style={{ fontWeight: opts.bold ? 700 : 400, color: opts.muted ? "#7C8A83" : undefined }}>{value}</Col>
     </Row>
   );
+  const anyGst = (d?.by_month ?? []).some((m) => Number(m.gst_in_cost) || Number(m.gst_not_recoverable));
   const itemsOf = (b: IncompleteBill) => (d?.incomplete_items ?? []).filter((i) => i.sale_id === b.sale_id);
   return (
     <ReportCard title="Profit & Loss (management report)" error={error}>
@@ -562,10 +567,12 @@ export function ProfitLossPage() {
               {d.incomplete_bills > 0 && line(`Less: bills with unknown / unreliable cost (${d.incomplete_bills})`, `− ${fmtMoney(d.incomplete_net_sales)}`, { indent: true })}
               {line(`Net sales with known cost (${d.known_bills} bills)`, fmtMoney(d.known_net_sales))}
               {line("Cost of items sold (recorded Purchase Value)", `− ${fmtMoney(d.known_cost)}`, { indent: true })}
+              {Number(d.gst_in_cost) !== 0 && line("GST in cost of goods sold", `− ${fmtMoney(d.gst_in_cost)}`, { indent: true })}
               {line(<>Gross profit{d.gross_margin_pct !== null ? ` (${d.gross_margin_pct} %)` : ""}</>, fmtMoney(d.gross_profit), { bold: true })}
+              {Number(d.gst_not_recoverable) !== 0 && line("GST not recoverable", `− ${fmtMoney(d.gst_not_recoverable)}`)}
               {line("Operating expenses", `− ${fmtMoney(d.expenses)}`)}
               {d.expenses_by_category.map((e) => line(e.category, fmtMoney(e.amount), { indent: true, muted: true, key: e.category }))}
-              {(Number(d.gifts_given) !== 0 || d.gifts_unknown.length > 0) && line("Gifts given (silver pieces from stock, at Purchase Value)", `− ${fmtMoney(d.gifts_given)}`)}
+              {(Number(d.gifts_given) !== 0 || d.gifts_unknown.length > 0) && line("Gifts given (silver pieces from stock, at cost)", `− ${fmtMoney(d.gifts_given)}`)}
               {Number(d.scheme_costs) !== 0 && <>
                 {line("Savings scheme costs", `− ${fmtMoney(d.scheme_costs)}`)}
                 {line("Benefits (bonus and offer at closure)", fmtMoney(d.scheme_benefits), { indent: true, muted: true })}
@@ -595,8 +602,10 @@ export function ProfitLossPage() {
               { title: "Net sales", align: "right", render: (_, m) => fmtMoney(m.net_sales) },
               { title: "Known-cost sales", align: "right", render: (_, m) => fmtMoney(m.known_net_sales) },
               { title: "Cost", align: "right", render: (_, m) => fmtMoney(m.known_cost) },
+              ...(anyGst ? [{ title: "GST in cost", align: "right" as const, render: (_: unknown, m: PLMonth) => fmtMoney(m.gst_in_cost) }] : []),
               { title: "Gross profit", align: "right", render: (_, m) => fmtMoney(m.gross_profit) },
               { title: "GP %", align: "right", render: (_, m) => pct(m.gross_margin_pct) },
+              ...(anyGst ? [{ title: "GST not recoverable", align: "right" as const, render: (_: unknown, m: PLMonth) => fmtMoney(m.gst_not_recoverable) }] : []),
               { title: "Expenses", align: "right", render: (_, m) => fmtMoney(m.expenses) },
               { title: "Gifts given", align: "right", render: (_, m) => fmtMoney(m.gifts_given) },
               { title: "Scheme costs", align: "right", render: (_, m) => fmtMoney(m.scheme_costs) },
@@ -605,14 +614,16 @@ export function ProfitLossPage() {
               { title: "Bills left out", align: "right", dataIndex: "incomplete_bills" }]}
             exportColumns={[{ key: "m", title: "Month", kind: "text", value: (m) => m.month },
               { key: "ns", title: "Net sales", kind: "money", value: (m) => m.net_sales }, { key: "ks", title: "Known-cost sales", kind: "money", value: (m) => m.known_net_sales },
-              { key: "c", title: "Cost", kind: "money", value: (m) => m.known_cost }, { key: "gp", title: "Gross profit", kind: "money", value: (m) => m.gross_profit },
+              { key: "c", title: "Cost", kind: "money", value: (m) => m.known_cost },
+              { key: "gc", title: "GST in cost", kind: "money", value: (m) => m.gst_in_cost }, { key: "gl", title: "GST not recoverable", kind: "money", value: (m) => m.gst_not_recoverable },
+              { key: "gp", title: "Gross profit", kind: "money", value: (m) => m.gross_profit },
               { key: "gm", title: "GP %", kind: "number", value: (m) => m.gross_margin_pct }, { key: "e", title: "Expenses", kind: "money", value: (m) => m.expenses },
               { key: "g", title: "Gifts given", kind: "money", value: (m) => m.gifts_given },
               { key: "sc", title: "Scheme costs", kind: "money", value: (m) => m.scheme_costs },
               { key: "np", title: "Net profit", kind: "money", value: (m) => m.net_profit }, { key: "om", title: "Margin %", kind: "number", value: (m) => m.operating_margin_pct },
               { key: "ib", title: "Bills left out", kind: "int", value: (m) => m.incomplete_bills }]} />
           <Section<PLCategory> title="Gross profit by category (known-cost bills)" name="PL by category" range={range} rowKey="category" rows={d.by_category}
-            note="Item line values less their recorded Purchase Value. Bill discounts are not spread over categories, so the total can differ from the gross profit above by those discounts."
+            note="Item line values less their recorded Purchase Value and GST in cost. Bill discounts are not spread over categories, so the total can differ from the gross profit above by those discounts."
             columns={[{ title: "Category", dataIndex: "category" }, { title: "Items", align: "right", dataIndex: "items" },
               { title: "Line value", align: "right", render: (_, c) => fmtMoney(c.value) }, { title: "Cost", align: "right", render: (_, c) => fmtMoney(c.cost) },
               { title: "Gross profit", align: "right", render: (_, c) => <b>{fmtMoney(c.gross_profit)}</b> }, { title: "GP %", align: "right", render: (_, c) => pct(c.margin_pct) }]}
@@ -620,6 +631,17 @@ export function ProfitLossPage() {
               { key: "v", title: "Line value", kind: "money", value: (c) => c.value }, { key: "co", title: "Cost", kind: "money", value: (c) => c.cost },
               { key: "gp", title: "Gross profit", kind: "money", value: (c) => c.gross_profit }, { key: "gm", title: "GP %", kind: "number", value: (c) => c.margin_pct }]} />
         </>
+      )}
+      {d && d.gst_costs.length > 0 && (
+        <Section<GstCostRow> title="GST that became a cost" name="PL GST in cost" range={range} rowKey={(x) => `${x.line}-${x.day}-${x.document_id ?? x.sale_id}-${x.about}`} rows={d.gst_costs}
+          note="Every amount of GST in the figures above that the shop can never claim back. A minus is GST that turned out to be claimable after all."
+          columns={[{ title: "Date", render: (_, x) => fmtDate(x.day) }, { title: "Line of the report", render: (_, x) => GST_LINES[x.line] },
+            { title: "About", render: (_, x) => (x.sale_id && can("sale:read") ? <Link to={`/sales/${x.sale_id}`}>{x.about}</Link> : x.about) },
+            { title: "Supplier", render: (_, x) => [x.supplier, x.doc_no].filter(Boolean).join(" · ") },
+            { title: "GST", align: "right", render: (_, x) => fmtMoney(x.amount) }]}
+          exportColumns={[{ key: "d", title: "Date", kind: "date", value: (x) => x.day }, { key: "l", title: "Line of the report", kind: "text", value: (x) => GST_LINES[x.line] },
+            { key: "a", title: "About", kind: "text", value: (x) => x.about }, { key: "s", title: "Supplier", kind: "text", value: (x) => x.supplier },
+            { key: "n", title: "Invoice", kind: "text", value: (x) => x.doc_no }, { key: "g", title: "GST", kind: "money", value: (x) => x.amount }]} />
       )}
       {d && d.incomplete.length > 0 && (
         <Section<IncompleteBill> title="Bills left out of the profit" name="PL incomplete cost" range={range} rowKey="sale_id" rows={d.incomplete}

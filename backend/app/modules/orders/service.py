@@ -771,7 +771,7 @@ async def delivery_context(session: AsyncSession, order_id: int, user: User) -> 
             transaction_type=p.transaction_type,
             purity_label=(p.purity.label or str(p.purity.value)) if p.purity else "", gross_wt=Decimal(p.gross_wt or 0),
             net_wt=Decimal(p.net_wt or 0), sale_price=p.sale_price, estimate=money(Decimal(i.estimate) / i.qty),
-            purchase_value=p.purchase_value if cost else None))
+            purchase_value=p.purchase_value if cost else None, gst_cost=p.gst_cost if cost else None))
     return DeliveryContext(
         order_id=o.id, order_no=o.order_no, status=o.status, order_type=o.order_type,
         summary=", ".join(f"{i.label} x{i.qty}" if i.qty > 1 else i.label for i in o.active_items),

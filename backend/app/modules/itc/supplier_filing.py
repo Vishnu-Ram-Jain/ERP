@@ -16,7 +16,7 @@ from app.modules.gst import periods
 from app.modules.gst.document_models import CN
 from app.modules.gst.return_models import EXPLAINED, GstExceptionNote
 from app.modules.itc import decisions, engine
-from app.modules.itc.amounts import NONE, Tax
+from app.modules.itc.amounts import NONE
 from app.modules.itc.models import CLAIMED, ELIGIBLE, MOVE, NOT_FILED, POSTED, REVERSE, TEMPORARY, ItcDocument, ItcEntry
 
 CODE = "supplier_filed"

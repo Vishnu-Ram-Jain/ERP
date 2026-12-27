@@ -56,6 +56,7 @@ export interface Product {
   total_amount: string | null;
   /** Sales Stage 2: the cost (null = Not Available, or hidden without sale:view_cost). */
   purchase_value?: string | null;
+  gst_cost?: string | null;
   /** Sale Rate (weight piece; "0.00" = priced at sale) or Sale Piece Price (null = Not Set). */
   sale_price?: string | null;
   inward_type: LabelRef | null;

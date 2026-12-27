@@ -62,6 +62,7 @@ from app.modules.inventory.schemas import (
     TagRequestStatus,
     TagResult,
 )
+from app.modules.itc import cost as gst_cost
 from app.modules.lookups.models import LookupCategory, LookupItem
 from app.modules.metal_rates.models import Purity
 from app.modules.orders import reservations
@@ -724,6 +725,7 @@ async def _finish(
     # Purchase Value of the new pieces (earlier pieces come first, so they keep theirs).
     await costing.recalc_line(session, line, actor=actor_user_id, action="purchase_value_recalc",
                               new_ids={p.id for p in created})
+    await gst_cost.tagged(session, line.id, [p.id for p in created], actor_user_id)
     updated_line = _line_status(line, already + len(created), already_g + new_g)
     updated_line.product_type_id = purchase.product_type_id
     result = TagResult(

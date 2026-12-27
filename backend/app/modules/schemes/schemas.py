@@ -645,6 +645,7 @@ class GiftRow(BaseModel):
     hsn_code: str = ""
     tagged: bool = False
     unit_cost: Decimal | None = None      # holders of the cost permission only
+    gst_cost: Decimal | None = None       # GST in cost of the piece given (GST Phase 2)
     gst_amount: Decimal | None = None
     quantity: int
     employee_name: str

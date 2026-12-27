@@ -319,6 +319,7 @@ class SchemeGiftIssue(PKMixin, Base):
     recipient_name: Mapped[str] = mapped_column(String(200), default="", server_default="", nullable=False)
     # Kept as they were on the day; empty = not recorded, never taken as 0.
     unit_cost: Mapped[Decimal | None] = mapped_column(_MONEY, nullable=True)
+    gst_cost: Mapped[Decimal] = mapped_column(_MONEY, nullable=False, default=Decimal("0"), server_default="0")   # GST in cost of the piece
     gst_rate: Mapped[Decimal | None] = mapped_column(Numeric(6, 3), nullable=True)
     gst_amount: Mapped[Decimal | None] = mapped_column(_MONEY, nullable=True)
     item: Mapped[str] = mapped_column(String(120), nullable=False)

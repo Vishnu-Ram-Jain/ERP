@@ -175,6 +175,7 @@ class Register:
     entries: list[ItcEntry]
     actor: int
     today: dt.date = field(default_factory=business_today)
+    gift: object | None = None                 # the gift this is about: its cost goes there (``cost``)
 
     @property
     def balance(self) -> Balance:
@@ -185,7 +186,18 @@ class Register:
         self.session.add(e)
         await self.session.flush()
         self.entries.append(e)
+        if e.kind == MOVE:
+            from app.modules.itc import cost
+            await cost.follow(self, e)
         return e
+
+    async def _undo(self, e: ItcEntry) -> None:
+        e.status = WITHDRAWN
+        self._whole()
+        await self.session.flush()
+        if e.kind == MOVE:
+            from app.modules.itc import cost
+            await cost.undo(self, e)
 
     async def move(self, amount: Tax, source: str | None, target: str, cause: str, *, period: str | None = None,
                    planned: bool = False, reason: str = "", **more) -> ItcEntry | None:
@@ -250,9 +262,7 @@ class Register:
 
     async def withdraw(self, e: ItcEntry) -> None:
         """Take back a plan. Refused when a later step already uses what it moved."""
-        e.status = WITHDRAWN
-        self._whole()
-        await self.session.flush()
+        await self._undo(e)
 
     def _whole(self) -> None:
         if not all(NONE.within(v) for v in self.balance.now.values()):
@@ -384,12 +394,10 @@ class Register:
                 and e.status != WITHDRAWN]
         for e in mine:
             if e.status == PLANNED:
-                e.status = WITHDRAWN
+                await self._undo(e)
             else:
                 await self.move(Tax.of(e), REDUCED, e.from_state, CORRECTION, period=period, reason=reason, credit_note_id=note_id,
                                 planned=e.from_state in (CLAIMED, TEMPORARY, PERMANENT), reverses_id=e.id)
-        self._whole()
-        await self.session.flush()
         await self.keep_unpaid(unpaid(self.balance.in_play), period, reason)
 
     async def keep_unpaid(self, hold: Tax, period: str, reason: str) -> None:
@@ -414,6 +422,20 @@ class Register:
         if want.total:
             await self._add(kind=REASON, from_state=None, to_state=TEMPORARY, cause=UNPAID, period=period, status=PLANNED,
                             reason=reason, **want.heads())
+
+    async def never(self, amount: Tax, cause: str, period: str, reason: str, *, given_back: bool = False) -> None:
+        """GST that can never be claimed: what is not claimed yet is blocked, the rest is given back for good. A claim that is
+        only planned stays planned for what is left of it."""
+        planned = self.planned_claims()
+        month = next((e.period for e in self._plans(ELIGIBLE, CLAIMED)), period)
+        now = self.balance.now
+        first = NONE if given_back else amount.lower(now[PENDING].plus(now[ELIGIBLE]).plus(planned))
+        if first.total:
+            await self.block(first, cause, period, reason)
+            again = planned.minus(self.planned_claims()).lower(self.balance.claimable)
+            if again.total:
+                await self.confirm(again, month, reason)
+        await self.lose(amount.minus(first), cause, period, reason, given_back=given_back)
 
     async def lose(self, amount: Tax, cause: str, period: str, reason: str, *, given_back: bool = False) -> None:
         """Lost for good. Normally from the claimed credit: what an open reason holds back stays held. ``given_back``: it is

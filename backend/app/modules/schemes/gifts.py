@@ -27,6 +27,8 @@ from app.modules.gst.dealer_models import GiftItem
 from app.modules.hsn_codes import service as hsn_codes
 from app.modules.inventory import service as inventory
 from app.modules.inventory.models import Product
+from app.modules.itc import cost as gst_cost
+from app.modules.itc import gifts as gift_gst
 from app.modules.orders import reservations
 from app.modules.purchases.models import Purchase
 from app.modules.sales import service as sales
@@ -135,16 +137,19 @@ async def build(session: AsyncSession, body: GiftIn, *, day: dt.date, employee: 
         g.product_id, g.item = piece.id, f"{piece.name or 'Silver article'} ({piece.tag_number})"[:120]
         g.hsn_code = (await hsn_codes.for_pieces(session, [piece]))[piece.id]
         g.unit_cost = money(value) if value is not None and value > 0 else None        # unknown stays unknown
+        g.gst_cost = piece.gst_cost
     session.add(g)
     await session.flush()
     if piece is not None:
         await _move(session, piece.id, piece.tag_number, inventory.STATUS_IN_STOCK, inventory.STATUS_GIFTED, actor.id, g.id)
+        await gift_gst.given(session, g, piece, actor.id)
     return g
 
 
 async def _move(session: AsyncSession, product_id: int, tag: str, frm: str, to: str, actor: int, gift_id: int) -> None:
     res = await session.execute(
-        update(Product).where(Product.id == product_id, Product.status == frm, Product.is_deleted.is_(False))
+        update(Product).where(Product.id == product_id, Product.status == frm, Product.is_deleted.is_(False),
+                              Product.gst_cost == select(SchemeGiftIssue.gst_cost).where(SchemeGiftIssue.id == gift_id).scalar_subquery())
         .values(status=to, updated_by=actor).execution_options(synchronize_session=False))
     if res.rowcount != 1:
         raise ConflictError(f"{tag} changed while the gift was being saved. Nothing was saved: reload and try again.")
@@ -159,12 +164,15 @@ async def withdraw(session: AsyncSession, g: SchemeGiftIssue, reason: str, actor
     """The gift was not given, or came back: the record stays as cancelled, a tagged piece is in stock again."""
     if g.status != GIFT_ISSUED:
         raise ConflictError("This gift issue is already cancelled.")
+    if g.product_id is not None:
+        await gift_gst.back(session, g, reason, actor)
     g.status, g.cancel_reason, g.cancelled_by = GIFT_CANCELLED, reason, actor
     g.cancelled_at = dt.datetime.now(dt.timezone.utc)
     await session.flush()
     if g.product_id is not None:
         tag = (await session.execute(select(Product.tag_number).where(Product.id == g.product_id))).scalar_one()
         await _move(session, g.product_id, tag, inventory.STATUS_GIFTED, inventory.STATUS_IN_STOCK, actor, g.id)
+        await gst_cost.gift_back(session, g, actor)
 
 
 def summary(g: SchemeGiftIssue) -> dict:
@@ -268,7 +276,8 @@ class SaleGiftOut(BaseModel):
     status: str
     cancel_reason: str
     tagged: bool = False
-    unit_cost: Decimal | None = None                  # holders of the cost permission only
+    unit_cost: Decimal | None = None                  # holders of the cost permission only, like the GST in it
+    gst_cost: Decimal | None = None
 
 
 async def of_sale(session: AsyncSession, sale_id: int, user: User) -> list[SaleGiftOut]:
@@ -278,18 +287,19 @@ async def of_sale(session: AsyncSession, sale_id: int, user: User) -> list[SaleG
                                     .order_by(SchemeGiftIssue.id))).scalars():
         o = SaleGiftOut.model_validate(g)
         o.tagged = g.product_id is not None
-        o.unit_cost = g.unit_cost if cost else None
+        o.unit_cost, o.gst_cost = (g.unit_cost, g.gst_cost) if cost else (None, None)
         out.append(o)
     return out
 
 
 # ------------------------------------------------------------------ Profit & Loss
 async def pl_lines(session: AsyncSession, date_from: dt.date, date_to: dt.date) -> tuple[Decimal, dict[str, Decimal], list[str]]:
-    """(cost, cost by month, gifts whose cost is not known) of the tagged pieces given away in the period."""
+    """(cost with the GST that was in it, cost by month, gifts whose cost is not known) of the tagged pieces given away in
+    the period. The GST of the gift itself follows from ``itc.cost``."""
     G = SchemeGiftIssue
     total, by_month, unknown = _ZERO, {}, []
     for day, item, cost in (await session.execute(
-            select(G.issue_date, G.item, G.unit_cost).where(G.product_id.is_not(None), G.status == GIFT_ISSUED,
+            select(G.issue_date, G.item, G.unit_cost + G.gst_cost).where(G.product_id.is_not(None), G.status == GIFT_ISSUED,
                                                             G.issue_date >= date_from, G.issue_date <= date_to)
             .order_by(G.issue_date, G.id))).all():
         if cost is None:

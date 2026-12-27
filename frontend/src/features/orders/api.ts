@@ -83,6 +83,7 @@ export interface DeliveryLine {
   product_id: number; tag_number: string; item_name: string; order_item_id: number; item_label: string; qty: number;
   category_name: string; subcategory_name: string; hsn_code: string; transaction_type: string | null; purity_label: string;
   gross_wt: string; net_wt: string; sale_price: string | null; estimate: string; purchase_value: string | null;
+  gst_cost: string | null;
 }
 
 export interface DeliveryContext {

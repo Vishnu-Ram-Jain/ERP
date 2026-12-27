@@ -222,6 +222,18 @@ class ExpenseCategoryTotal(BaseModel):
     amount: Decimal
 
 
+class GstCostRow(BaseModel):
+    """One amount of GST that can never be claimed, behind a line of the Profit & Loss."""
+    line: str                       # in_cost, not_recoverable, gifts, expenses
+    day: dt.date
+    amount: Decimal
+    about: str
+    supplier: str = ""
+    doc_no: str = ""
+    document_id: int | None = None  # its record in the input credit register
+    sale_id: int | None = None
+
+
 class ProfitLoss(BaseModel):
     period: Period
     # Every active bill dated in the period.
@@ -231,7 +243,8 @@ class ProfitLoss(BaseModel):
     # Bills whose every item has a recorded acquisition cost.
     known_bills: int
     known_net_sales: Decimal
-    known_cost: Decimal
+    known_cost: Decimal             # Purchase Value
+    gst_in_cost: Decimal = Decimal("0")     # GST that could never be claimed, saved with these bills (GST Phase 2)
     gross_profit: Decimal
     gross_margin_pct: Decimal | None
     # Bills with an unknown or unreliable cost: left out of the profit, never counted as cost 0.
@@ -239,13 +252,15 @@ class ProfitLoss(BaseModel):
     incomplete_net_sales: Decimal
     incomplete: list[IncompleteBill]
     incomplete_items: list[IncompleteItem]
-    # Operating expenses dated in the period (active).
+    # GST that became a cost after its goods were sold, or of silver received: in the month it became known.
+    gst_not_recoverable: Decimal = Decimal("0")
+    # Operating expenses dated in the period (active), without the GST that can still be claimed.
     expenses: Decimal
     expenses_by_category: list[ExpenseCategoryTotal]
     # Tagged pieces given away, at their Purchase Value (GST Phase 1B). Articles bought as gifts are in the expenses.
     gifts_given: Decimal = Decimal("0")
     gifts_unknown: list[str] = []   # given away with no known cost: never counted as 0
-    net_profit: Decimal             # gross profit (known-cost bills) - expenses - gifts given - scheme costs
+    net_profit: Decimal             # gross profit (known-cost bills) - GST not recoverable - expenses - gifts given - scheme costs
     is_complete: bool
     warning: str
     # Own products taken back in an exchange in the period (ERP-DEV-077): not a loss or income.
@@ -262,6 +277,7 @@ class ProfitLoss(BaseModel):
     scheme_rate_difference: Decimal = Decimal("0")  # Weight: value of principal grams used - ₹ collected for them
     scheme_rounding: Decimal = Decimal("0")         # stored rounding of grams -> ₹ on each use
     scheme_costs: Decimal = Decimal("0")
+    gst_costs: list[GstCostRow] = []
 
 
 class PLMonth(BaseModel):
@@ -269,7 +285,9 @@ class PLMonth(BaseModel):
     net_sales: Decimal
     known_net_sales: Decimal
     known_cost: Decimal
+    gst_in_cost: Decimal = Decimal("0")
     gross_profit: Decimal           # known-cost bills only
+    gst_not_recoverable: Decimal = Decimal("0")
     expenses: Decimal
     net_profit: Decimal
     gross_margin_pct: Decimal | None
@@ -280,7 +298,7 @@ class PLMonth(BaseModel):
 
 
 class PLCategory(BaseModel):
-    """Gross profit by item category, known-cost bills only (line value - Purchase Value; bill
+    """Gross profit by item category, known-cost bills only (line value - Purchase Value and GST in cost; bill
     discounts are not spread over categories, so these rows can differ from the bill totals by the
     bill discounts of those bills)."""
     category: str
@@ -607,6 +625,7 @@ class SaleBillTotals(BaseModel):
     credit_used: Decimal
     due: Decimal
     purchase_value: Decimal | None       # sale:view_cost only
+    gst_cost: Decimal | None
     markup: Decimal | None
 
 
@@ -640,6 +659,7 @@ class SaleBillRow(BaseModel):
     payment_status: str
     status: str
     purchase_value: Decimal | None
+    gst_cost: Decimal | None
     markup: Decimal | None
 
 

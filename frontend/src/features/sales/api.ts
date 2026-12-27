@@ -28,6 +28,7 @@ export interface SellablePiece {
   sale_price: string | null;
   pricing: "fixed" | "calculated";
   purchase_value: string | null;
+  gst_cost: string | null;
   cost_visible: boolean;
   /** ERP-DEV-068: the purchase wastage (a % one adds purity points at sale). */
   purchase_wastage?: string;
@@ -69,6 +70,7 @@ export interface SaleLine {
   discount_amount: string;
   line_value: string;
   purchase_value: string | null;
+  gst_cost: string | null;
   markup: string | null;
   markup_pct: string | null;
   /** Product Order bills: the final price of the piece, including GST. */
@@ -188,6 +190,7 @@ export interface SaleDetail {
   created_by_name: string;
   created_at: string;
   purchase_value: string | null;
+  gst_cost: string | null;
   markup: string | null;
   cost_visible: boolean;
   items: SaleLine[];
@@ -246,6 +249,7 @@ export interface SaleRow {
   created_by_name: string;
   created_at: string;
   purchase_value: string | null;
+  gst_cost: string | null;
   markup: string | null;
   order_id?: number | null;
   order_no?: string;
@@ -365,6 +369,7 @@ export interface SoldItemRow {
   /** ERP-DEV-075: taken back later in an own-product exchange; this sale stands. */
   exchanged?: boolean;
   purchase_value: string | null;
+  gst_cost: string | null;
   markup: string | null;
   payment_status: string;
   delivered: boolean;
@@ -380,7 +385,7 @@ export interface PagedSoldItems {
   cost_visible: boolean;
   summary: {
     count: number; net_wt: string; sale_value: string; line_value: string; delivered: number; pending_delivery: number;
-    purchase_value: string | null; markup: string | null;
+    purchase_value: string | null; gst_cost: string | null; markup: string | null;
   };
 }
 
