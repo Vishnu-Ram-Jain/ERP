@@ -20,8 +20,8 @@ the screen shows it to the accountant.
 |---|---|---|
 | **1A Foundation** | Registration settings; HSN / SAC and dated rates; customer and dealer GST details; purchase tax saved on the purchase; markers for imported records; cancelled-invoice print fix; documents corrected | **Built and merged into the integration branch 2026-12-26 (PR #68). Not released: five statutory confirmations come first** ([design](proposals/GST_PHASE_1A.md), §7) |
 | **Zinger import** (planned January 2027) | The old ERP's data (§5) | Own approval |
-| **1B Documents and returns** | Credit / debit notes, fresh invoices, old silver purchase vouchers, dealer metal tax invoices, self-invoices, exact reprints; periods; registers; GSTR-1, provisional GSTR-3B; Accountant role; gifts register | [Design](proposals/GST_PHASE_1B.md) approved 2026-12-26, "Start changes". Built in three batches (§6), pull requests open; **merge, release and start date each wait for the owner** |
-| **2 Input tax credit** | Credit on purchases and expenses, GSTR-2B upload, GST on purchase returns, the complete liability | [Design](proposals/GST_PHASE_2.md) approved 2026-12-26, "Start changes". Built in four batches (§7); **merge, release and start date each wait for the owner** |
+| **1B Documents and returns** | Credit / debit notes, fresh invoices, old silver purchase vouchers, dealer metal tax invoices, self-invoices, exact reprints; periods; registers; GSTR-1, provisional GSTR-3B; Accountant role; gifts register | [Design](proposals/GST_PHASE_1B.md) approved 2026-12-26, "Start changes". Built in three batches (§6) and merged into the integration branch 2026-12-26 (PRs #69–#71); **release and start date each wait for the owner** |
+| **2 Input tax credit** | Credit on purchases and expenses, GSTR-2B upload, GST on purchase returns, the complete liability | [Design](proposals/GST_PHASE_2.md) approved 2026-12-26, "Start changes". Built in four batches (§7) and merged into the integration branch 2026-12-27 (PRs #72–#74, #79); **release and start date each wait for the owner**. Final enhancements: §7.7 |
 | **Job Work** | Silver sent to smiths: challans, returns, scrap, making charge | Deferred; setting starts Off |
 
 ## 3. ERP-DEV-050, 080 and 096: where each recorded item went
@@ -304,9 +304,21 @@ date, and no earlier purchase, expense or return gets a credit record.
 
 | Open | Who |
 |---|---|
-| Interest on credit given back: method A or B | GST consultant |
-| GSTR-3B table for a dealer's credit note reversed by hand | accountant |
+| Interest on credit given back: method A was advised on 2026-12-27; the name and day are entered in Settings → GST | owner |
+| GSTR-3B table for a dealer's credit note reversed by hand: 4(A)(5) was advised on 2026-12-27; the name and day are entered in Settings → GST | owner |
 | The GSTR-2B reader proved with a sanitised real portal file | shop, accountant |
-| Codes, rates and dates of each reverse charge case; late-filing rate and fees | shop, accountant |
+| Codes, rates and dates of each reverse charge case; late-filing fees and their highest amounts by turnover | shop, accountant |
 | Rules 36, 37 and 37A were read in official summaries, not in the full official text | accountant to confirm |
 | The start date, and the release to `master` and the shop database | owner, separate approval |
+
+### 7.7 Final enhancements (owner 2026-12-27, after the accountant's answers; branch `feature/gst-final-enhancements`)
+
+| Change | Rule | Where |
+|---|---|---|
+| **Interest of a missed sale** | Whole GST of the sale × rate × days ÷ 365, one rounding, then divided over its taxes. Days run from the day after the due date (the 20th) of the sale's own month to the day the return is filed; also when credit pays the GST. Rate: the late-interest option, else 18%. In table 5.1 with its working; frozen with the return. Only an invoice of a missed sale entered in that month counts, never a later correction of it | `gst/gstr3b.py`, `Gstr3bTab.tsx` |
+| **No day twice** | When the return itself is late, the GST of its missed sales is taken out of the cash tax before the ordinary late interest. The accountant has to confirm this (register, point 26) | `gst/gstr3b.py` |
+| **Code of silver given** | 7106 or 7112, chosen on the Dealer Transaction or on the Cash and Carry purchase; first filled from the setting, afterwards from the saved entry. One code for one entry. A changed code issues the Metal Invoice again: a revision in its month, a credit note and a new invoice after it | `gst/metal.py`, `SilverCodeSelect.tsx` |
+| **180-day interest adjusted** | `gst:itc` (Admin) enters another amount with a reason. Calculated, adjusted, difference, working, method, filing day, person and time stay in the audit history (`adjust_interest`), and the first two and the reason in the recorded return. Another filing day asks for a new review. Other causes than the 180 days: only the two worked out results | `itc/filing.py`, `UnpaidTab.tsx` |
+| **Highest late fee by turnover** | Needs four more option keys in `gst_options`: **waits for the owner's approval of the schema change** | not built |
+
+Worked example: GST ₹300 of an April sale was due on 20 May and is paid on 18 June: 29 days, 300 × 18% × 29 ÷ 365 = **₹4.29**.

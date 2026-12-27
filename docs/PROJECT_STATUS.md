@@ -1,5 +1,11 @@
 # Project Status
 
+**2026-12-27**: **GST final enhancements in progress** (ERP-DEV-080; owner: "GST Final Enhancements", "Start changes") on
+`feature/gst-final-enhancements`: interest of missed sales in GSTR-3B, HSN 7106 / 7112 chosen for silver given to a dealer, the 180-day
+interest adjusted with a reason, and menus that wrap to a second row are built, without a database change. The highest late fee by
+turnover waits for the owner's approval of its schema change (four more keys in the check of `gst_options.option_key`). Nothing is
+merged or released. [GST_MODULE.md §7.7](GST_MODULE.md).
+
 **2026-12-27**: **GST module, Phase 2 built and merged into the integration branch, not released** (ERP-DEV-080; owner: "Final Design
 Approval and Start Changes" 2026-12-26, "Consolidated Merge Approval" 2026-12-27): four batches, each with one migration and one pull
 request, merged in order. **No start date is set**, and the shop database is not migrated. Test results: PR #79. Batch 1, `feature/gst-itc-register`
