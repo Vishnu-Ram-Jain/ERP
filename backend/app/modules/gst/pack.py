@@ -56,6 +56,10 @@ async def credit_sheets(session: AsyncSession, period: str, r: gstr3b.Return3b, 
         *([x.title, *(v for f in (x.calculated, x.portal, x.filed) for v in (_figures(f) if f is not None else [None] * 4))] for x in r.lines),
         *([f"3.2 Consumers in {x.place_of_supply}", *_figures(x), *[None] * 8] for x in r.other_states),
         *([f"To look at: {x.text} ({x.count or 0})", x.value, None, None, None, *[None] * 8] for x in r.missing if x.count)])
+    if r.missed_sales:
+        add("Missed sales interest", [("Invoice", "text"), ("Sold on", "date"), ("GST was due on", "date"), ("Paid on", "date"), ("Days", "int"),
+                                      ("Rate %", "number"), ("GST of the sale", "money"), ("Interest", "money")],
+            ([x.doc_no, x.sold_on, x.due_on, x.paid_on, x.days, x.rate, x.tax.tax.total, x.interest.tax.total] for x in r.missed_sales))
     use = r.filed.use if r.filed else r.use
     state = "filed" if r.filed else "proposed"
     add("Credit use", [("Item", "text"), *_THREE, ("Total", "money"), ("Note", "text")], [

@@ -44,6 +44,9 @@ export function useProblems(use: CreditUse, available: Heads, due: Heads): strin
 }
 
 export interface Line3b { table: string; title: string; calculated: Figures; portal: Figures | null; filed: Figures | null }
+/** Table 5.1: the interest of a late return, of credit given back and of missed sales, for each tax. */
+export const interestOf = (d: { interest_late: Heads; interest_reversals: Heads; interest_missed: Heads }): Heads => Object.fromEntries(HEADS.map((h) =>
+  [h, ([d.interest_late, d.interest_reversals, d.interest_missed].reduce((t, x) => t + Math.round(Number(x[h]) * 100), 0) / 100).toFixed(2)])) as unknown as Heads;
 export interface Filed3b { outward: Figures; reverse: Figures; a3: Heads; a5: Heads; b1: Heads; b2: Heads; d1: Heads; d2: Heads; interest: Heads; late_fee: Heads; use: CreditUse }
 /** The rows of the form: [its name there, the table]. 3.1(a) and 3.1(d) also have a value. */
 export const FILED_ROWS = [["outward", "3.1a"], ["reverse", "3.1d"], ["a3", "4A3"], ["a5", "4A5"], ["b1", "4B1"], ["b2", "4B2"], ["d1", "4D1"], ["d2", "4D2"],

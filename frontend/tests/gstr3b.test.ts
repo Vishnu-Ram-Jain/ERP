@@ -1,7 +1,7 @@
 /** The complete GSTR-3B: credit use, the form of what was filed, and the links of the Overview cards. */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { asCalculated, cardLink, cashOf, creditAndDue, type CreditUse, differing, FILED_ROWS, headsTotal, holdsUp, type Line3b, netOf, NONE, useProblems, yearsOf } from "../src/features/gst/gstr3bRules.ts";
+import { asCalculated, cardLink, cashOf, creditAndDue, type CreditUse, differing, FILED_ROWS, headsTotal, holdsUp, interestOf, type Line3b, netOf, NONE, useProblems, yearsOf } from "../src/features/gst/gstr3bRules.ts";
 
 const h = (igst: string, cgst: string, sgst: string) => ({ igst, cgst, sgst });
 const none: CreditUse = { igst_igst: "0", igst_cgst: "0", igst_sgst: "0", cgst_cgst: "0", cgst_igst: "0", sgst_sgst: "0", sgst_igst: "0" };
@@ -56,4 +56,10 @@ test("a card opens its list with the same filters", () => {
   assert.match(cardLink("claimed", ["2027-04", "2027-05"], {}), /month=2027-05.*claimed_in=2027-04%2C2027-05/);
   assert.equal(cardLink("not_filed", [], {}), "/gst/periods");
   assert.deepEqual(yearsOf(["2028-04", "2028-03", "2027-04"]), ["2829", "2728"]);
+});
+
+test("table 5.1 adds the interest of a late return, of credit given back and of missed sales", () => {
+  const d = { interest_late: h("0.00", "3.70", "3.70"), interest_reversals: h("0.10", "0.00", "0.20"), interest_missed: h("0.00", "2.15", "2.14") };
+  assert.deepEqual(interestOf(d), h("0.10", "5.85", "6.04"));
+  assert.deepEqual(interestOf({ interest_late: NONE, interest_reversals: NONE, interest_missed: NONE }), h("0.00", "0.00", "0.00"));
 });

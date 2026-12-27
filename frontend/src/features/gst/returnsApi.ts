@@ -51,11 +51,17 @@ export interface Ledger {
 }
 export interface CreditLine extends Heads { table: string; kind: string; text: string; document_id: number | null; ref: string; supplier_name: string; doc_no: string }
 export interface BridgeLine extends Heads { kind: string; text: string; open: boolean; line_id: number | null; document_id: number | null; ref: string; supplier_name: string; doc_no: string }
+/** The interest of one sale missed in its own month: from the day after ``due_on`` to ``paid_on``, on its whole GST. */
+export interface MissedInterest {
+  document_id: number; sale_id: number; doc_no: string; sold_on: string; period: string; due_on: string; paid_on: string; days: number; rate: string;
+  tax: Heads; interest: Heads;
+}
 export interface Gstr3b {
   period: string; heading: string; outward: Figures; inward_reverse: Figures; other_states: PlaceRow[]; missing: MissingItem[];
   state: "ready" | "provisional" | "filed"; complete: boolean; lines: Line3b[];
   credit: { uploaded: boolean; rows: CreditLine[]; bridge: BridgeLine[]; liabilities: (Heads & { document_id: number; ref: string; supplier_name: string; taxable: string })[] } | null;
-  ledgers: Ledger[]; due: Heads; added: Heads; available: Heads; use: CreditUse; cash: Heads; cash_reverse: Heads; interest_late: Heads; interest_reversals: Heads;
+  ledgers: Ledger[]; due: Heads; added: Heads; available: Heads; use: CreditUse; cash: Heads; cash_reverse: Heads; interest_late: Heads; interest_reversals: Heads; interest_missed: Heads;
+  missed_sales: MissedInterest[];
   interest_known: boolean; late_fee: Heads; late_fee_known: boolean; days_late: number; paid: Heads; paid_interest: string; paid_late_fee: string; to_pay: Heads;
   total_cash: string; points: OpenPoint[]; filed: Filed3b | null; arn: string; filed_on: string | null;
 }

@@ -531,7 +531,8 @@ async def exceptions(session: AsyncSession, m: Month, found: list[Check] | None 
             add("address_added_later", STATUTORY, "Customer's address added after the note was issued",
                 f"{d.doc_no}: the note itself is unchanged.", point=5, **doc(d))
         if d.supply_date and d.doc_type == INV:
-            add("missed_sale", STATUTORY, "Missed sale of an earlier month", f"{d.doc_no}: sold on {_day(d.supply_date)}.", point=6,
+            add("missed_sale", STATUTORY, "Missed sale of an earlier month", f"{d.doc_no}: sold on {_day(d.supply_date)}. Its interest is in "
+                "GSTR-3B, table 5.1.", point=6,
                 **doc(d))
         if d.doc_type in (CN, DN) and any(k.related_document_id is None for k in m.links.get(d.id, [])):
             add("historical_note", STATUTORY, "Note on a bill from before the register",

@@ -492,3 +492,81 @@ async def file_month_as_shown(client, h, clock) -> None:  # noqa: F811
     await file(client, h, clock.period(0), reason=WHY)
     await file(client, h, clock.period(0), "GSTR3B")
     assert figures(100000)["taxable"] == (await three(client, h, clock.period(0)))["filed"]["outward"]["taxable"]
+
+
+# ------------------------------------------------------------------ the interest of a missed sale (accountant, 2026-12-27)
+async def missed(client, h, clock, price, sold=20) -> dict:  # noqa: F811
+    """A sale of month 0, entered today."""
+    body = {**bill(await customer(client, h, **ADDRESS), await pieces(client, h, price)), "reason": "Written on paper, not entered",
+            "supply_date": str(clock.month(0).replace(day=sold))}
+    r = await client.post("/api/sales/missed", headers={**h, "Idempotency-Key": uuid.uuid4().hex}, json=body)
+    assert r.status_code == 201, r.text
+    return r.json()
+
+
+@pytest.mark.parametrize("tax,paid,days,want", [
+    (("150", "150", "0"), "2027-06-18", 29, "4.29"), (("150", "150", "0"), "2027-05-20", 0, "0.00"),
+    (("150", "150", "0"), "2027-05-21", 1, "0.15"), (("0", "0", "300"), "2027-06-18", 29, "4.29"), (("150", "150", "0"), "2027-05-05", 0, "0.00")])
+async def test_the_interest_of_a_missed_sale_counts_from_the_day_after_the_due_date(tax, paid, days, want):
+    """The approved example: ₹300 GST of an April sale was due on 20 May and is paid on 18 June."""
+    import datetime as dt
+    due, n, got = gstr3b.missed_interest(Tax(*map(D, tax)), "2027-04", dt.date.fromisoformat(paid), D("18"))
+    assert (str(due), n, got.total) == ("2027-05-20", days, D(want)) and min(got) >= 0
+
+
+async def test_a_missed_sale_carries_its_interest_into_the_return_once(client, h, clock):  # noqa: F811
+    """On the whole GST although credit pays it; shown line by line; not charged again when the return itself is late; and a
+    recorded return keeps its figures."""
+    await claimed(client, h, clock, "MS-1", "100000")                             # 9,000 + 9,000 of credit in month 0
+    await file_month(client, h, clock, 0)
+    p0, p1 = clock.period(0), clock.period(1)
+    s = await missed(client, h, clock, "100000")                                  # GST 1,500 + 1,500
+    due, pays = clock.month(1).replace(day=20), clock.month(2).replace(day=18)
+    days = (pays - due).days
+    clock.go(2, 18)
+    r3 = await three(client, h, p1, filed_on=str(pays))
+    want = (D(3000 * 18 * days) / 36500).quantize(D("0.01"))
+    (x,) = r3["missed_sales"]
+    assert (x["sale_id"], x["doc_no"], x["period"], x["due_on"], x["paid_on"], x["days"], D(x["rate"]), heads(x["tax"])) == (
+        s["id"], s["bill_no"], p0, str(due), str(pays), days, 18, ("0.00", "1500.00", "1500.00"))
+    assert sum(map(D, heads(x["interest"]))) == want == sum(map(D, heads(r3["interest_missed"]))) and want > 0
+    assert sum(map(D, table(r3, "5.1i"))) == want == D(r3["total_cash"]) and heads(r3["cash"]) == ("0.00",) * 3
+    assert "5.1" in codes(await month(client, h, p1))["missed_sale"]["text"]
+    sheets = {t["name"]: t for t in (await client.get(f"{API}/months/{p1}/pack", headers=h)).json()["sheets"]}
+    assert sheets["Missed sales interest"]["rows"][0][0] == s["bill_no"]
+    # Recorded: a later rate changes nothing in the copy.
+    await file_month(client, h, clock, 1)
+    done = await three(client, h, p1)
+    await set_option(client, h, "late_interest", "24", clock.today)
+    assert await three(client, h, p1) == done and done["missed_sales"][0]["doc_no"] == s["bill_no"]
+    assert (await three(client, h, clock.period(2)))["missed_sales"] == []
+
+
+async def test_a_late_return_with_a_missed_sale_charges_no_day_twice(client, h, clock):  # noqa: F811
+    await file_month(client, h, clock, 0)
+    p = clock.period(1)
+    await sold(client, h, "100000")                                               # this month's own sale: 3,000
+    await missed(client, h, clock, "50000")                                       # 1,500
+    clock.go(2, 25)                                                               # five days late
+    await set_option(client, h, "late_interest", "18", clock.today)
+    r3 = await three(client, h, p)
+    n = (clock.today - clock.month(1).replace(day=20)).days
+    assert r3["days_late"] == 5 and heads(r3["interest_late"]) == ("0.00", "3.70", "3.70")       # 1,500 x 18% x 5 / 365, own sales only
+    assert sum(map(D, heads(r3["interest_missed"]))) == (D(1500 * 18 * n) / 36500).quantize(D("0.01"))
+
+
+async def test_a_cancelled_missed_sale_or_a_later_correction_of_it_owes_nothing(client, h, clock):  # noqa: F811
+    from tests.test_gst_returns import SENT
+    from tests.test_gst_sale_controls import correct
+    from tests.test_sales import cancel
+    clock.go(1, 6)
+    gone, stays = await missed(client, h, clock, "1000"), await missed(client, h, clock, "2000")
+    assert (await cancel(client, h, gone["id"], items_returned=True)).status_code == 200
+    r3 = await three(client, h, clock.period(1))
+    assert [x["sale_id"] for x in r3["missed_sales"]] == [stays["id"]]
+    # In a later month its tax type is corrected: a new invoice, but no second missed sale.
+    clock.go(2, 6)
+    r = await correct(client, h, stays, supply="inter", **SENT)
+    assert r.status_code == 200, r.text
+    assert (await three(client, h, clock.period(2)))["missed_sales"] == []
+    assert [x["sale_id"] for x in (await three(client, h, clock.period(1)))["missed_sales"]] == [stays["id"]]

@@ -24,13 +24,14 @@ from app.modules.gst.document_models import (
     LATE_FEE_DAY,
     LATE_FEE_NIL_DAY,
     LATE_INTEREST,
+    INV,
     SI,
     GstDocument,
     GstPeriod,
 )
 from app.modules.gst.portal_models import CASH, CLOSING, CREDIT, LEDGERS, OPENING, RECLAIM, REVERSE_CHARGE
 from app.modules.gst.reconcile import BLOCKING, TO_EXPLAIN, ExceptionRow
-from app.modules.gst.return_models import GSTR3B, GstPeriodFiling
+from app.modules.gst.return_models import C_WITHDRAWN, GSTR3B, MISSED_SALE, GstCorrection, GstPeriodFiling
 from app.modules.gst.returns import Figures, Gstr3b, Missing
 from app.modules.itc import filing as credit_filing
 from app.modules.itc import interest, table4, unpaid, views
@@ -39,6 +40,9 @@ from app.modules.itc.models import HEADS, MOVE, WITHDRAWN, ItcDocument, ItcEntry
 from app.modules.itc.table4 import A3, A5, B1, B2, D1, D2, WAITING, Amount
 
 _ZERO = Decimal("0")
+# Section 50(1): the yearly rate on tax paid late, confirmed by the accountant on 2026-12-27 for a missed sale. The rate in
+# Settings, when there is one, comes first.
+YEARLY_RATE = Decimal("18")
 READY, NOT_READY, FILED = "ready", "provisional", "filed"
 HEADINGS = {READY: "Ready to file: every figure agrees or is explained", FILED: "As recorded when it was filed on the portal",
             NOT_READY: "Provisional: not ready to file"}
@@ -88,6 +92,21 @@ class Ledger(BaseModel):
     closing: Amount = Amount()
 
 
+class MissedInterest(BaseModel):
+    """The interest of one sale that was missed in its own month: on its whole GST, however it is paid."""
+    document_id: int
+    sale_id: int
+    doc_no: str
+    sold_on: dt.date
+    period: str                                # the month it belonged to
+    due_on: dt.date                            # the last day to pay that month's GST
+    paid_on: dt.date                           # the day this return is or will be filed
+    days: int
+    rate: Decimal
+    tax: Amount
+    interest: Amount
+
+
 class Return3b(Gstr3b):
     """Everything has a default: a return recorded before Phase 2 has only the sales part."""
     state: str = NOT_READY
@@ -104,6 +123,8 @@ class Return3b(Gstr3b):
     interest_late: Amount = Amount()
     interest_reversals: Amount = Amount()
     interest_known: bool = True
+    interest_missed: Amount = Amount()
+    missed_sales: list[MissedInterest] = []
     late_fee: Amount = Amount()
     late_fee_known: bool = True
     days_late: int = 0
@@ -232,6 +253,29 @@ def late_interest(cash: Tax, lowest: Tax, days: int, rate: Decimal) -> Tax:
     return Tax(*(money(a * days * rate / 36500) for a in cash.minus(lowest).above_zero()))
 
 
+def missed_interest(tax: Tax, period: str, paid_on: dt.date, rate: Decimal) -> tuple[dt.date, int, Tax]:
+    """(due day, days, interest): the whole tax x rate x days / 365, from the day after the due day to the day of payment. The
+    amount is rounded once, then divided over the taxes."""
+    due_on = interest.due_date(period)
+    days = max((paid_on - due_on).days, 0)
+    return due_on, days, split(money(tax.total * rate * days / 36500), tax)
+
+
+async def _missed(session: AsyncSession, m: returns.Month, paid_on: dt.date, rate: Decimal) -> list[MissedInterest]:
+    """The sales entered in this month as missed. An invoice of such a sale corrected in a later month is not one again."""
+    sales = set((await session.execute(select(GstCorrection.sale_id).where(
+        GstCorrection.kind == MISSED_SALE, GstCorrection.target_period == m.period, GstCorrection.status != C_WITHDRAWN))).scalars())
+    out = []
+    for d in m.outward:
+        if d.doc_type != INV or d.sale_id not in sales or d.supply_date is None or not Tax.of(d).total:
+            continue
+        period = f"{d.supply_date:%Y-%m}"
+        due_on, days, amount = missed_interest(Tax.of(d), period, paid_on, rate)
+        out.append(MissedInterest(document_id=d.id, sale_id=d.sale_id, doc_no=d.doc_no, sold_on=d.supply_date, period=period, due_on=due_on,
+                                  paid_on=paid_on, days=days, rate=rate, tax=_amount(Tax.of(d)), interest=_amount(amount)))
+    return out
+
+
 async def _reversals(session: AsyncSession, period: str, filed_on: dt.date | None) -> tuple[Tax, list[tuple[ItcEntry, ItcDocument, bool]]]:
     """(the interest of this month's reversals, every reversal that may carry some with whether its interest is known)"""
     rows = [tuple(r) for r in (await session.execute(select(ItcEntry, ItcDocument).join(ItcDocument, ItcDocument.id == ItcEntry.document_id)
@@ -273,7 +317,12 @@ async def work(session: AsyncSession, period: str, filed_on: dt.date | None = No
     lowest = cash.typed_opening.tax if cash.typed_opening else NONE
     if cash.typed_closing is not None:
         lowest = lowest.lower(cash.typed_closing.tax)
-    on_late = late_interest(needed, lowest, late, rate) if late and rate else NONE
+    missed = await _missed(session, c.month, day, rate or YEARLY_RATE)
+    on_missed, theirs = NONE, NONE
+    for x in missed:
+        on_missed, theirs = on_missed.plus(x.interest.tax), theirs.plus(x.tax.tax)
+    # A missed sale already carries interest on its whole GST for all of these days: it is not charged a second time here.
+    on_late = late_interest(needed.minus(theirs).above_zero(), lowest, late, rate) if late and rate else NONE
     fee_day = await _decimal(session, LATE_FEE_DAY if c.due.total or credit.liability.total else LATE_FEE_NIL_DAY, day)
     cap = await _decimal(session, LATE_FEE_CAP, day)
     fee = _ZERO if not late or fee_day is None else fee_day * late if cap is None else min(fee_day * late, cap)
@@ -286,15 +335,16 @@ async def work(session: AsyncSession, period: str, filed_on: dt.date | None = No
                "3.1d": (_figures(credit.liability, sum((x.taxable for x in credit.liabilities), _ZERO)), None),
                **{t: (_figures(credit.of(t)), shown.get(t)) for t in (A3, A5, B1, B2, WAITING)}, "4C": (_figures(credit.net), None),
                **{t: (_figures(credit.of(t)), shown.get(t)) for t in (D1, D2)},
-               "5.1i": (_figures(on_late.plus(back)), None), "5.1f": (_figures(late_fee), None)}
+               "5.1i": (_figures(on_late.plus(back).plus(on_missed)), None), "5.1f": (_figures(late_fee), None)}
     out = Return3b(
         **{**c.paper.model_dump(), "missing": await _missing(session, c.month), "inward_reverse": figures["3.1d"][0]}, complete=True,
         lines=[Line3b(table=t, title=TITLES[t], calculated=a, portal=b) for t, (a, b) in figures.items() if t != WAITING or not a.zero],
         credit=credit, ledgers=list(c.ledgers.values()), due=_amount(c.due), added=_amount(c.added), available=_amount(c.available), use=c.use,
         cash=_amount(c.cash), cash_reverse=_amount(credit.liability), interest_late=_amount(on_late), interest_reversals=_amount(back),
+        interest_missed=_amount(on_missed), missed_sales=missed,
         interest_known=(not late or rate is not None or not needed.total) and all(known for *_, known in owing), late_fee=_amount(late_fee),
         late_fee_known=not late or fee_day is not None, days_late=late, paid=_amount(c.paid[0]), paid_interest=c.paid[1],
-        paid_late_fee=c.paid[2], to_pay=_amount(c.short), total_cash=needed.total + on_late.total + back.total + late_fee.total)
+        paid_late_fee=c.paid[2], to_pay=_amount(c.short), total_cash=needed.total + on_late.total + back.total + on_missed.total + late_fee.total)
     out.points = await _points(session, out, c, owing, filed_on)
     out.state = NOT_READY if any(is_open(p) for p in out.points) else READY
     out.heading = HEADINGS[out.state]
