@@ -4,7 +4,7 @@ Self-Invoice of a reverse charge purchase.
 Under reverse charge the dealer charges no GST and the shop pays it to the government. The Self-Invoice only states that
 tax: the dealer's balance, the purchase figures and the stock stay as they are. It follows the purchase while its month
 runs. Afterwards it stays as issued, and a later difference is listed as an exception for the accountant: how it must be
-corrected is not verified (the statutory list, point 18).
+corrected is not confirmed.
 """
 import datetime as dt
 from decimal import Decimal

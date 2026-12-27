@@ -153,18 +153,7 @@ class ReopenIn(_In):
 
 class NotesIn(_In):
     keys: list[str] = Field(min_length=1, max_length=200)
-    state: Literal["explained", "accountant_position"]
     note: Reason
-    given_by: str = Field(default="", max_length=120)
-    given_on: dt.date | None = None
-    reference: str = Field(default="", max_length=200)
-
-
-class AnswerIn(_In):
-    note: Reason
-    given_by: str = Field(min_length=2, max_length=120)
-    given_on: dt.date
-    reference: str = Field(min_length=2, max_length=200)
 
 
 class CorrectionIn(_In):
@@ -323,21 +312,8 @@ async def record_filing(period: Period, body: FilingIn, session: AsyncSession = 
 
 @router.post("/months/{period}/notes", response_model=months.MonthDetail, status_code=201)
 async def add_notes(period: Period, body: NotesIn, session: AsyncSession = Depends(get_session), user: User = Depends(CLOSE)):
-    await months.add_notes(session, period, body.keys, state=body.state, note=body.note, given_by=body.given_by, given_on=body.given_on,
-                           reference=body.reference, actor=user.id)
+    await months.add_notes(session, period, body.keys, note=body.note, actor=user.id)
     return await months.detail(session, period)
-
-
-@router.get("/points", response_model=list[months.PointOut])
-async def statutory_points(session: AsyncSession = Depends(get_session), _: User = Depends(READ)):
-    return await months.points(session)
-
-
-@router.post("/points/{no}", response_model=list[months.PointOut], status_code=201)
-async def answer_point(no: int, body: AnswerIn, session: AsyncSession = Depends(get_session), user: User = Depends(CLOSE)):
-    await months.answer_point(session, no, note=body.note, given_by=body.given_by, given_on=body.given_on, reference=body.reference,
-                              actor=user.id)
-    return await months.points(session)
 
 
 # ------------------------------------------------------------------ corrections

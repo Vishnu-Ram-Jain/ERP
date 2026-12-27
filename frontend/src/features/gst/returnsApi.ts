@@ -19,10 +19,9 @@ export interface Check {
   right_label: string; right: string | null; problems: string[];
 }
 export interface OpenPoint {
-  key: string; period: string; code: string; type: "blocking" | "statutory" | "to_explain" | "information"; title: string; text: string; ref: string;
-  entity_type: string; entity_id: number | null; amount: string | null; point: number | null; open_type: string; open_id: number | null;
-  carried: boolean; state: "open" | "explained" | "accountant_position"; note: string; given_by: string; given_on: string | null;
-  reference: string;
+  key: string; period: string; code: string; type: "blocking" | "to_explain" | "information"; title: string; text: string; ref: string;
+  entity_type: string; entity_id: number | null; amount: string | null; open_type: string; open_id: number | null;
+  carried: boolean; state: "open" | "explained"; note: string;
 }
 export interface MonthDetail extends MonthRow { checks: Check[]; exceptions: OpenPoint[]; may_review: boolean; review_blockers: string[] }
 export interface Overview {
@@ -82,10 +81,6 @@ export interface Correction {
   filed: Figures; filed_gstin: string; correct: Figures; change: Figures; route: string; target_period: string; status: string;
   reason: string; accountant_reference: string; created_at: string; created_by_name: string;
 }
-export interface StatutoryPoint {
-  no: number; title: string; question: string; done: string; needed_for: string; answered: boolean; note: string; given_by: string;
-  given_on: string | null; reference: string;
-}
 export interface PurchaseRow {
   key: string; kind: "purchase" | "silver"; id: number; ref: string; date: string; dealer_name: string; dealer_gstin: string;
   invoice_no: string; invoice_date: string | null; taxable: string | null; cgst: string | null; sgst: string | null; igst: string | null;
@@ -118,7 +113,6 @@ export const useDashboard = (f: CardFilter) => useQuery({
   queryKey: [...MENU, "dashboard", f], queryFn: () => get<Dashboard>("/gst/dashboard", { ...f }), staleTime: 0, placeholderData: (prev?: Dashboard) => prev,
 });
 export const useCorrections = () => useMenu<Correction[]>(["corrections"], "/gst/corrections");
-export const useStatutoryPoints = () => useMenu<StatutoryPoint[]>(["points"], "/gst/points");
 export const fetchPack = (p: string) => get<Pack>(`/gst/months/${p}/pack`);
 
 export type Register = "documents" | "registers/purchases" | "registers/dealer-credit-notes";
@@ -145,6 +139,5 @@ export const useAddNotes = () => useStep(({ period, body }: { period: string; bo
 export const useSetBalance = () => useStep(({ period, body }: { period: string; body: Body }) => api.post(`/gst/months/${period}/balances`, body));
 export const usePayGst = () => useStep(({ key, body }: { key: string; body: Body }) => api.post("/gst/payments", body, { headers: { "Idempotency-Key": key } }));
 export const useCancelGstPayment = () => useStep(({ id, reason }: { id: number; reason: string }) => api.post(`/gst/payments/${id}/cancel`, { reason }));
-export const useAnswerPoint = () => useStep(({ no, body }: { no: number; body: Body }) => api.post(`/gst/points/${no}`, body));
 export const useAddCorrection = () => useStep((body: Body) => api.post("/gst/corrections", body));
 export const useWithdrawCorrection = () => useStep(({ id, body }: { id: number; body: Body }) => api.post(`/gst/corrections/${id}/withdraw`, body));

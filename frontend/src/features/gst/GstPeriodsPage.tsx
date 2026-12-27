@@ -11,6 +11,7 @@ import { useAuth } from "@/core/auth";
 import { ExcelButton, PageActions, PdfButton, ReportCard } from "@/features/reports/reportKit";
 import { Filing3bForm } from "./Filing3bForm";
 import { day, DocLink, FiguresText, money, NotStarted, StatusTag } from "./gstKit";
+import { holdsUp } from "./gstr3bRules";
 import { arnProblem, CORRECTION_KIND, CORRECTION_STATUS, type Figures, type Form as FormName, FORM_NAME, isZero, minus, monthName, nextForms, ROUTE, same, shortMonth, taxOf } from "./returnRules";
 import { type Correction, type Filing, MENU, type MonthRow, useAddCorrection, useCorrections, useGstMonth, useGstMonths, useGstr1, useMonthDocuments, useRecordFiling, useReopen, useReview, useWithdrawCorrection } from "./returnsApi";
 
@@ -95,7 +96,7 @@ function ReviewForm({ month, onClose }: { month: MonthRow; onClose: () => void }
         catch (e) { message.error(errorMessage(e)); }
       }}>
       {error ? <Alert type="error" showIcon message={errorMessage(error)} /> : !data ? <Spin /> : data.may_review
-        ? <Alert type="success" showIcon message="Every check agrees and no point is open." />
+        ? <Alert type="success" showIcon message="Every check agrees and nothing is open." />
         : <Alert type="warning" showIcon message="Not ready for review" description={<>{data.review_blockers.map((b) => <div key={b}>{b}</div>)}
           <Link to={`/gst/reconciliation?month=${month.period}&tab=points`}>Open Reconciliation</Link></>} />}
       <Input.TextArea style={{ marginTop: 12 }} rows={2} maxLength={500} placeholder="Note (optional)" aria-label="Note" value={note} onChange={(e) => setNote(e.target.value)} />
@@ -141,7 +142,7 @@ function FilingForm({ month, form: name, corrections, onClose }: { month: MonthR
   const ours = name === "GSTR1A" ? sum(corrections.map((c) => c.change)) : paper?.total;
   const portal = figuresOf(Form.useWatch("portal", form));
   const leftOut: number[] = Form.useWatch("left_out", form) ?? [];
-  const open = (detail?.exceptions ?? []).filter((e) => !e.carried && (e.type === "blocking" || (e.type === "statutory" && e.state !== "accountant_position"))).length;
+  const open = (detail?.exceptions ?? []).filter((e) => !e.carried && holdsUp(e)).length;
   const needsReason = name === "GSTR1" && (month.status !== "reviewed" || open > 0);
   const difference = ours && portal && !same(portal, ours) ? minus(portal, ours) : null;
   async function submit() {
@@ -176,8 +177,8 @@ function FilingForm({ month, form: name, corrections, onClose }: { month: MonthR
               options={(paper?.rows ?? []).map((r) => ({ value: r.id, label: `${r.doc_no} · ${r.party_name} · ${money(r.taxable)}` }))} /></Form.Item>
           {leftOut.length > 0 && <Form.Item name="left_out_reason" label="Why they were left out" rules={REASON}><Input maxLength={500} /></Form.Item>}
         </>}
-        {needsReason && <Alert type="warning" showIcon style={{ marginBottom: 12 }} message={month.status !== "reviewed" ? "This month is not reviewed" : `${open} point(s) are still open`}
-          description="If it was filed all the same, enter the reason. Open points follow into the next month until the accountant's position is recorded." />}
+        {needsReason && <Alert type="warning" showIcon style={{ marginBottom: 12 }} message={month.status !== "reviewed" ? "This month is not reviewed" : `${open} line(s) are still open in Reconciliation`}
+          description="If it was filed all the same, enter the reason. The open lines follow into the next month until a reason is written there." />}
         <Form.Item name="reason" label={needsReason ? "Reason" : "Remarks (optional)"} rules={needsReason ? REASON : []}><Input maxLength={500} /></Form.Item>
       </Form>
     </Modal>

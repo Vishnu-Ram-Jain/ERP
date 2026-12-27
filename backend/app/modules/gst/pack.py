@@ -21,6 +21,7 @@ from app.rbac.models import User
 
 STATUS = {"open": "Month still running", "ended": "Ended, not reviewed", "reviewed": "Reviewed", "gstr1_filed": "GSTR-1 filed",
           "gstr3b_filed": "GSTR-3B filed"}
+POINT_TYPES = {"blocking": "Must be put right", "to_explain": "Needs your reason", "information": "To know"}
 _TAX = [("Taxable", "money"), ("CGST", "money"), ("SGST", "money"), ("IGST", "money")]
 _DOC = [("Number", "text"), ("Revision", "int"), ("Date", "date"), ("Party", "text"), ("GSTIN", "text"), ("Place of supply", "text"),
         *_TAX, ("Total", "money"), ("Status", "text")]
@@ -175,7 +176,7 @@ async def build(session: AsyncSession, period: str, user: User) -> Pack:
           "yes" if r.reported else "not yet"] for r in one.amendments))
     add("HSN summary", [("Buyers", "text"), ("HSN / SAC", "text"), ("Unit", "text"), ("Quantity", "weight"), ("Rate %", "number"), *_TAX],
         (["Business" if r.business else "Consumers", r.hsn_code, r.unit_code, r.quantity, r.rate, *_figures(r)] for r in one.hsn))
-    add("Documents issued", [("Series", "text"), ("Nature (to check)", "text"), ("First", "text"), ("Last", "text"), ("Total", "int"),
+    add("Documents issued", [("Series", "text"), ("Nature", "text"), ("First", "text"), ("Last", "text"), ("Total", "int"),
                              ("Cancelled", "int"), ("Net", "int")],
         ([r.doc_type, r.nature, r.first_no, r.last_no, r.total, r.cancelled, r.net] for r in one.series))
     await credit_sheets(session, period, three, sales.can_view_cost(user), add)
@@ -183,20 +184,14 @@ async def build(session: AsyncSession, period: str, user: User) -> Pack:
                            ("Right", "money"), ("Details", "text")],
         ([c.no, c.title, c.rule, {"agrees": "Agrees", "differs": "DIFFERS", "waiting": "Not filed yet"}[c.state], c.left, c.right,
           "; ".join(c.problems)] for c in d.checks))
-    add("Open points", [("Type", "text"), ("Point", "int"), ("Title", "text"), ("Details", "text"), ("Reference", "text"),
-                        ("Amount", "money"), ("State", "text"), ("Note", "text"), ("Given by", "text"), ("Given on", "date"),
-                        ("Written in", "text")],
-        ([e.type, e.point, e.title, e.text + (f" (from {e.period})" if e.carried else ""), e.ref, e.amount,
-          {"open": "OPEN", "explained": "Explained", "accountant_position": "Accountant's position"}[e.state], e.note, e.given_by,
-          e.given_on, e.reference] for e in d.exceptions))
+    add("Open points", [("Type", "text"), ("Title", "text"), ("Details", "text"), ("Reference", "text"), ("Amount", "money"),
+                        ("State", "text"), ("Reason", "text")],
+        ([POINT_TYPES[e.type], e.title, e.text + (f" (from {e.period})" if e.carried else ""), e.ref, e.amount,
+          "OPEN" if e.stops_review else "Explained" if e.note else "", e.note] for e in d.exceptions))
     add("Corrections", [("Kind", "text"), ("Document", "text"), ("Month", "text"), ("Reported in", "text"), ("Route", "text"),
                         ("State", "text"), ("Filed value", "money"), ("Right value", "money"), ("Reason", "text")],
         ([c.kind, c.doc_no, c.period, c.target_period, c.route, c.status, c.filed.taxable, c.correct.taxable, c.reason]
          for c in await months.list_corrections(session, period)))
-    add("For the accountant", [("No", "int"), ("Point", "text"), ("Question", "text"), ("What the ERP does", "text"), ("Needed for", "text"),
-                               ("Answered", "text"), ("Answer", "text"), ("Given by", "text"), ("Given on", "date")],
-        ([p.no, p.title, p.question, p.done, p.needed_for, "yes" if p.answered else "NOT CONFIRMED", p.note, p.given_by, p.given_on]
-         for p in await months.points(session)))
     await record_audit(session, actor_user_id=user.id, action="export", entity_type="gst_pack", entity_id=None,
                        after={"period": period, "status": d.status})
     await session.commit()

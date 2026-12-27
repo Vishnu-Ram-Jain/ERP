@@ -39,21 +39,17 @@ export const arnProblem = (v: string) => (/^[A-Za-z0-9]{10,20}$/.test(v.trim()) 
 
 export const POINT_TYPE: Record<string, { label: string; color: string; help: string }> = {
   blocking: { label: "Must be put right", color: "red", help: "The month cannot be reviewed until the records are corrected." },
-  statutory: { label: "Accountant", color: "orange", help: "The rule is not confirmed. The accountant's written position is needed." },
-  to_explain: { label: "To explain", color: "orange", help: "The return is ready once a note explains it." },
-  information: { label: "To know", color: "default", help: "It does not stop the review." },
+  to_explain: { label: "Needs your reason", color: "orange", help: "Something is missing or two figures differ. Write a short reason, and it no longer holds up the month." },
+  information: { label: "To know", color: "default", help: "Nothing waits for it." },
 };
 export const POINT_STATE: Record<string, { label: string; color: string }> = {
-  open: { label: "Open", color: "red" }, explained: { label: "Explained", color: "blue" },
-  accountant_position: { label: "Accountant's position", color: "green" },
+  open: { label: "Open", color: "red" }, explained: { label: "Explained", color: "green" },
 };
+/** The text of a point without the number it begins with, which is shown as a link; null when it begins otherwise. */
+export const textAfterRef = (ref: string, text: string) =>
+  (ref && text.startsWith(ref) && !/^[A-Za-z0-9]/.test(text.slice(ref.length)) ? text.slice(ref.length).replace(/^[\s:;,.]+/, "") : null);
 export const CHECK_STATE: Record<string, { label: string; color: string }> = {
   agrees: { label: "Agrees", color: "green" }, differs: { label: "Differs", color: "red" }, waiting: { label: "Not filed yet", color: "default" },
-};
-export const NEEDED_FOR: Record<string, { label: string; color: string }> = {
-  release: { label: "Before release to the shop", color: "red" }, start: { label: "Before the start date and filing", color: "orange" },
-  return: { label: "Before a return with such a case", color: "orange" },
-  recorded: { label: "Recorded only", color: "default" },
 };
 export const CORRECTION_KIND: Record<string, string> = {
   filed_wrong: "Return filed wrongly", missed_sale: "Missed sale", tax_type: "Tax type corrected",

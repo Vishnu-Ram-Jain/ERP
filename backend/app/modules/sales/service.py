@@ -444,8 +444,8 @@ async def create(session: AsyncSession, body: SaleCreate, actor: User, *, idempo
 
 
 async def create_missed(session: AsyncSession, body: MissedSale, actor: User, *, idempotency_key: str | None) -> tuple[int, bool]:
-    """GST Phase 1B, statutory point 6: the bill, its invoice, stock and payments are dated today; the real date is printed
-    on the invoice and the case is listed for the accountant. It never enters the earlier month."""
+    """GST Phase 1B: the bill, its invoice, stock and payments are dated today; the real date is printed
+    on the invoice and the case is listed in GST → Reconciliation. It never enters the earlier month."""
     today = business_today()
     start = await options.register_start(session)
     if start is None or start > today:

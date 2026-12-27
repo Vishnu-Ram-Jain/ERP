@@ -57,7 +57,7 @@ def open_points(b3) -> dict[str, list[str]]:
 
 async def explain(client, h, period, *names) -> None:  # noqa: F811
     keys = [p["key"] for p in (await three(client, h, period))["points"] if p["code"].removeprefix("r3_") in names]
-    r = await client.post(f"{API}/months/{period}/notes", headers=h, json={"keys": keys, "state": "explained", "note": WHY})
+    r = await client.post(f"{API}/months/{period}/notes", headers=h, json={"keys": keys, "note": WHY})
     assert r.status_code == 201, r.text
 
 

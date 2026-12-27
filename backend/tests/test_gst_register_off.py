@@ -174,7 +174,7 @@ async def test_a_month_waits_for_the_missing_invoices_and_a_filed_one_never_chan
     assert set(rows) == {a["bill_no"], b["bill_no"]} and not m["may_review"] and "invoice" in " ".join(m["review_blockers"])
     await review(client, h, p0, status=409)
     r = await client.post(f"{URL}/months/{p0}/notes", headers=h, json={
-        "keys": [rows[a["bill_no"]]["key"]], "state": "explained", "note": "Reported in Zinger"})
+        "keys": [rows[a["bill_no"]]["key"]], "note": "Reported in Zinger"})
     assert r.status_code == 201, r.text
     await review(client, h, p0, status=409)                                       # the other one is still open
     # An earlier month's bill gets its invoice in its own month as long as that is open.

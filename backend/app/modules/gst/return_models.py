@@ -122,7 +122,8 @@ class GstCorrection(PKMixin, TimestampMixin, AuditMixin, Base):
 
 
 class GstExceptionNote(PKMixin, Base):
-    """What was said about an open point of a month: an explanation, or the accountant's written position. The open points
+    """What was said about an open point of a month. ``accountant_position`` and who gave it: only notes from before 2026-12-28, when
+    the answers of the accountant moved out of the program; they still count as a reason. The open points
     themselves are worked out each time and never stored; a changed amount opens the point again."""
 
     __tablename__ = "gst_exception_notes"

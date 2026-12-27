@@ -47,7 +47,7 @@ function RegisterNotes({ o }: { o: Overview }) {
 function MonthCard({ m, running }: { m: MonthDetail; running: boolean }) {
   const differs = m.checks.filter((c) => c.state === "differs").length;
   const blocking = m.exceptions.filter((e) => e.type === "blocking").length;
-  const accountant = m.exceptions.filter((e) => e.type === "statutory" && e.state !== "accountant_position").length;
+  const reasons = m.exceptions.filter((e) => e.type === "to_explain" && e.state === "open").length;
   const to = (path: string) => `/gst/${path}${path.includes("?") ? "&" : "?"}month=${m.period}`;
   const filed = (form: string) => m.filings.find((f) => f.form === form);
   const due = (form: "GSTR1" | "GSTR3B", on: string) => {
@@ -66,8 +66,8 @@ function MonthCard({ m, running }: { m: MonthDetail; running: boolean }) {
         { key: "3", label: "GSTR-3B", children: due("GSTR3B", m.gstr3b_due) },
         { key: "c", label: "Checks", children: <Link to={to("reconciliation?tab=checks")}>{differs ? <Tag color="red">{differs} do not agree</Tag> : <Tag color="green">All agree</Tag>}</Link> },
         { key: "p", label: "Open points", children: <Link to={to("reconciliation?tab=points")}>
-          {blocking > 0 && <Tag color="red">{blocking} to put right</Tag>}{accountant > 0 && <Tag color="orange">{accountant} for the accountant</Tag>}
-          {!blocking && !accountant && <Tag color="green">None</Tag>}</Link> },
+          {blocking > 0 && <Tag color="red">{blocking} to put right</Tag>}{reasons > 0 && <Tag color="orange">{reasons} need{reasons === 1 ? "s" : ""} your reason</Tag>}
+          {!blocking && !reasons && <Tag color="green">None</Tag>}</Link> },
         ...(running ? [] : [{ key: "n", label: "Next step", children: <Link to="/gst/periods">{m.status === "ended" ? "Review the month" : m.status === "reviewed" ? "Record GSTR-1 once it is filed"
           : m.status === "gstr1_filed" ? "Record GSTR-3B once it is filed" : "Nothing: the month is complete"}</Link> }]),
       ]} />

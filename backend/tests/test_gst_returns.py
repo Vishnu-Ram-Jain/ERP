@@ -313,7 +313,7 @@ async def test_each_document_has_one_table(client, h, clock):
         "9B": (2, "-6000.00"), "7": (1, "-600.00")}
     assert next(s for s in p["series"] if s["doc_type"] == "CN")["net"] == 3
     m = codes(await month(client, h, p1))
-    assert (m["negative_consumer_total"]["amount"], m["negative_consumer_total"]["type"]) == ("-600.00", "statutory")
+    assert (m["negative_consumer_total"]["amount"], m["negative_consumer_total"]["type"]) == ("-600.00", "to_explain")
     assert "business_credit_note" in m
     assert small["bill_no"]
 
@@ -359,8 +359,15 @@ async def test_the_steps_of_a_month_in_their_order(client, h, clock):
     all_agree(await month(client, h, p0))
 
 
+async def explain(client, h, period, keys, status=201, text="The customer was asked"):
+    r = await client.post(f"/api/gst/months/{period}/notes", headers=h, json={"keys": keys, "note": text})
+    assert r.status_code == status, r.text
+    return r.json()
+
+
 async def test_open_points_need_the_accountants_position_and_are_carried(client, h, clock):
-    """A note without an address: the review waits; filed all the same, it follows into the next month until settled."""
+    """Since 2026-12-28 no position is asked: what the accountant answered is only shown (a note without an address), and a
+    real gap needs the shop's reason. Filed without one, it follows into the next month until a reason is written."""
     p0, p1, p2 = (clock.period(n) for n in range(3))
     cust = await customer(client, h)
     ids = await pieces(client, h, "4000", "1000")
@@ -371,31 +378,84 @@ async def test_open_points_need_the_accountants_position_and_are_carried(client,
     await file(client, h, p0)
     clock.go(2, 5)
     m = await month(client, h, p1)
-    keys = [e["key"] for e in m["exceptions"] if e["code"] in ("note_without_address", "negative_consumer_total")]
-    assert len(keys) == 2 and not m["may_review"] and "2 point(s)" in m["review_blockers"][0]
-
-    async def note(period, keys, state="explained", status=201, **kw):
-        r = await client.post(f"/api/gst/months/{period}/notes", headers=h, json={
-            "keys": keys, "state": state, "note": "The customer was asked", **kw})
-        assert r.status_code == status, r.text
-        return r.json()
-    m = await note(p1, keys[:1])
-    assert not m["may_review"] and codes(m)[keys[0].split(":")[1]]["state"] == "explained"                  # explaining is not enough
-    await note(p1, keys, "accountant_position", status=422)
-    await note(p1, ["2030-01:made_up::"], status=409)
+    found = codes(m)
+    assert (found["note_without_address"]["type"], found["negative_consumer_total"]["type"]) == ("information", "to_explain")
+    assert not m["may_review"] and m["review_blockers"] == ["1 line(s) need your reason: Consumer total below zero."]
+    key = found["negative_consumer_total"]["key"]
+    r = await client.post(f"/api/gst/months/{p1}/notes", headers=h, json={"keys": [key], "note": "The customer was asked", "state": "accountant_position"})
+    assert r.status_code == 422                                                                       # there is only one kind of note
+    await explain(client, h, p1, [key], 422, "   ")
+    await explain(client, h, p1, ["2030-01:made_up::"], 409)
     r = await file(client, h, p1, status=422)
     assert "reason" in r["details"]["field_errors"]
     m = await file(client, h, p1, reason="The accountant had filed it already")
-    assert m["filings"][0]["open_exceptions"] == 2
+    assert m["filings"][0]["open_exceptions"] == 1
     await saved(client, h, bill(cust, await pieces(client, h, "9000")))
     m = await month(client, h, p2)
-    assert {(e["code"], e["carried"], e["period"]) for e in m["exceptions"] if e["type"] == "statutory"} == {
-        ("note_without_address", True, p1), ("negative_consumer_total", True, p1)}
-    given = {"given_by": "The accountant", "given_on": str(clock.today), "reference": "E-mail of today"}
-    m = await note(p2, keys, "accountant_position", **given)
-    assert not [e for e in m["exceptions"] if e["type"] == "statutory"]
-    e = codes(await month(client, h, p1))["note_without_address"]
-    assert (e["state"], e["given_by"], e["amount"]) == ("accountant_position", "The accountant", "-1000.00")
+    assert [(e["code"], e["carried"], e["period"]) for e in m["exceptions"] if e["type"] == "to_explain"] == [("negative_consumer_total", True, p1)]
+    m = await explain(client, h, p2, [key])
+    assert not [e for e in m["exceptions"] if e["type"] == "to_explain"]
+    e = codes(await month(client, h, p1))["negative_consumer_total"]
+    assert (e["state"], e["note"], e["amount"]) == ("explained", "The customer was asked", "-1000.00")
+
+
+async def test_a_reason_is_enough_to_review_the_month(client, h, clock):
+    p0 = clock.period(0)
+    cust = await customer(client, h)
+    ids = await pieces(client, h, "4000", "1000")
+    s = await saved(client, h, bill(cust, ids))
+    clock.go(1, 5)
+    await edited(client, h, s, remove_product_ids=[ids[1]])
+    clock.go(2, 5)
+    p1 = clock.period(1)
+    await review(client, h, p0)
+    await review(client, h, p1, status=409)
+    m = await explain(client, h, p1, [codes(await month(client, h, p1))["negative_consumer_total"]["key"]])
+    assert m["may_review"] and m["review_blockers"] == []
+    assert (await file(client, h, p0))["filings"] and (await review(client, h, p1))["status"] == "reviewed"
+
+
+async def test_a_note_from_before_the_filing_does_not_settle_what_was_filed_open(client, h, clock):
+    """What must be put right is not settled by a note. Filed all the same, it stays in sight until somebody looks again."""
+    p0, p1 = clock.period(0), clock.period(1)
+    await saved(client, h, bill(await customer(client, h), await pieces(client, h, "1000")))
+    clock.go(1, 5)
+    await review(client, h, p0)
+    await file(client, h, p0)
+    key = f"{p0}:r3_gstr2b::"
+    await explain(client, h, p0, [key], text="The file came late")
+    r = (await client.get(f"/api/gst/months/{p0}/gstr3b", headers=h)).json()
+    assert next((x["type"], x["state"]) for x in r["points"] if x["key"] == key) == ("blocking", "explained") and r["heading"].startswith("Provisional")
+    await file(client, h, p0, "GSTR3B", reason="Filed on the last day")
+    e = codes(await month(client, h, p1))["r3_gstr2b"]
+    assert (e["carried"], e["type"], e["note"]) == (True, "information", "The file came late") and e["state"] == "open"
+    assert "r3_gstr2b" not in codes(await explain(client, h, p1, [key], text="Checked with the file afterwards"))
+
+
+async def test_a_reason_never_settles_what_must_be_put_right(client, h, clock):
+    """Neither in its month nor in the next one: a reason written before the filing is shown, but the line stays open."""
+    p0, p1, p2 = (clock.period(n) for n in range(3))
+    s = await saved(client, h, bill(await customer(client, h, **ADDRESS), await pieces(client, h, "40000"), b2b=True, buyer_gstin=SAME_STATE))
+    clock.go(1, 11)
+    await review(client, h, p0)
+    await file(client, h, p0, portal=figures(4000))
+    clock.go(2, 5)
+    e = codes(await month(client, h, p1))["earlier_month_differs"]
+    m = await explain(client, h, p1, [e["key"]], text="The portal shows another figure")
+    e = codes(m)["earlier_month_differs"]
+    assert (e["type"], e["state"], e["note"]) == ("blocking", "explained", "The portal shows another figure")
+    assert not m["may_review"] and "1 line(s) must be put right" in " ".join(m["review_blockers"])
+    await review(client, h, p1, status=409)
+    await file(client, h, p1, reason="The accountant had filed it already")
+
+    async def carried():
+        return [(e["type"], e["state"], e["note"]) for e in (await month(client, h, p2))["exceptions"] if e["carried"] and e["key"] == m_key]
+    m_key = e["key"]
+    assert await carried() == [("to_explain", "open", "The portal shows another figure")]
+    await explain(client, h, p2, [m_key], text="Seen again after the filing")
+    assert await carried() == []
+    found = codes(await month(client, h, p2))
+    assert found["earlier_month_differs"]["type"] == "blocking" and (await documents(client, h, s["id"]))      # the cause itself still blocks
 
 
 async def test_a_settled_point_opens_again_when_its_amount_changes(client, h, clock):
@@ -407,12 +467,11 @@ async def test_a_settled_point_opens_again_when_its_amount_changes(client, h, cl
     await edited(client, h, s1, remove_product_ids=[a[1]])
     e = codes(await month(client, h, p0))["revised_consumer_invoices"]
     r = await client.post(f"/api/gst/months/{p0}/notes", headers=h, json={
-        "keys": [e["key"]], "state": "accountant_position", "note": "Revision before filing is accepted", "given_by": "The accountant",
-        "given_on": str(clock.today), "reference": "Letter 7"})
-    assert codes(r.json())["revised_consumer_invoices"]["state"] == "accountant_position"
+        "keys": [e["key"]], "note": "The weights were typed wrongly"})
+    assert codes(r.json())["revised_consumer_invoices"]["state"] == "explained"
     await edited(client, h, s2, remove_product_ids=[b[1]])
     e = codes(await month(client, h, p0))["revised_consumer_invoices"]
-    assert (e["state"], e["amount"], e["point"]) == ("open", "3000.00", 1)
+    assert (e["state"], e["amount"], e["type"]) == ("open", "3000.00", "information")
 
 
 # ------------------------------------------------------------------ missed sale, tax type
@@ -443,7 +502,7 @@ async def test_a_missed_sale_is_reported_today_and_marked(client, h, clock):
     assert [(x["kind"], x["period"], x["target_period"], x["status"], x["sale_id"]) for x in c] == [
         ("missed_sale", p0, p1, "open", s["id"])]
     e = codes(await month(client, h, p1))["missed_sale"]
-    assert (e["type"], e["point"], e["amount"]) == ("statutory", 6, "2500.00")
+    assert (e["type"], e["amount"]) == ("information", "2500.00")
     # The ordinary way still refuses an earlier month.
     assert (await save(client, h, bill(cust, ids, bill_date=body["supply_date"]))).status_code in (409, 422)
     clock.go(2, 5)
@@ -488,28 +547,35 @@ async def test_a_forgotten_order_delivery_is_entered_as_a_missed_sale(client, h,
     assert (d["document_date"], d["reporting_period"], d["taxable"]) == (str(clock.today), p1, "5000.00")
     assert (await paper(client, h, p0))["rows"] == []
     e = codes(await month(client, h, p1))["missed_sale"]
-    assert (e["type"], e["point"], e["amount"]) == ("statutory", 6, "5000.00")
+    assert (e["type"], e["amount"]) == ("information", "5000.00")
     assert (await post(first.replace(day=20))).status_code == 409                             # delivered once
 
 
 async def test_an_open_point_stays_with_its_own_month(client, h, clock):
-    """Neither a new month nor a return filed for another one hides it."""
+    """Neither a new month nor a return filed for another one hides it. What is only to know is not carried."""
+    from tests import test_gst_dealer_silver as T
     p0, p1, p2 = (clock.period(n) for n in range(3))
     a = await pieces(client, h, "1000", "300")
     s = await saved(client, h, bill(await customer(client, h), a))
     await edited(client, h, s, remove_product_ids=[a[1]])
-    point = codes(await month(client, h, p0))["revised_consumer_invoices"]
+    await T.rate(client, h, clock.today, 185)
+    await T._save(client, h, await T.dealer_of(client, h, credit_metal="500"), [T.opening(metal_by_metal=100)], **T.grams(100))
+    gap = "silver_without_invoice"
+    first = codes(await month(client, h, p0))
+    assert (first[gap]["type"], first["revised_consumer_invoices"]["type"]) == ("to_explain", "information")
     for n in (1, 2):
         clock.go(n, 5)
         await saved(client, h, bill(await customer(client, h), await pieces(client, h, "700")))
-        assert codes(await month(client, h, p0))["revised_consumer_invoices"] == point
+        now = codes(await month(client, h, p0))
+        assert all(now[k] == first[k] for k in (gap, "revised_consumer_invoices"))
     r = await client.get("/api/gst/months", headers=h)
     assert {m["period"]: m["status"] for m in r.json()}[p0] == "ended", r.text
     await file(client, h, p0, reason="The accountant had filed it already")
-    assert codes(await month(client, h, p0))["revised_consumer_invoices"]["state"] == "open"        # filing settles nothing
+    assert codes(await month(client, h, p0))[gap]["state"] == "open"                                  # filing settles nothing
     for p in (p1, p2):
-        e = codes(await month(client, h, p))["revised_consumer_invoices"]
-        assert (e["period"], e["carried"], e["state"]) == (p0, True, "open")
+        found = codes(await month(client, h, p))
+        assert (found[gap]["period"], found[gap]["carried"], found[gap]["state"], found[gap]["type"]) == (p0, True, "open", "to_explain")
+        assert "revised_consumer_invoices" not in found
 
 
 async def test_a_gift_on_a_cancelled_bill_is_listed_until_it_comes_back(client, h, clock):
@@ -659,7 +725,7 @@ async def test_the_accountant_reads_and_exports_and_changes_nothing(client, h, c
     who = await accountant(client, h)
     me = (await client.get("/api/auth/me", headers=who)).json()
     assert sorted(me["permissions"]) == ["gst:export", "gst:import_2b", "gst:read"]
-    for url in ("overview", "months", f"months/{p0}", f"months/{p0}/gstr1", f"months/{p0}/gstr3b", "corrections", "points", "documents",
+    for url in ("overview", "months", f"months/{p0}", f"months/{p0}/gstr1", f"months/{p0}/gstr3b", "corrections", "documents",
                 f"registers/purchases?period={p0}", f"registers/dealer-credit-notes?period={p0}"):
         assert (await client.get(f"/api/gst/{url}", headers=who)).status_code == 200, url
     (d,) = (await client.get("/api/gst/documents", headers=who, params={"period": p0, "status": "current"})).json()["items"]
@@ -669,15 +735,15 @@ async def test_the_accountant_reads_and_exports_and_changes_nothing(client, h, c
     pack = r.json()
     names = [x["name"] for x in pack["sheets"]]
     assert {"Sales", "Credit Notes", "Purchases", "GSTR-1 tables", "GSTR-3B", "Credit use", "GST payments", "GSTR-3B open points",
-            "Input credit register", "GSTR-2B reconciliation", "180 days", "Reversals and reclaims", "Blocked GST", "Reverse charge", "Reconciliation", "Open points",
-            "For the accountant"} <= set(names) and all(len(n) <= 31 for n in names)
+            "Input credit register", "GSTR-2B reconciliation", "180 days", "Reversals and reclaims", "Blocked GST", "Reverse charge", "Reconciliation", "Open points"
+            } <= set(names) and "For the accountant" not in names and all(len(n) <= 31 for n in names)
     assert all(len(row) == len(x["columns"]) for x in pack["sheets"] for row in x["rows"])
     assert mobile not in r.text and "purchase_value" not in r.text and "markup" not in r.text
     assert "Not a filed return." in pack["heading"][-1] and pack["status"] == "Month still running"
     assert (await _db(lambda s: _rows(s, select(func.count()).select_from(AuditLog).where(
         AuditLog.entity_type == "gst_pack", AuditLog.action == "export"))))[0][0] >= 1
     for url, body in ((f"months/{p0}/review", {"version": 0}), (f"months/{p0}/reopen", {"version": 1, "reason": "Second look"}),
-                      (f"months/{p0}/filings", {}), (f"months/{p0}/notes", {}), ("points/1", {}), ("corrections", {}),
+                      (f"months/{p0}/filings", {}), (f"months/{p0}/notes", {}), ("corrections", {}),
                       ("corrections/1/withdraw", {}), ("options", {})):
         assert (await client.post(f"/api/gst/{url}", headers=who, json=body)).status_code == 403, url
     assert (await client.get(f"/api/sales/{s['id']}", headers=who)).status_code == 403
@@ -693,15 +759,25 @@ async def test_reading_does_not_allow_exporting(client, h, clock):
 
 
 async def test_an_answer_of_the_accountant_is_kept_with_its_history(client, h, clock):
-    rows = (await client.get("/api/gst/points", headers=h)).json()
-    assert [r["no"] for r in rows] == list(range(1, 28))
-    body = {"note": "Revision before filing is accepted", "given_by": "The accountant", "given_on": str(clock.today), "reference": "Letter 9"}
-    r = await client.post("/api/gst/points/1", headers=h, json={**body, "given_on": str(clock.month(2))})
-    assert r.status_code == 422
-    r = await client.post("/api/gst/points/1", headers=h, json=body)
-    one = r.json()[0]
-    assert (one["answered"], one["given_by"], one["reference"]) == (True, "The accountant", "Letter 9")
-    assert (await client.post("/api/gst/points/99", headers=h, json=body)).status_code == 404
+    """The program no longer asks for answers (owner 2026-12-28). One that was entered before still settles its point and shows
+    who gave it, and a point that is only to know since then is not brought back by an older filing."""
+    from app.modules.gst import reconcile
+    from app.modules.gst.return_models import POSITION, GstExceptionNote
+    from tests import test_gst_dealer_silver as T
+    from tests.gst_register import _add
+    for path in ("points", "points/1"):
+        assert (await client.get(f"/api/gst/{path}", headers=h)).status_code == 404
+    p0 = clock.period(0)
+    await T.rate(client, h, clock.today, 185)
+    await T._save(client, h, await T.dealer_of(client, h, credit_metal="500"), [T.opening(metal_by_metal=100)], **T.grams(100))
+    e = codes(await month(client, h, p0))["silver_without_invoice"]
+    await _db(lambda s: _add(s, GstExceptionNote(
+        period=p0, code=e["code"], entity_type=e["entity_type"], entity_id=e["entity_id"], amount=None, state=POSITION, note="Not needed here",
+        given_by="The accountant", given_on=clock.today, reference="Letter 9", created_by=1)))
+    e = codes(await month(client, h, p0))["silver_without_invoice"]
+    assert (e["state"], e["note"]) == ("explained", f"Not needed here (The accountant, {clock.today:%d-%m-%Y}, Letter 9)")
+    older = reconcile.ExceptionRow.model_validate({**e, "code": "repair_advance", "type": "statutory", "point": 4, "given_by": "", "reference": ""})
+    assert not older.stops_review and older.code in reconcile.ANSWERED
 
 
 async def test_before_the_start_there_is_no_month(client, h):
@@ -743,4 +819,4 @@ async def test_silver_given_while_two_sales_is_off_is_listed_with_its_grams(clie
     t = await T._save(client, h, dealer, [T.opening(metal_by_metal=500)], **T.grams(500))
     t = await T.amend(client, h, t, [T.opening(metal_by_metal=400)], **T.grams(400))
     (e,) = [x for x in (await month(client, h, p0))["exceptions"] if x["code"] == "silver_without_invoice"]
-    assert (e["ref"], e["point"], e["text"]) == (t["txn_no"], 11, f"{t['txn_no']}: 400.000 g, while the register or silver as two sales was off.")
+    assert (e["ref"], e["type"], e["text"]) == (t["txn_no"], "to_explain", f"{t['txn_no']}: 400.000 g.")
