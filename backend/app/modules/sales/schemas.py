@@ -460,6 +460,7 @@ class CancelPreview(BaseModel):
     party_name: str
     can_cancel: bool
     blocked: list[str]
+    warnings: list[str] = Field(default_factory=list)   # e.g. a WhatsApp invoice that is Not confirmed (ERP-DEV-097)
     pieces: list[CancelPiece]
     any_delivered: bool
     money_paid: Decimal                         # includes a Product Order's advance applied

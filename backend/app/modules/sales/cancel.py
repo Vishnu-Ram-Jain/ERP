@@ -67,6 +67,7 @@ from app.modules.sales.models import (
     SalePayment,
 )
 from app.modules.sales.schemas import CancelPiece, CancelPreview, ExchangeOut, ModeAmount, SaleCancel
+from app.modules.whatsapp import guards as whatsapp
 from app.rbac.models import User
 
 _ZERO = Decimal("0")
@@ -193,7 +194,13 @@ async def preview(session: AsyncSession, sale_id: int, user: User) -> CancelPrev
     # Keeping the money as credit only adds credit, so it never blocks: check with refund.
     blocked = await _blockers(session, sale, entries, credit_kept=_ZERO)
     cost = service.can_view_cost(user)
+    warnings: list[str] = []
+    if sale.status != CANCELLED:
+        if await whatsapp.sending_now(session, sale.id):             # ERP-DEV-097: as cancel() refuses it
+            blocked.append(whatsapp.SENDING_NOW)
+        warnings = await whatsapp.cancel_warnings(session, sale.id)
     return CancelPreview(
+        warnings=warnings,
         sale_id=sale.id, bill_no=sale.bill_no, party_type=sale.party_type, party_name=sale.party_name,
         can_cancel=not blocked, blocked=blocked,
         pieces=[CancelPiece(product_id=i.product_id, tag_number=i.tag_number, item_name=i.item_name,
@@ -241,6 +248,7 @@ async def cancel(session: AsyncSession, sale_id: int, body: SaleCancel, actor: U
     sale = await service.load(session, sale_id)
     if sale.status == CANCELLED:
         raise ConflictError(f"Bill {sale.bill_no} is already cancelled.")
+    await whatsapp.sending_guard(session, sale.id)                   # ERP-DEV-097: not while its invoice is being sent
     items = _active_items(sale)
     entries = await _open_entries(session, sale)
     paid = await _paid_by_mode(session, sale)

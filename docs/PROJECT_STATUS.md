@@ -1,5 +1,17 @@
 # Project Status
 
+**2026-12-27**: **WhatsApp-only release to `master` prepared** (owner: release only the completed WhatsApp improvements,
+not the integration branch), branch `release/whatsapp-improvements` from `master` `a19426f`, PR to `master`, not merged.
+PRs #75, #76 and #77 are cherry-picked commit by commit and adapted to `master`, which has no GST module: the cancel
+guard and preview hooks without the GST calls beside them, the additive `warnings` field of the cancel preview and its
+alerts in the cancel dialog, the render helpers on `master`'s single payload path, and `test_whatsapp_pdf_check.py`
+added to the PostgreSQL job in `ci.yml`. Excluded: GST, PR #78 and every other integration-branch change. No migration:
+the shop database stays at its revision. WhatsApp stays off in production.
+
+**2026-12-26**: **WhatsApp: PDF printer check in Settings** (ERP-DEV-097; owner approved the proposal from the WhatsApp audit), branch `feature/whatsapp-pdf-check` from the integration branch `51eadf1`, merged into the integration branch (PR #77, `024bb8b`), in the WhatsApp-only release above. **Check PDF printer** prints a sample invoice (not a real bill) with the current print settings and shows the running API's result; it sends nothing and keeps nothing. Clearer messages for a missing Playwright package or Chromium. Render deadline 60 s per browser step, every wait bounded; the API runs as one process (WHATSAPP_SETUP §5.1). No migration, no Sales change; WhatsApp stays off in production. Test results: the pull request. [WHATSAPP_MODULE.md §10d](WHATSAPP_MODULE.md).
+
+**2026-12-26**: **WhatsApp: a bill cancelled while its send is queued is never sent** (ERP-DEV-097; owner approved the proposal from the WhatsApp audit), branch `fix/whatsapp-send-cancel-race` from the integration branch `51eadf1`, merged into the integration branch (PR #76, `6ab612c`), in the WhatsApp-only release above. The worker's send claim takes the bill's row lock and checks the bill and the switch again in the same transaction (`worker._claim_send`); Sales cancellation is refused (409) while the bill's invoice is being sent, and warns when an invoice is Not confirmed (owner approved the one-line Sales call). Tests cover both orders of claim and cancellation and every send outcome, on SQLite and PostgreSQL. No migration, no business-rule change; WhatsApp stays off in production. Test results: the pull request. [WHATSAPP_MODULE.md §10](WHATSAPP_MODULE.md).
+
 **2026-12-25**: **Invoice print formats and digital PDF, accepted by the owner, merged; not on the shop computer yet**
 (`feature/invoice-print-formats`, PR #61 merged into the integration branch as `8067ef6`; release PR integration → `master`
 approved by the owner: "approved all steps till merge to master", its merge commit is in `git log master`). CI on

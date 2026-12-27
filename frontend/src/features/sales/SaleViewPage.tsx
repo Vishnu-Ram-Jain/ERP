@@ -308,6 +308,7 @@ function CancelDialog({ sale, onClose }: { sale: SaleDetail; onClose: () => void
       {p && (
         <div>
           {!p.can_cancel && <Alert type="error" showIcon style={{ marginBottom: 8 }} message="This bill cannot be cancelled" description={<ul style={{ margin: 0 }}>{p.blocked.map((b) => <li key={b}>{b}</li>)}</ul>} />}
+          {(p.warnings ?? []).map((w) => <Alert key={w} type="warning" showIcon style={{ marginBottom: 8 }} message={w} />)}
           <p>
             The {p.pieces.length} piece(s) return to stock unchanged (same Tag Number and details), the balance entries of this
             bill are reversed, and the bill is kept with its number, marked CANCELLED. This cannot be undone.

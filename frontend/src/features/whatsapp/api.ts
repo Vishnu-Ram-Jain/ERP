@@ -2,6 +2,7 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tansta
 import { api } from "@/core/api";
 import { downloadProtectedFile } from "@/core/protectedFiles";
 import type { NumberBody } from "./numberRules";
+import type { PdfPrinter } from "./pdfCheckRules";
 
 const KEY = "whatsapp";
 
@@ -15,7 +16,7 @@ export interface SettingsState {
   version: number; enabled: boolean; webhooks_enabled: boolean; active: boolean; webhooks_active: boolean;
   last_test_at: string | null; last_test_ok: boolean | null; last_test_detail: string; last_webhook_at: string | null;
 }
-export interface WhatsAppSettings { configuration: Configuration; state: SettingsState }
+export interface WhatsAppSettings { configuration: Configuration; state: SettingsState; pdf_printer: PdfPrinter }
 export interface TestResult { ok: boolean; checks: { name: string; ok: boolean; detail: string }[]; state: SettingsState }
 export interface WhatsAppStatus { active: boolean; delivery_status: boolean }
 
@@ -44,6 +45,16 @@ export const useTestWhatsApp = () => {
   return useMutation({
     mutationFn: async () => (await api.post<TestResult>("/whatsapp/settings/test")).data,
     onSuccess: () => qc.invalidateQueries({ queryKey: [KEY, "settings"] }),
+  });
+};
+
+/** Prints a sample invoice (no real bill) to a PDF with this API's PDF printer. Sends nothing, keeps nothing. */
+export const useCheckPdfPrinter = () => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async () => (await api.post<PdfPrinter>("/whatsapp/settings/pdf-check")).data,
+    onSuccess: (pdf_printer) => qc.setQueryData<WhatsAppSettings>([KEY, "settings"],
+      (old) => (old ? { ...old, pdf_printer } : old)),
   });
 };
 
