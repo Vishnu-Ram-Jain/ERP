@@ -2,7 +2,8 @@
 
 Owner approval 2026-12-27: the final plan (owner's decisions 1–4 below). **Status: Phase 1 (Business Trends: sales
 and money) merged into `master` (PR #85, `d038480`, 2026-12-27, CI green); Phase 2 (purchases, stock, customers, silver
-rate) merged into `master` (PR #88, `1bb2bb2`, 2026-12-27, CI green); Phases 3–6 not started.** Each phase needs
+rate) merged into `master` (PR #88, `1bb2bb2`, 2026-12-27, CI green); Phase 3 (profit) built on `feature/data-analysis`,
+not yet merged; Phases 4–6 not started.** Each phase needs
 its own pull request and the owner's approval.
 
 This document is the specification for the code. When the code and this document disagree, the code wins and this document
@@ -41,6 +42,7 @@ Dashboard tabs, in order: **Summary** (opens first, unchanged) · **Business Tre
   - **Shown to** users with any of `sale:read`, `purchase:read`, `inventory:read`. Each section has its own permission (§3.2), and sections a user may not read come back empty.
   - **Phase 1 as built:** the tab is listed for `sale:read` only, because its only sections so far are sales and money (the endpoint already accepts any of the three permissions; Phase 2 widens the tab). The sixth KPI card is Discounts given (S5) until Phase 3 adds gross profit; Going well / Needs attention follows in Phase 5.
   - **Phase 2 as built:** the tab is listed for any of `sale:read`, `purchase:read`, `inventory:read`. Below the sales sections: Stock health (K1 cost only with `sale:view_cost`, K2 Stock Ageing with the opening-stock note, K3, K5) and Pieces in and out by week (K6); Purchases (P1, P2 with `dealer:read`) with owed to dealers (P4, `dealer_transaction:read`); Bought compared with sold (P3, also `sale:read`); Customers (C1–C3, walk-in check); Silver rate (R1, `metal_rate:read`). Each comes back null without its permission. Differences from this text: DECISION_LOG "Phase 2 as built".
+  - **Phase 3 as built:** for `report:profit_loss` holders the sixth KPI card is Gross profit on bills with known cost (discounts move into the Net sales card's note), and a profit section (G1–G5) with Profit by month (G6, G7 also with `expense:read`) comes first below the sales sections. Every figure is `profit_loss()`'s own, under the profit display rule (§3.3). Differences from this text: DECISION_LOG "Phase 3 as built".
 - **Forecast & Suggestions**
   - **Sections, top to bottom:** a banner stating the basis (dates, number of bills); estimate cards, or "waiting" cards that give the date they become available; the weekly chart; the stock outlook; suggestions; what is still waiting.
   - **No period picker.** It works "as of yesterday", from complete days only.
@@ -244,7 +246,8 @@ It is shown only to users who may see all of its evidence.
 The router is registered with one line in `app/main.py`. The endpoints are read-only:
 - `GET /api/analytics/trends?date_from&date_to[&basis=week|month|fy|custom][&refresh=true]` (Phase 1; a `basis` whose shape the period does not have is a 422): the coverage (D0, days, complete weeks, early),
   the comparison period and state, and the sales section (null without `sale:read`); Phase 2 adds `purchases`, `dealers_owed`,
-  `stock`, `customers` and `silver_rate`, each null without its permission (§3.2). Coverage is part of this response; a
+  `stock`, `customers` and `silver_rate`, each null without its permission (§3.2); Phase 3 adds `profit` (null without
+  `report:profit_loss`). Coverage is part of this response; a
   separate `/coverage` is added only if the Forecast tab needs it.
 - `/forecast`
 - `/insights?date_from&date_to`
@@ -257,7 +260,10 @@ The router is registered with one line in `app/main.py`. The endpoints are read-
   P&L and Customer Outstanding; bills, cancellation and coupon deltas; cache, permissions, period checks) and
   `frontend/tests/analyticsRules.test.ts`. Phase 2: `backend/tests/test_analytics_phase2.py` (rules; reconciliation with
   Purchase, Dealer Outstanding, Stock, Stock Ageing, Sales and Summary; K5 and R1 against the Silver Rate; the walk-in
-  check; cost and section permissions); `TrendsSections.tsx` holds the Phase 2 sections.
+  check; cost and section permissions); `TrendsSections.tsx` holds the Phase 2 sections. Phase 3:
+  `backend/tests/test_analytics_profit.py` (field-by-field equality with P&L; known and unknown-cost bills; the display
+  rule on complete, incomplete and 80 % coverage periods; comparison; permissions); the profit sections are in
+  `TrendsSections.tsx`.
 
 ### 6.1 Reconciliation with the GST work
 

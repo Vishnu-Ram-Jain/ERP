@@ -13,7 +13,7 @@ from app.modules.metal_rates.schemas import DailyRateRow
 from app.modules.reports import outstanding, stock
 from app.modules.reports import service as reports
 from app.modules.reports.schemas import (
-    CustomerOutstanding, DealerOutstandingReport, PurchaseReport, SalesReport, StockReport,
+    CustomerOutstanding, DealerOutstandingReport, ProfitLoss, PurchaseReport, SalesReport, StockReport,
 )
 
 
@@ -45,6 +45,11 @@ async def stock_now(session: AsyncSession, codes: set[str]) -> StockReport:
 async def rates_on(session: AsyncSession, day: dt.date) -> list[DailyRateRow]:
     """Silver Rate: every active purity's rate on a day (None where none was set)."""
     return await metal_rates.get_daily_rates(session, day)
+
+
+async def profit(session: AsyncSession, date_from: dt.date, date_to: dt.date) -> ProfitLoss:
+    """Reports → Profit & Loss for the period (G1–G7). Its figures are passed through, never recalculated."""
+    return await reports.profit_loss(session, date_from, date_to)
 
 
 async def rate_history(session: AsyncSession, purity_id: int, date_from: dt.date, date_to: dt.date

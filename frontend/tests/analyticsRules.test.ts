@@ -1,8 +1,9 @@
-/** Business analytics rules (ERP-DEV-098 Phases 1–2; docs/ANALYTICS_MODULE.md §3.4). */
+/** Business analytics rules (ERP-DEV-098 Phases 1–3; docs/ANALYTICS_MODULE.md §3.4). */
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  TREND_BASIS, changeLabel, comparisonNote, grams, headline, monthLabel, periodLabel, ratePerDay, sharedRecordNote,
+  TREND_BASIS, changeLabel, comparisonNote, grams, headline, monthLabel, monthNetProfit, periodLabel, profitCoverage,
+  ratePerDay, sharedRecordNote,
   shortInr, trendRange, weekLabel, type Comparison, type Coverage,
 } from "../src/features/analytics/analyticsRules.ts";
 
@@ -91,4 +92,17 @@ test("Walk-in check: a busy record is named, never left out", () => {
   const note = sharedRecordNote({ name: "Counter", code: "C1", bills: 30, share_pct: "30.00" }) ?? "";
   assert.match(note, /^Counter \(C1\) has 30 bills, 30\.00% of the period's customer bills\./);
   assert.match(note, /counted as one/);
+});
+
+test("Profit display rule: known-cost label, bills left out are counted, not costed at 0", () => {
+  assert.equal(profitCoverage({ coverage_pct: "100.00", incomplete_bills: 0, incomplete_net_sales: "0.00" }),
+    "On bills with known cost: 100.00% of net sales.");
+  const part = profitCoverage({ coverage_pct: "79.99", incomplete_bills: 3, incomplete_net_sales: "2001.00" });
+  assert.match(part, /^On bills with known cost: 79\.99% of net sales\. 3 bill\(s\) \(₹2,001\.00 of net sales\) have no known cost/);
+  assert.match(part, /not counted as cost 0/);
+});
+
+test("A month's net profit only when all its bills have a known cost", () => {
+  assert.equal(monthNetProfit({ incomplete_bills: 0, net_profit: "2500.00" }), "2500.00");
+  assert.equal(monthNetProfit({ incomplete_bills: 1, net_profit: "2500.00" }), null);
 });

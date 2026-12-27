@@ -8,7 +8,7 @@ from decimal import Decimal
 from pydantic import BaseModel
 
 from app.modules.dashboard.schemas import ModeRow, RatePoint
-from app.modules.reports.schemas import StockAgeRow
+from app.modules.reports.schemas import ExpenseCategoryTotal, PLCategory, PLMonth, StockAgeRow
 
 
 class Coverage(BaseModel):
@@ -233,6 +233,37 @@ class RateHistory(BaseModel):
     days_without_rate: int
 
 
+# ------------------------------------------------------------------ Phase 3
+class ProfitMonth(PLMonth):
+    """G6: Profit & Loss by month; ``partial`` when the period covers only part of the month."""
+    partial: bool
+
+
+class ProfitTrends(BaseModel):
+    """G1–G7, Reports → Profit & Loss's own figures (docs/ANALYTICS_MODULE.md §3.3). Gross profit is
+    always "on bills with known cost" with its coverage; bills without a cost are left out, never
+    counted as cost 0; net profit only when every bill of the period has a known cost."""
+    bills: int
+    net_sales: Decimal
+    known_bills: int
+    known_net_sales: Decimal
+    known_cost: Decimal
+    coverage_pct: Decimal | None        # known-cost net sales ÷ net sales
+    gross_profit: MoneyFigure           # G1; compared only when both periods are complete
+    gross_margin_pct: Decimal | None    # G2; null when hidden or without sales
+    margin_hidden: bool                 # coverage below 80 %
+    incomplete_bills: int               # G3
+    incomplete_net_sales: Decimal
+    is_complete: bool
+    expenses: Decimal
+    scheme_costs: Decimal
+    net_profit: Decimal | None          # G4: only when is_complete
+    by_category: list[PLCategory]       # G5, known-cost bills only
+    by_month: list[ProfitMonth]         # G6
+    months_early: bool                  # G6 is an early observation (fewer than 6 complete months)
+    expenses_by_category: list[ExpenseCategoryTotal] | None  # G7, also needs expense:read
+
+
 class Trends(BaseModel):
     date_from: dt.date
     date_to: dt.date
@@ -246,3 +277,4 @@ class Trends(BaseModel):
     stock: StockTrends | None = None          # inventory:read
     customers: CustomerTrends | None = None   # sale:read
     silver_rate: RateHistory | None = None    # metal_rate:read (null with no base purity)
+    profit: ProfitTrends | None = None        # report:profit_loss

@@ -51,11 +51,26 @@ export interface CustomerTrends {
   shared_record: { customer_id: number; name: string; code: string; bills: number; share_pct: string } | null;
 }
 export interface RateHistory { purity: string; points: { date: string; rate: string }[]; days: number; days_without_rate: number }
+// Phase 3: Reports → Profit & Loss's own figures (report:profit_loss), under the profit display rule.
+export interface ProfitMonth {
+  month: string; net_sales: string; known_net_sales: string; known_cost: string; gross_profit: string; expenses: string;
+  net_profit: string; gross_margin_pct: string | null; operating_margin_pct: string | null; incomplete_bills: number;
+  scheme_costs: string; partial: boolean;
+}
+export interface ProfitTrends {
+  bills: number; net_sales: string; known_bills: number; known_net_sales: string; known_cost: string;
+  coverage_pct: string | null; gross_profit: MoneyFigure; gross_margin_pct: string | null; margin_hidden: boolean;
+  incomplete_bills: number; incomplete_net_sales: string; is_complete: boolean; expenses: string; scheme_costs: string;
+  net_profit: string | null;
+  by_category: { category: string; items: number; value: string; cost: string; gross_profit: string; margin_pct: string | null }[];
+  by_month: ProfitMonth[]; months_early: boolean;
+  expenses_by_category: { category: string; amount: string }[] | null;
+}
 export interface Trends {
   date_from: string; date_to: string; today: string; generated_at: string;
   coverage: Coverage; comparison: Comparison; sales: SalesTrends | null;
   purchases: PurchaseTrends | null; dealers_owed: DealersOwed | null; stock: StockTrends | null;
-  customers: CustomerTrends | null; silver_rate: RateHistory | null;
+  customers: CustomerTrends | null; silver_rate: RateHistory | null; profit: ProfitTrends | null;
 }
 
 export function useTrends(range: { from: string; to: string } | null, basis: CompareBasis) {
