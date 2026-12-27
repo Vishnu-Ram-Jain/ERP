@@ -9,6 +9,7 @@ import { errorMessage } from "@/core/api";
 import { gstinProblem } from "@/core/gstin";
 import { useAuth } from "@/core/auth";
 import { ExcelButton, PageActions, PdfButton, ReportCard } from "@/features/reports/reportKit";
+import { Filing3bForm } from "./Filing3bForm";
 import { day, DocLink, FiguresText, money, NotStarted, StatusTag } from "./gstKit";
 import { arnProblem, CORRECTION_KIND, CORRECTION_STATUS, type Figures, type Form as FormName, FORM_NAME, isZero, minus, monthName, nextForms, ROUTE, same, shortMonth, taxOf } from "./returnRules";
 import { type Correction, type Filing, MENU, type MonthRow, useAddCorrection, useCorrections, useGstMonth, useGstMonths, useGstr1, useMonthDocuments, useRecordFiling, useReopen, useReview, useWithdrawCorrection } from "./returnsApi";
@@ -60,7 +61,8 @@ export function GstPeriodsPage() {
       </>}
       {reviewing && <ReviewForm month={reviewing} onClose={() => setReviewing(null)} />}
       {reopening && <ReasonForm title={`Undo the review of ${monthName(reopening.period)}`} month={reopening} onClose={() => setReopening(null)} />}
-      {filing && <FilingForm month={filing.month} form={filing.form} corrections={(corrections ?? []).filter((c) => c.period === filing.month.period && c.route === "gstr1a" && c.status === "open")} onClose={() => setFiling(null)} />}
+      {filing?.form === "GSTR3B" && <Filing3bForm month={filing.month} onClose={() => setFiling(null)} />}
+      {filing && filing.form !== "GSTR3B" && <FilingForm month={filing.month} form={filing.form} corrections={(corrections ?? []).filter((c) => c.period === filing.month.period && c.route === "gstr1a" && c.status === "open")} onClose={() => setFiling(null)} />}
     </ReportCard>
   );
 }

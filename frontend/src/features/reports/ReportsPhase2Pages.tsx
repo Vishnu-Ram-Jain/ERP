@@ -36,7 +36,7 @@ const signed = (v: string, kind: "value" | "metal") => <span style={{ color: bal
 const DOC_LINK: Record<string, (id: number) => string> = {
   sale: (id) => `/sales/${id}`, dealer_transaction: (id) => `/dealers-transaction/${id}`,
   purchase: (id) => `/dealers-purchase/${id}/edit`, expense: () => "/expenses",
-  order: (id) => `/products/orders/${id}`, order_cost: (id) => `/products/orders/${id}`, scheme: (id) => `/schemes/${id}`,
+  order: (id) => `/products/orders/${id}`, order_cost: (id) => `/products/orders/${id}`, scheme: (id) => `/schemes/${id}`, gst: () => "/gst/returns?tab=gstr3b",
 };
 
 export function DayBookPage() {
@@ -62,7 +62,7 @@ export function DayBookPage() {
   const up = (k: string) => (v: string | number | undefined) => setF({ ...f, [k]: v as string | undefined });
   return (
     <ReportCard title="Day Book" error={error}
-      note="Every movement of money in the period, by the date it moved: sale payments and collections, refunds and payouts, Dealer Transactions, Cash and Carry purchase payments, expenses, advances of Product Orders (received and refunded) and what was paid for pieces bought directly for an order. An advance is not a sale. Customer Balance, exchange and metal are not money and are not listed.">
+      note="Every movement of money in the period, by the date it moved: sale payments and collections, refunds and payouts, Dealer Transactions, Cash and Carry purchase payments, expenses, advances of Product Orders (received and refunded), what was paid for pieces bought directly for an order, and GST paid to the government. An advance is not a sale. Customer Balance, exchange and metal are not money and are not listed.">
       <PeriodBar range={range} onChange={setRange} onReset={() => setF({})}>
         <Pick placeholder="All sources" value={f.source} onChange={up("source")} width={190}
           options={(data?.sources ?? []).map((x) => ({ value: x.key, label: x.label }))} />

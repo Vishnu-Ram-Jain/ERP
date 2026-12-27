@@ -1,4 +1,4 @@
-/** GST → Returns: the GSTR-1 working paper and the provisional GSTR-3B of a month. The accountant files on the portal. */
+/** GST → Returns: the GSTR-1 working paper and the complete GSTR-3B of a month. The accountant files on the portal. */
 import { useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { Alert, App, Button, Card, Tabs, Tag, Typography } from "antd";
@@ -13,10 +13,10 @@ import { Section } from "@/features/reports/reportKit";
 import { ddmmyyyy } from "./gstRules";
 import { DocLink, FiguresText, figureColumns, figureExport, money, MonthPage, Provisional, useMonth } from "./gstKit";
 import { Hsn, Series } from "./GstRegistersPage";
-import { CreditProblems } from "./UnpaidTab";
+import { Gstr3bTab } from "./Gstr3bTab";
 import { packWorkbook } from "./pack";
 import { type Figures, isZero, monthName, shortMonth, taxOf } from "./returnRules";
-import { type AmendmentRow, fetchPack, type Gstr1, type MissingItem, type PlaceRow, type ReturnRow, type TableRow, useGstr1, useGstr3b } from "./returnsApi";
+import { type AmendmentRow, fetchPack, type Gstr1, type PlaceRow, type ReturnRow, type TableRow, useGstr1 } from "./returnsApi";
 
 export function GstReturnsPage() {
   const month = useMonth();
@@ -26,7 +26,7 @@ export function GstReturnsPage() {
       <Tabs activeKey={sp.get("tab") ?? "gstr1"} destroyInactiveTabPane
         onChange={(k) => setSp((prev) => { const n = new URLSearchParams(prev); n.set("tab", k); return n; }, { replace: true })}
         items={[{ key: "gstr1", label: "GSTR-1", children: <Gstr1Tab period={month.period!} /> },
-          { key: "gstr3b", label: "GSTR-3B (provisional)", children: <Gstr3bTab period={month.period!} /> }]} />
+          { key: "gstr3b", label: "GSTR-3B", children: <Gstr3bTab period={month.period!} /> }]} />
     </MonthPage>
   );
 }
@@ -124,30 +124,3 @@ function AmendmentTable({ rows }: { rows: AmendmentRow[] }) {
 const Amendments = ({ rows, period }: { rows: AmendmentRow[]; period: string }) => (
   <Card size="small" title={`Corrections of earlier months in the GSTR-1 of ${monthName(period)}`} style={{ marginTop: 12 }}><AmendmentTable rows={rows} /></Card>
 );
-
-// ------------------------------------------------------------------ GSTR-3B
-function Gstr3bTab({ period }: { period: string }) {
-  const { data, error } = useGstr3b(period);
-  if (error) return <Alert type="error" showIcon message={errorMessage(error)} />;
-  if (!data) return null;
-  return (
-    <>
-      <Provisional text={data.heading} />
-      <CreditProblems period={period} />
-      <SummaryStrip title="3.1(a) Sales" items={strip(data.outward)} />
-      {!isZero(data.inward_reverse) && <SummaryStrip title="3.1(d) Reverse charge" items={strip(data.inward_reverse)} />}
-      <Section<PlaceRow> title="3.2 Consumers of other States" name={`GSTR-3B ${period} other States`} rows={data.other_states} rowKey="place_of_supply"
-        columns={[{ title: "Place of supply", dataIndex: "place_of_supply" }, { title: "Taxable", align: "right", render: (_v, r) => money(r.taxable) },
-          { title: "IGST", align: "right", render: (_v, r) => money(r.igst) }]}
-        exportColumns={[{ key: "place", title: "Place of supply", kind: "text", value: (r) => r.place_of_supply },
-          { key: "taxable", title: "Taxable", kind: "money", value: (r) => r.taxable }, { key: "igst", title: "IGST", kind: "money", value: (r) => r.igst }]} />
-      <Section<MissingItem> title="Not settled on this paper" name={`GSTR-3B ${period} not settled`} rows={data.missing} rowKey="code"
-        note="The tax to pay is not shown: the credit on purchases belongs to a later phase. The accountant settles these."
-        columns={[{ title: "Item", dataIndex: "text" }, { title: "Count", align: "right", render: (_v, r) => r.count ?? "—" },
-          { title: "Value", align: "right", render: (_v, r) => money(r.value) }, { title: "GST", align: "right", render: (_v, r) => money(r.tax) }]}
-        exportColumns={[{ key: "text", title: "Item", kind: "text", value: (r) => r.text }, { key: "count", title: "Count", kind: "int", value: (r) => r.count },
-          { key: "value", title: "Value", kind: "money", value: (r) => r.value }, { key: "tax", title: "GST", kind: "money", value: (r) => r.tax }]} />
-      <Typography.Paragraph type="secondary" style={{ marginTop: 12 }}>Pieces given as gifts are in Reports → Gift Register.</Typography.Paragraph>
-    </>
-  );
-}

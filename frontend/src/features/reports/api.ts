@@ -57,7 +57,7 @@ export interface IncompleteBill { sale_id: number; bill_no: string; bill_date: s
 export interface IncompleteItem { sale_id: number; bill_no: string; bill_date: string; tag_number: string; item_name: string; line_value: string; reason: string }
 export interface ProfitLoss {
   period: Period; bills: number; net_sales: string; gst: string; known_bills: number; known_net_sales: string;
-  known_cost: string; gst_in_cost: string; gst_not_recoverable: string; gst_costs: GstCostRow[]; gross_profit: string; gross_margin_pct: string | null; incomplete_bills: number;
+  known_cost: string; gst_in_cost: string; gst_not_recoverable: string; gst_interest: string; gst_costs: GstCostRow[]; gross_profit: string; gross_margin_pct: string | null; incomplete_bills: number;
   incomplete_net_sales: string; incomplete: IncompleteBill[]; incomplete_items: IncompleteItem[]; expenses: string;
   expenses_by_category: { category: string; amount: string }[]; gifts_given: string; gifts_unknown: string[]; net_profit: string; is_complete: boolean; warning: string;
   own_product_takebacks: number; own_product_takeback_value: string; notes: string[];
@@ -67,11 +67,11 @@ export interface ProfitLoss {
 }
 /** One amount of GST that can never be claimed, behind a line of the Profit & Loss. */
 export interface GstCostRow {
-  line: "in_cost" | "not_recoverable" | "gifts" | "expenses"; day: string; amount: string; about: string; supplier: string; doc_no: string;
+  line: "in_cost" | "not_recoverable" | "gifts" | "expenses" | "interest"; day: string; amount: string; about: string; supplier: string; doc_no: string;
   document_id: number | null; sale_id: number | null;
 }
 export interface PLMonth {
-  month: string; net_sales: string; known_net_sales: string; known_cost: string; gst_in_cost: string; gst_not_recoverable: string;
+  month: string; net_sales: string; known_net_sales: string; known_cost: string; gst_in_cost: string; gst_not_recoverable: string; gst_interest: string;
   gross_profit: string; expenses: string;
   net_profit: string; gross_margin_pct: string | null; operating_margin_pct: string | null; incomplete_bills: number;
   scheme_costs: string; gifts_given: string;

@@ -66,7 +66,7 @@ function OptionForm({ optionKey, onClose }: { optionKey: string; onClose: () => 
         <Form.Item name="value" label="Value" rules={[{ required: true }]}>
           {o.kind === "switch" || o.kind === "case" ? <Segmented options={[{ value: "on", label: "On" }, { value: "off", label: "Off" }]} />
             : o.kind === "code" ? <Select options={(rates.data ?? []).filter((r) => r.kind === "HSN" && !r.valid_to).map((r) => ({ value: r.code, label: `${r.code} · ${r.description} · ${Number(r.rate)}%` }))} />
-              : o.choices ? <Select options={o.choices} placeholder={`As the ${o.by} confirmed`} /> : <Input placeholder={optionKey === "reversal_interest" ? "Yearly rate in %, e.g. 18" : optionKey === "match_tolerance" ? "Amount in ₹, from 0 to 100" : "Amount in ₹ per person per day, or off"} />}
+              : o.choices ? <Select options={o.choices} placeholder={`As the ${o.by} confirmed`} /> : <Input placeholder={o.kind === "percent" ? "Yearly rate in %, e.g. 18" : optionKey.startsWith("late_fee") ? "Amount in ₹, or off" : optionKey === "match_tolerance" ? "Amount in ₹, from 0 to 100" : "Amount in ₹ per person per day, or off"} />}
         </Form.Item>
         {o.kind === "case" && on !== "off" && <>
           <Form.Item name="code" label="Service code (SAC)" rules={[{ required: true, pattern: /^[0-9]{4,8}$/, message: "4 to 8 digits" }]}><Input maxLength={8} /></Form.Item>
