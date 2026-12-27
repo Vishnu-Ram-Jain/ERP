@@ -125,30 +125,32 @@ export function TopNav({ modules, active }: Props) {
               aria-label={m.label}
               onKeyDown={(e) => onPanelKeyDown(e, m.key, index)}
             >
-              {(m.groups ?? []).map((g, gi) => (
-                <section key={g.title ?? gi} className="silvix-mega-group">
-                  {g.title && <div className="silvix-mega-title">{g.title}</div>}
-                  <ul className={g.twoColumns ? "is-two-col" : undefined}>
-                    {g.items.map((it) => {
-                      const here = active.path === it.path;
-                      return (
-                        <li key={it.path}>
-                          <Link
-                            role="menuitem"
-                            to={it.path}
-                            className={here ? "is-active" : undefined}
-                            aria-current={here ? "page" : undefined}
-                            onClick={() => setOpenKey(null)}
-                          >
-                            <span>{it.label}</span>
-                            {it.soon && <span className="silvix-soon">Soon</span>}
-                          </Link>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                </section>
-              ))}
+              <div className="silvix-mega-groups">
+                {(m.groups ?? []).map((g, gi) => (
+                  <section key={g.title ?? gi} className="silvix-mega-group">
+                    {g.title && <div className="silvix-mega-title">{g.title}</div>}
+                    <ul className={g.twoColumns ? "is-two-col" : undefined}>
+                      {g.items.map((it) => {
+                        const here = active.path === it.path;
+                        return (
+                          <li key={it.path}>
+                            <Link
+                              role="menuitem"
+                              to={it.path}
+                              className={here ? "is-active" : undefined}
+                              aria-current={here ? "page" : undefined}
+                              onClick={() => setOpenKey(null)}
+                            >
+                              <span>{it.label}</span>
+                              {it.soon && <span className="silvix-soon">Soon</span>}
+                            </Link>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </section>
+                ))}
+              </div>
             </div>
           );
 
