@@ -15,6 +15,7 @@ import { errorMessage } from "@/core/api";
 import { useAuth } from "@/core/auth";
 import { OrderDashboardTab } from "@/features/orders/OrderDashboardTab";
 import { SchemeDashboardTab } from "@/features/schemes/SchemeDashboardTab";
+import { TrendsTab } from "@/features/analytics/TrendsTab";
 import { SILVER_RATE_PATH } from "@/features/metal-rates/api";
 import { BRAND } from "@/theme";
 import { PROCESS_STATUS_LABEL } from "@/features/oldSilver/oldSilverRules";
@@ -165,7 +166,8 @@ export const DASHBOARD_FIGURE_SIZE = 18;
 export function DashboardPage() {
   const { user, can } = useAuth();
   const [params, setParams] = useSearchParams();
-  const tabs = [{ key: "summary", label: "Summary" }, ...(can("order:read") ? [{ key: "orders", label: "Orders" }] : []),
+  const tabs = [{ key: "summary", label: "Summary" },
+    ...(can("sale:read") ? [{ key: "trends", label: "Business Trends" }] : []), ...(can("order:read") ? [{ key: "orders", label: "Orders" }] : []),
     ...(can("scheme:read") ? [{ key: "schemes", label: "Savings Scheme" }] : [])];
   const tab = tabs.some((t) => t.key === params.get("tab")) ? params.get("tab")! : "summary";
   const showOrders = tab === "orders";
@@ -207,7 +209,7 @@ export function DashboardPage() {
       {data?.rates_today && <RateStrip rows={data.rates_today} />}
       {tabs.length > 1 && <Tabs activeKey={tab} onChange={(k) => setParams(k === "summary" ? {} : { tab: k }, { replace: true })}
         items={tabs} />}
-      {tab === "schemes" ? <SchemeDashboardTab /> : showOrders ? <OrderDashboardTab /> : <>
+      {tab === "trends" ? <TrendsTab /> : tab === "schemes" ? <SchemeDashboardTab /> : showOrders ? <OrderDashboardTab /> : <>
       {toolbar}
       {!range.ok && <Alert type="warning" showIcon message={range.message} style={{ marginBottom: 16 }} />}
       {error && <Alert type="error" showIcon message={errorMessage(error)} style={{ marginBottom: 16 }} />}

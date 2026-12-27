@@ -1,0 +1,26 @@
+"""Business analytics endpoints (ERP-DEV-098): read-only. docs/ANALYTICS_MODULE.md."""
+import datetime as dt
+
+from fastapi import APIRouter, Depends, Query
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.auth.deps import require_permission
+from app.core.database import get_session
+from app.modules.analytics import trends
+from app.modules.analytics.schemas import Trends
+from app.rbac.models import User
+
+router = APIRouter(prefix="/analytics", tags=["analytics"])
+
+
+@router.get("/trends", response_model=Trends)
+async def get_trends(
+    date_from: dt.date = Query(..., description="First day of the period"),
+    date_to: dt.date = Query(..., description="Last day of the period, at most today"),
+    basis: str = Query("custom", description="How the previous period is chosen: week, month, fy or custom"),
+    refresh: bool = Query(False, description="Recalculate now instead of using figures up to 5 minutes old"),
+    session: AsyncSession = Depends(get_session),
+    user: User = Depends(require_permission("sale:read", "purchase:read", "inventory:read")),
+):
+    """Business Trends. Sections the user may not read are null. Nothing is written."""
+    return await trends.get_trends(session, set(user.effective_permission_codes), date_from, date_to, basis, refresh)
