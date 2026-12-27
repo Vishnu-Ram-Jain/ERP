@@ -162,9 +162,9 @@ jobs:
         name: Choose this group's test files
         run: |
           python -m ci.groups "$CI_SUITE" "$CI_GROUPS" "$CI_GROUP" | tee "$RUNNER_TEMP/arguments.txt"
-          if grep -q test_whatsapp_render "$RUNNER_TEMP/arguments.txt"; then echo "browser=true" >> "$GITHUB_OUTPUT"; fi
+          if grep -qE 'test_whatsapp_(render|pdf_check)' "$RUNNER_TEMP/arguments.txt"; then echo "browser=true" >> "$GITHUB_OUTPUT"; fi
       - name: Install the WhatsApp PDF printer (headless Chromium)
-        # Only for tests/test_whatsapp_render.py. Without it those two tests skip, and the gate fails.
+        # Only for the tests of test_whatsapp_render.py and test_whatsapp_pdf_check.py. Without it they skip, and the gate fails.
         if: steps.tests.outputs.browser == 'true'
         run: ../.github/scripts/install.sh 180 python -m playwright install --with-deps --only-shell chromium
       - &run-tests
