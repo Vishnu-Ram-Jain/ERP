@@ -68,6 +68,7 @@ from app.modules.sales.models import (
     SalePayment,
 )
 from app.modules.sales.schemas import CancelPiece, CancelPreview, ExchangeOut, ModeAmount, SaleCancel
+from app.modules.whatsapp import guards as whatsapp
 from app.rbac.models import User
 
 _ZERO = Decimal("0")
@@ -202,6 +203,9 @@ async def preview(session: AsyncSession, sale_id: int, user: User) -> CancelPrev
             planned, warnings = await tax_docs.preview(session, sale, None)
         except ConflictError as e:
             blocked.append(e.message)
+        if await whatsapp.sending_now(session, sale.id):             # ERP-DEV-097: as cancel() refuses it
+            blocked.append(whatsapp.SENDING_NOW)
+        warnings = [*warnings, *await whatsapp.cancel_warnings(session, sale.id)]
     return CancelPreview(
         documents=planned, warnings=warnings,
         sale_id=sale.id, bill_no=sale.bill_no, party_type=sale.party_type, party_name=sale.party_name,
@@ -252,6 +256,7 @@ async def cancel(session: AsyncSession, sale_id: int, body: SaleCancel, actor: U
     sale = await service.load(session, sale_id)
     if sale.status == CANCELLED:
         raise ConflictError(f"Bill {sale.bill_no} is already cancelled.")
+    await whatsapp.sending_guard(session, sale.id)                   # ERP-DEV-097: not while its invoice is being sent
     await tax_docs.import_guard(session, sale.id)                    # GST Phase 1A: reported or unclassified import
     items = _active_items(sale)
     entries = await _open_entries(session, sale)
