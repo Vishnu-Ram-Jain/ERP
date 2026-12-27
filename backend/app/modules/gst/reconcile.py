@@ -412,7 +412,7 @@ async def _purchases(session: AsyncSession, period: str) -> list[str]:
            if r.cgst is not None and abs(r.cgst + r.sgst + r.igst - r.tax) > PAISA]
     a, b = first_day(period), last_day(period)
     want = money((await session.execute(select(func.coalesce(func.sum(Purchase.tax_amount), 0)).where(
-        Purchase.is_deleted.is_(False), Purchase.status == "posted", Purchase.transaction_date.between(a, b)))).scalar_one())
+        Purchase.is_deleted.is_(False), Purchase.status == "posted", await registers.counted(session), Purchase.transaction_date.between(a, b)))).scalar_one())
     want += money((await session.execute(select(func.coalesce(func.sum(G.cgst + G.sgst + G.igst), 0)).join(
         T, (T.id == G.transaction_id) & (T.version == G.version)).where(
         T.status == ACTIVE, G.kind == RECEIVED, T.txn_date.between(a, b)))).scalar_one())
@@ -445,7 +445,7 @@ class Advance(BaseModel):
 
 async def repair_advances(session: AsyncSession, period: str) -> list[Advance]:
     """Repair advances received in the month, less refunds, whose repair was not billed when the month ended."""
-    a, b = first_day(period), last_day(period)
+    a, b = await registers.since(session, first_day(period)), last_day(period)
     P, E, O = ProductOrderPayment, ProductOrderEvent, ProductOrder
     billed = select(S.id).where(S.order_id == O.id, S.status != CANCELLED, S.bill_date <= b).exists()
     rows = (await session.execute(
@@ -464,7 +464,7 @@ async def repair_advances(session: AsyncSession, period: str) -> list[Advance]:
 
 async def silver_without_invoice(session: AsyncSession, period: str) -> list[tuple[DealerTransaction, Decimal]]:
     """Silver given to dealers in the month while "two sales" was off, with its pure grams."""
-    a, b = first_day(period), last_day(period)
+    a, b = await registers.since(session, first_day(period)), last_day(period)
     X = DealerTransactionExchange
     has = select(G.id).where(G.transaction_id == T.id, G.version == T.version).exists()
     # a subquery, not GROUP BY: the entity loads its related names too, and PostgreSQL would want each of them grouped
@@ -576,13 +576,13 @@ async def exceptions(session: AsyncSession, m: Month, found: list[Check] | None 
         if d.doc_type in (CN, DN) and any(k.related_document_id is None for k in m.links.get(d.id, [])):
             add("historical_note", STATUTORY, "Note on a bill from before the register",
                 f"{d.doc_no} for {', '.join(k.original_no for k in m.links[d.id])}.", point=10, **doc(d))
-    A = DealerTransactionAllocation
+    A, begin = DealerTransactionAllocation, await registers.since(session, first_day(p))
     targets = (await session.execute(
         select(T, G, A.target, Purchase.transaction_date, Purchase.receipt_no)
         .join(G, (G.transaction_id == T.id) & (G.version == T.version))
         .join(A, (A.transaction_id == T.id) & (A.version == T.version))
         .outerjoin(Purchase, Purchase.id == A.purchase_id)
-        .where(T.status == ACTIVE, T.txn_date >= first_day(p), T.txn_date <= last_day(p)).order_by(T.id))).unique().all()
+        .where(T.status == ACTIVE, T.txn_date >= begin, T.txn_date <= last_day(p)).order_by(T.id))).unique().all()
     seen = set()
     for t, g, target, day, no in targets:
         kw = {"entity_type": "dealer_transaction", "entity_id": t.id, "ref": t.txn_no, "amount": g.taxable,
@@ -631,7 +631,7 @@ async def exceptions(session: AsyncSession, m: Month, found: list[Check] | None 
             entity_type="gst_correction", entity_id=c.id, open_type="sale", open_id=c.sale_id)
     for g, no in (await session.execute(select(SchemeGiftIssue, S.bill_no).join(S, S.id == SchemeGiftIssue.sale_id).where(
             SchemeGiftIssue.status == GIFT_ISSUED, S.status == CANCELLED, SchemeGiftIssue.issue_date.between(
-                first_day(p), last_day(p))))).all():
+                begin, last_day(p))))).all():
         add("gift_on_cancelled_bill", INFORMATION, "Gift still with the customer of a cancelled bill", f"{g.item}, bill {no}.",
             ref=no, entity_type="gift", entity_id=g.id, open_type="sale", open_id=g.sale_id)
     for r, value, _ in await registers.waiting_returns(session, last_day(p), first_day(p)):

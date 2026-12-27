@@ -1,5 +1,6 @@
 """The GST a purchase keeps for itself (GST Phase 1A): frozen at posting, used by amendments, and never inferred for an
 older purchase that has none."""
+import datetime as dt
 from decimal import Decimal as D
 
 import pytest
@@ -169,7 +170,19 @@ async def test_incomplete_purchases_are_listed(client, admin_token):
     await _forget(p["id"])
     from app.modules.purchases.models import PurchaseItem
     await _db(lambda s: s.execute(update(PurchaseItem).where(PurchaseItem.purchase_id == p["id"]).values(hsn_id=None)))      # an older line
-    row = next(x for x in (await _get(client, h, "gst/missing"))["purchases"]["items"] if x["id"] == p["id"])
+
+    async def listed():
+        return [x for x in (await _get(client, h, "gst/missing"))["purchases"]["items"] if x["id"] == p["id"]]
+    from tests.gst_register import clean, option
+    day = dt.date.fromisoformat(p["transaction_date"])
+    try:
+        await option("register", "on", day + dt.timedelta(days=1))                    # from before the first day: nothing to do
+        assert await listed() == []
+        await clean()
+        await option("register", "on", day)
+        (row,) = await listed()
+    finally:
+        await clean()
     assert "GST split not available" in row["missing"] and "HSN code on a line" in row["missing"]
 
 

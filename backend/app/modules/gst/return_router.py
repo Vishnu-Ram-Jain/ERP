@@ -186,7 +186,7 @@ class Overview(BaseModel):
     register_on: bool
     reverse_charge: bool
     missed_invoices: int                       # bills without an invoice that nobody explained
-    missing: MissingOut                        # dealers and purchases without all GST details; also before the register starts
+    missing: MissingOut                        # dealers, and purchases that count for the register, without all GST details
     months: list[months.MonthDetail]           # the running month and the one before
 
 
