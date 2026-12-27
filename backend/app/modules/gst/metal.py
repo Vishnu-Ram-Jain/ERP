@@ -40,6 +40,7 @@ from app.modules.gst.document_models import (
     REPLACES,
     GstDocument,
 )
+from app.modules.itc import register as itc_register
 from app.modules.purchases.lifecycle import INVOICE_RESERVING_STATUSES, invoice_key
 from app.modules.purchases.models import Purchase
 from app.modules.purchases.receipts import fy_code
@@ -265,7 +266,8 @@ async def check_invoice_no(session: AsyncSession, dealer_id: int, number: str, d
                                            "financial year.")
 
 
-async def fill_in_invoice(session: AsyncSession, txn: DealerTransaction, number: str, day: dt.date | None) -> dict:
+async def fill_in_invoice(session: AsyncSession, txn: DealerTransaction, number: str, day: dt.date | None, actor: int
+                          ) -> dict:
     """The number and date of the dealer's invoice when it arrives later. Once saved they stay; a mistake is corrected
     by editing the entry."""
     row = await current(session, txn.id, txn.version)
@@ -281,6 +283,7 @@ async def fill_in_invoice(session: AsyncSession, txn: DealerTransaction, number:
     await check_invoice_no(session, txn.dealer_id, number, day or txn.txn_date, exclude_txn_id=txn.id)
     row.supplier_invoice_no, row.supplier_invoice_date = number, day
     await session.flush()
+    await itc_register.sync_silver(session, txn, await session.get(Dealer, txn.dealer_id), row, actor)
     return {"supplier_invoice_no": number, "supplier_invoice_date": day.isoformat() if day else None}
 
 
@@ -464,6 +467,8 @@ async def record(session: AsyncSession, txn: DealerTransaction, dealer: Dealer, 
                      [] if p is None else [a["ref"] for a in p.allocations if a["metal_by_metal"] or a["value_by_metal"]],
                      actor, reason=reason, version=txn.version + int(cancelled))
     if m is None:
+        if txn.direction != PAY:
+            await itc_register.sync_silver(session, txn, dealer, None, actor, reason=reason)
         return None
     entry_id = None
     if m.gst:
@@ -477,11 +482,14 @@ async def record(session: AsyncSession, txn: DealerTransaction, dealer: Dealer, 
         session.add(entry)
         await session.flush()
         entry_id = entry.id
-    session.add(G(transaction_id=txn.id, version=txn.version, kind=m.kind, hsn_code=m.hsn, pure_wt=m.pure, rate_per_gram=m.rate,
-                  tax_rate=m.tax_rate, supply=m.supply, taxable=m.taxable, cgst=m.cgst, sgst=m.sgst, igst=m.igst,
-                  round_off=m.round_off, supplier_invoice_no=m.invoice_no, supplier_invoice_date=m.invoice_date,
-                  ledger_entry_id=entry_id, created_by=actor))
+    row = G(transaction_id=txn.id, version=txn.version, kind=m.kind, hsn_code=m.hsn, pure_wt=m.pure, rate_per_gram=m.rate,
+            tax_rate=m.tax_rate, supply=m.supply, taxable=m.taxable, cgst=m.cgst, sgst=m.sgst, igst=m.igst,
+            round_off=m.round_off, supplier_invoice_no=m.invoice_no, supplier_invoice_date=m.invoice_date,
+            ledger_entry_id=entry_id, created_by=actor)
+    session.add(row)
     await session.flush()
+    if m.kind == RECEIVED:
+        await itc_register.sync_silver(session, txn, dealer, row, actor, reason=reason)
     return entry_id
 
 

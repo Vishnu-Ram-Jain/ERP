@@ -54,6 +54,10 @@ class Product(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, Base):
     )  # the purchase line this piece was tagged from
     # ERP-DEV-087: the Old Silver Receipt line this piece was tagged from (exchange old silver
     # retagged for sale; no purchase and no dealer). Set once at tagging, never changed.
+    # GST Phase 2: the GST bill of a Non-Tag Entry (the cost stays without the GST that can be claimed).
+    supplier_bill_id: Mapped[int | None] = mapped_column(
+        ForeignKey("supplier_bills.id"), index=True, nullable=True
+    )
     old_silver_line_id: Mapped[int | None] = mapped_column(
         ForeignKey("old_silver_batch_lines.id"), nullable=True, index=True
     )

@@ -9,12 +9,12 @@ from app.core.config import settings
 from app.core.database import get_session
 from app.core.exceptions import PermissionDeniedError, ValidationError
 from app.modules.branches.models import Branch
-from app.modules.inventory import editing, service, tagging
+from app.modules.inventory import editing, gst_bill, service, tagging
 from app.modules.inventory.schemas import (
     AssetHistoryEntry,
+    NonTagCreate,
     PagedInventory,
     PhotoOut,
-    ProductCreate,
     ProductDetail,
     ProductEdit,
     ReceiptStatus,
@@ -23,6 +23,8 @@ from app.modules.inventory.schemas import (
     TagRequestStatus,
     TagResult,
 )
+from app.modules.itc import bills
+from app.modules.itc.bill_schemas import GstBillOut
 from app.rbac.models import User
 
 router = APIRouter(prefix="/inventory", tags=["inventory"])
@@ -168,7 +170,7 @@ async def get_product(
 
 @router.post("", response_model=ProductDetail, status_code=201)
 async def create_product(
-    body: ProductCreate,
+    body: NonTagCreate,
     session: AsyncSession = Depends(get_session),
     user: User = Depends(CAN_CREATE),
 ):
@@ -190,6 +192,25 @@ async def update_product(
     codes = set(user.effective_permission_codes)
     p = await editing.edit_product(session, product_id, body, user.id, can_view_cost=service.can_view_cost(codes))
     return service.strip_cost(await service.build_detail(session, p), codes)
+
+
+@router.get("/{product_id}/gst-bill", response_model=GstBillOut | None)
+async def get_gst_bill(product_id: int, session: AsyncSession = Depends(get_session), user: User = Depends(CAN_READ)):
+    """The supplier's GST bill of a Non-Tag Entry; its value is a cost, so it needs sale:view_cost."""
+    if not service.can_view_cost(set(user.effective_permission_codes)):
+        return None
+    p = await service.get_product(session, product_id, include_voided=True)
+    return await bills.out(session, await gst_bill.of(session, p))
+
+
+@router.put("/{product_id}/gst-bill", response_model=GstBillOut | None)
+async def put_gst_bill(product_id: int, body: gst_bill.StockBillIn, session: AsyncSession = Depends(get_session),
+                       user: User = Depends(CAN_UPDATE)):
+    """Enter, change, share or take off the GST bill of a Non-Tag Entry, for example when the supplier was paid."""
+    if not service.can_view_cost(set(user.effective_permission_codes)):
+        raise PermissionDeniedError("The GST bill shows what a piece cost. Your account may not see costs.")
+    p = await gst_bill.save(session, product_id, body, user.id)
+    return await bills.out(session, await gst_bill.of(session, p))
 
 
 @router.get("/{product_id}/history", response_model=list[AssetHistoryEntry])

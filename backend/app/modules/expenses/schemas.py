@@ -4,6 +4,7 @@ from decimal import Decimal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.common.money import Money
+from app.modules.itc.bill_schemas import GstBillIn, GstBillOut
 
 MAX_PAYMENTS = 6
 
@@ -65,6 +66,7 @@ class ExpenseIn(_In):
     description: str = Field(default="", max_length=1000)
     bill_no: str = Field(default="", max_length=60)
     payments: list[PaymentIn] = Field(min_length=1, max_length=MAX_PAYMENTS)
+    gst_bill: GstBillIn | None = None   # GST Phase 2; on an edit, left out = unchanged, null = taken off
 
 
 def _reason(v: str) -> str:
@@ -133,6 +135,7 @@ class ExpenseDetail(ExpenseOut):
     cancel_reason: str
     cancelled_at: dt.datetime | None
     history: list[HistoryEntry]
+    gst_bill: GstBillOut | None = None
 
 
 class ModeTotal(BaseModel):

@@ -19,6 +19,7 @@ import { MetalRows } from "./MetalRows";
 import { figures, GstPreviewCard, SavedGst, SupplierInvoiceCard } from "./MetalGst";
 import { DocumentsCard } from "@/features/gst/DocumentsCard";
 import { useRegisterState } from "@/features/gst/api";
+import { CreditCard } from "@/features/gst/CreditCard";
 import { DIRECTION_LABEL, confirmCancelTxn, printDealerTxn } from "./DealerTransactionListPage";
 import {
   EMPTY_SETTLE, formatMg, formatPaise, isEmpty, mg, needed, oldestFirst, paise, pureOf, purchaseViewLink, type MetalRow, rowProblem, settleable,
@@ -445,6 +446,7 @@ function TxnView({ txn }: { txn: DealerTxnDetail }) {
       </Card>
       <SavedGst txn={txn} edit={can("dealer_transaction:update")} />
       <DocumentsCard documents={documents} />
+      {v.gst?.kind === "received" && <CreditCard source="silver" id={txn.id} />}
       <Card size="small" title={`Settlement (version ${v.version})`} style={{ marginBottom: 12 }}><VersionTables v={v} /></Card>
       {txn.versions.length > 1 && (
         <Card size="small" title="Earlier versions" style={{ marginBottom: 12 }}>

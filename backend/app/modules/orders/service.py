@@ -34,6 +34,8 @@ from app.modules.customers.models import Customer
 from app.modules.dealers.models import Dealer
 from app.modules.hsn_codes import service as hsn_codes
 from app.modules.inventory.models import Product
+from app.modules.itc import bills as gst_bills
+from app.modules.itc.models import ORDER
 from app.modules.metal_rates.models import Purity
 from app.modules.orders import billing
 from app.modules.orders import reservations as res
@@ -73,7 +75,10 @@ async def next_order_no(session: AsyncSession, day: dt.date) -> str:
 
 
 def _hash(kind: str, order_id: int | None, body) -> str:
-    data = {"kind": kind, "order": order_id, "body": body.model_dump(mode="json") if body is not None else None}
+    fields = body.model_dump(mode="json") if body is not None else None
+    if fields is not None and fields.get("gst_bill", "") is None:
+        del fields["gst_bill"]                 # counts only when used, so other bodies hash as they always did
+    data = {"kind": kind, "order": order_id, "body": fields}
     return hashlib.sha256(json.dumps(data, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
@@ -635,7 +640,8 @@ async def detail(session: AsyncSession, order_id: int, user: User) -> OrderDetai
             id=a.id, order_item_id=a.order_item_id, acquired_on=a.acquired_on, paid_to=a.paid_to,
             pieces=a.pieces, tags=list(dict.fromkeys(p.tag_number for r, p in reserved if r.acquisition_id == a.id)),
             status=a.status, cancel_reason=a.cancel_reason or "", total_cost=a.total_cost if cost else None,
-            payments=acq_modes.get(a.id, []), can_cancel=not blocker, cancel_blocker=blocker))
+            payments=acq_modes.get(a.id, []), can_cancel=not blocker, cancel_blocker=blocker,
+            gst_bill=await gst_bills.out(session, await gst_bills.of(session, ORDER, a.id)) if cost else None))
     bill = (await session.execute(select(Sale).where(Sale.order_id == o.id))).unique().scalar_one_or_none()
     maker = await session.get(Dealer, o.maker_dealer_id) if o.maker_dealer_id else None
     held = {m: a for m, a in (await billing.advance_by_mode(session, o.id)).items() if a > 0 and m != "Chit"} \

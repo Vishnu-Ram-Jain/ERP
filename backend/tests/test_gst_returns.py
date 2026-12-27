@@ -636,7 +636,7 @@ async def test_the_accountant_reads_and_exports_and_changes_nothing(client, h, c
     s = await saved(client, h, bill(cust, await pieces(client, h, "1000")))
     who = await accountant(client, h)
     me = (await client.get("/api/auth/me", headers=who)).json()
-    assert sorted(me["permissions"]) == ["gst:export", "gst:read"]
+    assert sorted(me["permissions"]) == ["gst:export", "gst:import_2b", "gst:read"]
     for url in ("overview", "months", f"months/{p0}", f"months/{p0}/gstr1", f"months/{p0}/gstr3b", "corrections", "points", "documents",
                 f"registers/purchases?period={p0}", f"registers/dealer-credit-notes?period={p0}"):
         assert (await client.get(f"/api/gst/{url}", headers=who)).status_code == 200, url

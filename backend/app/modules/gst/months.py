@@ -51,6 +51,8 @@ from app.modules.gst.return_models import (
 from app.modules.gst.returns import FIGURES, Figures, Month
 from app.modules.gst.statutory import ENTITY as POINT
 from app.modules.gst.statutory import POINTS
+from app.modules.itc import engine as itc
+from app.modules.itc.models import ELIGIBLE, PLANNED, ItcDocument, ItcEntry
 from app.modules.schemes.models import GIFT_ISSUED, SchemeGiftIssue
 
 ENTITY = "gst_period"
@@ -317,6 +319,9 @@ async def record_filing(session: AsyncSession, period: str, *, form: str, arn: s
     session.add_all([GstFilingDocument(filing_id=f.id, document_id=i, family=family, included=not why, return_table=table,
                                        left_out_reason=why) for i, table, why in listed])
     await session.flush()
+    if form == GSTR3B:
+        await _claims_in_time(session, period, filed_on)
+        await itc.post_month(session, period, f.id)
     for c, status in corrected:
         before_c = corrections.values(c)
         c.status, c.updated_by = status, actor
@@ -330,6 +335,16 @@ async def record_filing(session: AsyncSession, period: str, *, form: str, arn: s
     await _audit(session, row, "record_filing", was, reason.strip(), actor, form=form, arn=arn, filed_on=str(filed_on),
                  portal=portal.model_dump(mode="json"), documents=len(listed), open_exceptions=len(open_points))
     await session.commit()
+
+
+async def _claims_in_time(session: AsyncSession, period: str, filed_on: dt.date) -> None:
+    """Credit confirmed for this return whose time limit ended before the return was filed cannot be part of it."""
+    late = (await session.execute(select(ItcDocument.source_ref).join(ItcEntry, ItcEntry.document_id == ItcDocument.id).where(
+        ItcEntry.period == period, ItcEntry.status == PLANNED, ItcEntry.from_state == ELIGIBLE, ItcDocument.claim_limit < filed_on)
+        .distinct().order_by(ItcDocument.source_ref))).scalars().all()
+    if late:
+        raise ConflictError(f"The time limit for input credit of {', '.join(late[:5])}{' and others' if len(late) > 5 else ''} ended "
+                            f"before {filed_on:%d-%m-%Y}. Take back the confirmation first. Nothing was saved.")
 
 
 async def _gstr1(session: AsyncSession, m: Month, left_out: dict[int, str]):

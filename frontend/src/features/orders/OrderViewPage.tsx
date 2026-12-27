@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { BackButton } from "@/components/BackButton";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { Alert, App, Button, Card, Col, Descriptions, Empty, Image, Input, Modal, Radio, Row, Select, Space, Tag, Timeline, Tooltip, Typography } from "antd";
+import { SavedBillText } from "@/features/gst/GstBillFields";
 import { ArrowRightOutlined, CloseCircleOutlined, EditOutlined, PrinterOutlined, WalletOutlined } from "@ant-design/icons";
 import dayjs from "dayjs";
 import { Table } from "@/components/SortableTable";
@@ -108,13 +109,14 @@ export function OrderViewPage() {
 
           {o.acquisitions.length > 0 && (
             <Card size="small" title="Bought directly for this order" style={{ marginBottom: 12 }}>
-              <Table<Acquisition> rowKey="id" size="small" pagination={false} dataSource={o.acquisitions} columns={[
+              <Table<Acquisition> rowKey="id" size="small" scroll={{ x: "max-content" }} pagination={false} dataSource={o.acquisitions} columns={[
                 { title: "Date", render: (_v, a) => fmtDate(a.acquired_on) },
                 { title: "Paid to", dataIndex: "paid_to" },
                 { title: "Tags", render: (_v, a) => a.tags.join(", ") },
                 ...(o.cost_visible ? [
                   { title: "Total cost", align: "right" as const, render: (_v: unknown, a: Acquisition) => fmtMoney(a.total_cost) },
-                  { title: "Paid by", render: (_v: unknown, a: Acquisition) => a.payments.map((p) => `${p.mode} ${rs(p.amount)}`).join(", ") }] : []),
+                  { title: "Paid by", render: (_v: unknown, a: Acquisition) => a.payments.map((p) => `${p.mode} ${rs(p.amount)}`).join(", ") },
+                  ...(o.acquisitions.some((a) => a.gst_bill) ? [{ title: "GST bill", render: (_v: unknown, a: Acquisition) => (a.gst_bill ? <div style={{ maxWidth: 320 }}><SavedBillText b={a.gst_bill} /></div> : "") }] : [])] : []),
                 { title: "", render: (_v, a) => (a.status === "cancelled" ? <Tooltip title={a.cancel_reason}><Tag color="red">Undone</Tag></Tooltip>
                   : edit && can("inventory:delete") ? <Tooltip title={a.cancel_blocker || "Entered by mistake: voids its Tag Numbers and takes its payment out of the Day Book"}>
                     <Button size="small" danger type="link" disabled={!a.can_cancel} onClick={() => setDialog({ kind: "undo", acq: a })}>Undo tagging</Button></Tooltip> : null) },

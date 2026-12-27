@@ -21,7 +21,7 @@ the screen shows it to the accountant.
 | **1A Foundation** | Registration settings; HSN / SAC and dated rates; customer and dealer GST details; purchase tax saved on the purchase; markers for imported records; cancelled-invoice print fix; documents corrected | **Built and merged into the integration branch 2026-12-26 (PR #68). Not released: five statutory confirmations come first** ([design](proposals/GST_PHASE_1A.md), §7) |
 | **Zinger import** (planned January 2027) | The old ERP's data (§5) | Own approval |
 | **1B Documents and returns** | Credit / debit notes, fresh invoices, old silver purchase vouchers, dealer metal tax invoices, self-invoices, exact reprints; periods; registers; GSTR-1, provisional GSTR-3B; Accountant role; gifts register | [Design](proposals/GST_PHASE_1B.md) approved 2026-12-26, "Start changes". Built in three batches (§6), pull requests open; **merge, release and start date each wait for the owner** |
-| **2 Input tax credit** | Credit on purchases and expenses, GSTR-2B upload, GST on purchase returns, the complete liability | Own design approval |
+| **2 Input tax credit** | Credit on purchases and expenses, GSTR-2B upload, GST on purchase returns, the complete liability | [Design](proposals/GST_PHASE_2.md) approved 2026-12-26, "Start changes". Built in four batches (§7); **merge, release and start date each wait for the owner** |
 | **Job Work** | Silver sent to smiths: challans, returns, scrap, making charge | Deferred; setting starts Off |
 
 ## 3. ERP-DEV-050, 080 and 096: where each recorded item went
@@ -173,3 +173,48 @@ register's start date** (Settings → GST → Register and options), which is no
 9. The GST of a silver entry cannot be taken back while a later payment settles it: cancel that payment first.
 10. A month may be recorded as filed without a review, with a reason: the portal's facts are recorded even when the ERP is not ready.
 11. The accountant's answers to the 20 points are stored as notes (`gst_exception_notes`), newest counts, older ones kept.
+
+## 7. Phase 2 as built
+
+Design, worked examples and sources: [GST_PHASE_2.md](proposals/GST_PHASE_2.md). Nothing below happens before the register's start
+date, and no earlier purchase, expense or return gets a credit record.
+
+### 7.1 The owner's safeguards (2026-12-26)
+
+1. **Reverse charge**: the month of the tax follows the time-of-supply rules, not simply the payment date. Tax recorded, tax
+   paid, credit eligible and credit claimed are separate. Its credit never depends on a GSTR-2B line. Every case is off until entered.
+2. **Several reasons** can hold one credit at once. Ending one frees nothing another still holds. The same GST is never reversed twice.
+3. **Open confirmations** (interest method; table for a credit note reversed by hand) are never chosen by the program, and block
+   only the GSTR-3B that needs them, for the Admin too. Missing credit ledger data is "not known", never zero.
+4. **180 days**: by invoice and by the payments up to that date, not today's balance. New advances stay refused.
+5. **A supplier's credit note** moves the balance once and the credit once, whichever of the return, the amendment, the note and
+   the GSTR-2B comes first. Filed months are not rewritten.
+6. **GSTR-2B**: original numbers are kept; another GSTIN of the same PAN is never accepted by itself; a file is taken whole or not
+   at all. **The reader must be proved with a sanitised real portal file before the release.** Real files never enter this repository.
+7. **GST in cost** stays beside the Purchase Value, never inside it. Each piece carries its cost and its GST exactly once.
+8. **GST payments**: money leaving the shop is in the Day Book once; using a balance on the portal is not a payment.
+9. **GSTR-3B**: calculated, portal and filed figures stay apart; opening balances are neither new credit nor payments.
+
+### 7.2 Batch 1: input credit register and GSTR-2B (migration `b7d2f4a9c6e1`)
+
+| Part | Where |
+|---|---|
+| GST bill of an expense, of pieces bought for an order, of a Non-Tag Entry | `itc/bills.py`, `inventory/gst_bill.py`, `features/gst/GstBillFields.tsx` |
+| One credit record per supplier document; every movement is a line; reasons that hold credit | `itc/engine.py`, `itc/register.py` |
+| Reverse charge on expenses: the month of the tax, the Self-Invoice | `itc/reverse_charge.py` |
+| The portal's file (both layouts), its checks, versions | `itc/gstr2b_file.py`, `itc/imports.py` |
+| Matching, joining by hand, "not ours", hold | `itc/matching.py` |
+| Confirm, take back, block, reverse | `itc/decisions.py` |
+| Screens: GST → Registers → Input credit; GST → Reconciliation → GSTR-2B; a small card on the purchase, silver received and bill | `itc/views.py`, `features/gst/Credit*.tsx`, `Gstr2bTab.tsx` |
+
+- **Recorded GST = pending + eligible + claimed + blocked + reversed + reduced**, for each of CGST, SGST and IGST. A confirmed credit is
+  planned for a month and becomes claimed when that month's GSTR-3B is recorded; until then it can be taken back.
+- **The limit is the supplier's figure.** All records joined with one GSTR-2B line never take more than that line. Ours 360, the
+  portal 350: 350 is confirmed with a reason, 10 waits.
+- **A changed or cancelled purchase or expense** takes its record along while nothing is filed. After the claim the expense's GST is
+  locked, and the difference of a purchase is listed "To decide".
+- **Confirming many at once** takes only records that agree with the GSTR-2B. A difference is confirmed one by one.
+- **Permissions**: `gst:itc` (Admin) decides; `gst:import_2b` (Admin and Accountant) checks and saves a file, nothing more.
+- **Lock order**: … → GST month → **credit record** → number series.
+- **Differences from the design**: a Self-Invoice may belong to an expense (`gst_documents.supplier_bill_id`); reverse charge cases are
+  services, so they are entered on expenses only; a piece without an Inward Date takes the day it was entered.

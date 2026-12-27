@@ -7,6 +7,7 @@ from typing import Annotated, Literal
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
 from app.common.money import Money
+from app.modules.itc.bill_schemas import GstBillIn
 
 
 TRAY_NO_MESSAGE = ("Tray Number: letters and digits, with single hyphens between them (up to 30), "
@@ -126,6 +127,11 @@ class ProductCreate(ProductBase):
     # wastage and MC are not used (inventory.service.add_non_tag_product).
     transaction_type: Literal["piece"] | None = None
     purchase_value: Money | None = None
+
+
+class NonTagCreate(ProductCreate):
+    """Non-Tag Entry of the Products screen: with the supplier's GST bill, if there is one (GST Phase 2)."""
+    gst_bill: GstBillIn | None = None
 
 
 class OrderRef(BaseModel):

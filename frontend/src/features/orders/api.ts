@@ -3,6 +3,7 @@ import { api } from "@/core/api";
 import { filterParams } from "@/core/listFilters";
 import type { ListQuery } from "@/core/listState";
 import { suggestionLabel, uniqueSuggestions, type Suggestion } from "@/core/typeAhead";
+import type { SavedBill } from "@/features/gst/creditApi";
 import type { TagResult } from "@/features/inventory/api";
 import { toOrderTagBody, type OrderStatus, type OrderType } from "./orderRules";
 
@@ -36,7 +37,7 @@ export interface OrderItem {
 export interface Acquisition {
   id: number; order_item_id: number; acquired_on: string; paid_to: string; pieces: number; tags: string[];
   status: "active" | "cancelled"; cancel_reason: string; total_cost: string | null; payments: ModeAmount[];
-  can_cancel: boolean; cancel_blocker: string;
+  can_cancel: boolean; cancel_blocker: string; gst_bill: SavedBill | null;
 }
 
 export interface OrderDetail extends OrderRow {

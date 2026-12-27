@@ -709,7 +709,7 @@ async def supplier_invoice(session: AsyncSession, txn_id: int, body: SupplierInv
     txn = await _load(session, txn_id)
     if txn.status == CANCELLED:
         raise ConflictError(f"Dealer Transaction {txn.txn_no} is cancelled.")
-    after = await metal_gst.fill_in_invoice(session, txn, body.invoice_no, body.invoice_date)
+    after = await metal_gst.fill_in_invoice(session, txn, body.invoice_no, body.invoice_date, actor)
     await record_audit(session, actor_user_id=actor, action="supplier_invoice", entity_type=ENTITY, entity_id=txn.id,
                        after={"txn_no": txn.txn_no, "version": txn.version, **after})
     await session.commit()

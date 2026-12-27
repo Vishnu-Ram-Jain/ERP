@@ -66,6 +66,7 @@ class DocumentRow(BaseModel):
     sale_id: int | None
     dealer_transaction_id: int | None
     purchase_id: int | None
+    supplier_bill_id: int | None = None
     source_ref: str
     party_type: str
     party_name: str
@@ -156,8 +157,8 @@ async def rows_out(session: AsyncSession, documents: list[GstDocument]) -> list[
         out.append(DocumentRow(
             **{f: getattr(d, f) for f in (
                 "id", "doc_type", "doc_no", "revision_no", "status", "statutory", "gst_effective", "document_date",
-                "reporting_period", "sale_id", "dealer_transaction_id", "purchase_id", "party_type", "party_name",
-                "party_gstin", "supply", "taxable", "cgst", "sgst", "igst", "total", "reason", "cancel_reason", "sent_at",
+                "reporting_period", "sale_id", "dealer_transaction_id", "purchase_id", "supplier_bill_id", "party_type",
+                "party_name", "party_gstin", "supply", "taxable", "cgst", "sgst", "igst", "total", "reason", "cancel_reason", "sent_at",
                 "created_at")},
             title=docs.TITLES[d.doc_type], source_ref=copy.get("source_ref", "") or next(
                 (k.no for k in links.get(d.id, []) if k.relation == "added_to"), "") or d.doc_no,
@@ -216,7 +217,8 @@ async def load(session: AsyncSession, document_id: int) -> GstDocument:
 
 def may_read(user: User, d: GstDocument) -> None:
     """Whoever may see the bill, dealer entry or purchase may print its documents; the Accountant prints all."""
-    source = "sale:read" if d.sale_id else "dealer_transaction:read" if d.dealer_transaction_id else "purchase:read"
+    source = "sale:read" if d.sale_id else "dealer_transaction:read" if d.dealer_transaction_id else (
+        "expense:read" if d.supplier_bill_id else "purchase:read")
     codes = user.effective_permission_codes
     if not {"*", "gst:read", source} & set(codes) and not (d.sale_id and "sale:create" in codes):
         raise PermissionDeniedError("You do not have permission to perform this action.")
