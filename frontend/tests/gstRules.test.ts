@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { gstinCheckCharacter, gstinProblem, gstinState } from "../src/core/gstin.ts";
-import { endedYears, optionText, period, pct, purposeLabel, silverCodeOptions } from "../src/features/gst/gstRules.ts";
+import { endedYears, OPTIONS, optionText, period, pct, purposeLabel, silverCodeOptions } from "../src/features/gst/gstRules.ts";
 import {
   keptTaxRates, lineHsnCodes, matchingSgst, purchaseTaxOptions, taxAppliesOn, taxRowProblems, type SavedTax, type TaxRow,
 } from "../src/features/purchases/purchaseRules.ts";
@@ -88,4 +88,9 @@ test("the turnover group of a year: only years that have ended can be chosen", (
   assert.deepEqual(endedYears("2027-03-31", 1), [{ value: "2526", label: "2025-26" }]);
   assert.equal(optionText("turnover_band", "2627@medium"), "2026-27: above ₹1.5 crore, up to ₹5 crore");
   assert.deepEqual([optionText("late_fee_cap_small", "2000"), optionText("late_fee_cap", "10000"), optionText("late_fee_day", "50")], ["₹2,000", "₹10,000", "₹50 a day"]);
+});
+
+test("a late return follows the law until another amount is saved; the turnover group is never assumed", () => {
+  assert.deepEqual(Object.fromEntries(OPTIONS.filter((o) => o.legal).map((o) => [o.key, o.legal])), { late_interest: "18", late_fee_day: "50", late_fee_nil_day: "20",
+    late_fee_cap_nil: "500", late_fee_cap_small: "2000", late_fee_cap_medium: "5000", late_fee_cap: "10000" });      // options.LEGAL of the backend
 });

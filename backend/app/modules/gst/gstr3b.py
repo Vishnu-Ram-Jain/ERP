@@ -45,9 +45,6 @@ from app.modules.itc.table4 import A3, A5, B1, B2, D1, D2, WAITING, Amount
 from app.modules.purchases.receipts import fy_code
 
 _ZERO = Decimal("0")
-# Section 50(1): the yearly rate on tax paid late, confirmed by the accountant on 2026-12-27 for a missed sale. The rate in
-# Settings, when there is one, comes first.
-YEARLY_RATE = Decimal("18")
 _CAPS = {"small": LATE_FEE_CAP_SMALL, "medium": LATE_FEE_CAP_MEDIUM, "large": LATE_FEE_CAP}
 READY, NOT_READY, FILED = "ready", "provisional", "filed"
 HEADINGS = {READY: "Ready to file: every figure agrees or is explained", FILED: "As recorded when it was filed on the portal",
@@ -125,7 +122,7 @@ class LateFee(BaseModel):
     limit: Decimal | None = None               # the highest fee used
     limit_name: str = ""
     fee: Decimal = _ZERO
-    missing: list[str] = []                    # what Settings does not say yet
+    missing: list[str] = []                    # the turnover group, when nobody entered it
 
 
 class Return3b(Gstr3b):
@@ -317,39 +314,25 @@ async def _reversals(session: AsyncSession, period: str, filed_on: dt.date | Non
     return total, out
 
 
-async def _decimal(session: AsyncSession, key: str, day: dt.date) -> Decimal | None:
-    v = await options.value_on(session, key, day)
-    return None if v in (None, options.OFF) else Decimal(v)
-
-
 async def late_fee(session: AsyncSession, period: str, days: int, tax: Decimal, day: dt.date) -> LateFee:
     """Days x the fee for a day, up to the highest fee. A return is nil only when it has no tax to pay before credit: one that
-    credit pays in full is not. ``late_fee_cap`` alone keeps limiting the fee as it always did, but without the turnover group
-    the highest fee counts as not known."""
+    credit pays in full is not. Without the turnover group ``late_fee_cap`` limits the fee, and the highest fee counts as not
+    known."""
     first = returns.first_day(period)
     before = first.replace(year=first.year - 1)
     year = fy_code(before)
     out = LateFee(days=days, tax=tax, nil=not tax, turnover_year=f"20{year[:2]}-{year[2:]}",
-                  per_day=await _decimal(session, LATE_FEE_NIL_DAY if not tax else LATE_FEE_DAY, day))
-    if out.per_day is None:
-        out.missing.append("the fee for each day" + (" of a nil return" if out.nil else ""))
+                  per_day=await options.late_value(session, LATE_FEE_DAY if tax else LATE_FEE_NIL_DAY, day))
+    key, out.limit_name = LATE_FEE_CAP, "general highest fee"
     if out.nil:
-        key, name = LATE_FEE_CAP_NIL, "a return without tax to pay"
+        key, out.limit_name = LATE_FEE_CAP_NIL, "a return without tax to pay"
+    elif band := await options.turnover_band(session, year, day):
+        key, out.limit_name, out.band = _CAPS[band], f"turnover {options.BANDS[band]}", band
     else:
-        out.band = await options.turnover_band(session, year, day) or ""
-        key, name = _CAPS.get(out.band), f"turnover {options.BANDS[out.band]}" if out.band else ""
-        if key is None:
-            out.missing.append(f"the turnover group of {out.turnover_year}")
-    if key is not None:
-        out.limit, out.limit_name = await _decimal(session, key, day), name
-        if out.limit is None:
-            out.missing.append(f"the highest fee for {name}")
-    if out.limit is None:
-        out.limit = await _decimal(session, LATE_FEE_CAP, day)
-        out.limit_name = "general highest fee" if out.limit is not None else ""
-    if out.per_day is not None:
-        out.before_limit = out.per_day * days
-        out.fee = out.before_limit if out.limit is None else min(out.before_limit, out.limit)
+        out.missing.append(f"the turnover group of {out.turnover_year}")
+    out.limit = await options.late_value(session, key, day)
+    out.before_limit = out.per_day * days
+    out.fee = min(out.before_limit, out.limit)
     return out
 
 
@@ -370,17 +353,17 @@ async def work(session: AsyncSession, period: str, filed_on: dt.date | None = No
     credit, needed = c.credit, c.cash.plus(c.credit.liability)
     back, owing = await _reversals(session, period, filed_on)
 
-    rate = await _decimal(session, LATE_INTEREST, day)
+    rate = await options.late_value(session, LATE_INTEREST, day)
     cash = c.ledgers[CASH]
     lowest = cash.typed_opening.tax if cash.typed_opening else NONE
     if cash.typed_closing is not None:
         lowest = lowest.lower(cash.typed_closing.tax)
-    missed = await _missed(session, c.month, tax_paid_on or day, rate or YEARLY_RATE)
+    missed = await _missed(session, c.month, tax_paid_on or day, rate)
     on_missed, theirs = NONE, NONE
     for x in missed:
         on_missed, theirs = on_missed.plus(x.interest.tax), theirs.plus(x.tax.tax)
     # A missed sale already carries interest on its whole GST for all of these days: it is not charged a second time here.
-    on_late = late_interest(needed.minus(theirs).above_zero(), lowest, late, rate) if late and rate else NONE
+    on_late = late_interest(needed.minus(theirs).above_zero(), lowest, late, rate) if late else NONE
     worked = await late_fee(session, period, late, c.due.total + credit.liability.total, day) if late else None
     on_fee = Tax(money(worked.fee / 2), money(worked.fee / 2)) if worked else NONE
 
@@ -398,7 +381,7 @@ async def work(session: AsyncSession, period: str, filed_on: dt.date | None = No
         credit=credit, ledgers=list(c.ledgers.values()), due=_amount(c.due), added=_amount(c.added), available=_amount(c.available), use=c.use,
         cash=_amount(c.cash), cash_reverse=_amount(credit.liability), interest_late=_amount(on_late), interest_reversals=_amount(back),
         interest_missed=_amount(on_missed), missed_sales=missed,
-        interest_known=(not late or rate is not None or not needed.total) and all(known for *_, known in owing), late_fee=_amount(on_fee),
+        interest_known=all(known for *_, known in owing), late_fee=_amount(on_fee),
         late_fee_known=worked is None or not worked.missing, late_fee_work=worked, days_late=late,
         tax_paid_on=tax_paid_on if missed else None, paid=_amount(c.paid[0]), paid_interest=c.paid[1],
         paid_late_fee=c.paid[2], to_pay=_amount(c.short), total_cash=needed.total + on_late.total + back.total + on_missed.total + on_fee.total)
@@ -510,12 +493,10 @@ async def _points(session: AsyncSession, r: Return3b, c: _Core, owing, filed_on:
     if c.short.total:
         add("cash", BLOCKING, "Cash ledger too low", f"{c.short.total:,.2f} of tax is not covered by the cash balance and the payments "
             "entered for this month.", amount=c.short.total)
-    if r.days_late and not (r.late_fee_known and (r.interest_known or any(not k for *_, k in owing))):
-        lacks = list(r.late_fee_work.missing) if r.late_fee_work else []
-        if not r.interest_known and all(k for *_, k in owing):
-            lacks.append("the interest rate")
-        add("late", TO_EXPLAIN, "Filed late", f"{r.days_late} day(s) after the due date. Not entered yet: {', '.join(lacks)}. Enter it in "
-            "Settings → GST → Options, or note the portal's figures.", amount=Decimal(r.days_late))
+    if not r.late_fee_known:
+        add("late", TO_EXPLAIN, "Filed late", f"{r.days_late} day(s) after the due date. Not entered yet: "
+            f"{', '.join(r.late_fee_work.missing)}. Enter it in Settings → GST → Options, or note the portal's figures.",
+            amount=Decimal(r.days_late))
     return await reconcile.with_notes(session, out)
 
 

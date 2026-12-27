@@ -90,8 +90,8 @@ POINTS = (
           "Leaves it out of the cash tax, so no tax is charged twice for the same days. The payment day is entered apart from the filing "
           "day.", RETURN),
     Point(27, "Highest late fee of a GSTR-3B",
-          "Notification 19/2021 (Central Tax) limits the central fee: ₹250 without tax to pay, ₹1,000 up to ₹1.5 crore, ₹2,500 up to "
-          "₹5 crore of turnover in the year before; above it section 47 applies. Is the State fee the same, so that the total is double? "
-          "Is a return that credit pays in full rightly not a nil return?",
-          "Uses the amounts and the turnover group entered in Settings. Without the group the highest fee stays an open point.", RETURN),
+          "Recorded only, from the published law: central and an equal State fee together ₹500 without tax to pay, ₹2,000 up to ₹1.5 crore, "
+          "₹5,000 up to ₹5 crore of turnover in the year before (Notification 19/2021), ₹10,000 above it (section 47).",
+          "Uses these amounts unless others are saved in Settings. A return that credit pays in full is not a nil return. Without the "
+          "turnover group the highest fee stays an open point.", RECORDED),
 )

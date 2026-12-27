@@ -6,7 +6,7 @@ import uuid
 
 import pytest
 
-from app.modules.gst import gstr3b
+from app.modules.gst import gstr3b, options
 from app.modules.gst.document_models import GstOption
 from app.modules.itc.amounts import Tax
 from tests.gst_credit import D, act, compared, confirm, content, credit_of, expense, gst_bill, line, supplier, upload
@@ -344,12 +344,9 @@ async def test_a_late_return(client, h, clock):  # noqa: F811
     await sold(client, h, "100000")
     clock.go(1, 25)                                                               # 5 days late
     await file(client, h, p, reason=WHY)
-    r3 = await three(client, h, p)
-    assert (r3["days_late"], r3["late_fee_known"]) == (5, False) and "late" in open_points(r3)
-    for k, v in (("late_fee_day", "50"), ("late_fee_nil_day", "20"), ("late_fee_cap", "2000"), ("late_interest", "18")):
-        await set_option(client, h, k, v, clock.today)
-    r3 = await three(client, h, p)                                                # the highest fee depends on the turnover
-    assert not r3["late_fee_known"] and "turnover group" in open_points(r3)["late"][0] and "interest rate" not in open_points(r3)["late"][0]
+    r3 = await three(client, h, p)                                                # nothing saved: the law; only the turnover is asked
+    assert (r3["days_late"], r3["late_fee_known"], r3["interest_known"]) == (5, False, True) and "turnover group" in open_points(r3)["late"][0]
+    assert fee(r3) == (False, "", 10000, 250) and table(r3, "5.1i") == ("0.00", "3.70", "3.70")
     await set_option(client, h, "turnover_band", f"{turnover_year(p)}@large", clock.today)
     r3 = await three(client, h, p)
     assert table(r3, "5.1f") == ("0.00", "125.00", "125.00") and "late" not in open_points(r3)
@@ -375,17 +372,36 @@ def fee(b3) -> tuple:
     ("small", 40, 2000), ("small", 41, 2000), ("small", 39, 1950), ("medium", 100, 5000), ("medium", 101, 5000), ("large", 199, 9950), ("large", 201, 10000)])
 async def test_the_highest_late_fee_follows_the_turnover_of_the_year_before(client, h, clock, band, days, want):  # noqa: F811
     async def work(session):
-        for k, v in {**FEES, "turnover_band": f"{turnover_year(p)}@{band}"}.items():
+        session.add(GstOption(option_key="turnover_band", value=f"{turnover_year(p)}@{band}", valid_from=day, reason="Test"))
+        await session.flush()
+        law = [await gstr3b.late_fee(session, p, days, tax, day) for tax in (D("0.01"), D(0))]
+        for k, v in FEES.items():
             session.add(GstOption(option_key=k, value=v, valid_from=day, reason="Test"))
         await session.flush()
-        out = await gstr3b.late_fee(session, p, days, D("0.01"), day)
-        nil = await gstr3b.late_fee(session, p, days, D(0), day)
+        saved = [await gstr3b.late_fee(session, p, days, tax, day) for tax in (D("0.01"), D(0))]
         await session.rollback()
-        return out, nil
+        return law, saved
     p, day = clock.period(0), clock.today
-    out, nil = await _db(work)
+    (out, nil), saved = await _db(work)
+    assert saved == [out, nil]                                                    # the law's amounts, saved or not
     assert (out.band, out.fee, out.before_limit, out.missing) == (band, want, 50 * days, []) and out.limit == {"small": 2000, "medium": 5000, "large": 10000}[band]
     assert (nil.nil, nil.fee, nil.missing) == (True, min(20 * days, 500), [])                    # whatever the turnover
+
+
+async def test_a_saved_amount_wins_over_the_law_from_its_own_day(client, h, clock):  # noqa: F811
+    async def work(session):
+        got = [await options.late_value(session, k, day) for k in FEES]
+        for k in FEES:
+            session.add(GstOption(option_key=k, value="0" if k == "late_fee_day" else "7", valid_from=day, reason="Test"))
+        await session.flush()
+        before = [await options.late_value(session, k, day - dt.timedelta(days=1)) for k in FEES]
+        after = {k: await options.late_value(session, k, day) for k in FEES}
+        await session.rollback()
+        return got, before, after
+    day = clock.today
+    got, before, after = await _db(work)
+    assert got == before == [D(v) for v in FEES.values()] and set(options.LEGAL) == set(FEES)
+    assert after == {k: D(0) if k == "late_fee_day" else D(7) for k in FEES}      # also a saved 0
 
 
 FEES = {"late_interest": "18", "late_fee_day": "50", "late_fee_nil_day": "20", "late_fee_cap": "10000", "late_fee_cap_nil": "500", "late_fee_cap_small": "2000", "late_fee_cap_medium": "5000"}
@@ -397,10 +413,8 @@ async def test_the_turnover_group_is_never_guessed_and_counts_only_for_its_own_y
     clock.go(3, 10)                                                               # about 50 days late: 2,550 or so
     await file(client, h, p, reason=WHY)
     days = (clock.today - clock.month(1).replace(day=20)).days
-    for k in ("late_fee_day", "late_fee_nil_day", "late_interest"):
-        await set_option(client, h, k, FEES[k], clock.today)
     r3 = await three(client, h, p)
-    assert fee(r3) == (False, "", None, 50 * days) and not r3["late_fee_known"]
+    assert fee(r3) == (False, "", 10000, 50 * days) and not r3["late_fee_known"]   # no more than the law's highest fee of all
     # A highest fee saved before the groups existed still limits the fee, and never passes for the answer.
     await set_option(client, h, "late_fee_cap", "2500", clock.today)
     r3 = await three(client, h, p)
@@ -410,10 +424,7 @@ async def test_the_turnover_group_is_never_guessed_and_counts_only_for_its_own_y
     assert (await three(client, h, p))["late_fee_work"]["band"] == ""                             # another year
     clock.go(3, 11)
     await set_option(client, h, "turnover_band", f"{y}@small", clock.today)
-    r3 = await three(client, h, p)                                                # the group is known, its highest fee is not
-    assert fee(r3)[1:] == ("small", 2500, 2500) and r3["late_fee_work"]["missing"] == ["the highest fee for turnover up to ₹1.5 crore"]
-    await set_option(client, h, "late_fee_cap_small", "2000", clock.today)
-    r3 = await three(client, h, p)
+    r3 = await three(client, h, p)                                                # the law's highest fee of that group
     assert fee(r3) == (False, "small", 2000, 2000) and "late" not in open_points(r3) and table(r3, "5.1f") == ("0.00", "1000.00", "1000.00")
     assert (await three(client, h, p, filed_on="%s" % clock.month(3).replace(day=10)))["late_fee_work"]["band"] == ""     # entered a day later
     # Every value keeps its dates; a later group of another year hides nothing.

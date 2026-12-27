@@ -5,7 +5,8 @@ import { errorMessage } from "@/core/api";
 import { useGstOptions, useGstRates, useRegisterState, useSetOption, type GstOption } from "./api";
 import { BANDS, caseValue, ddmmyyyy, endedYears, OPTIONS, optionText, period } from "./gstRules";
 
-/** The options of the GST register, each with the date it starts (GST Phase 1B). Nothing is on until the Admin saves it. */
+/** The options of the GST register, each with the date it starts (GST Phase 1B). Nothing is on until the Admin saves it;
+ * the fees and the interest of a late return follow the law until then. */
 export function OptionsTab({ edit }: { edit: boolean }) {
   const { data, isLoading } = useGstOptions();
   const state = useRegisterState();
@@ -26,7 +27,7 @@ export function OptionsTab({ edit }: { edit: boolean }) {
           extra={edit && !(o.key === "register" && started) && <Button size="small" onClick={() => setOpen(o.key)}>Change</Button>}>
           <Typography.Paragraph type="secondary" style={{ marginBottom: 8 }}>{o.help}</Typography.Paragraph>
           <Descriptions size="small" column={{ xs: 1, md: 2 }}>
-            <Descriptions.Item label="Today">{now ? <Tag color={now.value === "off" ? "default" : "green"}>{optionText(o.key, now.value)}</Tag> : <Tag>Not set</Tag>}</Descriptions.Item>
+            <Descriptions.Item label="Today">{now ? <Tag color={now.value === "off" ? "default" : "green"}>{optionText(o.key, now.value)}</Tag> : o.legal ? <Tag color="blue">{optionText(o.key, o.legal)}, by law</Tag> : <Tag>Not set</Tag>}</Descriptions.Item>
             {next && <Descriptions.Item label="From">{ddmmyyyy(next.valid_from)}: {optionText(o.key, next.value)}</Descriptions.Item>}
           </Descriptions>
           {rows.length > 0 && <Table<GstOption> size="small" rowKey="id" pagination={false} dataSource={rows} columns={[

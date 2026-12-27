@@ -19,7 +19,13 @@ from app.modules.gst.document_models import (
     CASH_LIMIT,
     INTEREST_METHOD,
     JOB_WORK,
+    LATE_FEE_CAP,
+    LATE_FEE_CAP_MEDIUM,
+    LATE_FEE_CAP_NIL,
+    LATE_FEE_CAP_SMALL,
+    LATE_FEE_DAY,
     LATE_FEE_KEYS,
+    LATE_FEE_NIL_DAY,
     LATE_INTEREST,
     METAL_INVOICE_HSN,
     MATCH_TOLERANCE,
@@ -36,6 +42,11 @@ from app.modules.gst.document_models import (
 ON, OFF = "on", "off"
 _FROM_MONTH_START = (REGISTER, METAL_TWO_SUPPLY)
 _DAY = dt.timedelta(days=1)
+# The law, used for a late GSTR-3B until the shop saves another value (owner 2026-12-27). Fees are the central and an equal
+# State fee together: section 47, Notifications 76/2018 (a day) and 19/2021 (highest fee, from June 2021). Interest: section 50(1).
+# The turnover group has no such value: it is never assumed.
+LEGAL = {LATE_FEE_DAY: Decimal(50), LATE_FEE_NIL_DAY: Decimal(20), LATE_FEE_CAP_NIL: Decimal(500), LATE_FEE_CAP_SMALL: Decimal(2000),
+         LATE_FEE_CAP_MEDIUM: Decimal(5000), LATE_FEE_CAP: Decimal(10000), LATE_INTEREST: Decimal(18)}
 BANDS = {"small": "up to ₹1.5 crore", "medium": "above ₹1.5 crore, up to ₹5 crore", "large": "above ₹5 crore"}
 
 
@@ -48,6 +59,12 @@ async def value_on(session: AsyncSession, key: str, day: dt.date) -> str | None:
     """The option's value on ``day``; None when none applies."""
     return (await session.execute(select(GstOption.value).where(
         GstOption.option_key == key, *service.within(GstOption, day)))).scalar_one_or_none()
+
+
+async def late_value(session: AsyncSession, key: str, day: dt.date) -> Decimal:
+    """A fee or rate of a late return on ``day``: the saved one, otherwise the legal one."""
+    saved = await value_on(session, key, day)
+    return LEGAL[key] if saved is None else Decimal(saved)
 
 
 async def turnover_band(session: AsyncSession, year: str, day: dt.date) -> str | None:

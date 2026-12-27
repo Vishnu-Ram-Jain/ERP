@@ -9,12 +9,17 @@ field of the cancel preview shown in the cancel dialog, the render helpers on `m
 out. No migration; not deployed to the shop, WhatsApp stays off. The next release from the integration branch meets these
 changes again in `sales/cancel.py`, `whatsapp/render.py`, `ci.yml` and the shared docs: keep the integration side there.
 
+**2026-12-27**: **GST: late fee and interest by law, built** (ERP-DEV-080; owner: "go as per the law", "Start changes") on
+`feature/gst-late-fee-by-law`, **waiting for the owner's merge approval**: a late GSTR-3B uses ₹50 / ₹20 a day, the highest fees of
+Notification 19/2021 and 18% a year until the shop saves other values; only the turnover group is still asked, never assumed. Register
+points 26 and 27 are settled. No migration, no permission change; not released. [GST_MODULE.md §7.6–§7.7](GST_MODULE.md).
+
 **2026-12-27**: **GST final enhancements merged into the integration branch, not released** (ERP-DEV-080; owner: "GST Final
 Enhancements", "Start changes", then the merge approval; `feature/gst-final-enhancements`, PR #80): interest of missed sales in GSTR-3B up to
 the day the tax was paid, HSN 7106 / 7112 chosen for silver given to a dealer, the 180-day interest adjusted with a reason, the highest
 late fee by turnover and for a nil return (migration `e4a7c1d9f2b8`: four more keys in the check of `gst_options.option_key`, schema
 approved by the owner the same day), and menus that wrap to a second row. Not released, the shop database is not migrated
-and no start date is set. **Remaining accountant confirmations: register points 26 and 27.** [GST_MODULE.md §7.6–§7.7](GST_MODULE.md).
+and no start date is set. Register points 26 and 27 were settled the same day (above). [GST_MODULE.md §7.6–§7.7](GST_MODULE.md).
 
 **2026-12-27**: **GST module, Phase 2 built and merged into the integration branch, not released** (ERP-DEV-080; owner: "Final Design
 Approval and Start Changes" 2026-12-26, "Consolidated Merge Approval" 2026-12-27): four batches, each with one migration and one pull
@@ -194,7 +199,7 @@ Every open, deferred or recently closed tracked item. Anything open here needs t
 | ERP-DEV-056 | Parallel backend tests (`pytest-xdist`, [TESTING_AND_QA §12](TESTING_AND_QA.md)) | **Deferred** (owner 2026-12-12) | Revisit when test time is a real bottleneck; new dependency needs approval |
 | ERP-DEV-059–064 | Code quality, architecture, security and performance optimisation | **Done** (PR #23, released PR #24) | — |
 | ERP-DEV-077 | Own-product reacquisition cost and profitability reporting | **Deferred** (owner 2026-12-12) | A taken-back piece keeps its Purchase Value; markup method unchanged |
-| ERP-DEV-080 | **GST module** (includes ERP-DEV-050 and ERP-DEV-096) | **Phase 1A merged into the integration branch** (PR #68, 2026-12-26); not released. **1B merged into the integration branch** (PRs #69–#71, 2026-12-26), not released, no start date. **2 merged into the integration branch** (PRs #72, #73, #74, #79, 2026-12-27), not released. **Final enhancements merged** (PR #80, 2026-12-27), not released. **Remaining accountant confirmations: points 26 and 27** (GST_MODULE §7.6). Job Work needs its own approval | [GST_MODULE.md](GST_MODULE.md); Phase 1A design: [proposals/GST_PHASE_1A.md](proposals/GST_PHASE_1A.md) |
+| ERP-DEV-080 | **GST module** (includes ERP-DEV-050 and ERP-DEV-096) | **Phase 1A merged into the integration branch** (PR #68, 2026-12-26); not released. **1B merged into the integration branch** (PRs #69–#71, 2026-12-26), not released, no start date. **2 merged into the integration branch** (PRs #72, #73, #74, #79, 2026-12-27), not released. **Final enhancements merged** (PR #80, 2026-12-27), not released. Points 26 and 27 settled (GST_MODULE §7.6). Job Work needs its own approval | [GST_MODULE.md](GST_MODULE.md); Phase 1A design: [proposals/GST_PHASE_1A.md](proposals/GST_PHASE_1A.md) |
 | ERP-DEV-081 | Business dates use the shop's date (`business_today`), not the machine's | **Done** (PR #23) | Review and fixes recorded in DECISION_LOG 2026-12-13 |
 | ERP-DEV-082 | Dashboard Expected MC Markup needs `sale:view_cost` as well as `inventory:read` | **Done** (PR #23) | Backend sends `markup: null` without it; the card is hidden |
 | ERP-DEV-083 | Full reset of the owner's database (was §4 item 3, approved 2026-12-01) | **Withdrawn permanently** (owner 2026-12-13) | `backend/silvix.db` holds live shop records; see CLAUDE.md §6–§7 |
