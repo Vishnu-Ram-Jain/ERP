@@ -263,7 +263,7 @@ async def test_two_saves_at_once_give_the_silver_once(client, h, silver):  # noq
 
 async def test_two_purchases_cannot_give_the_same_last_silver(client, h, silver):  # noqa: F811
     c, did, before = await shop(client, h, silver)
-    grams = before / 2 + 1
+    grams = (before / 2 + 1).quantize(Decimal("0.001"))       # a weight has 3 decimals, also when the stock is odd
     ids = [await draft(client, h, body(c, silver.today, did)) for _ in range(2)]
     answers = await asyncio.gather(*(client.post(f"/api/purchases/{i}/post", headers=h, json={"silver": rows(str(grams))})
                                      for i in ids))
