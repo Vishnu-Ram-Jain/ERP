@@ -61,6 +61,7 @@ class Times:
     def __init__(self) -> None:
         self.all: dict[tuple[str, str], list[float]] = defaultdict(list)
         self.errors: list[str] = []
+        self.paths: dict[str, list[float]] = defaultdict(list)
 
     async def of(self, where: str, what: str, request) -> httpx.Response | None:
         began = time.perf_counter()
@@ -70,6 +71,7 @@ class Times:
             self.errors.append(f"{where} {what}: {exc!r}")
             return None
         self.all[where, what].append(time.perf_counter() - began)
+        self.paths[str(r.request.url.raw_path.decode()).removeprefix("/api").split("&date")[0].split("?date")[0]].append(time.perf_counter() - began)
         if what == "one pdf" and r.status_code < 400 and r.json()["state"] != "ok":
             self.errors.append(f"{where} pdf: {r.text[:300]}")
         if r.status_code >= 400:
@@ -155,6 +157,9 @@ async def work(main: str, second: str, seconds: int) -> int:
         print(f"{where:12}{what:8}{len(values):>6}{sorted(values)[len(values) // 2]:>9.2f}{worst:>11.2f}{LIMITS[what]:>7.1f}")
         if where != "main alone" and worst > LIMITS[what]:
             missed.append(f"{where}, {what}: {worst:.2f} s instead of {LIMITS[what]}")
+    print("The slowest requests while both work (middle, 95 of 100):")
+    for path, values in sorted(both.paths.items(), key=lambda p: -at_95(p[1]))[:12]:
+        print(f"  {sorted(values)[len(values) // 2]:6.2f}{at_95(values):7.2f}  {path}")
     for what in ("bill", "search"):
         a, b = (sum(v) / len(v) for v in (alone.all["main alone", what], both.all["main", what]))
         print(f"Main while Second is busy, {what}: {100 * (b / a - 1):+.0f} %")

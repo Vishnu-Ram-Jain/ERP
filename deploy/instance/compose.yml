@@ -19,6 +19,7 @@ services:
       - -cmaintenance_work_mem=96MB
       - -cmax_connections=60
       - -crandom_page_cost=1.1
+      - -cjit=off                        # it pays only for very long queries, and delays the short ones of the counter
       - -cwal_level=replica
       - -cmax_wal_senders=4
       - -carchive_mode=on
