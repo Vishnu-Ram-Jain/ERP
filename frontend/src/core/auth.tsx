@@ -6,7 +6,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { api, clearTokens, hasToken, setTokens } from "./api";
+import { api, clearLogin, mayBeLoggedIn, renewLogin, setLogin } from "./api";
 import { forgetBranch } from "./branch";
 import { queryClient } from "./queryClient";
 
@@ -17,13 +17,28 @@ export interface AuthUser {
   role: string;
   is_superuser: boolean;
   permissions: string[];
+  /** To be done before anything else opens. */
+  setup: "" | "password" | "second_step";
+}
+
+/** After the password: logged in, or the ticket for the code of the phone. */
+export interface LoginAnswer {
+  access_token: string;
+  user: AuthUser | null;
+  second_step: boolean;
+  ticket: string;
 }
 
 interface AuthContextValue {
   user: AuthUser | null;
   loading: boolean;
-  login: (username: string, password: string) => Promise<void>;
-  logout: () => void;
+  /** Returns the ticket when the code of the phone is still needed. */
+  login: (username: string, password: string) => Promise<string>;
+  enterCode: (ticket: string, code: string, recovery: boolean) => Promise<void>;
+  /** A new login of the same person (after a new password), or fresh details of the present one. */
+  accept: (answer: LoginAnswer) => void;
+  reload: () => Promise<void>;
+  logout: () => Promise<void>;
   can: (...codes: string[]) => boolean;
 }
 
@@ -36,15 +51,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     let active = true;
     async function bootstrap() {
-      if (!hasToken()) {
+      // The page a server prints to a PDF has no login and asks for none.
+      if (!mayBeLoggedIn() || window.location.pathname.startsWith("/render/")) {
         setLoading(false);
         return;
       }
       try {
+        await renewLogin();
         const { data } = await api.get<AuthUser>("/auth/me");
         if (active) setUser(data);
       } catch {
-        clearTokens();
+        clearLogin();
       } finally {
         if (active) setLoading(false);
       }
@@ -59,15 +76,30 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const form = new URLSearchParams();
     form.append("username", username);
     form.append("password", password);
-    const { data } = await api.post("/auth/login", form, {
+    const { data } = await api.post<LoginAnswer>("/auth/login", form, {
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
     });
-    setTokens(data.access_token, data.refresh_token);
-    setUser(data.user as AuthUser);
+    accept(data);
+    return data.ticket;
   }
 
-  function logout() {
-    clearTokens();
+  async function enterCode(ticket: string, code: string, recovery: boolean) {
+    accept((await api.post<LoginAnswer>("/auth/second-step", { ticket, code, recovery })).data);
+  }
+
+  function accept(answer: LoginAnswer) {
+    if (!answer.user) return;
+    setLogin(answer.access_token, answer.user.id);
+    setUser(answer.user);
+  }
+
+  async function reload() {
+    setUser((await api.get<AuthUser>("/auth/me")).data);
+  }
+
+  async function logout() {
+    await api.post("/auth/logout").catch(() => undefined);         // not reachable: the login ends by itself later
+    clearLogin();
     forgetBranch();
     queryClient.clear();
     setUser(null);
@@ -80,7 +112,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }
 
   const value = useMemo<AuthContextValue>(
-    () => ({ user, loading, login, logout, can }),
+    () => ({ user, loading, login, enterCode, accept, reload, logout, can }),
     [user, loading],
   );
 

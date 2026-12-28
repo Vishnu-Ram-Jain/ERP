@@ -124,6 +124,8 @@ const CouponRedemptionsPage = page(() => import("@/features/coupons/CouponReport
 const CouponPrintPage = page(() => import("@/features/coupons/CouponPrintPage"), "CouponPrintPage");
 const CouponSettingsPage = page(() => import("@/features/coupons/CouponSettingsPage"), "CouponSettingsPage");
 const WhatsAppSettingsPage = page(() => import("@/features/whatsapp/WhatsAppSettingsPage"), "WhatsAppSettingsPage");
+const MyLoginPage = page(() => import("@/features/auth/MyLoginPage"), "MyLoginPage");
+const LoginsPage = page(() => import("@/features/auth/LoginsPage"), "LoginsPage");
 const WhatsAppHistoryPage = page(() => import("@/features/whatsapp/WhatsAppHistoryPage"), "WhatsAppHistoryPage");
 
 export default function App() {
@@ -238,6 +240,8 @@ export default function App() {
           <Route path="/gst/reconciliation" element={<GstReconciliationPage />} />
           <Route path="/gst/periods" element={<GstPeriodsPage />} />
           <Route path="/settings/branches" element={<BranchesPage />} />
+          <Route path="/settings/logins" element={<LoginsPage />} />
+          <Route path="/my-login" element={<MyLoginPage />} />
           <Route path="/settings/gst" element={<GstSettingsPage />} />
           <Route path="/settings/sales-config" element={<SalesConfigPage />} />
           <Route path="/settings/return-print" element={<ReturnPrintSettingsPage />} />

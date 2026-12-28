@@ -15,6 +15,7 @@ import { errorMessage } from "@/core/api";
 import { useAuth } from "@/core/auth";
 import { OrderDashboardTab } from "@/features/orders/OrderDashboardTab";
 import { SchemeDashboardTab } from "@/features/schemes/SchemeDashboardTab";
+import { LoginAlert } from "@/features/auth/LoginsPage";
 import { CashWarning } from "@/features/cashbook/CashWarning";
 import { BranchCheckWarning } from "@/features/transfers/BranchCheck";
 import { TrendsTab } from "@/features/analytics/TrendsTab";
@@ -213,6 +214,7 @@ export function DashboardPage() {
         items={tabs} />}
       {tab === "trends" ? <TrendsTab /> : tab === "schemes" ? <SchemeDashboardTab /> : showOrders ? <OrderDashboardTab /> : <>
       {toolbar}
+      <LoginAlert />
       <CashWarning />
       <BranchCheckWarning />
       {!range.ok && <Alert type="warning" showIcon message={range.message} style={{ marginBottom: 16 }} />}

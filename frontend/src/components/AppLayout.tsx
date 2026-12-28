@@ -10,7 +10,7 @@ import {
   Tag,
   Typography,
 } from "antd";
-import { LogoutOutlined, MenuOutlined, UserOutlined } from "@ant-design/icons";
+import { LogoutOutlined, MenuOutlined, SafetyOutlined, UserOutlined } from "@ant-design/icons";
 import { useAuth } from "@/core/auth";
 import { useWaiting } from "@/features/transfers/api";
 import { BranchSelect, useBranchChoice } from "./BranchSelect";
@@ -99,12 +99,13 @@ export function AppLayout() {
         disabled: true,
       },
       { type: "divider" as const },
+      { key: "my-login", icon: <SafetyOutlined />, label: "My login, second step", onClick: () => navigate("/my-login") },
       {
         key: "logout",
         icon: <LogoutOutlined />,
         label: "Log out",
-        onClick: () => {
-          logout();
+        onClick: async () => {
+          await logout();
           navigate("/login");
         },
       },

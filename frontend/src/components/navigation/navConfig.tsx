@@ -278,7 +278,10 @@ export const NAV: NavModule[] = [
     groups: [
       { title: "Shop", items: [{ path: "/settings/branches", label: "Branches", perms: ["branch:manage"] }] },
       { title: "Rates", items: [{ path: "/metal-rates", label: "Silver Rate", perms: RATE_READ }] },
-      { title: "HR", items: [{ path: "/employees", label: "Employee Details", perms: ["employee:read"] }] },
+      { title: "HR", items: [
+        { path: "/employees", label: "Employee Details", perms: ["employee:read"] },
+        { path: "/settings/logins", label: "Logins", perms: ["user:manage"] },
+      ] },
       // Moved here by the owner 2026-12-22 (pages, paths and permissions unchanged).
       { title: "Stock", items: [
         { path: "/sales/shop-metal-stock", label: "Shop Metal Stock", perms: ["shop_metal:read", "shop_metal:adjust"] },
