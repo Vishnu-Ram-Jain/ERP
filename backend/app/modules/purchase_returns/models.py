@@ -81,6 +81,7 @@ class PurchaseReturnBatch(PKMixin, Base):
 class PurchaseReturn(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, Base):
     __tablename__ = "purchase_returns"
     __table_args__ = (
+        Index("ix_purchase_returns_branch_id_return_date", "branch_id", "return_date"),
         CheckConstraint("status IN ('active', 'cancelled')", name="status_valid"),
         CheckConstraint("method IN ('gross', 'pure', 'value', 'metal_value')", name="method_valid"),
         CheckConstraint("(method = 'metal_value' AND metal_basis IS NOT NULL AND metal_basis IN ('gross', 'pure')) OR "

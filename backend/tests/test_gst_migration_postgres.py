@@ -7,10 +7,11 @@ import json
 import pytest
 
 from app.core.database import engine
-from tests.migration_db import alembic, alembic_run
-from tests.test_gst_documents_migration import (CREDIT_RECORDS, LATE_FEE, NUMBERS, PORTAL, REFUSED_DOWNGRADES, RETURNS,
+from tests.migration_db import alembic, alembic_run, head
+from tests.test_gst_documents_migration import (CREDIT_RECORDS, LATE_FEE, PORTAL, REFUSED_DOWNGRADES, RETURNS,
                                                 late_fee_settings_up_down_and_up, parents, returns_with_notes)
 from tests.test_gst_hsn_list_migration import a_code_twice_stops_the_upgrade, error_of, one_list_up_down_and_up
+from tests import test_branches_migration as branches
 from tests import test_instance_migration as instance
 from tests.test_gst_migration import BEFORE, CATEGORIES, KEPT, THIS, fill, only_one_current_registration
 
@@ -176,8 +177,10 @@ def test_phase_1b_up_down_and_up_again(shop):
     for table in before:
         columns = before[table][0].keys() if before[table] else ()
         assert sorted(({k: r[k] for k in columns} for r in after[table]), key=str) == before[table], table
-    # Every new table is empty, except that the instance knows who it is (its number series start with the first numbers).
-    assert {t for t in set(after) - set(before) if after[t]} == {"instance_identity"}
+    # Every new table is empty, except that the instance knows who it is (its number series start with the first numbers)
+    # and each employee has the one branch.
+    assert {t for t in set(after) - set(before) if after[t]} - {"employee_branches"} == {"instance_identity"}
+    assert len(after["employee_branches"]) == len(before["employees"])
     alembic(shop, "downgrade", THIS)
     assert contents() == before and structure() == shape
     assert run("SELECT count(*) FROM pg_proc WHERE proname LIKE 'gst\\_%'") == [(0,)]
@@ -206,7 +209,7 @@ def test_a_phase_2_record_refuses_its_downgrade(shop, revision, before, table, s
     assert r.returncode != 0 and "nothing was changed" in r.stderr and text in r.stderr, r.stderr[-1500:]
     assert f"before revision {revision}" in r.stderr                                        # this migration refused, not another
     assert contents() == records and structure() == shape
-    assert run("SELECT version_num FROM alembic_version") == [(NUMBERS,)]
+    assert run("SELECT version_num FROM alembic_version") == [(head(),)]
 
 
 def test_the_late_fee_settings_up_down_and_up(shop):
@@ -279,3 +282,28 @@ def test_what_cannot_be_read_stops_the_numbers(numbered, sql, text):
 @pytest.mark.parametrize(("sql", "text"), instance.FOREIGN, ids=["instance", "branch", "purchase"])
 def test_a_number_of_another_instance_or_branch_refuses_the_downgrade(numbered, sql, text):
     instance.the_downgrade_refuses(*numbered, sql, text)
+
+
+# ------------------------------------------------------------------ branches (d7f3b1a9c5e8)
+@pytest.fixture
+def branched(empty):
+    """The database at the revision before, with money, ledger entries and events."""
+    alembic(empty, "upgrade", branches.BEFORE)
+    _fill(branches.fill_records)
+    same = _same()
+    return run, (lambda *a: error_of(empty, *a)), (lambda: same("branches"))
+
+
+def test_every_record_gets_the_one_branch_and_goes_back(branched):
+    import asyncpg
+
+    branches.every_record_gets_the_branch(*branched, asyncpg.IntegrityConstraintViolationError)
+
+
+def test_a_second_branch_stops_the_upgrade(branched):
+    branches.the_upgrade_refuses(*branched)
+
+
+@pytest.mark.parametrize(("sql", "text"), branches.IN_USE, ids=[t for _, t in branches.IN_USE])
+def test_what_the_version_before_cannot_keep_refuses_the_downgrade(branched, sql, text):
+    branches.the_downgrade_refuses(*branched, sql, text)

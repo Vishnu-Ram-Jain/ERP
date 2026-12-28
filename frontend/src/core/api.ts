@@ -2,6 +2,7 @@ import axios, {
   AxiosError,
   type InternalAxiosRequestConfig,
 } from "axios";
+import { branchHeaders, branchRefused, forgetBranch } from "./branch";
 
 export const BASE_URL = import.meta.env.VITE_API_BASE_URL ?? "/api";
 
@@ -37,6 +38,7 @@ api.interceptors.request.use((config: InternalAxiosRequestConfig) => {
   if (accessToken) {
     config.headers.Authorization = `Bearer ${accessToken}`;
   }
+  Object.entries(branchHeaders()).forEach(([name, value]) => config.headers.set(name, value));
   return config;
 });
 
@@ -81,6 +83,10 @@ api.interceptors.response.use(
           window.location.href = "/login";
         }
       }
+    }
+    if (branchRefused(error.response?.status, (error.response?.data as { details?: unknown } | undefined)?.details)) {
+      forgetBranch();                      // start again in the person's own branch
+      window.location.reload();
     }
     return Promise.reject(error);
   },

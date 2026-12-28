@@ -38,7 +38,7 @@ from sqlalchemy import false as sa_false
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.types import JSON
 
-from app.common.models import AuditMixin, PKMixin, SoftDeleteMixin, TimestampMixin
+from app.common.models import AuditMixin, OfBranchMixin, PKMixin, SoftDeleteMixin, TimestampMixin
 from app.common.types import UTCDateTime
 from app.core.database import Base
 
@@ -107,6 +107,7 @@ DISC_SCHEME = "scheme"
 class Sale(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, Base):
     __tablename__ = "sales"
     __table_args__ = (
+        Index("ix_sales_branch_id_bill_date", "branch_id", "bill_date"),
         CheckConstraint("party_type IN ('customer', 'dealer')", name="party_type_valid"),
         CheckConstraint(
             "(party_type = 'customer' AND customer_id IS NOT NULL AND dealer_id IS NULL) OR "
@@ -141,6 +142,8 @@ class Sale(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, Base):
     supply: Mapped[str] = mapped_column(String(10), nullable=False)
     # Seller snapshot (print settings at the time of the save): name, address, gstin.
     seller: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    # Name, address and phone of the branch when it has its own; empty = the ones of the print settings, as on old bills.
+    branch_print: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     # Header Silver Rate (99.9, Rs/g) used; NULL when no line or exchange row needed it.
     silver_rate: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
     # ERP-DEV-067: the employee who made the sale (chosen; "Billed By" is created_by) and
@@ -294,9 +297,10 @@ class SaleItem(PKMixin, Base):
     sale: Mapped[Sale] = relationship(back_populates="items")
 
 
-class SaleEvent(PKMixin, Base):
+class SaleEvent(PKMixin, OfBranchMixin, Base):
     __tablename__ = "sale_events"
     __table_args__ = (
+        Index("ix_sale_events_branch_id_event_date", "branch_id", "event_date"),
         CheckConstraint("kind IN ('sale', 'collection', 'delivery', 'cancel', 'edit')", name="kind_valid"),
         UniqueConstraint("sale_id", "event_no", name="uq_sale_events_sale_event_no"),
     )
@@ -313,7 +317,7 @@ class SaleEvent(PKMixin, Base):
     created_at: Mapped[dt.datetime] = mapped_column(UTCDateTime(), server_default=func.now(), nullable=False)
 
 
-class SalePayment(PKMixin, Base):
+class SalePayment(PKMixin, OfBranchMixin, Base):
     __tablename__ = "sale_payments"
     __table_args__ = (
         CheckConstraint("kind IN ('payment', 'refund', 'payout', 'paid_back')", name="kind_valid"),
@@ -332,9 +336,10 @@ class SalePayment(PKMixin, Base):
     created_at: Mapped[dt.datetime] = mapped_column(UTCDateTime(), server_default=func.now(), nullable=False)
 
 
-class OldSilverItem(PKMixin, Base):
+class OldSilverItem(PKMixin, OfBranchMixin, Base):
     __tablename__ = "old_silver_items"
     __table_args__ = (
+        Index("ix_old_silver_items_branch_id_status", "branch_id", "status"),
         CheckConstraint("status IN ('received', 'cancelled', 'restocked', 'processing', 'processed')", name="status_valid"),
         CheckConstraint("gross_wt > 0 AND less_wt >= 0 AND net_wt > 0 AND rate_per_g > 0 AND value >= 0",
                         name="amounts_valid"),

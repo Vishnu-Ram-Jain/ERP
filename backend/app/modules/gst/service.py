@@ -47,9 +47,13 @@ def values(row, *, skip=("created_at", "updated_at", "created_by", "updated_by")
     return out
 
 
-async def lock_branch(session: AsyncSession) -> None:
-    """The lock a bill takes while it is saved (lock order: ... -> branch -> dealer)."""
-    await lock_row(session, Branch, await branches.current_id(session), "code")
+async def lock_branch(session: AsyncSession, branch_id: int | None = None) -> None:
+    """The lock a bill takes while it is saved (lock order: ... -> branch -> dealer). Without a branch, those of all of them:
+    a GST setting applies to every branch, so no bill anywhere is being saved while it changes."""
+    if branch_id is None:
+        await branches.lock_all(session)
+    else:
+        await lock_row(session, Branch, branch_id, "code")
 
 
 def within(model, day: dt.date):

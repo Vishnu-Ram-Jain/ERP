@@ -1,4 +1,5 @@
-import { QueryClient } from "@tanstack/react-query";
+import { hashKey, QueryClient } from "@tanstack/react-query";
+import { requestBranch } from "./branch";
 
 export const queryClient = new QueryClient({
   defaultOptions: {
@@ -6,6 +7,8 @@ export const queryClient = new QueryClient({
       retry: 1,
       refetchOnWindowFocus: false,
       staleTime: 30_000,
+      // The figures of one branch are never shown for another.
+      queryKeyHashFn: (key) => hashKey([requestBranch(), key]),
     },
   },
 });

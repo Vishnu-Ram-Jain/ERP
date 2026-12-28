@@ -6,16 +6,7 @@ grams; N.Wt = G.Wt - L.Wt and Pure.Wt = N.Wt x purity% are computed on save.
 import datetime as dt
 from decimal import Decimal
 
-from sqlalchemy import (
-    Boolean,
-    CheckConstraint,
-    Date,
-    ForeignKey,
-    Integer,
-    Numeric,
-    String,
-    Text,
-)
+from sqlalchemy import Boolean, CheckConstraint, Date, ForeignKey, Index, Integer, Numeric, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.types import JSON
 
@@ -39,6 +30,7 @@ _MONEY = Numeric(14, 2)
 
 class Product(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, Base):
     __tablename__ = "products"
+    __table_args__ = (Index("ix_products_branch_id_inward_date", "branch_id", "inward_date"),)
 
     # Identity
     branch_id: Mapped[int] = mapped_column(ForeignKey("branches.id"), nullable=False)

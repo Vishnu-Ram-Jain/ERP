@@ -1,7 +1,8 @@
-"""Shop Metal Stock (ERP-DEV-087): one pure-equivalent balance and its append-only movements.
+"""Shop Metal Stock (ERP-DEV-087): one pure-equivalent balance for each branch, and its append-only movements.
 
 Rules (owner-approved 2026-12-17):
 
+* Metal belongs to the branch that holds it: a Dealer Transaction moves the metal of its own branch, a melting of its own.
 * Every movement takes the ``shop_metal_stock`` row lock (the LAST lock: after the purchase,
   bill, note, branch, dealer and old silver entry locks) and the balance never goes negative.
   A refusal writes nothing (the caller's transaction is rolled back).
@@ -26,6 +27,7 @@ from app.audit.service import record_audit
 from app.common.dates import business_today
 from app.common.locking import lock_row
 from app.core.exceptions import ConflictError, ValidationError
+from app.modules.branches import service as branches
 from app.modules.metal_stock.models import (
     ADJUSTMENT,
     DEALER_TRANSACTION,
@@ -35,7 +37,6 @@ from app.modules.metal_stock.models import (
     ShopMetalStock,
 )
 
-STOCK_ID = 1
 REASON_MIN = 5
 _WT = Decimal("0.001")
 _ZERO = Decimal("0.000")
@@ -49,21 +50,21 @@ def _g(v) -> str:
     return f"{w3(v):,.3f} g"
 
 
-async def stock(session: AsyncSession, *, lock: bool = False) -> ShopMetalStock:
-    """The stock row (created on first use when the upgrade did not insert it, e.g. a fresh
-    test database: tracking then starts at that moment)."""
+async def stock(session: AsyncSession, branch_id: int, *, lock: bool = False) -> ShopMetalStock:
+    """The stock row of the branch. It is made with the branch, so tracking starts on its first day; missing only in an old
+    test database, where tracking then starts at that moment."""
     if lock:
-        await lock_row(session, ShopMetalStock, STOCK_ID, "balance")
-    row = (await session.execute(select(ShopMetalStock).where(ShopMetalStock.id == STOCK_ID)
+        await lock_row(session, ShopMetalStock, branch_id, "balance", key="branch_id")
+    row = (await session.execute(select(ShopMetalStock).where(ShopMetalStock.branch_id == branch_id)
                                  .execution_options(populate_existing=True))).scalar_one_or_none()
     if row is None:
         # Whole seconds, like the database's CURRENT_TIMESTAMP used for created_at.
         now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
-        row = ShopMetalStock(id=STOCK_ID, activated_at=now, balance=_ZERO)
+        row = ShopMetalStock(branch_id=branch_id, activated_at=now, balance=_ZERO)
         session.add(row)
         await session.flush()
         if lock:
-            await lock_row(session, ShopMetalStock, STOCK_ID, "balance")
+            await lock_row(session, ShopMetalStock, branch_id, "balance", key="branch_id")
     return row
 
 
@@ -94,7 +95,7 @@ async def _post(session: AsyncSession, row: ShopMetalStock, entries: list[dict],
     out: list[M] = []
     for e in sorted(entries, key=lambda e: w3(e["pure_wt"]), reverse=True):
         balance += w3(e["pure_wt"])
-        m = M(**{**e, "pure_wt": w3(e["pure_wt"])}, balance_after=balance, created_by=actor)
+        m = M(**{**e, "pure_wt": w3(e["pure_wt"])}, branch_id=row.branch_id, balance_after=balance, created_by=actor)
         session.add(m)
         out.append(m)
     row.balance = balance
@@ -127,7 +128,7 @@ async def dealer_transaction(session: AsyncSession, txn, metals: list[dict], *, 
     dealer lock). ``metals``: the new version's physical metal rows {gross_wt, purity_pct,
     pure_wt}; ``old``: the previous version's (an edit); ``cancel``: reverse everything.
     Returns the ids of the movements written ([] for a historical transaction)."""
-    row = await stock(session, lock=True)
+    row = await stock(session, txn.branch_id, lock=True)
     if not tracked(row, created_at):
         return []
     sign = Decimal(-1) if txn.direction == "pay" else Decimal(1)
@@ -159,7 +160,7 @@ async def dealer_transaction(session: AsyncSession, txn, metals: list[dict], *, 
 
 # ------------------------------------------------------------------ melting
 async def melting_in(session: AsyncSession, batch, *, actor: int, day: dt.date) -> list[int]:
-    row = await stock(session, lock=True)
+    row = await stock(session, batch.branch_id, lock=True)
     moved = await _post(session, row, [dict(
         movement_date=day, source_type=MELTING, source_id=batch.id, source_version=None, reference=batch.batch_no,
         pure_wt=w3(batch.recovered_pure_wt), gross_wt=w3(batch.gross_wt), purity_pct=None,
@@ -168,7 +169,7 @@ async def melting_in(session: AsyncSession, batch, *, actor: int, day: dt.date) 
 
 
 async def melting_reverse(session: AsyncSession, batch, *, actor: int, reason: str) -> list[int]:
-    row = await stock(session, lock=True)
+    row = await stock(session, batch.branch_id, lock=True)
     entries = [_reversal(m, business_today(), f"{batch.batch_no} cancelled: {reason}", None)
                for m in await _open(session, MELTING, batch.id)]
     moved = await _post(session, row, entries, actor=actor,
@@ -206,8 +207,9 @@ async def set_opening(session: AsyncSession, *, pure, gross, purity, day: dt.dat
                       actor: int) -> M:
     reason = _reason(reason)
     pure, gross, purity = _physical(pure, gross, purity)
-    row = await stock(session, lock=True)
-    exists = (await session.execute(select(func.count()).select_from(M).where(M.source_type == OPENING))).scalar()
+    row = await stock(session, await branches.current_id(session), lock=True)
+    exists = (await session.execute(select(func.count()).select_from(M).where(
+        M.source_type == OPENING, M.branch_id == row.branch_id))).scalar()
     if exists:
         raise ConflictError("The opening Shop Metal Stock is already set. Record an adjustment instead.")
     day = day or business_today()
@@ -215,7 +217,7 @@ async def set_opening(session: AsyncSession, *, pure, gross, purity, day: dt.dat
                                           source_version=None, reference="Opening", pure_wt=pure, gross_wt=gross,
                                           purity_pct=purity, reason=reason)], actor=actor, refusal="")
     await record_audit(session, actor_user_id=actor, action="opening", entity_type="shop_metal_stock",
-                       entity_id=STOCK_ID, before={"balance": "0.000"},
+                       entity_id=row.id, before={"balance": "0.000"},
                        after={"movement_id": m.id, "pure_wt": f"{pure:.3f}", "date": day.isoformat(), "reason": reason,
                               "balance": f"{m.balance_after:.3f}"})
     await session.commit()
@@ -228,7 +230,7 @@ async def adjust(session: AsyncSession, *, direction: str, pure, gross, purity, 
     if direction not in ("add", "reduce"):
         raise ValidationError("Choose Add or Reduce.")
     pure, gross, purity = _physical(pure, gross, purity)
-    row = await stock(session, lock=True)
+    row = await stock(session, await branches.current_id(session), lock=True)
     before = w3(row.balance)
     day = day or business_today()
     signed = pure if direction == "add" else -pure
@@ -237,7 +239,7 @@ async def adjust(session: AsyncSession, *, direction: str, pure, gross, purity, 
                                           gross_wt=gross, purity_pct=purity, reason=reason)],
                       actor=actor, refusal="The reduction is more than the Shop Metal Stock.")
     await record_audit(session, actor_user_id=actor, action="adjust", entity_type="shop_metal_stock",
-                       entity_id=STOCK_ID, before={"balance": f"{before:.3f}"},
+                       entity_id=row.id, before={"balance": f"{before:.3f}"},
                        after={"movement_id": m.id, "pure_wt": f"{signed:.3f}", "date": day.isoformat(),
                               "reason": reason, "balance": f"{m.balance_after:.3f}"})
     await session.commit()
@@ -245,20 +247,28 @@ async def adjust(session: AsyncSession, *, direction: str, pure, gross, purity, 
 
 
 # ------------------------------------------------------------------ reading
+async def balance(session: AsyncSession) -> Decimal:
+    """Pure grams of the branches the person is looking at."""
+    return sum([w3((await stock(session, b)).balance) for b in await branches.seen(session)], _ZERO)
+
+
 async def summary(session: AsyncSession) -> dict:
-    row = await stock(session)
-    opening = (await session.execute(select(func.count()).select_from(M).where(M.source_type == OPENING))).scalar()
-    total = (await session.execute(select(func.coalesce(func.sum(M.pure_wt), 0)))).scalar()
+    here = await branches.seen(session)
+    rows = [await stock(session, b) for b in here]
+    opening = (await session.execute(select(func.count(M.branch_id.distinct())).where(
+        M.source_type == OPENING, M.branch_id.in_(here)))).scalar()
+    total = (await session.execute(select(func.coalesce(func.sum(M.pure_wt), 0)).where(M.branch_id.in_(here)))).scalar()
+    out = {"balance": sum((w3(r.balance) for r in rows), _ZERO), "movements_total": w3(total),
+           "activated_at": min(r.activated_at for r in rows), "opening_set": opening == len(here)}
     await session.commit()         # a lazily created stock row is kept
-    return {"balance": w3(row.balance), "movements_total": w3(total), "activated_at": row.activated_at,
-            "opening_set": bool(opening)}
+    return out
 
 
 async def movements(session: AsyncSession, *, date_from: dt.date | None, date_to: dt.date | None,
                     source_type: str | None, page: int, page_size: int, order: list | None = None
                     ) -> tuple[list[M], int]:
     """``order``: the ORDER BY (default newest first); the stored balance after each movement never changes."""
-    where = []
+    where = [M.branch_id.in_(await branches.seen(session))]
     if date_from:
         where.append(M.movement_date >= date_from)
     if date_to:

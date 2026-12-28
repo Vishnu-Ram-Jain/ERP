@@ -49,3 +49,41 @@ the row stays locked until the save ends. Two saves never get the same number, a
   year; then the save is refused. Other numbers grow.
 - Numbers issued before stay as they are. Migration `c1a7e4f9b2d6` starts each series from the highest number in use,
   cancelled documents and invoices added to older bills included.
+
+## 3. Branches and who works where (`app/modules/branches/`)
+
+**While one branch is in use, nothing is asked and nothing changes**: every login works there and the top bar shows its name.
+
+- **Settings → Branches** (permission *Manage branches*): prepared → open → paused → closed. A prepared branch is only seen
+  there, so its employees can be assigned first. A second branch opens only when every active login has a branch (its employee
+  works in one) or the permission *All branches*. A new branch must be in the State of the GST registration.
+- **Paused**: no new bill, order, purchase or chit; begun work can be finished (`service.new_work_id`). **Closed** (Admin
+  only): refused while pieces, untagged goods, silver, old silver, open orders or repairs are there; afterwards nothing can be
+  saved there. The only open branch can be neither. A branch is removed only when no record names it; its number is not reused.
+- **Employees** have one branch, a default branch and any others (`employee_branches`; one taken away stays with
+  `is_active` = no). Changing them needs *Manage branches*; whoever may add employees can add one to the branch they work in.
+
+**The branch of a request.** The browser sends `X-Branch` (an id, or `all`). `auth.deps.get_current_user` →
+`branches.service.enter` compares it with the person's branches **at every request** and keeps the answer on the session. A
+branch that is not theirs is a 403 with `details.branch = "not_allowed"`; the page then starts again in their own branch.
+`GET /branches` and `/auth/*` always answer.
+
+| Ask | For |
+|---|---|
+| `current_id(session)` | the branch in which this request saves; refused for `all` and for a closed branch |
+| `new_work_id(session)` | the same for a new bill, order, purchase or chit; refused while paused |
+| `seen(session)` | lists, figures, exports: the chosen branch, or all of the person's with `all` (permission *Consolidated reports*) |
+| `own(session)` | opening one record: every branch of the person |
+
+**The branch of a record** (`branches/stamp.py`). Nine money tables, both ledgers, the events of bills, orders and schemes,
+gifts, GST documents and metal movements carry `branch_id` (`OfBranchMixin`). It is written when the row is saved: the branch
+where the person works, never the one of the bill; for a reversal, the one of the entry it takes back. The database refuses a
+later change. **A new table of this kind uses the mixin and joins the list in `stamp.py`; a test compares the two.** Without a
+person (a job, the setup) the only branch is used; with two, the code must name it.
+
+**Browser** (`frontend/src/core/branch.ts`). Each tab keeps its own branch, so a bill open in one tab never moves to the
+branch chosen in another. The branch is part of every query's key: the figures of two branches never mix. A change starts the
+page again and asks first on a form. *All branches* is offered only on the dashboard and in reports.
+
+**Settings of the whole shop** (GST, HSN, rates) take the lock of every branch, lowest id first (`gst.lock_branch`); a bill
+takes only its own.

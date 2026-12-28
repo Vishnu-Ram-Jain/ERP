@@ -266,6 +266,7 @@ export const NAV: NavModule[] = [
     icon: <SettingOutlined />,
     // Rates and HR sit under Settings (owner 2026-12-20); their pages and permissions are unchanged.
     groups: [
+      { title: "Shop", items: [{ path: "/settings/branches", label: "Branches", perms: ["branch:manage"] }] },
       { title: "Rates", items: [{ path: "/metal-rates", label: "Silver Rate", perms: RATE_READ }] },
       { title: "HR", items: [{ path: "/employees", label: "Employee Details", perms: ["employee:read"] }] },
       // Moved here by the owner 2026-12-22 (pages, paths and permissions unchanged).

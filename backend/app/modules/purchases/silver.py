@@ -34,6 +34,7 @@ from app.modules.gst import metal as metal_gst
 from app.modules.gst import periods
 from app.modules.gst.dealer_models import DealerTransactionGst
 from app.modules.gst.document_models import MI, GstDocument
+from app.modules.branches import service as branches
 from app.modules.metal_stock import service as metal_stock
 from app.modules.purchases import pricing
 from app.modules.purchases.models import Purchase
@@ -246,7 +247,8 @@ async def preview(session: AsyncSession, g: Given, dealer: Dealer) -> dict:
     if g.m is None:
         return {"documents": documents, "warnings": warnings}
     held = sum((r["pure_wt"] for r in await _rows(session, g.txn)), _ZERO) if g.txn is not None else _ZERO
-    if g.m.pure > (await metal_stock.stock(session)).balance + held:
+    here = g.txn.branch_id if g.txn is not None else await branches.current_id(session)
+    if g.m.pure > (await metal_stock.stock(session, here)).balance + held:
         warnings.append("The Shop Metal Stock has less silver than this, so the purchase cannot be saved.")
     return {"figures": _figures(g.m, g.total), "txn_date": g.day, "documents": documents, "warnings": warnings}
 

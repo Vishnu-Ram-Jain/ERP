@@ -33,7 +33,7 @@ NEVER_OPENED = "The print dialog was never opened."
 
 # ================================================================= the design
 async def _design_row(session: AsyncSession) -> PrintSetting | None:
-    return (await session.execute(select(PrintSetting).where(PrintSetting.document_type == DESIGN)
+    return (await session.execute(select(PrintSetting).where(PrintSetting.document_type == DESIGN, PrintSetting.scope == 0)
                                   .execution_options(populate_existing=True))).scalar_one_or_none()
 
 

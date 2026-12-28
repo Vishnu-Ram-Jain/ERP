@@ -334,7 +334,7 @@ async def _shop_metal(session: AsyncSession, date_from: dt.date, date_to: dt.dat
         func.coalesce(func.sum(case((M.pure_wt > 0, M.pure_wt), else_=0)), 0),
         func.coalesce(func.sum(case((M.pure_wt < 0, -M.pure_wt), else_=0)), 0))
         .where(M.movement_date >= date_from, M.movement_date <= date_to, M.source_type == DT_SOURCE))).one()
-    balance = (await metal_stock.stock(session)).balance
+    balance = await metal_stock.balance(session)
     zero = _wt(0)
     return ShopMetalSummary(balance=_wt(balance), melting_in=src.get(MELTING_SOURCE, zero),
                             dealer_received=_wt(received), dealer_paid=_wt(paid),

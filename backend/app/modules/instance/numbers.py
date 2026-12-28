@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.common.dates import fy_code
 from app.core.config import settings
 from app.core.exceptions import AppError
+from app.modules.branches.models import Branch
 from app.modules.instance import identity
 from app.modules.instance.models import (
     ALL_YEARS,
@@ -134,15 +135,20 @@ async def issue(session: AsyncSession, kind: str, day: dt.date, branch_id: int, 
     """The next number of a yearly series, for a document dated ``day``."""
     fy = fy_code(day)
     counter = await take(session, kind, branch_id=branch_id, fy=fy)
-    return build(kind, fy, counter, letter=await letter(session), short_code=short_code)
+    return build(kind, fy, counter, letter=await letter(session), branch_code=await _branch_code(session, branch_id),
+                 short_code=short_code)
 
 
 async def last_numbers(session: AsyncSession, kinds: Iterable[str], fy: str) -> dict[str, int]:
     """The last counter of each series of a year, by the beginning of its numbers without the last hyphen: CN2627."""
     first = await letter(session)
-    rows = await session.execute(select(NumberSeries.kind, NumberSeries.last_no).where(
-        NumberSeries.kind.in_(list(kinds)), NumberSeries.fy == fy))
-    return {head(kind, fy, letter=first).rstrip("-"): last for kind, last in rows}
+    rows = await session.execute(select(NumberSeries.kind, Branch.number_code, NumberSeries.last_no).join(
+        Branch, Branch.id == NumberSeries.branch_id).where(NumberSeries.kind.in_(list(kinds)), NumberSeries.fy == fy))
+    return {head(kind, fy, letter=first, branch_code=code).rstrip("-"): last for kind, code, last in rows}
+
+
+async def _branch_code(session: AsyncSession, branch_id: int) -> str:
+    return (await session.execute(select(Branch.number_code).where(Branch.id == branch_id))).scalar_one()
 
 
 def build_code(kind: str, counter: int, *, letter: str = "", joined: dt.date | None = None) -> str:

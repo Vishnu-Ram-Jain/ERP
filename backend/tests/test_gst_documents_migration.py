@@ -19,6 +19,7 @@ DEALER_CREDIT = "d3f8b1c6a4e2"
 COST = "a9e4c2f7d5b1"
 PORTAL = "c8d2f5a1e7b4"
 NUMBERS = "c1a7e4f9b2d6"                                                  # instance and numbers
+BRANCHES = "d7f3b1a9c5e8"
 LATE_FEE = "e4a7c1d9f2b8"                                                 # GST final enhancements
 # (revision, table, a record entered since the release, how the refusal names it)
 REFUSED_DOWNGRADES = [
@@ -253,7 +254,8 @@ def _refused(shop, target, text):
     (DEALER_CREDIT, "itc.models", ("LEDGER_REFUSED", "", "LEDGER_NO_DELETE")),
     (COST, "itc.models", ("COST_REFUSED", "", "COST_NO_DELETE")),
     (PORTAL, "gst.portal_models", ("REFUSED_UPDATES", "", "NO_DELETE")),
-    (NUMBERS, "instance.models", ("REFUSED_UPDATES", "", "NO_DELETE"))])
+    (NUMBERS, "instance.models", ("REFUSED_UPDATES", "", "NO_DELETE")),
+    (BRANCHES, "branches.stamp", ("REFUSED_UPDATES", "", ""))])
 def test_the_migrations_own_triggers_are_the_models(revision, module, names):
     from app.modules.gst import triggers
     models = importlib.import_module(f"app.modules.{module}")

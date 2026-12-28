@@ -5,7 +5,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit.service import record_audit
-from app.auth.deps import can_sign_in, get_current_user
+from app.auth.deps import can_sign_in, signed_in_user
 from app.auth.schemas import (
     AccessTokenResponse,
     RefreshRequest,
@@ -100,5 +100,5 @@ async def refresh(
 
 
 @router.get("/me", response_model=UserPublic)
-async def me(current: User = Depends(get_current_user)):
+async def me(current: User = Depends(signed_in_user)):
     return _to_public(current)

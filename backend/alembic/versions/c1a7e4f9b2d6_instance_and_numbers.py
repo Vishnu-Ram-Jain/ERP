@@ -177,7 +177,15 @@ def _counter(first: int | None, last: int | None) -> None:
            n=row[0], c=row[1], u=row[2], **({} if first is None else {"f": first, "l": last}))
 
 
+def _all_or_nothing() -> None:
+    """SQLite applies each change of a table at once unless a transaction is open; PostgreSQL always has one."""
+    bind = op.get_bind()
+    if bind.dialect.name == "sqlite" and not bind.connection.driver_connection.in_transaction:
+        bind.exec_driver_sql("BEGIN IMMEDIATE")
+
+
 def upgrade() -> None:
+    _all_or_nothing()
     branches = _q("SELECT id, code FROM branches ORDER BY id").all()
     problems = [f"{len(branches)} branches: this release expects one"] if len(branches) > 1 else []
     top, unread = _read(branches[0][1] if branches else "M")
@@ -242,6 +250,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    _all_or_nothing()
     branches = _q("SELECT id, code FROM branches ORDER BY id").all()
     letter = _q("SELECT letter FROM instance_identity WHERE id = 1").scalar_one_or_none()
     problems = [f"this instance has the letter {letter}"] if letter else []

@@ -484,7 +484,7 @@ async def _create(session: AsyncSession, body: SaleCreate, actor: User, key: str
     if dupes:
         raise ValidationError("The same piece is on the bill more than once. Each tag can be sold once per bill.")
     party = await load_party(session, body.party_type, body.customer_id, body.dealer_id)
-    bid = await branches.current_id(session)
+    bid = await (branches.current_id if body.order_id else branches.new_work_id)(session)      # an order's delivery is no new work
     # ERP-DEV-075: the bills the shop's own pieces were sold on are locked too.
     source_bills = [src.id for x in body.exchange if x.own_product
                     for _, _, src, _ in [await own_product.find(session, x.tag_number or "")] if src is not None]

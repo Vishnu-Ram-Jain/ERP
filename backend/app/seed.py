@@ -7,18 +7,20 @@ from decimal import Decimal
 
 from sqlalchemy import select
 
+from app.common.dates import business_today
 from app.core.config import settings
 from app.core.database import AsyncSessionLocal
 from app.core.security import hash_password
 from app.modules.branches.models import Branch
 from app.modules.expenses.models import ExpenseCategory, ExpenseSubcategory
 from app.modules.lookups.models import LookupCategory, LookupItem
+from app.modules.instance import identity, numbers
 from app.modules.metal_rates.models import Purity
 from app.modules.metal_standards.models import MetalStandard
+from app.modules.metal_stock import service as metal_stock
 from app.modules.gst.models import GstRate
 from app.modules.gst.reference import GST_RATES, VALID_FROM
 from app.modules.hsn_codes.models import HsnCode
-from app.modules.instance import identity
 from app.modules.inventory.models import TagNumberCounter
 from app.modules.product_categories.models import ProductCategory
 from app.modules.product_labels.models import ProductLabel
@@ -201,10 +203,13 @@ async def _seed_branch(session) -> Branch:
         branch = Branch(
             code=settings.default_branch_code,
             name=settings.default_branch_name,
+            number_code=numbers.FIRST_BRANCH,
+            opened_on=business_today(),
             sort_order=0,
         )
         session.add(branch)
         await session.flush()
+        await metal_stock.stock(session, branch.id)        # its metal is counted from now on
     return branch
 
 

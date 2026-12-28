@@ -35,6 +35,7 @@ from sqlalchemy.orm import aliased
 from app.common.dates import business_today
 from app.common.list_query import Reversed, SortParams, ilike, name_of, order_for
 from app.common.money import money
+from app.modules.branches import service as branches
 from app.modules.dealers.models import Dealer
 from app.modules.inventory.models import Product
 from app.modules.inventory.service import STATUS_IN_STOCK, can_view_cost
@@ -311,10 +312,10 @@ def _piece_sorts(back_date, cost: bool) -> dict:
 
 async def components(session: AsyncSession) -> list[StockComponent]:
     """The other stock stages, each on its own (never added together or to saleable stock)."""
-    s, c = func.sum, func.coalesce
+    s, c, here = func.sum, func.coalesce, await branches.seen(session)
     lines = list((await session.execute(
         select(PurchaseItem.id, PurchaseItem.pcs, PurchaseItem.gross_wt).join(Purchase, PurchaseItem.purchase_id == Purchase.id)
-        .where(Purchase.is_deleted.is_(False), Purchase.status == STATUS_POSTED,
+        .where(Purchase.is_deleted.is_(False), Purchase.status == STATUS_POSTED, Purchase.branch_id.in_(here),
                PurchaseItem.is_deleted.is_(False)))).all())
     ids = [i for i, _q, _g in lines]
     tagged = await tagged_totals(session, ids)
@@ -329,7 +330,7 @@ async def components(session: AsyncSession) -> list[StockComponent]:
     receipt_lines = (await session.execute(
         select(OldSilverBatchLine.id, OldSilverBatchLine.gross_wt).join(OldSilverBatch)
         .where(OldSilverBatch.kind == RECEIPT, OldSilverBatch.status == OPEN, OldSilverBatchLine.is_active.is_(True),
-               OldSilverBatchLine.closed.is_(False)))).all()
+               OldSilverBatchLine.closed.is_(False), OldSilverBatch.branch_id.in_(here)))).all()
     tagged_os = dict((await session.execute(
         select(Product.old_silver_line_id, c(s(Product.gross_wt), 0))
         .where(live, Product.old_silver_line_id.in_([i for i, _ in receipt_lines] or [0]))
@@ -339,11 +340,11 @@ async def components(session: AsyncSession) -> list[StockComponent]:
         select(func.count(OldSilverItem.id), c(s(OldSilverItem.gross_wt), 0), c(s(OldSilverItem.pure_wt), 0))
         .join(Sale, OldSilverItem.sale_id == Sale.id)
         .where(Sale.is_deleted.is_(False), Sale.status == SALE_ACTIVE, OldSilverItem.own_product.is_(False),
-               OldSilverItem.status == OS_RECEIVED))).one()
+               OldSilverItem.status == OS_RECEIVED, OldSilverItem.branch_id.in_(here)))).one()
     mp_n, mp_g, mp_p = (await session.execute(
         select(func.count(OldSilverBatch.id), c(s(OldSilverBatch.gross_wt), 0), c(s(OldSilverBatch.pure_wt), 0))
-        .where(OldSilverBatch.kind == MELTING, OldSilverBatch.status == PENDING))).one()
-    metal = (await metal_stock.stock(session)).balance
+        .where(OldSilverBatch.kind == MELTING, OldSilverBatch.status == PENDING, OldSilverBatch.branch_id.in_(here)))).one()
+    metal = await metal_stock.balance(session)
     return [
         StockComponent(key="pending_purchase", label="Purchases not yet tagged", count=pend_q, gross_wt=_w(pend_g),
                        pure_wt=None, note="Posted purchase lines: pieces and gross weight still to tag (after "

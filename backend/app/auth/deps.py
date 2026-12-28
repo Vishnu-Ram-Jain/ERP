@@ -1,5 +1,5 @@
 """Authentication & authorization dependencies."""
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -8,6 +8,7 @@ from app.core.config import settings
 from app.core.database import get_session
 from app.core.exceptions import PermissionDeniedError
 from app.core.security import ACCESS, decode_token
+from app.modules.branches import service as branches
 from app.rbac.models import User
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl=f"{settings.api_prefix}/auth/login")
@@ -37,7 +38,7 @@ async def can_sign_in(session: AsyncSession, user: User | None) -> bool:
     return row is not None and row.is_active and not row.is_deleted
 
 
-async def get_current_user(
+async def signed_in_user(
     token: str = Depends(oauth2_scheme),
     session: AsyncSession = Depends(get_session),
 ) -> User:
@@ -58,6 +59,16 @@ async def get_current_user(
 
     if not await can_sign_in(session, user):
         raise _credentials_exc
+    return user
+
+
+async def get_current_user(
+    request: Request,
+    user: User = Depends(signed_in_user),
+    session: AsyncSession = Depends(get_session),
+) -> User:
+    """The person, working in a branch that is theirs (compared at every request)."""
+    await branches.enter(session, user, request.headers.get(branches.HEADER))
     return user
 
 

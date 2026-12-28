@@ -190,7 +190,7 @@ async def create(session: AsyncSession, body: OrderCreate, actor: User, *, idemp
     if (done := await replay_event(session, key, req_hash, actor.id)) is not None:
         return done.order_id, True
     try:
-        bid = await branches.current_id(session)
+        bid = await branches.new_work_id(session)
         await lock_row(session, Branch, bid, "code")
         await lock_row(session, Customer, body.customer_id, "updated_at")
         if (done := await replay_event(session, key, req_hash, actor.id)) is not None:
@@ -213,7 +213,7 @@ async def create(session: AsyncSession, body: OrderCreate, actor: User, *, idemp
 
         order = ProductOrder(
             order_no=await numbers.issue(session, numbers.ORDER, today, bid), order_date=today, delivery_date=body.delivery_date,
-            branch_id=bid, status=ORDERED, order_type=body.order_type, customer_id=party.id, customer_name=party.name,
+            branch_id=bid, item_branch_id=bid if body.order_type == REPAIR else None, status=ORDERED, order_type=body.order_type, customer_id=party.id, customer_name=party.name,
             customer_mobile=party.mobile, customer_address=party.address,
             employee_id=employee.id if employee else None, employee_name=employee.name if employee else "",
             remark=body.remark, estimate_total=money(sum((i.estimate for i in body.items), _ZERO)),

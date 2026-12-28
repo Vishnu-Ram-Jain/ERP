@@ -188,6 +188,7 @@ async def complete(session: AsyncSession, d: Delivery, sale, actor: int) -> None
     o = d.order
     o.status = DELIVERED
     o.delivered_at = dt.datetime.now(dt.timezone.utc)
+    o.delivery_branch_id = sale.branch_id
     o.advance_applied = d.applied
     if d.settlement == REFUND:
         o.advance_refunded = money(Decimal(o.advance_refunded) + d.excess)

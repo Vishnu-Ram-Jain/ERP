@@ -41,7 +41,7 @@ def parse(document_type: str, data: dict) -> BaseModel:
 async def row(session: AsyncSession, document_type: str = SALE_INVOICE) -> PrintSetting | None:
     _check_type(document_type)
     return (await session.execute(
-        select(PrintSetting).where(PrintSetting.document_type == document_type)
+        select(PrintSetting).where(PrintSetting.document_type == document_type, PrintSetting.scope == 0)
         .execution_options(populate_existing=True))).scalar_one_or_none()
 
 

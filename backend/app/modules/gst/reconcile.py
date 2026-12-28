@@ -292,7 +292,7 @@ async def _numbers(session: AsyncSession, period: str) -> list[str]:
         want = set(range(min(have) if t == INV else 1, max(max(have), last.get(prefix, 0)) + 1))
         if t == INV:                                # a bill without its invoice is listed as such, not as a gap
             have |= {returns.number_of(no) for no in (await session.execute(select(S.bill_no).where(
-                S.bill_no.startswith(f"{prefix}-", autoescape=True)))).scalars()}
+                S.bill_no.startswith(f"{prefix}-", autoescape=True)))).scalars() if returns.series_of(no) == prefix}
         if missing := sorted(want - have):
             shown = ", ".join(f"{prefix}-{n:05d}" for n in missing[:5])
             out.append(f"Missing number{'s' if len(missing) > 1 else ''}: {shown}"
@@ -389,12 +389,13 @@ async def _silver(session: AsyncSession, m: Month, given: dict[int, Pair]) -> li
         .group_by(ShopMetalMovement.source_id))).all()}
     invoiced = set((await session.execute(select(D.dealer_transaction_id).where(
         D.dealer_transaction_id.in_(ids), D.doc_type == MI, D.status == ISSUED))).scalars())
-    stock = (await session.execute(select(ShopMetalStock).limit(1))).scalar_one_or_none()
+    stocks = {s.branch_id: s for s in (await session.execute(select(ShopMetalStock))).scalars()}
     out = []
     for t, g, _ in rows:
         way = -1 if g.kind == GIVEN else 1
         if entries.get(t.id, []) != ([way * g.gst] if g.gst else []):
             out.append(f"{t.txn_no}: its GST of {g.gst:,.2f} is not one line of the dealer's account")
+        stock = stocks.get(t.branch_id)
         if stock is not None and tracked(stock, t.created_at) and grams.get(t.id, _ZERO) != way * g.pure_wt:
             out.append(f"{t.txn_no}: {g.pure_wt} g is not one movement of the Shop Metal Stock")
         if g.kind == GIVEN and t.id not in invoiced:

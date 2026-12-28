@@ -357,7 +357,7 @@ async def enrol(session: AsyncSession, body: ChitCreate, actor: User, *, idempot
             return done, True
         t = (await session.execute(select(SchemeType).where(SchemeType.id == body.scheme_type_id)
                                    .execution_options(populate_existing=True))).scalar_one()
-        bid = await branches.current_id(session)
+        bid = await branches.new_work_id(session)
         party = await sales.load_party(session, sales.CUSTOMER, body.customer_id, None)
         today = business_today()
         enrol_date = body.enrol_date or today

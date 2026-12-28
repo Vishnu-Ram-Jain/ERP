@@ -17,7 +17,6 @@ from app.common.dates import business_today, fy_code
 from app.common.gst_states import STATES, code_of
 from app.common.money import money
 from app.core.exceptions import ConflictError, ValidationError
-from app.modules.branches import service as branches
 from app.modules.dealer_transactions.models import (
     ACTIVE,
     METAL_GST,
@@ -427,7 +426,7 @@ async def _issue(session: AsyncSession, txn: DealerTransaction, dealer: Dealer, 
     if n is None or n.result.nothing:
         return
     r, s, today = n.result, n.standing, business_today()
-    party, branch_id = sale_documents.dealer_party(dealer), await branches.current_id(session)
+    party, branch_id = sale_documents.dealer_party(dealer), txn.branch_id
     code = sale_documents.R_CANCEL if m is None else sale_documents.R_CORRECT if n.correct else sale_documents.R_EDIT
 
     def originals(group) -> list[docs.Related]:

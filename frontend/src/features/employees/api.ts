@@ -51,6 +51,7 @@ export interface EmployeeDetail {
   reports_to: ReportsToRef | null;
   branch: BranchRef | null;
   default_branch: BranchRef | null;
+  branch_ids: number[];
   department: LookupRef | null;
   designation: LookupRef | null;
   work_shift: LookupRef | null;

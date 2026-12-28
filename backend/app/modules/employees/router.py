@@ -95,6 +95,7 @@ async def get_employee(
     superuser = "*" in perms
     return service.to_detail(
         emp,
+        await service.branch_ids(session, emp.id),
         include_bank=superuser or "employee.bank:read" in perms,
         include_salary=superuser or "employee.salary:read" in perms,
     )
@@ -106,8 +107,8 @@ async def create_employee(
     session: AsyncSession = Depends(get_session),
     user: User = Depends(CAN_CREATE),
 ):
-    emp = await service.create_employee(session, body, user.id)
-    return service.to_detail(emp, include_bank=True, include_salary=True)
+    emp = await service.create_employee(session, body, user)
+    return service.to_detail(emp, await service.branch_ids(session, emp.id), include_bank=True, include_salary=True)
 
 
 @router.put("/{employee_id}", response_model=EmployeeDetail)
@@ -117,11 +118,12 @@ async def update_employee(
     session: AsyncSession = Depends(get_session),
     user: User = Depends(CAN_UPDATE),
 ):
-    emp = await service.update_employee(session, employee_id, body, user.id)
+    emp = await service.update_employee(session, employee_id, body, user)
     perms = user.effective_permission_codes
     superuser = "*" in perms
     return service.to_detail(
         emp,
+        await service.branch_ids(session, emp.id),
         include_bank=superuser or "employee.bank:read" in perms,
         include_salary=superuser or "employee.salary:read" in perms,
     )

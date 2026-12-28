@@ -17,12 +17,12 @@ stores its own ``amount_due`` and never depends on the running balance alone.
 import datetime as dt
 from decimal import Decimal
 
-from sqlalchemy import Date, ForeignKey, Integer, Numeric, String, Text, func, select
+from sqlalchemy import Date, ForeignKey, Index, Integer, Numeric, String, Text, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.common.money import money
-from app.common.models import PKMixin
+from app.common.models import OfBranchMixin, PKMixin
 from app.common.types import UTCDateTime
 from app.core.database import Base
 
@@ -53,10 +53,11 @@ OPERATION_LABELS = {
 }
 
 
-class CustomerLedgerEntry(PKMixin, Base):
+class CustomerLedgerEntry(PKMixin, OfBranchMixin, Base):
     """One movement of a customer's balance. Append-only."""
 
     __tablename__ = "customer_ledger_entries"
+    __table_args__ = (Index("ix_customer_ledger_entries_branch_id_entry_date", "branch_id", "entry_date"),)
 
     customer_id: Mapped[int] = mapped_column(ForeignKey("customers.id"), nullable=False, index=True)
     entry_date: Mapped[dt.date] = mapped_column(Date, nullable=False)

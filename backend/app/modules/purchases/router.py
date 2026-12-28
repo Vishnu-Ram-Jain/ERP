@@ -134,7 +134,7 @@ async def create_purchase(
     user: User = Depends(CAN_CREATE),
 ):
     """Create a DRAFT purchase (the Purchase ID is issued on posting)."""
-    purchase = await service.create_purchase(session, body, user.id, await branches.current_id(session))
+    purchase = await service.create_purchase(session, body, user.id, await branches.new_work_id(session))
     return await service.build_detail(session, purchase)
 
 

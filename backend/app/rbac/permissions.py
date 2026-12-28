@@ -12,6 +12,10 @@ PERMISSION_CATALOG: list[tuple[str, str, str]] = [
     ("metal_rate:manage", "metal_rates", "Set / edit daily silver rates"),
     # Branches
     ("branch:read", "branches", "View branches"),
+    ("branch:manage", "branches", "Add, edit, pause and close branches, and assign employees to them"),
+    ("branch:all", "branches", "Work and see in every branch"),
+    ("report:all_branches", "branches", "See all branches together in the dashboard and reports"),
+    ("stock:other_branches", "branches", "Search the stock of other branches (without cost)"),
     # Employees / HR
     ("employee:read", "employees", "View employees"),
     ("employee:create", "employees", "Add employees"),

@@ -7,6 +7,8 @@ import {
   type ReactNode,
 } from "react";
 import { api, clearTokens, hasToken, setTokens } from "./api";
+import { forgetBranch } from "./branch";
+import { queryClient } from "./queryClient";
 
 export interface AuthUser {
   id: number;
@@ -66,6 +68,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   function logout() {
     clearTokens();
+    forgetBranch();
+    queryClient.clear();
     setUser(null);
   }
 

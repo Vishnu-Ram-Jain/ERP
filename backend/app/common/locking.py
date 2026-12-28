@@ -16,11 +16,12 @@ from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 
-async def lock_row(session: AsyncSession, model, row_id: int, column: str = "updated_by") -> None:
+async def lock_row(session: AsyncSession, model, row_id: int, column: str = "updated_by", *, key: str = "id") -> None:
+    """``key``: the unique column that names the row."""
     col = getattr(model, column)
     await session.execute(
         update(model)
-        .where(model.id == row_id)
+        .where(getattr(model, key) == row_id)
         .values({column: col})
         .execution_options(synchronize_session=False)
     )

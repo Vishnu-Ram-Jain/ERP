@@ -8,7 +8,8 @@ import datetime as dt
 from decimal import Decimal
 
 from sqlalchemy import (
-    DDL, CheckConstraint, Date, ForeignKey, Index, Integer, Numeric, String, UniqueConstraint, event, func, text,
+    Boolean, CheckConstraint, DDL, Date, ForeignKey, Index, Integer, Numeric, String, UniqueConstraint, event, func,
+    text, true,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.types import JSON
@@ -52,6 +53,8 @@ class CouponLot(PKMixin, Base):
 
     lot_no: Mapped[str] = mapped_column(String(10), nullable=False, unique=True)
     branch_id: Mapped[int] = mapped_column(ForeignKey("branches.id"), nullable=False)
+    # No: its coupons count only on a bill of ``branch_id``.
+    all_branches: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=true())
     quantity: Mapped[int] = mapped_column(Integer, nullable=False)
     format_version_id: Mapped[int] = mapped_column(ForeignKey("coupon_format_versions.id"), nullable=False)
     note: Mapped[str] = mapped_column(String(500), nullable=False, default="", server_default="")

@@ -8,9 +8,10 @@ from sqlalchemy.orm import aliased
 from app.audit.service import record_audit
 from app.common.list_query import ListParams, apply_list_query, paginate
 from app.core.config import settings
-from app.core.exceptions import NotFoundError, ValidationError
+from app.core.exceptions import NotFoundError, PermissionDeniedError, ValidationError
 from app.core.uploads import has_file
-from app.modules.branches.models import Branch
+from app.modules.branches import service as branches
+from app.modules.branches.models import Branch, EmployeeBranch
 from app.modules.employees.models import (
     Employee,
     EmployeeBank,
@@ -26,6 +27,7 @@ from app.modules.employees.schemas import (
 )
 from app.modules.instance import numbers
 from app.modules.lookups.models import LookupItem
+from app.rbac.models import User
 
 # Personal/company/residential fields copied straight from the payload.
 _SCALAR_FIELDS = [
@@ -39,12 +41,29 @@ _SCALAR_FIELDS = [
 ]
 
 
-async def _ensure_branch(session: AsyncSession, branch_id: int) -> None:
-    exists = (
-        await session.execute(select(Branch.id).where(Branch.id == branch_id))
-    ).scalar_one_or_none()
-    if exists is None:
-        raise ValidationError(f"Branch {branch_id} does not exist")
+async def branch_ids(session: AsyncSession, employee_id: int) -> list[int]:
+    return list((await session.execute(select(EmployeeBranch.branch_id).where(
+        EmployeeBranch.employee_id == employee_id, EmployeeBranch.is_active.is_(True)).order_by(EmployeeBranch.branch_id))).scalars())
+
+
+async def _set_branches(session: AsyncSession, emp: Employee, data: EmployeeCreate | EmployeeUpdate, actor: User) -> list[int]:
+    """Where the employee may work: the branch, the default one and the ones added to them. Each other branch than before needs
+    the permission to manage branches, except that a new employee may start in the branch of the person who adds them."""
+    rows = {r.branch_id: r for r in (await session.execute(select(EmployeeBranch).where(EmployeeBranch.employee_id == emp.id))).scalars()}
+    before = {b for b, r in rows.items() if r.is_active}
+    wanted = {data.branch_id, data.default_branch_id} | (before if data.branch_ids is None else set(data.branch_ids))
+    known = set((await session.execute(select(Branch.id).where(Branch.id.in_(wanted), Branch.is_deleted.is_(False)))).scalars())
+    if missing := sorted(wanted - known):
+        raise ValidationError(f"Branch {missing[0]} does not exist")
+    allowed = wanted == before or (not rows and wanted == {await branches.current_id(session)})
+    if not allowed and not {"*", branches.MANAGE} & actor.effective_permission_codes:
+        raise PermissionDeniedError("Only a person who may manage branches can change where an employee works. Nothing was saved.")
+    for b in wanted | before:
+        if b not in rows:
+            session.add(EmployeeBranch(employee_id=emp.id, branch_id=b, created_by=actor.id, updated_by=actor.id))
+        elif rows[b].is_active != (b in wanted):
+            rows[b].is_active, rows[b].updated_by = b in wanted, actor.id
+    return sorted(wanted)
 
 
 async def list_employees(
@@ -119,10 +138,9 @@ async def get_employee(session: AsyncSession, employee_id: int) -> Employee:
 
 
 async def create_employee(
-    session: AsyncSession, data: EmployeeCreate, actor_user_id: int
+    session: AsyncSession, data: EmployeeCreate, actor: User
 ) -> Employee:
-    await _ensure_branch(session, data.branch_id)
-    await _ensure_branch(session, data.default_branch_id)
+    actor_user_id = actor.id
     if data.doj is None:
         raise ValidationError("Date of joining is required")
 
@@ -137,6 +155,7 @@ async def create_employee(
     )
     session.add(emp)
     await session.flush()
+    works_in = await _set_branches(session, emp, data, actor)
 
     if data.bank:
         session.add(
@@ -160,18 +179,19 @@ async def create_employee(
     await record_audit(
         session, actor_user_id=actor_user_id, action="create",
         entity_type="employee", entity_id=emp.id,
-        after={"code": code, "name": emp.name},
+        after={"code": code, "name": emp.name, "branches": works_in},
     )
     await session.commit()
     return await get_employee(session, emp.id)
 
 
 async def update_employee(
-    session: AsyncSession, employee_id: int, data: EmployeeUpdate, actor_user_id: int
+    session: AsyncSession, employee_id: int, data: EmployeeUpdate, actor: User
 ) -> Employee:
+    actor_user_id = actor.id
     emp = await get_employee(session, employee_id)
-    await _ensure_branch(session, data.branch_id)
-    await _ensure_branch(session, data.default_branch_id)
+    before = await branch_ids(session, emp.id)
+    works_in = await _set_branches(session, emp, data, actor)
     if data.reports_to_id == emp.id:
         raise ValidationError("An employee cannot report to themselves")
 
@@ -209,6 +229,7 @@ async def update_employee(
     await record_audit(
         session, actor_user_id=actor_user_id, action="update",
         entity_type="employee", entity_id=emp.id,
+        **({"before": {"branches": before}, "after": {"branches": works_in}} if before != works_in else {}),
     )
     await session.commit()
     return await get_employee(session, emp.id)
@@ -230,7 +251,7 @@ async def set_active(
 
 
 def to_detail(
-    emp: Employee, *, include_bank: bool, include_salary: bool
+    emp: Employee, works_in: list[int], *, include_bank: bool, include_salary: bool
 ) -> EmployeeDetail:
     detail = EmployeeDetail(
         id=emp.id,
@@ -249,6 +270,7 @@ def to_detail(
         reports_to=emp.reports_to,
         branch=emp.branch,
         default_branch=emp.default_branch,
+        branch_ids=works_in,
         department=emp.department,
         designation=emp.designation,
         work_shift=emp.work_shift,
