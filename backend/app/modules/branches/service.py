@@ -100,7 +100,8 @@ async def seen(session: AsyncSession) -> tuple[int, ...]:
 
 async def whole(session: AsyncSession) -> bool:
     """Whether the figures shown are of every branch of the shop, so also what belongs to no single branch."""
-    return {*(await session.execute(select(Branch.id).where(Branch.opened_on.is_not(None)))).scalars()} <= {*await seen(session)}
+    return {*(await session.execute(select(Branch.id).where(
+        Branch.opened_on.is_not(None), Branch.is_deleted.is_(False)))).scalars()} <= {*await seen(session)}
 
 
 async def own(session: AsyncSession) -> tuple[int, ...]:

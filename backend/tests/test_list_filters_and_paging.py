@@ -242,4 +242,4 @@ async def test_inventory_filters_and_statuses(client, admin_token):
         "f_receipt_no": p["receipt_no"], "dealer_id": p["dealer"]["id"] + 100000})).json()["total"] == 0
     # "sold" is a real status since Sales Stage 3; an unknown one is still refused.
     assert (await client.get("/api/inventory", headers=h, params={"status": "sold"})).status_code == 200
-    assert (await client.get("/api/inventory", headers=h, params={"status": "lost"})).status_code == 422
+    assert (await client.get("/api/inventory", headers=h, params={"status": "nonsense"})).status_code == 422
