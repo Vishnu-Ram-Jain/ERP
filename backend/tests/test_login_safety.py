@@ -24,15 +24,14 @@ from tests._branches import at, db, two  # noqa: F401
 
 GOOD, LONG = "right-password-1", "a long sentence is a password"
 URL = "https://shop.test"
-ADMINS: list[str] = []
 
 
 @pytest.fixture(autouse=True)
 async def no_admins_left_behind():
     """Other tests count the active Admins of the shop."""
     yield
-    await db(lambda s: s.execute(update(User).where(User.username.in_(ADMINS)).values(is_active=False)))
-    ADMINS.clear()
+    await db(lambda s: s.execute(update(User).where(User.username != settings.seed_admin_username, User.role_id.in_(
+        select(Role.id).where(Role.is_superuser.is_(True)))).values(is_active=False)))
 
 
 def h(token: str) -> dict:
@@ -50,8 +49,6 @@ def server_computer(**headers) -> AsyncClient:
 
 async def person(role: str = "Employee", password: str = GOOD, **more) -> SimpleNamespace:
     name = f"l{uuid.uuid4().hex[:8]}"
-    if role == "Admin":
-        ADMINS.append(name)
 
     async def add(s):
         u = User(username=name, password_hash=hash_password(password), full_name=name, is_active=True,
