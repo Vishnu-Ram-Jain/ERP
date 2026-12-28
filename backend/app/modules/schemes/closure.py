@@ -31,6 +31,7 @@ from app.common.locking import lock_row
 from app.common.money import money
 from app.common.references import raise_field_errors
 from app.core.exceptions import ConflictError, NotFoundError, ValidationError
+from app.modules.branches import service as branches
 from app.modules.branches.models import Branch
 from app.modules.instance import numbers
 from app.modules.sales import service as sales
@@ -151,9 +152,10 @@ async def close(session: AsyncSession, chit_id: int, body: CloseIn, actor: User,
         # The bonus enters the P&L once, here, at its ₹ value on the closing day.
         bonus_value = (Decimal("0.00") if not f["eligible"] else
                        money(opt.bonus) if opt.basis == BASIS_INR else money(f["bonus"] * rate))
-        await lock_row(session, Branch, chit.branch_id, "code")
+        here = await branches.current_id(session)                      # any branch closes a chit; the payout is its own
+        await lock_row(session, Branch, here, "code")
         d = SchemeDisbursement(
-            disb_no=await numbers.issue(session, numbers.SCHEME_PAYOUT, today, chit.branch_id), chit_id=chit.id, branch_id=chit.branch_id, disb_date=today,
+            disb_no=await numbers.issue(session, numbers.SCHEME_PAYOUT, today, here), chit_id=chit.id, branch_id=here, disb_date=today,
             closure_type=found, basis=opt.basis, disbursement_type=body.disbursement_type, rate=rate,
             employee_id=employee.id if employee else None, employee_name=employee.name if employee else "",
             principal_cost=f["cost"], principal_grams=f["grams"], principal_open=opt.principal,

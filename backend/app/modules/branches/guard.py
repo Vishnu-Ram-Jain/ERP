@@ -3,7 +3,8 @@
 * A record of two branches (a Stock Transfer, a Cash Transfer) belongs to both: ``branch`` then selects two rows, and each step checks its side.
 * A record of a branch that is not the person's: the same answer as for an id that does not exist.
 * Reading a record of another branch of the person: allowed (a print opens in a tab of its own).
-* Changing it: only while working in its branch, so the numbers, money and goods it causes are booked there.
+* Changing it: only while working in its branch, so the numbers, money and goods it causes are booked there. ``anywhere`` names the
+  few changes that belong to the branch where they are done; ``everyone`` those for people without the record's branch too.
 
 ``RECORDS`` names the addresses about records of one branch, ``SHARED`` those about what the whole instance shares. An
 address in neither is refused, and ``tests/test_branch_guard.py`` fails for it.
@@ -25,6 +26,7 @@ from app.modules.expenses.models import Expense
 from app.modules.gst.document_models import GstDocument
 from app.modules.inventory.models import Product
 from app.modules.old_silver.models import OldSilverBatch
+from app.modules.orders import places
 from app.modules.orders.models import ProductOrder
 from app.modules.purchase_returns.models import PurchaseReturn
 from app.modules.purchases.models import Purchase
@@ -40,6 +42,8 @@ class Record:
     branch: Callable[[str], Select]                 # its branch
     missing: str                                    # the answer for an id that does not exist
     anywhere: frozenset[str] = field(default_factory=frozenset)  # changes any branch may make: "METHOD rest of the path"
+    everyone: frozenset[str] = field(default_factory=frozenset)  # the same without the record's branch: it checks what it shows
+    also: Callable[[str, tuple[int, ...]], Select] | None = None  # finds the record when other branches work with it too
     open_to: str = ""                               # permission that reads it in every branch
 
 
@@ -57,6 +61,10 @@ def _submission(value: str) -> Select:
 
 def _message(value: str) -> Select:
     return select(Sale.branch_id).join(WhatsAppMessage, WhatsAppMessage.sale_id == Sale.id).where(WhatsAppMessage.id == int(value))
+
+
+def _order_work(value: str, own: tuple[int, ...]) -> Select:
+    return select(ProductOrder.id).where(ProductOrder.id == int(value), places.works_there(own))
 
 
 def _transfer(model) -> Callable[[str], Select]:
@@ -78,11 +86,12 @@ RECORDS = (
     Record("/old-silver/receipts/{batch_id}", _of(OldSilverBatch), OLD_SILVER),
     Record("/expenses/{expense_id}", _of(Expense), "Expense not found"),
     Record("/dealer-transactions/{txn_id}", _of(DealerTransaction), "Dealer transaction not found"),
-    Record("/sales/{sale_id}", _of(Sale), BILL),
+    Record("/sales/{sale_id}", _of(Sale), BILL, everyone=frozenset({"POST /collect", "GET /receipts/{event_no}"})),
     Record("/whatsapp/sales/{sale_id}", _of(Sale), BILL),
     Record("/whatsapp/messages/{message_id}", _message, "Attempt not found"),
     Record("/coupons/by-bill/{sale_id}", _of(Sale), BILL),
-    Record("/orders/{order_id}", _of(ProductOrder), "Order not found"),
+    Record("/orders/{order_id}", _of(ProductOrder), "Order not found", anywhere=frozenset({"POST /advances", "POST /cancel"}),
+           also=_order_work),
     Record("/schemes/payments/{payment_id}", _of(SchemePayment), "Payment not found."),
     Record("/schemes/gifts/{gift_id}", _of(SchemeGiftIssue), "Gift issue not found."),
     Record("/stock-transfers/{transfer_id}", _transfer(StockTransfer), "Transfer not found"),
@@ -133,11 +142,12 @@ async def check(session: AsyncSession, request: Request, codes: set[str]) -> Non
     of = (await session.execute(rule.branch(value))).scalars().all()
     if not of:
         return                                                                    # the endpoint gives its own answer
-    changing = request.method != "GET"
-    if not set(of) & set(await service.own(session)) and not (rule.open_to and not changing and {"*", rule.open_to} & codes):
+    changing, what = request.method != "GET", f"{request.method} {path[len(rule.path):]}"
+    own = await service.own(session)
+    if not (set(of) & set(own) or what in rule.everyone or (rule.open_to and not changing and {"*", rule.open_to} & codes)
+            or (rule.also and await session.scalar(rule.also(value, own)))):
         raise NotFoundError(rule.missing.replace("{value}", value))
-    if changing and await service.current_id(session) not in of and (
-            f"{request.method} {path[len(rule.path):]}" not in rule.anywhere):
+    if changing and await service.current_id(session) not in of and what not in rule.anywhere | rule.everyone:
         name = " and ".join([(await session.get(Branch, i)).name for i in of])
         raise ConflictError(f"This belongs to {name}. Choose {name if len(of) == 1 else 'one of them'} at the top of the page to change it. Nothing was saved.",
                             details={"belongs_to": of[0]})

@@ -5,6 +5,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import ConflictError
+from app.modules.branches import service as branches
 from app.modules.branches.models import Branch
 from app.modules.inventory.models import IN_TRANSIT, LOST, Product
 from app.modules.orders.models import REPAIR, ProductOrder
@@ -86,11 +87,12 @@ async def taken_silver(session: AsyncSession, sale) -> list[str]:
 
 
 async def repair_item(session: AsyncSession, order: ProductOrder, act: str, *, settled_too: bool = False) -> None:
-    """The customer gets the item back where it is. ``settled_too``: also when it was lost and settled with the customer."""
-    if order.order_type != REPAIR or order.item_branch_id == order.branch_id:
+    """The customer gets the item back where it is, so the work is done in that branch. ``settled_too``: also when it was lost and settled with the customer."""
+    if order.order_type != REPAIR or order.item_branch_id == await branches.current_id(session):
         return
     if order.item_branch_id is not None:
-        where = f"is at {(await _names(session))[order.item_branch_id]}. Bring it back with a Stock Transfer first"
+        at = (await _names(session))[order.item_branch_id]
+        where = f"is at {at}. Choose {at} at the top of the page, or bring the item here with a Stock Transfer first"
     else:
         E, L = StockTransferEvent, StockTransferLine
         undone = select(E.reverses_id).where(E.reverses_id.is_not(None))

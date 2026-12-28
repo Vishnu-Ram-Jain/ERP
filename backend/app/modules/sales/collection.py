@@ -44,6 +44,7 @@ from app.core.exceptions import ConflictError, NotFoundError, ValidationError
 from app.modules.branches import service as branches
 from app.modules.customers import ledger as cledger
 from app.modules.customers.models import Customer
+from app.modules.print_settings import service as print_settings
 from app.modules.sales import pricing, service
 from app.modules.sales.models import (
     ACTIVE,
@@ -57,7 +58,9 @@ from app.modules.sales.models import (
     SaleItem,
     SalePayment,
 )
-from app.modules.sales.schemas import CollectIn, DeliverIn, SoldItemRow, SoldItemSummary
+from app.modules.sales.schemas import (
+    CollectIn, CollectionReceipt, DeliverIn, InvoiceSeller, OpenBill, PaymentIn, SoldItemRow, SoldItemSummary,
+)
 from app.rbac.models import User
 
 _ZERO = Decimal("0")
@@ -193,6 +196,10 @@ async def collect(session: AsyncSession, sale_id: int, body: CollectIn, actor: U
     if sale.party_type != CUSTOMER:
         raise ConflictError(f"Bill {sale.bill_no} is a dealer bill: settle it through Dealer Transactions "
                             "(Receive).")
+    billed_at = await branches.elsewhere(session, sale.branch_id)              # the name of the bill's branch, when it is another
+    if billed_at and body.deliver_product_ids:
+        raise ConflictError(f"The goods of bill {sale.bill_no} are given to the customer at {billed_at}. Only money can be collected "
+                            "here. Nothing was saved.")
     due = money(sale.amount_due)
     if due <= 0:
         raise ConflictError(f"Bill {sale.bill_no} has nothing outstanding.")
@@ -257,9 +264,37 @@ async def collect(session: AsyncSession, sale_id: int, body: CollectIn, actor: U
                      "delivered": delivered, "ledger_entries": [entry.id]}
     await record_audit(session, actor_user_id=actor.id, action="collect", entity_type=service.ENTITY,
                        entity_id=sale.id, before=before,
-                       after={"bill_no": sale.bill_no, **{k: v for k, v in event.details.items() if k != "previous"}})
+                       after={"bill_no": sale.bill_no, **({"bill_branch": billed_at} if billed_at else {}),
+                              **{k: v for k, v in event.details.items() if k != "previous"}})
     await session.commit()
     return sale.id, False
+
+
+async def open_bills(session: AsyncSession, customer_id: int) -> list[OpenBill]:
+    """The customer's bills with an amount outstanding, of every branch, oldest first: any branch may collect them."""
+    names, own = await branches.names(session), await branches.own(session)
+    rows = (await session.execute(select(Sale.id, Sale.bill_no, Sale.bill_date, Sale.branch_id, Sale.amount_due).where(
+        Sale.customer_id == customer_id, Sale.party_type == CUSTOMER, Sale.status == ACTIVE, Sale.is_deleted.is_(False),
+        Sale.amount_due > 0).order_by(Sale.bill_date, Sale.id))).all()
+    return [OpenBill(sale_id=r.id, bill_no=r.bill_no, bill_date=r.bill_date, branch_name=names.get(r.branch_id, ""),
+                     amount_due=money(r.amount_due), can_open=r.branch_id in own) for r in rows]
+
+
+async def receipt(session: AsyncSession, sale_id: int, *, event_no: int | None = None, key: str | None = None) -> CollectionReceipt:
+    """One collection as it was recorded, for a person of the bill's branch or of the branch that took the money."""
+    found = (await session.execute(select(SaleEvent, Sale).join(Sale, SaleEvent.sale_id == Sale.id).where(
+        Sale.id == sale_id, SaleEvent.kind == EV_COLLECTION,
+        SaleEvent.event_no == event_no if key is None else SaleEvent.idempotency_key == key))).unique().one_or_none()
+    if found is None or not {found[0].branch_id, found[1].branch_id} & set(await branches.own(session)):
+        raise NotFoundError("No payment was collected with that entry.")
+    ev, sale = found
+    d, g = ev.details, (await print_settings.current(session, branch_id=ev.branch_id))[0].general
+    return CollectionReceipt(
+        sale_id=sale.id, event_no=ev.event_no, receipt_no=f"{sale.bill_no}/R{ev.event_no}", date=ev.event_date,
+        seller=InvoiceSeller(name=g.company_name, address=g.address, gstin=g.gstin), bill_no=sale.bill_no, bill_date=sale.bill_date,
+        bill_branch=(await branches.names(session)).get(sale.branch_id, ""), elsewhere=ev.branch_id != sale.branch_id,
+        customer_name=sale.party_name, customer_mobile=sale.party_mobile, payments=[PaymentIn(**p) for p in d["payments"]],
+        received=d["collected"], due_before=d["previous"]["amount_due"], due_after=d["amount_due"], cancelled=sale.status == CANCELLED)
 
 
 # ------------------------------------------------------------------ Sold Items

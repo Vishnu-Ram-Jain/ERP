@@ -41,6 +41,7 @@ PERMISSION_CATALOG: list[tuple[str, str, str]] = [
     ("inventory:create", "products", "Add inventory / products"),
     ("inventory:update", "products", "Edit inventory / products"),
     ("inventory:delete", "products", "Delete inventory / products"),
+    ("stock:other_branches", "products", "Look up what other branches have in stock (without cost)"),
     # Stock Transfer between branches
     ("stock_transfer:read", "stock_transfers", "View stock transfers and print their challans"),
     ("stock_transfer:request", "stock_transfers", "Ask another branch for goods"),

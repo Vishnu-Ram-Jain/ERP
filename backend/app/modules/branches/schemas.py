@@ -15,6 +15,7 @@ class BranchOut(BaseModel):
     is_active: bool
     status: str
     is_default: bool = False
+    several: bool = False              # the shop has more than one branch, also when this person has only this one
 
 
 class BranchName(BaseModel):

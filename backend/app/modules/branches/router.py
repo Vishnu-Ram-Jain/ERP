@@ -19,7 +19,8 @@ CAN_NAME = require_permission("branch:read", "employee:read", "employee:create",
 async def my_branches(session: AsyncSession = Depends(get_session), user: User = Depends(signed_in_user)):
     """The branches this login may use. It answers whatever branch the browser still has in mind, so the page can recover."""
     rows, default = await service.branches_of(session, user)
-    return [BranchOut(id=b.id, code=b.code, name=b.name, is_active=b.is_active, status=service.status(b), is_default=b.id == default)
+    several = bool(await service.names(session))
+    return [BranchOut(several=several, id=b.id, code=b.code, name=b.name, is_active=b.is_active, status=service.status(b), is_default=b.id == default)
             for b in rows]
 
 

@@ -57,6 +57,9 @@ async def test_every_address_with_an_id_has_a_branch_rule():
     used = [guard.rule_for(r.path.removeprefix("/api")) for r in ROUTES if "{" in r.path]
     assert [r.path for r in guard.RECORDS if r not in used] == []                             # and no rule is left over
     assert [s for s in guard.SHARED if s not in used] == []
+    real = {f"{m} {r.path.removeprefix('/api')}" for r in ROUTES for m in r.methods}
+    named = [(r.path, x) for r in guard.RECORDS for x in r.anywhere | r.everyone]
+    assert [x for path, x in named if f"{x.split(' ')[0]} {path}{x.split(' ')[1]}" not in real] == []          # each exception is an address
 
 
 async def _lists(client, h) -> dict:
@@ -74,6 +77,8 @@ async def _lists(client, h) -> dict:
             params["page_size"] = 100
         if r.path in ("/api/tag-print/candidates", "/api/tag-print/preview"):
             continue                                                                          # about named pieces
+        if r.path == "/api/inventory/other-branches":
+            continue                                                          # the enquiry about other branches, needs a search
         if r.path == "/api/stock-transfers/check":
             continue                          # Admin's comparison of all branches; it has the time of the check and only what is wrong
         answer = await client.get(r.path, headers=h, params=params)
@@ -134,7 +139,7 @@ async def test_a_record_is_changed_only_while_working_in_its_branch(client, h, o
     changes = [("POST", f"/api/sales/{m.due['id']}/cancel"), ("POST", f"/api/purchases/{m.purchase['id']}/cancel"),
                ("DELETE", f"/api/inventory/{m.piece}"), ("POST", f"/api/purchase-returns/{m.ret['id']}/cancel"),
                ("POST", f"/api/dealer-transactions/{m.txn['id']}/cancel"), ("POST", f"/api/expenses/{m.expense['id']}/cancel"),
-               ("POST", f"/api/orders/{m.order['id']}/cancel"), ("POST", f"/api/old-silver/batches/{m.melting['id']}/cancel"),
+               ("POST", f"/api/orders/{m.order['id']}/release"), ("POST", f"/api/old-silver/batches/{m.melting['id']}/cancel"),
                ("POST", f"/api/schemes/payments/{m.chit['payments'][0]['id']}/void")]
     for method, url in changes:
         r = await client.request(method, url, headers={**one, "Idempotency-Key": "x" * 20}, json={"reason": "Entered by mistake"})
@@ -172,8 +177,8 @@ async def test_goods_and_documents_of_another_branch_are_refused_in_every_form(c
     r = await order_post(client, one, f"/{here.order['id']}/link", {"order_item_id": here.order["items"][0]["id"], "tag_number": m.tag})
     assert r.status_code == 409 and "is at Second" in r.text
     # delivering an order, and marking its items delivered
-    r = await save(client, one, bill(m.customer, [m.piece], order_id=m.order["id"]))
-    assert r.status_code == 409 and "belongs to Second" in r.text
+    r = await save(client, outsider.h, bill(m.customer, [m.piece], order_id=m.order["id"]))
+    assert r.status_code == 404
     r = await client.post("/api/sales/deliver", headers={**one, "Idempotency-Key": "y" * 20},
                           json={"sale_item_ids": [m.due["items"][0]["id"]]})
     assert r.status_code == 404

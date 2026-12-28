@@ -23,8 +23,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.money import money
 from app.core.exceptions import ConflictError, NotFoundError
-from app.modules.branches import service as branches
 from app.modules.customers import ledger as cledger
+from app.modules.orders import places
 from app.modules.orders import reservations as res
 from app.modules.orders.models import (
     CONSUMED, DELIVERED, IN_PROGRESS, K_ADVANCE, K_REFUND, READY, REPAIR, ProductOrder, ProductOrderEvent, ProductOrderPayment,
@@ -83,11 +83,9 @@ async def prepare(session: AsyncSession, body, party_type: str, party_id: int, d
         if body.repair_charge is not None:
             errors["repair_charge"] = "An Amount Charged is entered only on the bill of a Repair order."
         return None
-    order = await branches.known(session, await res.load(session, body.order_id))
+    order = await places.known(session, await res.load(session, body.order_id))
     if order is None:
         raise NotFoundError("Order not found")
-    if name := await branches.elsewhere(session, order.branch_id):
-        raise ConflictError(f"{order.order_no} belongs to {name}. Choose {name} at the top of the page to deliver it. Nothing was saved.")
     if order.order_type == REPAIR:
         await transfer_guards.repair_item(session, order, "delivered")
         return await _prepare_repair(session, order, body, party_type, party_id, day, errors)

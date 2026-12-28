@@ -35,11 +35,12 @@ from app.modules.customers.models import Customer
 from app.modules.dealers.models import Dealer
 from app.modules.hsn_codes import service as hsn_codes
 from app.modules.instance import numbers
-from app.modules.inventory.models import Product
+from app.modules.inventory.models import IN_TRANSIT, Product
 from app.modules.itc import bills as gst_bills
 from app.modules.itc.models import ORDER
 from app.modules.metal_rates.models import Purity
 from app.modules.orders import billing
+from app.modules.orders import places
 from app.modules.orders import reservations as res
 from app.modules.orders.models import (
     ACQ_ACTIVE, CANCELLED, DELIVERED, IN_PROGRESS, K_ADVANCE, K_REFUND, NEW, OPEN_STATUSES, ORDERED, READY, RELEASED,
@@ -450,7 +451,8 @@ async def _rows(session: AsyncSession, orders: list[ProductOrder]) -> list[dict]
         .where(ProductOrderPiece.order_id.in_(ids), ProductOrderPiece.status != RELEASED)
         .group_by(ProductOrderPiece.order_id))).all()) if ids else {}
     bills = {s.order_id: s for s in (await session.execute(
-        select(Sale.order_id, Sale.id, Sale.bill_no, Sale.status, Sale.bill_total, Sale.amount_due).where(Sale.order_id.in_(ids)))).all()} if ids else {}
+        select(Sale.order_id, Sale.id, Sale.bill_no, Sale.status, Sale.bill_total, Sale.amount_due, Sale.branch_id).where(Sale.order_id.in_(ids)))).all()} if ids else {}
+    names, own = await branches.names(session), await branches.own(session)
     out = []
     for o in orders:
         items = o.active_items
@@ -465,10 +467,10 @@ async def _rows(session: AsyncSession, orders: list[ProductOrder]) -> list[dict]
             advance_received=money(o.advance_received), advance_held=money(o.advance_held),
             balance=money(max(Decimal(o.estimate_total) - o.advance_held, _ZERO)) if o.status in OPEN_STATUSES
             else money(bill.amount_due) if bill is not None and bill.status != "cancelled" else money(0),
-            days_left=_pending_status(o, today), sale_id=bill.id if bill else None,
+            days_left=_pending_status(o, today), sale_id=bill.id if bill and bill.branch_id in own else None,
             bill_no=bill.bill_no if bill else "", bill_status=bill.status if bill else "",
             bill_total=money(bill.bill_total) if bill else None,
-            created_at=o.created_at))
+            created_at=o.created_at, branch_id=o.branch_id, branch_name=names.get(o.branch_id, "")))
     return out
 
 
@@ -484,14 +486,16 @@ def _bucket(name: str, today: dt.date):
 
 async def list_orders(session: AsyncSession, params: ListParams, *, status: str | None = None, due: str | None = None,
                       customer_id: int | None = None, employee_id: int | None = None, date_from: dt.date | None = None,
-                      date_to: dt.date | None = None, order_type: str | None = None):
-    """``status``: one status or "open". ``date_from`` / ``date_to``: the delivery date. ``order_type``:
+                      date_to: dt.date | None = None, order_type: str | None = None, from_others: bool = False):
+    """``from_others``: instead of the branch's own orders those of other branches with goods or money here, or delivered here.
+    ``status``: one status or "open". ``date_from`` / ``date_to``: the delivery date. ``order_type``:
     "new" or "repair" (both when not given)."""
     if date_from and date_to and date_from > date_to:
         raise ValidationError("From date must be on or before To date.", details={"field": "date_from"})
     O = ProductOrder
     held = O.advance_received - O.advance_refunded - O.advance_credited - O.advance_applied
-    stmt = select(O).where(await branches.shown(session, O.branch_id))
+    seen = await branches.seen(session)
+    stmt = select(O).where(and_(O.branch_id.not_in(seen), places.works_there(seen)) if from_others else O.branch_id.in_(seen))
     if status == "open":
         stmt = stmt.where(O.status.in_(OPEN_STATUSES))
     elif status:
@@ -598,6 +602,7 @@ async def detail(session: AsyncSession, order_id: int, user: User) -> OrderDetai
     numbers = _receipt_numbers(pays)
     names = await sales.user_names(session, {o.created_by, *(e.created_by for e in events),
                                              *(r.reserved_by for r, _ in reserved)})
+    at = await branches.names(session)
     purities = {p.id: p.label or str(p.value) for p in (await session.execute(
         select(Purity).where(Purity.id.in_([i.purity_id for i in o.items if i.purity_id] or [0])))).scalars()}
     pieces: dict[int, list[OrderPieceOut]] = {}
@@ -609,7 +614,8 @@ async def detail(session: AsyncSession, order_id: int, user: User) -> OrderDetai
             product_id=p.id, tag_number=p.tag_number, name=p.name or "", status=r.status, source=r.source,
             source_ref=p.receipt_number or "", stock_status=p.status, gross_wt=p.gross_wt, net_wt=p.net_wt,
             sale_price=p.sale_price, reserved_at=r.reserved_at, reserved_by_name=names.get(r.reserved_by, ""),
-            ended_at=r.ended_at, end_reason=r.end_reason or "", purchase_value=p.purchase_value if cost else None))
+            ended_at=r.ended_at, end_reason=r.end_reason or "", purchase_value=p.purchase_value if cost else None,
+            branch_name=at.get(p.branch_id, "")))
     items = [OrderItemOut(
         **{f: getattr(i, f) for f in ("id", "line_no", "description", "label", "transaction_type", "category_id",
                                       "category_name", "subcategory_id", "subcategory_name", "purity_id", "size",
@@ -649,18 +655,21 @@ async def detail(session: AsyncSession, order_id: int, user: User) -> OrderDetai
         advance_refunded=money(o.advance_refunded), advance_credited=money(o.advance_credited),
         advance_applied=money(o.advance_applied),
         advance_by_mode=[ModeAmount(mode=m, amount=money(a)) for m, a in held.items()], items=items,
-        scheme_held=await transfers.held(session, o.id),
+        scheme_held=await transfers.held(session, o.id), item_at=at.get(o.item_branch_id, ""),
+        delivered_at=at.get(o.delivery_branch_id, "") if o.status == DELIVERED else "",
         payments=[OrderPaymentOut(id=p.id, event_no=e.event_no, date=e.event_date, kind=p.kind, mode=p.mode,
                                   receipt_no=_receipt_no(o.order_no, numbers[e.id]) if e.id in numbers else "",
                                   amount=p.amount, reference=p.reference or "",
                                   disbursement_entry_id=p.disbursement_entry_id,
-                                  returnable=p.kind == K_ADVANCE and p.disbursement_entry_id in open_transfers)
+                                  returnable=p.kind == K_ADVANCE and p.disbursement_entry_id in open_transfers,
+                                  branch_name=at.get(p.branch_id, ""))
                   for p, e in pays],
         acquisitions=acq_out,
         events=[OrderEventOut(event_no=e.event_no, kind=e.kind, date=e.event_date, reason=e.reason or "",
-                              details=e.details, actor_name=names.get(e.created_by, ""), created_at=e.created_at)
+                              details=e.details, actor_name=names.get(e.created_by, ""), created_at=e.created_at,
+                              branch_name=at.get(e.branch_id, ""))
                 for e in events],
-        bill=OrderBillOut(id=bill.id, bill_no=bill.bill_no, bill_date=bill.bill_date, status=bill.status,
+        bill=OrderBillOut(id=row["sale_id"], bill_no=bill.bill_no, bill_date=bill.bill_date, status=bill.status,
                           net_payable=bill.net_payable, amount_due=bill.amount_due) if bill else None,
         cancel_reason=o.cancel_reason or "", cancelled_at=o.cancelled_at,
         created_by_name=names.get(o.created_by, ""), cost_visible=cost)
@@ -688,28 +697,17 @@ async def receipt(session: AsyncSession, order_id: int, event_no: int | None = N
         raise NotFoundError("No advance was received with that entry.")
     ev = mine[0][1]
     total = money(sum((Decimal(p.amount) for p, e in rows if e.event_no <= event_no), _ZERO))
-    g = (await print_settings.current(session, branch_id=o.branch_id))[0].general
-    items = o.active_items
-    purities = {p.id: p.label or str(p.value) for p in (await session.execute(
-        select(Purity).where(Purity.id.in_([i.purity_id for i in items if i.purity_id] or [0])))).scalars()}
     return OrderReceipt(
-        order_no=o.order_no, order_type=o.order_type, receipt_no=_receipt_no(o.order_no, _receipt_numbers(rows)[ev.id]),
-        receipt_date=ev.event_date, order_date=o.order_date, delivery_date=o.delivery_date, status=o.status,
-        seller=InvoiceSeller(name=g.company_name, address=g.address, gstin=g.gstin), customer_name=o.customer_name,
-        customer_mobile=o.customer_mobile, customer_address=o.customer_address, employee_name=o.employee_name,
-        remark=o.remark,
-        items=[OrderReceiptItem(
-            line_no=n, description=i.label, category=" / ".join(x for x in (i.category_name, i.subcategory_name) if x),
-            purity=purities.get(i.purity_id, ""), size=i.size, qty=i.qty, approx_wt=i.approx_wt, estimate=i.estimate,
-            instructions=i.instructions) for n, i in enumerate(items, start=1)],
-        estimate_total=money(o.estimate_total),
+        **await _receipt_header(session, o, ev), receipt_no=_receipt_no(o.order_no, _receipt_numbers(rows)[ev.id]),
+        receipt_date=ev.event_date,
         payments=[ModeAmount(mode=p.mode, amount=p.amount) for p, _ in mine],
         amount=money(sum((Decimal(p.amount) for p, _ in mine), _ZERO)), advance_total=total,
         balance=money(max(Decimal(o.estimate_total) - total, _ZERO)))
 
 
-async def _receipt_header(session: AsyncSession, o: ProductOrder) -> dict:
-    g = (await print_settings.current(session, branch_id=o.branch_id))[0].general
+async def _receipt_header(session: AsyncSession, o: ProductOrder, ev: ProductOrderEvent) -> dict:
+    """``ev``: what the receipt is for; it carries the address of the branch that took or gave the money."""
+    g = (await print_settings.current(session, branch_id=ev.branch_id))[0].general
     items = o.active_items
     purities = {p.id: p.label or str(p.value) for p in (await session.execute(
         select(Purity).where(Purity.id.in_([i.purity_id for i in items if i.purity_id] or [0])))).scalars()}
@@ -732,9 +730,23 @@ async def _cancel_receipt(session: AsyncSession, o: ProductOrder, ev: ProductOrd
     settlement = details.get("settlement") or ""
     amount = money(Decimal(str(details.get("advance") or "0")))
     return OrderReceipt(
-        **await _receipt_header(session, o), receipt_no=f"{o.order_no}/C", receipt_date=ev.event_date,
+        **await _receipt_header(session, o, ev), receipt_no=f"{o.order_no}/C", receipt_date=ev.event_date,
         payments=[ModeAmount(mode=p.mode, amount=p.amount) for p in refunds], amount=amount, advance_total=received,
         balance=_ZERO, kind="cancellation", settlement=settlement, cancel_reason=ev.reason or "")
+
+
+async def _not_here(session: AsyncSession, o: ProductOrder, pieces: list[Product]) -> str:
+    """An order is delivered where its goods are, with one bill for all of them."""
+    names, here = await branches.names(session), await branches.current_id(session)
+    if o.order_type == REPAIR:
+        try:
+            await transfer_guards.repair_item(session, o, "delivered")
+        except ConflictError as e:
+            return e.message
+    away = [f"{p.tag_number}: {'on the way' if p.status == IN_TRANSIT else names.get(p.branch_id, '')}" for p in pieces
+            if p.branch_id != here or p.status == IN_TRANSIT]
+    return (f"{o.order_no} is delivered where all its pieces are. Not here: {'; '.join(away)}. Bring them together with a Stock "
+            "Transfer first, or deliver at that branch.") if away else ""
 
 
 async def delivery_context(session: AsyncSession, order_id: int, user: User) -> DeliveryContext:
@@ -752,6 +764,7 @@ async def delivery_context(session: AsyncSession, order_id: int, user: User) -> 
         select(ProductOrderPiece, Product).join(Product, ProductOrderPiece.product_id == Product.id)
         .where(ProductOrderPiece.order_id == o.id, ProductOrderPiece.status == RESERVED)
         .order_by(ProductOrderPiece.order_item_id, ProductOrderPiece.id))).unique().all())
+    blocked = blocked or await _not_here(session, o, [p for _, p in rows])
     hsn = await hsn_codes.for_pieces(session, [p for _, p in rows])
     items = {i.id: i for i in o.items}
     lines = []

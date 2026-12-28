@@ -7,7 +7,7 @@ from app.common.list_query import MAX_PAGE_SIZE, ListParams
 from app.core.database import get_session
 from app.core.exceptions import PermissionDeniedError
 from app.modules.branches import service as branches
-from app.modules.inventory import editing, gst_bill, service, tagging
+from app.modules.inventory import editing, elsewhere, gst_bill, service, tagging
 from app.modules.inventory.schemas import (
     AssetHistoryEntry,
     NonTagCreate,
@@ -141,6 +141,17 @@ async def get_asset_by_tag(
     """Read-only asset lookup by Tag Number (Find the Asset)."""
     p = await service.get_by_tag(session, tag_number)
     return service.strip_cost(await service.build_detail(session, p), set(user.effective_permission_codes))
+
+
+@router.get("/other-branches", response_model=elsewhere.PagedOtherStock)
+async def other_branches(
+    search: str = Query(..., min_length=2, max_length=60), sort_by: str | None = None,
+    sort_dir: str = Query("asc", pattern="^(asc|desc)$"), page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=1, le=MAX_PAGE_SIZE), session: AsyncSession = Depends(get_session),
+    _: User = Depends(require_permission("stock:other_branches")),
+):
+    """Stock enquiry: the pieces other branches have, found by tag or item. No cost."""
+    return await elsewhere.find(session, ListParams(search=search, sort_by=sort_by, sort_dir=sort_dir, page=page, page_size=page_size))
 
 
 @router.get("/{product_id}", response_model=ProductDetail)

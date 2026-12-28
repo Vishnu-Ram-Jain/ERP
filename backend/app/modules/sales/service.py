@@ -57,7 +57,7 @@ from app.modules.product_categories.models import ProductCategory
 from app.modules.product_subcategories.models import ProductSubcategory
 from app.modules.purchases.models import Purchase, PurchaseItem
 from app.modules.employees.models import Employee
-from app.modules.orders import billing, reservations
+from app.modules.orders import billing, places, reservations
 from app.modules.orders.models import ProductOrder
 from app.modules.sales import own_product, pricing
 from app.modules.schemes import redemption as scheme
@@ -1009,13 +1009,13 @@ def _line_out(item: SaleItem, cost: bool) -> SaleLineOut:
 
 async def detail(session: AsyncSession, sale_id: int, user: User) -> SaleDetail:
     s = await load(session, sale_id)
-    cost = can_view_cost(user)
+    cost, at = can_view_cost(user), await branches.names(session)
     pays = await payments_of(session, s.id)
     events = await events_of(session, s.id)
     names = await user_names(session, {s.created_by, s.cancelled_by, *(e.created_by for e in events)})
     return SaleDetail(
         **{f: getattr(s, f) for f in (
-            "id", "bill_no", "bill_date", "party_type", "customer_id", "dealer_id", "party_code", "party_name",
+            "id", "branch_id", "bill_no", "bill_date", "party_type", "customer_id", "dealer_id", "party_code", "party_name",
             "party_mobile", "party_address", "party_state", "b2b", "buyer_gstin", "supply", "silver_rate", "taxes",
             "cgst_rate", "sgst_rate", "igst_rate", "subtotal", "discount_mode", "discount_pct", "final_amount",
             "line_discount", "bill_discount", "taxable_value", "cgst", "sgst", "igst", "bill_total",
@@ -1024,7 +1024,7 @@ async def detail(session: AsyncSession, sale_id: int, user: User) -> SaleDetail:
             "cancel_settlement", "created_at", "due_date", "excess_settlement", "excess_payout_mode",
             "employee_id", "employee_name", "order_id", "order_advance", "scheme_paid", "repair_charge",
             "delivery_address", "delivery_state_code", "supply_reason")},
-        delivery_mode=s.delivery_mode or "",
+        delivery_mode=s.delivery_mode or "", branch_name=at.get(s.branch_id, ""),
         scheme=await scheme.on_bill(session, s.id) if s.scheme_paid > 0 else None,
         order_no=(await order_nos(session, [s.order_id])).get(s.order_id, ""),
         repair_summary=await repair_summary(session, s),
@@ -1035,7 +1035,8 @@ async def detail(session: AsyncSession, sale_id: int, user: User) -> SaleDetail:
         exchange=[ExchangeOut.model_validate(x) for x in s.old_silver],
         dealer_settlements=await dealer_settlements_of(session, s.id) if s.party_type == DEALER else [],
         payments=[PaymentOut(id=p.id, event_no=e.event_no, event_kind=e.kind, date=e.event_date, kind=p.kind,
-                             mode=p.mode, amount=p.amount, reference=p.reference or "") for p, e in pays],
+                             mode=p.mode, amount=p.amount, reference=p.reference or "",
+                             branch_name=at.get(p.branch_id, "")) for p, e in pays],
         events=[EventOut(event_no=e.event_no, kind=e.kind, date=e.event_date, reason=e.reason or "",
                          details=_event_details(e.details, cost), actor_name=names.get(e.created_by, ""),
                          created_at=e.created_at) for e in events])
@@ -1208,18 +1209,21 @@ async def balance_history(session: AsyncSession, customer_id: int) -> BalanceHis
         raise NotFoundError("Customer not found")
     entries = await cledger.entries_of(session, customer_id)
     names = await user_names(session, {e.created_by for e in entries})
-    places, own = await branches.names(session), await branches.own(session)
+    branch_names, own = await branches.names(session), await branches.own(session)
+    of = {t: {e.source_id for e in entries if e.source_type == t} for t in (SOURCE, billing.SOURCE)}
+    bills = set((await session.execute(select(Sale.id).where(Sale.id.in_(of[SOURCE]), Sale.branch_id.in_(own)))).scalars())
+    orders = await places.opened(session, of[billing.SOURCE])
     running = _ZERO
     out = []
     for e in entries:
         running = money(running + Decimal(e.amount))
         out.append(BalanceEntry(
             id=e.id, date=e.entry_date, source_ref=e.source_ref or "",
-            sale_id=e.source_id if e.source_type == SOURCE and e.branch_id in own else None,
-            order_id=e.source_id if e.source_type == billing.SOURCE and e.branch_id in own else None,
+            sale_id=e.source_id if e.source_type == SOURCE and e.source_id in bills else None,
+            order_id=e.source_id if e.source_type == billing.SOURCE and e.source_id in orders else None,
             operation=e.operation, operation_label=cledger.OPERATION_LABELS.get(e.operation, e.operation),
             amount=money(e.amount), running_balance=running, narration=e.narration or "",
-            actor_name=names.get(e.created_by, ""), created_at=e.created_at, branch_name=places.get(e.branch_id, "")))
+            actor_name=names.get(e.created_by, ""), created_at=e.created_at, branch_name=branch_names.get(e.branch_id, "")))
     return BalanceHistory(customer_id=customer_id, balance=running, entries=out)
 
 

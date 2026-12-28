@@ -549,8 +549,9 @@ async def add_payment(session: AsyncSession, chit_id: int, body: PaymentIn, acto
         errors: dict[str, str] = {}
         f = await _figures(session, chit, body, actor, body.entry_kind, today, errors)
         raise_field_errors(errors, "Cannot save this payment: ")
-        await lock_row(session, Branch, chit.branch_id, "code")
-        receipt_no = await numbers.issue(session, numbers.SCHEME_RECEIPT, today, chit.branch_id) if body.entry_kind != IMPORTED else None
+        here = await branches.current_id(session)                      # any branch takes an instalment, with its own number
+        await lock_row(session, Branch, here, "code")
+        receipt_no = await numbers.issue(session, numbers.SCHEME_RECEIPT, today, here) if body.entry_kind != IMPORTED else None
         posting = {CURRENT: f["payment_date"], LATE: today, IMPORTED: None}[body.entry_kind]
         ev = await _event(session, chit, "payment", actor.id, key=k, req_hash=h, details={
             "receipt_no": receipt_no, "entry_kind": body.entry_kind, **_fig_text(f)})

@@ -17,6 +17,8 @@ from tests import _branch_records
 from tests._branches import at, db, login, two  # noqa: F401
 from tests.test_expenses import added, body as expense_body, category
 from tests.test_purchase_transaction_type import _h
+from tests.test_sales import cancel
+from tests.test_sales_stage4 import collect, unpaid_bill
 
 pytestmark = pytest.mark.asyncio
 TODAY = business_today()
@@ -397,3 +399,17 @@ async def test_the_database_keeps_counts_and_entries_as_they_were(client, w):
                 "DELETE FROM cash_book_entries"):
         with pytest.raises(Exception, match="cannot be changed|cannot be deleted"):
             await db(lambda s, sql=sql: s.execute(text(sql)))
+
+
+async def test_a_balance_collected_at_another_branch_stays_in_its_drawer(client, w):
+    """The approved example: the billing branch refunds the whole bill, the other branch keeps what it collected."""
+    await fill(client, w.one, 5000)
+    await fill(client, w.other, 0)
+    s, _, _, _ = await unpaid_bill(client, w.one)
+    for h, amount in ((w.one, "400"), (w.other, "600")):
+        r = await collect(client, h, s["id"], [{"mode": "Cash", "amount": amount}])
+        assert r.status_code in (200, 201), r.text
+    assert (await cash(client, w.one), await cash(client, w.other)) == (5400, 600)
+    r = await cancel(client, w.one, s["id"], settlement="refund", refunds=[{"mode": "Cash", "amount": "1000"}])
+    assert r.status_code == 200, r.text
+    assert (await cash(client, w.one), await cash(client, w.other)) == (4400, 600)
