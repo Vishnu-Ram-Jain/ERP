@@ -39,8 +39,8 @@ jobs:
         run: ../.github/scripts/install.sh 180 pip install -r requirements.txt -r requirements-dev.txt
       - name: Build both images
         run: |
-          docker build -q -f deploy/app/Dockerfile --build-arg VERSION=1 -t erp-test:1 .
-          docker build -q -f deploy/backup/Dockerfile -t erp-test-database:1 deploy/backup
+          docker build --progress plain -f deploy/app/Dockerfile --build-arg VERSION=1 -t erp-test:1 .
+          docker build --progress plain -f deploy/backup/Dockerfile -t erp-test-database:1 deploy/backup
       - name: Known weaknesses that have a correction
         shell: bash
         run: |
