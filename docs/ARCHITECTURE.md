@@ -39,11 +39,11 @@ flowchart TB
 | `app/main.py` | Creates the app. Adds CORS and the upload size limit, registers the error handlers and includes every router under `/api` |
 | `app/core/config.py` | `Settings` (pydantic-settings) read from the environment and `backend/.env`: `DATABASE_URL`, `SECRET_KEY`, token lifetimes, CORS, storage, seed admin |
 | `app/core/database.py` | Async engine, `AsyncSessionLocal`, `Base` with a constraint **naming convention** (so SQLite migrations can alter constraints), `PRAGMA foreign_keys=ON` on SQLite |
-| `app/core/security.py` | Argon2 password hashing; JWT access (`type=access`) and refresh (`type=refresh`) tokens |
+| `app/core/security.py` | Argon2 password hashing; JWT access tokens (`type=access`, naming the instance and the login) and the ticket between password and code |
 | `app/core/exceptions.py` | `AppError` subclasses and handlers (see §5) |
 | `app/core/uploads.py` | Upload validation (checks the real bytes, re-encodes images, structural PDF check) and private storage |
 | `app/common/` | `money.py` (2 dp ROUND_HALF_UP), `locking.py` (`lock_row`), `list_query.py` (search/sort/paginate), `references.py` (FK existence → 422), `types.py` (`UTCDateTime`), `models.py` (mixins), `dates.py`, `crud.py` |
-| `app/auth/` | `/auth/login`, `/auth/refresh`, `/auth/me`; `deps.py` holds `get_current_user`, `can_sign_in` and `require_permission` |
+| `app/auth/` | Login in two steps, renewal, logout, each person's own login ([LOGIN_SAFETY](LOGIN_SAFETY.md)); `deps.py` holds `get_current_user`, `can_sign_in` and `require_permission` |
 | `app/rbac/` | `Permission`, `Role`, `User`, `role_permissions`, `user_permissions`; `permissions.py` is the permission catalogue (upserted by the seed); user management endpoints under `/rbac` |
 | `app/audit/` | `AuditLog` model and `record_audit()` |
 | `app/modules/<name>/` | One package per domain (below) |
@@ -146,8 +146,9 @@ sequenceDiagram
 
 ## 3. Authentication and authorization
 
-- **Login**: `POST /api/auth/login` (OAuth2 password form) returns an access token (default 60 min) and a refresh token
-  (default 7 days), signed with `SECRET_KEY` (HS256). `can_sign_in` is checked on login, on refresh and on **every request**:
+- **Login**: `POST /api/auth/login` (OAuth2 password form) returns an access token (default 60 min, signed with
+  `SECRET_KEY`, HS256) and sets the long-lived token as a cookie; with the second step on, a ticket first. Rules, waits, second step:
+  [LOGIN_SAFETY](LOGIN_SAFETY.md). The login in `login_sessions` and `can_sign_in` are checked on **every request**:
   the user must be active and not deleted, and, if linked to an employee, that employee must be active and not deleted.
 - **Authorisation**: `require_permission(*codes)` allows a user who holds **any** of the codes. Admin (superuser role) holds
   `*`. Everyone else has the union of their role's permissions and their per-user grants. A refusal is
@@ -157,8 +158,8 @@ sequenceDiagram
   be deactivated or demoted.
 - **Frontend**: `core/auth.tsx` provides `useAuth().can(code)`. `components/ProtectedRoute.tsx` guards routes. `navConfig.tsx`
   hides menu items by permission. This is a convenience only; the server decides.
-- **Tokens in the browser**: `core/api.ts` keeps both tokens in `localStorage`, adds `Authorization: Bearer …`, and on a 401
-  does one shared refresh and retries. If the refresh fails, it clears the tokens and redirects to `/login`.
+- **Tokens in the browser**: `core/api.ts` keeps the access token in memory only, adds `Authorization: Bearer …`, and on a 401
+  does one shared renewal (one tab after the other) and retries. If it is refused, it redirects to `/login`.
 
 ## 4. Frontend
 

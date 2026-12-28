@@ -9,7 +9,9 @@ stays the same); **checkpoint 2, branches and who works where** (§3; migration 
 **checkpoint 4, Stock Transfer between branches** (§5; migration `a3c9e5d1b7f4`, which also makes the tables of checkpoint 5);
 **checkpoint 5, Cash Book and Cash Transfer** (§6);
 **checkpoint 6, work across branches** (§7; no migration);
-**checkpoint 7, reports, dashboard and Business Trends by branch** (§8; no migration).
+**checkpoint 7, reports, dashboard and Business Trends by branch** (§8; no migration);
+**checkpoint 8, login safety** ([LOGIN_SAFETY.md](LOGIN_SAFETY.md); migration `e2b7f4c9a1d6`; new package `cryptography`, approved;
+everybody logs in once again after the update).
 
 **2026-12-28**: **Business Trends brought into the integration branch** (ERP-DEV-098; owner approved it as the baseline of the
 multi-instance and multi-branch work), branch `chore/business-trends-baseline`: `master` `2462ca0` merged into the integration
