@@ -149,4 +149,32 @@ The menu item *Products → Stock Transfer* is shown only while the shop has mor
 - **Once only**: every step has an `Idempotency-Key`, the version of the transfer and its row lock; the locks are taken in the order
   of [ARCHITECTURE.md](ARCHITECTURE.md).
 
+## 6. Cash Book and Cash Transfer (`app/modules/cash_book/`)
+
+*Reports → Cash Book* is the drawer of **one branch**; *Reports → Cash Transfer* is shown only while the shop has more than one
+branch. Permissions `cash_book:read / count / settle` and `cash_transfer:read / send / receive / call_back / settle`; the upgrade gives
+them to nobody (Admin has all).
+
+**Cash now = opening + received − paid ± other branches ± bank ± owner's money ± accepted differences** (`balance.py`). Received and
+paid are read from the payments of every module, the same rows as the Day Book (`reports/daybook.py`), by the branch that took or paid
+the money. Nothing is entered twice, and the cash of all branches is the cash of the Day Book. Only the mode *Cash* counts; the
+other modes are listed beside it.
+
+| Rule | |
+|---|---|
+| Opening | Entered once for each branch: the cash at the start of that day, before the first payment. Before it there is no balance. A correction is a reversal and a new entry with a reason |
+| Below zero | A warning in the Cash Book and on the dashboard. Billing and payments are never stopped |
+| Bank and owner's money | Entered by hand, never changed: *Take back* writes the opposite entry on the same day, with a reason |
+| Count | Of today only. Expected, counted and difference are kept as they were; a difference needs a reason. The balance does not change |
+| Accept a difference | Only the **newest** count, and **once** (unique index on the count). What was entered on a later day for the counted day is taken into account first. When anything else changed after the count, the drawer is counted again. Not in Profit & Loss |
+
+**Cash Transfer** (number `CT…`): sent money leaves the drawer at once and is *on the way* until the other branch has counted it; a part
+may arrive first. It is never cancelled: the sender calls it back, and it is in the drawer again only after it was counted there. What is
+never found is closed as a cash difference with a reason, shown beside the Cash Book, not in it; *Found again* puts it back on the way. Cash
+needs the opening cash of both branches and is refused when the drawer does not have it, on the day of the transfer and on every day
+after it. A bank, UPI, card or cheque transfer goes the same way, needs a reference and never changes a drawer. The Day Book shows both
+sides as *Money between branches*, so a transfer that arrived adds up to zero.
+
+A branch is closed only when its drawer is at zero and no money is on the way.
+
 Reports, dashboard and Business Trends by branch follow at checkpoint 7.

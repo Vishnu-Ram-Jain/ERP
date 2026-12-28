@@ -172,7 +172,7 @@ when there is such a loss.
   the bill adds no receipt).
 - **Expense Remarks** (spec §4) is not a separate field: it needs a migration (owner approval). Description is used.
 - P&L treats a Purchase Value of 0 as unknown (the approved rule), so a genuinely free item cannot be told apart.
-- Day Book has no opening / closing cash (no cash-in-hand balance exists); Day Book money includes exchange payouts and
+- Day Book has no opening / closing cash: the balance of a drawer is the Cash Book ([INSTANCES_AND_BRANCHES](INSTANCES_AND_BRANCHES.md) §6); Day Book money includes exchange payouts and
   payouts returned, which the dashboard's Payments by mode leaves out.
 - Outstanding and stock are current-position reports; GST reports are Phase 1B of the GST module (ERP-DEV-080, [GST_MODULE.md](GST_MODULE.md)).
 - **Owner's review 2026-12-20 (ERP-DEV-091)**, no schema change:
