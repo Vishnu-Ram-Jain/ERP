@@ -1,0 +1,191 @@
+#!/bin/bash
+# The ERP on a server (docs/SERVER.md). Run as root on the server:
+#   erp prepare                                   a new Ubuntu server: updates, firewall, Docker
+#   erp gateway                                   starts or renews the gateway
+#   erp new <instance> <web address> [letter]     an instance: empty letter for Main, B, C or D for others
+#   erp update <instance> <version>               backup, upgrade, comparison; goes back by itself when something differs
+#   erp back <instance>                           the version and database from before the last update (nobody may have worked since)
+#   erp status | erp check <instance>             what is running; the last recovery point and test
+#   erp reset-admin <instance> <user name>        when no Admin can log in
+#   erp safe <instance>                           one locked file with all settings and secrets, for the owner to keep
+#   erp restore <instance> <age key file> [time]  recovery into an empty instance; time in UTC, 20270115T0905
+set -euo pipefail
+HERE=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
+ROOT=${ERP_ROOT:-/srv/erp}
+IMAGES=${ERP_IMAGES:-ghcr.io/vishnu-ram-jain/erp}
+say() { printf '%s %s\n' "$(date '+%H:%M:%S')" "$*"; }
+stop() { printf 'STOPPED: %s\n' "$*" >&2; exit 1; }
+name_ok() { [[ "${1:-}" =~ ^[a-z][a-z0-9]{1,20}$ ]] || stop "The name of the instance has small letters and digits only."; }
+random() { head -c 4096 /dev/urandom | LC_ALL=C tr -dc 'A-Za-z0-9' | head -c "$1"; }
+dc() { local i=$1; shift; docker compose -p "erp-$i" --env-file "$ROOT/$i/instance.env" -f "$HERE/instance/compose.yml" "$@"; }
+setting() { sed -n "s/^$2=//p" "$ROOT/$1/$3" | tail -1; }
+put() { local f="$ROOT/$1/$2"; grep -v "^$3=" "$f" > "$f.new" || true; echo "$3=$4" >> "$f.new"; chmod 600 "$f.new"; mv "$f.new" "$f"; }
+
+# The program as the user that may change tables. The running ERP has another user, which may not.
+as_owner() {
+  local i=$1; shift
+  dc "$i" run --rm --no-deps -T -e "DATABASE_URL=postgresql+asyncpg://erp_owner:$(cat "$ROOT/$i/secrets/db_owner")@db:5432/erp" app "$@"
+}
+healthy() {
+  for _ in $(seq 60); do
+    [ "$(docker inspect -f '{{.State.Health.Status}}' "$(dc "$1" ps -q app)" 2>/dev/null)" = healthy ] && return 0
+    sleep 2
+  done
+  return 1
+}
+sum_up() { dc "$1" exec -T backup erp-backup totals > "$2"; }
+
+prepare() {
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get update && apt-get -y upgrade
+  apt-get install -y ca-certificates curl ufw unattended-upgrades wireguard age docker.io docker-compose-v2
+  # Security updates by themselves; a restart, when needed, at night (22:30 UTC is 04:00 in India).
+  printf 'APT::Periodic::Update-Package-Lists "1";\nAPT::Periodic::Unattended-Upgrade "1";\n' > /etc/apt/apt.conf.d/20auto-upgrades
+  printf 'Unattended-Upgrade::Automatic-Reboot "true";\nUnattended-Upgrade::Automatic-Reboot-Time "22:30";\n' > /etc/apt/apt.conf.d/52erp
+  ufw default deny incoming; ufw default allow outgoing
+  ufw allow 80/tcp; ufw allow 443; ufw allow 51820/udp; ufw allow OpenSSH
+  ufw --force enable
+  if [ -s /root/.ssh/authorized_keys ]; then
+    printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\nPermitRootLogin prohibit-password\n' > /etc/ssh/sshd_config.d/10-erp.conf
+    systemctl reload ssh
+  else
+    say "No SSH key is installed yet: the password login stays on. Install a key and run this again."
+  fi
+  install -d -m 700 "$ROOT" "$ROOT/gateway"
+  ln -sf "$HERE/erp" /usr/local/bin/erp
+  systemctl enable --now docker
+  say "Ready. Next: the private connection (docs/SERVER.md §2), then 'ufw delete allow OpenSSH'."
+}
+
+gateway() {
+  install -d -m 755 "$ROOT/gateway"
+  GATEWAY_DIR="$ROOT/gateway" docker compose -p erp-gateway -f "$HERE/gateway/compose.yml" up -d --force-recreate --wait
+}
+
+new() {
+  local i=${1:-} address=${2:-} letter=${3:-} d
+  name_ok "$i"; d="$ROOT/$i"
+  [ "$i" != gateway ] || stop "This name is taken."
+  [[ "$address" =~ ^[a-z0-9.-]+\.[a-z]+$ ]] || stop "Give the web address without https://"
+  [[ "$letter" =~ ^[BCD]?$ ]] || stop "The letter is empty (Main) or B, C or D."
+  [ ! -e "$d" ] || stop "$d is there already. Nothing was changed."
+  : "${VERSION:?Set VERSION to the approved version}"
+  [ -f "${BACKUP_SETTINGS:-/nonexistent}" ] || stop "Set BACKUP_SETTINGS to the file with the storage of the copies (docs/SERVER.md §4)."
+  docker network inspect erp-gateway >/dev/null 2>&1 || gateway
+  umask 077
+  mkdir -p "$d/secrets"
+  for s in db_admin db_owner db_app db_backup; do random 40 > "$d/secrets/$s"; done
+  echo "db:5432:*:erp_backup:$(cat "$d/secrets/db_backup")" > "$d/secrets/backup_pgpass"
+  chown 999:999 "$d"/secrets/*; chmod 400 "$d"/secrets/*              # 999: the postgres user inside the containers
+  local uid; uid=$(cat /proc/sys/kernel/random/uuid)
+  cat > "$d/instance.env" <<END
+INSTANCE=$i
+ERP_IMAGE=$IMAGES:$VERSION
+BACKUP_IMAGE=$IMAGES-database:$VERSION
+SECRETS_DIR=$d/secrets
+SECRETS_FILE=$d/settings.env
+BACKUP_FILE=$d/backup.env
+NIGHT_HOUR=$([ -z "$letter" ] && echo 2 || echo 3)
+END
+  cat > "$d/settings.env" <<END
+ENVIRONMENT=production
+DATABASE_URL=postgresql+asyncpg://erp_app:$(cat "$d/secrets/db_app")@db:5432/erp
+PUBLIC_URL=https://$address
+INSTANCE_LETTER=$letter
+INSTANCE_NAME=${i^}
+INSTANCE_UID=$uid
+SECRET_KEY=$(random 64)
+SECOND_STEP_KEYS=1:$(head -c 32 /dev/urandom | base64 -w0)
+END
+  cp "$BACKUP_SETTINGS" "$d/backup.env"
+  dc "$i" up -d --wait db
+  as_owner "$i" python -m alembic upgrade head
+  dc "$i" run --rm --no-deps -T app python -m app.seed
+  dc "$i" exec -T db psql -qU postgres -d erp -c "REVOKE INSERT, UPDATE, DELETE ON alembic_version FROM erp_app"
+  dc "$i" up -d
+  healthy "$i" || stop "The ERP did not start: erp logs $i"
+  printf '%s {\n\t%simport erp %s\n}\n' "$address" "${TLS_LINE:+$TLS_LINE$'\n\t'}" "$i" > "$ROOT/gateway/$i.caddy"
+  chmod 644 "$ROOT/gateway/$i.caddy"
+  gateway
+  safe "$i"
+  say "https://$address is ready. Write down the password above; it is shown only now."
+}
+
+update() {
+  local i=${1:-} version=${2:-} d before
+  name_ok "$i"; d="$ROOT/$i"; [ -n "$version" ] || stop "Which version?"
+  before=$(setting "$i" ERP_IMAGE instance.env); say "$i now runs $before"
+  ERP_IMAGE="$IMAGES:$version" BACKUP_IMAGE="$IMAGES-database:$version" dc "$i" pull -q app backup 2>/dev/null || docker image inspect "$IMAGES:$version" >/dev/null || stop "This version was not found."
+  dc "$i" exec -T backup test -s /state/base.json || stop "The first full copy is not made yet (erp check $i). Nothing was changed."
+  dc "$i" stop app
+  sum_up "$i" "$d/before.json"
+  dc "$i" exec -T backup erp-backup point >/dev/null || stop "No recovery point could be made. The ERP is stopped; start it with: erp start $i"
+  dc "$i" exec -T db pg_dump -U postgres -Fc erp > "$d/before-update.dump"
+  chmod 600 "$d/before-update.dump"
+  cp "$d/instance.env" "$d/instance.env.before"
+  put "$i" instance.env ERP_IMAGE "$IMAGES:$version"
+  put "$i" instance.env BACKUP_IMAGE "$IMAGES-database:$version"
+  say "Backup made. Upgrading."
+  if as_owner "$i" python -m alembic upgrade head && dc "$i" up -d --wait db backup && sum_up "$i" "$d/after.json" \
+     && python3 "$HERE/backup/backup.py" compare "$d/before.json" "$d/after.json" \
+     && dc "$i" run --rm --no-deps -T app python -m app.seed && dc "$i" up -d && healthy "$i"; then
+    say "$i runs version $version. All figures from before are unchanged."
+  else
+    say "Something differs or did not start. Going back."
+    back "$i"; stop "The update was undone. $i runs $before again, with its data from before the update."
+  fi
+}
+
+back() {
+  local i=${1:-} d; name_ok "$i"; d="$ROOT/$i"
+  [ -f "$d/before-update.dump" ] && [ -f "$d/instance.env.before" ] || stop "There is no update to undo."
+  dc "$i" stop app backup
+  cp "$d/instance.env.before" "$d/instance.env"
+  dc "$i" up -d --wait db
+  dc "$i" exec -T db psql -qU postgres -v ON_ERROR_STOP=1 -c "ALTER DATABASE erp RENAME TO erp_failed_$(date +%s)" -c "CREATE DATABASE erp OWNER erp_owner" \
+    -c "REVOKE ALL ON DATABASE erp FROM PUBLIC" -c "GRANT CONNECT ON DATABASE erp TO erp_app, erp_backup"
+  dc "$i" exec -T db pg_restore -U postgres -d erp --exit-on-error < "$d/before-update.dump"
+  dc "$i" up -d; healthy "$i" || stop "The version before did not start either. The database after the update is kept beside it."
+  mv "$d/instance.env.before" "$d/instance.env.undone"
+}
+
+# The database copy holds no secret of the server. Without this file nobody could use their second step after a total loss.
+safe() {
+  local i=${1:-} out; name_ok "$i"; out="$ROOT/$i-settings-$(date +%Y%m%d).age"
+  tar -C "$ROOT" -cz "$i/instance.env" "$i/settings.env" "$i/backup.env" "$i/secrets" | age -r "$(setting "$i" AGE_RECIPIENT backup.env)" > "$out"
+  say "Copy $out to the place of the opening key. Only that key opens it."
+}
+
+restore() {
+  local i=${1:-} key=${2:-} at=${3:-latest}; name_ok "$i"
+  [ -f "$key" ] || stop "Give the file with the opening key."
+  [ -f "$ROOT/$i/instance.env" ] || stop "First unpack the locked settings file (erp safe) into $ROOT."
+  [ -z "$(docker volume ls -q -f "name=^erp-${i}_database$")" ] || stop "$i has a database here. A recovery only goes into an empty place."
+  say "Fetching the copy. Nothing on the storage is changed."
+  BACKUP_FILE="${RESTORE_SETTINGS:-$ROOT/$i/backup.env}" dc "$i" run --rm --no-deps -T --user root --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER \
+    --entrypoint bash -v "$(readlink -f "$key"):/key:ro" \
+    -v "erp-${i}_database:/restore/data" -v "erp-${i}_files:/restore/files" \
+    backup \
+    -c 'mkdir -p /spool/restore && erp-backup fetch --identity /key --point "$0" && chown -R postgres:postgres /restore/data /spool && chown -R 10001 /restore/files' "$at"
+  dc "$i" up -d --wait db
+  for _ in $(seq 600); do
+    [ "$(dc "$i" exec -T db psql -XAtqU postgres -d erp -c 'SELECT pg_is_in_recovery()')" = f ] && break; sleep 1
+  done
+  dc "$i" exec -T db rm -rf /spool/restore
+  dc "$i" up -d
+  healthy "$i" || stop "The ERP did not start: erp logs $i"
+  dc "$i" exec -T backup erp-backup missing-files || stop "Files are missing, see above."
+  say "$i is back. Compare the last bills with paper before anybody works."
+}
+
+status() { docker ps --filter "name=erp-" --format 'table {{.Names}}\t{{.Status}}\t{{.Image}}'; df -h / | tail -1; }
+check() { name_ok "${1:-}"; dc "$1" exec -T backup sh -c 'for f in point base tested month; do printf "%-7s" $f; cat /state/$f.json 2>/dev/null || printf "none yet"; echo; done'; }
+
+command=${1:-}; [ $# -gt 0 ] && shift
+case "$command" in
+  prepare|gateway|new|update|back|safe|restore|status|check) "$command" "$@" ;;
+  start) name_ok "${1:-}"; dc "$1" up -d ;;
+  logs) name_ok "${1:-}"; dc "$1" logs --tail 200 "${2:-app}" ;;
+  reset-admin) name_ok "${1:-}"; dc "$1" exec -T app python -m app.auth.reset_admin "${2:-}" ;;
+  *) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+esac

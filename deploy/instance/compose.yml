@@ -1,0 +1,121 @@
+# One instance of the ERP: its own program, database, files, secrets and backup. Used by deploy/erp, once for each instance:
+#   docker compose -p erp-<name> --env-file /srv/erp/<name>/instance.env -f compose.yml …
+# Nothing here is reachable from the internet; only the gateway is (deploy/gateway).
+services:
+  db:
+    image: ${BACKUP_IMAGE:?PostgreSQL with the backup program}
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD_FILE: /run/secrets/db_admin
+      POSTGRES_DB: erp
+      POSTGRES_INITDB_ARGS: "--data-checksums --encoding=UTF8 --locale=C.UTF-8 --auth-host=scram-sha-256"
+    secrets: [db_admin, db_owner, db_app, db_backup]
+    command:
+      - postgres
+      - -cshared_buffers=384MB
+      - -ceffective_cache_size=900MB
+      - -cwork_mem=12MB
+      - -cmaintenance_work_mem=96MB
+      - -cmax_connections=60
+      - -crandom_page_cost=1.1
+      - -cwal_level=replica
+      - -cmax_wal_senders=4
+      - -carchive_mode=on
+      - -carchive_timeout=300
+      - -carchive_command=test ! -f /spool/%f && cp %p /spool/.%f && chmod 644 /spool/.%f && mv /spool/.%f /spool/%f
+      - -clog_min_duration_statement=2000
+      - -ctimezone=UTC
+    volumes:
+      - database:/var/lib/postgresql/data
+      - spool:/spool
+      - ./roles.sh:/docker-entrypoint-initdb.d/10-roles.sh:ro
+    networks: [inside]
+    shm_size: 128m
+    mem_limit: ${DB_MEMORY:-1536m}
+    cpuset: ${CPUSET:-}
+    cpu_shares: 1024
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d erp"]      # not the hidden start while the database is made
+      interval: 5s
+      timeout: 4s
+      retries: 24
+      start_period: 300s
+    stop_grace_period: 60s
+
+  app:
+    image: ${ERP_IMAGE:?the approved version}
+    restart: unless-stopped
+    env_file: ["${SECRETS_FILE:?settings and secrets of this instance}"]
+    environment:
+      GATEWAY_ADDRESS: ${GATEWAY_ADDRESS:-172.30.0.2}
+    depends_on:
+      db: {condition: service_healthy}
+    volumes:
+      - files:/files
+    tmpfs: ["/tmp:size=256m"]
+    read_only: true
+    networks:
+      inside: {}
+      gateway: {aliases: ["${INSTANCE:?}-app"]}
+    mem_limit: ${APP_MEMORY:-1536m}
+    cpuset: ${CPUSET:-}
+    cpu_shares: 1024
+    pids_limit: 400
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    stop_grace_period: 30s
+    logging: &logs
+      driver: json-file
+      options: {max-size: 20m, max-file: "5"}
+
+  backup:
+    image: ${BACKUP_IMAGE}
+    user: postgres
+    entrypoint: [erp-backup]
+    command: [run]
+    restart: unless-stopped
+    env_file: ["${BACKUP_FILE:?where the copies go}"]
+    environment:
+      INSTANCE: ${INSTANCE}
+      NIGHT_HOUR: ${NIGHT_HOUR:-2}
+      PGHOST: db
+      PGUSER: erp_backup
+      PGDATABASE: erp
+      PGPASSFILE: /run/secrets/backup_pgpass
+    secrets: [backup_pgpass]
+    depends_on:
+      db: {condition: service_healthy}
+    volumes:
+      - spool:/spool
+      - files:/files:ro
+      - state:/state
+      - work:/work
+    networks: [inside, out]
+    shm_size: 64m
+    mem_limit: ${BACKUP_MEMORY:-256m}
+    cpuset: ${CPUSET:-}
+    cpu_shares: 128                      # the counter comes first
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    logging: *logs
+
+volumes:
+  database:
+  files:
+  spool:
+  state:
+  work:
+
+networks:
+  inside: {internal: true}
+  out:
+  gateway: {external: true, name: erp-gateway}
+
+secrets:
+  db_admin: {file: "${SECRETS_DIR:?}/db_admin"}
+  db_owner: {file: "${SECRETS_DIR}/db_owner"}
+  db_app: {file: "${SECRETS_DIR}/db_app"}
+  db_backup: {file: "${SECRETS_DIR}/db_backup"}
+  backup_pgpass: {file: "${SECRETS_DIR}/backup_pgpass"}

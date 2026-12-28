@@ -39,6 +39,8 @@ class Settings(BaseSettings):
     storage_dir: str = "storage"
     max_upload_mb: int = 5
 
+    screens_dir: str = ""                  # the built screens, on a server only (app/core/screens.py)
+
     # Which instance this is (docs/ARCHITECTURE.md). Written into the database once, by the setup, and compared with it
     # at every start: the ERP does not start on the database of another instance.
     instance_letter: str = ""              # empty: Main. Another instance has B, C or D in front of its numbers

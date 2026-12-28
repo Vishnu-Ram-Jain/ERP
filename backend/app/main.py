@@ -5,7 +5,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.auth.router import router as auth_router
-from app.core import start_check
+from app.core import screens, start_check
 from app.core.config import settings
 from app.core.database import AsyncSessionLocal
 from sqlalchemy.exc import DBAPIError, IntegrityError
@@ -153,3 +153,4 @@ app.include_router(cash_transfers_router, prefix=settings.api_prefix)
 app.include_router(cash_book_router, prefix=settings.api_prefix)
 app.include_router(dashboard_router, prefix=settings.api_prefix)
 app.include_router(analytics_router, prefix=settings.api_prefix)
+screens.mount(app, settings.screens_dir)          # last: it answers whatever is left
