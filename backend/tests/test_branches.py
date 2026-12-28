@@ -16,7 +16,7 @@ from app.modules.gst.models import GstRegistration
 from app.modules.instance.models import NumberSeries
 from app.modules.metal_stock.models import ShopMetalStock
 from app.modules.metal_stock import service as metal_stock
-from tests._branches import at, db, first_id, login, two  # noqa: F401
+from tests._branches import at, db, first_id, login, two, two_clean  # noqa: F401
 from tests._required import employee_required
 
 pytestmark = pytest.mark.asyncio
@@ -260,7 +260,8 @@ async def _nobody(_session) -> list:
     return []
 
 
-async def test_pause_close_and_open_again(client, h, two, monkeypatch):  # noqa: F811
+async def test_pause_close_and_open_again(client, h, two_clean, monkeypatch):  # noqa: F811
+    two = two_clean
     path = f"/api/branches/{two.two}/status"
 
     async def change(status, headers=h):

@@ -32,6 +32,7 @@ SHARED_LISTS = re.compile(r"/api/(health|auth|rbac|branches|employees|customers|
                           r"lots|find|report)|whatsapp/(status|settings|webhook)|tag-print/(config|layout|physical|print-preview|"
                           r"requests/))")
 # Reports, dashboard and Business Trends: checkpoint 7.
+ONE_DRAWER = {"/api/cash-book", "/api/cash-book/now"}                                         # a drawer belongs to one branch
 LATER = re.compile(r"/api/(reports|dashboard|analytics)")
 
 
@@ -76,6 +77,9 @@ async def _lists(client, h) -> dict:
         if r.path == "/api/stock-transfers/check":
             continue                          # Admin's comparison of all branches; it has the time of the check and only what is wrong
         answer = await client.get(r.path, headers=h, params=params)
+        if r.path in ONE_DRAWER and h["X-Branch"] == "all":
+            assert answer.status_code == 422 and "Choose one branch" in answer.text
+            continue
         assert answer.status_code == 200, (r.path, answer.text)
         out[r.path] = answer.text
     return out

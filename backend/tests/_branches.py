@@ -2,6 +2,7 @@
 other tests see an instance with one branch."""
 import datetime as dt
 import uuid
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
 import pytest_asyncio
@@ -58,21 +59,20 @@ async def _state(branch_id: int, **values) -> None:
     await db(lambda s: s.execute(update(Branch).where(Branch.id == branch_id).values(**values)))
 
 
-@pytest_asyncio.fixture
-async def two():
-    """``two.one`` and ``two.two``: the ids of two open branches."""
+@asynccontextmanager
+async def _with_one_more(number: str, name: str):
     one = await first_id()
 
     async def make(s):
-        b = await s.scalar(select(Branch).where(Branch.number_code == "02"))
+        b = await s.scalar(select(Branch).where(Branch.number_code == number))
         if b is None:
-            b = Branch(code="02", name="Second", number_code="02", sort_order=2)
+            b = Branch(code=number, name=name, number_code=number, sort_order=int(number))
             s.add(b)
             await s.flush()
             await metal_stock.stock(s, b.id)
         return b.id
     second = await db(make, one)
-    live = dict(is_deleted=False, is_active=True, closed_on=None, opened_on=dt.date(2026, 4, 1), name="Second", address_line1="",
+    live = dict(is_deleted=False, is_active=True, closed_on=None, opened_on=dt.date(2026, 4, 1), name=name, address_line1="",
                 address_line2="", city="", pincode="", phone="", state="", state_code="")
     await _state(second, **live)
     try:
@@ -80,3 +80,17 @@ async def two():
     finally:
         await _state(second, **{**live, "is_deleted": True, "is_active": False})
         await _state(one, is_active=True, closed_on=None)
+
+
+@pytest_asyncio.fixture
+async def two():
+    """``two.one`` and ``two.two``: the ids of two open branches."""
+    async with _with_one_more("02", "Second") as x:
+        yield x
+
+
+@pytest_asyncio.fixture
+async def two_clean():
+    """The same with a branch in which no other test left goods, orders or money: only such a one can be closed."""
+    async with _with_one_more("90", "Clean") as x:
+        yield x

@@ -1,6 +1,6 @@
 """Whose record an API address opens. ``auth.deps.get_current_user`` calls ``check`` for every address with an id in it.
 
-* A record of two branches (a Stock Transfer) belongs to both: ``branch`` then selects two rows, and each step checks its side.
+* A record of two branches (a Stock Transfer, a Cash Transfer) belongs to both: ``branch`` then selects two rows, and each step checks its side.
 * A record of a branch that is not the person's: the same answer as for an id that does not exist.
 * Reading a record of another branch of the person: allowed (a print opens in a tab of its own).
 * Changing it: only while working in its branch, so the numbers, money and goods it causes are booked there.
@@ -19,6 +19,7 @@ from app.core.config import settings
 from app.core.exceptions import ConflictError, NotFoundError
 from app.modules.branches import service
 from app.modules.branches.models import Branch
+from app.modules.cash_book.models import CashBookEntry, CashCount, CashTransfer
 from app.modules.dealer_transactions.models import DealerTransaction
 from app.modules.expenses.models import Expense
 from app.modules.gst.document_models import GstDocument
@@ -58,9 +59,10 @@ def _message(value: str) -> Select:
     return select(Sale.branch_id).join(WhatsAppMessage, WhatsAppMessage.sale_id == Sale.id).where(WhatsAppMessage.id == int(value))
 
 
-def _transfer(value: str) -> Select:
-    return select(Branch.id).join(StockTransfer, or_(Branch.id == StockTransfer.from_branch_id, Branch.id == StockTransfer.to_branch_id)).where(
-        StockTransfer.id == int(value)).order_by(Branch.id)
+def _transfer(model) -> Callable[[str], Select]:
+    """A transfer is a record of both of its branches."""
+    return lambda value: select(Branch.id).join(model, or_(Branch.id == model.from_branch_id, Branch.id == model.to_branch_id)).where(
+        model.id == int(value)).order_by(Branch.id)
 
 
 BILL = "Bill not found"
@@ -83,7 +85,10 @@ RECORDS = (
     Record("/orders/{order_id}", _of(ProductOrder), "Order not found"),
     Record("/schemes/payments/{payment_id}", _of(SchemePayment), "Payment not found."),
     Record("/schemes/gifts/{gift_id}", _of(SchemeGiftIssue), "Gift issue not found."),
-    Record("/stock-transfers/{transfer_id}", _transfer, "Transfer not found"),
+    Record("/stock-transfers/{transfer_id}", _transfer(StockTransfer), "Transfer not found"),
+    Record("/cash-transfers/{transfer_id}", _transfer(CashTransfer), "Transfer not found"),
+    Record("/cash-book/entries/{entry_id}", _of(CashBookEntry), "Entry not found"),
+    Record("/cash-book/counts/{count_id}", _of(CashCount), "Count not found"),
     Record("/gst/documents/{document_id}", _of(GstDocument), "Document not found", open_to="gst:read"),
 )
 

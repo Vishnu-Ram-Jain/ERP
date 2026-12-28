@@ -214,14 +214,14 @@ async def close(s: Step) -> None:
         s.t.status = COMING_BACK if called else IN_TRANSIT
 
 
-async def _other_branch(session: AsyncSession, branch_id: int, here: int, *, receives: bool) -> Branch:
+async def other_branch(session: AsyncSession, branch_id: int, here: int, *, receives: bool) -> Branch:
     b = await session.get(Branch, branch_id)
     if b is None or b.is_deleted or branches.status(b) in (branches.PREPARED, branches.CLOSED):
         raise ValidationError("Choose a branch that is open.")
     if b.id == here:
         raise ValidationError("Choose another branch, not the one you are working in.")
     if receives and branches.status(b) == branches.PAUSED:
-        raise ConflictError(f"{b.name} is paused: it takes no new goods. Nothing was saved.")
+        raise ConflictError(f"{b.name} is paused: it takes nothing new. Nothing was saved.")
     return b
 
 
@@ -256,14 +256,14 @@ async def _create(session: AsyncSession, body, user, key: str | None, what: str,
 
 async def request(session: AsyncSession, body: RequestIn, user, *, key: str | None) -> tuple[int, bool]:
     async def make(here: int) -> T:
-        b = await _other_branch(session, body.from_branch_id, here, receives=False)
+        b = await other_branch(session, body.from_branch_id, here, receives=False)
         return T(from_branch_id=b.id, to_branch_id=here, status=REQUESTED, request_note=body.note, lines=[])
     return await _create(session, body, user, key, "request", make)
 
 
 async def create(session: AsyncSession, body: DraftIn, user, *, key: str | None) -> tuple[int, bool]:
     async def make(here: int) -> T:
-        b = await _other_branch(session, body.to_branch_id, here, receives=True)
+        b = await other_branch(session, body.to_branch_id, here, receives=True)
         return T(from_branch_id=here, to_branch_id=b.id, status=DRAFT, remark=body.remark, carried_by=body.carried_by,
                  vehicle_no=body.vehicle_no, lines=await _draft_lines(session, body, here, 1))
     return await _create(session, body, user, key, "create", make)
@@ -285,7 +285,7 @@ async def update_draft(session: AsyncSession, transfer_id: int, body, user) -> i
         _at(s, s.t.from_branch_id, "sending")
         if s.t.status == REQUESTED and body.to_branch_id != s.t.to_branch_id:
             raise ValidationError("A request is answered by sending to the branch that asked.")
-        s.t.to_branch_id = (await _other_branch(session, body.to_branch_id, s.here, receives=True)).id
+        s.t.to_branch_id = (await other_branch(session, body.to_branch_id, s.here, receives=True)).id
         for ln in s.t.active_lines:
             ln.status = CANCELLED
         await session.flush()
@@ -311,7 +311,7 @@ async def dispatch(session: AsyncSession, transfer_id: int, body, user, *, key: 
     async def work(s: Step) -> None:
         t, day = s.t, business_today()
         _at(s, t.from_branch_id, "sending")
-        await _other_branch(session, t.to_branch_id, s.here, receives=True)
+        await other_branch(session, t.to_branch_id, s.here, receives=True)
         await lock_row(session, Branch, s.here, "code")
         rate = await today_rate(session, day)
         lines = t.active_lines

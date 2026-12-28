@@ -33,7 +33,8 @@ from app.rbac.models import User
 router = APIRouter(prefix="/stock-transfers", tags=["stock-transfers"])
 
 SETTLE_CODE, DISPATCH_CODE, REQUEST_CODE = "stock_transfer:settle", "stock_transfer:dispatch", "stock_transfer:request"
-READ = require_permission("stock_transfer:read")
+READ_CODE, CASH_CODE = "stock_transfer:read", "cash_transfer:read"
+READ = require_permission(READ_CODE)
 REQUEST = require_permission(REQUEST_CODE)
 DISPATCH = require_permission(DISPATCH_CODE)
 CANCEL = require_permission(REQUEST_CODE, DISPATCH_CODE)
@@ -60,8 +61,8 @@ async def list_transfers(tab: Literal["to_send", "on_the_way", "to_receive", "di
 
 
 @router.get("/waiting", response_model=Waiting)
-async def waiting(session: AsyncSession = Depends(get_session), _: User = Depends(READ)):
-    return await views.waiting(session)
+async def waiting(session: AsyncSession = Depends(get_session), user: User = Depends(require_permission(READ_CODE, CASH_CODE))):
+    return await views.waiting(session, goods=_may(user, READ_CODE), cash=_may(user, CASH_CODE))
 
 
 @router.get("/check", response_model=CheckOut)

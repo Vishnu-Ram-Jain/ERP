@@ -18,6 +18,9 @@ from app.core.exceptions import ConflictError, NotFoundError, PermissionDeniedEr
 from app.modules.branches import service
 from app.modules.branches.models import Branch, EmployeeBranch
 from app.modules.branches.schemas import BranchDetail, BranchEmployee, BranchIn, BranchList, LoginWithoutBranch
+from app.modules.cash_book import balance as cash
+from app.modules.cash_book.models import COMPLETED as CASH_COMPLETED
+from app.modules.cash_book.models import CashTransfer
 from app.modules.employees.models import Employee
 from app.modules.gst import service as gst
 from app.modules.inventory.models import Product, TagNumberCounter
@@ -152,6 +155,13 @@ async def blockers(session: AsyncSession, b: Branch) -> list[str]:
         (StockTransfer.from_branch_id == b.id) | (StockTransfer.to_branch_id == b.id)))).scalar()
     if transfers:
         out.append(f"{transfers} open stock transfer(s)")
+    money_sent = (await session.execute(select(func.count()).select_from(CashTransfer).where(
+        CashTransfer.status != CASH_COMPLETED, (CashTransfer.from_branch_id == b.id) | (CashTransfer.to_branch_id == b.id)))).scalar()
+    if money_sent:
+        out.append(f"{money_sent} cash transfer(s) on the way")
+    drawer = await cash.drawer(session, b.id, business_today())
+    if drawer is not None and (left := drawer.at_end_of(business_today())):
+        out.append(f"₹{left:,.2f} in the Cash Book")
     return out
 
 

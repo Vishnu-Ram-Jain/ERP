@@ -209,6 +209,7 @@ class Waiting(BaseModel):
     on_the_way: int = 0
     differences: int = 0
     late: int = 0
+    cash_to_receive: int = 0
     branches: list[BranchName] = []
 
 

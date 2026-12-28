@@ -13,6 +13,7 @@ from app.core.exceptions import ConflictError
 from app.modules.branches import service as branches
 from app.modules.branches.models import Branch
 from app.modules.branches.schemas import BranchName
+from app.modules.cash_book import transfers as cash_transfers
 from app.modules.dealers.ledger import DealerLedgerEntry
 from app.modules.inventory import models as inv
 from app.modules.inventory.models import Product
@@ -86,7 +87,8 @@ def _late(today: dt.date, transfer_date: dt.date | None, alert_days: int, status
     return days, days is not None and days >= alert_days
 
 
-async def waiting(session: AsyncSession) -> Waiting:
+async def waiting(session: AsyncSession, *, goods: bool, cash: bool) -> Waiting:
+    """``goods``, ``cash``: what the person may see."""
     here = await branches.seen(session)
     row = (await session.execute(select(*(func.count(case((_tab(tab, here), T.id))) for tab in (TO_SEND, TO_RECEIVE, THE_WAY, DIFFERENCES)))
                                  .select_from(T).where(service.of_branches(here), T.status.not_in((COMPLETED, CANCELLED))))).one()
@@ -95,7 +97,8 @@ async def waiting(session: AsyncSession) -> Waiting:
         select(T.transfer_date, Branch.transit_alert_days, T.status).join(Branch, Branch.id == T.from_branch_id)
         .where(service.of_branches(here), T.status.in_(ON_THE_WAY)))).all())
     every = (await session.execute(select(Branch).where(Branch.is_deleted.is_(False)).order_by(Branch.sort_order, Branch.number_code))).scalars()
-    return Waiting(to_send=row[0], to_receive=row[1], on_the_way=row[2], differences=row[3], late=late,
+    counts = dict(to_send=row[0], to_receive=row[1], on_the_way=row[2], differences=row[3], late=late) if goods else {}
+    return Waiting(**counts, cash_to_receive=await cash_transfers.to_receive(session) if cash else 0,
                    branches=[BranchName(id=b.id, name=b.name, status=branches.status(b)) for b in every])
 
 

@@ -246,7 +246,7 @@ async def profit_loss(date_from: dt.date, date_to: dt.date, session: AsyncSessio
 
 @router.get("/day-book", response_model=DayBook)
 async def day_book(date_from: dt.date, date_to: dt.date,
-                   source: str | None = Query(None, pattern="^(sale|dealer_transaction|purchase|expense|order|order_cost|scheme)$"),
+                   source: str | None = Query(None, pattern="^(sale|dealer_transaction|purchase|expense|order|order_cost|scheme|gst|cash_transfer)$"),
                    mode: str | None = Query(None, max_length=30), direction: str | None = Query(None, pattern="^(in|out)$"),
                    search: str | None = Query(None, max_length=100), page: int = Query(1, ge=1),
                    page_size: int = Query(50, ge=1, le=MAX_PAGE_SIZE), sort: SortParams = Depends(), session: AsyncSession = Depends(get_session),
