@@ -199,4 +199,26 @@ delivery here (`orders/places.py`). *Inventory List → Other branches* (`stock:
 a piece by tag or item and shows branch, weight, purity and whether it is free, never its cost (`inventory/elsewhere.py`). A bill of
 another branch is refused for changes by `branches/guard.py`; the few allowed operations are named there (`everyone`, `anywhere`, `also`).
 
-Reports, dashboard and Business Trends by branch follow at checkpoint 7.
+## 8. Reports, dashboard and Business Trends
+
+Every figure uses `branches.seen` and the rule of §7. *All branches* needs `report:all_branches`. No calculation changed, and with one
+branch every report looks as before. `test_branch_reports.py` proves for each report that the branches add up to All branches.
+
+| Belongs to | Figures |
+|---|---|
+| The bill's branch | sales, discounts, GST, cost, profit, exchange, amounts due, ageing, employee sales |
+| The branch that took or paid the money | Day Book, payments by mode, expenses, scheme receipts and refunds |
+| The branch that holds or made the goods | stock, ageing, silver, purchases, returns, batches; goods lost on the way: the sender |
+| The branch that enrolled the chit | active, pending and matured chits, liability. A closure's bonus: the branch that closed it |
+| The whole shop, never divided | dealer balance and Dealer Outstanding, customer credit and net balance, interest and late fee of GSTR-3B (only in *All branches*; one branch says so on the Profit & Loss) |
+
+- GST that became a cost follows its expense, gift, transfer or bill, else the supplier's document (`gst_costs._cost_branch`).
+- The dealer ledger adds *Entries by branch*: parts of the one balance, not something to pay.
+- A document of a branch that is not the person's is named, not linked.
+- With several branches the title says the branch or *All branches*, on screen, in print, in the PDF and in Excel (`reportTitle`).
+- Business Trends keeps its figures per set of branches; a customer is new only on the first bill at any branch.
+- *Reports → For other branches* (`reports/across.py`): money and silver a branch **collected** or **paid** for another one, with totals
+  for each pair. Nothing is posted between branches; a Cash Transfer settles it.
+- *Stock Transfer → Check branches* (`stock_transfer:settle`): pieces, weight and cost of all branches, on the way and written off against
+  the shop, each purchase against its goods, and the money of every payment mode. The dashboard runs it once a day for the same people and
+  shows only a difference. It also warns when a drawer is below zero.

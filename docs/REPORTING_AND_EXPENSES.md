@@ -164,6 +164,8 @@ the day of the write-off, as their own line after Gifts given; a loss taken back
 value in the ERP and is lost in grams only. GST of lost goods that cannot be claimed is part of the line. The line is shown only
 when there is such a loss.
 
+**By branch:** which branch each figure belongs to, and the report *For other branches*, are in [INSTANCES_AND_BRANCHES](INSTANCES_AND_BRANCHES.md) §8.
+
 ## 6. Limitations and open points
 
 - **Repair bills** (ERP-DEV-095): the Amount Charged excluding GST is revenue with no cost of goods; the Sales report bill
