@@ -56,6 +56,8 @@ export interface Waiting {
 
 export interface CheckResult {
   checked_at: string; lines: number; transfers: number;
+  goods: { place: string; pieces: number; gross_wt: string }[];
+  money: { mode: string; branches: string; shop: string }[];
   problems: { check: string; problem: string; purchase_ref: string; transfer_no: string }[];
 }
 

@@ -62,6 +62,7 @@ export interface ShopMetalSummary {
   dealer_received: string;
   dealer_paid: string;
   adjustments: string;
+  transfers: string;
 }
 
 /** Money of one payment mode in the period (owner 2026-12-17, item 3). */

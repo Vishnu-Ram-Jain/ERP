@@ -178,3 +178,6 @@ export function steps<E extends Happened>(events: E[]): { first: E; rows: E[]; p
 /** "3 pieces, 30.000 g"; what is not there is not said. */
 export const goodsText = (pieces: number, weight: string) =>
   [pieces ? `${pieces} ${pieces === 1 ? "piece" : "pieces"}` : "", Number(weight) ? `${g3(weight)} g` : ""].filter(Boolean).join(", ") || "Nothing yet";
+
+/** The comparison of all branches was clean today (kept on this computer): it is not repeated before tomorrow. */
+export const checkedToday = (saved: string | null, now = new Date()): boolean => saved === now.toDateString();

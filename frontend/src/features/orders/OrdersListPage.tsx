@@ -8,6 +8,8 @@ import { GoldButton } from "@/components/GoldButton";
 import { RowActions } from "@/components/RowActions";
 import { SummaryStrip } from "@/components/SummaryStrip";
 import { useHere, useSeveralBranches } from "@/components/BranchSelect";
+import { useShopBranding } from "@/components/receiptBranding";
+import { reportTitle } from "@/features/reports/reportRules";
 import { useAuth } from "@/core/auth";
 import { dateRangeError } from "@/core/listFilters";
 import { activeFilterCount, DEFAULT_PAGE_SIZE, PAGE_SIZES, useListState } from "@/core/listState";
@@ -74,6 +76,10 @@ export function OrdersListPage() {
   const { data, isFetching } = useOrders(listQuery);
   const several = useSeveralBranches();
   const fromOthers = list.filters.from_others === "true";
+  // Under Reports the orders can be of all branches together: the title says whose they are, as in every report.
+  const chosen = useShopBranding().shop?.scope;
+  const scope = window.location.pathname.startsWith("/reports") ? chosen : undefined;
+  const title = reportTitle(list.filters.order_type === "repair" ? "Product Orders — Repairs" : "Product Orders", scope);
   const [draft, setDraft] = useState(list.filters);
   useEffect(() => { setDraft(list.filters); }, [list.filters]);
   const set = <K extends keyof OrderFilters>(k: K, v: OrderFilters[K]) => setDraft((f) => ({ ...f, [k]: v }));
@@ -105,15 +111,15 @@ export function OrdersListPage() {
     <div>
       <div style={{ marginBottom: 12 }}>
         <Typography.Text type="secondary">{window.location.pathname.startsWith("/reports") ? "Reports / Product Orders" : "Sales / Product Orders"}</Typography.Text>
-        <Typography.Title level={4} style={{ margin: "4px 0 0" }}>{list.filters.order_type === "repair" ? "Product Orders — Repairs" : "Product Orders"}</Typography.Title>
+        <Typography.Title level={4} style={{ margin: "4px 0 0" }}>{title}</Typography.Title>
       </div>
       <DataTable<OrderRow>
         rowKey="id" columns={columns} data={data?.items ?? []} loading={isFetching} total={data?.total ?? 0}
         query={query} onQueryChange={setQuery} search={list.search} onSearchChange={list.setSearch}
-        searchPlaceholder="Search Order ID, customer, mobile, item…" exportName="product-orders" pageSizes={PAGE_SIZES}
+        searchPlaceholder="Search Order ID, customer, mobile, item…" exportName={scope ? title : "product-orders"} pageSizes={PAGE_SIZES}
         hiddenColumns={list.hidden} onHiddenColumnsChange={list.setHidden}
         excel={{
-          module: "Product Orders",
+          module: scope ? `Product Orders ${scope}` : "Product Orders",
           fetchAll: async (onProgress) => {
             const { fetchAllRows } = await import("@/core/listExport");
             return fetchAllRows((page, pageSize) => fetchOrdersPage({ ...listQuery, page, pageSize }), (r) => r.id, { onProgress });

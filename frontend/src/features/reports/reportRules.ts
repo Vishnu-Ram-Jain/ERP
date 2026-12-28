@@ -59,3 +59,13 @@ export function barPct(value: string | number, max: number): number {
 export function seriesMax(values: (string | number)[]): number {
   return values.reduce<number>((m, v) => Math.max(m, Math.abs(Number(v)) || 0), 0);
 }
+
+/** With several branches the title of a report says whose figures it has: on screen, in print, in the PDF and in Excel. */
+export function reportTitle(title: string, scope: string | undefined): string {
+  return scope ? `${title} · ${scope}` : title;
+}
+
+/** The first line of an Excel file says the same; with one branch the file is as before. */
+export function excelHeading(title: string, subtitle: string, scope: string | undefined, heading?: string[]): string[] | undefined {
+  return scope ? [[reportTitle(title, scope), subtitle].filter(Boolean).join(", "), ...(heading ?? [])] : heading;
+}

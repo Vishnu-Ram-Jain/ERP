@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  actionsFor, arrival, arrivedBody, draftTotals, goodsText, lineBody, lineOf, lineProblem, scanned, steps, type DraftLine, type OnTheWay,
+  actionsFor, arrival, arrivedBody, checkedToday, draftTotals, goodsText, lineBody, lineOf, lineProblem, scanned, steps, type DraftLine, type OnTheWay,
 } from "../src/features/transfers/transferRules.ts";
 
 const goods = { kind: "untagged" as const, tag_number: "", purchase_item_id: 7, old_silver_item_id: null, order_id: null, item_name: "Anklet (line 1)",
@@ -96,4 +96,11 @@ test("the lines of one save are one step of the history", () => {
 
 test("goods without a weight are said without grams", () => {
   assert.deepEqual([goodsText(1, "10"), goodsText(3, "0"), goodsText(0, "5.5"), goodsText(0, "0")], ["1 piece, 10.000 g", "3 pieces", "5.500 g", "Nothing yet"]);
+});
+
+test("a clean comparison of the branches is not repeated on the same day", () => {
+  const now = new Date(2026, 11, 28, 9);
+  assert.equal(checkedToday(null, now), false);
+  assert.equal(checkedToday(new Date(2026, 11, 27, 23).toDateString(), now), false);
+  assert.equal(checkedToday(new Date(2026, 11, 28, 1).toDateString(), now), true);
 });

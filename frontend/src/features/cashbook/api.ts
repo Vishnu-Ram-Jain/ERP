@@ -48,6 +48,13 @@ export function useCashBook(range: { date_from: string; date_to: string }, ok: b
     queryFn: async () => (await api.get<CashBook>("/cash-book", { params: range })).data });
 }
 
+/** The drawers of the branches shown that are below zero. */
+export function useCashBelowZero() {
+  const { can } = useAuth();
+  return useQuery({ queryKey: [...BOOK, "below-zero"], enabled: can("cash_book:read"), staleTime: 0,
+    queryFn: async () => (await api.get<{ branch: string; cash: string }[]>("/cash-book/below-zero")).data });
+}
+
 /** The drawer now. All branches together have no drawer of their own. */
 export function useCashNow() {
   const { can } = useAuth();

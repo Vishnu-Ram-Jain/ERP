@@ -93,6 +93,7 @@ const DealerLedgerAccountPage = page(() => import("@/features/reports/DealerLedg
 const ExpenseReportPage = page(() => import("@/features/reports/ReportsPages"), "ExpenseReportPage");
 const ProfitLossPage = page(() => import("@/features/reports/ReportsPages"), "ProfitLossPage");
 const DayBookPage = page(() => import("@/features/reports/ReportsPhase2Pages"), "DayBookPage");
+const AcrossBranchesPage = page(() => import("@/features/reports/ReportsPhase2Pages"), "AcrossBranchesPage");
 const CustomerOutstandingPage = page(() => import("@/features/reports/ReportsPhase2Pages"), "CustomerOutstandingPage");
 const DealerOutstandingPage = page(() => import("@/features/reports/ReportsPhase2Pages"), "DealerOutstandingPage");
 const StockReportPage = page(() => import("@/features/reports/ReportsPhase2Pages"), "StockReportPage");
@@ -213,6 +214,7 @@ export default function App() {
           <Route path="/cash-transfers" element={<CashTransferListPage />} />
           <Route path="/cash-transfers/:id" element={<CashTransferViewPage />} />
           <Route path="/reports/day-book" element={<DayBookPage />} />
+          <Route path="/reports/across-branches" element={<AcrossBranchesPage />} />
           <Route path="/reports/customer-outstanding" element={<CustomerOutstandingPage />} />
           <Route path="/reports/dealer-outstanding" element={<DealerOutstandingPage />} />
           <Route path="/reports/stock" element={<StockReportPage />} />

@@ -204,6 +204,7 @@ export const NAV: NavModule[] = [
           { path: "/reports/day-book", label: "Day Book", perms: ["sale:read", "dealer_transaction:read", "purchase:read", "expense:read"] },
           { path: "/cash-book", label: "Cash Book", perms: ["cash_book:read"] },
           { path: "/cash-transfers", label: "Cash Transfer", perms: ["cash_transfer:read"], branches: true, count: "cash_to_receive" },
+          { path: "/reports/across-branches", label: "For other branches", perms: ["sale:read", "order:read", "scheme:read", "dealer_transaction:read"], branches: true },
           { path: "/reports/expenses", label: "Expense Report", perms: ["expense:read"] },
         ],
       },

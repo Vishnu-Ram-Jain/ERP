@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { Alert, App, Badge, Button, Form, Input, Modal, Select, Space, Table, Tabs, Tag, Tooltip, Typography } from "antd";
+import { Alert, App, Badge, Button, Form, Input, Modal, Select, Space, Tabs, Tag, Tooltip, Typography } from "antd";
 import { PlusOutlined } from "@ant-design/icons";
 import { DataTable, type DataColumn } from "@/components/DataTable";
 import { GoldButton } from "@/components/GoldButton";
@@ -10,7 +10,8 @@ import { useAuth } from "@/core/auth";
 import { DEFAULT_PAGE_SIZE, PAGE_SIZES, useListState } from "@/core/listState";
 import { InfoTip } from "@/features/gst/points";
 import { fmtDate } from "@/features/sales/SalesListPage";
-import { fetchTransfers, useSaveTransfer, useTransferCheck, useTransfers, useWaiting, type TransferRow } from "./api";
+import { CheckBranches } from "./BranchCheck";
+import { fetchTransfers, useSaveTransfer, useTransfers, useWaiting, type TransferRow } from "./api";
 import { g3, STATUS, TABS, type Tab } from "./transferRules";
 
 /** The branches goods can go to or come from. */
@@ -53,21 +54,6 @@ function AskForGoods({ onClose }: { onClose: () => void }) {
   );
 }
 
-/** Admin: does everything sent, received and in stock add up to what was purchased? */
-function CheckStock({ onClose }: { onClose: () => void }) {
-  const { data, isFetching, error } = useTransferCheck(true);
-  return (
-    <Modal open title="Check stock of all branches" footer={<Button onClick={onClose}>Close</Button>} onCancel={onClose} width={760} loading={isFetching}>
-      {error ? <Alert type="error" showIcon message={errorMessage(error)} /> : data && (data.problems.length === 0
-        ? <Alert type="success" showIcon message="Everything adds up"
-            description={`${data.transfers} transfers and ${data.lines} purchase lines were compared.`} />
-        : <Table size="small" rowKey={(r) => `${r.check}${r.problem}${r.purchase_ref}${r.transfer_no}`} pagination={false} scroll={{ x: true, y: 400 }} dataSource={data.problems}
-            columns={[{ title: "Check", dataIndex: "check" }, { title: "Transfer", dataIndex: "transfer_no" }, { title: "Purchase", dataIndex: "purchase_ref" },
-              { title: "What is wrong", dataIndex: "problem" }]} />)}
-    </Modal>
-  );
-}
-
 /** Stock Transfer: what is to send, on the way and to receive for the branch of this tab. */
 export function TransferListPage() {
   const navigate = useNavigate();
@@ -101,7 +87,7 @@ export function TransferListPage() {
           Stock Transfer <InfoTip text="Goods stay in the stock of the sending branch, marked On the way, until the other branch has counted them. Their cost, purchase and dealer never change." />
         </Typography.Title>
         <Space wrap>
-          {can("stock_transfer:settle") && <Button onClick={() => setOpen("check")}>Check stock</Button>}
+          {can("stock_transfer:settle") && <Button onClick={() => setOpen("check")}>Check branches</Button>}
           {can("stock_transfer:request") && <Button onClick={() => setOpen("ask")}>Ask for goods</Button>}
           {can("stock_transfer:dispatch") && <GoldButton icon={<PlusOutlined />} onClick={() => navigate("/stock-transfers/new")}>New Transfer</GoldButton>}
         </Space>
@@ -121,7 +107,7 @@ export function TransferListPage() {
           },
         }} />
       {open === "ask" && <AskForGoods onClose={() => setOpen(null)} />}
-      {open === "check" && <CheckStock onClose={() => setOpen(null)} />}
+      {open === "check" && <CheckBranches onClose={() => setOpen(null)} />}
     </div>
   );
 }
