@@ -358,7 +358,7 @@ async def test_silver_received_whose_gst_is_never_claimed(client, h, clock):  # 
     """Example 11: the dealer owes 97,850 and gives 500 g with an invoice of 95,000 + 2,850. The 2,850 becomes GST not recoverable;
     the balance and the grams of Shop Metal Stock do not move again."""
     async def stands():
-        return await _balance(client, h, did), await _db(lambda s: s.scalar(select(ShopMetalStock.balance)))
+        return await _balance(client, h, did), await _db(lambda s: s.scalar(select(ShopMetalStock.balance).order_by(ShopMetalStock.branch_id).limit(1)))
     await option("metal_two_supply", "on", clock.first)
     did = await dealer_of(client, h, debit_value="97850")
     (value, *_), grams_before = await stands()

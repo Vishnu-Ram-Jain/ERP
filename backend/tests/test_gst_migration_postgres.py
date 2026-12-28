@@ -71,7 +71,7 @@ def _fill(rows_of=fill) -> None:
 
         rows_of(add)
         for table, values, expected in rows:
-            literals = ", ".join("'" + str(v).replace("'", "''") + "'" for v in values.values())    # PostgreSQL gives each its type
+            literals = ", ".join("NULL" if v is None else "'" + str(v).replace("'", "''") + "'" for v in values.values())    # PostgreSQL gives each its type
             row_id = await con.fetchval(f"INSERT INTO {table} ({', '.join(values)}) VALUES ({literals}) RETURNING id")
             assert row_id == expected, (table, row_id, expected)
     _with(NAME, work)
@@ -205,6 +205,8 @@ def test_a_phase_2_record_refuses_its_downgrade(shop, revision, before, table, s
     """From the newest revision, as the shop would be: the steps above the refusing one are undone as well."""
     alembic(shop, "upgrade", "head")
     _fill(lambda add: parents(add, revision))
+    if run(f"SELECT 1 FROM information_schema.columns WHERE table_name = '{table}' AND column_name = 'branch_id' AND is_nullable = 'NO'"):
+        run(f"ALTER TABLE {table} ALTER COLUMN branch_id SET DEFAULT 1")                      # the records are written as before the branches
     run(sql)
     records, shape = contents(), structure()
     r = alembic_run(shop, "downgrade", before)
