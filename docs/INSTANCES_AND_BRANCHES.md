@@ -177,4 +177,26 @@ sides as *Money between branches*, so a transfer that arrived adds up to zero.
 
 A branch is closed only when its drawer is at zero and no money is on the way.
 
+## 7. Work across branches
+
+One rule: **the sale stays with its bill's branch, the money with the branch that took it, the goods with the branch that holds
+them.** Every such entry records the person and the branch where it was done; the record keeps its own branch. `test_across_branches.py`
+has one test for each row.
+
+| | At another branch |
+|---|---|
+| Collect the balance of a bill | Yes. Counted in the drawer of the branch that took it; the goods are handed over at the bill's branch. Person without the bill's branch: sees date, number, branch and amount (*Balance History* of the customer, or *Pending Payments → Collect a bill of any branch*), gets the receipt of that payment, cannot open the bill |
+| Edit or cancel a bill | No. Only in the bill's branch, for Admin too |
+| Exchange, buyback | Yes. All of it belongs to the branch of the new bill; an own piece taken back joins that branch's stock, and returns to its old branch when the exchange is cancelled |
+| Order or repair: advance, cancellation with refund, delivery | Yes. The bill, the sale and the goods belong to the branch that delivers, each payment to the branch that took it; the order number stays. The piece or the item must be there (Stock Transfer first) |
+| Order or repair: edit, start, tag, reserve, release | No. At the branch that booked it |
+| Savings scheme: instalment, closure, payout, use on a bill | Yes. Receipt and payout numbers are those of the branch that did it |
+| Dealer paid in money or silver; Purchase Return | Yes. One dealer balance, each entry with its branch; a piece is returned by the branch that holds it |
+| Goods of another branch on a bill | No. Stock Transfer first |
+
+*Product Orders → From other branches* lists the orders of other branches with a reserved piece, a repair item, a payment or a
+delivery here (`orders/places.py`). *Inventory List → Other branches* (`stock:other_branches`, given to nobody by the upgrade) finds
+a piece by tag or item and shows branch, weight, purity and whether it is free, never its cost (`inventory/elsewhere.py`). A bill of
+another branch is refused for changes by `branches/guard.py`; the few allowed operations are named there (`everyone`, `anywhere`, `also`).
+
 Reports, dashboard and Business Trends by branch follow at checkpoint 7.

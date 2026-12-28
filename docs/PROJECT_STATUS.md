@@ -7,7 +7,8 @@ request at the end; nothing merged, released or bought. Done: **checkpoint 1, in
 stays the same); **checkpoint 2, branches and who works where** (§3; migration `d7f3b1a9c5e8`; with one branch nothing changes);
 **checkpoint 3, every module by branch** (§4: lists, records, look-ups, printed address, limited coupon lots);
 **checkpoint 4, Stock Transfer between branches** (§5; migration `a3c9e5d1b7f4`, which also makes the tables of checkpoint 5);
-**checkpoint 5, Cash Book and Cash Transfer** (§6).
+**checkpoint 5, Cash Book and Cash Transfer** (§6);
+**checkpoint 6, work across branches** (§7; no migration).
 
 **2026-12-28**: **Business Trends brought into the integration branch** (ERP-DEV-098; owner approved it as the baseline of the
 multi-instance and multi-branch work), branch `chore/business-trends-baseline`: `master` `2462ca0` merged into the integration
