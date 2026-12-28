@@ -113,7 +113,7 @@ def login_for(emp, username, perms):
                                                   "employee_id": emp["id"], "permission_codes": perms})
     assert r.status_code == 201, r.text
     t = login(username, "Shop@2026")
-    return t["access_token"], r.json()["id"], t["refresh_token"]
+    return t["access_token"], r.json()["id"], dict(cli.cookies)
 
 
 READ_ALL = [p["code"] for p in call("GET", "/rbac/permissions", ADMIN).json() if p["code"].endswith(":read")]
@@ -758,7 +758,7 @@ GHOST = r.json().get("id") if r.status_code == 201 else None
 DT, DT_ID, DT_RT = login_for(employee(f"Temp Staff {RUN}", "9876500008"), f"temp{RUN.lower()}", ["customer:read"])
 call("PUT", f"/rbac/users/{DT_ID}", ADMIN, json={"is_active": False})
 r = call("GET", "/customers", DT)
-rr = cli.post("/auth/refresh", json={"refresh_token": DT_RT})
+rr = httpx.post(f"{BASE}/auth/refresh", cookies=DT_RT, timeout=60)
 rl = cli.post("/auth/login", data={"username": f"temp{RUN.lower()}", "password": "Shop@2026"})
 rec("RB10", M, "Deactivated login loses access immediately", "existing token, refresh, fresh login",
     "Deactivated user", "401 / 401 / 401(or 403)", [r.status_code, rr.status_code, rl.status_code],

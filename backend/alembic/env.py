@@ -55,6 +55,7 @@ import app.modules.itc.models  # noqa: F401,E402
 import app.modules.gst.portal_models  # noqa: F401,E402
 import app.modules.transfers.models  # noqa: F401,E402
 import app.modules.cash_book.models  # noqa: F401,E402
+import app.auth.models  # noqa: F401,E402
 
 config = context.config
 config.set_main_option("sqlalchemy.url", settings.database_url)

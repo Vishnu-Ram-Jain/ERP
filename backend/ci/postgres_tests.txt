@@ -37,6 +37,7 @@ tests/test_branches.py
 tests/test_across_branches.py
 tests/test_branch_reports.py
 tests/test_cash_book.py
+tests/test_login_safety.py
 tests/test_stock_transfers.py
 tests/test_instance_numbers.py
 tests/test_inventory_void_concurrency.py

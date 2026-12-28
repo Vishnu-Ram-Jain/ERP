@@ -6,6 +6,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from app.audit.service import record_audit
+from app.auth import sessions
+from app.auth.models import EMPLOYEE_LEFT, LoginSession
 from app.common.list_query import ListParams, apply_list_query, paginate
 from app.core.config import settings
 from app.core.exceptions import NotFoundError, PermissionDeniedError, ValidationError
@@ -241,6 +243,8 @@ async def set_active(
     emp = await get_employee(session, employee_id)
     emp.is_active = is_active
     emp.updated_by = actor_user_id
+    if not is_active:
+        await sessions.end(session, EMPLOYEE_LEFT, LoginSession.user_id.in_(select(User.id).where(User.employee_id == emp.id)))
     await record_audit(
         session, actor_user_id=actor_user_id,
         action="activate" if is_active else "deactivate",

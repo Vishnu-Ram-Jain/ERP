@@ -34,7 +34,7 @@ _BRANCHES = (("a9c4e6f8b2d5", "e7b3d9f1a5c8", "c4f8a2e6d9b1"),
              ("b2df8b917e21", "e7c3a9f1b5d2", "a4d8c2e6f9b3", "b8e3d1f5a2c7", "f3c6a9d2e7b4", "a7e2c9f4b1d6",
               "b8e4d1f6a3c7", "c7f2a9e4d1b8", "d6e3b9f2a5c1", "e9b5c2d7f4a6", "f1a6d3c8e5b7", "b7d2f4a9c6e1", "d3f8b1c6a4e2",
               "a9e4c2f7d5b1", "c8d2f5a1e7b4", "e4a7c1d9f2b8", "f5b8d2a6c3e1", "c1a7e4f9b2d6",
-              "d7f3b1a9c5e8"))
+              "d7f3b1a9c5e8", "a3c9e5d1b7f4"))
 TEMPLATE_REVISIONS = _SHARED + tuple(rev for branch in _BRANCHES for rev in branch)
 
 _BUILD = r"""

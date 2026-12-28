@@ -4,6 +4,8 @@ from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.auth import rules, sessions
+from app.auth.models import LoginSession
 from app.core.config import settings
 from app.core.database import get_session
 from app.core.exceptions import PermissionDeniedError
@@ -44,22 +46,24 @@ async def signed_in_user(
 ) -> User:
     try:
         payload = decode_token(token)
-        user_id = int(payload["sub"])
+        user_id, login_id = int(payload["sub"]), int(payload["sid"])
     except Exception:
         raise _credentials_exc
 
     if payload.get("type") != ACCESS:
         raise _credentials_exc
 
-    user = (
+    row = (
         await session.execute(
-            select(User).where(User.id == user_id, User.is_deleted.is_(False))
+            select(User, LoginSession).join(LoginSession, LoginSession.user_id == User.id)
+            .where(User.id == user_id, LoginSession.id == login_id, User.is_deleted.is_(False))
         )
-    ).scalar_one_or_none()
+    ).one_or_none()
 
-    if not await can_sign_in(session, user):
+    if row is None or not sessions.is_open(row[1]) or not await can_sign_in(session, row[0]):
         raise _credentials_exc
-    return user
+    session.info["login_session"] = row[1]
+    return row[0]
 
 
 async def get_current_user(
@@ -68,6 +72,7 @@ async def get_current_user(
     session: AsyncSession = Depends(get_session),
 ) -> User:
     """The person, working in a branch that is theirs (compared at every request)."""
+    await rules.ready(session, user)
     await branches.enter(session, user, request.headers.get(branches.HEADER))
     from app.modules.branches import guard           # it knows every module; they all import this file
     await guard.check(session, request, user.effective_permission_codes)

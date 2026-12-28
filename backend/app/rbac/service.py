@@ -2,6 +2,8 @@
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.auth import rules, sessions
+from app.auth.models import BY_ADMIN, PASSWORD_CHANGED, LoginSession
 from app.core.exceptions import ConflictError, PermissionDeniedError, NotFoundError, ValidationError
 from app.core.security import hash_password
 from app.rbac.models import Permission, Role, User
@@ -98,6 +100,7 @@ async def create_user(session: AsyncSession, data: UserCreate, actor: User) -> U
 
     role = await _get_role(session, data.role_id)
     _guard_grants(actor, role, data.permission_codes)
+    rules.check_password(data.password, rules.needs_second_step(role.is_superuser, role.name, {p.code for p in role.permissions} | set(data.permission_codes)))
     user = User(
         username=data.username,
         password_hash=hash_password(data.password),
@@ -124,6 +127,8 @@ async def update_user(
     _guard_grants(actor, new_role, data.permission_codes)
     if user.id == actor.id and (data.is_active is False or (new_role and new_role.id != user.role_id)):
         raise ValidationError("You cannot deactivate your own login or change your own role.")
+    if user.id == actor.id and data.password:                    # there the present password is asked for first
+        raise ValidationError("Change your own password in My login.")
     losing_admin = user.is_superuser and user.is_active and (
         data.is_active is False or (new_role is not None and not new_role.is_superuser)
     )
@@ -139,11 +144,14 @@ async def update_user(
     if new_role is not None:
         user.role_id = new_role.id
     if data.password:
+        rules.check_password(data.password, rules.compulsory(user) or await rules.second_step_of(session, user.id) is not None)
         user.password_hash = hash_password(data.password)
     if data.permission_codes is not None:
         user.direct_permissions = await _permissions_by_codes(
             session, data.permission_codes
         )
+    if data.password or data.is_active is False:
+        await sessions.end(session, PASSWORD_CHANGED if data.password else BY_ADMIN, LoginSession.user_id == user.id)
 
     await session.commit()
     return await get_user(session, user.id)

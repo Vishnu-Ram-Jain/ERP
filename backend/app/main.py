@@ -5,7 +5,9 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.auth.router import router as auth_router
+from app.core import start_check
 from app.core.config import settings
+from app.core.database import AsyncSessionLocal
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
 from app.core.exceptions import (
@@ -71,17 +73,21 @@ async def lifespan(_app: FastAPI):
     nothing while sending is switched off; queued attempts survive a restart. Before that, the database must belong to
     this instance."""
     await identity.at_start()
+    async with AsyncSessionLocal() as session:
+        await start_check.check(session)
     if settings.whatsapp_worker_enabled:
         whatsapp_worker.start()
     yield
     await whatsapp_worker.stop()
 
 
-app = FastAPI(title=f"{settings.app_name} ERP API", version="0.1.0", lifespan=lifespan)
+# The help pages of the API are for development only.
+_help = {"docs_url": None, "redoc_url": None, "openapi_url": None} if settings.is_production else {}
+app = FastAPI(title=f"{settings.app_name} ERP API", version="0.1.0", lifespan=lifespan, **_help)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=settings.cors_origins,
+    allow_origins=[] if settings.is_production else settings.cors_origins,       # there the pages and the API have one address
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

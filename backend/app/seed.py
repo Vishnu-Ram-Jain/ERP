@@ -10,6 +10,7 @@ from sqlalchemy import select
 from app.common.dates import business_today
 from app.core.config import settings
 from app.core.database import AsyncSessionLocal
+from app.auth.reset_admin import random_password
 from app.core.security import hash_password
 from app.modules.branches.models import Branch
 from app.modules.expenses.models import ExpenseCategory, ExpenseSubcategory
@@ -213,23 +214,28 @@ async def _seed_branch(session) -> Branch:
     return branch
 
 
-async def _seed_admin_user(session, admin_role: Role) -> None:
+async def _seed_admin_user(session, admin_role: Role) -> str:
+    """Returns the password when the login was made. On a server it is random, shown once and changed at the first login."""
     exists = (
         await session.execute(
             select(User).where(User.username == settings.seed_admin_username)
         )
     ).scalar_one_or_none()
-    if exists is None:
-        session.add(
-            User(
-                username=settings.seed_admin_username,
-                password_hash=hash_password(settings.seed_admin_password),
-                full_name="Administrator",
-                is_active=True,
-                role_id=admin_role.id,
-            )
+    if exists is not None:
+        return ""
+    password = random_password() if settings.is_production else settings.seed_admin_password
+    session.add(
+        User(
+            username=settings.seed_admin_username,
+            password_hash=hash_password(password),
+            must_change_password=settings.is_production,
+            full_name="Administrator",
+            is_active=True,
+            role_id=admin_role.id,
         )
-        await session.flush()
+    )
+    await session.flush()
+    return password
 
 
 async def _seed_product_types(session) -> dict[str, ProductType]:
@@ -417,7 +423,7 @@ async def seed() -> None:
         await _seed_permissions(session)
         roles = await _seed_roles(session)
         await _seed_branch(session)
-        await _seed_admin_user(session, roles["Admin"])
+        password = await _seed_admin_user(session, roles["Admin"])
         types = await _seed_product_types(session)
         await _seed_purities(session, types)
         await _seed_metal_standards(session, types)
@@ -433,10 +439,10 @@ async def seed() -> None:
         await _seed_expense_categories(session)
         await session.commit()
     print("Seed complete.")
-    print(
-        f"  Admin login -> username: {settings.seed_admin_username} "
-        f"password: {settings.seed_admin_password}"
-    )
+    if password:
+        print(f"  Admin login -> username: {settings.seed_admin_username} password: {password}")
+        if settings.is_production:
+            print("  This password is shown only now. It must be changed at the first login.")
 
 
 if __name__ == "__main__":

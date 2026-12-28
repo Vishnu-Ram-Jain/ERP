@@ -141,4 +141,5 @@ async def admin_token(client):
         )
         assert resp.status_code == 200, resp.text
         _admin_login.update(token=resp.json()["access_token"], at=time.monotonic())
+        client.cookies.clear()                 # so that a later login in the same test is not on the admin's computer
     return _admin_login["token"]

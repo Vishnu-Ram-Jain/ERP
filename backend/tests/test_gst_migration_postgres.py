@@ -12,6 +12,7 @@ from tests.test_gst_documents_migration import (CREDIT_RECORDS, LATE_FEE, PORTAL
                                                 late_fee_settings_up_down_and_up, parents, returns_with_notes)
 from tests.test_gst_hsn_list_migration import a_code_twice_stops_the_upgrade, error_of, one_list_up_down_and_up
 from tests import test_branches_migration as branches
+from tests import test_login_migration as logins
 from tests import test_transfers_migration as transfers
 from tests import test_instance_migration as instance
 from tests.test_gst_migration import BEFORE, CATEGORIES, KEPT, THIS, fill, only_one_current_registration
@@ -329,3 +330,20 @@ def test_pieces_keep_their_branch_and_everything_goes_back(moved):
 @pytest.mark.parametrize(("sql", "text"), transfers.IN_USE, ids=[t for _, t in transfers.IN_USE])
 def test_goods_and_cash_on_the_way_refuse_the_downgrade(moved, sql, text):
     transfers.the_downgrade_refuses(*moved, sql, text)
+
+
+# ------------------------------------------------------------------ login safety (e2b7f4c9a1d6)
+@pytest.fixture
+def people(empty):
+    alembic(empty, "upgrade", logins.BEFORE)
+    _fill(logins.fill_records)
+    same = _same()
+    return run, (lambda *a: error_of(empty, *a)), (lambda: same("logins"))
+
+
+def test_logins_stay_and_everything_goes_back(people):
+    logins.logins_stay_and_everything_goes_back(*people)
+
+
+def test_a_second_step_refuses_the_downgrade(people):
+    logins.a_second_step_refuses_the_downgrade(*people)

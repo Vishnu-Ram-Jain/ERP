@@ -23,6 +23,10 @@ class Settings(BaseSettings):
     access_token_expire_minutes: int = 60
     refresh_token_expire_days: int = 7
     jwt_algorithm: str = "HS256"
+    # Login safety (docs/LOGIN_SAFETY.md). ENVIRONMENT=production starts only when all of it is set.
+    public_url: str = ""                                   # the exact address of this instance, https://…
+    second_step_keys: SecretStr = SecretStr("")            # "1:<32 random bytes, base64>"; never in the database or its backup
+    admin_networks: list[str] = []                         # e.g. ["10.8.0.0/24"]: an Admin logs in only from there; empty = anywhere
 
     # CORS
     cors_origins: list[str] = ["http://localhost:5173"]
@@ -74,6 +78,10 @@ class Settings(BaseSettings):
     whatsapp_graph_base_url: str = "https://graph.facebook.com"
     whatsapp_app_secret: SecretStr = SecretStr("")
     whatsapp_webhook_verify_token: SecretStr = SecretStr("")
+
+    @property
+    def is_production(self) -> bool:
+        return self.environment.strip().lower() == "production"
 
     @property
     def is_sqlite(self) -> bool:
