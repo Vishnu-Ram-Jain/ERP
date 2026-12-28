@@ -30,7 +30,7 @@ from app.modules.product_categories.models import ProductCategory
 from app.modules.product_subcategories.models import ProductSubcategory
 from app.modules.reports import gst_costs
 from app.modules.reports.schemas import (
-    DealerLedgerReport, DealerLedgerRow, DealerPurchaseRow, DealerReturnRow, EmployeeRow, ExpenseCategoryTotal,
+    DealerBranchRow, DealerLedgerReport, DealerLedgerRow, DealerPurchaseRow, DealerReturnRow, EmployeeRow, ExpenseCategoryTotal,
     ExpenseGroupRow, ExpenseModeRow, ExpenseMonthRow, ExpenseReport, IncompleteBill, IncompleteItem, Period,
     ProfitLoss, PurchaseReport, ReturnsSection, RevenueRow, RevenueTotals, SaleGroupRow, SalesExtra, SalesReport,
 )
@@ -60,8 +60,8 @@ def period(date_from: dt.date, date_to: dt.date) -> Period:
     return Period(date_from=date_from, date_to=date_to)
 
 
-def _bills(p: Period):
-    return and_(Sale.is_deleted.is_(False), Sale.status == SALE_ACTIVE,
+def _bills(p: Period, here):
+    return and_(Sale.is_deleted.is_(False), Sale.branch_id.in_(here), Sale.status == SALE_ACTIVE,
                 Sale.bill_date >= p.date_from, Sale.bill_date <= p.date_to)
 
 
@@ -100,7 +100,7 @@ async def sales_report(session: AsyncSession, date_from: dt.date, date_to: dt.da
     mode), so they follow the period only."""
     from app.modules.reports.details import sale_filters
     p = period(date_from, date_to)
-    where = sale_filters(p.date_from, p.date_to, filters or {})
+    where = sale_filters(p.date_from, p.date_to, filters or {}, await branches.seen(session))
     gst = Sale.cgst + Sale.sgst + Sale.igst
     applied = Sale.bill_total - Sale.net_payable
     s = func.sum
@@ -178,7 +178,7 @@ async def purchase_report(session: AsyncSession, date_from: dt.date, date_to: dt
                           dealer_id: int | None = None, with_returns: bool) -> PurchaseReport:
     p = period(date_from, date_to)
     summary = await dash._purchases(session, p.date_from, p.date_to)
-    where = [Purchase.is_deleted.is_(False), Purchase.status == STATUS_POSTED,
+    where = [Purchase.is_deleted.is_(False), await branches.shown(session, Purchase.branch_id), Purchase.status == STATUS_POSTED,
              Purchase.transaction_date >= p.date_from, Purchase.transaction_date <= p.date_to]
     if dealer_id:
         where.append(Purchase.dealer_id == dealer_id)
@@ -243,7 +243,8 @@ async def _purchase_lines(session: AsyncSession, where: list, fk, name, model) -
 
 async def _returns(session: AsyncSession, p: Period, dealer_id: int | None) -> ReturnsSection:
     R = PurchaseReturn
-    where = [R.is_deleted.is_(False), R.status == RET_ACTIVE, R.return_date >= p.date_from, R.return_date <= p.date_to]
+    where = [R.is_deleted.is_(False), await branches.shown(session, R.branch_id), R.status == RET_ACTIVE,
+             R.return_date >= p.date_from, R.return_date <= p.date_to]
     if dealer_id:
         where.append(R.dealer_id == dealer_id)
     s = func.sum
@@ -270,7 +271,10 @@ async def dealer_ledger_report(session: AsyncSession, date_from: dt.date, date_t
                                dealer_id: int | None = None) -> DealerLedgerReport:
     """Every dealer's statement for the period, from the same ledger, signs and posting dates as
     Dealer Details -> Transactions: brought forward = opening + entries posted before From Date;
-    closing = brought forward + the period's entries. One pass over the ledger (no per-dealer query)."""
+    closing = brought forward + the period's entries. One pass over the ledger (no per-dealer query).
+
+    A dealer has one balance with the whole shop, so the figures are the same whichever branch is chosen; ``by_branch`` says at
+    which branch the entries of the period were made."""
     p = period(date_from, date_to)
     dq = select(Dealer).where(Dealer.is_deleted.is_(False)).order_by(Dealer.name)
     if dealer_id:
@@ -282,8 +286,10 @@ async def dealer_ledger_report(session: AsyncSession, date_from: dt.date, date_t
         ov, om = ledger.opening_of(d)
         acc[d.id] = {"bf_v": money(ov), "bf_m": _w3(om), "dr_v": _ZERO, "cr_v": _ZERO, "dr_m": _ZERO, "cr_m": _ZERO,
                      "n": 0, "cur_v": money(ov), "cur_m": _w3(om)}
-    for did, v, m, created in (await session.execute(
-            select(E.dealer_id, E.value, E.metal, E.created_at).order_by(E.id))).all():
+    places = await branches.names(session)
+    at: dict[tuple[int, int], dict] = {}
+    for did, v, m, created, branch_id in (await session.execute(
+            select(E.dealer_id, E.value, E.metal, E.created_at, E.branch_id).order_by(E.id))).all():
         a = acc.get(did)
         if a is None:
             continue
@@ -295,15 +301,16 @@ async def dealer_ledger_report(session: AsyncSession, date_from: dt.date, date_t
         if day < p.date_from:
             a["bf_v"], a["bf_m"] = money(a["bf_v"] + v), _w3(a["bf_m"] + m)
             continue
-        a["n"] += 1
-        if v < 0:
-            a["dr_v"] -= v
-        else:
-            a["cr_v"] += v
-        if m < 0:
-            a["dr_m"] -= m
-        else:
-            a["cr_m"] += m
+        for x in (a, at.setdefault((did, branch_id), {"n": 0, "dr_v": _ZERO, "cr_v": _ZERO, "dr_m": _ZERO, "cr_m": _ZERO})):
+            x["n"] += 1
+            if v < 0:
+                x["dr_v"] -= v
+            else:
+                x["cr_v"] += v
+            if m < 0:
+                x["dr_m"] -= m
+            else:
+                x["cr_m"] += m
 
     def row(did: int, name: str, code: str, a: dict) -> DealerLedgerRow:
         cv = money(a["bf_v"] - a["dr_v"] + a["cr_v"])
@@ -321,12 +328,16 @@ async def dealer_ledger_report(session: AsyncSession, date_from: dt.date, date_t
         ("cr_v", "credit_value"), ("dr_m", "debit_metal"), ("cr_m", "credit_metal"), ("cur_v", "current_value"),
         ("cur_m", "current_metal"))}
     tot["n"] = sum(r.entries for r in items)
-    return DealerLedgerReport(period=p, items=items, totals=row(0, "Total", "", tot))
+    by_branch = [DealerBranchRow(
+        dealer_id=d.id, dealer=d.name, branch=name, entries=x["n"], debit_value=money(x["dr_v"]), credit_value=money(x["cr_v"]),
+        debit_metal=_w3(x["dr_m"]), credit_metal=_w3(x["cr_m"]))
+        for d in dealers for branch_id, name in places.items() if (x := at.get((d.id, branch_id)))]
+    return DealerLedgerReport(period=p, items=items, totals=row(0, "Total", "", tot), by_branch=by_branch)
 
 
 # ================================================================= Expense report
-def _expense_where(p: Period, category_id: int | None, subcategory_id: int | None) -> list:
-    where = [Expense.status == EXP_ACTIVE, Expense.expense_date >= p.date_from, Expense.expense_date <= p.date_to]
+async def _expense_where(session: AsyncSession, p: Period, category_id: int | None, subcategory_id: int | None) -> list:
+    where = [Expense.status == EXP_ACTIVE, await branches.shown(session, Expense.branch_id), Expense.expense_date >= p.date_from, Expense.expense_date <= p.date_to]
     if category_id:
         where.append(Expense.category_id == category_id)
     if subcategory_id:
@@ -337,7 +348,7 @@ def _expense_where(p: Period, category_id: int | None, subcategory_id: int | Non
 async def expense_report(session: AsyncSession, date_from: dt.date, date_to: dt.date, *,
                          category_id: int | None = None, subcategory_id: int | None = None) -> ExpenseReport:
     p = period(date_from, date_to)
-    where = _expense_where(p, category_id, subcategory_id)
+    where = await _expense_where(session, p, category_id, subcategory_id)
     s = func.sum
     n, amount = (await session.execute(select(func.count(Expense.id), s(Expense.amount)).where(*where))).one()
     groups = (await session.execute(
@@ -385,6 +396,12 @@ async def expense_report(session: AsyncSession, date_from: dt.date, date_to: dt.
 
 
 # ================================================================= Profit & Loss
+BRANCH_NOTES = [
+    "A sale and its profit belong to the branch of the bill, also when another branch bought the goods or took the money. A purchase "
+    "belongs to the branch that bought, an expense to the branch that paid it, a scheme benefit to the branch that closed the chit, "
+    "stock lost in transfer to the branch that sent it. Shared expenses are not divided.",
+    "Interest and late fee of a GSTR-3B belong to the one GST registration, not to a branch: they are only in All branches.",
+]
 NOTES = [
     "Management report, not a statutory accounting statement.",
     "Revenue is by bill date: active bills with their current figures after any edit; cancelled bills count "
@@ -415,7 +432,8 @@ NOTES = [
 
 async def profit_loss(session: AsyncSession, date_from: dt.date, date_to: dt.date) -> ProfitLoss:
     p = period(date_from, date_to)
-    where = _bills(p)
+    here = await branches.seen(session)
+    where = _bills(p, here)
     s = func.sum
     n, net, gst, gross_sales, disc = (await session.execute(select(
         func.count(Sale.id), s(Sale.taxable_value), s(Sale.cgst + Sale.sgst + Sale.igst), s(Sale.subtotal),
@@ -474,6 +492,12 @@ async def profit_loss(session: AsyncSession, date_from: dt.date, date_to: dt.dat
     loss, loss_months, loss_unknown = await _transfer_losses(session, p, costs)
     lost = money(sum((amount for _, amount in costs.lost), _ZERO))
     complete = not incomplete and not gifts_unknown and not loss_unknown
+    several = len(await branches.names(session)) > 1
+    elsewhere = _ZERO                             # of the whole registration, so of no single branch
+    if not await branches.whole(session):
+        elsewhere = money(sum((amount for _, amount in costs.interest), _ZERO))
+        costs.interest.clear()
+        costs.rows = [r for r in costs.rows if r.line != gst_costs.INTEREST]
     late = money(sum((amount for _, amount in costs.interest), _ZERO))
     net_profit = money(gross - lost - late - expenses - gifts - loss - scheme["total"])
     by_month = await _pl_months(session, where, set(bad_ids), costs, scheme["by_month"], gift_months, loss_months)
@@ -496,7 +520,7 @@ async def profit_loss(session: AsyncSession, date_from: dt.date, date_to: dt.dat
         incomplete_items=items, expenses=expenses, expenses_by_category=by_cat, gifts_given=gifts,
         gifts_unknown=gifts_unknown, transfer_loss=loss, transfer_loss_unknown=loss_unknown, net_profit=net_profit,
         is_complete=complete, warning=warning, own_product_takebacks=int(tb_n),
-        own_product_takeback_value=money(tb_v), notes=NOTES, gross_sales=money(gross_sales), discount=money(disc),
+        own_product_takeback_value=money(tb_v), notes=[*NOTES, *(BRANCH_NOTES if several else [])], gst_interest_elsewhere=elsewhere, gross_sales=money(gross_sales), discount=money(disc),
         operating_margin_pct=_pct(net_profit, known_sales), by_month=by_month, by_category=by_category,
         scheme_benefits=scheme["benefits"], scheme_rate_difference=scheme["rate_difference"],
         scheme_rounding=scheme["rounding"], scheme_costs=scheme["total"],

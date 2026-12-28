@@ -98,6 +98,11 @@ async def seen(session: AsyncSession) -> tuple[int, ...]:
     return session.info[SEEN]
 
 
+async def whole(session: AsyncSession) -> bool:
+    """Whether the figures shown are of every branch of the shop, so also what belongs to no single branch."""
+    return {*(await session.execute(select(Branch.id).where(Branch.opened_on.is_not(None)))).scalars()} <= {*await seen(session)}
+
+
 async def own(session: AsyncSession) -> tuple[int, ...]:
     """Every branch of the person."""
     return session.info[OWN] if OWN in session.info else await seen(session)
@@ -137,6 +142,15 @@ async def names(session: AsyncSession) -> dict[int, str]:
     rows = (await session.execute(select(Branch.id, Branch.name).where(
         Branch.opened_on.is_not(None), Branch.is_deleted.is_(False)))).tuples().all()
     return dict(rows) if len(rows) > 1 else {}
+
+
+async def scope(session: AsyncSession) -> str:
+    """Whose figures a report shows, for its title; empty while there is one branch."""
+    if not (places := await names(session)):
+        return ""
+    if await whole(session):
+        return "All branches"
+    return ", ".join(places[i] for i in await seen(session) if i in places)
 
 
 async def number_code(session: AsyncSession, branch_id: int) -> str:

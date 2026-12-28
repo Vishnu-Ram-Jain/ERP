@@ -142,7 +142,7 @@ async def test_the_cash_comes_from_the_payments_of_every_module_by_branch(client
     params = {"date_from": str(TODAY), "date_to": str(TODAY), "mode": "Cash"}
 
     async def day_book():
-        r = (await client.get("/api/reports/day-book", headers=w.one, params=params)).json()
+        r = (await client.get("/api/reports/day-book", headers=at(w.h, "all"), params=params)).json()
         return D(r["net"]), {s["source"] for s in r["by_source"]}
     before = (await cash(client, w.one), await cash(client, w.other), (await day_book())[0])
     await _branch_records.make(client, w.other)
@@ -279,7 +279,7 @@ async def test_the_table_of_the_approved_design(client, w):
     t = await step(client, w.other, t, "receive", amount="500")
     assert t["status"] == "completed" and await both() == (35000, 35000)
     await step(client, w.other, t, "receive", amount="1", status=409)
-    rows = (await client.get("/api/reports/day-book", headers=w.one, params={
+    rows = (await client.get("/api/reports/day-book", headers=at(w.h, "all"), params={
         "date_from": str(TODAY), "date_to": str(TODAY), "source": "cash_transfer", "search": t["transfer_no"]})).json()
     assert (D(rows["money_in"]), D(rows["money_out"]), rows["count"]) == (25000, 25000, 3)
 

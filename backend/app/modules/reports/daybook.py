@@ -35,6 +35,9 @@ removed purchase payment. A sale refund is its own money-out row on the day it w
 
 * Money between branches (ERP-DEV-099): out of the branch that sent it, into the branch that counted it.
 
+Every row is of the branch where the money moved, whichever branch its bill, order or chit belongs to. The Day Book shows the
+branches the person has chosen; a document of a branch that is not theirs is named, not opened.
+
 There is no opening cash or bank balance here, so no closing balance is claimed (``NOTES``). The Cash Book
 (``cash_book/balance.py``) reads the same rows (``moves``) for the drawer of one branch."""
 import datetime as dt
@@ -45,7 +48,7 @@ from sqlalchemy import String, and_, case, cast, func, literal, or_, select, uni
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from app.common.list_query import SortParams, ilike, order_for
+from app.common.list_query import SortParams, ilike, name_of, order_for
 from app.common.money import money
 from app.modules.branches import service as branches
 from app.modules.branches.models import Branch
@@ -66,6 +69,7 @@ from app.modules.orders.models import (
     ACQ_ACTIVE, K_ADVANCE, REPAIR, ProductOrder, ProductOrderAcquisition, ProductOrderAcquisitionPayment, ProductOrderEvent,
     ProductOrderPayment,
 )
+from app.modules.orders import places as order_places
 from app.modules.purchases.models import STATUS_POSTED, Purchase, PurchasePayment
 from app.modules.purchases.pricing import CASH_AND_CARRY
 from app.rbac.models import User
@@ -289,6 +293,22 @@ def moves(p: Period, sources: Iterable[str]):
     return (union_all(*parts) if len(parts) > 1 else parts[0]).subquery("moves")
 
 
+async def not_opened(session: AsyncSession, documents: Iterable[tuple[str, int]]) -> set[tuple[str, int]]:
+    """Those of the documents (source, id) that belong to a branch the person does not work in."""
+    ids: dict[str, set[int]] = {}
+    for source, doc_id in documents:
+        ids.setdefault(source, set()).add(doc_id)
+    own, out = await branches.own(session), set()
+    for source, model in ((SALE, Sale), (DEALER_TXN, DealerTransaction), (PURCHASE, Purchase)):
+        if source in ids:
+            out |= {(source, i) for i in (await session.execute(select(model.id).where(
+                model.id.in_(ids[source]), model.branch_id.not_in(own)))).scalars()}
+    if orders := ids.get(ORDER, set()) | ids.get(ORDER_COST, set()):
+        for i in orders - await order_places.opened(session, orders):
+            out |= {(ORDER, i), (ORDER_COST, i)}
+    return out
+
+
 async def day_book(session: AsyncSession, p: Period, codes: set[str], *, source: str | None = None,
                    mode: str | None = None, search: str | None = None, direction: str | None = None,
                    page: int = 1, page_size: int = 50, sort: SortParams | None = None) -> DayBook:
@@ -302,7 +322,8 @@ async def day_book(session: AsyncSession, p: Period, codes: set[str], *, source:
                        money_out=money(0), net=money(0), count=0, by_mode=[], by_source=[], cash_only=mode == "Cash",
                        notes=NOTES)
     u = moves(p, sources)
-    where = []
+    here, places = await branches.seen(session), await branches.names(session)
+    where = [u.c.branch_id.in_(here)]
     if mode:
         where.append(u.c.mode == mode)
     if direction == "in":
@@ -325,14 +346,15 @@ async def day_book(session: AsyncSession, p: Period, codes: set[str], *, source:
         .order_by(*order_for(sort, {
             "day": u.c.day, "src": case({k: v[0] for k, v in SOURCES.items()}, value=u.c.source),
             "type": u.c.txn_type, "doc": u.c.doc_no, "party": u.c.party, "mode": u.c.mode, "ref": u.c.reference,
-            "in": func.nullif(u.c.money_in, 0), "out": func.nullif(u.c.money_out, 0),
+            "branch": name_of(Branch, "name", u.c.branch_id), "in": func.nullif(u.c.money_in, 0), "out": func.nullif(u.c.money_out, 0),
             "user": func.coalesce(func.nullif(User.full_name, ""), User.username), "status": u.c.status,
         }, [u.c.day, u.c.created_at], [u.c.key])).limit(page_size).offset((page - 1) * page_size))).all()
+    closed = await not_opened(session, [(r.source, r.doc_id) for r in rows]) if places else set()
     mode_map = {m: (g, pd, c) for m, g, pd, c in modes}
     order = [*MONEY_MODES, *sorted(set(mode_map) - set(MONEY_MODES))]
     return DayBook(
         period=p, sources=[{"key": k, "label": SOURCES[k][0]} for k in visible], hidden_sources=hidden,
-        rows=[DayBookRow(day=r.day, source=r.source, source_label=SOURCES[r.source][0], txn_type=r.txn_type,
+        rows=[DayBookRow(branch=places.get(r.branch_id, "") if len(here) > 1 else "", can_open=(r.source, r.doc_id) not in closed, day=r.day, source=r.source, source_label=SOURCES[r.source][0], txn_type=r.txn_type,
                          doc_no=r.doc_no or "", doc_id=r.doc_id, party=r.party or "", mode=r.mode,
                          reference=r.reference or "", money_in=money(r.money_in), money_out=money(r.money_out),
                          user=r.full_name or r.username or "", status=r.status or "", key=r.key) for r in rows],

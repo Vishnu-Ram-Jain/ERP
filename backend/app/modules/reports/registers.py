@@ -34,6 +34,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.list_query import SortParams, ilike, order_for
 from app.common.money import money
+from app.modules.branches import service as branches
 from app.modules.inventory.models import Product
 from app.modules.metal_stock.models import ShopMetalMovement as M
 from app.modules.old_silver.models import CANCELLED, MELTING, PROCESSED, RECEIPT, OldSilverBatch, OldSilverBatchLine
@@ -63,7 +64,7 @@ async def old_silver_register(session: AsyncSession, p: Period, *, cost: bool, k
                               page_size: int = 50, sort: SortParams | None = None) -> OldSilverRegister:
     """``kind``: "own" or "other"; ``status``: an exchange item status."""
     X, L, B = OldSilverItem, OldSilverBatchLine, OldSilverBatch
-    base = [Sale.is_deleted.is_(False), Sale.status == SALE_ACTIVE, Sale.bill_date >= p.date_from,
+    base = [Sale.is_deleted.is_(False), await branches.shown(session, Sale.branch_id), Sale.status == SALE_ACTIVE, Sale.bill_date >= p.date_from,
             Sale.bill_date <= p.date_to, X.status.in_(tuple(PROCESS_LABEL))]
     s, c = func.sum, func.coalesce
     agg = {r[0]: r for r in (await session.execute(
@@ -131,7 +132,7 @@ async def old_silver_register(session: AsyncSession, p: Period, *, cost: bool, k
 async def _batches(session: AsyncSession, p: Period, cost: bool) -> tuple[list[BatchRow], list[BatchRow]]:
     B, L = OldSilverBatch, OldSilverBatchLine
     batches = list((await session.execute(
-        select(B).where(B.batch_date >= p.date_from, B.batch_date <= p.date_to).order_by(B.batch_date, B.id)
+        select(B).where(await branches.shown(session, B.branch_id), B.batch_date >= p.date_from, B.batch_date <= p.date_to).order_by(B.batch_date, B.id)
     )).unique().scalars())
     ids = [b.id for b in batches]
     pieces = {}
@@ -171,21 +172,26 @@ async def _batches(session: AsyncSession, p: Period, cost: bool) -> tuple[list[B
 
 # ================================================================= Shop Metal Stock movements
 SOURCE_LABELS = {"opening": "Opening stock", "adjustment": "Adjustment", "melting": "Melting recovered",
-                 "dealer_transaction": "Dealer Transaction metal"}
+                 "dealer_transaction": "Dealer Transaction metal", "transfer_out": "Sent to another branch",
+                 "transfer_in": "Received from another branch"}
+OWN_ENTRIES, BETWEEN = ("opening", "adjustment"), ("transfer_out", "transfer_in")
 
 
 async def metal_report(session: AsyncSession, p: Period, *, source: str | None = None, page: int = 1,
                        page_size: int = 50, sort: SortParams | None = None) -> MetalReport:
     c = func.coalesce
-    bf = _w((await session.execute(select(c(func.sum(M.pure_wt), 0)).where(M.movement_date < p.date_from))).scalar_one())
-    period = [M.movement_date >= p.date_from, M.movement_date <= p.date_to]
-    got, out, adj, n = (await session.execute(select(
-        c(func.sum(case((and_(M.pure_wt > 0, M.source_type.notin_(("opening", "adjustment"))), M.pure_wt), else_=0)), 0),
-        c(func.sum(case((and_(M.pure_wt < 0, M.source_type.notin_(("opening", "adjustment"))), -M.pure_wt), else_=0)), 0),
-        c(func.sum(case((M.source_type.in_(("opening", "adjustment")), M.pure_wt), else_=0)), 0), func.count(M.id))
+    here = await branches.shown(session, M.branch_id)
+    bf = _w((await session.execute(select(c(func.sum(M.pure_wt), 0)).where(here, M.movement_date < p.date_from))).scalar_one())
+    period = [here, M.movement_date >= p.date_from, M.movement_date <= p.date_to]
+    traded = M.source_type.notin_((*OWN_ENTRIES, *BETWEEN))
+    got, out, adj, moved, n = (await session.execute(select(
+        c(func.sum(case((and_(M.pure_wt > 0, traded), M.pure_wt), else_=0)), 0),
+        c(func.sum(case((and_(M.pure_wt < 0, traded), -M.pure_wt), else_=0)), 0),
+        c(func.sum(case((M.source_type.in_(OWN_ENTRIES), M.pure_wt), else_=0)), 0),
+        c(func.sum(case((M.source_type.in_(BETWEEN), M.pure_wt), else_=0)), 0), func.count(M.id))
         .where(*period))).one()
-    closing = _w(bf + Decimal(got) - Decimal(out) + Decimal(adj))
-    current = _w((await session.execute(select(c(func.sum(M.pure_wt), 0)))).scalar_one())
+    closing = _w(bf + Decimal(got) - Decimal(out) + Decimal(adj) + Decimal(moved))
+    current = _w((await session.execute(select(c(func.sum(M.pure_wt), 0)).where(here))).scalar_one())
     running = (bf + func.sum(M.pure_wt).over(order_by=(M.movement_date, M.id))).label("running")
     inner = select(M, running).where(*period).subquery()
     where = [inner.c.source_type == source] if source else []
@@ -207,7 +213,7 @@ async def metal_report(session: AsyncSession, p: Period, *, source: str | None =
         pure_in=_w(r.pure_wt) if r.pure_wt > 0 else _w(0), pure_out=_w(-r.pure_wt) if r.pure_wt < 0 else _w(0),
         running=_w(r.running), user=r.full_name or r.username or "", remarks=r.reason or "",
         is_reversal=r.reverses_id is not None) for r in rows]
-    return MetalReport(period=p, brought_forward=bf, metal_in=_w(got), metal_out=_w(out), adjustments=_w(adj),
+    return MetalReport(period=p, brought_forward=bf, metal_in=_w(got), metal_out=_w(out), adjustments=_w(adj), transfers=_w(moved),
                        closing=closing, current=current, movements=int(n), items=items, total=int(total))
 
 
@@ -215,7 +221,20 @@ async def metal_report(session: AsyncSession, p: Period, *, source: str | None =
 async def employee_sales(session: AsyncSession, p: Period, where: list, *, cost: bool,
                          bad_ids: set[int]) -> EmployeeSalesReport:
     """``where``: the Sales report bill filters (``details.sale_filters``); ``bad_ids``: bills whose
-    cost is unknown or unreliable (Profit & Loss rule), left out of gross profit."""
+    cost is unknown or unreliable (Profit & Loss rule), left out of gross profit. ``by_branch``: the same employees at each
+    branch, when several are shown together."""
+    rows, tot = await _employee_rows(session, where, cost, bad_ids)
+    by_branch = []
+    if len(here := await branches.seen(session)) > 1:
+        names = await branches.names(session)
+        for branch_id in here:
+            part, _ = await _employee_rows(session, [*where, Sale.branch_id == branch_id], cost, bad_ids)
+            by_branch += [r.model_copy(update={"branch": names.get(branch_id, "")}) for r in part]
+        by_branch.sort(key=lambda r: r.employee)
+    return EmployeeSalesReport(period=p, rows=rows, totals=tot, can_view_cost=cost, incomplete_bills=len(bad_ids), by_branch=by_branch)
+
+
+async def _employee_rows(session: AsyncSession, where: list, cost: bool, bad_ids: set[int]) -> tuple[list[EmployeeSalesRow], EmployeeSalesRow]:
     s, c = func.sum, func.coalesce
     key = (Sale.employee_id, Sale.employee_name)
     bills = (await session.execute(
@@ -256,4 +275,4 @@ async def employee_sales(session: AsyncSession, p: Period, where: list, *, cost:
         known_cost_bills=sum(r.known_cost_bills or 0 for r in rows) if cost else None,
         gross_profit=money(sum((r.gross_profit or _ZERO for r in rows), _ZERO)) if cost else None)
     tot.average_bill = money(tot.net_sales / tot.bills if tot.bills else 0)
-    return EmployeeSalesReport(period=p, rows=rows, totals=tot, can_view_cost=cost, incomplete_bills=len(bad_ids))
+    return rows, tot

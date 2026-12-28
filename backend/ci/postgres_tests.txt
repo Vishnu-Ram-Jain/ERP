@@ -35,6 +35,7 @@ tests/test_itc_unpaid.py
 tests/test_branch_guard.py
 tests/test_branches.py
 tests/test_across_branches.py
+tests/test_branch_reports.py
 tests/test_cash_book.py
 tests/test_stock_transfers.py
 tests/test_instance_numbers.py

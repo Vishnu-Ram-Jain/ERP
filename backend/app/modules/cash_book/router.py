@@ -10,6 +10,7 @@ from app.common.list_query import MAX_PAGE_SIZE, SortParams
 from app.core.database import get_session
 from app.modules.cash_book import service, transfers, views
 from app.modules.cash_book.schemas import (
+    BelowZero,
     AcceptIn,
     AmountIn,
     CashBookOut,
@@ -45,6 +46,12 @@ async def cash_book(date_from: dt.date, date_to: dt.date, session: AsyncSession 
 @book_router.get("/now", response_model=NowOut)
 async def cash_now(session: AsyncSession = Depends(get_session), _: User = Depends(READ)):
     return await views.now(session)
+
+
+@book_router.get("/below-zero", response_model=list[BelowZero])
+async def cash_below_zero(session: AsyncSession = Depends(get_session), _: User = Depends(READ)):
+    """For the dashboard: the drawers of the branches shown that are below zero."""
+    return await views.below_zero(session)
 
 
 @book_router.get("/day", response_model=list[CashRow])

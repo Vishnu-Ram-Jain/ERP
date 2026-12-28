@@ -680,13 +680,14 @@ async def list_batches(session: AsyncSession, *, kind: str | None, status: str |
 
 
 async def process_summary(session: AsyncSession, date_from: dt.date, date_to: dt.date) -> dict[str, tuple]:
-    """Awaiting / pending / processed exchange items of bills in the period: (count, gross, pure, value)."""
+    """Awaiting / pending / processed exchange items of bills in the period: (count, gross, pure, value). By the branch of the
+    bill, like the exchange figures of the dashboard; where the silver is now is on the Old Silver Process screen."""
     out = {k: (0, _ZERO, _ZERO, _ZERO) for k in PROCESS_STATUS.values()}
     for st, n, g, p, v in (await session.execute(
             select(OldSilverItem.status, func.count(OldSilverItem.id), func.coalesce(func.sum(OldSilverItem.gross_wt), 0),
                    func.coalesce(func.sum(OldSilverItem.pure_wt), 0), func.coalesce(func.sum(OldSilverItem.value), 0))
             .join(Sale, OldSilverItem.sale_id == Sale.id)
-            .where(*_item_filters(date_from, date_to, None, await branches.shown(session, OldSilverItem.branch_id)))
+            .where(*_item_filters(date_from, date_to, None, await branches.shown(session, Sale.branch_id)))
             .group_by(OldSilverItem.status))).all():
         out[PROCESS_STATUS[st]] = (int(n), w3(g), w3(p), money(v))
     return out

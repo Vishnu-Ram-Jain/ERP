@@ -14,6 +14,7 @@ from app.common.money import money
 from app.core.exceptions import ValidationError
 from app.modules.analytics import coverage as cov
 from app.modules.analytics import series, sources
+from app.modules.branches import service as branches
 from app.modules.analytics.schemas import (
     CategoryRow, Comparison, Coverage, CountFigure, CustomerTrends, DayPoint, DealerShare, DealersOwed, MoneyFigure,
     MonthWeight, PurchaseTrends, RateEffect, RateEffectRow, RateHistory, SalesTrends, SellThrough, SharedRecord,
@@ -251,7 +252,7 @@ async def get_trends(session: AsyncSession, codes: set[str], date_from: dt.date,
     can_stock = _has(codes, "inventory:read")
     can_rates = _has(codes, "metal_rate:read") or _has(codes, "metal_rate:manage")
     flags = (can_sales, can_purchase, can_dealer, can_dt, can_stock, can_view_cost(codes), can_rates)
-    key = (flags, basis, date_from, date_to, today)
+    key = (flags, await branches.seen(session), basis, date_from, date_to, today)     # never another branch's figures
     hit = _cache.get(key)
     if hit and not refresh and hit[0] > time.monotonic():
         return hit[1]

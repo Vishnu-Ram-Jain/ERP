@@ -159,10 +159,23 @@ class DealerLedgerRow(BaseModel):
     current_metal: Decimal = Decimal("0")
 
 
+class DealerBranchRow(BaseModel):
+    """The entries of the period made at one branch: parts of the dealer's one balance, never a balance of their own."""
+    dealer_id: int
+    dealer: str
+    branch: str
+    entries: int
+    debit_value: Decimal
+    credit_value: Decimal
+    debit_metal: Decimal
+    credit_metal: Decimal
+
+
 class DealerLedgerReport(BaseModel):
     period: Period
     items: list[DealerLedgerRow]
     totals: DealerLedgerRow
+    by_branch: list[DealerBranchRow] = []        # with several branches
 
 
 # ----------------------------------------------------------------- Expense report
@@ -255,6 +268,7 @@ class ProfitLoss(BaseModel):
     # GST that became a cost after its goods were sold, or of silver received: in the month it became known.
     gst_not_recoverable: Decimal = Decimal("0")
     gst_interest: Decimal = Decimal("0")    # interest and late fee of the GSTR-3B returns filed in the period
+    gst_interest_elsewhere: Decimal = Decimal("0")    # the same, left out of a single branch: it is of the whole registration
     # Operating expenses dated in the period (active), without the GST that can still be claimed.
     expenses: Decimal
     expenses_by_category: list[ExpenseCategoryTotal]
@@ -317,9 +331,49 @@ class PLCategory(BaseModel):
     margin_pct: Decimal | None
 
 
+# ----------------------------------------------------------------- Collected / paid for other branches
+class AcrossRow(BaseModel):
+    key: str
+    day: dt.date
+    source: str
+    txn_type: str
+    doc_no: str
+    doc_id: int
+    can_open: bool
+    party: str
+    mode: str
+    amount: Decimal
+    grams: Decimal                   # a dealer settled in silver
+    way: str                         # collected | paid
+    at: str                          # the branch that took or gave the money
+    of: str                          # the branch it belongs to
+
+
+class AcrossPair(BaseModel):
+    at: str
+    of: str
+    collected: Decimal
+    paid: Decimal
+    net: Decimal                     # + the first branch holds money of the second
+    grams_collected: Decimal
+    grams_paid: Decimal
+
+
+class AcrossReport(BaseModel):
+    period: Period
+    rows: list[AcrossRow]
+    total: int
+    amount: Decimal
+    grams: Decimal
+    pairs: list[AcrossPair]
+    hidden_sources: list[str]
+
+
 # ----------------------------------------------------------------- Day Book (Phase 2)
 class DayBookRow(BaseModel):
     day: dt.date
+    branch: str = ""                 # where the money moved; when several branches are shown together
+    can_open: bool = True            # its document is of a branch of the person
     source: str
     source_label: str
     txn_type: str
@@ -394,6 +448,7 @@ class CustomerOutstandingRow(BaseModel):
 
 class CustomerOutstanding(BaseModel):
     as_of: dt.date                   # current position (today)
+    one_branch: bool = False         # bills due are of the chosen branch; credit and balance are always of the whole shop
     customers: int
     customers_owing: int
     receivable: Decimal
@@ -436,6 +491,7 @@ class ShopHeader(BaseModel):
     address: str
     gstin: str
     has_logo: bool = False        # the invoice logo is uploaded and shown (GET /reports/shop-header/logo)
+    scope: str = ""               # with several branches: whose figures a report shows ("Gachibowli", "All branches")
 
 
 class CreditMovement(BaseModel):
@@ -445,8 +501,9 @@ class CreditMovement(BaseModel):
     customer_id: int
     customer: str
     mobile: str
-    sale_id: int | None
+    sale_id: int | None              # None: a bill of a branch that is not the person's
     order_id: int | None = None
+    branch: str = ""                 # with several branches
     bill_no: str
     source: str                      # "Exchange credit", "Kept as credit (bill cancelled)", "Customer Balance used"…
     credit: Decimal                  # added to the credit
@@ -462,6 +519,8 @@ class CreditMovements(BaseModel):
 
 class DealerOutstandingItem(BaseModel):
     target: str                      # opening | purchase | sale | purchase_return
+    branch: str = ""                 # with several branches
+    can_open: bool = True            # its document is of a branch of the person
     ref: str
     date: dt.date | None
     due_date: dt.date | None
@@ -853,6 +912,7 @@ class MetalReport(BaseModel):
     metal_in: Decimal                    # melting recovered, dealer metal received
     metal_out: Decimal                   # dealer metal paid
     adjustments: Decimal                 # opening stock and adjustments (signed)
+    transfers: Decimal                   # from (+) and to (-) other branches
     closing: Decimal
     current: Decimal                     # available now
     movements: int
@@ -864,6 +924,7 @@ class MetalReport(BaseModel):
 class EmployeeSalesRow(BaseModel):
     employee_id: int | None
     employee: str
+    branch: str = ""                 # only in ``by_branch``
     bills: int
     items: int
     gross_sales: Decimal
@@ -884,6 +945,7 @@ class EmployeeSalesReport(BaseModel):
     totals: EmployeeSalesRow
     can_view_cost: bool
     incomplete_bills: int
+    by_branch: list[EmployeeSalesRow] = []       # when several branches are shown together
 
 
 PurchaseReport.model_rebuild()

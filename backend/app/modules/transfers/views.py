@@ -51,6 +51,8 @@ from app.modules.transfers.schemas import (
     CheckOut,
     CheckRow,
     EventOut,
+    GoodsTotal,
+    MoneyTotal,
     TransferLineOut,
     TransferOut,
     TransferPage,
@@ -187,7 +189,8 @@ async def check(session: AsyncSession) -> CheckOut:
     ledger = (await session.execute(select(DealerLedgerEntry.id).where(or_(
         DealerLedgerEntry.source_type == "transfer", DealerLedgerEntry.source_type == "stock_transfer")).limit(20))).scalars().all()
     problems += [CheckRow(check="Dealer ledger", problem=f"Entry {i} comes from a transfer.") for i in ledger]
-    return CheckOut(checked_at=dt.datetime.now(dt.timezone.utc), lines=n, transfers=len(transfers), problems=problems)
+    goods, cash = await _check_totals(session, transfers, problems), await _check_money(session, problems)
+    return CheckOut(checked_at=dt.datetime.now(dt.timezone.utc), goods=goods, money=cash, lines=n, transfers=len(transfers), problems=problems)
 
 
 async def _check_lines(session: AsyncSession, transfers: dict[int, T], problems: list[CheckRow]) -> None:
@@ -242,6 +245,40 @@ async def _check_purchases(session: AsyncSession, problems: list[CheckRow]) -> i
         if used > money(ln.sub_total) + Decimal("0.01") * parts:
             say("Cost", f"its pieces, returns and losses cost {used:,.2f}, more than the line ({money(ln.sub_total):,.2f}).")
     return len(lines)
+
+
+async def _check_totals(session: AsyncSession, transfers: dict[int, T], problems: list[CheckRow]) -> list[GoodsTotal]:
+    """Pieces, weight and cost: every branch + on the way + written off = the shop. What is away comes from the transfers."""
+    P, n = Product, func.count(Product.id)
+    sums = (n, func.coalesce(func.sum(P.gross_wt), 0), func.coalesce(func.sum(P.purchase_value), 0))
+    shop = (await session.execute(select(*sums).where(P.is_deleted.is_(False), P.status.in_((inv.IN_STOCK, inv.IN_TRANSIT, inv.LOST))))).one()
+    held = {r[0]: r[1:] for r in (await session.execute(select(P.branch_id, *sums).where(P.is_deleted.is_(False), P.status == inv.IN_STOCK)
+                                                        .group_by(P.branch_id))).all()}
+    lines = [ln for t in transfers.values() for ln in t.active_lines if ln.kind == PIECE]
+    parts = [(b.name, held.get(b.id, (0, 0, 0))) for b in (await session.execute(select(Branch).where(Branch.is_deleted.is_(False))
+                                                                                 .order_by(Branch.sort_order, Branch.id))).scalars()]
+    for place, ids in (("On the way", [ln.product_id for ln in lines if ln.left_pcs]), ("Written off", [ln.product_id for ln in lines if ln.written_off_pcs])):
+        parts.append((place, (await session.execute(select(*sums).where(P.id.in_(ids)))).one()))
+    for i, what in enumerate(("pieces", "weight", "cost")):
+        if sum((Decimal(p[i] or 0) for _, p in parts), _ZERO) != Decimal(shop[i] or 0):
+            problems.append(CheckRow(check="Total", problem=f"The {what} of all branches, on the way and written off is not the {what} of the shop."))
+    return [GoodsTotal(place=name, pieces=int(p[0]), gross_wt=w3(p[1])) for name, p in parts if p[0] or name not in ("On the way", "Written off")]
+
+
+async def _check_money(session: AsyncSession, problems: list[CheckRow]) -> list[MoneyTotal]:
+    """For every payment mode: the Day Books of all branches together are the Day Book of the shop."""
+    from app.modules.reports import daybook                     # the reports read the transfers
+    from app.modules.reports.schemas import Period
+    u = daybook.moves(Period(date_from=dt.date(2000, 1, 1), date_to=business_today()), daybook.SOURCES)
+    known = (await session.execute(select(Branch.id).where(Branch.is_deleted.is_(False)))).scalars().all()
+    net = u.c.money_in - u.c.money_out
+    out = []
+    for mode, ours, shop in (await session.execute(select(
+            u.c.mode, func.sum(case((u.c.branch_id.in_(known), net), else_=0)), func.sum(net)).group_by(u.c.mode).order_by(u.c.mode))).all():
+        out.append(MoneyTotal(mode=mode, branches=money(ours), shop=money(shop)))
+        if out[-1].branches != out[-1].shop:
+            problems.append(CheckRow(check="Money", problem=f"{mode}: the branches have {out[-1].branches:,.2f}, the shop {out[-1].shop:,.2f}."))
+    return out
 
 
 async def _check_goods(session: AsyncSession, transfers: dict[int, T], problems: list[CheckRow]) -> None:

@@ -4,8 +4,11 @@ Read-only. Item figures are aggregated per document in one grouped subquery (no 
 so a bill or purchase with several lines is counted once.
 
 Item filters (product type, category, subcategory, section, Tag Number) select the documents
-that contain a matching active line; the document's figures stay whole-document figures."""
+that contain a matching active line; the document's figures stay whole-document figures.
+
+``here``: the branches shown (``branches.seen``). A bill, purchase or return belongs to the branch that made it."""
 import datetime as dt
+from collections.abc import Sequence
 from decimal import Decimal
 
 from sqlalchemy import and_, case, exists, func, or_, select
@@ -13,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.list_query import SortParams, ilike, name_of, order_for, sort_items
 from app.common.money import money
+from app.modules.branches import service as branches
 from app.modules.dealer_transactions import service as dt_service
 from app.modules.dealers.models import Dealer
 from app.modules.inventory.models import Product
@@ -36,9 +40,9 @@ def _w(v) -> Decimal:
 
 
 # ================================================================= Sales: bill rows
-def sale_filters(date_from: dt.date, date_to: dt.date, f: dict) -> list:
+def sale_filters(date_from: dt.date, date_to: dt.date, f: dict, here: Sequence[int]) -> list:
     status = f.get("status", "active")
-    where = [Sale.is_deleted.is_(False), Sale.bill_date >= date_from, Sale.bill_date <= date_to]
+    where = [Sale.is_deleted.is_(False), Sale.branch_id.in_(here), Sale.bill_date >= date_from, Sale.bill_date <= date_to]
     if status:
         where.append(Sale.status == status)
     for key, col in (("party_type", Sale.party_type), ("customer_id", Sale.customer_id),
@@ -99,7 +103,7 @@ def _sale_sorts(it, cost: bool) -> dict:
 
 async def sale_bills(session: AsyncSession, date_from: dt.date, date_to: dt.date, f: dict, *, cost: bool,
                      page: int = 1, page_size: int = 50, sort: SortParams | None = None) -> SaleBillRows:
-    where = sale_filters(date_from, date_to, f)
+    where = sale_filters(date_from, date_to, f, await branches.seen(session))
     it = _item_sums()
     s, c = func.sum, func.coalesce
     gst = Sale.cgst + Sale.sgst + Sale.igst
@@ -138,8 +142,8 @@ async def sale_bills(session: AsyncSession, date_from: dt.date, date_to: dt.date
 
 
 # ================================================================= Purchases: rows
-def purchase_filters(date_from: dt.date, date_to: dt.date, f: dict) -> list:
-    where = [Purchase.is_deleted.is_(False), Purchase.transaction_date >= date_from,
+def purchase_filters(date_from: dt.date, date_to: dt.date, f: dict, here: Sequence[int]) -> list:
+    where = [Purchase.is_deleted.is_(False), Purchase.branch_id.in_(here), Purchase.transaction_date >= date_from,
              Purchase.transaction_date <= date_to]
     where.append(Purchase.status == (f.get("status") or STATUS_POSTED))
     for key, col in (("dealer_id", Purchase.dealer_id), ("product_type_id", Purchase.product_type_id),
@@ -166,7 +170,7 @@ _OPEN_SORTS = {"ov": 0, "om": 1}
 
 async def purchase_rows(session: AsyncSession, date_from: dt.date, date_to: dt.date, f: dict, *,
                         page: int = 1, page_size: int = 50, sort: SortParams | None = None) -> PurchaseRows:
-    where = purchase_filters(date_from, date_to, f)
+    where = purchase_filters(date_from, date_to, f, await branches.seen(session))
     v2 = Purchase.calc_version == 2
     paid = (select(PurchasePayment.purchase_id.label("pid"), func.sum(PurchasePayment.amount).label("paid"))
             .where(PurchasePayment.is_deleted.is_(False)).group_by(PurchasePayment.purchase_id).subquery("paid"))
@@ -250,7 +254,8 @@ async def _open_on_purchases(session: AsyncSession, rows) -> dict[int, tuple[Dec
 async def return_rows(session: AsyncSession, date_from: dt.date, date_to: dt.date, f: dict, *,
                       page: int = 1, page_size: int = 50, sort: SortParams | None = None) -> ReturnRows:
     R = PurchaseReturn
-    where = [R.is_deleted.is_(False), R.return_date >= date_from, R.return_date <= date_to]
+    where = [R.is_deleted.is_(False), await branches.shown(session, R.branch_id), R.return_date >= date_from,
+             R.return_date <= date_to]
     status = f.get("status", "active")
     if status:
         where.append(R.status == status)

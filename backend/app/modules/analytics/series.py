@@ -13,6 +13,8 @@ from app.modules.inventory.service import STATUS_IN_STOCK, STATUS_REVERSED, STAT
 from app.modules.metal_rates.models import DailyRate
 from app.modules.purchases.models import Purchase
 from app.modules.purchases.pricing import PIECE
+from app.modules.branches import service as branches
+from app.modules.branches.models import Branch
 from app.modules.reports.details import purchase_filters, sale_filters
 from app.modules.sales.models import ACTIVE as SALE_ACTIVE
 from app.modules.sales.models import CUSTOMER as SALE_CUSTOMER
@@ -24,7 +26,7 @@ _W3 = Decimal("0.001")
 async def records_start(session: AsyncSession) -> dt.date | None:
     """D0: the bill date of the first active bill (ANALYTICS_MODULE §3.1); None with no bills."""
     return (await session.execute(select(func.min(Sale.bill_date)).where(
-        Sale.is_deleted.is_(False), Sale.status == SALE_ACTIVE))).scalar_one()
+        await branches.shown(session, Sale.branch_id), Sale.is_deleted.is_(False), Sale.status == SALE_ACTIVE))).scalar_one()
 
 
 async def customer_bills(session: AsyncSession, date_from: dt.date, date_to: dt.date) -> tuple[int, Decimal]:
@@ -32,7 +34,7 @@ async def customer_bills(session: AsyncSession, date_from: dt.date, date_to: dt.
     Party = Customer gives the same two figures."""
     n, taxable = (await session.execute(
         select(func.count(Sale.id), func.coalesce(func.sum(Sale.taxable_value), 0))
-        .where(*sale_filters(date_from, date_to, {"party_type": SALE_CUSTOMER})))).one()
+        .where(*sale_filters(date_from, date_to, {"party_type": SALE_CUSTOMER}, await branches.seen(session))))).one()
     return int(n), money(taxable)
 
 
@@ -54,7 +56,7 @@ async def bought_by_month(session: AsyncSession, date_from: dt.date, date_to: dt
     out: dict[str, Decimal] = {}
     for d, gw in (await session.execute(
             select(Purchase.transaction_date, func.coalesce(func.sum(Purchase.gross_wt), 0))
-            .where(*purchase_filters(date_from, date_to, {})).group_by(Purchase.transaction_date))).all():
+            .where(*purchase_filters(date_from, date_to, {}, await branches.seen(session))).group_by(Purchase.transaction_date))).all():
         out[_month(d)] = out.get(_month(d), Decimal(0)) + Decimal(gw or 0)
     return {k: _w3(v) for k, v in out.items()}
 
@@ -65,7 +67,7 @@ async def sold_by_month(session: AsyncSession, date_from: dt.date, date_to: dt.d
     for d, gw in (await session.execute(
             select(Sale.bill_date, func.coalesce(func.sum(SaleItem.gross_wt), 0))
             .join(Sale, SaleItem.sale_id == Sale.id)
-            .where(*sale_filters(date_from, date_to, {}), SaleItem.is_active.is_(True))
+            .where(*sale_filters(date_from, date_to, {}, await branches.seen(session)), SaleItem.is_active.is_(True))
             .group_by(Sale.bill_date))).all():
         out[_month(d)] = out.get(_month(d), Decimal(0)) + Decimal(gw or 0)
     return {k: _w3(v) for k, v in out.items()}
@@ -75,7 +77,7 @@ async def pieces_sold(session: AsyncSession, date_from: dt.date, date_to: dt.dat
     """Active items of the period's bills: Reports → Sales ``extra.pieces`` for the same dates."""
     return int((await session.execute(
         select(func.count(SaleItem.id)).join(Sale, SaleItem.sale_id == Sale.id)
-        .where(*sale_filters(date_from, date_to, {}), SaleItem.is_active.is_(True)))).scalar_one())
+        .where(*sale_filters(date_from, date_to, {}, await branches.seen(session)), SaleItem.is_active.is_(True)))).scalar_one())
 
 
 def _tagged():
@@ -89,29 +91,29 @@ async def pieces_by_day(session: AsyncSession, date_from: dt.date, date_to: dt.d
     """K6: (pieces tagged by inward date, pieces sold by bill date) over the period."""
     tagged = dict((await session.execute(
         select(Product.inward_date, func.count(Product.id))
-        .where(*_tagged(), Product.inward_date >= date_from, Product.inward_date <= date_to)
+        .where(*_tagged(), await branches.shown(session, Product.tagged_branch_id), Product.inward_date >= date_from, Product.inward_date <= date_to)
         .group_by(Product.inward_date))).all())
     sold = dict((await session.execute(
         select(Sale.bill_date, func.count(SaleItem.id)).join(Sale, SaleItem.sale_id == Sale.id)
-        .where(*sale_filters(date_from, date_to, {}), SaleItem.is_active.is_(True))
+        .where(*sale_filters(date_from, date_to, {}, await branches.seen(session)), SaleItem.is_active.is_(True))
         .group_by(Sale.bill_date))).all())
     return {d: int(n) for d, n in tagged.items()}, {d: int(n) for d, n in sold.items()}
 
 
-def _in_stock():
-    return [Product.is_deleted.is_(False), Product.status == STATUS_IN_STOCK]
+async def _in_stock(session: AsyncSession) -> list:
+    return [Product.is_deleted.is_(False), Product.status == STATUS_IN_STOCK, await branches.shown(session, Product.branch_id)]
 
 
 async def stock_pieces(session: AsyncSession) -> int:
     """In-stock pieces now (the Stock Report's piece count)."""
-    return int((await session.execute(select(func.count(Product.id)).where(*_in_stock()))).scalar_one())
+    return int((await session.execute(select(func.count(Product.id)).where(*await _in_stock(session)))).scalar_one())
 
 
 async def tagged_by(session: AsyncSession, day: dt.date) -> int:
     """K2 note (owner 2026-12-27): in-stock pieces whose Inward Date is on or before ``day`` (D0). Their
     age counts from the day they were tagged, not from when the shop received them."""
     return int((await session.execute(select(func.count(Product.id)).where(
-        *_in_stock(), Product.inward_date <= day))).scalar_one())
+        *await _in_stock(session), Product.inward_date <= day))).scalar_one())
 
 
 async def stock_weight_by_purity(session: AsyncSession) -> list[tuple[int | None, int, Decimal]]:
@@ -119,7 +121,7 @@ async def stock_weight_by_purity(session: AsyncSession) -> list[tuple[int | None
     weight_priced = or_(Product.transaction_type.is_(None), Product.transaction_type != PIECE)
     return [(p, int(n), _w3(w)) for p, n, w in (await session.execute(
         select(Product.purity_id, func.count(Product.id), func.coalesce(func.sum(Product.net_wt), 0))
-        .where(*_in_stock(), weight_priced).group_by(Product.purity_id))).all()]
+        .where(*await _in_stock(session), weight_priced).group_by(Product.purity_id))).all()]
 
 
 async def customer_totals(session: AsyncSession, date_from: dt.date, date_to: dt.date
@@ -128,14 +130,15 @@ async def customer_totals(session: AsyncSession, date_from: dt.date, date_to: dt
     date of their first active bill in Silvix), largest Σ taxable first."""
     rows = (await session.execute(
         select(Sale.customer_id, func.count(Sale.id), func.coalesce(func.sum(Sale.taxable_value), 0))
-        .where(*sale_filters(date_from, date_to, {"party_type": SALE_CUSTOMER}))
+        .where(*sale_filters(date_from, date_to, {"party_type": SALE_CUSTOMER}, await branches.seen(session)))
         .group_by(Sale.customer_id))).all()
     if not rows:
         return []
     ids = [r[0] for r in rows]
+    everywhere = (await session.execute(select(Branch.id))).scalars().all()     # a customer of another branch is not new to the shop
     first = dict((await session.execute(
         select(Sale.customer_id, func.min(Sale.bill_date))
-        .where(*sale_filters(_EARLIEST, date_to, {"party_type": SALE_CUSTOMER}), Sale.customer_id.in_(ids))
+        .where(*sale_filters(_EARLIEST, date_to, {"party_type": SALE_CUSTOMER}, everywhere), Sale.customer_id.in_(ids))
         .group_by(Sale.customer_id))).all())
     names = {i: (n, c) for i, n, c in (await session.execute(
         select(Customer.id, Customer.name, Customer.code).where(Customer.id.in_(ids)))).all()}

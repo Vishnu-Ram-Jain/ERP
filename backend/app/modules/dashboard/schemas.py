@@ -133,6 +133,7 @@ class ShopMetalSummary(BaseModel):
     dealer_received: Decimal
     dealer_paid: Decimal
     adjustments: Decimal           # opening + adjustments (signed)
+    transfers: Decimal = Decimal("0")     # from (+) and to (-) other branches
 
 
 class ExchangeSummary(BaseModel):

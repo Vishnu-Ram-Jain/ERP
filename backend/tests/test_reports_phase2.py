@@ -133,7 +133,7 @@ async def test_shop_header_for_printed_reports(client, admin_token):
     h = _h(admin_token)
     none = await _user(client, h, [])
     r = await client.get("/api/reports/shop-header", headers=none)
-    assert r.status_code == 200 and set(r.json()) == {"name", "address", "gstin", "has_logo"}
+    assert r.status_code == 200 and set(r.json()) == {"name", "address", "gstin", "has_logo", "scope"}
     assert (await client.get("/api/reports/shop-header")).status_code == 401
     # The invoice logo, for receipts and vouchers: the image only, to any signed-in user, while it is shown.
     assert (await client.get("/api/reports/shop-header/logo")).status_code == 401

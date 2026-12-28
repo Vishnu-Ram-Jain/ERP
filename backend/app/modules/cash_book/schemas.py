@@ -135,6 +135,11 @@ class CashRow(BaseModel):
     hidden: bool = False                        # the person may not read this module: only the amount is shown
 
 
+class BelowZero(BaseModel):
+    branch: str
+    cash: Decimal
+
+
 # ------------------------------------------------------------------ Cash Transfer
 class SendIn(_In):
     to_branch_id: int = Field(ge=1)

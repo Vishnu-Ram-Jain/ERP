@@ -225,8 +225,23 @@ class CheckRow(BaseModel):
     transfer_no: str = ""
 
 
+class GoodsTotal(BaseModel):
+    """Tagged pieces: each branch, on the way, written off; together they are the shop's."""
+    place: str
+    pieces: int
+    gross_wt: Decimal
+
+
+class MoneyTotal(BaseModel):
+    mode: str
+    branches: Decimal                # money in less money out, all branches added up
+    shop: Decimal
+
+
 class CheckOut(BaseModel):
     checked_at: dt.datetime
+    goods: list[GoodsTotal]
+    money: list[MoneyTotal]
     lines: int
     transfers: int
     problems: list[CheckRow]

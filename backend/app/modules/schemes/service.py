@@ -750,8 +750,9 @@ async def list_chits(session: AsyncSession, params: ListParams, *, status: str |
                      employee_id: int | None = None, progress: str | None = None,
                      date_from: dt.date | None = None, date_to: dt.date | None = None,
                      maturity_from: dt.date | None = None, maturity_to: dt.date | None = None,
-                     gift: str | None = None):
-    """``progress``: overdue / awaiting (fully paid, not matured) / matured (ready to close) / maturity_passed
+                     gift: str | None = None, here: tuple[int, ...] | None = None):
+    """``here``: chits enrolled at these branches (the reports); None: of the whole shop, as on the Chits screen.
+    ``progress``: overdue / awaiting (fully paid, not matured) / matured (ready to close) / maturity_passed
     (the maturity date is reached, whatever is still due). ``gift``: issued / pending (no gift issued)."""
     if date_from and date_to and date_from > date_to:
         raise ValidationError("From date must be on or before To date.", details={"field": "date_from"})
@@ -763,6 +764,8 @@ async def list_chits(session: AsyncSession, params: ListParams, *, status: str |
     principal = _paid_sq(SchemePayment.amount)
     grams = _paid_sq(SchemePayment.grams)
     stmt = select(C)
+    if here is not None:
+        stmt = stmt.where(C.branch_id.in_(here))
     if status:
         stmt = stmt.where(C.status == status)
     for col, v in ((C.scheme_type_id, scheme_type_id), (C.customer_id, customer_id), (C.kind, kind),

@@ -99,8 +99,8 @@ def _source_expr():
                 (Product.purchase_item_id.is_not(None), literal("purchase")), else_=literal("non_tag"))
 
 
-def _where(today: dt.date, f: dict):
-    w = [Product.is_deleted.is_(False), Product.status == STATUS_IN_STOCK]
+def _where(today: dt.date, f: dict, here):
+    w = [Product.is_deleted.is_(False), Product.status == STATUS_IN_STOCK, Product.branch_id.in_(here)]
     for key, col in (("product_type_id", Product.product_type_id), ("category_id", Product.category_id),
                      ("subcategory_id", Product.subcategory_id), ("section_id", Product.section_id),
                      ("purity_id", Product.purity_id), ("dealer_id", Product.dealer_id)):
@@ -138,7 +138,7 @@ async def stock_report(session: AsyncSession, codes: set[str], filters: dict, *,
                        page_size: int = 50, sort: SortParams | None = None) -> StockReport:
     today = business_today()
     cost = can_view_cost(codes)
-    where = _where(today, filters)
+    where = _where(today, filters, await branches.seen(session))
     s, c = func.sum, func.coalesce
     known = _known_cost()
     n, gw, lw, nw, pw, kv, kn = (await session.execute(select(

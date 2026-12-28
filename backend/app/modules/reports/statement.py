@@ -44,6 +44,8 @@ class StatementLine(BaseModel):
     debit_metal: Decimal
     credit_metal: Decimal
     narration: str
+    branch: str = ""                # with several branches
+    can_open: bool = True
 
 
 class StatementBalance(BaseModel):
@@ -123,7 +125,7 @@ async def dealer_statement(session: AsyncSession, dealer_id: int, date_from: dt.
                 source_type=e.source_type, source_id=e.source_id,
                 debit_value=money(-v) if v < 0 else money(0), credit_value=v if v > 0 else money(0),
                 debit_metal=_w(-m) if m < 0 else _w(0), credit_metal=m if m > 0 else _w(0),
-                narration=e.narration))
+                narration=e.narration, branch=e.branch_name, can_open=e.can_open))
         if page * MAX_PAGE_SIZE >= h.total:
             break
         page += 1

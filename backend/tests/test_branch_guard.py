@@ -31,9 +31,10 @@ SHARED_LISTS = re.compile(r"/api/(health|auth|rbac|branches|employees|customers|
                           r"hsn-codes|expense-categories|expense-subcategories|branding|gst/|schemes/|coupons/(format|design|logo|"
                           r"lots|find|report)|whatsapp/(status|settings|webhook)|tag-print/(config|layout|physical|print-preview|"
                           r"requests/))")
-# Reports, dashboard and Business Trends: checkpoint 7.
 ONE_DRAWER = {"/api/cash-book", "/api/cash-book/now"}                                         # a drawer belongs to one branch
-LATER = re.compile(r"/api/(reports|dashboard|analytics)")
+# One balance, one credit and one set of dealers for the whole shop; Business Trends also says when it was worked out.
+WHOLE_SHOP = {"/api/reports/dealer-ledger", "/api/reports/dealer-outstanding", "/api/reports/customer-outstanding",
+              "/api/reports/customer-outstanding/credits", "/api/analytics/trends"}           # tests/test_branch_reports.py
 
 
 @pytest.fixture
@@ -66,7 +67,7 @@ async def _lists(client, h) -> dict:
     """Every read address without an id that belongs to a branch, as this person sees it."""
     out = {}
     for r in ROUTES:
-        if "{" in r.path or "GET" not in r.methods or SHARED_LISTS.match(r.path) or LATER.match(r.path):
+        if "{" in r.path or "GET" not in r.methods or SHARED_LISTS.match(r.path) or r.path in WHOLE_SHOP:
             continue
         names = {p.name for p in r.dependant.query_params}
         needs = {p.name for p in r.dependant.query_params if p.field_info.is_required()}
@@ -79,6 +80,8 @@ async def _lists(client, h) -> dict:
             continue                                                                          # about named pieces
         if r.path == "/api/inventory/other-branches":
             continue                                                          # the enquiry about other branches, needs a search
+        if r.path == "/api/reports/shop-header/logo":
+            continue                                                          # a picture; there is none in the tests
         if r.path == "/api/stock-transfers/check":
             continue                          # Admin's comparison of all branches; it has the time of the check and only what is wrong
         answer = await client.get(r.path, headers=h, params=params)

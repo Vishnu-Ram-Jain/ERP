@@ -26,7 +26,7 @@ from app.modules.cash_book.models import (
     CashTransfer,
     CashTransferEvent,
 )
-from app.modules.cash_book.schemas import CashBookOut, CashRow, CountOut, DayOut, EntryOut, NowOut
+from app.modules.cash_book.schemas import BelowZero, CashBookOut, CashRow, CountOut, DayOut, EntryOut, NowOut
 from app.modules.reports import daybook
 from app.modules.reports.schemas import DayBookMode, Period
 from app.modules.reports.service import period
@@ -60,6 +60,16 @@ async def _now(session: AsyncSession, b: Branch) -> tuple[dict, balance.Drawer |
 
 async def now(session: AsyncSession) -> NowOut:
     return NowOut(**(await _now(session, await one_branch(session)))[0])
+
+
+async def below_zero(session: AsyncSession) -> list[BelowZero]:
+    """The drawers, of the branches shown, that hold less than nothing by the book: something was not written down."""
+    today, out = business_today(), []
+    for b in (await session.execute(select(Branch).where(Branch.id.in_(await branches.seen(session))).order_by(Branch.sort_order))).scalars().all():
+        drawer = await balance.drawer(session, b.id, today)
+        if drawer and (cash := drawer.at_end_of(today)) < 0:
+            out.append(BelowZero(branch=b.name, cash=cash))
+    return out
 
 
 async def _counts(session: AsyncSession, branch_id: int, drawer: balance.Drawer | None, limit: int = 60) -> list[CountOut]:
