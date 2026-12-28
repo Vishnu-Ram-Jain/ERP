@@ -87,6 +87,10 @@ works, update, a broken update that is undone, the emergency command, and this l
 | Yearly reports, one after another | 10 seconds |
 | 3 invoice PDFs at once (one is printed at a time: the third is ready when three in a row are) | 10 seconds |
 
+Measured on 2026-12-28 (run 52347575154, both instances busy while a copy was made; seconds, 95 of 100): bill 0.5, lists 0.6, reports 2.4, three
+PDFs 5.1; Main came back in 34 seconds without a difference. GitHub's machines differ: on a slower one, before the reports were made lighter,
+lists took 1.8 and a recovery 95 seconds.
+
 The rehearsal also prints the slowest requests and the most expensive database requests (`pg_stat_statements`, in the database `postgres`).
 
 A GitHub machine is not the server to be bought, so the same script runs there once more before real records exist; a server that misses a limit

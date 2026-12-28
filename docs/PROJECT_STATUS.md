@@ -12,7 +12,7 @@ stays the same); **checkpoint 2, branches and who works where** (§3; migration 
 **checkpoint 7, reports, dashboard and Business Trends by branch** (§8; no migration);
 **checkpoint 8, login safety** ([LOGIN_SAFETY.md](LOGIN_SAFETY.md); migration `e2b7f4c9a1d6`; new package `cryptography`, approved;
 everybody logs in once again after the update);
-**checkpoint 9, server package, backup and recovery** ([SERVER.md](SERVER.md); no migration; proved only by its rehearsal on GitHub; nothing
+**checkpoint 9, server package, backup and recovery** ([SERVER.md](SERVER.md); no migration; its rehearsal on GitHub, with every speed limit, passed on 2026-12-28; nothing
 bought or open).
 
 **2026-12-28**: **Business Trends brought into the integration branch** (ERP-DEV-098; owner approved it as the baseline of the
