@@ -12,6 +12,7 @@ import {
 } from "antd";
 import { LogoutOutlined, MenuOutlined, UserOutlined } from "@ant-design/icons";
 import { useAuth } from "@/core/auth";
+import { useWaiting } from "@/features/transfers/api";
 import { BranchSelect, useBranchChoice } from "./BranchSelect";
 import { LiveRateWidget } from "./LiveRateWidget";
 import { FailedDialogHost } from "./FailedDialog";
@@ -62,7 +63,9 @@ export function AppLayout() {
   const [drawerOpen, setDrawerOpen] = useState(false);
 
   // Navigation the user may see (permission-aware; see navConfig).
-  const modules = useMemo(() => visibleNav(can), [user]); // eslint-disable-line react-hooks/exhaustive-deps
+  const { data: waiting } = useWaiting();
+  const several = (waiting?.branches.length ?? 0) > 1;
+  const modules = useMemo(() => visibleNav(can, several), [user, several]); // eslint-disable-line react-hooks/exhaustive-deps
   const leaves = useMemo(() => flattenNav(modules), [modules]);
   const active = useMemo(() => findActive(location.pathname, modules), [location.pathname, modules]);
 
@@ -159,7 +162,7 @@ export function AppLayout() {
             </Dropdown>
           </div>
         </header>
-        {isDesktop && <TopNav modules={modules} active={active} />}
+        {isDesktop && <TopNav modules={modules} active={active} counts={waiting} />}
       </div>
 
       {!isDesktop && (
@@ -169,6 +172,7 @@ export function AppLayout() {
           modules={modules}
           leaves={leaves}
           active={active}
+          counts={waiting}
           branch={branchSelect}
           brand={<Brand onDark />}
         />

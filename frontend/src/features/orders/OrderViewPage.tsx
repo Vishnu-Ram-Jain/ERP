@@ -28,6 +28,9 @@ const EVENT: Record<string, string> = {
   created: "Order taken", updated: "Order changed", started: "Processing started", advance: "Advance received", linked: "Piece in stock reserved",
   tagged: "Pieces tagged", released: "Piece released", tagging_undone: "Tagging undone", cancelled: "Order cancelled", photo: "Photo added",
   delivered: "Delivered", bill_cancelled: "Sale bill cancelled",
+  item_sent: "Item sent to another branch", item_arrived: "Item arrived at the branch",
+  piece_lost: "Reserved piece lost on the way", item_settled: "Lost item settled with the customer", item_reopened: "Lost item open again",
+  compensation_cancelled: "Compensation cancelled",
 };
 const CHANGED: Record<string, string> = { delivery_date: "Delivery date", employee: "Employee", remark: "Notes", maker: "Maker", progress_note: "Progress", items: "Items" };
 const SOURCE: Record<OrderPiece["source"], string> = { order: "Bought for this order", purchase: "From a purchase", stock: "From stock" };

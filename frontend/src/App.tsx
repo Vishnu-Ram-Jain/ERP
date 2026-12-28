@@ -105,6 +105,10 @@ const PurchaseReturnFormPage = page(() => import("@/features/purchaseReturns/Pur
 const PurchaseReturnViewPage = page(() => import("@/features/purchaseReturns/PurchaseReturnViewPage"), "PurchaseReturnViewPage");
 const PurchaseReturnPrintPage = page(() => import("@/features/purchaseReturns/PurchaseReturnPrintPage"), "PurchaseReturnPrintPage");
 const ReturnPrintSettingsPage = page(() => import("@/features/purchaseReturns/ReturnPrintSettingsPage"), "ReturnPrintSettingsPage");
+const TransferListPage = page(() => import("@/features/transfers/TransferListPage"), "TransferListPage");
+const TransferFormPage = page(() => import("@/features/transfers/TransferFormPage"), "TransferFormPage");
+const TransferViewPage = page(() => import("@/features/transfers/TransferViewPage"), "TransferViewPage");
+const ChallanPage = page(() => import("@/features/transfers/ChallanPage"), "ChallanPage");
 const TagPrintPreviewPage = page(() => import("@/features/tagPrint/TagPrintPreviewPage"), "TagPrintPreviewPage");
 const TagPrintApprovalPage = page(() => import("@/features/tagPrint/TagPrintApprovalPage"), "TagPrintApprovalPage");
 const TagPrintConfigPage = page(() => import("@/features/tagPrint/TagPrintConfigPage"), "TagPrintConfigPage");
@@ -135,6 +139,7 @@ export default function App() {
         <Route path="/schemes/receipts/:id/print" element={<SchemeReceiptPage />} />
         <Route path="/schemes/:id/passbook" element={<PassbookPage />} />
         <Route path="/schemes/disbursements/:id/print" element={<DisbursementVoucherPage />} />
+        <Route path="/stock-transfers/:id/print" element={<ChallanPage />} />
         <Route path="/purchase-returns/:id/print" element={<PurchaseReturnPrintPage />} />
         <Route path="/purchase-returns/batches/:batchId/print" element={<PurchaseReturnPrintPage />} />
         {/* The Tag Print Preview (P5): the same pattern, sized to the physical tag. */}
@@ -166,6 +171,10 @@ export default function App() {
           <Route path="/dealers-transaction/add" element={<DealerTransactionFormPage />} />
           <Route path="/dealers-transaction/:id" element={<DealerTransactionFormPage />} />
           <Route path="/dealers-transaction/:id/edit" element={<DealerTransactionFormPage />} />
+          <Route path="/stock-transfers" element={<TransferListPage />} />
+          <Route path="/stock-transfers/new" element={<TransferFormPage />} />
+          <Route path="/stock-transfers/:id" element={<TransferViewPage />} />
+          <Route path="/stock-transfers/:id/edit" element={<TransferFormPage />} />
           <Route path="/purchase-returns" element={<PurchaseReturnListPage />} />
           <Route path="/purchase-returns/add" element={<PurchaseReturnFormPage />} />
           <Route path="/purchase-returns/:id" element={<PurchaseReturnViewPage />} />

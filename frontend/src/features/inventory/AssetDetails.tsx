@@ -41,6 +41,8 @@ const STATUS_LABELS: Record<string, string> = {
   reversed: "Reversed (purchase cancelled)",
   returned: "Returned to dealer (Purchase Return)",
   voided: "VOIDED",
+  in_transit: "On the way to another branch",
+  lost: "Lost on the way to another branch",
 };
 const statusLabel = (s?: string) => (s ? STATUS_LABELS[s] ?? s : "—");
 

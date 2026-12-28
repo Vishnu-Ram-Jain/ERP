@@ -539,6 +539,7 @@ export function ExpenseReportPage() {
 const GST_LINES: Record<GstCostRow["line"], string> = {
   in_cost: "GST in cost of goods sold", not_recoverable: "GST not recoverable", gifts: "Gifts given", expenses: "Operating expenses",
   interest: "GST interest and late fee",
+  transfer_loss: "Stock lost in transfer",
 };
 
 export function ProfitLossPage() {
@@ -552,6 +553,7 @@ export function ProfitLossPage() {
     </Row>
   );
   const anyGst = (d?.by_month ?? []).some((m) => Number(m.gst_in_cost) || Number(m.gst_not_recoverable) || Number(m.gst_interest));
+  const anyLoss = (d?.by_month ?? []).some((m) => Number(m.transfer_loss));
   const itemsOf = (b: IncompleteBill) => (d?.incomplete_items ?? []).filter((i) => i.sale_id === b.sale_id);
   return (
     <ReportCard title="Profit & Loss (management report)" error={error}>
@@ -575,6 +577,7 @@ export function ProfitLossPage() {
               {line("Operating expenses", `− ${fmtMoney(d.expenses)}`)}
               {d.expenses_by_category.map((e) => line(e.category, fmtMoney(e.amount), { indent: true, muted: true, key: e.category }))}
               {(Number(d.gifts_given) !== 0 || d.gifts_unknown.length > 0) && line("Gifts given (silver pieces from stock, at cost)", `− ${fmtMoney(d.gifts_given)}`)}
+              {(Number(d.transfer_loss) !== 0 || d.transfer_loss_unknown.length > 0) && line("Stock lost in transfer (at cost)", `− ${fmtMoney(d.transfer_loss)}`)}
               {Number(d.scheme_costs) !== 0 && <>
                 {line("Savings scheme costs", `− ${fmtMoney(d.scheme_costs)}`)}
                 {line("Benefits (bonus and offer at closure)", fmtMoney(d.scheme_benefits), { indent: true, muted: true })}
@@ -611,6 +614,7 @@ export function ProfitLossPage() {
                 { title: "GST interest and late fee", align: "right" as const, render: (_: unknown, m: PLMonth) => fmtMoney(m.gst_interest) }] : []),
               { title: "Expenses", align: "right", render: (_, m) => fmtMoney(m.expenses) },
               { title: "Gifts given", align: "right", render: (_, m) => fmtMoney(m.gifts_given) },
+              ...(anyLoss ? [{ title: "Stock lost in transfer", align: "right" as const, render: (_: unknown, m: PLMonth) => fmtMoney(m.transfer_loss) }] : []),
               { title: "Scheme costs", align: "right", render: (_, m) => fmtMoney(m.scheme_costs) },
               { title: "Net profit", align: "right", render: (_, m) => <b>{fmtMoney(m.net_profit)}</b> },
               { title: "Margin %", align: "right", render: (_, m) => pct(m.operating_margin_pct) },
@@ -623,6 +627,7 @@ export function ProfitLossPage() {
               { key: "gp", title: "Gross profit", kind: "money", value: (m) => m.gross_profit },
               { key: "gm", title: "GP %", kind: "number", value: (m) => m.gross_margin_pct }, { key: "e", title: "Expenses", kind: "money", value: (m) => m.expenses },
               { key: "g", title: "Gifts given", kind: "money", value: (m) => m.gifts_given },
+              ...(anyLoss ? [{ key: "tl", title: "Stock lost in transfer", kind: "money" as const, value: (m: PLMonth) => m.transfer_loss }] : []),
               { key: "sc", title: "Scheme costs", kind: "money", value: (m) => m.scheme_costs },
               { key: "np", title: "Net profit", kind: "money", value: (m) => m.net_profit }, { key: "om", title: "Margin %", kind: "number", value: (m) => m.operating_margin_pct },
               { key: "ib", title: "Bills left out", kind: "int", value: (m) => m.incomplete_bills }]} />

@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { Link, useLocation } from "react-router-dom";
-import { Dropdown } from "antd";
+import { Badge, Dropdown } from "antd";
 import { DownOutlined } from "@ant-design/icons";
-import type { ActiveNav, NavModule } from "./navConfig";
+import type { ActiveNav, NavCounts, NavModule } from "./navConfig";
 
 interface Props {
   modules: NavModule[];
   active: ActiveNav;
+  counts?: NavCounts;
 }
 
 const panelId = (key: string) => `silvix-nav-panel-${key}`;
@@ -26,7 +27,7 @@ function focusablesIn(key: string): HTMLAnchorElement[] {
  * first item; ArrowUp/ArrowDown move between items; Tab past the last item moves on to
  * the next module; Escape closes and returns focus to the module.
  */
-export function TopNav({ modules, active }: Props) {
+export function TopNav({ modules, active, counts }: Props) {
   const [openKey, setOpenKey] = useState<string | null>(null);
   const triggers = useRef<Record<string, HTMLElement | null>>({});
   const location = useLocation();
@@ -142,6 +143,7 @@ export function TopNav({ modules, active }: Props) {
                               onClick={() => setOpenKey(null)}
                             >
                               <span>{it.label}</span>
+                              {it.count && Boolean(counts?.[it.count]) && <Badge count={counts![it.count]} size="small" title="To receive" />}
                               {it.soon && <span className="silvix-soon">Soon</span>}
                             </Link>
                           </li>

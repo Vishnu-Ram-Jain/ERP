@@ -35,7 +35,13 @@ export interface NavLeaf {
   /** Every one of these is needed (AND), in addition to ``perms``. */
   requires?: string[];
   soon?: boolean;
+  /** Shown only while the shop has more than one branch. */
+  branches?: boolean;
+  /** Which of the small numbers of the menu stands beside it. */
+  count?: "to_receive";
 }
+
+export type NavCounts = Partial<Record<NonNullable<NavLeaf["count"]>, number>>;
 
 export interface NavGroup {
   /** Organisational heading in the mega menu (not a page). */
@@ -89,6 +95,7 @@ export const NAV: NavModule[] = [
             label: "Non-Tag Entry",
             requires: ["inventory:create", "product_meta:read"],
           },
+          { path: "/stock-transfers", label: "Stock Transfer", perms: ["stock_transfer:read"], branches: true, count: "to_receive" },
           { path: "/products/products/import", label: "Product Import", soon: true },
         ],
       },
@@ -307,7 +314,7 @@ const allowed = (leaf: Pick<NavLeaf, "perms" | "requires">, can: Can) =>
  * The navigation this user may see. A dropdown module is shown only when the user can
  * open at least one of its real pages; its "Soon" placeholders are shown with it.
  */
-export function visibleNav(can: Can): NavModule[] {
+export function visibleNav(can: Can, severalBranches = false): NavModule[] {
   const out: NavModule[] = [];
   for (const m of NAV) {
     if (m.path) {
@@ -315,7 +322,7 @@ export function visibleNav(can: Can): NavModule[] {
       continue;
     }
     const groups = (m.groups ?? [])
-      .map((g) => ({ ...g, items: g.items.filter((i) => i.soon || allowed(i, can)) }))
+      .map((g) => ({ ...g, items: g.items.filter((i) => (!i.branches || severalBranches) && (i.soon || allowed(i, can))) }))
       .filter((g) => g.items.length > 0);
     const hasRealPage = groups.some((g) => g.items.some((i) => !i.soon));
     if (hasRealPage) out.push({ ...m, groups });

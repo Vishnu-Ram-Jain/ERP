@@ -1,9 +1,9 @@
 import type { ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
-import { Drawer, Menu } from "antd";
+import { Badge, Drawer, Menu } from "antd";
 import type { MenuProps } from "antd";
 import { BRAND } from "@/theme";
-import type { ActiveNav, FlatLeaf, NavModule } from "./navConfig";
+import type { ActiveNav, FlatLeaf, NavCounts, NavLeaf, NavModule } from "./navConfig";
 import { NavSearch } from "./NavSearch";
 
 interface Props {
@@ -12,14 +12,16 @@ interface Props {
   modules: NavModule[];
   leaves: FlatLeaf[];
   active: ActiveNav;
+  counts?: NavCounts;
   /** The existing branch indicator, shown inside the drawer on small screens. */
   branch: ReactNode;
   brand: ReactNode;
 }
 
-const leafLabel = (label: string, soon?: boolean) => (
+const leafLabel = ({ label, soon, count }: Pick<NavLeaf, "label" | "soon" | "count">, counts?: NavCounts) => (
   <span className="silvix-drawer-leaf">
     <span>{label}</span>
+    {count && Boolean(counts?.[count]) && <Badge count={counts![count]} size="small" title="To receive" />}
     {soon && <span className="silvix-soon">Soon</span>}
   </span>
 );
@@ -28,11 +30,11 @@ const leafLabel = (label: string, soon?: boolean) => (
  * Below 992px: a left drawer (opened by the hamburger) with search, the branch
  * indicator and the same navigation tree as the desktop bar, as tap-to-expand groups.
  */
-export function MobileNav({ open, onClose, modules, leaves, active, branch, brand }: Props) {
+export function MobileNav({ open, onClose, modules, leaves, active, counts, branch, brand }: Props) {
   const navigate = useNavigate();
 
   const items: MenuProps["items"] = modules.map((m) => {
-    if (m.path) return { key: m.path, icon: m.icon, label: leafLabel(m.label) };
+    if (m.path) return { key: m.path, icon: m.icon, label: leafLabel(m) };
     const groups = m.groups ?? [];
     const titled = groups.length > 1 || groups.some((g) => g.title);
     return {
@@ -43,9 +45,9 @@ export function MobileNav({ open, onClose, modules, leaves, active, branch, bran
         ? groups.map((g) => ({
             key: `${m.key}::${g.title}`,
             label: g.title,
-            children: g.items.map((i) => ({ key: i.path, label: leafLabel(i.label, i.soon) })),
+            children: g.items.map((i) => ({ key: i.path, label: leafLabel(i, counts) })),
           }))
-        : groups.flatMap((g) => g.items.map((i) => ({ key: i.path, label: leafLabel(i.label, i.soon) }))),
+        : groups.flatMap((g) => g.items.map((i) => ({ key: i.path, label: leafLabel(i, counts) }))),
     };
   });
 
