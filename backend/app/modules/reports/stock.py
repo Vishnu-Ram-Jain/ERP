@@ -30,7 +30,7 @@ from decimal import ROUND_HALF_UP, Decimal
 
 from sqlalchemy import String, and_, case, exists, func, literal, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import aliased, noload
+from sqlalchemy.orm import aliased, load_only, noload
 
 from app.common.dates import business_today
 from app.common.list_query import Reversed, SortParams, ilike, name_of, order_for
@@ -323,7 +323,8 @@ async def components(session: AsyncSession) -> list[StockComponent]:
     done = (select(Product.purchase_item_id, func.count(Product.id).label("pcs"), s(Product.gross_wt).label("g"))
             .where(Product.is_deleted.is_(False), Product.purchase_item_id.is_not(None)).group_by(Product.purchase_item_id).subquery())
     lines = list((await session.execute(
-        select(PurchaseItem).options(noload("*")).join(Purchase, PurchaseItem.purchase_id == Purchase.id)
+        select(PurchaseItem).options(noload("*"), load_only(PurchaseItem.purchase_id, PurchaseItem.pcs, PurchaseItem.gross_wt,
+                                                            PurchaseItem.transaction_type)).join(Purchase, PurchaseItem.purchase_id == Purchase.id)
         .outerjoin(done, done.c.purchase_item_id == PurchaseItem.id)
         .where(or_(done.c.pcs.is_(None), done.c.pcs < c(PurchaseItem.pcs, 0), done.c.g < c(PurchaseItem.gross_wt, 0),
                    PurchaseItem.id.in_(select(L.purchase_item_id).where(L.purchase_item_id.is_not(None)))),

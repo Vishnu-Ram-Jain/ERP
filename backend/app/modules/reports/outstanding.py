@@ -101,6 +101,7 @@ async def customer_outstanding(session: AsyncSession, *, search: str | None = No
     """``only``: "receivable" (customers who owe) or "credit" (customers the shop owes)."""
     today = business_today()
     rows = await _customer_rows(session, today)
+    everybody = len(rows)
     if search and search.strip():
         q = search.strip().lower()
         rows = [r for r in rows if q in r.name.lower() or q in r.mobile or q in r.code.lower()]
@@ -115,7 +116,7 @@ async def customer_outstanding(session: AsyncSession, *, search: str | None = No
         "rec": lambda r: r.receivable, "cr": lambda r: r.credit, "net": lambda r: r.net_balance,
         "oldest": lambda r: r.oldest_bill_date, "due": lambda r: r.earliest_due_date, "od": lambda r: r.overdue,
         "days": lambda r: r.days_overdue, "last": lambda r: r.last_payment_date, "mm": lambda r: int(r.mismatch)})
-    ages = await _customer_ageing(session, today, [r.customer_id for r in rows])
+    ages = await _customer_ageing(session, today, None if len(rows) == everybody else [r.customer_id for r in rows])
     return CustomerOutstanding(
         one_branch=not await branches.whole(session), as_of=today, customers=len(rows), customers_owing=sum(1 for r in rows if r.receivable > 0),
         receivable=money(sum((r.receivable for r in rows), _ZERO)),
@@ -143,7 +144,7 @@ async def credit_movements(session: AsyncSession, *, customer_id: int | None = N
     names = {r.customer_id: r for r in holders}
     L, R = CustomerLedgerEntry, aliased(CustomerLedgerEntry)
     where = [L.customer_id.in_(list(names) or [0]), L.operation.in_(CREDIT_OPS), L.reverses_id.is_(None),
-             ~select(R.id).where(R.reverses_id == L.id).exists()]
+             L.id.not_in(select(R.reverses_id).where(R.reverses_id.is_not(None)))]
     total, cr, used = (await session.execute(select(
         func.count(L.id), func.coalesce(func.sum(case((L.amount > 0, L.amount), else_=0)), 0),
         func.coalesce(func.sum(case((L.amount < 0, -L.amount), else_=0)), 0)).where(*where))).one()
@@ -188,8 +189,8 @@ async def _customer_rows(session: AsyncSession, today: dt.date) -> list[Customer
         .group_by(Sale.customer_id))).all())
     # One who owes only at another branch is in that branch's list; a credit, or a difference to be looked at, is in every list.
     ids = {c for c, v in balances.items() if v != 0 and money(v + (owed.get(c) or 0)) != 0} | set(bills)
-    custs = {c.id: c for c in (await session.execute(
-        select(Customer).where(Customer.id.in_(ids or [0])))).scalars()}
+    # Only what the report shows, of every customer: after some years nearly all of them are in ``ids``.
+    custs = {c.id: c for c in (await session.execute(select(Customer.id, Customer.name, Customer.code, Customer.mobile))).all()}
     rows: list[CustomerOutstandingRow] = []
     for cid in ids:
         c = custs.get(cid)
@@ -211,11 +212,13 @@ async def _customer_rows(session: AsyncSession, today: dt.date) -> list[Customer
     return rows
 
 
-async def _customer_ageing(session: AsyncSession, today: dt.date, ids: list[int]) -> list[AgeingBucket]:
+async def _customer_ageing(session: AsyncSession, today: dt.date, ids: list[int] | None) -> list[AgeingBucket]:
+    """``ids``: of these customers; None: of everybody with a bill due."""
     acc = {b: [0, _ZERO] for b in BUCKETS}
     for due, n, amt in (await session.execute(
             select(Sale.due_date, func.count(Sale.id), func.sum(Sale.amount_due))
-            .where(_due_bills(await branches.seen(session)), Sale.customer_id.in_(ids or [0])).group_by(Sale.due_date))).all():
+            .where(_due_bills(await branches.seen(session)), *([] if ids is None else [Sale.customer_id.in_(ids or [0])]))
+            .group_by(Sale.due_date))).all():
         b, _ = bucket_of(due, today)
         acc[b][0] += int(n)
         acc[b][1] += money(amt)
