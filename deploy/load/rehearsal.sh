@@ -81,9 +81,14 @@ erp check main
 
 step "Load, while a copy is made and tested"
 (sleep 30; sudo docker compose -p erp-main exec -T backup erp-backup night > "$W/night.txt" 2>&1 || true) &
+(sleep 100; sudo docker stats --no-stream --format 'table {{.Name}}\t{{.CPUPerc}}' > "$W/busy.txt") &
 set -a; . "$W/main.login"; set +a
+sudo docker exec erp-main-db-1 psql -qU postgres -c 'CREATE EXTENSION pg_stat_statements'
 python deploy/load/load.py work https://main.test https://second.test 120 | tee "$W/load.txt" || echo "LIMIT MISSED" >> "$W/load.txt"
-wait; cat "$W/night.txt"
+wait; cat "$W/night.txt" "$W/busy.txt"
+sudo docker exec erp-main-db-1 psql -XU postgres -c "SELECT calls, round(total_exec_time) AS ms, round(mean_exec_time) AS each, round(total_plan_time) AS plan,
+  left(regexp_replace(query, '\s+', ' ', 'g'), 60) AS starts, right(regexp_replace(query, '\s+', ' ', 'g'), 90) AS ends
+  FROM pg_stat_statements ORDER BY total_exec_time DESC LIMIT 14"
 sudo docker stats --no-stream --format 'table {{.Name}}\t{{.MemUsage}}\t{{.CPUPerc}}'
 
 step "Main is lost completely and comes back; Second keeps working"

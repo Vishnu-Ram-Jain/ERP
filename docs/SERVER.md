@@ -87,6 +87,8 @@ works, update, a broken update that is undone, the emergency command, and this l
 | Yearly reports, one after another | 10 seconds |
 | 3 invoice PDFs at once (one is printed at a time: the third is ready when three in a row are) | 10 seconds |
 
+The rehearsal also prints the slowest requests and the most expensive database requests (`pg_stat_statements`, in the database `postgres`).
+
 A GitHub machine is not the server to be bought, so the same script runs there once more before real records exist; a server that misses a limit
 is not used.
 

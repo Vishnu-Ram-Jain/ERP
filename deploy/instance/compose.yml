@@ -26,6 +26,7 @@ services:
       - -carchive_timeout=300
       - -carchive_command=test ! -f /spool/%f && cp %p /spool/.%f && chmod 644 /spool/.%f && mv /spool/.%f /spool/%f
       - -clog_min_duration_statement=2000
+      - -cshared_preload_libraries=pg_stat_statements      # which requests cost the most time (docs/SERVER.md §6)
       - -ctimezone=UTC
     volumes:
       - database:/var/lib/postgresql/data
