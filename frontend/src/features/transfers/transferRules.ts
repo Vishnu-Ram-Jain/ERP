@@ -64,7 +64,7 @@ export function lineProblem(x: DraftLine): string {
   if (x.kind === "untagged") {
     const n = x.send_pieces ?? 0;
     if (!Number.isInteger(n) || n < 1) return "Enter the pieces.";
-    if (n > x.pieces) return `Only ${x.pieces} pieces are here.`;
+    if (n > x.pieces) return `Only ${x.pieces} ${x.pieces === 1 ? "piece is" : "pieces are"} here.`;
     if (x.by_weight) {
       if (weight <= 0) return "Enter the gross weight.";
       if (weight > here) return `Only ${g3(x.weight)} g is here.`;
@@ -120,10 +120,10 @@ export function arrival(x: OnTheWay, c: Counted | undefined): { stop?: string; n
   if (!c?.seen) return {};
   if (x.kind === "untagged" && x.left_pcs > 0) {
     if (c.pieces === null || !Number.isInteger(c.pieces) || c.pieces < 1) return { stop: "Enter how many pieces were counted." };
-    if (c.pieces > x.left_pcs) return { stop: `Only ${x.left_pcs} pieces are on the way. The other branch must call the goods back and send them again.` };
+    if (c.pieces > x.left_pcs) return { stop: `Only ${x.left_pcs} ${x.left_pcs === 1 ? "piece is" : "pieces are"} on the way. The other branch must call the goods back and send them again.` };
   }
   const rest = x.kind === "untagged" ? x.left_pcs - (c.pieces ?? 0) : 0;
-  const restText = rest ? `${rest} pieces stay on the way. ` : "";
+  const restText = rest ? `${rest} ${rest === 1 ? "piece stays" : "pieces stay"} on the way. ` : "";
   if (!isWeighed(x)) return rest ? { note: restText.trim() } : {};
   const w = mg(c.weight), left = mg(x.left_wt), limit = mg(x.difference_allowed);
   if (w <= 0) return { stop: "Enter what the scale shows." };

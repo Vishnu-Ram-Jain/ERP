@@ -49,7 +49,7 @@ export function ReceiveGoods({ t, back, onClose }: { t: Transfer; back: boolean;
     if (!missing && !notes.length) return void run();
     modal.confirm({
       title: "Save what was counted?", okText: "Save", width: 520, onOk: run,
-      content: <>{missing > 0 && <p>{missing} line(s) are not counted and stay on the way.</p>}
+      content: <>{missing > 0 && <p>{missing === 1 ? "1 line is not counted and stays" : `${missing} lines are not counted and stay`} on the way.</p>}
         {notes.map(([x, note]) => <p key={x.id}><b>{x.item_name}</b>: {note}</p>)}</>,
     });
   }

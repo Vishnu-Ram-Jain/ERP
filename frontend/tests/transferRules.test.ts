@@ -47,7 +47,7 @@ const saw = (pieces: number | null, weight: string) => ({ seen: true, pieces, we
 test("what the scale shows decides what is stock (S1)", () => {
   assert.deepEqual(arrival(way(), saw(4, "40")), {});
   assert.match(arrival(way(), saw(4, "39.960")).note!, /0\.040 g stays on the way/);
-  assert.match(arrival(way(), saw(3, "30")).note!, /1 pieces stay on the way\. 10\.000 g stays/);
+  assert.match(arrival(way(), saw(3, "30")).note!, /1 piece stays on the way\. 10\.000 g stays/);
   assert.match(arrival(way(), saw(4, "40.050")).note!, /0\.050 g more than sent.*does not become stock/);
   assert.match(arrival(way(), saw(4, "40.051")).stop!, /call the goods back/);
   assert.match(arrival(way(), saw(5, "40")).stop!, /Only 4 pieces/);
