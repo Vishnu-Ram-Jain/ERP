@@ -5,7 +5,10 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 export ERP_ROOT=/srv/erp ERP_IMAGES=erp-test VERSION=1 TLS_LINE="tls internal" CPUSET=0,1
 W=$(mktemp -d); step() { printf '\n=== %s\n' "$*"; }
-erp() { sudo -E env "PATH=$PATH" deploy/erp "$@"; }
+erp() {
+  sudo env "PATH=$PATH" "ERP_ROOT=$ERP_ROOT" "ERP_IMAGES=$ERP_IMAGES" "VERSION=$VERSION" "TLS_LINE=$TLS_LINE" "CPUSET=$CPUSET" \
+    "BACKUP_SETTINGS=${BACKUP_SETTINGS:-}" COMPOSE_PROGRESS=quiet deploy/erp "$@"
+}
 q() { sudo docker compose -p "erp-$1" exec -T db psql -XAtqU postgres -d erp -c "$2"; }
 expect() { [ "$1" = "$2" ] || { echo "Expected '$2', found '$1'"; exit 1; }; }
 rclone_image=rclone/rclone:1.69

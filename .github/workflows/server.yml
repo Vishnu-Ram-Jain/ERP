@@ -57,5 +57,5 @@ jobs:
           for image in erp-test:1 erp-test-database:1; do
             docker save "$image" -o "$RUNNER_TEMP/scan/image.tar"
             chmod 644 "$RUNNER_TEMP/scan/image.tar"
-            docker run --rm -v "$RUNNER_TEMP/scan:/scan:ro" anchore/grype:v0.92.0 docker-archive:/scan/image.tar --only-fixed --fail-on critical 2>&1 | tail -60
+            docker run --rm -v "$RUNNER_TEMP/scan:/scan:ro" anchore/grype:v0.124.0 docker-archive:/scan/image.tar --only-fixed --fail-on critical 2>&1 | tail -60
           done
