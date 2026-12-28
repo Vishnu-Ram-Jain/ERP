@@ -6,8 +6,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.deps import require_permission
 from app.core.database import get_session
-from app.modules.analytics import trends
-from app.modules.analytics.schemas import Trends
+from app.modules.analytics import forecast, trends
+from app.modules.analytics.schemas import Forecast, Trends
 from app.rbac.models import User
 
 router = APIRouter(prefix="/analytics", tags=["analytics"])
@@ -24,3 +24,13 @@ async def get_trends(
 ):
     """Business Trends. Sections the user may not read are null. Nothing is written."""
     return await trends.get_trends(session, set(user.effective_permission_codes), date_from, date_to, basis, refresh)
+
+
+@router.get("/forecast", response_model=Forecast)
+async def get_forecast(
+    refresh: bool = Query(False, description="Recalculate now instead of using figures up to 5 minutes old"),
+    session: AsyncSession = Depends(get_session),
+    user: User = Depends(require_permission("sale:read")),
+):
+    """Forecast & Suggestions, as of yesterday. The stock outlook needs inventory:read. Nothing is written."""
+    return await forecast.get_forecast(session, set(user.effective_permission_codes), refresh)

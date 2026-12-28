@@ -89,3 +89,60 @@ export async function fetchTrendsNow(range: { from: string; to: string }, basis:
     params: { date_from: range.from, date_to: range.to, basis, refresh: true },
   })).data;
 }
+
+// Phase 4: Forecast & Suggestions (sale:read; the stock outlook also inventory:read). As of yesterday.
+export type ConfidenceLabel = "high" | "medium" | "low" | "withheld";
+export interface Waiting {
+  key: string; title: string; state: "waiting" | "not_available"; needs: string; has: string; available_from: string | null;
+}
+export interface Range { value: string; low: string; high: string }
+export interface Quality {
+  method: "weekday_average" | "holt" | "baseline"; selection: "holdout" | "baseline_only";
+  horizon_steps: number; step: "week" | "month"; selection_origins: number; evaluation_origins: number;
+  selection_points: number; evaluation_points: number; method_select_wape_pct: string | null;
+  baseline_select_wape_pct: string | null; wape_pct: string | null; baseline_wape_pct: string | null;
+  inside: number; tested: number; coverage_pct: string | null; confidence: ConfidenceLabel;
+}
+export interface CoverRow {
+  category: string; in_stock: number; reserved: number; available: number; sold: number; per_week: string;
+  needed_for_target: string; days_of_cover: string | null; pace: "ok" | "too_few_sales" | "no_sales" | "waiting";
+  last_sale: string | null; slow_pieces: number; slow_share_pct: string | null; go_live_pieces: number;
+  no_sale_since_go_live: boolean; may_run_out: boolean; no_recent_sale: boolean; slow_share_high: boolean;
+  slow_to_clear: boolean; may_stay_unsold: boolean;
+}
+export interface StockOutlook {
+  state: "ready" | "early" | "waiting"; weeks_used: number; cover_target_days: number; slow_moving_days: number;
+  observed_days: number; slow_ready: boolean; slow_ready_from: string | null; rows: CoverRow[];
+}
+export interface Forecast {
+  today: string; as_of: string; generated_at: string; records_start: string | null;
+  complete_weeks: number; complete_months: number; bills_in_weeks: number;
+  weekly: { week_start: string; week_end: string; sales: string; bills: number }[];
+  next_days: {
+    date_from: string; date_to: string; sales: Range; bills: Range;
+    days: { day: string; sales: string; bills: string; no_sale_weeks: number; weeks_seen: number }[];
+    sales_quality: Quality; bills_quality: Quality;
+  } | null;
+  next_weeks: { weeks: { week_start: string; week_end: string; sales: Range }[]; total: string; quality: Quality } | null;
+  next_months: { months: { month: string; sales: Range }[]; quality: Quality } | null;
+  seasons: { month: number; factor: string; seen: number }[] | null;
+  categories: {
+    category: string; pieces_12w: number; expected_pieces: number | null; value_allocation: string | null;
+    confidence: ConfidenceLabel;
+  }[] | null;
+  stock: StockOutlook | null;
+  waiting: Waiting[];
+}
+
+export function useForecast(enabled = true) {
+  return useQuery({
+    queryKey: ["analytics-forecast"],
+    queryFn: async () => (await api.get<Forecast>("/analytics/forecast")).data,
+    enabled,
+  });
+}
+
+/** Refresh: recalculate now (the server otherwise serves figures up to 5 minutes old). */
+export async function fetchForecastNow(): Promise<Forecast> {
+  return (await api.get<Forecast>("/analytics/forecast", { params: { refresh: true } })).data;
+}
