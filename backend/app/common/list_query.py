@@ -31,7 +31,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from pydantic import BaseModel, Field
-from sqlalchemy import String, asc, desc, func, or_, select
+from sqlalchemy import String, asc, desc, func, inspect, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 from sqlalchemy.sql import Select
@@ -186,12 +186,18 @@ def user_name_of(fk):
             .correlate_except(u).scalar_subquery())
 
 
+def count_of(stmt: Select) -> Select:
+    """How many rows ``stmt`` (a select of one entity) gives: only their keys are read, in no order."""
+    entity = stmt.column_descriptions[0]["entity"]
+    keys = [getattr(entity, inspect(entity).mapper.get_property_by_column(k).key) for k in inspect(entity).mapper.primary_key]
+    inner = stmt.order_by(None).with_only_columns(*keys, maintain_column_froms=True)
+    return select(func.count()).select_from(inner.subquery())
+
+
 async def paginate(
     session: AsyncSession, stmt: Select, page: int, page_size: int
 ) -> PageResult:
-    total = (
-        await session.execute(select(func.count()).select_from(stmt.subquery()))
-    ).scalar_one()
+    total = (await session.execute(count_of(stmt))).scalar_one()
     rows = (
         (await session.execute(stmt.limit(page_size).offset((page - 1) * page_size)))
         .scalars()

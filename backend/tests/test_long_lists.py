@@ -1,7 +1,7 @@
 """A statement that names more records than PostgreSQL takes as values (app/core/database.py). Also run on PostgreSQL."""
 import datetime as dt
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, or_, select, update
 
 from app.core.database import MOST_VALUES, AsyncSessionLocal, with_numbers_inside
 from app.modules.branches.models import Branch
@@ -26,3 +26,16 @@ async def test_forty_thousand_records_in_one_statement():
         r = await s.execute(update(Branch).where(Branch.id.in_(ids)).values(phone=Branch.phone).execution_options(synchronize_session=False))
         assert r.rowcount == every
         await s.rollback()
+
+
+async def test_a_list_is_counted_without_reading_or_sorting_it():
+    """The number of rows is that of the whole list, with its filters and joined tables, however it is sorted."""
+    from app.common.list_query import count_of
+    from app.modules.dealers.models import Dealer
+    from app.modules.inventory.models import Product
+    stmt = (select(Product).outerjoin(Dealer, Product.dealer_id == Dealer.id).where(or_(Dealer.name != "nobody", Product.id > 0))
+            .order_by(Dealer.name, Product.id.desc()))
+    text = str(count_of(stmt))
+    assert "ORDER BY" not in text and "tag_number" not in text and "LEFT OUTER JOIN dealers" in text
+    async with AsyncSessionLocal() as s:
+        assert await s.scalar(count_of(stmt)) == await s.scalar(select(func.count()).select_from(stmt.subquery()))
