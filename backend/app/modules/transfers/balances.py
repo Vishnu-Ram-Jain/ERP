@@ -13,12 +13,14 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from decimal import ROUND_HALF_UP, Decimal
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.inventory.models import Product
+from app.modules.purchase_returns.models import UNTAGGED as RETURNED_UNTAGGED
+from app.modules.purchase_returns.models import PurchaseReturn, PurchaseReturnItem
 from app.modules.purchase_returns.queries import returned_untagged
-from app.modules.purchases.models import Purchase, PurchaseItem
+from app.modules.purchases.models import STATUS_POSTED, Purchase, PurchaseItem
 from app.modules.purchases.pricing import PIECE
 from app.modules.transfers.models import (
     COMPLETED,
@@ -133,6 +135,32 @@ async def line_use(session: AsyncSession, lines: list[PurchaseItem], *, branch_i
         out[ln.id] = LineUse(pcs, w3(gross) if by_weight else _ZERO, t_qty, w3(t_g) if by_weight else _ZERO, r_qty, w3(r_g),
                              gone_qty, w3(gone_g) if by_weight else _ZERO)
     return out
+
+
+async def pending_never_sent(session: AsyncSession, branch_ids: Iterable[int]) -> tuple[int, Decimal]:
+    """Pieces and grams still to tag on the posted lines these branches bought and never sent on, added up. The figures of
+    ``line_use``, worked out in one request: after some years there are too many lines to name each of them."""
+    I, R, s, c = PurchaseReturnItem, PurchaseReturn, func.sum, func.coalesce
+    tagged = (select(Product.purchase_item_id.label("line"), Product.tagged_branch_id.label("branch"), func.count(Product.id).label("pcs"),
+                     s(Product.gross_wt).label("g"))
+              .where(Product.is_deleted.is_(False), Product.purchase_item_id.is_not(None))
+              .group_by(Product.purchase_item_id, Product.tagged_branch_id).subquery())
+    returned = (select(I.purchase_item_id.label("line"), R.branch_id.label("branch"), s(I.qty).label("pcs"), s(I.gross_wt).label("g"))
+                .join(R, I.return_id == R.id).where(I.kind == RETURNED_UNTAGGED, I.is_current.is_(True))
+                .group_by(I.purchase_item_id, R.branch_id).subquery())
+    pcs = c(PurchaseItem.pcs, 0) - c(tagged.c.pcs, 0) - c(returned.c.pcs, 0)
+    grams = func.round(c(PurchaseItem.gross_wt, 0) - c(tagged.c.g, 0) - c(returned.c.g, 0), 3)
+    qty, g = (await session.execute(
+        select(s(case((pcs > 0, pcs), else_=0)), s(case((and_(PurchaseItem.transaction_type.is_distinct_from(PIECE), grams > 0), grams), else_=0)))
+        .select_from(PurchaseItem).join(Purchase, PurchaseItem.purchase_id == Purchase.id)
+        .outerjoin(tagged, and_(tagged.c.line == PurchaseItem.id, tagged.c.branch == Purchase.branch_id))
+        .outerjoin(returned, and_(returned.c.line == PurchaseItem.id, returned.c.branch == Purchase.branch_id))
+        .where(Purchase.is_deleted.is_(False), Purchase.status == STATUS_POSTED, Purchase.branch_id.in_(list(branch_ids)),
+               PurchaseItem.is_deleted.is_(False),
+               PurchaseItem.id.not_in(select(L.purchase_item_id).where(L.purchase_item_id.is_not(None))),
+               # A line that is tagged completely has nothing pending; nearly every line is one.
+               or_(tagged.c.pcs.is_(None), tagged.c.pcs < c(PurchaseItem.pcs, 0), tagged.c.g < c(PurchaseItem.gross_wt, 0))))).one()
+    return int(qty or 0), w3(g)
 
 
 async def holding(session: AsyncSession, purchase_ids: Iterable[int], branch_ids: Iterable[int]) -> set[int]:

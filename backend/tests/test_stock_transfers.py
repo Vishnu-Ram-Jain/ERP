@@ -203,6 +203,36 @@ async def test_both_branches_tag_the_goods_of_one_line(client, w):
     assert await untagged_at(client, w.h, w.b.two, w.p) == (1, 10) and await untagged_at(client, w.h, w.b.one, w.p) == (2, 20)
 
 
+async def test_goods_still_to_tag_are_the_same_line_by_line_and_added_up_by_the_database(client, w):
+    """The Stock report adds up the lines that never left their branch in one request; ``line_use`` is the rule."""
+    from app.modules.purchases.models import STATUS_POSTED, Purchase, PurchaseItem
+    from app.modules.transfers import balances
+    from app.modules.transfers.models import StockTransferLine
+
+    async def both(s, branch):
+        sent = select(StockTransferLine.purchase_item_id).where(StockTransferLine.purchase_item_id.is_not(None))
+        lines = list((await s.execute(select(PurchaseItem).join(Purchase, PurchaseItem.purchase_id == Purchase.id).where(
+            Purchase.is_deleted.is_(False), Purchase.status == STATUS_POSTED, PurchaseItem.is_deleted.is_(False),
+            PurchaseItem.id.not_in(sent)))).scalars())
+        use = (await balances.line_use(s, lines, branch_id=branch)).values()
+        by_line = sum(max(u.pending_qty, 0) for u in use), sum((max(u.pending_g, D(0)) for u in use), D(0))
+        added_up = await balances.pending_never_sent(s, [branch])
+        assert added_up == by_line
+        return added_up
+
+    async def now():
+        return await db(lambda s: both(s, w.b.one)), await db(lambda s: both(s, w.b.two))
+    (qty, grams), second = await now()                                                   # 4 of 10 pieces, 40 of 100 g are tagged
+    await _return(client, w.one, [block(w.dealer, [untagged(w.line, 2, "20.005")])])     # some of the rest goes back to the dealer
+    assert await now() == ((qty - 2, grams - D("20.005")), second)
+    p = await _purchase(client, w.one, w.c, w.dealer, [piece_line(w.c, pcs=4, rate="250"), gm_line(w.c, pcs=3, gross="30.001")])
+    assert await now() == ((qty + 5, grams + D("9.996")), second)                        # goods bought by the piece have no weight to tag
+    await _tag_gm(client, w.one, p, ["10", "10", "10.001"], idx=1)
+    assert await now() == ((qty + 2, grams - D("20.005")), second)                       # tagged completely
+    await send(client, w.one, w.b.two, loose(w.line, 1, "10"))
+    assert await now() == ((qty - 2, grams - D("60")), second)                           # a line that was sent is counted by itself
+
+
 async def test_two_branches_tag_at_the_same_moment(client, w):
     await arrive(client, w.other, await send(client, w.one, w.b.two, loose(w.line, 3, 30)))
     body = _body(w.p, [{"gross_wt": "10", "sale_mc": "10"}] * 3)

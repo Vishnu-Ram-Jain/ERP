@@ -322,18 +322,14 @@ async def components(session: AsyncSession) -> list[StockComponent]:
     s, c, here = func.sum, func.coalesce, await branches.seen(session)
     T, L = StockTransfer, StockTransferLine
     arrived = select(L.purchase_item_id).join(T, L.transfer_id == T.id).where(T.to_branch_id.in_(here), L.received_pcs > 0)
-    # A line that is tagged completely and never left its branch has nothing pending; after some years that is nearly every line.
-    done = (select(Product.purchase_item_id, func.count(Product.id).label("pcs"), s(Product.gross_wt).label("g"))
-            .where(Product.is_deleted.is_(False), Product.purchase_item_id.is_not(None)).group_by(Product.purchase_item_id).subquery())
+    # Lines that were sent to another branch one by one; all others added up by the database.
     lines = list((await session.execute(
         select(PurchaseItem).options(noload("*"), load_only(PurchaseItem.purchase_id, PurchaseItem.pcs, PurchaseItem.gross_wt,
                                                             PurchaseItem.transaction_type)).join(Purchase, PurchaseItem.purchase_id == Purchase.id)
-        .outerjoin(done, done.c.purchase_item_id == PurchaseItem.id)
-        .where(or_(done.c.pcs.is_(None), done.c.pcs < c(PurchaseItem.pcs, 0), done.c.g < c(PurchaseItem.gross_wt, 0),
-                   PurchaseItem.id.in_(select(L.purchase_item_id).where(L.purchase_item_id.is_not(None)))),
+        .where(PurchaseItem.id.in_(select(L.purchase_item_id).where(L.purchase_item_id.is_not(None))),
                Purchase.is_deleted.is_(False), Purchase.status == STATUS_POSTED,
                or_(Purchase.branch_id.in_(here), PurchaseItem.id.in_(arrived)), PurchaseItem.is_deleted.is_(False)))).scalars())
-    pend_q, pend_g = 0, _ZERO
+    pend_q, pend_g = await balances.pending_never_sent(session, here)
     for branch_id in here:
         for use in (await balances.line_use(session, lines, branch_id=branch_id)).values():
             pend_q += max(use.pending_qty, 0)

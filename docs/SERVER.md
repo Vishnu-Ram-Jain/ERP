@@ -93,6 +93,10 @@ Measured on 2026-12-28 (both instances busy while a copy was made; seconds, 95 o
 |---|---|---|---|---|---|
 | 52347575154 | 0.5 | 0.6 | 2.4 | 5.1 | passed; Main came back in 34 seconds without a difference |
 | the next one, slower machine | 0.7 | 1.04 | 4.1 | 8.8 | lists over the limit; since then a page sorts only the keys |
+| 52355323964, first time | 0.8 | 0.6 | 2.6 | 7.4 | passed |
+| 52355323964, repeated | 0.7 | 1.0 | 9.0 | 11.4 | three PDFs over the limit; since then the Stock report takes half the time |
+
+The results after that are in pull request 95.
 
 The rehearsal also prints the slowest requests and the most expensive database requests (`pg_stat_statements`, in the database `postgres`).
 
