@@ -4,6 +4,7 @@ import { Table } from "@/components/SortableTable";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "@/core/api";
 import { useBalanceHistory, type BalanceEntry, type PagedSales, type SaleRow } from "./api";
+import { OpenBills } from "./OpenBills";
 import { DeliveryTag, fmtDate, fmtMoney, PaymentTag, StatusTag } from "./SalesListPage";
 
 /** Balance text: + Cr = the shop owes the customer (credit); - Dr = the customer owes the shop. */
@@ -13,15 +14,21 @@ export function customerBalanceText(v: string | number) {
   return `₹${fmtMoney(Math.abs(n))} ${n > 0 ? "Cr (customer's credit)" : "Dr (customer owes)"}`;
 }
 
-export function CustomerBalanceTab({ customerId }: { customerId: number }) {
+export function CustomerBalanceTab({ customerId, customer }: { customerId: number; customer: string }) {
   const { data, isLoading } = useBalanceHistory(customerId);
   return (
     <div>
       <Typography.Paragraph>
         Balance: <b style={{ color: Number(data?.balance ?? 0) < 0 ? "#dc2626" : "#15803d" }}>{data ? customerBalanceText(data.balance) : "—"}</b>
       </Typography.Paragraph>
+      {data?.entries.some((e) => e.branch_name) && Number(data.balance) < 0 && (
+        <div style={{ marginBottom: 16 }}>
+          <Typography.Text strong>To collect, in any branch</Typography.Text>
+          <OpenBills customerId={customerId} customer={customer} />
+        </div>
+      )}
       <Table<BalanceEntry>
-        rowKey="id" size="small" loading={isLoading} pagination={false} dataSource={data?.entries ?? []}
+        rowKey="id" size="small" loading={isLoading} pagination={false} scroll={{ x: "max-content" }} dataSource={data?.entries ?? []}
         locale={{ emptyText: <Empty description="No balance movements yet" /> }}
         columns={[
           { title: "Date", render: (_v, r) => fmtDate(r.date) },

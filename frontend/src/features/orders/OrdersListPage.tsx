@@ -7,13 +7,14 @@ import { DateFilter, FilterField, FilterGrid } from "@/components/FilterFields";
 import { GoldButton } from "@/components/GoldButton";
 import { RowActions } from "@/components/RowActions";
 import { SummaryStrip } from "@/components/SummaryStrip";
+import { useHere, useSeveralBranches } from "@/components/BranchSelect";
 import { useAuth } from "@/core/auth";
 import { dateRangeError } from "@/core/listFilters";
 import { activeFilterCount, DEFAULT_PAGE_SIZE, PAGE_SIZES, useListState } from "@/core/listState";
 import { fmtDate, fmtMoney } from "@/features/sales/SalesListPage";
 import { EMPTY_ORDER_FILTERS, fetchOrdersPage, useOrders, type OrderFilters, type OrderRow } from "./api";
 import { OrderAmount, OrderStatusTag, OrderTypeTag, useOrderWorkflow } from "./OrderParts";
-import { dueText, ORDER_STATUS, ORDER_TYPE } from "./orderRules";
+import { bookedElsewhere, dueText, ORDER_STATUS, ORDER_TYPE } from "./orderRules";
 
 const DUE_OPTS = [{ value: "", label: "Any" }, { value: "overdue", label: "Overdue" }, { value: "today", label: "Due today" }, { value: "soon", label: "Due in 3 days" }];
 const TYPE_OPTS = [{ value: "", label: "New and Repair" }, { value: "new", label: "New" }, { value: "repair", label: "Repair" }];
@@ -24,6 +25,7 @@ export function OrderRowActions({ row }: { row: OrderRow }) {
   const navigate = useNavigate();
   const { can } = useAuth();
   const next = useOrderWorkflow()(row);
+  const booked = bookedElsewhere(row, useHere());
   const open = row.status !== "delivered" && row.status !== "cancelled";
   const go = (path: string) => () => navigate(`/products/orders/${row.id}${path}`);
   return <RowActions items={[
@@ -35,7 +37,7 @@ export function OrderRowActions({ row }: { row: OrderRow }) {
     { key: "print", icon: <PrinterOutlined />, label: "Print Order Receipt", onClick: () => window.open(`/products/orders/${row.id}/print`, "_blank") },
     ...(open && can("order:update") ? [
       { key: "advance", icon: <WalletOutlined />, label: "Add Advance", onClick: go("?advance=1") },
-      { key: "edit", icon: <EditOutlined />, label: "Edit Order", onClick: go("/edit") }] : []),
+      ...(booked ? [] : [{ key: "edit", icon: <EditOutlined />, label: "Edit Order", onClick: go("/edit") }])] : []),
     ...(open && can("order:cancel") ? [{ type: "divider" as const },
       { key: "cancel", icon: <CloseCircleOutlined />, label: "Cancel Order", danger: true, onClick: go("?cancel=1") }] : []),
   ]} />;
@@ -70,6 +72,8 @@ export function OrdersListPage() {
   }, [params]); // eslint-disable-line react-hooks/exhaustive-deps
   const listQuery = { ...query, search: list.search, filters: list.filters };
   const { data, isFetching } = useOrders(listQuery);
+  const several = useSeveralBranches();
+  const fromOthers = list.filters.from_others === "true";
   const [draft, setDraft] = useState(list.filters);
   useEffect(() => { setDraft(list.filters); }, [list.filters]);
   const set = <K extends keyof OrderFilters>(k: K, v: OrderFilters[K]) => setDraft((f) => ({ ...f, [k]: v }));
@@ -80,6 +84,7 @@ export function OrdersListPage() {
   const columns: DataColumn<OrderRow>[] = [
     { key: "action", title: "Action", alwaysVisible: true, width: 72, render: (r) => <OrderRowActions row={r} /> },
     { key: "order_no", title: "Order ID", sorter: true, render: (r) => <Link to={`/products/orders/${r.id}`}>{r.order_no}</Link>, exportValue: (r) => r.order_no },
+    ...(fromOthers ? [{ key: "branch_name", title: "Booked at", render: (r: OrderRow) => r.branch_name, exportValue: (r: OrderRow) => r.branch_name }] : []),
     { key: "order_date", title: "Order Date", sorter: true, render: (r) => fmtDate(r.order_date), exportValue: (r) => fmtDate(r.order_date), excel: { kind: "date", value: (r) => r.order_date } },
     { key: "delivery_date", title: "Delivery Date", sorter: true, render: (r) => <DeliveryCell row={r} />, exportValue: (r) => fmtDate(r.delivery_date), excel: { kind: "date", value: (r) => r.delivery_date } },
     { key: "order_type", title: "Type", width: 80, render: (r) => <OrderTypeTag type={r.order_type} />, exportValue: (r) => ORDER_TYPE[r.order_type ?? "new"].label },
@@ -93,7 +98,7 @@ export function OrdersListPage() {
     money("advance_held", "Advance held"),
     money("balance", "Balance"),
     { key: "employee_name", title: "Employee", sorter: true, render: (r) => r.employee_name || "—", exportValue: (r) => r.employee_name },
-    { key: "bill_no", title: "Bill", render: (r) => (r.sale_id ? <span><Link to={`/sales/${r.sale_id}`}>{r.bill_no}</Link>{r.bill_status === "cancelled" && <span style={{ color: "#dc2626", fontSize: 11 }}> Bill cancelled</span>}</span> : "—"), exportValue: (r) => r.bill_no },
+    { key: "bill_no", title: "Bill", render: (r) => (r.bill_no ? <span>{r.sale_id ? <Link to={`/sales/${r.sale_id}`}>{r.bill_no}</Link> : r.bill_no}{r.bill_status === "cancelled" && <span style={{ color: "#dc2626", fontSize: 11 }}> Bill cancelled</span>}</span> : "—"), exportValue: (r) => r.bill_no },
   ];
 
   return (
@@ -132,6 +137,8 @@ export function OrdersListPage() {
           <Space wrap>
             <Segmented size="small" value={list.filters.status} onChange={(v) => list.applyFilters({ ...list.filters, status: String(v) })}
               options={[{ value: "open", label: "Open" }, { value: "ready", label: "Ready" }, { value: "delivered", label: "Delivered" }, { value: "cancelled", label: "Cancelled" }, { value: "", label: "All" }]} />
+            {several && <Segmented size="small" value={fromOthers ? "others" : "own"} onChange={(v) => list.applyFilters({ ...list.filters, from_others: v === "others" ? "true" : "" })}
+              options={[{ value: "own", label: "Booked here" }, { value: "others", label: "From other branches" }]} />}
           </Space>
         }
         rightToolbar={can("order:create") ? <GoldButton icon={<PlusOutlined />} onClick={() => navigate("/products/orders/add")}>New Order</GoldButton> : undefined}

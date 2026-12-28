@@ -12,7 +12,8 @@ import { fmtDate, fmtMoney } from "@/features/sales/SalesListPage";
 import { useSaveTransfer, useTransfer, type Transfer, type TransferLine } from "./api";
 import { ReceiveGoods } from "./ReceiveGoods";
 import { SettleRepair } from "./SettleRepair";
-import { TransferStatusTag, useHere } from "./TransferListPage";
+import { useHere } from "@/components/BranchSelect";
+import { TransferStatusTag } from "./TransferListPage";
 import { actionsFor, EVENT, g3, KIND, steps, goodsText } from "./transferRules";
 
 type Reasoned = "cancel" | "call-back" | "difference" | "write-off" | "found";

@@ -20,6 +20,16 @@ export function useMyBranches() {
   });
 }
 
+/** The branch this person works in now. */
+export function useHere() {
+  return startBranch(useMyBranches().data ?? [], chosenBranch())?.id;
+}
+
+/** Whether the shop has more than one branch, also when this person has only one of them. */
+export function useSeveralBranches() {
+  return useMyBranches().data?.some((b) => b.several) ?? false;
+}
+
 /**
  * The branch of this tab. ``scope`` changes with it, so the page below starts again with the figures of the new branch.
  * "All branches" is kept only for the dashboard and the reports; every other page is always in one branch.

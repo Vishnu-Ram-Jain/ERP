@@ -10,6 +10,7 @@ import {
   PrinterOutlined,
 } from "@ant-design/icons";
 import dayjs from "dayjs";
+import { useSeveralBranches } from "@/components/BranchSelect";
 import { DataTable, type DataColumn } from "@/components/DataTable";
 import { FilterField, FilterGrid, TextFilter } from "@/components/FilterFields";
 import { TypeAheadInput } from "@/components/TypeAheadInput";
@@ -29,6 +30,7 @@ import { saleMcText } from "./tagRows";
 import { canEditAsset } from "./assetEdit";
 import { openTagPrintPreview } from "@/features/tagPrint/openPreview";
 import { purchaseValueText, salePriceText } from "./purchaseValue";
+import { OtherBranchesStock } from "./OtherBranchesStock";
 import { DealerFilterSelect } from "@/components/EntityFilterSelect";
 
 /** A Non-Tag entry's Purchase Rate, formatted as this list always has. */
@@ -83,6 +85,8 @@ export function InventoryListPage() {
   const { query, setQuery } = list;
   const listQuery = { ...query, search: list.search, filters: list.filters };
   const [summaryOn, setSummaryOn] = useState(false);
+  const [others, setOthers] = useState(false);
+  const asks = useSeveralBranches() && can("stock:other_branches");
   const [draft, setDraft] = useState<InventoryFilters>(list.filters);
   useEffect(() => { setDraft(list.filters); }, [list.filters]);
   const set = <K extends keyof InventoryFilters>(k: K, v: InventoryFilters[K]) => setDraft((f) => ({ ...f, [k]: v }));
@@ -208,11 +212,18 @@ export function InventoryListPage() {
 
   const s = data?.summary;
 
+  const heading = (
+    <div style={{ marginBottom: 16 }}>
+      <Typography.Title level={3} style={{ marginBottom: 0 }}>Inventory List</Typography.Title>
+      {asks && <Segmented style={{ marginTop: 8 }} value={others ? "others" : "own"} onChange={(v) => setOthers(v === "others")}
+        options={[{ value: "own", label: "This branch" }, { value: "others", label: "Other branches" }]} />}
+    </div>
+  );
+  if (asks && others) return <div>{heading}<OtherBranchesStock /></div>;
+
   return (
     <div>
-      <div style={{ marginBottom: 16 }}>
-        <Typography.Title level={3} style={{ marginBottom: 0 }}>Inventory List</Typography.Title>
-      </div>
+      {heading}
 
       <DataTable<Product>
         rowKey="id"

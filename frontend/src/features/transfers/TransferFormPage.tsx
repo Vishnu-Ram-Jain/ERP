@@ -9,7 +9,8 @@ import { errorMessage } from "@/core/api";
 import { newIdempotencyKey } from "@/features/inventory/api";
 import { InfoTip } from "@/features/gst/points";
 import { findGoods, useSaveTransfer, useTransfer, type Goods, type Transfer } from "./api";
-import { useHere, useOtherBranches } from "./TransferListPage";
+import { useHere } from "@/components/BranchSelect";
+import { useOtherBranches } from "./TransferListPage";
 import { draftTotals, g3, KIND, lineBody, lineKey, lineOf, lineProblem, type DraftLine, type Kind, goodsText } from "./transferRules";
 
 type Pick = Exclude<Kind, "piece">;

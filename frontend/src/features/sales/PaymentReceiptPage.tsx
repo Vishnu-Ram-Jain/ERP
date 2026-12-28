@@ -6,12 +6,77 @@ import { useParams } from "react-router-dom";
 import { cell, cellR, headCell, PrintState, ReceiptPaper } from "@/components/ReceiptPaper";
 import { useShopBranding } from "@/components/receiptBranding";
 import { errorMessage } from "@/core/api";
-import { useInvoice, useSale } from "./api";
+import { useCollectionPaper, useInvoice, useSale, type CollectionPaper } from "./api";
 import { collectionReceipt } from "./paymentReceipt";
 import { amountInWords, paise } from "./saleRules";
 import { fmtDate, fmtMoney } from "./SalesListPage";
 
+const sum = (label: string, v: string, strong = false) => (
+  <tr style={{ fontWeight: strong ? 700 : 400 }}><td style={{ padding: "3px 12px 3px 0", textAlign: "right" }}>{label}</td>
+    <td style={{ textAlign: "right", minWidth: 110 }}>₹{fmtMoney(v)}</td></tr>
+);
+
+/** The modes, the total in words and the balance before and after: the same on both receipts. */
+function Received({ payments, received, before, after, note }: {
+  payments: { mode: string; amount: string; reference: string }[]; received: string; before: string; after: string; note?: string;
+}) {
+  return (
+    <>
+      <div style={{ fontWeight: 700, margin: "10px 0 4px" }}>Amount received</div>
+      <table>
+        <thead><tr><th style={headCell()}>Mode</th><th style={headCell()}>Reference</th><th style={headCell(true)}>Amount (₹)</th></tr></thead>
+        <tbody>
+          {payments.map((p, i) => <tr key={i}><td style={cell}>{p.mode}</td><td style={cell}>{p.reference || "—"}</td><td style={cellR}>{fmtMoney(p.amount)}</td></tr>)}
+          <tr style={{ fontWeight: 700 }}><td style={cell} colSpan={2}>Total received</td><td style={cellR}>{fmtMoney(received)}</td></tr>
+        </tbody>
+      </table>
+      <div style={{ display: "flex", justifyContent: "space-between", gap: 12, marginTop: 6 }}>
+        <div style={{ flex: 1 }}>
+          <div style={{ fontStyle: "italic" }}>{amountInWords(paise(received))}</div>
+          {note && <div style={{ marginTop: 4 }}>{note}</div>}
+        </div>
+        <table style={{ width: "auto" }}><tbody>
+          {sum("Balance before this receipt", before)}
+          {sum("Received with this receipt", received)}
+          {sum("Balance due after this receipt", after, true)}
+        </tbody></table>
+      </div>
+    </>
+  );
+}
+
 export function PaymentReceiptPage() {
+  const { id, event } = useParams();
+  const { data, error } = useCollectionPaper(Number(id), Number(event));
+  if (error) return <PrintState error message={errorMessage(error, "Receipt not found")} />;
+  if (!data) return <PrintState message="" />;
+  return data.elsewhere ? <ReceiptOfAnotherBranch r={data} /> : <ReceiptWithInvoice />;
+}
+
+/** Money taken at another branch than the bill's: the paper of the branch that took it. The pieces of the bill stay with its branch. */
+function ReceiptOfAnotherBranch({ r }: { r: CollectionPaper }) {
+  const brand = useShopBranding();
+  useEffect(() => { document.title = `Payment Receipt ${r.receipt_no}`; }, [r.receipt_no]);
+  if (brand.loading) return <PrintState message="" />;
+  return (
+    <ReceiptPaper seller={r.seller} logoUrl={brand.logoUrl} title="Payment Receipt" subtitle="Not a tax invoice"
+      docLines={[<>Receipt No: <b>{r.receipt_no}</b></>, <>Date: {fmtDate(r.date)}</>, <>Against Tax Invoice: <b>{r.bill_no}</b> dated {fmtDate(r.bill_date)}</>,
+        <>Invoice of: {r.bill_branch}</>]}
+      cancelledText={r.cancelled ? "INVOICE CANCELLED" : null} signLeft="Customer" signRight={`for ${r.seller.name || "the shop"}`}>
+      <div style={{ padding: "6px 0" }}>
+        <div style={{ color: "#555" }}>Received from</div>
+        <div><b>{r.customer_name}</b></div>
+        {r.customer_mobile && <div>Mobile: {r.customer_mobile}</div>}
+      </div>
+      <Received payments={r.payments} received={r.received} before={r.due_before} after={r.due_after} />
+      <div style={{ marginTop: 8, fontSize: 10.5, color: "#333" }}>
+        The amounts are as recorded on {fmtDate(r.date)}. This receipt acknowledges a payment against Tax Invoice {r.bill_no}; it is not a tax invoice.
+      </div>
+    </ReceiptPaper>
+  );
+}
+
+function ReceiptWithInvoice() {
   const { id, event } = useParams();
   const inv = useInvoice(Number(id));
   const sale = useSale(Number(id));
@@ -27,10 +92,6 @@ export function PaymentReceiptPage() {
   const b = inv.data.invoice;
   const g = inv.data.settings.general;
   const section = { fontWeight: 700, margin: "6px 0 4px", borderBottom: "1px solid #999" } as const;
-  const sum = (label: string, v: string, strong = false) => (
-    <tr style={{ fontWeight: strong ? 700 : 400 }}><td style={{ padding: "3px 12px 3px 0", textAlign: "right" }}>{label}</td>
-      <td style={{ textAlign: "right", minWidth: 110 }}>₹{fmtMoney(v)}</td></tr>
-  );
   return (
     <ReceiptPaper seller={b.seller} logoUrl={brand.logoUrl} headerText={g.header_text} title="Payment Receipt" subtitle="Not a tax invoice"
       docLines={[<>Receipt No: <b>{r.receiptNo}</b></>, <>Date: {fmtDate(r.date)}</>,
@@ -88,25 +149,8 @@ export function PaymentReceiptPage() {
               </tbody></table>
             )}
             {!revised && current}
-            <div style={{ fontWeight: 700, margin: "10px 0 4px" }}>Amount received</div>
-            <table>
-              <thead><tr><th style={headCell()}>Mode</th><th style={headCell()}>Reference</th><th style={headCell(true)}>Amount (₹)</th></tr></thead>
-              <tbody>
-                {r.payments.map((p, i) => <tr key={i}><td style={cell}>{p.mode}</td><td style={cell}>{p.reference || "—"}</td><td style={cellR}>{fmtMoney(p.amount)}</td></tr>)}
-                <tr style={{ fontWeight: 700 }}><td style={cell} colSpan={2}>Total received</td><td style={cellR}>{fmtMoney(r.received)}</td></tr>
-              </tbody>
-            </table>
-            <div style={{ display: "flex", justifyContent: "space-between", gap: 12, marginTop: 6 }}>
-              <div style={{ flex: 1 }}>
-                <div style={{ fontStyle: "italic" }}>{amountInWords(paise(r.received))}</div>
-                {r.deliveredNow.length > 0 && <div style={{ marginTop: 4 }}>Delivered with this payment: {r.deliveredNow.join(", ")}</div>}
-              </div>
-              <table style={{ width: "auto" }}><tbody>
-                {sum("Balance before this receipt", r.dueBefore)}
-                {sum("Received with this receipt", r.received)}
-                {sum("Balance due after this receipt", r.dueAfter, true)}
-              </tbody></table>
-            </div>
+            <Received payments={r.payments} received={r.received} before={r.dueBefore} after={r.dueAfter}
+              note={r.deliveredNow.length > 0 ? `Delivered with this payment: ${r.deliveredNow.join(", ")}` : undefined} />
             <div style={{ marginTop: 8, fontSize: 10.5, color: "#333" }}>
               {revised ? "Part A is as recorded" : "The amounts received and balances are as recorded"} on {fmtDate(r.date)}. This receipt acknowledges a payment against Tax Invoice {r.billNo}; it is not a tax invoice.
             </div>

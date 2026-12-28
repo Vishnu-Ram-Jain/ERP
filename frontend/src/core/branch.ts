@@ -7,6 +7,8 @@ export interface Branch {
   is_active: boolean;
   status: "prepared" | "open" | "paused" | "closed";
   is_default: boolean;
+  /** The shop has more than one branch, also when this person has only this one. */
+  several?: boolean;
 }
 
 const KEY = "silvix_branch";

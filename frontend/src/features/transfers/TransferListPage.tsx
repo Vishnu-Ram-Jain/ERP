@@ -4,20 +4,14 @@ import { Alert, App, Badge, Button, Form, Input, Modal, Select, Space, Table, Ta
 import { PlusOutlined } from "@ant-design/icons";
 import { DataTable, type DataColumn } from "@/components/DataTable";
 import { GoldButton } from "@/components/GoldButton";
-import { useMyBranches } from "@/components/BranchSelect";
+import { useHere } from "@/components/BranchSelect";
 import { errorMessage } from "@/core/api";
 import { useAuth } from "@/core/auth";
-import { chosenBranch, startBranch } from "@/core/branch";
 import { DEFAULT_PAGE_SIZE, PAGE_SIZES, useListState } from "@/core/listState";
 import { InfoTip } from "@/features/gst/points";
 import { fmtDate } from "@/features/sales/SalesListPage";
 import { fetchTransfers, useSaveTransfer, useTransferCheck, useTransfers, useWaiting, type TransferRow } from "./api";
 import { g3, STATUS, TABS, type Tab } from "./transferRules";
-
-/** The branch this person works in now. */
-export function useHere() {
-  return startBranch(useMyBranches().data ?? [], chosenBranch())?.id;
-}
 
 /** The branches goods can go to or come from. */
 export function useOtherBranches() {
