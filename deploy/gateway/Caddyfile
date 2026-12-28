@@ -24,6 +24,16 @@
 		-Server
 	}
 	# Caddy itself writes who the visitor is; what a visitor claims is not passed on.
+	# Reading a report goes to its own process, so that it never makes the counter wait.
+	@reports {
+		method GET HEAD
+		path /api/reports/* /api/dashboard/* /api/analytics/*
+	}
+	reverse_proxy @reports {args[0]}-reports:8000 {
+		transport http {
+			response_header_timeout 120s
+		}
+	}
 	reverse_proxy {args[0]}-app:8000 {
 		transport http {
 			response_header_timeout 120s

@@ -28,7 +28,7 @@ as_owner() {
 }
 healthy() {
   for _ in $(seq 60); do
-    [ "$(docker inspect -f '{{.State.Health.Status}}' "$(dc "$1" ps -q app)" 2>/dev/null)" = healthy ] && return 0
+    [ "$(docker inspect -f '{{.State.Health.Status}}' $(dc "$1" ps -q app reports) 2>/dev/null | sort | uniq -c | xargs)" = "2 healthy" ] && return 0
     sleep 2
   done
   return 1
@@ -117,7 +117,7 @@ update() {
   before=$(setting "$i" ERP_IMAGE instance.env); say "$i now runs $before"
   ERP_IMAGE="$IMAGES:$version" BACKUP_IMAGE="$IMAGES-database:$version" dc "$i" pull -q app backup 2>/dev/null || docker image inspect "$IMAGES:$version" >/dev/null || stop "This version was not found."
   dc "$i" exec -T backup test -s /state/base.json || stop "The first full copy is not made yet (erp check $i). Nothing was changed."
-  dc "$i" stop app
+  dc "$i" stop app reports
   sum_up "$i" "$d/before.json"
   dc "$i" exec -T backup erp-backup point >/dev/null || stop "No recovery point could be made. The ERP is stopped; start it with: erp start $i"
   dc "$i" exec -T db pg_dump -U postgres -Fc erp > "$d/before-update.dump"
@@ -139,7 +139,7 @@ update() {
 back() {
   local i=${1:-} d; name_ok "$i"; d="$ROOT/$i"
   [ -f "$d/before-update.dump" ] && [ -f "$d/instance.env.before" ] || stop "There is no update to undo."
-  dc "$i" stop app backup
+  dc "$i" stop app reports backup
   cp "$d/instance.env.before" "$d/instance.env"
   dc "$i" up -d --wait db
   dc "$i" exec -T db psql -qU postgres -v ON_ERROR_STOP=1 -c "ALTER DATABASE erp RENAME TO erp_failed_$(date +%s)" -c "CREATE DATABASE erp OWNER erp_owner" \

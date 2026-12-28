@@ -21,7 +21,7 @@ REPORTS = ("/reports/sales", "/reports/purchases", "/reports/profit-loss", "/rep
 SEARCHES = ("/sales?page=1&page_size=50", "/sales?search=L1234&page=1&page_size=50", "/customers?search=L77&page=1&page_size=50",
             "/inventory?page=1&page_size=50", "/inventory?search=L2&page=1&page_size=50", "/purchases?page=1&page_size=50")
 # What must be reached (owner's design of 2026-12-28): the 95th of 100, in seconds
-LIMITS = {"bill": 1.0, "search": 1.0, "report": 10.0, "pdf": 10.0}
+LIMITS = {"bill": 1.0, "search": 1.0, "report": 10.0, "one pdf": 10.0, "3 pdfs": 10.0}
 
 
 def new_names() -> None:
@@ -70,7 +70,7 @@ class Times:
             self.errors.append(f"{where} {what}: {exc!r}")
             return None
         self.all[where, what].append(time.perf_counter() - began)
-        if what == "pdf" and r.status_code < 400 and r.json()["state"] != "ok":
+        if what == "one pdf" and r.status_code < 400 and r.json()["state"] != "ok":
             self.errors.append(f"{where} pdf: {r.text[:300]}")
         if r.status_code >= 400:
             self.errors.append(f"{where} {what}: {r.status_code} {r.text[:200]}")
@@ -122,9 +122,13 @@ async def reports(t: Times, where: str, c, h, until: float) -> None:
 
 
 async def pdfs(t: Times, where: str, c, h, until: float) -> None:
+    """Three invoices at once: the printer makes one at a time, so the third is ready when three in a row are. The time is of all three."""
     while time.time() < until:
-        await asyncio.gather(*(t.of(where, "pdf", c.post("/api/whatsapp/settings/pdf-check", headers=h)) for _ in range(3)))
-        await asyncio.sleep(20)
+        began = time.perf_counter()
+        for _ in range(3):
+            await t.of(where, "one pdf", c.post("/api/whatsapp/settings/pdf-check", headers=h))
+        t.all[where, "3 pdfs"].append(time.perf_counter() - began)
+        await asyncio.sleep(15)
 
 
 async def instance(t: Times, where: str, address: str, seconds: int) -> None:

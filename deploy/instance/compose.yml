@@ -59,7 +59,7 @@ services:
     networks:
       inside: {}
       gateway: {aliases: ["${INSTANCE:?}-app"]}
-    mem_limit: ${APP_MEMORY:-1536m}
+    mem_limit: ${APP_MEMORY:-1152m}
     cpuset: ${CPUSET:-}
     cpu_shares: 1024
     pids_limit: 400
@@ -69,6 +69,32 @@ services:
     logging: &logs
       driver: json-file
       options: {max-size: 20m, max-file: "5"}
+
+  # The same program once more, only for reading reports (the gateway sends them here): a long report never makes the counter wait.
+  reports:
+    image: ${ERP_IMAGE}
+    restart: unless-stopped
+    env_file: ["${SECRETS_FILE}"]
+    environment:
+      GATEWAY_ADDRESS: ${GATEWAY_ADDRESS:-172.30.0.2}
+      WHATSAPP_WORKER_ENABLED: "false"   # one queue, in app
+    depends_on:
+      app: {condition: service_healthy}
+    volumes:
+      - files:/files:ro
+    tmpfs: ["/tmp:size=64m"]
+    read_only: true
+    networks:
+      inside: {}
+      gateway: {aliases: ["${INSTANCE}-reports"]}
+    mem_limit: ${REPORTS_MEMORY:-1024m}
+    cpuset: ${CPUSET:-}
+    cpu_shares: 256                      # the counter comes first
+    pids_limit: 200
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    stop_grace_period: 30s
+    logging: *logs
 
   backup:
     image: ${BACKUP_IMAGE}

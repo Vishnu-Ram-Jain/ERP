@@ -14,10 +14,12 @@ owner ── WireGuard ── ssh                                          └�
 - **One server, separate instances.** Each has its own version, database, uploaded files, secrets, backup and private network. One can be
   updated, stopped or recovered while the other works, and moved to its own server from its backup without a code change.
 - **`app`**: screens, API, WhatsApp queue and PDF printer in one image, so all have one version. One process. Read-only, no rights.
+- **`reports`**: the same image once more, in its own process with a lower share of the processor. The gateway sends it everything that only
+  reads a report or the dashboard, so a long report never makes the counter wait. It has no WhatsApp queue.
 - **`db`**: PostgreSQL 16, no address outside. Three users: `erp_owner` changes tables (updates only), `erp_app` works with records and can
   change no table or trigger, `erp_backup` copies.
 - **`gateway`**: the only open ports, 80 and 443. It alone may say who a visitor is, so nobody can pretend to be another address.
-- Memory: app 1.5 GB and database 1.5 GB for each instance, backup 256 MB, gateway 192 MB; about 1.5 GB of 8 stay free.
+- Memory, at most: for each instance database 1.5 GB, app 1.1 GB, reports 1 GB, backup 256 MB; gateway 192 MB. Used under load: §6.
 
 ## 2. A new server (after its purchase is approved)
 
@@ -83,7 +85,7 @@ works, update, a broken update that is undone, the emergency command, and this l
 | 5 people, a bill every 20 seconds each | 1 second, no error |
 | Lists and searches | 1 second |
 | Yearly reports, one after another | 10 seconds |
-| 3 invoice PDFs at once | 10 seconds |
+| 3 invoice PDFs at once (one is printed at a time: the third is ready when three in a row are) | 10 seconds |
 
 A GitHub machine is not the server to be bought, so the same script runs there once more before real records exist; a server that misses a limit
 is not used.
@@ -91,5 +93,4 @@ is not used.
 ## 7. What this does not do
 
 No published version yet: the images are built and checked for known weaknesses by the rehearsal, but nothing uploads them. The step that
-publishes an approved version comes with the first release to a server. No second server that takes over by itself. One process for each instance: a long calculation makes others wait (§6 measures it). The purchase
-of the server, storage, domain and watching service, and everything in §2, is still to be approved and done.
+publishes an approved version comes with the first release to a server. No second server that takes over by itself. The purchase of the server, storage, domain and watching service, and everything in §2, is still to be approved and done.

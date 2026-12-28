@@ -138,7 +138,7 @@ def test_without_the_setting_the_api_has_no_pages(tmp_path):
 # ------------------------------------------------------------------ the containers
 def test_only_the_gateway_has_an_open_port():
     instance = (DEPLOY / "instance" / "compose.yml").read_text()
-    assert "ports:" not in instance and "inside: {internal: true}" in instance
+    assert not re.search(r"^\s*ports:", instance, re.M) and "inside: {internal: true}" in instance
     assert re.findall(r"^\s+ports: (.*)$", (DEPLOY / "gateway" / "compose.yml").read_text(), re.M) == ['["80:80", "443:443", "443:443/udp"]']
 
 
@@ -149,3 +149,16 @@ def test_no_secret_is_in_the_package_and_the_scripts_are_sound():
             assert not re.search(r"AGE-SECRET-KEY-1|BEGIN [A-Z ]*PRIVATE KEY|AKIA[0-9A-Z]{16}|age1[0-9a-z]{50}", text), f
     for script in ("erp", "instance/roles.sh", "load/rehearsal.sh"):
         subprocess.run(["bash", "-n", str(DEPLOY / script)], check=True)
+
+
+def test_the_reports_process_gets_what_only_reads():
+    """The gateway sends the reports to a second process: everything there is read with GET, and only one process sends WhatsApp."""
+    from app.main import app
+    text = (DEPLOY / "gateway" / "Caddyfile").read_text(encoding="utf-8")
+    lines = [line.split() for line in text.partition("@reports {")[2].partition("}")[0].strip().splitlines()]
+    assert lines[0] == ["method", "GET", "HEAD"] and lines[1][0] == "path"
+    for path in lines[1][1:]:
+        methods = {m for r in app.routes if r.path.startswith(path.removesuffix("*")) for m in r.methods}
+        assert methods == {"GET"}, path
+    reports = (DEPLOY / "instance" / "compose.yml").read_text(encoding="utf-8").partition("\n  reports:\n")[2].partition("\n  backup:\n")[0]
+    assert 'WHATSAPP_WORKER_ENABLED: "false"' in reports and "read_only: true" in reports and "cap_drop: [ALL]" in reports
