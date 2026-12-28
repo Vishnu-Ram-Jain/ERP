@@ -1,8 +1,8 @@
-/** Business analytics rules (ERP-DEV-098 Phases 1–3; docs/ANALYTICS_MODULE.md §3.4). */
+/** Business analytics rules (ERP-DEV-098 Phases 1–4; docs/ANALYTICS_MODULE.md §3.4). */
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  TREND_BASIS, changeLabel, comparisonNote, grams, headline, monthLabel, monthNetProfit, periodLabel, profitCoverage,
+  CONFIDENCE_TEXT, TREND_BASIS, changeLabel, comparisonNote, aboutDays, forecastDetails, noSaleText, rangeText, reliabilityText, stockSignals, waitingText, grams, headline, monthLabel, monthNetProfit, periodLabel, profitCoverage,
   ratePerDay, sharedRecordNote,
   shortInr, trendRange, weekLabel, type Comparison, type Coverage,
 } from "../src/features/analytics/analyticsRules.ts";
@@ -105,4 +105,98 @@ test("Profit display rule: known-cost label, bills left out are counted, not cos
 test("A month's net profit only when all its bills have a known cost", () => {
   assert.equal(monthNetProfit({ incomplete_bills: 0, net_profit: "2500.00" }), "2500.00");
   assert.equal(monthNetProfit({ incomplete_bills: 1, net_profit: "2500.00" }), null);
+});
+
+test("Forecast: a waiting card says what it needs, what exists and from when", () => {
+  assert.equal(waitingText({ state: "waiting", needs: "8 complete weeks", has: "2 complete week(s)", available_from: "2027-02-08" }),
+    "Needs more sales history: 8 complete weeks of records (so far 2 complete week(s)). Expected from 08-02-2027.");
+  assert.match(waitingText({ state: "waiting", needs: "8 complete weeks", has: "0 complete week(s)", available_from: null }),
+    /Expected after the first bill\.$/);
+  assert.equal(waitingText({ state: "not_available", needs: "the dealers' delivery times", has: "a later update", available_from: null }),
+    "Coming in a later update. It will need the dealers' delivery times.");
+});
+
+const Q = { method: "baseline", selection: "baseline_only", horizon_steps: 1, step: "week", selection_origins: 0,
+  evaluation_origins: 4, method_select_wape_pct: null, baseline_select_wape_pct: null, wape_pct: "38.46", inside: 1,
+  tested: 1, confidence: "low" };
+const TECH = /WAPE|Holt|holdout|origin|baseline|horizon|validation|interval|coverage|α|β|model/i;
+
+test("Forecast: the main sentence is plain business language for each confidence state", () => {
+  assert.equal(reliabilityText(Q), "Based on recent sales. There is not enough past information yet to establish whether "
+    + "a more advanced estimate would be more reliable, so treat this as a rough guide.");
+  const held = { ...Q, selection: "holdout", selection_origins: 12, evaluation_origins: 12 };
+  assert.equal(reliabilityText({ ...held, confidence: "high" }), "Based on recent sales. Recent sales have followed a fairly "
+    + "consistent pattern and past estimates like this were usually close, so this estimate is relatively reliable.");
+  assert.equal(reliabilityText({ ...held, method: "holt", horizon_steps: 4, confidence: "medium" }),
+    "Based on the recent trend in sales. Past estimates like this were mostly close, but the actual figure may differ somewhat.");
+  assert.equal(reliabilityText({ ...held, confidence: "low" }),
+    "Based on recent sales. Past estimates like this were sometimes well off, so treat this as a rough guide.");
+  assert.equal(reliabilityText({ ...held, method: "weekday_average", confidence: "withheld", wape_pct: "52.07" }, "bills"),
+    "Past estimates like this one were often far from what actually happened, so no figure is shown. It will appear once "
+    + "bill numbers follow a steadier pattern.");
+  assert.match(reliabilityText({ ...held, confidence: "withheld", wape_pct: null }), /no sales in the recent periods/);
+  for (const c of ["high", "medium", "low", "withheld"]) {
+    for (const sel of ["holdout", "baseline_only"]) {
+      for (const m of ["baseline", "holt", "weekday_average"]) {
+        assert.doesNotMatch(reliabilityText({ ...Q, confidence: c, selection: sel, method: m }), TECH);
+      }
+    }
+  }
+  assert.equal(CONFIDENCE_TEXT.withheld, "Withheld");
+});
+
+test("Forecast details: method, comparison, accuracy and range check, each count named for what it counts", () => {
+  const d = forecastDetails(Q);
+  assert.equal(d[0], "Method used: recent average (the average of the same weekday over the last 4 weeks).");
+  assert.equal(d[1], "Methods compared: not yet. A fair comparison needs at least 4 earlier and 4 later complete past "
+    + "7-day estimates; there are 4 complete past 7-day estimates so far, so the recent average is used and confidence is at most Low.");
+  assert.equal(d[2], "Past accuracy, checked on all 4 complete past 7-day estimates: off by 38.46% overall (aggregate forecast "
+    + "error across the complete forecast periods, weighted by actual sales volume: busier periods count more).");
+  assert.equal(d[3], "Likely-range check: 1 of 1 individual 7-day total from those estimates fell inside the range that would "
+    + "have been shown at the time. A figure is checked only once at least 3 earlier estimates exist to set its range, so "
+    + "the earliest ones are not checked.");
+  assert.match(d[4], /^Confidence: High when off by 15% or less/);
+  const weeks = forecastDetails({ ...Q, method: "holt", selection: "holdout", horizon_steps: 4, selection_origins: 6,
+    evaluation_origins: 6, method_select_wape_pct: "0.00", baseline_select_wape_pct: "4.10", wape_pct: "0.00", inside: 24,
+    tested: 24, confidence: "high" });
+  assert.equal(weeks[0], "Method used: recent trend (a smoothed trend of past weeks).");
+  assert.equal(weeks[1], "Methods compared on the 6 earlier complete past 4-week estimates: the recent trend was off by 0.00% "
+    + "and the recent average by 4.10%, so the recent trend was chosen.");
+  assert.match(weeks[2], /^Past accuracy, checked on the 6 later complete past 4-week estimates that the comparison did not use: off by 0\.00% overall/);
+  assert.match(weeks[3], /^Likely-range check: 24 of 24 individual weekly figures from those estimates/);
+  const months = forecastDetails({ ...Q, selection: "holdout", horizon_steps: 3, step: "month", selection_origins: 9,
+    evaluation_origins: 8, method_select_wape_pct: "25.25", baseline_select_wape_pct: "18.73", tested: 0, inside: 0 }, "bills");
+  assert.match(months[1], /recent trend was off by 25\.25% and the recent average by 18\.73%, so the recent average was chosen\.$/);
+  assert.match(months[2], /weighted by actual bill numbers/);
+  assert.match(months[3], /^Likely-range check: not possible yet/);
+});
+
+test("Forecast: days without sales are stated, never called closed", () => {
+  const days = [{ day: "2027-01-04", no_sale_weeks: 0, weeks_seen: 8 }, { day: "2027-01-05", no_sale_weeks: 6, weeks_seen: 8 },
+    { day: "2027-01-10", no_sale_weeks: 8, weeks_seen: 8 }];
+  assert.equal(noSaleText(days), "No sale was recorded on 6 of the last 8 Tuesdays, 8 of the last 8 Sundays. Those days are "
+    + "counted as zero sales, so the estimate does not assume the shop was closed.");
+  assert.equal(noSaleText([days[0]]), "");
+  assert.equal(rangeText({ low: "6000.00", high: "6000.00" }, (v) => v), "");
+  assert.equal(rangeText({ low: "3.30", high: "9.70" }, (v) => v), "likely between 3.30 and 9.70");
+});
+
+test("Stock signals: owner wording; 30-day target and three separate 90-day signals; nothing slow too early", () => {
+  const base = { pace: "ok", sold: 28, days_of_cover: "19.43", may_run_out: false, no_recent_sale: false,
+    slow_share_high: false, slow_to_clear: false, slow_share_pct: null as string | null, no_sale_since_go_live: false };
+  const text = (r: typeof base) => stockSignals(r, 30, 90).map((x) => `${x.tone}: ${x.text}`);
+  assert.deepEqual(text({ ...base, may_run_out: true }), ["low: Stock may run low in approximately 19 days (aim: at least 30 days)"]);
+  assert.deepEqual(text({ ...base, no_recent_sale: true }), ["slow: No sale recorded for this category in the last 90 days"]);
+  assert.deepEqual(text({ ...base, slow_share_high: true, slow_share_pct: "42.86" }),
+    ["slow: 43% of available pieces have been in stock for 90 days or more"]);
+  assert.deepEqual(text({ ...base, slow_share_high: true, slow_share_pct: "30.40" }),
+    ["slow: 30.4% of available pieces have been in stock for 90 days or more"]);           // never shown as a bare "30%"
+  assert.deepEqual(text({ ...base, slow_to_clear: true }),
+    ["slow: Current stock may take more than six months to sell at the recent sales pace"]);
+  assert.equal(text({ ...base, no_recent_sale: true, slow_share_high: true, slow_share_pct: "100.00", slow_to_clear: true }).length, 3);
+  assert.deepEqual(text({ ...base, pace: "waiting", sold: 0, no_sale_since_go_live: true }), ["info: No sale recorded since Silvix go-live"]);
+  assert.deepEqual(text({ ...base, pace: "too_few_sales", sold: 4 }), ["info: Too few recent sales to judge the pace (4 sold)"]);
+  assert.deepEqual(text(base), []);
+  assert.equal(aboutDays("420.00"), "420 days");
+  assert.equal(aboutDays(null), "");
 });

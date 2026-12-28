@@ -3,7 +3,7 @@ never bill rows. The bill filter is Reports' own (``details.sale_filters``), cal
 import datetime as dt
 from decimal import Decimal
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, case, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.money import money
@@ -11,6 +11,8 @@ from app.modules.customers.models import Customer
 from app.modules.inventory.models import Product
 from app.modules.inventory.service import STATUS_IN_STOCK, STATUS_REVERSED, STATUS_VOIDED
 from app.modules.metal_rates.models import DailyRate
+from app.modules.orders.models import RESERVED, ProductOrderPiece
+from app.modules.product_categories.models import ProductCategory
 from app.modules.purchases.models import Purchase
 from app.modules.purchases.pricing import PIECE
 from app.modules.reports.details import purchase_filters, sale_filters
@@ -148,3 +150,57 @@ async def first_rate_date(session: AsyncSession) -> dt.date | None:
     """K5: the first day any purity has a rate (when "30 days earlier" can first have one)."""
     return (await session.execute(select(func.min(DailyRate.rate_date)).where(
         DailyRate.rate_per_gram.is_not(None)))).scalar_one()
+
+
+# ------------------------------------------------------------------ Phase 4 (ANALYTICS_MODULE §5)
+async def daily_sales(session: AsyncSession, date_from: dt.date, date_to: dt.date
+                      ) -> dict[dt.date, tuple[int, Decimal]]:
+    """(bills, net sales) by bill date: Reports → Sales ``by_period`` (group by day) for the same
+    dates, with no 366-day limit (forecasts look back further)."""
+    return {d: (int(n), money(tx)) for d, n, tx in (await session.execute(
+        select(Sale.bill_date, func.count(Sale.id), func.coalesce(func.sum(Sale.taxable_value), 0))
+        .where(*sale_filters(date_from, date_to, {})).group_by(Sale.bill_date))).all()}
+
+
+async def category_sold(session: AsyncSession, date_from: dt.date, date_to: dt.date, from_stock: bool = False
+                        ) -> dict[int | None, tuple[str, int, Decimal]]:
+    """Category id → (name, pieces, item value) of the active items of the period's bills: Reports →
+    Sales ``by_category`` for the same dates (repairs, which have no items, aside). Item value is the
+    line value: after line discounts, before bill discounts, without GST. ``from_stock`` leaves out
+    Product Order delivery bills, whose pieces were reserved for that customer, not taken from open stock."""
+    where = [*sale_filters(date_from, date_to, {}), SaleItem.is_active.is_(True)]
+    if from_stock:
+        where.append(Sale.order_id.is_(None))
+    return {cid: (name or "Not set", int(n), money(v)) for cid, name, n, v in (await session.execute(
+        select(SaleItem.category_id, func.max(SaleItem.category_name), func.count(SaleItem.id),
+               func.coalesce(func.sum(SaleItem.line_value), 0))
+        .join(Sale, SaleItem.sale_id == Sale.id).where(*where).group_by(SaleItem.category_id))).all()}
+
+
+async def category_last_sale(session: AsyncSession, today: dt.date) -> dict[int | None, dt.date]:
+    """Category id → the bill date of its latest active item on an active bill, up to today."""
+    return dict((await session.execute(
+        select(SaleItem.category_id, func.max(Sale.bill_date)).join(Sale, SaleItem.sale_id == Sale.id)
+        .where(*sale_filters(_EARLIEST, today, {}), SaleItem.is_active.is_(True))
+        .group_by(SaleItem.category_id))).all())
+
+
+async def category_stock(session: AsyncSession, records_start: dt.date, slow_on_or_before: dt.date
+                         ) -> dict[int | None, tuple[str, int, int, int, int]]:
+    """Category id → (name, in-stock pieces, of which reserved for a Product Order, available pieces held
+    since ``slow_on_or_before`` or earlier, available pieces tagged on or before go-live). In stock is
+    the Stock Report's rule (not deleted, status in stock: sold, returned, reversed and voided pieces are
+    out). A reserved piece stays in stock but only its order may sell it, so it is not available.
+    Holding counts from the later of the Inward Date and go-live (D0): nothing before go-live is observed."""
+    reserved = exists(select(ProductOrderPiece.id).where(
+        ProductOrderPiece.product_id == Product.id, ProductOrderPiece.status == RESERVED))
+    held_from = case((or_(Product.inward_date.is_(None), Product.inward_date < records_start), records_start),
+                     else_=Product.inward_date)
+    one = lambda cond: func.sum(case((cond, 1), else_=0))   # noqa: E731
+    return {cid: (name or "Not set", int(n), int(r or 0), int(s or 0), int(g or 0)) for cid, name, n, r, s, g in (
+        await session.execute(
+            select(Product.category_id, func.max(ProductCategory.name), func.count(Product.id), one(reserved),
+                   one(and_(~reserved, held_from <= slow_on_or_before)),
+                   one(and_(~reserved, or_(Product.inward_date.is_(None), Product.inward_date <= records_start))))
+            .outerjoin(ProductCategory, Product.category_id == ProductCategory.id)
+            .where(*_in_stock()).group_by(Product.category_id))).all()}

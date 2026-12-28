@@ -3,7 +3,8 @@
 Owner approval 2026-12-27: the final plan (owner's decisions 1–4 below). **Status: Phase 1 (Business Trends: sales
 and money) merged into `master` (PR #85, `d038480`, 2026-12-27, CI green); Phase 2 (purchases, stock, customers, silver
 rate) merged into `master` (PR #88, `1bb2bb2`, 2026-12-27, CI green); Phase 3 (profit) merged into `master` (PR #91,
-`4cf8b08`, 2026-12-28, CI green); Phases 4–6 not started.** Each phase needs
+`4cf8b08`, 2026-12-28, CI green); Phase 4 (Forecast & Suggestions tab) built on `feature/data-analysis`, not yet merged;
+Phases 5–6 not started.** Each phase needs
 its own pull request and the owner's approval.
 
 This document is the specification for the code. When the code and this document disagree, the code wins and this document
@@ -47,6 +48,7 @@ Dashboard tabs, in order: **Summary** (opens first, unchanged) · **Business Tre
   - **Sections, top to bottom:** a banner stating the basis (dates, number of bills); estimate cards, or "waiting" cards that give the date they become available; the weekly chart; the stock outlook; suggestions; what is still waiting.
   - **No period picker.** It works "as of yesterday", from complete days only.
   - **Shown to** users with `sale:read`. The stock outlook also needs `inventory:read`.
+  - **Phase 4 as built:** the tab lists the estimate cards (7-day sales and bills, 4 weeks, 1–3 months, seasons, category demand), each with its confidence, range and backtest note, or a waiting card with its date; the weekly chart; the stock outlook (days of cover by category against the 30-day target, may run out, 90-day slow-moving, "No sale recorded since Silvix go-live" before 90 days); and "Coming later" (the purchase quantity, Phase 6, and suggestions, Phase 5). **Wording (owner 2026-12-28):** the main view is in business language, without method names, formulas or field names: each card shows "About" the estimate, its likely range, the confidence label and one sentence on how far to rely on it; the method, the methods compared and on how many complete past estimates, the past error (pooled, weighted by actual volume), how many individual figures fell inside their range, and the label rule sit in a collapsed "How was this estimate calculated?" section. Stock signals read "Stock may run low in approximately N days (aim: at least 30 days)", "No sale recorded for this category in the last 90 days", "N% of available pieces have been in stock for 90 days or more" and "Current stock may take more than six months to sell at the recent sales pace". Owner 2026-12-28: Holt weights fixed at α 0.3, β 0.1; category demand in pieces with its ₹ share. Differences from this text: DECISION_LOG "Phase 4 as built".
 - **Links:** each card links to the existing report or list for the same period.
 - **Charts:** in-house SVG, following `DailyBars` / `RateLine`. No chart library is added.
 - **Theme:** BRAND emerald.
@@ -186,25 +188,40 @@ Forecasts use plain Python and `Decimal`. There is no ML library, no AI service 
 | Sales, next 1–3 months | The same, on monthly totals | 6 months (Low); 12 (Medium) | Under 6 points, a trend cannot be told from noise | 01-07-2027; 01-01-2028 | Medium |
 | Festival and wedding seasons | Month-of-year factors | 24 months | Each month must be seen twice | 01-01-2029 | Medium |
 | Category demand, next 4 weeks | Category's 12-week share × the 4-week estimate | ≥ 30 pieces of the category in 12 weeks | Under 30 sales, the share moves more than ±18% by chance | 15-03-2027 | Never above the total's |
-| May run out | K4 < cover target | 4 weeks and ≥ 10 pieces sold | Under 10 sales, the pace is ±30% | 18-01-2027 early; 15-03-2027 | Medium |
-| May stay unsold | Weeks to clear > 26, or > 30% of a category older than the slow-moving age | 90 days | A shorter window cannot tell slow from not yet sold | 15-03-2027 | Medium |
+| May run out | Days of cover < the cover target (30 days, owner 2026-12-28) | 4 weeks and ≥ 10 pieces sold | Under 10 sales, the pace is ±30% | 18-01-2027 early; 15-03-2027 | Medium |
+| May stay unsold (slow-moving): three separate signals | (a) no recorded sale for the slow-moving days (90, owner 2026-12-28); (b) > 30% of the available pieces held that long; (c) > 182 days to clear at the current pace. Each is its own flag and its own label | 90 days since D0 | A shorter window cannot tell slow from not yet sold; before it, a category without a sale reads "No sale recorded since Silvix go-live" | 15-03-2027 | Medium |
 | Suggested purchase quantity | Expected pieces over (lead time + cover target) − in stock − pieces on open orders | Category demand eligible, plus the owner's lead time and cover target | Builds on category demand | Phase 6 | Low–Medium, always a range |
 
 ### 5.2 Confidence
 
-1. **Backtest:** at each of the last K week-ends (K = 4 at the minimum, up to 12), fit only on the earlier weeks and predict horizons 1…H.
-2. **Error:** WAPE = Σ |actual − estimate| ÷ Σ actual.
-3. **Baseline:** the average of the last 4 same weekdays (daily) or the last 4 weeks (weekly). A method is used only if its WAPE is lower; otherwise the baseline is shown, labelled as such.
-4. **Range:** estimate ± 1.28 × the backtest RMSE at that horizon. With ≥ 20 backtest errors, the empirical 10th–90th percentiles are used instead. The range never goes below 0, and the card shows how many recent weeks fell inside their range.
+1. **Backtest:** at each of the last K week-ends (K = 4 at the minimum, up to 24), fit only on the earlier weeks and predict horizons 1…H.
+2. **Error:** pooled WAPE = Σ |actual − estimate| ÷ Σ actual over all the periods assessed: aggregate forecast error across the complete forecast periods, weighted by actual sales volume (not a mean of per-period percentages).
+3. **Baseline and selection (as built 2026-12-28):** the baseline is the average of the last 4 same weekdays (daily), the last 4 weeks (weekly) or the last 3 months. The origins are split in date order: the newest min(12, K ÷ 2) are **held out**, the older ones **choose**. **Horizon-matched (2026-12-28):** both sides use only *complete* past forecasts of the estimate's own horizon H (a forecast counts only when every one of its H periods has an actual), and the metric is the pooled WAPE over every period of those forecasts, Σ |actual − estimate| ÷ Σ actual: aggregate forecast error across the complete forecast periods, weighted by actual sales volume (a period counts in proportion to its actual; bills: to its bill count). Every step of each forecast is included, so a 4-week estimate is never chosen for its 1-week accuracy. The method is used only if that WAPE on the choosing forecasts is lower (a tie keeps the baseline); a forecast whose actual falls in the held-out period is left out of the choice (**purge**: horizons overlap, so origin i's forecasts of i … i+H−1 that reach the first held-out origin are dropped, for each horizon: H 1 for 7 days, 4 for 4 weeks, 3 for months; every outcome used to choose is known at the first held-out origin). The WAPE, range check and label shown are those of the held-out origins only. With fewer than 4 complete forecasts on either side no comparison is made: the baseline is shown, measured on every complete forecast, capped at Low, and the card says there are not enough complete past forecasts to establish whether another model does better.
+
+   | Estimate | H, metric | Origins K | Comparison from | Eligible (choose / held out) at 26 weeks or 24 months | At most |
+   |---|---|---|---|---|---|
+   | Next 7 days | 1 week; pooled WAPE over the 7 daily values of each forecast | min(24, weeks − 4) | 12 weeks | 11 / 11 forecasts (77 / 77 days) | 12 / 12 |
+   | Next 4 weeks | 4 weeks; pooled WAPE over all 4 weekly values | min(24, weeks − 8) | 22 weeks | 6 / 6 forecasts (24 / 24 weeks) | 9 / 9 (from 32 weeks) |
+   | Next 1–3 months | 3 months; pooled WAPE over all 3 monthly values | min(24, months − 3) | 15 months | 9 / 8 forecasts (27 / 24 months) | 10 / 10 (from 27 months) |
+
+   Held out: the newest min(12, K ÷ 2) origins, of which the last H − 1 lack a complete forecast; choosing: the older origins, of which the last H − 1 reach the held-out period and are purged. Each card shows these counts. **Ranges** are built per estimate and per step (week 1, 2, 3, 4 of the 4-week estimate; month 1, 2, 3; the 7-day total) from that step's backtest errors. A forecast whose later steps have no actual yet contributes errors only to the steps it has; it is left out of the choice and the held-out WAPE (complete forecasts only). Coverage checks each held-out value against the range from the same step's errors whose actuals precede its origin.
+4. **Range:** estimate ± 1.28 × the backtest RMSE at that horizon (aiming at 80 %). With ≥ 20 backtest errors, the empirical 10th–90th percentiles are used instead. The range never goes below 0. **Coverage:** each held-out estimate is checked against the range built only from the same-horizon errors known at its origin (≥ 3); the card shows "x of y inside".
 5. **Labels:**
-   - **High**: ≥ 26 weeks, WAPE ≤ 15%, and ≥ 70% of backtest weeks inside their range.
-   - **Medium**: WAPE ≤ 30%.
-   - **Low**: WAPE ≤ 50%.
-   - **Withheld** above 50%.
+   - **High**: ≥ 26 complete weeks, held-out WAPE ≤ 15%, and ≥ 70% of ≥ 10 held-out estimates inside their range.
+   - **Medium**: held-out WAPE ≤ 30% and ≥ 50% of ≥ 4 held-out estimates inside their range.
+   - **Low**: held-out WAPE ≤ 50% (and every baseline shown without a comparison).
+   - **Withheld**: held-out WAPE above 50%, or no sales in the held-out periods.
 
    The label never exceeds the cap in §5.1.
-6. **Closed days:** a weekday with no bills in ≥ 75% of complete weeks is a closed day. Its estimate is 0, and it is left out of the averages.
+6. **Days without sales (as built 2026-12-28, replacing the closed-day rule):** Silvix has no shop operating calendar, and no sale does not prove the shop was closed. A weekday's days without sales count as 0 in its average; its estimate is not forced to 0, and the card says "No sales recorded on n of the last 8 Tuesdays", never "closed".
 7. **Not modelled:** festivals, wedding seasons and one-off large orders. The forecast banner says so.
+8. **As built (Phase 4, 2026-12-28):**
+   - **No hindsight.** Every backtest fit uses only the periods before its origin; the choice uses only the older origins and the reported accuracy only the newer ones (item 3). The range shown for the future uses all backtest errors of the method shown.
+   - **Rolling origins:** 7 days: K = min(24, weeks − 4) ≥ 4, fitted on up to 8 earlier weeks; 4 weeks: K = min(24, weeks − 8), horizons 1–4 each; months: K = min(24, months − 3).
+   - **Incomplete periods:** today, the current week and the current month are never used; the first horizon is the current week (month). The partial go-live week is not a complete week.
+   - **Sparse categories:** under 30 pieces in 12 weeks a category is listed with "too few sales to estimate", no figure. Days of cover needs ≥ 10 pieces sold.
+   - **Limitations:** the held-out window is short at first (4 origins), so labels move as weeks are added; ranges assume the next weeks behave like the backtest weeks; festivals and large one-off orders are not modelled; days the shop was really closed count as days without sales; stock tagged at go-live has no earlier history.
+   - **Category ₹** is an *estimated value allocation*: the shop's 4-week estimate shared out by each category's 12-week share of item value, not a separate forecast per category.
 
 ### 5.3 Suggestions
 
@@ -220,8 +237,8 @@ It is shown only to users who may see all of its evidence.
 | Rule | Fires when (proposed) | Minimum evidence |
 |---|---|---|
 | Category growing / falling | change ≥ 20% | Comparison rule; ≥ 10 pieces in both periods |
-| May run out | K4 < 3 weeks, confidence ≥ Medium | As §5.1 |
-| Slow stock | > 30% of a category's pieces older than 180 days | ≥ 20 pieces in stock |
+| May run out | Days of cover < 30 days (owner 2026-12-28), confidence ≥ Medium | As §5.1 |
+| Slow stock | Any of the three separate Phase 4 signals (owner 2026-12-28): no sale for 90 days; > 30% of a category's available pieces in stock 90 days or more (from the Inward Date, or D0 if earlier); over 182 days to clear at the recent pace | 90 days of records since D0; ≥ 20 pieces in stock (proposed) |
 | Bought ahead of sold | purchased weight > sold weight by > 15%, 2 months running | Two complete months |
 | Margin change | ≥ 3 points | Coverage ≥ 80% in both periods; comparison rule |
 | Missing cost | any bill without cost | — |
@@ -249,7 +266,12 @@ The router is registered with one line in `app/main.py`. The endpoints are read-
   `stock`, `customers` and `silver_rate`, each null without its permission (§3.2); Phase 3 adds `profit` (null without
   `report:profit_loss`). Coverage is part of this response; a
   separate `/coverage` is added only if the Forecast tab needs it.
-- `/forecast`
+- `GET /api/analytics/forecast[?refresh=true]` (Phase 4, `sale:read`): as of yesterday; every estimate, or its waiting
+  entry with the first date it can be shown; `stock` null without `inventory:read`. Cached 5 minutes, like Trends.
+  Stock outlook per category: in stock (the Stock Report's rule), reserved for a Product Order, available (in stock −
+  reserved), pieces sold from open stock in the last N = min(12, weeks) complete weeks (order delivery bills left out),
+  needed for the cover target (pace per day × 30), days of cover (available ÷ pace per day, from 10 pieces sold), last
+  sale, and the signals of §5.1.
 - `/insights?date_from&date_to`
 
 **Frontend: `features/analytics/`**
@@ -263,7 +285,11 @@ The router is registered with one line in `app/main.py`. The endpoints are read-
   check; cost and section permissions); `TrendsSections.tsx` holds the Phase 2 sections. Phase 3:
   `backend/tests/test_analytics_profit.py` (field-by-field equality with P&L; known and unknown-cost bills; the display
   rule on complete, incomplete and 80 % coverage periods; comparison; permissions); the profit sections are in
-  `TrendsSections.tsx`.
+  `TrendsSections.tsx`. Phase 4: `app/modules/analytics/forecast.py`, `backend/tests/test_analytics_forecast.py` (the §4
+  dates; WAPE, ranges and labels; a worked 8-week backtest; Holt by hand and on a 26-week linear series; months and
+  seasons; 30-day cover and 90-day slow-moving rules and settings; the 89/90-day boundary; reserved and order pieces;
+  the assembly on synthetic 26-week and 2-week histories; series reconciled with the Sales Report and Business Trends;
+  permissions), `ForecastTab.tsx`.
 
 ### 6.1 Reconciliation with the GST work
 
@@ -305,8 +331,8 @@ Each phase is a vertical slice with its own pull request. Tests are run by risk 
 
 1. **Release path:** CLAUDE.md §4 sends releases to `master` from the integration branch only. [Phase PRs into `feature/data-analysis`. A release PR `feature/data-analysis` → `master` at milestones, approved by the owner as with PR #81, followed by a `master` → integration sync.]
 2. **Thresholds:**
-   - slow-moving age [180 days];
-   - cover target [6 weeks];
+   - slow-moving: **decided** (owner 2026-12-28): 90 days without a recorded sale, configurable (`ANALYTICS_SLOW_MOVING_DAYS`);
+   - cover target: **decided** (owner 2026-12-28): 30 days, configurable (`ANALYTICS_COVER_TARGET_DAYS`);
    - purchase lead time [ask the dealers];
    - margin hidden below cost coverage of [80%];
    - "about the same" band [±5%].
