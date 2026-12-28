@@ -256,9 +256,12 @@ async def _pieces(session: AsyncSession, where, today: dt.date, cost: bool, page
                   sort: SortParams | None = None):
     total = (await session.execute(select(func.count(Product.id)).where(*where))).scalar_one()
     BackSale = aliased(Sale)
-    back_date = (select(func.max(BackSale.bill_date)).select_from(OldSilverItem)
-                 .join(BackSale, OldSilverItem.sale_id == BackSale.id)
-                 .where(_back_item(), BackSale.status == SALE_ACTIVE).scalar_subquery())
+    # Worked out once for all pieces; once for each piece took a minute with some years of bills.
+    back = (select(OldSilverItem.product_id, func.max(BackSale.bill_date).label("day"))
+            .join(BackSale, OldSilverItem.sale_id == BackSale.id)
+            .where(OldSilverItem.own_product.is_(True), OldSilverItem.status == OS_RESTOCKED, BackSale.status == SALE_ACTIVE)
+            .group_by(OldSilverItem.product_id).subquery())
+    back_date = back.c.day
     rows = (await session.execute(
         select(Product, _source_expr().label("source"), Purchase.id, Purchase.receipt_no, OldSilverBatch.id,
                OldSilverBatch.batch_no, back_date.label("back"), ProductOrderItem.order_id)
@@ -267,6 +270,7 @@ async def _pieces(session: AsyncSession, where, today: dt.date, cost: bool, page
         .outerjoin(OldSilverBatchLine, Product.old_silver_line_id == OldSilverBatchLine.id)
         .outerjoin(OldSilverBatch, OldSilverBatchLine.batch_id == OldSilverBatch.id)
         .outerjoin(ProductOrderItem, Product.order_item_id == ProductOrderItem.id)
+        .outerjoin(back, back.c.product_id == Product.id)
         .where(*where).order_by(*order_for(sort, _piece_sorts(back_date, cost),
                                            [Product.inward_date.is_(None), Product.inward_date], [Product.id]))
         .limit(page_size).offset((page - 1) * page_size))).unique().all()
@@ -315,9 +319,15 @@ async def components(session: AsyncSession) -> list[StockComponent]:
     s, c, here = func.sum, func.coalesce, await branches.seen(session)
     T, L = StockTransfer, StockTransferLine
     arrived = select(L.purchase_item_id).join(T, L.transfer_id == T.id).where(T.to_branch_id.in_(here), L.received_pcs > 0)
+    # A line that is tagged completely and never left its branch has nothing pending; after some years that is nearly every line.
+    done = (select(Product.purchase_item_id, func.count(Product.id).label("pcs"), s(Product.gross_wt).label("g"))
+            .where(Product.is_deleted.is_(False), Product.purchase_item_id.is_not(None)).group_by(Product.purchase_item_id).subquery())
     lines = list((await session.execute(
         select(PurchaseItem).options(noload("*")).join(Purchase, PurchaseItem.purchase_id == Purchase.id)
-        .where(Purchase.is_deleted.is_(False), Purchase.status == STATUS_POSTED,
+        .outerjoin(done, done.c.purchase_item_id == PurchaseItem.id)
+        .where(or_(done.c.pcs.is_(None), done.c.pcs < c(PurchaseItem.pcs, 0), done.c.g < c(PurchaseItem.gross_wt, 0),
+                   PurchaseItem.id.in_(select(L.purchase_item_id).where(L.purchase_item_id.is_not(None)))),
+               Purchase.is_deleted.is_(False), Purchase.status == STATUS_POSTED,
                or_(Purchase.branch_id.in_(here), PurchaseItem.id.in_(arrived)), PurchaseItem.is_deleted.is_(False)))).scalars())
     pend_q, pend_g = 0, _ZERO
     for branch_id in here:
