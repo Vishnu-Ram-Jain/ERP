@@ -45,7 +45,8 @@ backend/app/core/        config, database, security (JWT), exceptions (error env
 backend/app/common/      money rounding, row locking, list-query engine, reference validation, UTC type
 backend/app/auth|rbac|audit/   login/refresh/me, roles+permissions, audit log
 backend/app/modules/<m>/ models.py · schemas.py · service.py · router.py  (purchases also: pricing.py, lifecycle.py)
-backend/alembic/versions/      migrations (feature/multi-instance-multi-branch: d7f3b1a9c5e8, branches, after
+backend/alembic/versions/      migrations (feature/multi-instance-multi-branch: a3c9e5d1b7f4, transfers and cash, after
+                               d7f3b1a9c5e8, branches, after
                                c1a7e4f9b2d6, instance and numbers, not merged; integration branch: f5b8d2a6c3e1, one HSN list, PR #86, after
                                e4a7c1d9f2b8, GST final enhancements, PR #80, after c8d2f5a1e7b4, GST Phase 2, PRs #72-#74 and #79, after a9e4c2f7d5b1,
                                d3f8b1c6a4e2, b7d2f4a9c6e1 and f1a6d3c8e5b7, GST Phase 1B, PRs #69-#71, after d6e3b9f2a5c1,

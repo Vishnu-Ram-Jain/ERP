@@ -159,6 +159,11 @@ each shown apart and taken from the net profit and the monthly trend; collection
 their own line below the expenses and in the monthly trend. A piece without a Purchase Value makes the profit incomplete, with a
 warning. Bought gift articles are expenses already and are not counted again.
 
+**Stock lost in transfer** (ERP-DEV-099, owner 2026-12-28): goods written off on the way between two branches, at their cost and on
+the day of the write-off, as their own line after Gifts given; a loss taken back is a minus on its own day. Pure silver has no rupee
+value in the ERP and is lost in grams only. GST of lost goods that cannot be claimed is part of the line. The line is shown only
+when there is such a loss.
+
 ## 6. Limitations and open points
 
 - **Repair bills** (ERP-DEV-095): the Amount Charged excluding GST is revenue with no cost of goods; the Sales report bill

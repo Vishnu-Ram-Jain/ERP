@@ -117,4 +117,36 @@ the person's cannot be opened from there.
 address and phone; otherwise those of Bill Print Configuration. Name, brand and GSTIN are always the shop's. A saved bill keeps
 the address it was saved with. *Invoices are printed on* chooses letterhead or plain paper for one branch.
 
-Reports, dashboard and Business Trends follow at checkpoint 7.
+
+## 5. Stock Transfer (`app/modules/transfers/`)
+
+The menu item *Products → Stock Transfer* is shown only while the shop has more than one branch. Permissions
+`stock_transfer:read / request / dispatch / receive / call_back / settle`; the upgrade gives them to nobody (Admin has all).
+
+| Step | What happens |
+|---|---|
+| Request | The receiving branch says what it needs. No stock changes |
+| Draft | The sender scans tags and picks untagged goods, pure silver, old silver or a customer's repair item. No stock changes |
+| Dispatch | Number `ST…`, challan, and the goods are *on the way*: in no branch's stock, not to be sold, returned, tagged or voided |
+| Receive | Pieces are scanned; the rest is counted and weighed. What was not counted stays on the way |
+| Call back, take back | The other branch can no longer receive. The goods are stock of the sender again **only after they were counted there** |
+| Settle (Admin) | *Accept scale difference*, *Write off as lost*, *Found again*, *Settle* a customer's lost item |
+
+- **Origin never changes**: Purchase ID, line, dealer, cost, weight and Tag Number of a piece stay; the dealer's balance is not
+  touched. `balances.py` counts one purchase line in every branch: pieces and grams bought = in stock + on the way + tagged +
+  returned + lost + scale difference. A purchase line may not be amended below what is used in all branches, and a purchase is
+  cancelled only when everything is back untagged.
+- **Scales** (S1): limit 0.1 % of the weight sent, at least 0.050 g, at most 1.000 g; the measured weight is always kept on
+  the event. Short: the measured weight becomes stock, the rest waits to be found, accepted (within the limit) or written off.
+  Over within the limit: only the weight sent becomes stock. Over beyond the limit: refused.
+- **Challan** (S2): a delivery challan without GST, two A4 copies, saved at the dispatch and never changed. Value = net weight ×
+  the 99.9 rate of the day; without weight the Sale Piece Price, or the value typed by the sender. Never cost or dealer.
+- **Loss**: at the cost of the goods, on the sending branch, in Profit & Loss (*Stock lost in transfer*). *Found again* takes it back
+  and the goods are on the way again, never directly in stock.
+- **Customer's repair item** (S3): never stock and never a loss of stock. A lost one is closed with the compensation paid (an
+  expense of the paying branch, category *Customer compensation*) or a reason why nothing was paid. Cancelling that expense opens it again.
+- **Check stock** (`GET /api/stock-transfers/check`, Admin): compares every balance of all branches and lists only what is wrong.
+- **Once only**: every step has an `Idempotency-Key`, the version of the transfer and its row lock; the locks are taken in the order
+  of [ARCHITECTURE.md](ARCHITECTURE.md).
+
+Reports, dashboard and Business Trends by branch follow at checkpoint 7.
