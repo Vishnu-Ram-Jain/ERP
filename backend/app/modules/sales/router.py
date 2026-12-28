@@ -259,7 +259,7 @@ async def get_invoice(sale_id: int, statement: bool = False, session: AsyncSessi
                                 has_watermark=c.has_watermark, document_id=d.id)
     inv = await invoice.build(session, sale_id)
     inv.statement = d is not None
-    settings, version, has_logo = await print_settings.current(session)
+    settings, version, has_logo = await print_settings.current(session, bill=await service.load(session, sale_id))
     art = print_settings.artwork_keys(settings)
     return PrintableInvoice(invoice=inv, settings=settings, settings_version=version, has_logo=has_logo,
                             has_heading_artwork=bool(art.heading), has_watermark=bool(art.watermark))

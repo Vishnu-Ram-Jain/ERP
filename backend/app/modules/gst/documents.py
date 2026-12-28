@@ -136,9 +136,9 @@ def _file(key: str | None) -> dict | None:
     return None if path is None else {"key": key, "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
 
 
-async def print_copy(session: AsyncSession) -> dict:
-    """Today's print settings and images, kept with the document."""
-    settings, version, has_logo = await print_settings.current(session)
+async def print_copy(session: AsyncSession, branch_id: int) -> dict:
+    """Today's print settings of the branch and the images, kept with the document."""
+    settings, version, has_logo = await print_settings.current(session, branch_id=branch_id)
     art = print_settings.artwork_keys(settings)
     logo = (await print_settings.row(session)).logo_path if has_logo else None
     return {"settings": settings.model_dump(mode="json"), "settings_version": version,
@@ -170,7 +170,7 @@ async def issue(session: AsyncSession, d: Draft, actor: int) -> GstDocument:
     period = periods.month_of(d.day) if statutory else None
     if period:
         await periods.lock_open(session, period)
-    copy = await print_copy(session)
+    copy = await print_copy(session, d.branch_id)
     if d.number is None:
         if d.doc_type == INV:
             raise ConflictError("An invoice takes its number from the bill series.")

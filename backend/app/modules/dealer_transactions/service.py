@@ -56,6 +56,7 @@ from app.common.locking import lock_row
 from app.common.money import money
 from app.common.references import raise_field_errors
 from app.core.exceptions import ConflictError, NotFoundError, ValidationError
+from app.modules.branches import service as branches
 from app.modules.branches.models import Branch
 from app.modules.dealer_transactions import guards, sale_bills
 from app.modules.dealer_transactions.models import (
@@ -1178,7 +1179,7 @@ def _list_sorts() -> dict:
 async def list_transactions(session: AsyncSession, params: ListParams, panel: TxnFilters):
     d = aliased(Dealer)
     stmt = (select(T).join(d, T.dealer_id == d.id)
-            .where(T.is_deleted.is_(False), *panel.clauses(d)))
+            .where(T.is_deleted.is_(False), await branches.shown(session, T.branch_id), *panel.clauses(d)))
     stmt = apply_list_query(
         stmt, {"txn_no": T.txn_no, "txn_date": T.txn_date, "dealer": d.name, "direction": T.direction,
                "status": T.status, "short_code": d.short_code, "contact_number": d.contact_number},

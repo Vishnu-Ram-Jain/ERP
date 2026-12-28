@@ -24,6 +24,7 @@ from app.modules.inventory.models import Product, TagNumberCounter
 from app.modules.metal_stock import service as metal_stock
 from app.modules.metal_stock.models import ShopMetalStock
 from app.modules.orders.models import OPEN_STATUSES, ProductOrder
+from app.modules.print_settings import service as print_settings
 from app.modules.reports import stock as stock_report
 from app.rbac.models import User
 
@@ -67,7 +68,8 @@ async def overview(session: AsyncSession) -> BranchList:
     used, all_tags = following - first, last - first + 1
     return BranchList(
         items=[BranchDetail(**{f: getattr(b, f) for f in FIELDS}, id=b.id, code=b.code, number_code=b.number_code, state=b.state,
-                            opened_on=b.opened_on, closed_on=b.closed_on, status=service.status(b), employees=people[b.id])
+                            opened_on=b.opened_on, closed_on=b.closed_on, status=service.status(b), employees=people[b.id],
+                            invoice_paper=await print_settings.paper(session, b.id))
                for b in await _all(session)],
         logins_without_branch=await logins_without_branch(session), tags_left=all_tags - used,
         tags_warning=used * 100 >= all_tags * TAGS_WARNING)
@@ -87,8 +89,8 @@ async def _check(session: AsyncSession, body: BranchIn, own: int | None) -> None
     raise_field_errors(errors)
 
 
-def _values(b: Branch) -> dict:
-    return {f: getattr(b, f) for f in FIELDS}
+async def _values(session: AsyncSession, b: Branch) -> dict:
+    return {f: getattr(b, f) for f in FIELDS} | {"invoice_paper": await print_settings.paper(session, b.id)}
 
 
 async def create(session: AsyncSession, body: BranchIn, actor: int) -> int:
@@ -98,12 +100,14 @@ async def create(session: AsyncSession, body: BranchIn, actor: int) -> int:
     number = max(int(c) for c in codes) + 1
     if number > 99:
         raise ConflictError("An instance can have 99 branches at most.")
-    b = Branch(**body.model_dump(), state=STATES[body.state_code], code=f"{number:02d}", number_code=f"{number:02d}",
+    b = Branch(**body.model_dump(exclude={"invoice_paper"}), state=STATES[body.state_code], code=f"{number:02d}", number_code=f"{number:02d}",
                sort_order=number, is_active=False)
     session.add(b)
     await session.flush()
+    await print_settings.set_paper(session, b.id, body.invoice_paper, actor)
     await metal_stock.stock(session, b.id)                                                # its metal is counted from now on
-    await record_audit(session, actor_user_id=actor, action="create", entity_type="branch", entity_id=b.id, after=_values(b))
+    await record_audit(session, actor_user_id=actor, action="create", entity_type="branch", entity_id=b.id,
+                       after=await _values(session, b))
     await session.commit()
     return b.id
 
@@ -113,13 +117,16 @@ async def update(session: AsyncSession, branch_id: int, body: BranchIn, actor: i
     await service.lock_all(session)
     b = await _get(session, branch_id)
     await _check(session, body, b.id)
-    before = _values(b)
-    for f, v in body.model_dump().items():
+    before = await _values(session, b)
+    for f, v in body.model_dump(exclude={"invoice_paper"}).items():
         setattr(b, f, v)
     b.state = STATES[body.state_code]
-    if before != _values(b):
+    await print_settings.set_paper(session, b.id, body.invoice_paper, actor)
+    await session.flush()
+    after = await _values(session, b)
+    if before != after:
         await record_audit(session, actor_user_id=actor, action="update", entity_type="branch", entity_id=b.id,
-                           before=before, after=_values(b))
+                           before=before, after=after)
     await session.commit()
 
 
@@ -194,7 +201,7 @@ async def remove(session: AsyncSession, branch_id: int, actor: int) -> None:
         raise ConflictError(f"{b.name} was already used, so it cannot be removed. Close it instead.")
     for row in (await session.execute(select(EmployeeBranch).where(EmployeeBranch.branch_id == b.id))).scalars():
         row.is_active, row.updated_by = False, actor
-    before = _values(b)
+    before = await _values(session, b)
     b.is_deleted, b.name = True, f"{b.name[:80]} (removed {b.number_code})"
     await record_audit(session, actor_user_id=actor, action="delete", entity_type="branch", entity_id=b.id, before=before)
     await session.commit()

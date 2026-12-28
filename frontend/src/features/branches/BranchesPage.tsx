@@ -15,6 +15,12 @@ const STATUS = {
   closed: { text: "Closed", color: "default" },
 } as const;
 
+const PAPER = [
+  { value: "shop", label: "As in Bill Print Configuration" },
+  { value: "letterhead", label: "Pre-printed letterhead" },
+  { value: "plain", label: "Plain paper" },
+];
+
 type Step = "open" | "paused" | "closed";
 const STEPS: Record<BranchDetail["status"], Step[]> = { prepared: ["open"], open: ["paused", "closed"], paused: ["open", "closed"], closed: ["open"] };
 const STEP: Record<Step, { button: string; ask: string }> = {
@@ -96,7 +102,7 @@ function BranchForm({ branch, state, onClose }: { branch: BranchDetail | null; s
   }
   return (
     <Modal open width={680} title={branch ? `Edit ${branch.name}` : "Add branch"} okText="Save" onOk={submit} onCancel={onClose} confirmLoading={change.isPending}>
-      <Form form={form} layout="vertical" initialValues={branch ? { ...branch, state_code: branch.state_code || state } : { transit_alert_days: 2, state_code: state }}>
+      <Form form={form} layout="vertical" initialValues={branch ? { ...branch, state_code: branch.state_code || state } : { transit_alert_days: 2, invoice_paper: "shop", state_code: state }}>
         <Row gutter={12}>
           <Col xs={24} md={12}><Form.Item name="name" label="Name" rules={[{ required: true, whitespace: true }]}><Input maxLength={80} /></Form.Item></Col>
           <Col xs={24} md={12}><Form.Item name="phone" label="Phone" rules={[{ required: !branch }]}><Input maxLength={20} /></Form.Item></Col>
@@ -106,6 +112,7 @@ function BranchForm({ branch, state, onClose }: { branch: BranchDetail | null; s
           <Col xs={24} md={12}><Form.Item name="pincode" label="Pincode" rules={[{ pattern: /^\d{6}$/, message: "6 digits" }]}><Input maxLength={6} /></Form.Item></Col>
           <Col xs={24} md={12}><Form.Item name="state_code" label="State" rules={[{ required: true }]} tooltip="The State of the GST registration. A branch in another State would need its own registration."><Select showSearch optionFilterProp="label" options={states} /></Form.Item></Col>
           <Col xs={24} md={12}><Form.Item name="email" label="Email" rules={[{ type: "email" }]}><Input maxLength={120} /></Form.Item></Col>
+          <Col xs={24} md={12}><Form.Item name="invoice_paper" label="Invoices are printed on" tooltip="Choose plain paper when the pre-printed letterhead shows another branch's address."><Select options={PAPER} /></Form.Item></Col>
           <Col xs={24} md={12}><Form.Item name="transit_alert_days" label="Remind about goods on the way after (days)" rules={[{ required: true }]}><InputNumber min={1} max={60} precision={0} style={{ width: "100%" }} /></Form.Item></Col>
         </Row>
       </Form>

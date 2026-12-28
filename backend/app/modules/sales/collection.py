@@ -41,6 +41,7 @@ from app.common.locking import lock_row
 from app.common.money import money
 from app.common.references import raise_field_errors
 from app.core.exceptions import ConflictError, NotFoundError, ValidationError
+from app.modules.branches import service as branches
 from app.modules.customers import ledger as cledger
 from app.modules.customers.models import Customer
 from app.modules.sales import pricing, service
@@ -122,7 +123,8 @@ async def deliver(session: AsyncSession, body: DeliverIn, actor: User, *, idempo
     ids = list(dict.fromkeys(body.sale_item_ids))
     if await _replay(session, key, req_hash, actor.id, EV_DELIVERY) is not None:
         return await _bills_of_key(session, key)
-    rows = (await session.execute(select(SaleItem.id, SaleItem.sale_id).where(SaleItem.id.in_(ids)))).all()
+    rows = (await session.execute(select(SaleItem.id, SaleItem.sale_id).join(Sale, Sale.id == SaleItem.sale_id).where(
+        SaleItem.id.in_(ids), Sale.branch_id == await branches.current_id(session)))).all()
     by_line = {r.id: r.sale_id for r in rows}
     missing = [i for i in ids if i not in by_line]
     if missing:
@@ -310,7 +312,7 @@ async def sold_items(session: AsyncSession, params: ListParams, panel: SoldItemF
     current bill."""
     cost = service.can_view_cost(user)
     stmt = (select(SaleItem).join(Sale, SaleItem.sale_id == Sale.id).options(selectinload(SaleItem.sale))
-            .where(*ACTIVE_SOLD, *panel.clauses()))
+            .where(*ACTIVE_SOLD, await branches.shown(session, Sale.branch_id), *panel.clauses()))
     stmt = apply_list_query(
         stmt, {"bill_date": Sale.bill_date, "bill_no": Sale.bill_no, "party_name": Sale.party_name,
                "party_type": Sale.party_type, "tag_number": SaleItem.tag_number,

@@ -25,6 +25,7 @@ from app.common.money import money
 from app.core.config import settings
 from app.core.exceptions import ConflictError, PermissionDeniedError, ValidationError
 from app.core.uploads import has_file
+from app.modules.branches import service as branches
 from app.modules.branches.models import Branch
 from app.modules.dealer_transactions import guards as dt_guards
 from app.modules.dealers import ledger
@@ -476,7 +477,8 @@ async def list_purchases(session: AsyncSession, params: ListParams, *, filters=N
         select(Purchase)
         .options(selectinload(Purchase.items))
         .outerjoin(dealer_alias, Purchase.dealer_id == dealer_alias.id)
-        .where(Purchase.is_deleted.is_(False), *_purchase_filter_clauses(panel, dealer_alias))
+        .where(Purchase.is_deleted.is_(False), await branches.shown(session, Purchase.branch_id),
+               *_purchase_filter_clauses(panel, dealer_alias))
     )
     columns = {
         "receipt_no": Purchase.receipt_no,

@@ -87,3 +87,34 @@ page again and asks first on a form. *All branches* is offered only on the dashb
 
 **Settings of the whole shop** (GST, HSN, rates) take the lock of every branch, lowest id first (`gst.lock_branch`); a bill
 takes only its own.
+
+## 4. What each person sees and may change
+
+**One record** (`branches/guard.py`, asked once per request after the login). Every address with an id has a rule there: the
+table and column that say whose record it is, or *shared*. **A new address without a rule stops with an error, and
+`tests/test_branch_guard.py` fails.**
+
+| The record belongs to | Reading | Changing |
+|---|---|---|
+| the branch the person works in | yes | yes |
+| another branch of the person | yes | 409: "This belongs to X. Choose X at the top of the page to change it." |
+| a branch that is not theirs | the same 404 as an id that does not exist | the same 404 |
+
+A GST document also opens with *GST: read*, since the registration is one for all branches.
+
+**Lists, look-ups, exports**: `branches.service.shown(session, column)` in the query. A row found some other way:
+`known(session, row)`. Goods or documents of another branch named inside a form are refused with the branch's name when the
+person also works there, and as unknown otherwise. **A piece of another branch is never sold, returned, tagged or linked: it
+comes with a Stock Transfer first.**
+
+**Shared by all branches**: customers, dealers, prices, rates, coupons, chits, GST registration and months. The balance history
+of a customer or a dealer shows every branch's entries with date, number, amount and branch; a document of a branch that is not
+the person's cannot be opened from there.
+
+**Coupons** can be used at every branch, unless the lot was made "only at" the branch where it was generated.
+
+**Printing.** Invoices, receipts, return notes and reports of a branch that has its own address (Settings → Branches) print that
+address and phone; otherwise those of Bill Print Configuration. Name, brand and GSTIN are always the shop's. A saved bill keeps
+the address it was saved with. *Invoices are printed on* chooses letterhead or plain paper for one branch.
+
+Reports, dashboard and Business Trends follow at checkpoint 7.

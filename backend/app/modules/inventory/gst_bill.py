@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.common.dates import business_today, business_tz
 from app.common.locking import lock_row
 from app.core.exceptions import ConflictError, ValidationError
+from app.modules.branches import service as branches
 from app.modules.inventory import service
 from app.modules.inventory.models import Product
 from app.modules.itc import bills, cost, register
@@ -97,6 +98,7 @@ async def save(session: AsyncSession, product_id: int, body: StockBillIn, actor:
     if body.same_as:
         other = (await session.execute(select(Product).where(Product.tag_number == body.same_as.upper(), Product.is_deleted.is_(False))
                                        )).unique().scalar_one_or_none()
+        other = await branches.known(session, other)
         shared = await of(session, other) if other is not None else None
         if shared is None or other.id == product.id:
             raise ValidationError(f"{body.same_as} has no GST bill.", details={"field_errors": {"same_as": "has no GST bill"}})

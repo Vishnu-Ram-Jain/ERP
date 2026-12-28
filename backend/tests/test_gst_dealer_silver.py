@@ -53,7 +53,7 @@ async def set_dealer(did, **values) -> None:
 
 async def stock() -> Decimal:
     async with engine.connect() as c:
-        return D(str((await c.execute(text("SELECT balance FROM shop_metal_stock"))).scalar_one()))
+        return D(str((await c.execute(text("SELECT balance FROM shop_metal_stock WHERE branch_id = (SELECT min(id) FROM branches)"))).scalar_one()))
 
 
 async def docs_of(client, h, txn_id) -> list[dict]:

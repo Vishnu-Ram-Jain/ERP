@@ -351,7 +351,7 @@ async def link_piece(session: AsyncSession, order_id: int, body: LinkIn, actor: 
         p = await piece()
         reason = await sales.not_sellable_reason(session, p, body.tag_number)
         if reason:
-            if p is None:
+            if await branches.known(session, p) is None:
                 raise NotFoundError(reason)
             raise ConflictError(reason)
         await res.claim(session, order, item, [p], SRC_STOCK, actor.id)
@@ -489,7 +489,7 @@ async def list_orders(session: AsyncSession, params: ListParams, *, status: str 
         raise ValidationError("From date must be on or before To date.", details={"field": "date_from"})
     O = ProductOrder
     held = O.advance_received - O.advance_refunded - O.advance_credited - O.advance_applied
-    stmt = select(O)
+    stmt = select(O).where(await branches.shown(session, O.branch_id))
     if status == "open":
         stmt = stmt.where(O.status.in_(OPEN_STATUSES))
     elif status:
@@ -543,7 +543,7 @@ async def list_orders(session: AsyncSession, params: ListParams, *, status: str 
 async def dashboard(session: AsyncSession, limit: int = 50) -> OrderDashboard:
     today = business_today()
     O = ProductOrder
-    open_ = O.status.in_(OPEN_STATUSES)
+    open_ = and_(O.status.in_(OPEN_STATUSES), await branches.shown(session, O.branch_id))
     n = lambda cond: func.coalesce(func.sum(case((cond, 1), else_=0)), 0)      # noqa: E731
     held = O.advance_received - O.advance_refunded - O.advance_credited - O.advance_applied
     # The Orders cards count New orders; open Repair orders are counted apart (never in both).
@@ -686,7 +686,7 @@ async def receipt(session: AsyncSession, order_id: int, event_no: int | None = N
         raise NotFoundError("No advance was received with that entry.")
     ev = mine[0][1]
     total = money(sum((Decimal(p.amount) for p, e in rows if e.event_no <= event_no), _ZERO))
-    g = (await print_settings.current(session))[0].general
+    g = (await print_settings.current(session, branch_id=o.branch_id))[0].general
     items = o.active_items
     purities = {p.id: p.label or str(p.value) for p in (await session.execute(
         select(Purity).where(Purity.id.in_([i.purity_id for i in items if i.purity_id] or [0])))).scalars()}
@@ -707,7 +707,7 @@ async def receipt(session: AsyncSession, order_id: int, event_no: int | None = N
 
 
 async def _receipt_header(session: AsyncSession, o: ProductOrder) -> dict:
-    g = (await print_settings.current(session))[0].general
+    g = (await print_settings.current(session, branch_id=o.branch_id))[0].general
     items = o.active_items
     purities = {p.id: p.label or str(p.value) for p in (await session.execute(
         select(Purity).where(Purity.id.in_([i.purity_id for i in items if i.purity_id] or [0])))).scalars()}

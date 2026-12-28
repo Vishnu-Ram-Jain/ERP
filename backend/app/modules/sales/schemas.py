@@ -588,6 +588,7 @@ class BalanceEntry(BaseModel):
     narration: str
     actor_name: str
     created_at: dt.datetime
+    branch_name: str = ""          # with several branches
 
 
 class BalanceHistory(BaseModel):

@@ -69,6 +69,8 @@ async def get_current_user(
 ) -> User:
     """The person, working in a branch that is theirs (compared at every request)."""
     await branches.enter(session, user, request.headers.get(branches.HEADER))
+    from app.modules.branches import guard           # it knows every module; they all import this file
+    await guard.check(session, request, user.effective_permission_codes)
     return user
 
 

@@ -13,6 +13,7 @@ from app.common.locking import lock_row
 from app.common.money import money
 from app.common.references import Ref, raise_field_errors, reference_errors
 from app.core.exceptions import ConflictError, NotFoundError, ValidationError
+from app.modules.branches import service as branches
 from app.modules.dealers.models import Dealer
 from app.modules.lookups.models import LookupCategory, LookupItem
 from app.modules.inventory import charges, numbering
@@ -325,6 +326,7 @@ async def get_by_tag(session: AsyncSession, tag_number: str) -> Product:
             )
         )
     ).scalar_one_or_none()
+    p = await branches.known(session, p)
     if p is None:
         not_found = f"No inventory item found for Tag '{tag_number}'"
         # Only when NO record carries the number (not even a hidden one) is an 8-digit number
@@ -382,7 +384,7 @@ async def list_inventory(
     stmt = (
         select(Product)
         .outerjoin(dealer_alias, Product.dealer_id == dealer_alias.id)
-        .where(Product.is_deleted.is_(False))
+        .where(Product.is_deleted.is_(False), await branches.shown(session, Product.branch_id))
     )
     if status and status != "all":
         stmt = stmt.where(Product.status == status)

@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/core/api";
+import { forgetShopHeader } from "@/core/printWindow";
 import type { Branch } from "@/core/branch";
 
 export interface BranchDetail extends Omit<Branch, "is_active" | "is_default"> {
@@ -13,6 +14,8 @@ export interface BranchDetail extends Omit<Branch, "is_active" | "is_default"> {
   phone: string;
   email: string;
   transit_alert_days: number;
+  /** What its invoices are printed on: as the shop's setting, or its own. */
+  invoice_paper: "shop" | "letterhead" | "plain";
   opened_on: string | null;
   closed_on: string | null;
   employees: { id: number; name: string; is_default: boolean }[];
@@ -46,6 +49,9 @@ export function useBranchChange() {
       if (action === "status") return api.post(`/branches/${id}/status`, body);
       return id ? api.put(`/branches/${id}`, body) : api.post("/branches", body);
     },
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["branches"] }),
+    onSuccess: () => {
+      forgetShopHeader();
+      return qc.invalidateQueries({ queryKey: ["branches"] });
+    },
   });
 }

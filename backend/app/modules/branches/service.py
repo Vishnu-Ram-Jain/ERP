@@ -10,7 +10,7 @@ person's branches at every request and keeps the answer on the session; everythi
 from collections.abc import Iterator
 from contextlib import contextmanager
 
-from sqlalchemy import select
+from sqlalchemy import ColumnElement, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.locking import lock_row
@@ -103,6 +103,21 @@ async def own(session: AsyncSession) -> tuple[int, ...]:
     return session.info[OWN] if OWN in session.info else await seen(session)
 
 
+async def shown(session: AsyncSession, column) -> ColumnElement[bool]:
+    """The condition every list, search, export and figure has: only the branches this request shows."""
+    return column.in_(await seen(session))
+
+
+async def known(session: AsyncSession, row):
+    """``row``, or None when it is of a branch that is not the person's: then it is answered as if it did not exist."""
+    return row if row is not None and row.branch_id in await own(session) else None
+
+
+async def elsewhere(session: AsyncSession, branch_id: int) -> str | None:
+    """The name of the branch when it is not the one this request works in."""
+    return None if branch_id == await current_id(session) else (await session.get(Branch, branch_id)).name
+
+
 @contextmanager
 def showing(session: AsyncSession, branch_id: int) -> Iterator[None]:
     """The figures of one named branch, whatever the person has chosen."""
@@ -115,6 +130,13 @@ def showing(session: AsyncSession, branch_id: int) -> Iterator[None]:
             del session.info[SEEN]
         else:
             session.info[SEEN] = before
+
+
+async def names(session: AsyncSession) -> dict[int, str]:
+    """{branch: name} for a ledger shared by all branches; empty while there is one branch, when it says nothing."""
+    rows = (await session.execute(select(Branch.id, Branch.name).where(
+        Branch.opened_on.is_not(None), Branch.is_deleted.is_(False)))).tuples().all()
+    return dict(rows) if len(rows) > 1 else {}
 
 
 async def number_code(session: AsyncSession, branch_id: int) -> str:

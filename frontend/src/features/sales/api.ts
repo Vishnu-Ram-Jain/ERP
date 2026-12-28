@@ -466,6 +466,8 @@ export interface BalanceEntry {
   narration: string;
   actor_name: string;
   created_at: string;
+  /** Only with several branches. */
+  branch_name: string;
 }
 
 export function useBalanceHistory(customerId: number | null, enabled = true) {

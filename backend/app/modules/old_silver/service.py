@@ -34,6 +34,7 @@ from app.common.locking import lock_row
 from app.common.money import money
 from app.common.references import Ref, validate_references
 from app.core.exceptions import AppError, ConflictError, NotFoundError, ValidationError
+from app.modules.branches import service as branches
 from app.modules.branches.models import Branch
 from app.modules.instance import numbers
 from app.modules.inventory import charges, costing, numbering
@@ -106,8 +107,8 @@ def _hash(payload: dict) -> str:
 
 
 # ------------------------------------------------------------------ exchange items
-def _item_filters(date_from, date_to, search):
-    where = [OldSilverItem.own_product.is_(False), OldSilverItem.status.in_(LIVE_STATUSES),
+def _item_filters(date_from, date_to, search, here):
+    where = [here, OldSilverItem.own_product.is_(False), OldSilverItem.status.in_(LIVE_STATUSES),
              Sale.is_deleted.is_(False), Sale.status == SALE_ACTIVE]
     if date_from:
         where.append(Sale.bill_date >= date_from)
@@ -123,7 +124,7 @@ def _item_filters(date_from, date_to, search):
 async def exchange_items(session: AsyncSession, *, status: str | None, date_from: dt.date | None,
                          date_to: dt.date | None, search: str | None, page: int, page_size: int,
                          sort: SortParams | None = None, cost: bool = False) -> ExchangeList:
-    where = _item_filters(date_from, date_to, search)
+    where = _item_filters(date_from, date_to, search, await branches.shown(session, OldSilverItem.branch_id))
     totals: dict[str, ExchangeTotals] = {k: ExchangeTotals() for k in PROCESS_STATUS.values()}
     for st, n, g, p, v in (await session.execute(
             select(OldSilverItem.status, func.count(OldSilverItem.id),
@@ -213,12 +214,14 @@ async def _create(session: AsyncSession, kind: str, body: BatchCreate, actor: in
         .where(OldSilverItem.id.in_(body.item_ids)).execution_options(populate_existing=True))).all()}
     errors: list[str] = []
     for i in body.item_ids:
-        if i not in rows:
+        if i not in rows or await branches.known(session, rows[i][0]) is None:
             errors.append(f"Exchange item #{i} was not found.")
             continue
         x, s = rows[i]
         ref = f"{s.bill_no} line {x.line_no}"
-        if x.own_product:
+        if x.branch_id != branch_id:
+            errors.append(f"{ref} is at {await branches.elsewhere(session, x.branch_id)}; it is processed there.")
+        elif x.own_product:
             errors.append(f"{ref} is the shop's own piece taken back into stock; it is not old silver to process.")
         elif s.is_deleted or s.status != SALE_ACTIVE or x.status == "cancelled":
             errors.append(f"{ref}: its bill is cancelled.")
@@ -644,7 +647,7 @@ async def detail(session: AsyncSession, batch_id: int, *, can_cost: bool) -> Bat
 async def list_batches(session: AsyncSession, *, kind: str | None, status: str | None, date_from: dt.date | None,
                        date_to: dt.date | None, search: str | None, page: int, page_size: int,
                        can_cost: bool, sort: SortParams | None = None) -> tuple[list[BatchOut], int]:
-    where = []
+    where = [await branches.shown(session, B.branch_id)]
     if kind:
         where.append(B.kind == kind)
     if status:
@@ -679,7 +682,8 @@ async def process_summary(session: AsyncSession, date_from: dt.date, date_to: dt
             select(OldSilverItem.status, func.count(OldSilverItem.id), func.coalesce(func.sum(OldSilverItem.gross_wt), 0),
                    func.coalesce(func.sum(OldSilverItem.pure_wt), 0), func.coalesce(func.sum(OldSilverItem.value), 0))
             .join(Sale, OldSilverItem.sale_id == Sale.id)
-            .where(*_item_filters(date_from, date_to, None)).group_by(OldSilverItem.status))).all():
+            .where(*_item_filters(date_from, date_to, None, await branches.shown(session, OldSilverItem.branch_id)))
+            .group_by(OldSilverItem.status))).all():
         out[PROCESS_STATUS[st]] = (int(n), w3(g), w3(p), money(v))
     return out
 

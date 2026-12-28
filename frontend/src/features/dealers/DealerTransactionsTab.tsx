@@ -69,11 +69,13 @@ export function DealerTransactionsTab({ dealerId, shortCode }: { dealerId: numbe
     {
       key: "doc", title: "Document No", width: 150,
       render: (r) => {
-        const to = documentLink(r.source_type, r.source_id, (p) => can(p));
+        const to = r.can_open && documentLink(r.source_type, r.source_id, (p) => can(p));
         return to ? <Link to={to}>{r.source_ref || `#${r.source_id}`}</Link> : (r.source_ref || `#${r.source_id}`);
       },
       exportValue: (r) => r.source_ref,
     },
+    ...(data?.items.some((r) => r.branch_name)
+      ? [{ key: "branch", title: "Branch", sorter: false, render: (r: LedgerHistoryRow) => r.branch_name, exportValue: (r: LedgerHistoryRow) => r.branch_name }] : []),
     {
       key: "entry", title: "Entry", width: 230,
       render: (r) => (

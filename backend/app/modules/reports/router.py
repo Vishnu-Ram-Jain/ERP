@@ -10,6 +10,7 @@ from app.common.list_query import MAX_PAGE_SIZE, ListParams, SortParams
 from app.core.database import get_session
 from app.core.exceptions import NotFoundError, ValidationError
 from app.core.uploads import file_response
+from app.modules.branches import service as branches
 from app.modules.print_settings import service as print_settings
 from app.modules.reports import daybook, details, outstanding, registers, service, statement, stock
 from app.modules.reports.schemas import (
@@ -219,8 +220,9 @@ async def expenses(date_from: dt.date, date_to: dt.date, category_id: int | None
 @router.get("/shop-header", response_model=ShopHeader)
 async def shop_header(session: AsyncSession = Depends(get_session), _: User = Depends(get_current_user)):
     """The header of every printed report and list (owner 2026-12-20): the shop name, address and GSTIN of the
-    Bill Print Configuration, as printed on every invoice. Any signed-in user; nothing else is returned."""
-    settings, _version, has_logo = await print_settings.current(session)
+    Bill Print Configuration, as printed on every invoice; the address of the branch shown, if it has its own. Any signed-in user; nothing else is returned."""
+    here = await branches.seen(session)
+    settings, _version, has_logo = await print_settings.current(session, branch_id=here[0] if len(here) == 1 else None)
     g = settings.general
     return ShopHeader(name=g.company_name, address=g.address, gstin=g.gstin, has_logo=bool(has_logo and g.show_logo))
 

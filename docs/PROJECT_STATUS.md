@@ -4,7 +4,8 @@
 safeguards S1–S3 approved by the owner), branch `feature/multi-instance-multi-branch` from `dd329bb`. Nine checkpoints, one pull
 request at the end; nothing merged, released or bought. Done: **checkpoint 1, instance identity and numbers**
 ([INSTANCES_AND_BRANCHES.md](INSTANCES_AND_BRANCHES.md) §1–§2; migration `c1a7e4f9b2d6`; for the present database every next number
-stays the same); **checkpoint 2, branches and who works where** (§3; migration `d7f3b1a9c5e8`; with one branch nothing changes).
+stays the same); **checkpoint 2, branches and who works where** (§3; migration `d7f3b1a9c5e8`; with one branch nothing changes);
+**checkpoint 3, every module by branch** (§4: lists, records, look-ups, printed address, limited coupon lots).
 
 **2026-12-28**: **Business Trends brought into the integration branch** (ERP-DEV-098; owner approved it as the baseline of the
 multi-instance and multi-branch work), branch `chore/business-trends-baseline`: `master` `2462ca0` merged into the integration

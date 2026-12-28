@@ -25,6 +25,7 @@ from app.common.dates import business_tz
 from app.common.list_query import MAX_PAGE_SIZE, SortParams, sort_items
 from app.common.money import money
 from app.core.exceptions import ValidationError
+from app.modules.branches import service as branches
 from app.modules.dealers import ledger
 from app.modules.dealers.service import get_dealer
 from app.modules.purchases.models import STATUS_CANCELLED, STATUS_POSTED, Purchase, PurchasePayment
@@ -96,6 +97,8 @@ class LedgerHistoryEntry(BaseModel):
     # Information rows only: the purchase's Net Payable and the money paid at purchase.
     info_amount: Decimal | None = None
     info_paid: Decimal | None = None
+    branch_name: str = ""          # with several branches
+    can_open: bool = True          # its document is of a branch of the person
 
 
 class LedgerHistory(BaseModel):
@@ -168,7 +171,7 @@ async def _unposted_purchases(session: AsyncSession, dealer_id: int):
     return (await session.execute(
         select(Purchase.id, Purchase.receipt_no, Purchase.status, Purchase.business_model, Purchase.calc_version,
                Purchase.pay_amount, Purchase.transaction_date, Purchase.posted_at, Purchase.created_at,
-               Purchase.posted_by)
+               Purchase.posted_by, Purchase.branch_id)
         .where(Purchase.dealer_id == dealer_id, Purchase.is_deleted.is_(False),
                Purchase.status.in_((STATUS_POSTED, STATUS_CANCELLED)), Purchase.id.not_in(posted))
         .order_by(Purchase.id))).all()
@@ -289,6 +292,7 @@ async def history(session: AsyncSession, dealer_id: int, q: LedgerHistoryParams)
     names = await user_names(session, actors)
 
     items: list[LedgerHistoryEntry] = []
+    places, own = await branches.names(session), await branches.own(session)
     for key in page_keys:
         rv, rm = running[key]
         if key[0] == "L":
@@ -300,7 +304,8 @@ async def history(session: AsyncSession, dealer_id: int, q: LedgerHistoryParams)
                 operation_label=OPERATION_LABELS.get((e.source_type, e.operation), e.operation),
                 amendment_no=e.amendment_no, reverses_id=e.reverses_id,
                 value=money(e.value), metal=_w3(e.metal), running_value=rv, running_metal=rm,
-                narration=e.narration or "", actor_name=names.get(e.created_by, ""), created_at=e.created_at))
+                narration=e.narration or "", actor_name=names.get(e.created_by, ""), created_at=e.created_at,
+                branch_name=places.get(e.branch_id, ""), can_open=e.branch_id in own))
             continue
         p, label = info_rows[key]
         ts = p.posted_at or p.created_at
@@ -310,7 +315,8 @@ async def history(session: AsyncSession, dealer_id: int, q: LedgerHistoryParams)
             operation="info", operation_label=label, amendment_no=None, reverses_id=None,
             value=_M0, metal=_W0, running_value=rv, running_metal=rm,
             narration="No balance effect", actor_name=names.get(p.posted_by, ""), created_at=ts,
-            info_amount=money(p.pay_amount or 0), info_paid=money(paid.get(p.id, 0))))
+            info_amount=money(p.pay_amount or 0), info_paid=money(paid.get(p.id, 0)),
+            branch_name=places.get(p.branch_id, ""), can_open=p.branch_id in own))
 
     current = await ledger.balance(session, dealer)
     return LedgerHistory(

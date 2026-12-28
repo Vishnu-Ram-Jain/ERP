@@ -48,6 +48,7 @@ from app.common.locking import lock_row
 from app.common.money import money
 from app.common.references import Ref, validate_references
 from app.core.exceptions import AppError, ConflictError, NotFoundError, ValidationError
+from app.modules.branches import service as branches
 from app.modules.inventory import charges, costing, numbering
 from app.modules.inventory.models import Product, TagRequestRecord
 from app.modules.inventory.schemas import (
@@ -158,7 +159,7 @@ async def _get_purchase(
         .where(*where)
         .execution_options(populate_existing=True)
     )
-    p = (await session.execute(stmt)).scalar_one_or_none()
+    p = await branches.known(session, (await session.execute(stmt)).scalar_one_or_none())
     if p is None:
         raise NotFoundError(f"No purchase found for Purchase ID '{receipt_no}'")
     if p.status != STATUS_POSTED:
@@ -245,6 +246,7 @@ async def receipt_suggestions(session: AsyncSession, q: str, limit: int = SUGGES
         .outerjoin(Dealer, Dealer.id == Purchase.dealer_id)
         .where(
             Purchase.is_deleted.is_(False),
+            await branches.shown(session, Purchase.branch_id),
             Purchase.status == STATUS_POSTED,
             Purchase.receipt_no.is_not(None),
             or_(ilike(Purchase.receipt_no, q), ilike(Purchase.original_receipt_no, q)),
@@ -509,6 +511,10 @@ async def _tag_items(
     key: str, req_hash: str, key_checked: dict,
 ) -> TagResult:
     purchase = await _get_purchase(session, req.receipt_no, lock=True)
+    if purchase.branch_id != branch_id:
+        name = await branches.elsewhere(session, purchase.branch_id)
+        raise ConflictError(f"Purchase {purchase.receipt_no} belongs to {name}. Choose {name} at the top of the page to tag it. "
+                            "Nothing was tagged.")
     # Re-check under the purchase lock: a request with this key may have committed
     # while we waited for the lock.
     done = await _replay(session, key, req_hash, actor_user_id, req)

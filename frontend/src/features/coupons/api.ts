@@ -16,6 +16,8 @@ export interface Lot {
   /** Newest first; more than one after an edit of a partly printed lot. */
   terms: (Terms & { id: number; count: number })[];
   status: string; note: string; created_by_name: string; created_at: string;
+  /** The one branch where the coupons can be used; null: every branch. */
+  only_branch: string | null;
 }
 export interface PrintBrief {
   id: number; kind: "print" | "reprint"; quantity: number; state: "not_opened" | "waiting" | "closed"; printed: number;
@@ -121,7 +123,7 @@ export const useCouponHistory = (id: number) => useQuery({
   queryFn: async () => (await api.get<HistoryEntry[]>(`/coupons/${id}/history`)).data,
 });
 
-export const useGenerate = () => useChange(async (v: { body: TermsBody & { quantity: number; note: string }; key: string }) =>
+export const useGenerate = () => useChange(async (v: { body: TermsBody & { quantity: number; note: string; all_branches: boolean }; key: string }) =>
   (await api.post<LotDetail>("/coupons/lots", v.body, withKey(v.key))).data);
 
 export const useEditTerms = () => useChange(async (v: { id: number;

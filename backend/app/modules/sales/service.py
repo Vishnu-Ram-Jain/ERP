@@ -286,7 +286,7 @@ async def not_sellable_reason(session: AsyncSession, p: Product | None, tag: str
                               order_id: int | None = None) -> str | None:
     """Why a piece cannot be sold, or None when it can. A piece reserved for a Product Order is sold
     only on the bill that delivers that order (``order_id``)."""
-    if p is None:
+    if await branches.known(session, p) is None:
         # After the exact lookup: an 8-digit number with a wrong check digit was probably mistyped.
         return numbering.lookup_miss_message(tag, f"No asset has the Tag Number {tag}.")
     if p.status == inventory.STATUS_VOIDED:
@@ -300,6 +300,8 @@ async def not_sellable_reason(session: AsyncSession, p: Product | None, tag: str
         return f"{p.tag_number} was given as a gift and cannot be sold. Cancel the gift first if it came back."
     if p.status != inventory.STATUS_IN_STOCK or p.is_deleted or not inventory.is_tagged(p):
         return f"{p.tag_number} is not in stock ({p.status})."
+    if name := await branches.elsewhere(session, p.branch_id):
+        return f"{p.tag_number} is at {name}. Goods of another branch come here with a Stock Transfer first."
     held = (await reservations.reserved_for(session, [p.id])).get(p.id)
     if held is not None and held[0] != order_id:
         return reservations.reserved_message(p.tag_number, held[1])
@@ -314,7 +316,7 @@ async def sellable(session: AsyncSession, tag: str, user: User) -> SellablePiece
                                .execution_options(populate_existing=True))).unique().scalar_one_or_none()
     reason = await not_sellable_reason(session, p, tag)
     if reason:
-        if p is None:
+        if await branches.known(session, p) is None:
             raise NotFoundError(reason)
         raise ConflictError(reason)
     hsn = (await hsn_codes.for_pieces(session, [p]))[p.id]
@@ -812,7 +814,7 @@ async def _create(session: AsyncSession, body: SaleCreate, actor: User, key: str
         # No stock piece and no acquisition cost: the repair charge is all margin (no inventory cost of goods).
         pv_total, bill_markup = _ZERO, t.taxable
 
-    settings, _, _ = await print_settings.current(session)
+    settings, _, _ = await print_settings.current(session, branch_id=bid)
     g = settings.general
     now = dt.datetime.now(dt.timezone.utc)
     sale = Sale(
@@ -820,7 +822,7 @@ async def _create(session: AsyncSession, body: SaleCreate, actor: User, key: str
         customer_id=party.id if party.type == CUSTOMER else None, dealer_id=party.id if party.type == DEALER else None,
         party_code=party.code, party_name=party.name, party_mobile=party.mobile, party_address=party.address,
         party_state=party.state, b2b=body.b2b, buyer_gstin=gstin if body.b2b else "", supply=body.supply,
-        seller=await gst.seller(session, g, day),
+        seller=await gst.seller(session, g, day), branch_print=await print_settings.place(session, bid),
         silver_rate=silver_rate, employee_id=employee.id, employee_name=employee.name, taxes=tax_snapshot, cgst_rate=rates.cgst, sgst_rate=rates.sgst, igst_rate=rates.igst,
         subtotal=t.subtotal, discount_mode=mode, discount_pct=body.discount_pct if mode == D_PERCENT else None,
         final_amount=body.final_amount if mode == D_FINAL else None, line_discount=t.line_discount,
@@ -1138,7 +1140,7 @@ def _list_sorts(cost: bool) -> dict:
 
 async def list_sales(session: AsyncSession, params: ListParams, panel: SaleFilters, user: User):
     cost = can_view_cost(user)
-    stmt = select(Sale).where(Sale.is_deleted.is_(False), *panel.clauses())
+    stmt = select(Sale).where(Sale.is_deleted.is_(False), await branches.shown(session, Sale.branch_id), *panel.clauses())
     stmt = apply_list_query(
         stmt, {"bill_no": Sale.bill_no, "bill_date": Sale.bill_date, "party_name": Sale.party_name,
                "party_mobile": Sale.party_mobile, "party_type": Sale.party_type, "bill_total": Sale.bill_total,
@@ -1202,16 +1204,18 @@ async def balance_history(session: AsyncSession, customer_id: int) -> BalanceHis
         raise NotFoundError("Customer not found")
     entries = await cledger.entries_of(session, customer_id)
     names = await user_names(session, {e.created_by for e in entries})
+    places, own = await branches.names(session), await branches.own(session)
     running = _ZERO
     out = []
     for e in entries:
         running = money(running + Decimal(e.amount))
         out.append(BalanceEntry(
-            id=e.id, date=e.entry_date, source_ref=e.source_ref or "", sale_id=e.source_id if e.source_type == SOURCE else None,
-            order_id=e.source_id if e.source_type == billing.SOURCE else None,
+            id=e.id, date=e.entry_date, source_ref=e.source_ref or "",
+            sale_id=e.source_id if e.source_type == SOURCE and e.branch_id in own else None,
+            order_id=e.source_id if e.source_type == billing.SOURCE and e.branch_id in own else None,
             operation=e.operation, operation_label=cledger.OPERATION_LABELS.get(e.operation, e.operation),
             amount=money(e.amount), running_balance=running, narration=e.narration or "",
-            actor_name=names.get(e.created_by, ""), created_at=e.created_at))
+            actor_name=names.get(e.created_by, ""), created_at=e.created_at, branch_name=places.get(e.branch_id, "")))
     return BalanceHistory(customer_id=customer_id, balance=running, entries=out)
 
 

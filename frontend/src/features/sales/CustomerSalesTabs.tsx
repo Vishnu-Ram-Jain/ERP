@@ -26,6 +26,7 @@ export function CustomerBalanceTab({ customerId }: { customerId: number }) {
         columns={[
           { title: "Date", render: (_v, r) => fmtDate(r.date) },
           { title: "Bill / Order", render: (_v, r) => (r.sale_id ? <Link to={`/sales/${r.sale_id}`}>{r.source_ref}</Link> : r.order_id ? <Link to={`/products/orders/${r.order_id}`}>{r.source_ref}</Link> : r.source_ref) },
+          ...(data?.entries.some((e) => e.branch_name) ? [{ title: "Branch", dataIndex: "branch_name" }] : []),
           { title: "Operation", dataIndex: "operation_label" },
           { title: "Debit (Dr)", align: "right", render: (_v, r) => (Number(r.amount) < 0 ? fmtMoney(-Number(r.amount)) : "") },
           { title: "Credit (Cr)", align: "right", render: (_v, r) => (Number(r.amount) > 0 ? fmtMoney(r.amount) : "") },

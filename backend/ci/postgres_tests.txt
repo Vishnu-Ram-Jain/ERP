@@ -32,6 +32,7 @@ tests/test_gstr2b.py
 tests/test_itc_credit_notes.py
 tests/test_itc_register.py
 tests/test_itc_unpaid.py
+tests/test_branch_guard.py
 tests/test_branches.py
 tests/test_instance_numbers.py
 tests/test_inventory_void_concurrency.py

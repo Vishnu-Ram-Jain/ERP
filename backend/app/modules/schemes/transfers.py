@@ -18,6 +18,7 @@ from app.common.dates import business_today
 from app.common.money import money
 from app.common.references import raise_field_errors
 from app.core.exceptions import ConflictError, NotFoundError
+from app.modules.branches import service as branches
 from app.modules.orders import reservations as res
 from app.modules.orders import service as orders
 from app.modules.orders.models import K_ADVANCE, K_REFUND, OPEN_STATUSES, REPAIR, ProductOrder, ProductOrderPayment
@@ -42,7 +43,7 @@ def _open(order: ProductOrder, what: str) -> None:
 
 async def transfer(session: AsyncSession, disb_id: int, body: TransferIn, actor: User, *, key: str | None) -> int:
     svc.needs(actor, "scheme:read", "A scheme transfer")
-    if await session.get(ProductOrder, body.order_id) is None:
+    if await branches.known(session, await session.get(ProductOrder, body.order_id)) is None:
         raise NotFoundError("Product Order not found.")
 
     async def work(order: ProductOrder, k: str, h: str) -> None:

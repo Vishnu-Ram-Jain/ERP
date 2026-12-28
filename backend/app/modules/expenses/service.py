@@ -356,7 +356,8 @@ async def list_expenses(session: AsyncSession, *, date_from: dt.date | None = No
                         sort_by: str | None = None) -> ExpenseList:
     if date_from and date_to and date_from > date_to:
         raise ValidationError("From date must be on or before To date.", details={"field": "date_from"})
-    where = _filters(date_from, date_to, category_id, subcategory_id, status, search)
+    where = [await branches.shown(session, Expense.branch_id),
+             *_filters(date_from, date_to, category_id, subcategory_id, status, search)]
     if mode:
         where.append(Expense.id.in_(select(ExpensePayment.expense_id).join(Expense, _current_join())
                                     .where(ExpensePayment.mode == mode)))

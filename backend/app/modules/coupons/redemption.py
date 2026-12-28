@@ -21,6 +21,7 @@ from app.common.dates import business_today
 from app.common.money import money
 from app.common.references import raise_field_errors
 from app.core.exceptions import ConflictError, NotFoundError, ValidationError
+from app.modules.branches import service as branches
 from app.modules.coupons import codes
 from app.modules.coupons.lots import COUPON, REFUSED, locked_lot, now, used_on
 from app.modules.coupons.models import PRINTED, Coupon, CouponLot, CouponLotTerms, CouponPrintItem, CouponRedemption
@@ -55,7 +56,7 @@ def _refuse(message: str) -> None:
 
 
 def _already_used(bill_no: str) -> ConflictError:
-    return _Unusable(f"This coupon was already used on bill {bill_no}. A coupon works once.")
+    return _Unusable(f"This coupon was already used on {bill_no}. A coupon works once.")
 
 
 # ================================================================= rules
@@ -70,9 +71,11 @@ async def _find(session: AsyncSession, code: str) -> tuple[Coupon, CouponLotTerm
     return tuple(row)
 
 
-async def _check_coupon(session: AsyncSession, c: Coupon, t: CouponLotTerms, bill_date: dt.date) -> None:
-    """Can this coupon be used today, on a bill of this date?"""
+async def _check_coupon(session: AsyncSession, c: Coupon, t: CouponLotTerms, lot: CouponLot, bill_date: dt.date) -> None:
+    """Can this coupon be used today, here, on a bill of this date?"""
     today = business_today()
+    if not lot.all_branches and (name := await branches.elsewhere(session, lot.branch_id)):
+        raise _Unusable(f"This coupon can be used only at {name}.")
     if c.cancelled_at is not None:
         raise _Unusable("This coupon was cancelled and cannot be used.")
     bill_no = (await used_on(session, [c.id])).get(c.id)
@@ -138,8 +141,8 @@ async def check(session: AsyncSession, body: CouponCheck, actor: User) -> Coupon
 
 async def _check(session: AsyncSession, body: CouponCheck) -> CouponOffer:
     _check_bill(body.party_type, body.b2b, body.discount_mode != D_NONE)
-    c, t, _ = await _find(session, body.code)
-    await _check_coupon(session, c, t, body.bill_date)
+    c, t, lot = await _find(session, body.code)
+    await _check_coupon(session, c, t, lot, body.bill_date)
     _check_subtotal(t, body.subtotal)
     return CouponOffer(code=c.code, amount=money(t.amount), min_bill=t.min_bill, valid_from=t.valid_from,
                        valid_until=t.valid_until, description=t.description)
@@ -233,7 +236,7 @@ async def _create_bill(session: AsyncSession, body: CouponBill, actor: User, *,
             await session.commit()           # nothing was written: this only lets go of the lock
             return done, True
         bill_date = bill.bill_date or business_today()
-        await _check_coupon(session, c, terms, bill_date)
+        await _check_coupon(session, c, terms, lot, bill_date)
         values = await _sale_values(session, bill, bill_date)
         amount, subtotal = money(terms.amount), money(sum(values, Decimal("0")))
         _check_subtotal(terms, subtotal)
@@ -265,7 +268,7 @@ async def _create_bill(session: AsyncSession, body: CouponBill, actor: User, *,
         return sale_id, False
     except _UsedMeanwhile:
         await session.rollback()
-        raise _already_used((await used_on(session, [coupon_id])).get(coupon_id, "")) from None
+        raise _already_used((await used_on(session, [coupon_id])).get(coupon_id, "another bill")) from None
     except Exception:
         await session.rollback()
         raise

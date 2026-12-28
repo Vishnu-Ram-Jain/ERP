@@ -94,6 +94,7 @@ class TermsIn(_In):
 
 class LotIn(TermsIn):
     quantity: int = Field(ge=1, le=MAX_LOT)
+    all_branches: bool = True                # else only at the branch that makes the lot
     note: str = Field(default="", max_length=500)
 
 
@@ -149,6 +150,7 @@ class LotOut(BaseModel):
     note: str
     created_by_name: str
     created_at: dt.datetime
+    only_branch: str | None = None  # valid only there
 
 
 class LotList(BaseModel):

@@ -145,7 +145,8 @@ export interface ReturnDetail extends ReturnBlock {
   status: "active" | "cancelled";
   version: number;
   reason: string;
-  document: Record<string, string>;
+  /** The dealer's details of the day; `shop`: the address of a branch that has its own. */
+  document: Record<string, string> & { shop?: { address: string; phone: string } };
   dealer_settled_value: string;
   dealer_settled_metal: string;
   settled_by: string[];
