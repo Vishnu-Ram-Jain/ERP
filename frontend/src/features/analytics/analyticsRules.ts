@@ -158,3 +158,17 @@ export function sharedRecordNote(r: { name: string; code: string; bills: number;
   return `${r.name} (${r.code}) has ${r.bills} bills, ${r.share_pct}% of the period's customer bills. `
     + "If this is a shared walk-in record, several buyers are counted as one, so the number of buying customers is low.";
 }
+
+// ------------------------------------------------------------------ Phase 3 (profit display rule, §3.3)
+/** The coverage line under gross profit: always named, and the bills left out are counted, not costed at 0. */
+export function profitCoverage(g: { coverage_pct: string | null; incomplete_bills: number; incomplete_net_sales: string }): string {
+  const base = `On bills with known cost: ${g.coverage_pct ?? "0"}% of net sales.`;
+  if (g.incomplete_bills === 0) return base;
+  return `${base} ${g.incomplete_bills} bill(s) (${inr(g.incomplete_net_sales)} of net sales) have no known cost; `
+    + "they are left out, not counted as cost 0.";
+}
+
+/** A month's net profit only when every bill of that month has a known cost; otherwise null. */
+export function monthNetProfit(m: { incomplete_bills: number; net_profit: string }): string | null {
+  return m.incomplete_bills === 0 ? m.net_profit : null;
+}

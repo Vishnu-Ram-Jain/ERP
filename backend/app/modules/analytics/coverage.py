@@ -133,6 +133,8 @@ TOP_CUSTOMERS = 10              # C3
 FIRST_READY_MONTHS = 6          # C2 is an early observation before this many complete months of records
 SHARED_MIN_BILLS = 20           # walk-in check (owner 2026-12-27): a record with at least this many bills
 SHARED_MIN_SHARE_PCT = Decimal("10")   # ... and at least this share of the period's customer bills
+MARGIN_MIN_COVERAGE_PCT = Decimal("80")  # G2: the margin is hidden below this cost coverage (§3.3, §8)
+MONTHLY_READY_MONTHS = 6        # G6 is an early observation before this many complete months of records
 
 
 def complete_months(records_start: dt.date | None, today: dt.date) -> int:
@@ -169,3 +171,9 @@ def is_shared_record(bills: int, customer_bills: int) -> bool:
     """Walk-in check: at least 20 bills and at least 10 % of the period's customer bills."""
     return (bills >= SHARED_MIN_BILLS and customer_bills > 0
             and Decimal(bills) * 100 >= SHARED_MIN_SHARE_PCT * customer_bills)
+
+
+def month_is_partial(month: str, date_from: dt.date, date_to: dt.date) -> bool:
+    """G6: a month ("YYYY-MM") the period covers only in part is marked as partial."""
+    y, m = int(month[:4]), int(month[5:7])
+    return date_from > dt.date(y, m, 1) or date_to < dt.date(y, m, _month_end(y, m))

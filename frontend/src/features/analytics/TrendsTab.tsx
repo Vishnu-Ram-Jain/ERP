@@ -1,5 +1,5 @@
 /**
- * Business Trends (ERP-DEV-098 Phases 1–2; docs/ANALYTICS_MODULE.md §2–§4). Read-only: everything comes
+ * Business Trends (ERP-DEV-098 Phases 1–3; docs/ANALYTICS_MODULE.md §2–§4). Read-only: everything comes
  * from GET /analytics/trends, whose money figures are the Reports figures of the same period. A
  * figure is compared with the previous period only when the history supports it; otherwise the
  * screen says why. Nothing here is an estimate.
@@ -18,7 +18,8 @@ import { LineChart } from "@/components/charts/LineChart";
 import { fetchTrendsNow, useTrends, type Trends } from "./api";
 import { TrendsSections } from "./TrendsSections";
 import {
-  TREND_BASIS, TREND_PERIOD_OPTIONS, changeLabel, comparisonNote, dmy, headline, inr, periodLabel, shortInr, trendRange,
+  TREND_BASIS, TREND_PERIOD_OPTIONS, changeLabel, comparisonNote, dmy, headline, inr, periodLabel, profitCoverage, shortInr,
+  trendRange,
   type Figure, type TrendPeriod,
 } from "./analyticsRules";
 
@@ -124,13 +125,20 @@ function TrendsBody({ t, canOutstanding }: { t: Trends; canOutstanding: boolean 
       {note && <Typography.Paragraph type="secondary" style={{ fontSize: 13 }}>{note}</Typography.Paragraph>}
       <Row gutter={[12, 12]} style={{ marginBottom: 12 }}>
         <Col xs={12} md={8} xl={4}><KpiCard title="Net sales" value={inr(s.net_sales.value ?? 0)} figure={s.net_sales} show={inr} none={none}
-          meaning="Customer and dealer bills, after discounts, before GST. Cancelled bills are left out." /></Col>
+          meaning={`Customer and dealer bills, after discounts, before GST. Cancelled bills are left out.${t.profit ? ` Discounts given: ${inr(s.discount.value ?? 0)}${s.discount_share_pct ? ` (${s.discount_share_pct}%)` : ""}, coupons included.` : ""}`} /></Col>
         <Col xs={12} md={8} xl={4}><KpiCard title="Bills" value={String(s.bills.value)} figure={s.bills} show={count} none={none}
           meaning={`Customer and dealer bills. ${s.items.value} item${s.items.value === 1 ? "" : "s"} sold${Number(s.weight_sold) > 0 ? `, ${Number(s.weight_sold).toLocaleString("en-IN", { minimumFractionDigits: 3 })} g` : ""}.`} /></Col>
         <Col xs={12} md={8} xl={4}><KpiCard title="Average bill" value={s.average_bill.value ? inr(s.average_bill.value) : "—"} figure={s.average_bill} show={inr} none={none}
           meaning={`Net sales ÷ bills, customer bills only (${s.customer_bills}).`} /></Col>
-        <Col xs={12} md={8} xl={4}><KpiCard title="Discounts given" value={inr(s.discount.value ?? 0)} figure={s.discount} show={inr} none={none}
-          meaning={s.discount_share_pct ? `${s.discount_share_pct}% of sales before discount; coupons included.` : "Coupons included."} /></Col>
+        {t.profit ? (
+          <Col xs={12} md={8} xl={4}><KpiCard title="Gross profit on bills with known cost" value={inr(t.profit.gross_profit.value ?? 0)}
+            figure={t.profit.gross_profit} show={inr}
+            none={t.profit.is_complete ? none : "Not compared: some bills have no known cost"}
+            meaning={`${profitCoverage(t.profit)}${t.profit.gross_margin_pct ? ` Margin ${t.profit.gross_margin_pct}%.` : ""}`} /></Col>
+        ) : (
+          <Col xs={12} md={8} xl={4}><KpiCard title="Discounts given" value={inr(s.discount.value ?? 0)} figure={s.discount} show={inr} none={none}
+            meaning={s.discount_share_pct ? `${s.discount_share_pct}% of sales before discount; coupons included.` : "Coupons included."} /></Col>
+        )}
         <Col xs={12} md={8} xl={4}><KpiCard title="Money collected" value={inr(s.money_collected.value ?? 0)} figure={s.money_collected} show={inr} none={none}
           meaning="Money received in the period on bills, dealer transactions and order advances, less refunds (by payment date), as on Summary." /></Col>
         <Col xs={12} md={8} xl={4}><KpiCard title="To collect" value={inr(s.to_collect.receivable)} none={`As of ${dmy(s.to_collect.as_of)}`}
