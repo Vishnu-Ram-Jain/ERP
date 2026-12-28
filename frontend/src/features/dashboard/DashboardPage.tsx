@@ -15,6 +15,7 @@ import { errorMessage } from "@/core/api";
 import { useAuth } from "@/core/auth";
 import { OrderDashboardTab } from "@/features/orders/OrderDashboardTab";
 import { SchemeDashboardTab } from "@/features/schemes/SchemeDashboardTab";
+import { CashWarning } from "@/features/cashbook/CashWarning";
 import { TrendsTab } from "@/features/analytics/TrendsTab";
 import { SILVER_RATE_PATH } from "@/features/metal-rates/api";
 import { BRAND } from "@/theme";
@@ -211,6 +212,7 @@ export function DashboardPage() {
         items={tabs} />}
       {tab === "trends" ? <TrendsTab /> : tab === "schemes" ? <SchemeDashboardTab /> : showOrders ? <OrderDashboardTab /> : <>
       {toolbar}
+      <CashWarning />
       {!range.ok && <Alert type="warning" showIcon message={range.message} style={{ marginBottom: 16 }} />}
       {error && <Alert type="error" showIcon message={errorMessage(error)} style={{ marginBottom: 16 }} />}
       {nothing && <Card><Typography.Text type="secondary">Open your pages from the menu.</Typography.Text></Card>}

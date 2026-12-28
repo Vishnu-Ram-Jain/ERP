@@ -105,6 +105,9 @@ const PurchaseReturnFormPage = page(() => import("@/features/purchaseReturns/Pur
 const PurchaseReturnViewPage = page(() => import("@/features/purchaseReturns/PurchaseReturnViewPage"), "PurchaseReturnViewPage");
 const PurchaseReturnPrintPage = page(() => import("@/features/purchaseReturns/PurchaseReturnPrintPage"), "PurchaseReturnPrintPage");
 const ReturnPrintSettingsPage = page(() => import("@/features/purchaseReturns/ReturnPrintSettingsPage"), "ReturnPrintSettingsPage");
+const CashBookPage = page(() => import("@/features/cashbook/CashBookPage"), "CashBookPage");
+const CashTransferListPage = page(() => import("@/features/cashbook/CashTransferPages"), "CashTransferListPage");
+const CashTransferViewPage = page(() => import("@/features/cashbook/CashTransferPages"), "CashTransferViewPage");
 const TransferListPage = page(() => import("@/features/transfers/TransferListPage"), "TransferListPage");
 const TransferFormPage = page(() => import("@/features/transfers/TransferFormPage"), "TransferFormPage");
 const TransferViewPage = page(() => import("@/features/transfers/TransferViewPage"), "TransferViewPage");
@@ -206,6 +209,9 @@ export default function App() {
           <Route path="/reports/scheme/gifts" element={<GiftRegisterPage />} />
           <Route path="/reports/scheme/employees" element={<SchemeEmployeePage />} />
           <Route path="/reports/scheme/liability" element={<SchemeLiabilityPage />} />
+          <Route path="/cash-book" element={<CashBookPage />} />
+          <Route path="/cash-transfers" element={<CashTransferListPage />} />
+          <Route path="/cash-transfers/:id" element={<CashTransferViewPage />} />
           <Route path="/reports/day-book" element={<DayBookPage />} />
           <Route path="/reports/customer-outstanding" element={<CustomerOutstandingPage />} />
           <Route path="/reports/dealer-outstanding" element={<DealerOutstandingPage />} />

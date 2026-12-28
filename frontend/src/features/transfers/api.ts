@@ -50,7 +50,7 @@ export interface Challan {
 
 /** The small numbers, and every branch of the shop (also those the person does not work in). */
 export interface Waiting {
-  to_send: number; to_receive: number; on_the_way: number; differences: number; late: number;
+  to_send: number; to_receive: number; on_the_way: number; differences: number; late: number; cash_to_receive: number;
   branches: { id: number; name: string; status: Branch["status"] }[];
 }
 
@@ -65,7 +65,7 @@ const URL = "/stock-transfers";
 export function useWaiting() {
   const { can } = useAuth();
   return useQuery({
-    queryKey: [KEY, "waiting"], enabled: can("stock_transfer:read"), refetchInterval: 60_000,
+    queryKey: [KEY, "waiting"], enabled: can("stock_transfer:read", "cash_transfer:read"), refetchInterval: 60_000,
     queryFn: async () => (await api.get<Waiting>(`${URL}/waiting`)).data,
   });
 }

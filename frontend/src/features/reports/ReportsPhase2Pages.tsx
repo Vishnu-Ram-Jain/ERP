@@ -25,6 +25,7 @@ import {
   Bars, PageActions, PagedTable, PeriodBar, ReportCard, Section, dateCol, g, intCol, moneyCol, textCol, usePaged, useRange,
   weightCol,
 } from "./reportKit";
+import { DOC_LINK } from "./docLinks";
 import { Pick, SaleFilterFields } from "./ReportsPages";
 
 const opt = (rows: { id: number; name?: string; label?: string; value?: string }[] | undefined) =>
@@ -33,12 +34,6 @@ const MODES = EXPENSE_MODES.map((m) => ({ value: m, label: m }));          // th
 const signed = (v: string, kind: "value" | "metal") => <span style={{ color: balanceColor(v) }}>{balanceText(v, kind)}</span>;
 
 // ------------------------------------------------------------------ Day Book
-const DOC_LINK: Record<string, (id: number) => string> = {
-  sale: (id) => `/sales/${id}`, dealer_transaction: (id) => `/dealers-transaction/${id}`,
-  purchase: (id) => `/dealers-purchase/${id}/edit`, expense: () => "/expenses",
-  order: (id) => `/products/orders/${id}`, order_cost: (id) => `/products/orders/${id}`, scheme: (id) => `/schemes/${id}`, gst: () => "/gst/returns?tab=gstr3b",
-};
-
 export function DayBookPage() {
   const [range, setRange, ok] = useRange("today");
   const [f, setF] = useState<Record<string, string | undefined>>({});

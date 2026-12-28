@@ -38,7 +38,7 @@ export interface NavLeaf {
   /** Shown only while the shop has more than one branch. */
   branches?: boolean;
   /** Which of the small numbers of the menu stands beside it. */
-  count?: "to_receive";
+  count?: "to_receive" | "cash_to_receive";
 }
 
 export type NavCounts = Partial<Record<NonNullable<NavLeaf["count"]>, number>>;
@@ -202,6 +202,8 @@ export const NAV: NavModule[] = [
           { path: "/reports/profit-loss", label: "Profit & Loss", perms: ["report:profit_loss"] },
           // Day Book: each source needs its own read permission (owner 2026-12-19; no new permission).
           { path: "/reports/day-book", label: "Day Book", perms: ["sale:read", "dealer_transaction:read", "purchase:read", "expense:read"] },
+          { path: "/cash-book", label: "Cash Book", perms: ["cash_book:read"] },
+          { path: "/cash-transfers", label: "Cash Transfer", perms: ["cash_transfer:read"], branches: true, count: "cash_to_receive" },
           { path: "/reports/expenses", label: "Expense Report", perms: ["expense:read"] },
         ],
       },
