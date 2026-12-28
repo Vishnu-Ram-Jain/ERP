@@ -19,6 +19,7 @@ from app.common.locking import lock_row
 from app.common.money import money
 from app.core.exceptions import ConflictError, NotFoundError, ValidationError
 from app.core.uploads import has_file
+from app.modules.branches import service as branches
 from app.modules.branches.models import Branch
 from app.modules.expenses.models import (
     ACTIVE, CANCELLED, Expense, ExpenseCategory, ExpensePayment, ExpenseSubcategory,
@@ -27,15 +28,13 @@ from app.modules.expenses.schemas import (
     CategoryIn, ExpenseCancel, ExpenseDetail, ExpenseIn, ExpenseList, ExpenseOut, ExpenseTotals, ExpenseUpdate,
     HistoryEntry, ModeTotal, PaymentOut, Ref, SubcategoryIn,
 )
+from app.modules.instance import numbers
 from app.modules.itc import bills
 from app.modules.itc.models import EXPENSE as GST_BILL
-from app.modules.purchases import receipts
 from app.modules.sales.service import (
-    MONEY_MODES, IdempotencyConflictError, branch_id, check_key, request_hash, user_names,
+    MONEY_MODES, IdempotencyConflictError, check_key, request_hash, user_names,
 )
 
-PREFIX = "EXP"
-COUNTER_DIGITS = 5
 ENTITY = "expense"
 _ZERO = Decimal("0")
 
@@ -189,14 +188,6 @@ async def _current_payments(session: AsyncSession, e: Expense) -> list[ExpensePa
     ).scalars())
 
 
-async def next_no(session: AsyncSession, day: dt.date) -> str:
-    """``EXP`` + FY + ``-`` + a counter (5 digits, never wraps). The caller holds the branch lock."""
-    prefix = f"{PREFIX}{receipts.fy_code(day)}-"
-    rows = (await session.execute(select(Expense.expense_no).where(Expense.expense_no.like(f"{prefix}%")))).scalars()
-    counters = [int(n[len(prefix):]) for n in rows if n[len(prefix):].isdigit()]
-    return f"{prefix}{max(counters, default=0) + 1:0{COUNTER_DIGITS}d}"
-
-
 # ================================================================= writes
 async def _replay(session: AsyncSession, key: str, req_hash: str, actor: int) -> int | None:
     row = (await session.execute(select(Expense.id, Expense.created_by, Expense.request_hash)
@@ -218,13 +209,13 @@ async def create(session: AsyncSession, body: ExpenseIn, actor: int, key: str | 
         return done, True
     try:
         await _check(session, body, None)
-        bid = await branch_id(session)
+        bid = await branches.current_id(session)
         await lock_row(session, Branch, bid, "code")        # one numbering writer at a time
         done = await _replay(session, key, req_hash, actor)  # re-checked under the lock
         if done is not None:
             await session.rollback()
             return done, True
-        e = Expense(expense_no=await next_no(session, body.expense_date), branch_id=bid, status=ACTIVE, version=1,
+        e = Expense(expense_no=await numbers.issue(session, numbers.EXPENSE, body.expense_date, bid), branch_id=bid, status=ACTIVE, version=1,
                     idempotency_key=key, request_hash=req_hash, created_by=actor, updated_by=actor)
         _apply(e, body)
         session.add(e)

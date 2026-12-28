@@ -22,12 +22,13 @@ export const ORDER_STATUS: Record<OrderStatus, { label: string; color: string }>
   cancelled: { label: "Cancelled", color: "red" },
 };
 
-/** An Order ID as typed (O2627-00001): tells it apart from a Purchase ID on the Tagging screen. */
-export const isOrderNo = (v: string | null | undefined) => /^O\d{4}-\d{5,}$/i.test((v ?? "").trim());
+/** An Order ID as typed (O2627-00001; BO2627-02-00001 = instance B, branch 02): tells it apart from a Purchase ID on the
+ *  Tagging screen. */
+export const isOrderNo = (v: string | null | undefined) => /^[BCD]?O\d{4}-(\d{2}-)?\d{5,}$/i.test((v ?? "").trim());
 /** The start of an Order ID, enough to search orders. */
-export const looksLikeOrderNo = (v: string) => /^O\d{0,4}(-\d*)?$/i.test(v.trim());
+export const looksLikeOrderNo = (v: string) => /^[BCD]?O\d{0,4}(-\d*){0,2}$/i.test(v.trim());
 /** An Old Silver Receipt ID (OS2627-0001). */
-export const isOldSilverReceiptNo = (v: string | null | undefined) => /^OS\d{4}-\d+$/i.test((v ?? "").trim());
+export const isOldSilverReceiptNo = (v: string | null | undefined) => /^[BCD]?OS\d{4}-(\d{2}-)?\d+$/i.test((v ?? "").trim());
 
 export type WorkflowKey = "start" | "tag" | "deliver" | "bill" | "view";
 export interface WorkflowAction { key: WorkflowKey; label: string; /** Why it cannot be done now ("" = it can). */ blocked: string }

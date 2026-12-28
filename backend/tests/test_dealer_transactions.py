@@ -17,7 +17,7 @@ import pytest
 from sqlalchemy import text
 
 from app.core.database import engine
-from app.modules.purchases.receipts import dealer_code
+from app.modules.instance.numbers import dealer_code
 from tests._required import dealer_required
 from tests.test_dealer_ledger import _balance, _dealer
 from tests.test_purchase_lifecycle import _employee_token

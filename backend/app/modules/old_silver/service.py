@@ -35,6 +35,7 @@ from app.common.money import money
 from app.common.references import Ref, validate_references
 from app.core.exceptions import AppError, ConflictError, NotFoundError, ValidationError
 from app.modules.branches.models import Branch
+from app.modules.instance import numbers
 from app.modules.inventory import charges, costing, numbering
 from app.modules.inventory.models import Product
 from app.modules.inventory.schemas import TaggedItemOut
@@ -70,7 +71,6 @@ from app.modules.old_silver.schemas import (
     PieceOut,
 )
 from app.modules.product_types.models import ProductType
-from app.modules.purchases import receipts
 from app.modules.sales.models import (
     ACTIVE as SALE_ACTIVE,
     OS_PROCESSED,
@@ -81,7 +81,7 @@ from app.modules.sales.models import (
 )
 
 ENTITY = "old_silver_batch"
-PREFIX = {MELTING: "ML", RECEIPT: "OS"}    # ML2627-0001 / OS2627-0001 (one counter per kind and FY)
+NUMBERS = {MELTING: numbers.MELTING, RECEIPT: numbers.OLD_SILVER}
 LIVE_STATUSES = (OS_RECEIVED, OS_PROCESSING, OS_PROCESSED)
 PROCESS_STATUS = {OS_RECEIVED: "awaiting", OS_PROCESSING: "pending", OS_PROCESSED: "processed"}
 STATUS_OF = {v: k for k, v in PROCESS_STATUS.items()}
@@ -154,15 +154,6 @@ async def exchange_items(session: AsyncSession, *, status: str | None, date_from
         process_status=PROCESS_STATUS[x.status], batch_id=bid, batch_no=bno or "", batch_kind=bkind or "")
         for x, bill_no, bill_date, party, bid, bno, bkind in rows]
     return ExchangeList(items=items, total=int(total or 0), page=page, page_size=page_size, totals=totals)
-
-
-# ------------------------------------------------------------------ numbering
-async def _next_no(session: AsyncSession, kind: str, day: dt.date) -> str:
-    """The caller holds the branch lock; ``batch_no`` is unique as well."""
-    prefix = f"{PREFIX[kind]}{receipts.fy_code(day)}-"
-    rows = (await session.execute(select(B.batch_no).where(B.batch_no.like(f"{prefix}%")))).scalars().all()
-    counters = [int(r[len(prefix):]) for r in rows if r[len(prefix):].isdigit()]
-    return f"{prefix}{max(counters, default=0) + 1:0{receipts.COUNTER_MIN_DIGITS}d}"
 
 
 # ------------------------------------------------------------------ create
@@ -238,7 +229,7 @@ async def _create(session: AsyncSession, kind: str, body: BatchCreate, actor: in
     day = body.batch_date or business_today()
     chosen = [rows[i] for i in body.item_ids]
     chosen.sort(key=lambda r: (r[1].bill_date, r[1].id, r[0].line_no))
-    batch = B(batch_no=await _next_no(session, kind, day), kind=kind, batch_date=day, branch_id=branch_id,
+    batch = B(batch_no=await numbers.issue(session, NUMBERS[kind], day, branch_id), kind=kind, batch_date=day, branch_id=branch_id,
               status=PENDING if kind == MELTING else OPEN, remark=body.remark.strip(), item_count=len(chosen),
               gross_wt=w3(sum((Decimal(x.gross_wt) for x, _ in chosen), _ZERO)),
               net_wt=w3(sum((Decimal(x.net_wt) for x, _ in chosen), _ZERO)),

@@ -29,10 +29,12 @@ from app.common.references import Ref as RefCheck
 from app.common.references import raise_field_errors, reference_errors
 from app.core.exceptions import ConflictError, NotFoundError, ValidationError
 from app.core.uploads import discard, has_file
+from app.modules.branches import service as branches
 from app.modules.branches.models import Branch
 from app.modules.customers.models import Customer
 from app.modules.dealers.models import Dealer
 from app.modules.hsn_codes import service as hsn_codes
+from app.modules.instance import numbers
 from app.modules.inventory.models import Product
 from app.modules.itc import bills as gst_bills
 from app.modules.itc.models import ORDER
@@ -52,7 +54,6 @@ from app.modules.orders.schemas import (
 from app.modules.print_settings import service as print_settings
 from app.modules.product_categories.models import ProductCategory
 from app.modules.product_subcategories.models import ProductSubcategory
-from app.modules.purchases import receipts
 from app.modules.purchases.models import Purchase
 from app.modules.sales import service as sales
 from app.modules.sales.models import Sale
@@ -60,20 +61,10 @@ from app.modules.sales.schemas import InvoiceSeller, ModeAmount
 from app.rbac.models import User
 
 _ZERO = Decimal("0")
-ORDER_PREFIX = "O"
-COUNTER_DIGITS = 5
 DUE_SOON_DAYS = 3
 
 
 # ------------------------------------------------------------------ helpers
-async def next_order_no(session: AsyncSession, day: dt.date) -> str:
-    """``O`` + FY + ``-`` + a shop-wide counter, like Bill Nos (the caller holds the branch lock)."""
-    prefix = f"{ORDER_PREFIX}{receipts.fy_code(day)}-"
-    rows = (await session.execute(select(ProductOrder.order_no).where(ProductOrder.order_no.like(f"{prefix}%")))).scalars()
-    n = max((int(x[len(prefix):]) for x in rows if x[len(prefix):].isdigit()), default=0) + 1
-    return f"{prefix}{n:0{COUNTER_DIGITS}d}"
-
-
 def _hash(kind: str, order_id: int | None, body) -> str:
     fields = body.model_dump(mode="json") if body is not None else None
     if fields is not None and fields.get("gst_bill", "") is None:
@@ -199,7 +190,7 @@ async def create(session: AsyncSession, body: OrderCreate, actor: User, *, idemp
     if (done := await replay_event(session, key, req_hash, actor.id)) is not None:
         return done.order_id, True
     try:
-        bid = await sales.branch_id(session)
+        bid = await branches.current_id(session)
         await lock_row(session, Branch, bid, "code")
         await lock_row(session, Customer, body.customer_id, "updated_at")
         if (done := await replay_event(session, key, req_hash, actor.id)) is not None:
@@ -221,7 +212,7 @@ async def create(session: AsyncSession, body: OrderCreate, actor: User, *, idemp
         raise_field_errors(errors, "Cannot save this order: ")
 
         order = ProductOrder(
-            order_no=await next_order_no(session, today), order_date=today, delivery_date=body.delivery_date,
+            order_no=await numbers.issue(session, numbers.ORDER, today, bid), order_date=today, delivery_date=body.delivery_date,
             branch_id=bid, status=ORDERED, order_type=body.order_type, customer_id=party.id, customer_name=party.name,
             customer_mobile=party.mobile, customer_address=party.address,
             employee_id=employee.id if employee else None, employee_name=employee.name if employee else "",

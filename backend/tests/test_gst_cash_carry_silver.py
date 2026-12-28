@@ -228,13 +228,14 @@ async def test_refused_without_enough_silver_a_rate_or_the_month(client, h, silv
 
 async def test_a_failure_at_the_end_saves_nothing(client, h, silver, monkeypatch):  # noqa: F811
     """The purchase, its number, the silver, the Metal Invoice and its number, the ledger: all or nothing."""
-    from app.modules.gst.document_models import GstDocument, GstDocumentSeries
+    from app.modules.gst.document_models import GstDocument
+    from app.modules.instance.models import NumberSeries
     from app.modules.purchases import service
     c, did, before = await shop(client, h, silver)
 
     async def _state(s):
         return ((await s.execute(select(GstDocument.id))).all(), (await s.execute(
-            select(GstDocumentSeries.doc_type, GstDocumentSeries.fy, GstDocumentSeries.last_no))).all(),
+            select(NumberSeries.kind, NumberSeries.fy, NumberSeries.last_no))).all(),
             (await s.execute(select(_t().id))).all())
     was = await _db(_state)
     pid = await draft(client, h, body(c, silver.today, did, pay("2060")))

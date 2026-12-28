@@ -99,13 +99,13 @@ from app.modules.dealers import ledger
 from app.modules.dealers.models import Dealer
 from app.modules.gst import metal as metal_gst
 from app.modules.gst.dealer_models import DealerTransactionGst
+from app.modules.instance import numbers
 from app.modules.metal_rates.models import DailyRate, Purity
 from app.modules.metal_rates.service import BASE_PURITY
 from app.modules.metal_stock import service as metal_stock
 from app.modules.purchase_returns import queries as pr_queries
 from app.modules.purchase_returns.models import ACTIVE as PR_ACTIVE
 from app.modules.purchase_returns.models import PurchaseReturn
-from app.modules.purchases import receipts
 from app.modules.purchases.models import Purchase
 from app.modules.purchases.pricing import PAYMENT_MODES
 from app.modules.sales.models import DEALER as SALE_DEALER
@@ -118,7 +118,6 @@ OP_POST = "dt_post"
 OP_AMEND = "dt_amend"
 OP_AMEND_REVERSAL = "dt_amend_rev"
 OP_CANCEL_REVERSAL = "dt_cancel_rev"
-PREFIX = "DT"   # D-A: DT + FY + dealer code + one shop-wide counter per FY, e.g. DT2627AMA0001
 ENTITY = "dealer_transaction"
 OPENING_REF = "Opening Balance"
 _SALE_SOURCE = "sale"     # dealer-ledger source of a sale bill (app.modules.sales.service.SOURCE)
@@ -137,20 +136,6 @@ def _w(v) -> Decimal:
 def _cr(v: Decimal, metal: bool = False) -> str:
     side = "Cr" if v > 0 else "Dr" if v < 0 else ""
     return (f"{abs(v):,.3f} g" if metal else f"{abs(v):,.2f}") + (f" {side}" if side else "")
-
-
-# ------------------------------------------------------------------ numbering
-def year_prefix(day: dt.date) -> str:
-    return f"{PREFIX}{receipts.fy_code(day)}"
-
-
-async def _next_txn_no(session: AsyncSession, day: dt.date, short_code: str | None) -> str:
-    """The caller holds the branch lock, so the highest counter cannot change underneath it;
-    ``txn_no`` is unique as well."""
-    prefix = year_prefix(day)
-    rows = (await session.execute(select(T.txn_no).where(T.txn_no.like(f"{prefix}%")))).scalars().all()
-    counters = [c for c in (receipts.counter_of(no, prefix) for no in rows) if c is not None]
-    return f"{prefix}{receipts.dealer_code(short_code)}{max(counters, default=0) + 1:0{receipts.COUNTER_MIN_DIGITS}d}"
 
 
 # ------------------------------------------------------------------ outstanding
@@ -807,16 +792,17 @@ async def _create(session, body: DealerTxnCreate, actor: int, branch_id: int, ke
         await metal_gst.check_dates(session, two, day)
     p = await plan(session, dealer, body.direction, body)
     m = await _gst(session, dealer, body.direction, day, body, p, two)
-    txn = await write_new(session, dealer, body.direction, day, p, m, two, remark=body.remark, key=key, req_hash=req_hash,
+    txn = await write_new(session, branch_id, dealer, body.direction, day, p, m, two, remark=body.remark, key=key, req_hash=req_hash,
                           actor=actor)
     await session.commit()
     return txn.id
 
 
-async def write_new(session: AsyncSession, dealer: Dealer, direction: str, day: dt.date, p: Plan,
+async def write_new(session: AsyncSession, branch_id: int, dealer: Dealer, direction: str, day: dt.date, p: Plan,
                     m: metal_gst.MetalGst | None, two: bool | None, *, remark: str, key: str, req_hash: str = "", actor: int) -> T:
     """Everything one new, validated entry writes, inside the caller's transaction and under its locks (branch, dealer)."""
-    txn = T(txn_no=await _next_txn_no(session, day, dealer.short_code), dealer_id=dealer.id, txn_date=day,
+    txn_no = await numbers.issue(session, numbers.DEALER_TXN, day, branch_id, short_code=dealer.short_code)
+    txn = T(txn_no=txn_no, dealer_id=dealer.id, txn_date=day,
             direction=direction, status=ACTIVE, version=1, conversion_rate=p.rate, remark=remark, metal_two_supply=two,
             idempotency_key=key, request_hash=req_hash, created_by=actor, updated_by=actor)
     session.add(txn)

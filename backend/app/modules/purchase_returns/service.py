@@ -61,6 +61,7 @@ from app.modules.dealer_transactions.models import DealerTransaction, DealerTran
 from app.modules.dealers import ledger
 from app.modules.dealers.models import Dealer
 from app.modules.gst import imports as gst_imports
+from app.modules.instance import numbers
 from app.modules.inventory import costing
 from app.modules.inventory.models import Product
 from app.modules.inventory.service import STATUS_IN_STOCK, STATUS_RETURNED
@@ -107,7 +108,6 @@ from app.modules.purchase_returns.settlement import (
     share,
     w3,
 )
-from app.modules.purchases import receipts
 from app.modules.purchases.models import STATUS_POSTED, Purchase, PurchaseItem
 from app.rbac.models import User
 
@@ -117,7 +117,6 @@ OP_POST = "pr_post"
 OP_AMEND = "pr_amend"
 OP_AMEND_REVERSAL = "pr_amend_rev"
 OP_CANCEL_REVERSAL = "pr_cancel_rev"
-PREFIX = "PR"   # PR + FY + dealer code + one shop-wide counter per FY, e.g. PR2627AMA0001
 SOLD = "sold"
 
 _ZERO = Decimal("0")
@@ -126,15 +125,6 @@ R = PurchaseReturn
 I = PurchaseReturnItem  # noqa: E741
 P = PurchaseReturnApplication
 A = DealerTransactionAllocation
-
-
-# ------------------------------------------------------------------ numbering
-async def _next_return_no(session: AsyncSession, day: dt.date, short_code: str | None) -> str:
-    """The caller holds the branch lock (numbering); ``return_no`` is unique as well."""
-    prefix = f"{PREFIX}{receipts.fy_code(day)}"
-    rows = (await session.execute(select(R.return_no).where(R.return_no.like(f"{prefix}%")))).scalars().all()
-    counters = [c for c in (receipts.counter_of(no, prefix) for no in rows) if c is not None]
-    return f"{prefix}{receipts.dealer_code(short_code)}{max(counters, default=0) + 1:0{receipts.COUNTER_MIN_DIGITS}d}"
 
 
 # ------------------------------------------------------------------ loading helpers
@@ -697,7 +687,8 @@ async def _create(session: AsyncSession, body: ReturnCreate, actor: int, branch_
     session.add(batch)
     await session.flush()
     for plan in plans:
-        ret = R(return_no=await _next_return_no(session, day, plan.dealer.short_code), batch_id=batch.id,
+        return_no = await numbers.issue(session, numbers.PURCHASE_RETURN, day, branch_id, short_code=plan.dealer.short_code)
+        ret = R(return_no=return_no, batch_id=batch.id,
                 branch_id=branch_id, dealer_id=plan.dealer.id, return_date=day, status=ACTIVE, version=1,
                 reason=body.reason, method=plan.method, document=_dealer_document(plan.dealer),
                 created_by=actor, updated_by=actor)

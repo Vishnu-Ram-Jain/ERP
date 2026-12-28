@@ -21,6 +21,7 @@ from app.modules.dealers.router import router as dealers_router
 from app.modules.dealer_transactions.router import router as dealer_transactions_router
 from app.modules.employees.router import router as employees_router
 from app.modules.hsn_codes.router import router as hsn_codes_router
+from app.modules.instance import identity
 from app.modules.inventory.router import router as inventory_router
 from app.modules.geo.router import router as geo_router
 from app.modules.lookups.router import router as lookups_router
@@ -64,7 +65,9 @@ from app.rbac.router import router as rbac_router
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     """The WhatsApp send worker runs inside the API process (WHATSAPP_WORKER_ENABLED, default on). It does
-    nothing while sending is switched off; queued attempts survive a restart."""
+    nothing while sending is switched off; queued attempts survive a restart. Before that, the database must belong to
+    this instance."""
+    await identity.at_start()
     if settings.whatsapp_worker_enabled:
         whatsapp_worker.start()
     yield

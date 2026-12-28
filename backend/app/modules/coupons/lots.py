@@ -18,6 +18,7 @@ from app.common.locking import lock_row
 from app.common.money import money
 from app.common.references import raise_field_errors
 from app.core.exceptions import NotFoundError, ValidationError
+from app.modules.branches import service as branches
 from app.modules.branches.models import Branch
 from app.modules.coupons import codes
 from app.modules.coupons.models import (
@@ -28,8 +29,9 @@ from app.modules.coupons.schemas import (
     CodeFormat, Counts, CouponList, CouponOut, HistoryEntry, LotDetail, LotIn, LotList, LotOut, PrintBrief, TermsGroup,
     TermsIn, TermsVersion,
 )
+from app.modules.instance import numbers
 from app.modules.sales.models import Sale
-from app.modules.sales.service import IdempotencyConflictError, branch_id, check_key, request_hash, user_names
+from app.modules.sales.service import IdempotencyConflictError, check_key, request_hash, user_names
 
 LOT, COUPON = "coupon_lot", "coupon"          # audit entity types
 REFUSED = "coupon.refused"                    # audit action: a code typed on a bill that could not be used
@@ -86,16 +88,10 @@ def print_state(r) -> str:
 
 
 # ================================================================= generating
-async def _next_no(session: AsyncSession) -> str:
-    """CL001, CL002 … The caller holds the branch lock; ``lot_no`` is unique as well."""
-    numbers = (await session.execute(select(CouponLot.lot_no))).scalars()
-    return f"CL{max((int(n[2:]) for n in numbers if n[2:].isdigit()), default=0) + 1:03d}"
-
-
 async def generate(session: AsyncSession, body: LotIn, actor: int, key: str | None) -> tuple[int, bool]:
     """The lot, its terms and all its coupons, saved together or not at all. Returns (lot id, replayed)."""
     key, req_hash = key_checked(key), request_hash(body)
-    bid = await branch_id(session)
+    bid = await branches.current_id(session)
     await lock_row(session, Branch, bid, "code")        # one numbering writer at a time
     try:
         done = await replay(session, CouponLot, key, req_hash, actor, "created_by")
@@ -106,8 +102,8 @@ async def generate(session: AsyncSession, body: LotIn, actor: int, key: str | No
         fmt = await codes.in_use(session, actor)
         shape = CodeFormat.model_validate(fmt, from_attributes=True)
         await codes.check_room(session, shape, body.quantity)
-        lot = CouponLot(lot_no=await _next_no(session), branch_id=bid, quantity=body.quantity, format_version_id=fmt.id,
-                        note=body.note, idempotency_key=key, request_hash=req_hash, created_by=actor)
+        lot = CouponLot(lot_no=(await numbers.issue_code(session, numbers.COUPON_LOT))[0], branch_id=bid, quantity=body.quantity,
+                        format_version_id=fmt.id, note=body.note, idempotency_key=key, request_hash=req_hash, created_by=actor)
         session.add(lot)
         await session.flush()
         terms = CouponLotTerms(lot_id=lot.id, version=1, amount=body.amount, min_bill=body.min_bill,

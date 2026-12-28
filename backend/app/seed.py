@@ -18,7 +18,8 @@ from app.modules.metal_standards.models import MetalStandard
 from app.modules.gst.models import GstRate
 from app.modules.gst.reference import GST_RATES, VALID_FROM
 from app.modules.hsn_codes.models import HsnCode
-from app.modules.inventory.models import TAG_SERIAL_FIRST, TagNumberCounter
+from app.modules.instance import identity
+from app.modules.inventory.models import TagNumberCounter
 from app.modules.product_categories.models import ProductCategory
 from app.modules.product_labels.models import ProductLabel
 from app.modules.product_sections.models import ProductSection
@@ -319,11 +320,10 @@ async def _seed_taxes(session) -> None:
 
 
 async def _seed_tag_number_counter(session) -> None:
-    """The single Tag Number counter row (migration b2df8b917e21 creates it on a migrated
-    database; a schema built from the models, as in the tests, gets it here). Never resets an
-    existing counter: an already-migrated or already-seeded database keeps its own value."""
+    """The single Tag Number counter row, with the range of this instance. Never resets an existing counter."""
     if await session.get(TagNumberCounter, 1) is None:
-        session.add(TagNumberCounter(id=1, next_value=TAG_SERIAL_FIRST))
+        own = await identity.current(session)
+        session.add(TagNumberCounter(id=1, next_value=own.tag_first, first_value=own.tag_first, last_value=own.tag_last))
         await session.flush()
 
 
@@ -408,6 +408,7 @@ async def _seed_expense_categories(session) -> None:
 
 async def seed() -> None:
     async with AsyncSessionLocal() as session:
+        await identity.ensure(session)
         await _seed_permissions(session)
         roles = await _seed_roles(session)
         await _seed_branch(session)

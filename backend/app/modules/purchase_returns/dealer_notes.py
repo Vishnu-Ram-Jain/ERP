@@ -18,7 +18,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit.service import record_audit
-from app.common.dates import business_today
+from app.common.dates import business_today, fy_code
 from app.common.locking import lock_row
 from app.common.money import money
 from app.core.exceptions import ConflictError, NotFoundError, ValidationError
@@ -41,7 +41,6 @@ from app.modules.purchase_returns.models import (
     PurchaseReturnItem,
 )
 from app.modules.purchases.models import STATUS_POSTED, Purchase
-from app.modules.purchases.receipts import fy_code
 
 N, P = PurchaseReturnCreditNote, PurchaseReturnApplication
 SOURCE = "purchase_return"

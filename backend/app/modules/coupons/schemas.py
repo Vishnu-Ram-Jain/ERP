@@ -49,6 +49,7 @@ class CodeFormatOut(CodeFormat):
     version: int                 # 0: the defaults, never saved
     combinations: int
     issued: int
+    letter: str                  # the instance's letter, in front of every code; empty for Main
 
 
 class CouponDesign(_In):

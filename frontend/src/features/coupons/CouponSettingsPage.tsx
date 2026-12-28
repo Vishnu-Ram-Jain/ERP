@@ -69,7 +69,7 @@ function FormatTab() {
       </Col>
       <Col xs={24} lg={14}>
         <Card size="small" title="Example">
-          <div style={{ fontFamily: "Consolas, monospace", fontSize: 26, fontWeight: 700 }}>{exampleCode(f)}</div>
+          <div style={{ fontFamily: "Consolas, monospace", fontSize: 26, fontWeight: 700 }}>{exampleCode(f, data.letter)}</div>
           <Typography.Paragraph type="secondary" style={{ margin: "8px 0 0" }}>
             {combinations(f).toLocaleString("en-IN")} combinations; {data.issued.toLocaleString("en-IN")} codes issued so far.
             The characters are random, so one coupon does not reveal the next. A saved format is used for new lots only.

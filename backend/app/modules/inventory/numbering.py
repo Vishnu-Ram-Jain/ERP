@@ -2,7 +2,8 @@
 
 A new Tag Number is exactly 8 digits: a 7-digit shop-wide serial (1000000-9999999, so the first
 digit is never 0) followed by its standard Luhn check digit. Serial 1000000 is Tag Number
-10000008; capacity is 9,000,000 numbers. No prefix, purity or category is part of it.
+10000008. Each instance has its own million serials (Main 1000000-1999999), so the first digit says
+which instance made the piece. No prefix, purity or category is part of it.
 
 Receipt tagging, Non-Tag Entry and Old Silver Receipt tagging take their numbers from
 ``allocate``; nothing else creates Tag Numbers, and a client can never choose one. Printing never
@@ -38,6 +39,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.locking import lock_row
 from app.core.exceptions import AppError
+from app.modules.instance import identity
 from app.modules.inventory.models import (
     TAG_SERIAL_FIRST,
     TAG_SERIAL_LAST,
@@ -107,6 +109,12 @@ def looks_like_mistyped_tag(value: str) -> bool:
     return len(v) == TAG_LENGTH and v.isascii() and v.isdigit() and not is_valid_tag_number(v)
 
 
+def instance_of(value: str) -> str | None:
+    """The letter of the instance whose range a valid Tag Number is in; None when no instance has it."""
+    serial = int(value[:-1])
+    return next((x for x, (first, last) in identity.TAG_RANGES.items() if first <= serial <= last), None)
+
+
 def lookup_miss_message(value: str, default: str) -> str:
     """Message for a Tag Number that matched NO record (call only after the exact lookup).
 
@@ -116,6 +124,9 @@ def lookup_miss_message(value: str, default: str) -> str:
     if looks_like_mistyped_tag(v):
         return (f"Tag Number {v} is not valid: its check digit does not match, so it was probably "
                 "mistyped or misread. Check the number and scan or enter it again.")
+    if is_valid_tag_number(v) and (owner := instance_of(v)) not in (None, identity.configured()["letter"]):
+        return (f"Tag Number {v} belongs to {f'the ERP with the letter {owner}' if owner else 'the Main ERP'}, not to this one. "
+                "Its piece can only be found there.")
     return default
 
 
@@ -138,17 +149,17 @@ async def allocate(session: AsyncSession, count: int) -> list[str]:
     if counter is None:
         raise TagCounterMissing(
             "The Tag Number counter is not set up in this database. Apply the database "
-            "migrations (alembic upgrade head) before creating inventory."
+            "migrations (alembic upgrade head) and run the setup (python -m app.seed) before creating inventory."
         )
     serial = int(counter.next_value)
     tags: list[str] = []
     while len(tags) < count:
         need = count - len(tags)
-        if serial + need - 1 > TAG_SERIAL_LAST:
+        if serial + need - 1 > counter.last_value:
             raise TagNumbersExhausted(
                 f"Cannot issue {count} new Tag Number(s): the Tag Number range "
-                f"({TAG_SERIAL_FIRST}-{TAG_SERIAL_LAST}) is used up. Nothing was created.",
-                details={"remaining": max(0, TAG_SERIAL_LAST - int(counter.next_value) + 1)},
+                f"({counter.first_value}-{counter.last_value}) is used up. Nothing was created.",
+                details={"remaining": max(0, counter.last_value - int(counter.next_value) + 1)},
             )
         batch = [tag_number_for(s) for s in range(serial, serial + need)]
         taken = set(

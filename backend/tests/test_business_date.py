@@ -8,7 +8,7 @@ import uuid
 from app.common import dates
 from app.modules.customers import service as customers_service
 from app.modules.inventory import service as inventory_service
-from app.modules.purchases.receipts import fy_code
+from app.common.dates import fy_code
 
 
 def _pin_clock(monkeypatch, utc_instant: dt.datetime):

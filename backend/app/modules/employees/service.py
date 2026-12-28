@@ -11,7 +11,6 @@ from app.core.config import settings
 from app.core.exceptions import NotFoundError, ValidationError
 from app.core.uploads import has_file
 from app.modules.branches.models import Branch
-from app.modules.employees.code_gen import build_employee_code, next_employee_sequence
 from app.modules.employees.models import (
     Employee,
     EmployeeBank,
@@ -25,6 +24,7 @@ from app.modules.employees.schemas import (
     EmployeeDetail,
     EmployeeUpdate,
 )
+from app.modules.instance import numbers
 from app.modules.lookups.models import LookupItem
 
 # Personal/company/residential fields copied straight from the payload.
@@ -126,8 +126,7 @@ async def create_employee(
     if data.doj is None:
         raise ValidationError("Date of joining is required")
 
-    seq = await next_employee_sequence(session)
-    code = build_employee_code(data.doj, seq)
+    code, seq = await numbers.issue_code(session, numbers.EMPLOYEE, joined=data.doj)
 
     emp = Employee(
         code=code,

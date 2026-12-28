@@ -11,6 +11,7 @@ Alembic always runs in a subprocess with ``DATABASE_URL`` pointing at a file of 
 a new temporary folder: never the test database and never a developer database.
 """
 import atexit
+import importlib.util
 import os
 import shutil
 import sqlite3
@@ -31,7 +32,7 @@ _SHARED = ("e5c1a7d3f9b2", "f6d2b8e4a7c1", "c9e5a1f3d7b2", "d2f7b4a9c1e6", "b5d7
 _BRANCHES = (("a9c4e6f8b2d5", "e7b3d9f1a5c8", "c4f8a2e6d9b1"),
              ("b2df8b917e21", "e7c3a9f1b5d2", "a4d8c2e6f9b3", "b8e3d1f5a2c7", "f3c6a9d2e7b4", "a7e2c9f4b1d6",
               "b8e4d1f6a3c7", "c7f2a9e4d1b8", "d6e3b9f2a5c1", "e9b5c2d7f4a6", "f1a6d3c8e5b7", "b7d2f4a9c6e1", "d3f8b1c6a4e2",
-              "a9e4c2f7d5b1", "c8d2f5a1e7b4", "e4a7c1d9f2b8"))
+              "a9e4c2f7d5b1", "c8d2f5a1e7b4", "e4a7c1d9f2b8", "f5b8d2a6c3e1"))
 TEMPLATE_REVISIONS = _SHARED + tuple(rev for branch in _BRANCHES for rev in branch)
 
 _BUILD = r"""
@@ -119,3 +120,12 @@ def insert(con: sqlite3.Connection, table: str, **values) -> int:
     cols = ", ".join(values)
     marks = ", ".join("?" for _ in values)
     return con.execute(f"INSERT INTO {table} ({cols}) VALUES ({marks})", list(values.values())).lastrowid
+
+
+def migration(revision: str):
+    """The module of one migration, for the rules and texts it carries itself."""
+    path = next((BACKEND / "alembic" / "versions").glob(f"{revision}_*.py"))
+    spec = importlib.util.spec_from_file_location(f"m_{revision}", path)
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m

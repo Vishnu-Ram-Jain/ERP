@@ -273,7 +273,7 @@ async def write(session: AsyncSession, purchase: Purchase, g: Given, actor: int,
     remark = f"Silver given on the Cash and Carry purchase {purchase.receipt_no}"
     if g.txn is None:
         n = len(await entries(session, purchase.id)) + 1
-        await dt_service.write_new(session, dealer, PAY, g.day, g.plan, g.m, True, remark=remark, actor=actor,
+        await dt_service.write_new(session, purchase.branch_id, dealer, PAY, g.day, g.plan, g.m, True, remark=remark, actor=actor,
                                    key=f"{guards.OWN_KEY}{purchase.id}:{n}")
     else:
         await dt_service.write_amended(session, g.txn, dealer, g.plan, g.m, g.day, True, remark=remark, reason=reason,

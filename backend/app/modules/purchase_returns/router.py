@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.auth.deps import require_permission
 from app.common.list_query import MAX_PAGE_SIZE, ListParams
 from app.core.database import get_session
+from app.modules.branches import service as branches
 from app.modules.purchase_returns import credit_notes, dealer_notes, service
 from app.modules.purchase_returns.schemas import (
     BatchOut,
@@ -20,7 +21,6 @@ from app.modules.purchase_returns.schemas import (
     ReturnDetail,
     ReturnPreview,
 )
-from app.modules.sales.service import branch_id
 from app.rbac.models import User
 
 router = APIRouter(prefix="/purchase-returns", tags=["purchase-returns"])
@@ -134,7 +134,7 @@ async def create_returns(
 ):
     """Save one submission: one return per dealer, all or nothing. ``Idempotency-Key``
     (required): a retry with the same key returns the saved returns (Idempotent-Replayed)."""
-    batch_id, replayed = await service.create(session, body, user.id, await branch_id(session),
+    batch_id, replayed = await service.create(session, body, user.id, await branches.current_id(session),
                                               idempotency_key=idempotency_key)
     if replayed:
         response.headers["Idempotent-Replayed"] = "true"

@@ -78,6 +78,8 @@ if (
 # The tests start from the default Tag Printing settings, whatever the developer's backend/.env holds.
 settings.tag_print_owner_username = settings.tag_print_owner_passphrase_hash = ""
 settings.tag_print_require_p6 = False
+# They are the Main instance.
+settings.instance_letter, settings.instance_name, settings.instance_uid = "", "Main", ""
 
 
 def pytest_report_header(config):

@@ -7,7 +7,7 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.common.dates import business_today
+from app.common.dates import business_today, fy_code
 from app.common.money import money
 from app.modules.dealers.models import Dealer
 from app.modules.gst import gstr3b, months, options, periods, reconcile, registers, returns
@@ -15,7 +15,6 @@ from app.modules.gst.document_models import GstPeriod
 from app.modules.gst.portal_models import CREDIT
 from app.modules.itc import unpaid_views, views
 from app.modules.itc.models import REVERSE
-from app.modules.purchases.receipts import fy_code
 
 _ZERO = Decimal("0")
 SOON_DAYS = 60

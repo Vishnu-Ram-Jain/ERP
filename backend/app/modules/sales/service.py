@@ -35,8 +35,8 @@ from app.common.list_query import ListParams, apply_list_query, ilike, paginate,
 from app.common.locking import lock_row
 from app.common.money import money
 from app.common.references import raise_field_errors
-from app.core.config import settings
 from app.core.exceptions import ConflictError, NotFoundError, ValidationError
+from app.modules.branches import service as branches
 from app.modules.branches.models import Branch
 from app.modules.customers import ledger as cledger
 from app.modules.customers.models import Customer
@@ -46,16 +46,15 @@ from app.modules.dealers.models import Dealer
 from app.modules.gst import corrections, options
 from app.modules.gst import sale_documents as tax_docs
 from app.modules.gst import service as gst
-from app.modules.gst.document_models import INV, GstDocument
 from app.modules.gst.reference import REPAIR_CODE
 from app.modules.hsn_codes import service as hsn_codes
+from app.modules.instance import numbers
 from app.modules.inventory import numbering
 from app.modules.inventory import service as inventory
 from app.modules.inventory.models import Product
 from app.modules.print_settings import service as print_settings
 from app.modules.product_categories.models import ProductCategory
 from app.modules.product_subcategories.models import ProductSubcategory
-from app.modules.purchases import receipts
 from app.modules.purchases.models import Purchase, PurchaseItem
 from app.modules.employees.models import Employee
 from app.modules.orders import billing, reservations
@@ -113,8 +112,6 @@ from app.rbac.models import User
 ENTITY = "sale"
 SOURCE = "sale"           # ledger source_type of sale entries (customer and dealer)
 STATUS_SOLD = "sold"
-BILL_PREFIX = "S"
-COUNTER_DIGITS = 5
 CUSTOMER_BALANCE = "Customer Balance"
 MONEY_MODES = ("Cash", "UPI", "Debit Card", "Credit Card", "Bank Transfer", "Cheque")
 PAYMENT_MODES = MONEY_MODES + (CUSTOMER_BALANCE,)
@@ -133,22 +130,6 @@ class IdempotencyConflictError(ConflictError):
 
 
 # ------------------------------------------------------------------ helpers
-def bill_prefix(day: dt.date) -> str:
-    return f"{BILL_PREFIX}{receipts.fy_code(day)}-"
-
-
-async def next_bill_no(session: AsyncSession, day: dt.date) -> str:
-    """``S`` + FY + ``-`` + a shop-wide counter (5 digits, grows past 99999, never wraps).
-    The caller holds the branch lock; ``bill_no`` is unique as well."""
-    prefix = bill_prefix(day)
-    # Invoices added to an older bill take their number from the same series (GST Phase 1B).
-    rows = [*(await session.execute(select(Sale.bill_no).where(Sale.bill_no.like(f"{prefix}%")))).scalars(),
-            *(await session.execute(select(GstDocument.doc_no).where(
-                GstDocument.doc_type == INV, GstDocument.doc_no.like(f"{prefix}%")))).scalars()]
-    counters = [int(n[len(prefix):]) for n in rows if n[len(prefix):].isdigit()]
-    return f"{prefix}{max(counters, default=0) + 1:0{COUNTER_DIGITS}d}"
-
-
 def check_key(key: str | None) -> str:
     key = (key or "").strip()
     if not key:
@@ -352,16 +333,6 @@ async def sellable(session: AsyncSession, tag: str, user: User) -> SellablePiece
         purchase_value=p.purchase_value if cost else None, gst_cost=p.gst_cost if cost else None, cost_visible=cost)
 
 
-async def branch_id(session: AsyncSession) -> int:
-    bid = (await session.execute(select(Branch.id).where(Branch.code == settings.default_branch_code))
-           ).scalar_one_or_none()
-    if bid is None:
-        bid = (await session.execute(select(Branch.id).limit(1))).scalar_one_or_none()
-    if bid is None:
-        raise ValidationError("No branch configured")
-    return bid
-
-
 # ------------------------------------------------------------------ party
 @dataclass
 class Party:
@@ -513,7 +484,7 @@ async def _create(session: AsyncSession, body: SaleCreate, actor: User, key: str
     if dupes:
         raise ValidationError("The same piece is on the bill more than once. Each tag can be sold once per bill.")
     party = await load_party(session, body.party_type, body.customer_id, body.dealer_id)
-    bid = await branch_id(session)
+    bid = await branches.current_id(session)
     # ERP-DEV-075: the bills the shop's own pieces were sold on are locked too.
     source_bills = [src.id for x in body.exchange if x.own_product
                     for _, _, src, _ in [await own_product.find(session, x.tag_number or "")] if src is not None]
@@ -845,7 +816,7 @@ async def _create(session: AsyncSession, body: SaleCreate, actor: User, key: str
     g = settings.general
     now = dt.datetime.now(dt.timezone.utc)
     sale = Sale(
-        bill_no=await next_bill_no(session, day), bill_date=day, branch_id=bid, party_type=party.type,
+        bill_no=await numbers.issue(session, numbers.SALE, day, bid), bill_date=day, branch_id=bid, party_type=party.type,
         customer_id=party.id if party.type == CUSTOMER else None, dealer_id=party.id if party.type == DEALER else None,
         party_code=party.code, party_name=party.name, party_mobile=party.mobile, party_address=party.address,
         party_state=party.state, b2b=body.b2b, buyer_gstin=gstin if body.b2b else "", supply=body.supply,

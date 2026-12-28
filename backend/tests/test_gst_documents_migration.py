@@ -1,13 +1,12 @@
 """The GST Phase 1B migrations (owner approval 2026-12-26) on throw-away SQLite files: additive, reversible while unused,
 refused before anything changes once any GST record exists, with the same triggers as the models. The PostgreSQL twin
 is test_gst_migration_postgres.py."""
-import importlib.util
+import importlib
 import sqlite3
-from pathlib import Path
 
 import pytest
 
-from tests.migration_db import BACKEND, alembic, alembic_run, database_at, insert
+from tests.migration_db import alembic, alembic_run, database_at, insert, migration
 from tests.test_gst_migration import copy_of, fill, run
 from tools import release_check
 
@@ -19,6 +18,7 @@ CREDIT = "b7d2f4a9c6e1"                                                   # GST 
 DEALER_CREDIT = "d3f8b1c6a4e2"
 COST = "a9e4c2f7d5b1"
 PORTAL = "c8d2f5a1e7b4"
+NUMBERS = "c1a7e4f9b2d6"                                                  # instance and numbers
 LATE_FEE = "e4a7c1d9f2b8"                                                 # GST final enhancements
 # (revision, table, a record entered since the release, how the refusal names it)
 REFUSED_DOWNGRADES = [
@@ -51,7 +51,7 @@ _DEALER_RECORDS = [
     ("gst_credit_ledger_entries", "INSERT INTO gst_credit_ledger_entries (entry_date, line_no, kind, balance_cgst, balance_sgst, "
      "balance_igst, created_by) VALUES ('2027-05-20', 1, 'credit', 5, 5, 0, 1)", "1 line(s) of the Electronic Credit Ledger"),
     ("dealer_transactions", "INSERT INTO dealer_transactions (txn_no, dealer_id, txn_date, direction, status, version, is_deleted) "
-     "VALUES ('DT9', 1, '2027-04-05', 'adjust', 'active', 1, '0')", "1 set-off entr(ies) with a dealer"),
+     "VALUES ('DT2728ABC0009', 1, '2027-04-05', 'adjust', 'active', 1, '0')", "1 set-off entr(ies) with a dealer"),
     ("purchase_return_credit_notes", "INSERT INTO purchase_return_credit_notes (kind, dealer_id, fy, purchase_id, note_no, note_date, "
      "received_on, taxable, cgst, sgst, igst) VALUES ('DN', 1, '2728', 1, 'DN/1', '2027-04-05', '2027-04-05', 10, 0, 0, 0)", "1 dealer note(s) for a changed price"),
     ("purchase_return_applications", "INSERT INTO purchase_return_applications (return_id, version, target, value, credit_note_id) "
@@ -96,18 +96,10 @@ def returns_with_notes(add, dealer: int, *notes, **columns) -> None:
     """Returns of one dealer with a credit note each, as Phase 1B recorded them; ``columns``: what Phase 2 adds to a note."""
     batch = add("purchase_return_batches", idempotency_key="returns")
     for n, (no, day) in enumerate(notes, start=1):
-        rid = add("purchase_returns", return_no=f"PR/{n}", batch_id=batch, branch_id=1, dealer_id=dealer, return_date=day,
+        rid = add("purchase_returns", return_no=f"PR2627ABC{n:04d}", batch_id=batch, branch_id=1, dealer_id=dealer, return_date=day,
                   method="value", status="active", version=1)
         add("purchase_return_credit_notes", purchase_return_id=rid, note_no=no, note_date=day, received_on=day, taxable="100",
             cgst="1.50", sgst="1.50", status="active", **columns)
-
-
-def migration(revision: str):
-    path = next(Path(BACKEND / "alembic" / "versions").glob(f"{revision}_*.py"))
-    spec = importlib.util.spec_from_file_location(f"m_{revision}", path)
-    m = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(m)
-    return m
 
 
 @pytest.fixture
@@ -239,7 +231,7 @@ def test_one_note_on_two_returns_stops_the_upgrade(shop):
     _notes(shop, ("AB/1", "2027-04-01"), ("ab/1", "2027-05-01"))
     before = copy_of(shop, "before.db")
     r = alembic_run(shop, "upgrade", DEALER_CREDIT)
-    assert r.returncode != 0 and "credit note ab/1 on PR/1 and PR/2" in r.stderr, r.stderr[-1500:]
+    assert r.returncode != 0 and "credit note ab/1 on PR2627ABC0001 and PR2627ABC0002" in r.stderr, r.stderr[-1500:]
     assert release_check.compare(before, shop)[0] == [] and objects(before) == objects(shop)
     run(shop, "UPDATE purchase_return_credit_notes SET status = 'cancelled', cancel_reason = 'Entered twice', cancelled_by = 1, "
               "cancelled_at = '2027-05-02' WHERE note_no = 'ab/1'")
@@ -260,7 +252,8 @@ def _refused(shop, target, text):
     (CREDIT, "itc.models", ("REFUSED_UPDATES", "LOOKUPS", "NO_DELETE")),
     (DEALER_CREDIT, "itc.models", ("LEDGER_REFUSED", "", "LEDGER_NO_DELETE")),
     (COST, "itc.models", ("COST_REFUSED", "", "COST_NO_DELETE")),
-    (PORTAL, "gst.portal_models", ("REFUSED_UPDATES", "", "NO_DELETE"))])
+    (PORTAL, "gst.portal_models", ("REFUSED_UPDATES", "", "NO_DELETE")),
+    (NUMBERS, "instance.models", ("REFUSED_UPDATES", "", "NO_DELETE"))])
 def test_the_migrations_own_triggers_are_the_models(revision, module, names):
     from app.modules.gst import triggers
     models = importlib.import_module(f"app.modules.{module}")
@@ -275,7 +268,7 @@ def test_the_migrations_own_triggers_are_the_models(revision, module, names):
 
 ROWS = {
     # Every kind of allocation and a scheme gift, as the shop has them before the release.
-    "dealer_transactions": [dict(txn_no="DT1", direction="pay", status="active", version=1)],
+    "dealer_transactions": [dict(txn_no="DT2627ABC0001", direction="pay", status="active", version=1)],
     "dealer_transaction_allocations": [
         dict(transaction_id=1, version=1, target="opening", value_by_money="12.50", metal_by_metal="1.125"),
         dict(transaction_id=1, version=1, target="purchase", purchase_id=1, value_by_metal="100.10", conversion_rate="185.55"),

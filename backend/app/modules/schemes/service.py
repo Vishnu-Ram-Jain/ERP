@@ -29,16 +29,16 @@ from app.common.locking import lock_row
 from app.common.money import money
 from app.common.references import Ref as RefCheck
 from app.common.references import raise_field_errors, reference_errors
-from app.core.config import settings
 from app.core.exceptions import ConflictError, NotFoundError, PermissionDeniedError, ValidationError
+from app.modules.branches import service as branches
 from app.modules.branches.models import Branch
 from app.modules.customers.models import Customer
 from app.modules.employees.models import Employee
+from app.modules.instance import numbers
 from app.modules.inventory.models import Product
 from app.modules.metal_rates.models import DailyRate, Purity
 from app.modules.metal_rates.service import is_base_purity
 from app.modules.print_settings import service as print_settings
-from app.modules.purchases import receipts
 from app.modules.sales import service as sales
 from app.modules.sales.pricing import w3
 from app.modules.sales.schemas import InvoiceSeller
@@ -57,8 +57,6 @@ from app.modules.schemes.schemas import (
 from app.rbac.models import User
 
 ENTITY = "scheme_chit"
-RECEIPT_TAG = "CPY"
-RECEIPT_DIGITS = 4
 _ZERO = Decimal("0")
 PCT_MAX = Decimal("100")
 FLAT_MAX = Decimal("10000")       # ₹ per covered gram
@@ -359,7 +357,7 @@ async def enrol(session: AsyncSession, body: ChitCreate, actor: User, *, idempot
             return done, True
         t = (await session.execute(select(SchemeType).where(SchemeType.id == body.scheme_type_id)
                                    .execution_options(populate_existing=True))).scalar_one()
-        bid = await sales.branch_id(session)
+        bid = await branches.current_id(session)
         party = await sales.load_party(session, sales.CUSTOMER, body.customer_id, None)
         today = business_today()
         enrol_date = body.enrol_date or today
@@ -384,7 +382,7 @@ async def enrol(session: AsyncSession, body: ChitCreate, actor: User, *, idempot
         adj = [{**_adj_terms(a), "purity_label": ps[a.purity_id].label if a.purity_id in ps else "",
                 "purity_value": str(ps[a.purity_id].value) if a.purity_id in ps else "0"} for a in t.adjustments]
         chit = SchemeChit(
-            chit_no=rules.chit_no(t.group_code, serial), group_code=t.group_code, serial=serial, scheme_type_id=t.id,
+            chit_no=(await numbers.letter(session)) + rules.chit_no(t.group_code, serial), group_code=t.group_code, serial=serial, scheme_type_id=t.id,
             scheme_name=t.name, branch_id=bid, customer_id=party.id, customer_name=party.name,
             customer_mobile=party.mobile, customer_address=party.address,
             employee_id=employee.id if employee else None, employee_name=employee.name if employee else "",
@@ -488,14 +486,6 @@ async def _dues_recorded(session: AsyncSession, chit_id: int, *, without: int | 
     return int((await session.execute(stmt)).scalar_one())
 
 
-async def next_receipt_no(session: AsyncSession, day: dt.date) -> str:
-    """Branch code + FY + CPY + counter (the caller holds the branch lock). M2627CPY0049."""
-    prefix = f"{settings.default_branch_code}{receipts.fy_code(day)}{RECEIPT_TAG}"
-    rows = (await session.execute(select(SchemePayment.receipt_no).where(SchemePayment.receipt_no.like(f"{prefix}%")))).scalars()
-    n = max((int(x[len(prefix):]) for x in rows if x and x[len(prefix):].isdigit()), default=0) + 1
-    return f"{prefix}{n:0{RECEIPT_DIGITS}d}"
-
-
 async def _figures(session: AsyncSession, chit: SchemeChit, body, actor: User, entry_kind: str, today: dt.date,
                    errors: dict[str, str], *, old: SchemePayment | None = None) -> dict:
     """Check one version of a receipt; returns its figures."""
@@ -560,7 +550,7 @@ async def add_payment(session: AsyncSession, chit_id: int, body: PaymentIn, acto
         f = await _figures(session, chit, body, actor, body.entry_kind, today, errors)
         raise_field_errors(errors, "Cannot save this payment: ")
         await lock_row(session, Branch, chit.branch_id, "code")
-        receipt_no = await next_receipt_no(session, today) if body.entry_kind != IMPORTED else None
+        receipt_no = await numbers.issue(session, numbers.SCHEME_RECEIPT, today, chit.branch_id) if body.entry_kind != IMPORTED else None
         posting = {CURRENT: f["payment_date"], LATE: today, IMPORTED: None}[body.entry_kind]
         ev = await _event(session, chit, "payment", actor.id, key=k, req_hash=h, details={
             "receipt_no": receipt_no, "entry_kind": body.entry_kind, **_fig_text(f)})

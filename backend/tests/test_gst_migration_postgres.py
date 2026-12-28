@@ -8,9 +8,10 @@ import pytest
 
 from app.core.database import engine
 from tests.migration_db import alembic, alembic_run
-from tests.test_gst_documents_migration import (CREDIT_RECORDS, LATE_FEE, PORTAL, REFUSED_DOWNGRADES, RETURNS,
+from tests.test_gst_documents_migration import (CREDIT_RECORDS, LATE_FEE, NUMBERS, PORTAL, REFUSED_DOWNGRADES, RETURNS,
                                                 late_fee_settings_up_down_and_up, parents, returns_with_notes)
-from tests.test_gst_hsn_list_migration import HSN_LIST, a_code_twice_stops_the_upgrade, error_of, one_list_up_down_and_up
+from tests.test_gst_hsn_list_migration import a_code_twice_stops_the_upgrade, error_of, one_list_up_down_and_up
+from tests import test_instance_migration as instance
 from tests.test_gst_migration import BEFORE, CATEGORIES, KEPT, THIS, fill, only_one_current_registration
 
 pytestmark = pytest.mark.skipif(engine.dialect.name != "postgresql", reason="needs PostgreSQL: set TEST_POSTGRES_URL")
@@ -91,8 +92,8 @@ def structure() -> list[tuple]:
 
 
 @pytest.fixture
-def shop():
-    """The URL of a database at the revision before the release, with the shop's masters."""
+def empty():
+    """The URL of a database without any table, dropped at the end."""
     async def create(con):
         await con.execute(f"CREATE DATABASE {NAME}")        # fails if it exists: only a database made here is dropped
 
@@ -101,12 +102,17 @@ def shop():
 
     _with(engine.url.database, create)
     try:
-        url = _url(NAME, "postgresql+asyncpg")
-        alembic(url, "upgrade", BEFORE)
-        _fill()
-        yield url
+        yield _url(NAME, "postgresql+asyncpg")
     finally:
         _with(engine.url.database, drop)
+
+
+@pytest.fixture
+def shop(empty):
+    """The database at the revision before the release, with the shop's masters."""
+    alembic(empty, "upgrade", BEFORE)
+    _fill()
+    return empty
 
 
 def test_up_down_and_up_again_with_the_shops_masters(shop):
@@ -170,7 +176,8 @@ def test_phase_1b_up_down_and_up_again(shop):
     for table in before:
         columns = before[table][0].keys() if before[table] else ()
         assert sorted(({k: r[k] for k in columns} for r in after[table]), key=str) == before[table], table
-    assert {t for t in set(after) - set(before) if after[t]} == set()                       # every new table is empty
+    # Every new table is empty, except that the instance knows who it is (its number series start with the first numbers).
+    assert {t for t in set(after) - set(before) if after[t]} == {"instance_identity"}
     alembic(shop, "downgrade", THIS)
     assert contents() == before and structure() == shape
     assert run("SELECT count(*) FROM pg_proc WHERE proname LIKE 'gst\\_%'") == [(0,)]
@@ -199,7 +206,7 @@ def test_a_phase_2_record_refuses_its_downgrade(shop, revision, before, table, s
     assert r.returncode != 0 and "nothing was changed" in r.stderr and text in r.stderr, r.stderr[-1500:]
     assert f"before revision {revision}" in r.stderr                                        # this migration refused, not another
     assert contents() == records and structure() == shape
-    assert run("SELECT version_num FROM alembic_version") == [(HSN_LIST,)]
+    assert run("SELECT version_num FROM alembic_version") == [(NUMBERS,)]
 
 
 def test_the_late_fee_settings_up_down_and_up(shop):
@@ -248,3 +255,27 @@ def test_phase_2_steps_back_alone_and_keeps_every_phase_1b_record(shop):
     assert run("SELECT count(*) FROM dealer_ledger_entries WHERE operation LIKE 'pr\\_note%'") == [(0,)]        # nothing is posted
     alembic(shop, "downgrade", RETURNS)
     assert contents() == before and structure() == shape
+
+
+# ------------------------------------------------------------------ instance and numbers (c1a7e4f9b2d6)
+@pytest.fixture
+def numbered(empty):
+    """The database at the revision before, with a record of every kind of number."""
+    alembic(empty, "upgrade", instance.BEFORE)
+    _fill(instance.fill_numbers)
+    same = _same()
+    return run, (lambda *a: error_of(empty, *a)), (lambda: same("numbers"))
+
+
+def test_every_series_starts_from_the_highest_number_and_goes_back(numbered):
+    instance.series_start_and_go_back(*numbered)
+
+
+@pytest.mark.parametrize(("sql", "text"), instance.UNREADABLE, ids=["bill", "expense", "tag", "branches"])
+def test_what_cannot_be_read_stops_the_numbers(numbered, sql, text):
+    instance.the_upgrade_refuses(*numbered, sql, text)
+
+
+@pytest.mark.parametrize(("sql", "text"), instance.FOREIGN, ids=["instance", "branch", "purchase"])
+def test_a_number_of_another_instance_or_branch_refuses_the_downgrade(numbered, sql, text):
+    instance.the_downgrade_refuses(*numbered, sql, text)

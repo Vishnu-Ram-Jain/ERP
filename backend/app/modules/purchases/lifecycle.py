@@ -29,7 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.audit.service import record_audit
-from app.common.dates import business_today
+from app.common.dates import business_today, fy_code
 from app.common.locking import lock_row
 from app.common.money import money
 from app.common.references import Ref, validate_references
@@ -43,7 +43,6 @@ from app.modules.product_sections.models import ProductSection
 from app.modules.product_subcategories.models import ProductSubcategory
 from app.modules.product_types.models import ProductType
 from app.modules.purchases import gst_snapshot, pricing
-from app.modules.purchases.receipts import fy_code
 from app.modules.purchases.models import (
     STATUS_CANCELLED,
     STATUS_DRAFT,

@@ -123,7 +123,7 @@ sequenceDiagram
   back, so a refusal never leaves partial data.
 - `common/locking.lock_row(session, Model, id)` runs a no-op `UPDATE` as the first statement. That takes a real write lock on
   **both** SQLite (database write lock) and PostgreSQL (row lock); `SELECT … FOR UPDATE` alone does nothing on SQLite.
-- Lock order for purchases: **purchase → branch → dealer** (in full: purchase → sale bill → product order → scheme chit → scheme disbursement → branch → dealer or customer; the Tag Number counter last). Tagging, voiding, amendment and cancellation of one purchase all
+- Lock order for purchases: **purchase → branch → dealer** (in full: purchase → sale bill → product order → scheme chit → scheme disbursement → branch → dealer or customer; the Tag Number counter, then GST month, credit record and number series last). Tagging, voiding, amendment and cancellation of one purchase all
   serialise on the purchase lock.
 - A lock wait that times out (SQLite "database is locked"; PostgreSQL 55P03/40P01/40001) returns **503 `database_busy`**
   ("Nothing was saved. Please try again"), with `Retry-After: 2`.
@@ -210,9 +210,8 @@ Invoice Already Generated. Try Another") and `tag_weight_exceeded`.
   gives a field-specific 422 instead of a database error.
 - **Uploads**: stored under `STORAGE_DIR` (default `backend/storage/`, git-ignored). They are never served statically, only
   by authenticated endpoints. Images are re-encoded; anything not on the allow-list is rejected.
-- **Identifiers**: Employee `M{MM}{YY}emp{NNN}`, Customer `MCUST{000001}`, Dealer `MDLR{000001}` plus a manual short code
-  (≥ 4 characters, unique), purchase Receipt No `M{FY}RMO{0001}` (Indian financial year, e.g. `2627`; issued at posting),
-  Tag Number: 8 digits = a 7-digit shop-wide serial (1000000-9999999, table `tag_number_counter`) + its Luhn check digit,
+- **Identifiers**: every number comes from `instance/numbers.py` ([INSTANCES_AND_BRANCHES](INSTANCES_AND_BRANCHES.md) §2: formats, instance letter, branch number).
+  Tag Number: 8 digits = a 7-digit serial of the instance's own range (Main 1000000-1999999, table `tag_number_counter`) + its Luhn check digit,
   e.g. `10000008`, issued in the creating transaction after the purchase lock (`inventory/numbering.py`, 2026-12-16).
   Tag Numbers issued before (`[Prefix]-[Purity]-[Serial]`, e.g. `SILV-925-000042`) are kept unchanged and still match exactly.
 - **Table sorting and row actions (UI standard, owner 2026-12-20)**. Every table column sorts on a header click unless

@@ -14,8 +14,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit.service import record_audit
+from app.common.dates import fy_code
 from app.common.gst_states import STATES
-from app.common.locking import lock_row
 from app.common.money import money
 from app.core.exceptions import ConflictError
 from app.core.uploads import _resolve
@@ -35,11 +35,10 @@ from app.modules.gst.document_models import (
     GstDocument,
     GstDocumentLine,
     GstDocumentLink,
-    GstDocumentSeries,
 )
 from app.modules.gst.notes import Line
+from app.modules.instance import numbers
 from app.modules.print_settings import service as print_settings
-from app.modules.purchases.receipts import fy_code
 
 ENTITY = "gst_document"
 LAYOUT = 1                                 # raised when the print of a saved copy changes its meaning
@@ -48,6 +47,8 @@ NO_ADDRESS = "Address: not recorded"
 ADDRESS_WARNING = "Customer address is missing. Please update customer details for GST compliance."
 TITLES = {INV: "Tax Invoice", CN: "Credit Note", DN: "Debit Note", MI: "Tax Invoice", SI: "Self-Invoice",
           PV: "Purchase Voucher"}
+NUMBERS = {CN: numbers.CREDIT_NOTE, DN: numbers.DEBIT_NOTE, MI: numbers.METAL_INVOICE, PV: numbers.PAYMENT_VOUCHER,
+           SI: numbers.SELF_INVOICE}
 _ZERO = Decimal("0")
 
 
@@ -83,6 +84,7 @@ class Draft:
     day: dt.date                            # the date printed on it
     transaction_date: dt.date
     party: PartyDetails
+    branch_id: int                          # its series and its paper
     lines: list[Line]
     tax_rate: Decimal = _ZERO
     line_originals: list[int | None] = field(default_factory=list)
@@ -122,22 +124,6 @@ class Draft:
 
 def place_name(code: str | None) -> str:
     return f"{code}-{STATES[code]}" if code in STATES else ""
-
-
-async def next_number(session: AsyncSession, doc_type: str, day: dt.date) -> tuple[str, str]:
-    """The next number of a yearly series and its year, e.g. ("CN2627-00001", "2627"). The series row stays locked
-    until the save ends, so two saves cannot take the same number and a failed one leaves no gap."""
-    fy = fy_code(day)
-    find = select(GstDocumentSeries).where(GstDocumentSeries.doc_type == doc_type, GstDocumentSeries.fy == fy
-                                           ).execution_options(populate_existing=True)
-    if (await session.execute(find)).scalar_one_or_none() is None:
-        await periods.insert_missing(session, GstDocumentSeries, doc_type=doc_type, fy=fy)
-    row = (await session.execute(find)).scalar_one()
-    await lock_row(session, GstDocumentSeries, row.id, "updated_at")
-    row = (await session.execute(find)).scalar_one()
-    row.last_no += 1
-    await session.flush()
-    return f"{doc_type}{fy}-{row.last_no:05d}", fy
 
 
 def digest(snapshot: dict) -> str:
@@ -188,9 +174,8 @@ async def issue(session: AsyncSession, d: Draft, actor: int) -> GstDocument:
     if d.number is None:
         if d.doc_type == INV:
             raise ConflictError("An invoice takes its number from the bill series.")
-        d.number, fy = await next_number(session, d.doc_type, d.day)
-    else:
-        fy = fy_code(d.day)
+        d.number = await numbers.issue(session, NUMBERS[d.doc_type], d.day, d.branch_id)
+    fy = fy_code(d.day)
     amounts = d.amounts()
     if d.invoice is not None:
         body = {"invoice": {**d.invoice, "bill_no": d.number}}

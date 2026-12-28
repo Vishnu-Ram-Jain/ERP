@@ -13,7 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit.service import record_audit
-from app.common.dates import business_today
+from app.common.dates import business_today, fy_code
 from app.modules.gst import options, periods
 from app.modules.gst.document_models import MATCH_TOLERANCE
 from app.modules.gst.service import values
@@ -54,8 +54,7 @@ async def tolerance(session: AsyncSession) -> Decimal:
 
 # ------------------------------------------------------------------ one line against one document
 def identity(gstin: str, doc_type: str, key: str, day: dt.date | None) -> tuple:
-    from app.modules.purchases.receipts import fy_code
-    return gstin, doc_type, key, fy_code(day) if day else ""
+        return gstin, doc_type, key, fy_code(day) if day else ""
 
 
 def line_identity(ln: Gstr2bDocument) -> tuple:

@@ -39,7 +39,7 @@ export interface CouponDesign {
   title: string; terms: string; accent: string; show_logo: boolean; show_shop_name: boolean; show_lot_no: boolean; cut_lines: boolean;
 }
 export interface DesignSettings { version: number; design: CouponDesign; defaults: CouponDesign; shop_name: string; has_logo: boolean }
-export interface FormatSettings extends CodeFormat { version: number; combinations: number; issued: number }
+export interface FormatSettings extends CodeFormat { version: number; combinations: number; issued: number; letter: string }
 export interface CouponValues {
   code: string; lot_no: string; serial: number; amount: string; min_bill: string | null; issued_on: string; valid_from: string;
   valid_until: string; description: string;

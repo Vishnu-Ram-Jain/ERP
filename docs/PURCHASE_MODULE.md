@@ -80,17 +80,17 @@ then post." (`lifecycle.validate_for_posting`). The form shows a historical draf
    sort, page, page size and columns (ERP-DEV-013).
 
 **Receipt No (ERP-DEV-006, owner 2026-12-09).** Issued at posting: `Y` + financial year + dealer code + counter, e.g.
-`Y2627AMA0001` (`purchases/receipts.py`, `service._next_receipt_no`):
+`Y2627AMA0001` (`instance/numbers.py`; another branch or instance: [INSTANCES_AND_BRANCHES](INSTANCES_AND_BRANCHES.md) §2):
 
 | Part | Rule | Example |
 |---|---|---|
 | `Y` | Fixed prefix | `Y` |
 | Financial year | April–March of the **Transaction Date**: 2026-04-01 … 2027-03-31 → `2627`; 2026-03-31 → `2526` | `2627` |
 | Dealer code | First three **letters** A–Z of the dealer's Short Code, upper case (digits, spaces and symbols skipped), padded with `X`; `XXX` without letters | `Amar` → `AMA`, `x-y 1` → `XYX`, `Ra` → `RAX`, `123` → `XXX` |
-| Counter | One **shop-wide** running counter per financial year (not per dealer): highest issued + 1; 4 digits, widening to 5 after 9999 (never truncated) | `0001` |
+| Counter | One running counter per branch and financial year (not per dealer), kept in `number_series`; 4 digits, widening to 5 after 9999 (never truncated) | `0001` |
 
 Cancelled purchases keep their numbers, which are never reused. The number never changes after posting (a later dealer
-change on amendment does not renumber). Concurrent posts are serialised by the branch-row lock, and the unique index on
+change on amendment does not renumber). Concurrent posts are serialised by the branch row and the series row, and the unique index on
 `receipt_no` is the last guard. Numbers issued in the earlier format (`M2627RMO0001`) were renumbered by migration
 `f6d2b8e4a7c1` (see [DATABASE_AND_MIGRATIONS.md](DATABASE_AND_MIGRATIONS.md)); the earlier number is kept in
 `original_receipt_no`, shown on the form as "Earlier Receipt No" and in the list ("was …", plus an optional column), and is

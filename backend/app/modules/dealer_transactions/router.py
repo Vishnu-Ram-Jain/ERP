@@ -2,15 +2,12 @@
 import datetime as dt
 
 from fastapi import APIRouter, Depends, Header, Query, Response
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.deps import require_permission
 from app.common.list_query import MAX_PAGE_SIZE, ListParams
-from app.core.config import settings
 from app.core.database import get_session
-from app.core.exceptions import ValidationError
-from app.modules.branches.models import Branch
+from app.modules.branches import service as branches
 from app.modules.dealer_transactions import service
 from app.modules.dealer_transactions.schemas import (
     DealerOutstanding,
@@ -33,16 +30,6 @@ CAN_UPDATE = require_permission("dealer_transaction:update")
 CAN_CANCEL = require_permission("dealer_transaction:cancel")
 # The Add / Edit form reads the outstanding rows: allowed to whoever may view, add or edit.
 CAN_SETTLE = require_permission("dealer_transaction:read", "dealer_transaction:create", "dealer_transaction:update")
-
-
-async def _branch_id(session: AsyncSession) -> int:
-    bid = (await session.execute(select(Branch.id).where(Branch.code == settings.default_branch_code))
-           ).scalar_one_or_none()
-    if bid is None:
-        bid = (await session.execute(select(Branch.id).limit(1))).scalar_one_or_none()
-    if bid is None:
-        raise ValidationError("No branch configured")
-    return bid
 
 
 @router.get("/outstanding", response_model=DealerOutstanding)
@@ -106,7 +93,7 @@ async def create_transaction(
 ):
     """Save a settlement. ``Idempotency-Key`` (required): one key per new transaction; a
     retry with the same key returns the saved transaction (header Idempotent-Replayed)."""
-    txn_id, replayed = await service.create(session, body, user.id, await _branch_id(session),
+    txn_id, replayed = await service.create(session, body, user.id, await branches.current_id(session),
                                             idempotency_key=idempotency_key)
     if replayed:
         response.headers["Idempotent-Replayed"] = "true"

@@ -12,16 +12,17 @@ import asyncio
 import uuid
 
 import pytest
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select
 
 from app.core.database import AsyncSessionLocal
 from app.core.exceptions import ValidationError
 from app.modules.inventory import costing, numbering
 from app.modules.inventory import service as inventory_service
-from app.modules.inventory.models import TAG_SERIAL_FIRST, TAG_SERIAL_LAST, Product, TagNumberCounter
+from app.modules.inventory.models import TAG_SERIAL_FIRST, Product
 from app.modules.inventory.numbering import tag_number_for
 from tests._idem import new_key
 from tests._nontag import nontag_refs
+from tests._tag_counter import LAST, tag_counter_back
 from tests._unique import uniq
 from tests.test_purchase_transaction_type import _ctx, _h, gm_line, piece_line
 from tests.test_sales import _set, bill, customer, saved, weight_pieces
@@ -36,7 +37,7 @@ PIECE = {"gross_wt": "5", "sale_mc": "10"}
 # ------------------------------------------------------------------ helpers
 async def _set_counter(value: int) -> None:
     async with AsyncSessionLocal() as s:
-        await s.execute(update(TagNumberCounter).where(TagNumberCounter.id == 1).values(next_value=value))
+        await tag_counter_back(s, value)
         await s.commit()
 
 
@@ -224,17 +225,17 @@ async def test_range_exhaustion_through_the_api(client, admin_token):
     p = await _posted(client, h, c, [gm_line(c, pcs=2, gross="10")])
     start = await _counter()
     try:
-        await _set_counter(TAG_SERIAL_LAST)        # one number left: a request for two is refused whole
+        await _set_counter(LAST)        # one number left: a request for two is refused whole
         r = await _tag(client, h, _body(p, [PIECE, PIECE]))
         assert r.status_code == 409 and r.json()["code"] == "tag_numbers_exhausted", r.text
         assert "used up" in r.json()["message"]
         assert await _pieces_of_line(p["items"][0]["id"]) == []
-        assert await _counter() == TAG_SERIAL_LAST
-        await _set_counter(TAG_SERIAL_LAST + 1)    # every number issued
+        assert await _counter() == LAST
+        await _set_counter(LAST + 1)    # every number issued
         nt = await client.post("/api/inventory", headers=h, json={
             **await nontag_refs(client, h), "name": "Exhausted", "gross_wt": "1"})
         assert nt.status_code == 409 and nt.json()["code"] == "tag_numbers_exhausted", nt.text
-        assert await _counter() == TAG_SERIAL_LAST + 1
+        assert await _counter() == LAST + 1
     finally:
         await _set_counter(start)                  # test database only: back to the normal range
 

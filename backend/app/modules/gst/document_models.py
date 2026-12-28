@@ -111,7 +111,7 @@ class GstPeriod(PKMixin, TimestampMixin, AuditMixin, Base):
 
 
 class GstDocumentSeries(PKMixin, TimestampMixin, Base):
-    """The last number of each yearly series except the invoices', which use the bill numbers."""
+    """Not used any more: ``number_series`` continues it (migration c1a7e4f9b2d6). Kept so that going back is possible."""
 
     __tablename__ = "gst_document_series"
     __table_args__ = (

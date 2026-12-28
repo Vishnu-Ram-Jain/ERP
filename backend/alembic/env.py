@@ -13,6 +13,7 @@ from app.core.database import Base
 import app.rbac.models  # noqa: F401,E402
 import app.audit.models  # noqa: F401,E402
 import app.modules.branches.models  # noqa: F401,E402
+import app.modules.instance.models  # noqa: F401,E402
 import app.modules.metal_rates.models  # noqa: F401,E402
 import app.modules.lookups.models  # noqa: F401,E402
 import app.modules.geo.models  # noqa: F401,E402

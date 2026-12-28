@@ -35,6 +35,12 @@ class Settings(BaseSettings):
     storage_dir: str = "storage"
     max_upload_mb: int = 5
 
+    # Which instance this is (docs/ARCHITECTURE.md). Written into the database once, by the setup, and compared with it
+    # at every start: the ERP does not start on the database of another instance.
+    instance_letter: str = ""              # empty: Main. Another instance has B, C or D in front of its numbers
+    instance_name: str = "Main"
+    instance_uid: str = ""                 # compared when set
+
     # Default branch for single-branch setups / code generation
     default_branch_code: str = "M"
     default_branch_name: str = "Manikonda"

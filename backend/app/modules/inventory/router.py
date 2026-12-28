@@ -1,14 +1,12 @@
 """Inventory (product item) endpoints."""
 from fastapi import APIRouter, Depends, Header, Query, Response
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.deps import require_permission
 from app.common.list_query import MAX_PAGE_SIZE, ListParams
-from app.core.config import settings
 from app.core.database import get_session
-from app.core.exceptions import PermissionDeniedError, ValidationError
-from app.modules.branches.models import Branch
+from app.core.exceptions import PermissionDeniedError
+from app.modules.branches import service as branches
 from app.modules.inventory import editing, gst_bill, service, tagging
 from app.modules.inventory.schemas import (
     AssetHistoryEntry,
@@ -33,19 +31,6 @@ CAN_READ = require_permission("inventory:read")
 CAN_CREATE = require_permission("inventory:create")
 CAN_UPDATE = require_permission("inventory:update")
 CAN_DELETE = require_permission("inventory:delete")
-
-
-async def _default_branch_id(session: AsyncSession) -> int:
-    bid = (
-        await session.execute(
-            select(Branch.id).where(Branch.code == settings.default_branch_code)
-        )
-    ).scalar_one_or_none()
-    if bid is None:
-        bid = (await session.execute(select(Branch.id).limit(1))).scalar_one_or_none()
-    if bid is None:
-        raise ValidationError("No branch configured")
-    return bid
 
 
 @router.get("", response_model=PagedInventory)
@@ -126,7 +111,7 @@ async def tag_items(
         codes = user.effective_permission_codes
         if "*" not in codes and "order:update" not in codes:
             raise PermissionDeniedError("Tagging for a Product Order also needs the permission order:update.")
-    branch_id = await _default_branch_id(session)
+    branch_id = await branches.current_id(session)
     result, replayed = await tagging.tag_items(
         session, body, user.id, branch_id, idempotency_key=idempotency_key,
     )
@@ -174,7 +159,7 @@ async def create_product(
     session: AsyncSession = Depends(get_session),
     user: User = Depends(CAN_CREATE),
 ):
-    branch_id = await _default_branch_id(session)
+    branch_id = await branches.current_id(session)
     p = await service.create_product(session, body, user.id, branch_id)
     return service.strip_cost(ProductDetail.model_validate(p), set(user.effective_permission_codes))
 

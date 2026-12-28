@@ -7,11 +7,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.deps import require_permission
 from app.common.list_query import MAX_PAGE_SIZE, ListParams
-from app.core.config import settings
 from app.core.database import get_session
-from app.core.exceptions import NotFoundError, ValidationError
+from app.core.exceptions import NotFoundError
 from app.core.uploads import discard, file_response, store_image
-from app.modules.branches.models import Branch
+from app.modules.branches import service as branches
 from app.modules.dealers.models import Dealer
 from app.modules.gst import document_views
 from app.modules.purchase_returns import dealer_notes
@@ -42,17 +41,6 @@ CAN_POST = require_permission("purchase:post")
 CAN_AMEND = require_permission("purchase:amend")
 CAN_CANCEL = require_permission("purchase:cancel")
 CAN_DELETE = require_permission("purchase:delete")
-
-
-async def _default_branch(session: AsyncSession) -> Branch:
-    branch = (
-        await session.execute(select(Branch).where(Branch.code == settings.default_branch_code))
-    ).scalar_one_or_none()
-    if branch is None:
-        branch = (await session.execute(select(Branch).limit(1))).scalar_one_or_none()
-    if branch is None:
-        raise ValidationError("No branch configured")
-    return branch
 
 
 @router.get("", response_model=PagedPurchases)
@@ -146,8 +134,7 @@ async def create_purchase(
     user: User = Depends(CAN_CREATE),
 ):
     """Create a DRAFT purchase (the Purchase ID is issued on posting)."""
-    branch = await _default_branch(session)
-    purchase = await service.create_purchase(session, body, user.id, branch.id)
+    purchase = await service.create_purchase(session, body, user.id, await branches.current_id(session))
     return await service.build_detail(session, purchase)
 
 
@@ -171,8 +158,7 @@ async def post_purchase(
     user: User = Depends(CAN_POST),
 ):
     """DRAFT -> POSTED: validates, issues the Purchase ID and locks the purchase."""
-    branch = await _default_branch(session)
-    purchase = await service.post_purchase(session, purchase_id, user.id, branch.code, body)
+    purchase = await service.post_purchase(session, purchase_id, user.id, body)
     return await service.build_detail(session, purchase)
 
 

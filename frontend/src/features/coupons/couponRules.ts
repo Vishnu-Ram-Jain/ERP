@@ -61,16 +61,16 @@ export interface CodeFormat {
 
 export const combinations = (f: Pick<CodeFormat, "charset" | "random_length">) => ALPHABETS[f.charset].length ** f.random_length;
 
-/** The code these random characters make: SLV-7K4M-Q9XT. */
-export function buildCode(f: CodeFormat, drawn: string): string {
+/** The code these random characters make: SLV-7K4M-Q9XT. Another instance than Main puts its letter in front. */
+export function buildCode(f: CodeFormat, drawn: string, letter = ""): string {
   const groups = drawn.match(new RegExp(`.{1,${f.group_size}}`, "g")) ?? [];
-  return [...(f.prefix ? [f.prefix] : []), ...groups].join(f.separator);
+  return letter + [...(f.prefix ? [f.prefix] : []), ...groups].join(f.separator);
 }
 
 /** A fixed sample, so the example does not jump about while the format is edited. */
-export function exampleCode(f: CodeFormat): string {
+export function exampleCode(f: CodeFormat, letter = ""): string {
   const sample = f.charset === "digits" ? "7294053816472905" : "7K4MQ9XTB3WHN6RD";
-  return buildCode(f, sample.slice(0, f.random_length));
+  return buildCode(f, sample.slice(0, f.random_length), letter);
 }
 
 export function checkFormat(f: CodeFormat, issued: number): Errors {

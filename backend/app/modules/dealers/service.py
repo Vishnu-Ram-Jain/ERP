@@ -14,7 +14,6 @@ from app.common.list_query import ListParams, apply_list_query, ilike, name_of, 
 from app.core.exceptions import ConflictError, NotFoundError, ValidationError
 from app.modules.dealer_transactions import guards as dt_guards
 from app.modules.dealers import gst as dealer_gst, ledger
-from app.modules.dealers.code_gen import build_dealer_unique_id, next_dealer_sequence
 from app.modules.dealers.models import Dealer
 from app.modules.dealers.schemas import (
     DealerCreate,
@@ -22,6 +21,7 @@ from app.modules.dealers.schemas import (
     DealerTotals,
     DealerUpdate,
 )
+from app.modules.instance import numbers
 
 _SCALAR_FIELDS = [
     "name", "short_code", "type_id", "metal_type_id", "country_code",
@@ -172,9 +172,9 @@ async def create_dealer(
     session: AsyncSession, data: DealerCreate, actor_user_id: int
 ) -> Dealer:
     await _check_short_code_unique(session, data.short_code)
-    seq = await next_dealer_sequence(session)
+    unique_id, seq = await numbers.issue_code(session, numbers.DEALER)
     dealer = Dealer(
-        unique_id=build_dealer_unique_id(seq),
+        unique_id=unique_id,
         dealer_seq=seq,
         created_by=actor_user_id,
         updated_by=actor_user_id,

@@ -11,6 +11,7 @@ from app.common.references import raise_field_errors
 from app.core.exceptions import ConflictError, ValidationError
 from app.modules.coupons.models import DIGITS, MIXED, Coupon, CouponFormatVersion
 from app.modules.coupons.schemas import CodeFormat, CodeFormatOut, CodeFormatSave
+from app.modules.instance import numbers
 
 # Letters and digits without 0 O 1 I L, which are misread on paper. Digits only have no such pairs.
 ALPHABETS = {MIXED: "23456789ABCDEFGHJKMNPQRSTUVWXYZ", DIGITS: "0123456789"}
@@ -31,9 +32,9 @@ def random_part(fmt: CodeFormat) -> str:
     return "".join(secrets.choice(ALPHABETS[fmt.charset]) for _ in range(fmt.random_length))
 
 
-def build(fmt: CodeFormat, drawn: str) -> str:
+def build(fmt: CodeFormat, drawn: str, letter: str = "") -> str:
     groups = [drawn[i:i + fmt.group_size] for i in range(0, len(drawn), fmt.group_size)]
-    return fmt.separator.join(([fmt.prefix] if fmt.prefix else []) + groups)
+    return letter + fmt.separator.join(([fmt.prefix] if fmt.prefix else []) + groups)
 
 
 def masked(code: str) -> str:
@@ -66,7 +67,7 @@ async def current(session: AsyncSession) -> CodeFormatOut:
     row = await latest(session)
     fmt = CodeFormat.model_validate(row, from_attributes=True) if row else CodeFormat()
     return CodeFormatOut(**fmt.model_dump(), version=row.version if row else 0, combinations=combinations(fmt),
-                         issued=await _issued(session))
+                         issued=await _issued(session), letter=await numbers.letter(session))
 
 
 def _row(fmt: CodeFormat, version: int, actor: int) -> CouponFormatVersion:
@@ -110,10 +111,11 @@ async def save(session: AsyncSession, body: CodeFormatSave, actor: int) -> CodeF
 async def draw(session: AsyncSession, fmt: CodeFormat, count: int) -> list[str]:
     """``count`` new codes, each different from every code ever issued. A clash is drawn again."""
     chosen: dict[str, str] = {}
+    letter = await numbers.letter(session)
     for _ in range(MAX_DRAWS):
         fresh: dict[str, str] = {}
         while len(chosen) + len(fresh) < count:
-            code = build(fmt, random_part(fmt))
+            code = build(fmt, random_part(fmt), letter)
             if key_of(code) in chosen or key_of(code) in fresh:
                 break                           # drawn twice: count it as one of the tries
             fresh[key_of(code)] = code

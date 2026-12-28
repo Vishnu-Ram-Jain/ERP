@@ -32,7 +32,7 @@ async def test_upgrade_is_additive_and_downgrade_guarded():
         branch = insert(con, "branches", code="M", name="Main")
         cust = insert(con, "customers", name="A", mobile="9000000001", code="C1")
         piece = insert(con, "products", branch_id=branch, tag_number="12345678", name="Ring", status="in_stock")
-        sale = insert(con, "sales", bill_no="S1", branch_id=branch, party_type="customer", customer_id=cust,
+        sale = insert(con, "sales", bill_no="S2627-00001", branch_id=branch, party_type="customer", customer_id=cust,
                       net_payable="100.00", idempotency_key="k1", status="active", payment_status="unpaid",
                       delivery_status="delivered", supply="intra", discount_mode="none")
         old = {t: (_columns(con, t), con.execute(f"SELECT * FROM {t}").fetchall())
