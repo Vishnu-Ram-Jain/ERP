@@ -14,7 +14,7 @@ from app.common.types import UTCDateTime
 from app.common.models import AuditMixin, PKMixin, SoftDeleteMixin, TimestampMixin
 from app.core.database import Base
 from app.modules.dealers.models import Dealer
-from app.modules.gst.triggers import protect
+from app.modules.gst.triggers import changed, protect
 from app.modules.instance.models import NO_DELETE, REFUSED_UPDATES
 from app.modules.lookups.models import LookupItem
 from app.modules.metal_rates.models import Purity
@@ -27,13 +27,24 @@ from app.modules.product_types.models import ProductType
 _WT = Numeric(12, 3)
 _MONEY = Numeric(14, 2)
 
+# products.status
+IN_STOCK = "in_stock"
+IN_TRANSIT = "in_transit"      # on its way to another branch; ``branch_id`` stays the sender until it arrives
+LOST = "lost"                  # written off on the way (app/modules/transfers)
+
 
 class Product(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, Base):
     __tablename__ = "products"
-    __table_args__ = (Index("ix_products_branch_id_inward_date", "branch_id", "inward_date"),)
+    __table_args__ = (
+        Index("ix_products_branch_id_inward_date", "branch_id", "inward_date"),
+        CheckConstraint("purchase_item_id IS NULL OR tagged_branch_id IS NOT NULL", name="tagged_branch_given"),
+    )
 
     # Identity
     branch_id: Mapped[int] = mapped_column(ForeignKey("branches.id"), nullable=False)
+    # Where it was tagged; never changes. Untagged goods of its purchase line left that branch's balance.
+    tagged_branch_id: Mapped[int | None] = mapped_column(
+        ForeignKey("branches.id"), nullable=True, index=True, default=lambda c: c.get_current_parameters()["branch_id"])
     tag_number: Mapped[str] = mapped_column(
         String(60), unique=True, nullable=False, index=True
     )
@@ -191,6 +202,10 @@ class TagRequestRecord(PKMixin, TimestampMixin, Base):
     # The TagResult returned for the original request (replayed verbatim).
     response: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 
+
+TAGGED_REFUSED = (("products", "tagged_branch_fixed", "OLD.tagged_branch_id IS NOT NULL AND (" + changed("tagged_branch_id") + ")",
+                   "The branch where a piece was tagged cannot be changed"),)
+protect((Product,), TAGGED_REFUSED, (), ())
 
 # Tag Numbers (owner-approved format, 2026-12-16): 8 digits = a 7-digit shop-wide serial plus
 # a Luhn check digit. A serial is 1000000 to 9999999; each instance has its own million (instance/identity.py).

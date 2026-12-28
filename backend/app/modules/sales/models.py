@@ -98,6 +98,8 @@ OS_RESTOCKED = "restocked"
 # not in an active process is Awaiting Processing.
 OS_PROCESSING = "processing"
 OS_PROCESSED = "processed"
+OS_IN_TRANSIT = "in_transit"     # with a Stock Transfer, or written off as lost on it
+OS_LOST = "lost"
 # ERP-DEV-074: a sale line's share of a bill % / Final Amount discount (discount_type).
 DISC_BILL = "bill"
 # Savings Scheme (Batch C): the wastage / making charge a NO_ type scheme waives on a covered line (discount_type).
@@ -340,7 +342,8 @@ class OldSilverItem(PKMixin, OfBranchMixin, Base):
     __tablename__ = "old_silver_items"
     __table_args__ = (
         Index("ix_old_silver_items_branch_id_status", "branch_id", "status"),
-        CheckConstraint("status IN ('received', 'cancelled', 'restocked', 'processing', 'processed')", name="status_valid"),
+        CheckConstraint("status IN ('received', 'cancelled', 'restocked', 'processing', 'processed', 'in_transit', 'lost')",
+                        name="status_valid"),
         CheckConstraint("gross_wt > 0 AND less_wt >= 0 AND net_wt > 0 AND rate_per_g > 0 AND value >= 0",
                         name="amounts_valid"),
         CheckConstraint("purity_pct > 0 AND purity_pct <= 100", name="purity_range"),

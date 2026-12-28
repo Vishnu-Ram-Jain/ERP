@@ -30,7 +30,7 @@ from decimal import ROUND_HALF_UP, Decimal
 
 from sqlalchemy import String, and_, case, exists, func, literal, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import aliased
+from sqlalchemy.orm import aliased, noload
 
 from app.common.dates import business_today
 from app.common.list_query import Reversed, SortParams, ilike, name_of, order_for
@@ -39,7 +39,6 @@ from app.modules.branches import service as branches
 from app.modules.dealers.models import Dealer
 from app.modules.inventory.models import Product
 from app.modules.inventory.service import STATUS_IN_STOCK, can_view_cost
-from app.modules.inventory.tagging import tagged_totals
 from app.modules.metal_rates.models import DailyRate, Purity
 from app.modules.metal_stock import service as metal_stock
 from app.modules.old_silver.models import MELTING, OPEN, PENDING, RECEIPT, OldSilverBatch, OldSilverBatchLine
@@ -48,13 +47,14 @@ from app.modules.product_categories.models import ProductCategory
 from app.modules.product_sections.models import ProductSection
 from app.modules.product_subcategories.models import ProductSubcategory
 from app.modules.product_types.models import ProductType
-from app.modules.purchase_returns.queries import returned_untagged
 from app.modules.purchases.models import STATUS_POSTED, Purchase, PurchaseItem
 from app.modules.reports.schemas import (
     StockAgeRow, StockComponent, StockGroupRow, StockPiece, StockReport, StockSummaryOut,
 )
 from app.modules.sales.models import ACTIVE as SALE_ACTIVE
 from app.modules.sales.models import OS_RECEIVED, OS_RESTOCKED, OldSilverItem, Sale
+from app.modules.transfers import balances
+from app.modules.transfers.models import IN_TRANSIT, StockTransfer, StockTransferLine
 
 _ZERO = Decimal("0")
 _WQ = Decimal("0.001")
@@ -313,19 +313,17 @@ def _piece_sorts(back_date, cost: bool) -> dict:
 async def components(session: AsyncSession) -> list[StockComponent]:
     """The other stock stages, each on its own (never added together or to saleable stock)."""
     s, c, here = func.sum, func.coalesce, await branches.seen(session)
+    T, L = StockTransfer, StockTransferLine
+    arrived = select(L.purchase_item_id).join(T, L.transfer_id == T.id).where(T.to_branch_id.in_(here), L.received_pcs > 0)
     lines = list((await session.execute(
-        select(PurchaseItem.id, PurchaseItem.pcs, PurchaseItem.gross_wt).join(Purchase, PurchaseItem.purchase_id == Purchase.id)
-        .where(Purchase.is_deleted.is_(False), Purchase.status == STATUS_POSTED, Purchase.branch_id.in_(here),
-               PurchaseItem.is_deleted.is_(False)))).all())
-    ids = [i for i, _q, _g in lines]
-    tagged = await tagged_totals(session, ids)
-    returned = await returned_untagged(session, ids)
+        select(PurchaseItem).options(noload("*")).join(Purchase, PurchaseItem.purchase_id == Purchase.id)
+        .where(Purchase.is_deleted.is_(False), Purchase.status == STATUS_POSTED,
+               or_(Purchase.branch_id.in_(here), PurchaseItem.id.in_(arrived)), PurchaseItem.is_deleted.is_(False)))).scalars())
     pend_q, pend_g = 0, _ZERO
-    for i, q, g in lines:
-        tq, tg = tagged.get(i, (0, _ZERO))
-        rq, rg = returned.get(i, (0, _ZERO))
-        pend_q += max(int(q or 0) - tq - rq, 0)
-        pend_g += max(Decimal(g or 0) - tg - rg, _ZERO)
+    for branch_id in here:
+        for use in (await balances.line_use(session, lines, branch_id=branch_id)).values():
+            pend_q += max(use.pending_qty, 0)
+            pend_g += max(use.pending_g, _ZERO)
     live = and_(Product.is_deleted.is_(False))
     receipt_lines = (await session.execute(
         select(OldSilverBatchLine.id, OldSilverBatchLine.gross_wt).join(OldSilverBatch)
@@ -345,6 +343,13 @@ async def components(session: AsyncSession) -> list[StockComponent]:
         select(func.count(OldSilverBatch.id), c(s(OldSilverBatch.gross_wt), 0), c(s(OldSilverBatch.pure_wt), 0))
         .where(OldSilverBatch.kind == MELTING, OldSilverBatch.status == PENDING, OldSilverBatch.branch_id.in_(here)))).one()
     metal = await metal_stock.balance(session)
+    away = []
+    if await branches.names(session):                          # with one branch the report is as before
+        way = list((await session.execute(select(L).join(T, L.transfer_id == T.id).where(
+            L.status == IN_TRANSIT, T.from_branch_id.in_(here)))).scalars())
+        away = [StockComponent(key="on_the_way", label="On the way to another branch", count=sum(ln.left_pcs for ln in way),
+                               gross_wt=_w(sum((ln.left_wt for ln in way), _ZERO)), pure_wt=None,
+                               note="Sent from here and not yet received, sent back or settled (Stock Transfer).")]
     return [
         StockComponent(key="pending_purchase", label="Purchases not yet tagged", count=pend_q, gross_wt=_w(pend_g),
                        pure_wt=None, note="Posted purchase lines: pieces and gross weight still to tag (after "
@@ -358,4 +363,5 @@ async def components(session: AsyncSession) -> list[StockComponent]:
                        pure_wt=_w(mp_p), note="Melting batches not yet processed (pure weight as taken on the bills)."),
         StockComponent(key="shop_metal", label="Shop Metal Stock", count=None, gross_wt=None, pure_wt=_w(metal),
                        note="Pure-equivalent metal held by the shop (append-only movement ledger)."),
+        *away,
     ]

@@ -50,7 +50,7 @@ CAUSE_NAMES = {
     "unpaid_180": "Not paid within 180 days", "supplier_not_filed": "The supplier did not file GSTR-3B", "not_received": "Goods or service not received",
     "mistake": "Claimed by mistake", "cured": "The reason has ended", "credit_note": "Supplier's credit note", "correction": "Corrected",
     "gift": "Given as a gift", "personal": "Not for the business", "time_limit": "Time limit passed", "place_of_supply": "Place of supply",
-    "blocked_by_law": "Blocked by law", "on_the_bill": "Marked on the bill as not claimable"}
+    "blocked_by_law": "Blocked by law", "on_the_bill": "Marked on the bill as not claimable", "lost": "Goods lost on the way to a branch"}
 
 
 class Check(BaseModel):

@@ -18,6 +18,7 @@ from app.modules.itc.models import (
     AMENDED,
     AT_EXPENSE,
     AT_GIFT,
+    AT_LOST,
     AT_METAL,
     AT_OTHER,
     AT_SOLD,
@@ -36,7 +37,8 @@ from app.modules.schemes.models import GIFT_ISSUED, SchemeGiftIssue
 
 C, D, E, G = GstCostEntry, ItcDocument, ItcEntry, SchemeGiftIssue
 LOST = (AT_SOLD, AT_METAL, AT_OTHER)
-IN_COST, NOT_RECOVERABLE, IN_GIFTS, IN_EXPENSES, INTEREST = "in_cost", "not_recoverable", "gifts", "expenses", "interest"
+IN_COST, NOT_RECOVERABLE, IN_GIFTS, IN_EXPENSES, INTEREST, IN_LOSS = (
+    "in_cost", "not_recoverable", "gifts", "expenses", "interest", "transfer_loss")
 _WHERE = {AT_SOLD: "Sold before it was known", AT_METAL: "Silver received", AT_OTHER: "No goods of it in the ERP"}
 
 
@@ -45,6 +47,7 @@ class Costs:
     expenses: list[tuple[dt.date, str, Decimal]] = field(default_factory=list)      # (day, category, amount)
     gifts: list[tuple[dt.date, Decimal]] = field(default_factory=list)
     lost: list[tuple[dt.date, Decimal]] = field(default_factory=list)
+    transfer_loss: list[tuple[dt.date, Decimal]] = field(default_factory=list)      # goods lost on the way to a branch
     interest: list[tuple[dt.date, Decimal]] = field(default_factory=list)           # interest and late fee of filed returns
     rows: list[GstCostRow] = field(default_factory=list)
 
@@ -89,7 +92,7 @@ async def of(session: AsyncSession, date_from: dt.date, date_to: dt.date) -> Cos
         .outerjoin(Product, C.product_id == Product.id).outerjoin(Expense, C.expense_id == Expense.id)
         .outerjoin(ExpenseCategory, Expense.category_id == ExpenseCategory.id)
         .where(day >= date_from, day <= date_to,
-               C.place.in_(LOST) | and_(C.place == AT_GIFT, G.status == GIFT_ISSUED) | and_(C.place == AT_EXPENSE, Expense.status == EXP_ACTIVE))
+               C.place.in_((*LOST, AT_LOST)) | and_(C.place == AT_GIFT, G.status == GIFT_ISSUED) | and_(C.place == AT_EXPENSE, Expense.status == EXP_ACTIVE))
         .group_by(C.place, day, D.id, D.supplier_name, D.doc_no, D.source_ref, Product.tag_number, G.item, Expense.expense_no,
                   ExpenseCategory.name).order_by(day, D.id, Product.tag_number))).all()
     for place, on, total, doc_id, supplier, doc_no, ref, tag, item, expense_no, category in rows:
@@ -99,6 +102,9 @@ async def of(session: AsyncSession, date_from: dt.date, date_to: dt.date) -> Cos
         if place in LOST:
             line, about = NOT_RECOVERABLE, f"{tag}: {_WHERE[place]}" if tag else _WHERE[place]
             out.lost.append((on, amount))
+        elif place == AT_LOST:
+            line, about = IN_LOSS, f"{tag}: lost on the way to a branch" if tag else "Untagged goods lost on the way to a branch"
+            out.transfer_loss.append((on, amount))
         elif place == AT_GIFT:
             line, about = IN_GIFTS, item
             out.gifts.append((on, amount))

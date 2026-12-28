@@ -74,8 +74,9 @@ from app.modules.product_types.models import ProductType
 from app.modules.dealers.models import Dealer
 from app.modules.purchases.models import STATUS_POSTED, Purchase, PurchaseItem
 from app.modules.purchases.pricing import PIECE
-from app.modules.purchase_returns.models import UNTAGGED, PurchaseReturnItem
-from app.modules.purchase_returns.queries import returned_untagged
+from app.modules.purchase_returns.models import UNTAGGED, PurchaseReturn, PurchaseReturnItem
+from app.modules.transfers import balances
+from app.modules.transfers.models import StockTransfer, StockTransferLine
 
 _WT_Q = Decimal("0.001")
 _ZERO = Decimal("0")
@@ -117,24 +118,6 @@ def _nref(obj) -> NameRef | None:
     return NameRef(id=obj.id, name=obj.name) if obj else None
 
 
-async def tagged_totals(session: AsyncSession, item_ids: list[int]) -> dict[int, tuple[int, Decimal]]:
-    """{purchase_item_id: (tagged piece count, tagged gross weight)} for live inventory."""
-    if not item_ids:
-        return {}
-    rows = (
-        await session.execute(
-            select(
-                Product.purchase_item_id,
-                func.count(),
-                func.coalesce(func.sum(Product.gross_wt), 0),
-            )
-            .where(Product.purchase_item_id.in_(item_ids), Product.is_deleted.is_(False))
-            .group_by(Product.purchase_item_id)
-        )
-    ).all()
-    return {r[0]: (int(r[1]), Decimal(str(r[2]))) for r in rows}
-
-
 async def _get_purchase(
     session: AsyncSession, receipt_no: str, *, lock: bool = False
 ) -> Purchase:
@@ -159,7 +142,10 @@ async def _get_purchase(
         .where(*where)
         .execution_options(populate_existing=True)
     )
-    p = await branches.known(session, (await session.execute(stmt)).scalar_one_or_none())
+    p = (await session.execute(stmt)).scalar_one_or_none()
+    # Goods of a purchase that were sent to a branch are tagged there.
+    if p is not None and not await balances.holding(session, [p.id], await branches.own(session)):
+        p = await branches.known(session, p)
     if p is None:
         raise NotFoundError(f"No purchase found for Purchase ID '{receipt_no}'")
     if p.status != STATUS_POSTED:
@@ -168,10 +154,9 @@ async def _get_purchase(
     return p
 
 
-def _line_status(it: PurchaseItem, tagged_qty: int, tagged_g: Decimal,
-                 returned: tuple[int, Decimal] = (0, _ZERO)) -> ReceiptLine:
-    gross = Decimal(it.gross_wt or 0)
-    r_qty, r_g = returned
+def _line_status(it: PurchaseItem, use: balances.LineUse) -> ReceiptLine:
+    """``use``: the part of the line that is, or was, at this branch."""
+    gross = use.gross if balances.weighted(it) else Decimal(it.gross_wt or 0)
     return ReceiptLine(
         purchase_item_id=it.id,
         line_no=it.line_no,
@@ -180,17 +165,18 @@ def _line_status(it: PurchaseItem, tagged_qty: int, tagged_g: Decimal,
         subcategory=_nref(it.subcategory),
         section=_nref(it.section),
         purity=Decimal(it.purity or 0),
-        total_qty=int(it.pcs or 0),
+        total_qty=use.pcs,
         total_g_wt=_q(gross, _WT_Q),
+        elsewhere_qty=int(it.pcs or 0) - use.pcs,
         wst=_q(it.tot_wst, _WT_Q),
         mc=money(it.mc_amt),
         stone_cost=money(it.stone_cost),
-        tagged_qty=tagged_qty,
-        tagged_g_wt=_q(tagged_g, _WT_Q),
-        pending_qty=max(int(it.pcs or 0) - tagged_qty - r_qty, 0),
-        pending_g_wt=_q(gross - tagged_g - r_g, _WT_Q),
-        returned_qty=r_qty,
-        returned_g_wt=_q(r_g, _WT_Q),
+        tagged_qty=use.tagged_qty,
+        tagged_g_wt=_q(use.tagged_g, _WT_Q),
+        pending_qty=max(use.pending_qty, 0),
+        pending_g_wt=_q(gross - use.tagged_g - use.returned_g, _WT_Q),
+        returned_qty=use.returned_qty,
+        returned_g_wt=_q(use.returned_g, _WT_Q),
         category_id=it.category_id,
         subcategory_id=it.subcategory_id,
         section_id=it.section_id,
@@ -220,20 +206,32 @@ async def receipt_suggestions(session: AsyncSession, q: str, limit: int = SUGGES
     q = q.strip()
     if len(q) < SUGGEST_MIN_CHARS:
         return []
+    # What this branch bought and received, less what it sent, tagged and returned (transfers/balances.py), in one query.
+    here = await branches.seen(session)
+    T, L = StockTransfer, StockTransferLine
     tagged = (
         select(Product.purchase_item_id.label("item_id"), func.count().label("n"))
-        .where(Product.purchase_item_id.is_not(None), Product.is_deleted.is_(False))
+        .where(Product.purchase_item_id.is_not(None), Product.is_deleted.is_(False), Product.tagged_branch_id.in_(here))
         .group_by(Product.purchase_item_id)
         .subquery()
     )
     # Purchase Return (2026-12-16): quantities returned untagged are no longer pending.
     returned = (
         select(PurchaseReturnItem.purchase_item_id.label("item_id"), func.sum(PurchaseReturnItem.qty).label("n"))
-        .where(PurchaseReturnItem.kind == UNTAGGED, PurchaseReturnItem.is_current.is_(True))
+        .join(PurchaseReturn, PurchaseReturnItem.return_id == PurchaseReturn.id)
+        .where(PurchaseReturnItem.kind == UNTAGGED, PurchaseReturnItem.is_current.is_(True), PurchaseReturn.branch_id.in_(here))
         .group_by(PurchaseReturnItem.purchase_item_id)
         .subquery()
     )
-    pcs = func.coalesce(PurchaseItem.pcs, 0)
+    moves = (
+        select(L.purchase_item_id.label("item_id"),
+               func.sum(case((T.to_branch_id.in_(here), L.received_pcs), else_=0)
+                        + case((T.from_branch_id.in_(here), L.returned_pcs - L.sent_pcs), else_=0)).label("n"))
+        .join(T, L.transfer_id == T.id).where(L.kind == UNTAGGED, balances.SENT_LINE)
+        .group_by(L.purchase_item_id)
+        .subquery()
+    )
+    pcs = case((Purchase.branch_id.in_(here), func.coalesce(PurchaseItem.pcs, 0)), else_=0) + func.coalesce(moves.c.n, 0)
     done = func.coalesce(tagged.c.n, 0) + func.coalesce(returned.c.n, 0)
     line_pending = case((pcs > done, pcs - done), else_=0)
     pending = func.sum(line_pending).label("pending")
@@ -243,10 +241,10 @@ async def receipt_suggestions(session: AsyncSession, q: str, limit: int = SUGGES
         .join(PurchaseItem, (PurchaseItem.purchase_id == Purchase.id) & PurchaseItem.is_deleted.is_(False))
         .outerjoin(tagged, tagged.c.item_id == PurchaseItem.id)
         .outerjoin(returned, returned.c.item_id == PurchaseItem.id)
+        .outerjoin(moves, moves.c.item_id == PurchaseItem.id)
         .outerjoin(Dealer, Dealer.id == Purchase.dealer_id)
         .where(
             Purchase.is_deleted.is_(False),
-            await branches.shown(session, Purchase.branch_id),
             Purchase.status == STATUS_POSTED,
             Purchase.receipt_no.is_not(None),
             or_(ilike(Purchase.receipt_no, q), ilike(Purchase.original_receipt_no, q)),
@@ -266,23 +264,23 @@ async def receipt_suggestions(session: AsyncSession, q: str, limit: int = SUGGES
 
 async def receipt_status(session: AsyncSession, receipt_no: str) -> ReceiptStatus:
     purchase = await _get_purchase(session, receipt_no)
-    tagged = await tagged_totals(session, [it.id for it in purchase.active_items])
-    returned = await returned_untagged(session, [it.id for it in purchase.active_items])
+    here = await branches.current_id(session)
+    if here != purchase.branch_id and not await balances.holding(session, [purchase.id], [here]):
+        here = purchase.branch_id                                # read from a branch that has nothing of it
+    used = await balances.line_use(session, purchase.active_items, branch_id=here)
     lines: list[ReceiptLine] = []
     tot_qty = tag_qty = ret_qty = 0
     tot_g = tag_g = ret_g = _ZERO
     for it in purchase.active_items:
-        cnt, g = tagged.get(it.id, (0, _ZERO))
-        r_qty, r_g = returned.get(it.id, (0, _ZERO))
-        line = _line_status(it, cnt, g, (r_qty, r_g))
+        line = _line_status(it, used[it.id])
         line.product_type_id = purchase.product_type_id
         lines.append(line)
-        tot_qty += int(it.pcs or 0)
-        tag_qty += cnt
-        ret_qty += r_qty
-        tot_g += Decimal(it.gross_wt or 0)
-        tag_g += g
-        ret_g += r_g
+        tot_qty += line.total_qty
+        tag_qty += line.tagged_qty
+        ret_qty += line.returned_qty
+        tot_g += line.total_g_wt
+        tag_g += line.tagged_g_wt
+        ret_g += line.returned_g_wt
     return ReceiptStatus(
         receipt_no=purchase.receipt_no,
         purchase_id=purchase.id,
@@ -511,7 +509,7 @@ async def _tag_items(
     key: str, req_hash: str, key_checked: dict,
 ) -> TagResult:
     purchase = await _get_purchase(session, req.receipt_no, lock=True)
-    if purchase.branch_id != branch_id:
+    if purchase.branch_id != branch_id and not await balances.holding(session, [purchase.id], [branch_id]):
         name = await branches.elsewhere(session, purchase.branch_id)
         raise ConflictError(f"Purchase {purchase.receipt_no} belongs to {name}. Choose {name} at the top of the page to tag it. "
                             "Nothing was tagged.")
@@ -556,12 +554,12 @@ async def _tag_items(
 
     # Hard block: never allow Tagged Qty > Purchased Qty (recount inside the txn,
     # under the purchase lock, so repeated or concurrent requests can't over-tag).
-    tagged = await tagged_totals(session, [line.id])
-    already, already_g = tagged.get(line.id, (0, _ZERO))
-    # Purchase Return (2026-12-16): units returned untagged are used up too (counted once).
-    r_qty, r_g = (await returned_untagged(session, [line.id])).get(line.id, (0, _ZERO))
-    already, already_g = already + r_qty, already_g + r_g
-    pending = int(line.pcs or 0) - already
+    # Purchase Return (2026-12-16): units returned untagged are used up too (counted once). Checked twice: what this branch
+    # holds, and the whole line in all branches.
+    here = (await balances.line_use(session, [line], branch_id=branch_id))[line.id]
+    whole = (await balances.line_use(session, [line]))[line.id]
+    pending = min(here.pending_qty, whole.pending_qty)
+    already_g = Decimal(line.gross_wt or 0) - min(here.pending_g, whole.pending_g)
     if count > pending:
         raise ConflictError(
             f"Only {pending} piece(s) pending for this line; cannot tag {count}."
@@ -611,15 +609,13 @@ async def _tag_items(
             session, req, purchase, line, cat, sub, sec, sub.name or cat.name or "Item", tags,
             actor_user_id, branch_id,
         )
-        return await _finish(session, purchase, line, created, already, already_g, _ZERO,
-                             [], actor_user_id, record, order, order_item)
+        return await _finish(session, purchase, line, created, [], actor_user_id, record, order, order_item)
 
     purity_row = await _purity_for_line(session, purchase, line)
     pv = Decimal(purity_row.value)
     ptype = await session.get(ProductType, purchase.product_type_id) if purchase.product_type_id else None
 
     created: list[Product] = []
-    new_g = _ZERO
     for item, (cat, sub, sec), tag in zip(req.items, piece_classes, tags, strict=True):
         name = sub.name or cat.name or "Item"
         # Weight Details are captured per piece. L.Wt is no longer part of the
@@ -672,11 +668,9 @@ async def _tag_items(
         session.add(p)
         await session.flush()  # assigns p.id
         created.append(p)
-        new_g += _q(gross, _WT_Q)  # as stored, so the returned Pending G.Wt matches the DB
 
     # The weight limit was enforced before anything was written (check_weight_available).
-    return await _finish(session, purchase, line, created, already, already_g, new_g,
-                         [], actor_user_id, record, order, order_item)
+    return await _finish(session, purchase, line, created, [], actor_user_id, record, order, order_item)
 
 
 async def _tag_piece_line(
@@ -725,14 +719,14 @@ def _sale_rate(item) -> Decimal:
 
 async def _finish(
     session: AsyncSession, purchase: Purchase, line: PurchaseItem, created: list[Product],
-    already: int, already_g: Decimal, new_g: Decimal, warnings: list[str], actor_user_id: int,
+    warnings: list[str], actor_user_id: int,
     record: TagRequestRecord, order=None, order_item=None,
 ) -> TagResult:
     # Purchase Value of the new pieces (earlier pieces come first, so they keep theirs).
     await costing.recalc_line(session, line, actor=actor_user_id, action="purchase_value_recalc",
                               new_ids={p.id for p in created})
     await gst_cost.tagged(session, line.id, [p.id for p in created], actor_user_id)
-    updated_line = _line_status(line, already + len(created), already_g + new_g)
+    updated_line = _line_status(line, (await balances.line_use(session, [line], branch_id=created[0].branch_id))[line.id])
     updated_line.product_type_id = purchase.product_type_id
     result = TagResult(
         created=[TaggedItemOut.model_validate(p) for p in created],

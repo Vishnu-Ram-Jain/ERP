@@ -268,6 +268,22 @@ def test_the_migrations_own_triggers_are_the_models(revision, module, names):
                 dialect, table, refused, lookups, no_delete)
 
 
+def test_the_triggers_of_the_transfers_and_the_cash_book_are_the_models():
+    """That migration covers three modules, in the order it makes them."""
+    from app.modules.cash_book import models as cash
+    from app.modules.gst import triggers
+    from app.modules.inventory.models import TAGGED_REFUSED
+    from app.modules.transfers import models as transfers
+    m = migration("a3c9e5d1b7f4")
+    refused = (*transfers.REFUSED_UPDATES, *cash.REFUSED_UPDATES, *TAGGED_REFUSED)
+    no_delete = (*transfers.NO_DELETE, *cash.NO_DELETE)
+    assert set(m.REFUSED_UPDATES) == set(refused) and set(m.NO_DELETE) == set(no_delete)
+    for dialect in ("sqlite", "postgresql"):
+        for table in m.TABLES:
+            assert m.statements(dialect, table, m.REFUSED_UPDATES, (), m.NO_DELETE) == triggers.statements(
+                dialect, table, refused, (), no_delete)
+
+
 ROWS = {
     # Every kind of allocation and a scheme gift, as the shop has them before the release.
     "dealer_transactions": [dict(txn_no="DT2627ABC0001", direction="pay", status="active", version=1)],

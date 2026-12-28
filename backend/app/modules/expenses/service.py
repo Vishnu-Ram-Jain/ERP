@@ -209,24 +209,12 @@ async def create(session: AsyncSession, body: ExpenseIn, actor: int, key: str | 
         return done, True
     try:
         await _check(session, body, None)
-        bid = await branches.current_id(session)
-        await lock_row(session, Branch, bid, "code")        # one numbering writer at a time
+        await lock_row(session, Branch, await branches.current_id(session), "code")        # one numbering writer at a time
         done = await _replay(session, key, req_hash, actor)  # re-checked under the lock
         if done is not None:
             await session.rollback()
             return done, True
-        e = Expense(expense_no=await numbers.issue(session, numbers.EXPENSE, body.expense_date, bid), branch_id=bid, status=ACTIVE, version=1,
-                    idempotency_key=key, request_hash=req_hash, created_by=actor, updated_by=actor)
-        _apply(e, body)
-        session.add(e)
-        await session.flush()
-        pays = _payments(e, body)
-        session.add_all(pays)
-        await record_audit(session, actor_user_id=actor, action="expense.create", entity_type=ENTITY,
-                           entity_id=e.id, after={"expense_no": e.expense_no, **_snapshot(e, pays)})
-        if body.gst_bill is not None:
-            await bills.save(session, GST_BILL, e.id, e.expense_no, e.expense_date, body.gst_bill, actor, total=e.amount,
-                             paid_on=e.expense_date)
+        e = await _add(session, body, actor, key, req_hash)
         await session.commit()
         return e.id, False
     except IntegrityError:
@@ -235,6 +223,31 @@ async def create(session: AsyncSession, body: ExpenseIn, actor: int, key: str | 
         if done is not None:
             return done, True
         raise
+
+
+async def _add(session: AsyncSession, body: ExpenseIn, actor: int, key: str, req_hash: str) -> Expense:
+    """The checked expense, in the save of the caller, who holds the branch's lock."""
+    bid = await branches.current_id(session)
+    e = Expense(expense_no=await numbers.issue(session, numbers.EXPENSE, body.expense_date, bid), branch_id=bid, status=ACTIVE, version=1,
+                idempotency_key=key, request_hash=req_hash, created_by=actor, updated_by=actor)
+    _apply(e, body)
+    session.add(e)
+    await session.flush()
+    pays = _payments(e, body)
+    session.add_all(pays)
+    await record_audit(session, actor_user_id=actor, action="expense.create", entity_type=ENTITY,
+                       entity_id=e.id, after={"expense_no": e.expense_no, **_snapshot(e, pays)})
+    if body.gst_bill is not None:
+        await bills.save(session, GST_BILL, e.id, e.expense_no, e.expense_date, body.gst_bill, actor, total=e.amount,
+                         paid_on=e.expense_date)
+    return e
+
+
+async def add(session: AsyncSession, body: ExpenseIn, actor: int, *, key: str, req_hash: str) -> Expense:
+    """An expense that is part of another save, which commits it: the compensation for a lost repair item (``transfers.loss``)."""
+    await _check(session, body, None)
+    await lock_row(session, Branch, await branches.current_id(session), "code")
+    return await _add(session, body, actor, key, req_hash)
 
 
 async def _locked(session: AsyncSession, expense_id: int, version: int) -> Expense:
@@ -297,6 +310,8 @@ async def cancel(session: AsyncSession, expense_id: int, body: ExpenseCancel, ac
     await session.flush()
     if (bill := await bills.of(session, GST_BILL, e.id)) is not None:
         await bills.cancel(session, bill, e.expense_no, e.expense_date, actor, body.reason)
+    from app.modules.transfers import loss                     # it pays for lost repair items with expenses
+    await loss.expense_cancelled(session, e.id, body.reason, actor)
     await session.commit()
 
 

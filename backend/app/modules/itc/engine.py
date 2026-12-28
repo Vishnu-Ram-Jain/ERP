@@ -175,7 +175,7 @@ class Register:
     entries: list[ItcEntry]
     actor: int
     today: dt.date = field(default_factory=business_today)
-    gift: object | None = None                 # the gift this is about: its cost goes there (``cost``)
+    about: object | None = None                # the gift or the lost goods this is about: the cost goes there (``gifts.About``)
 
     @property
     def balance(self) -> Balance:

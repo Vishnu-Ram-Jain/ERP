@@ -58,6 +58,7 @@ from app.modules.purchases.models import Purchase
 from app.modules.sales import service as sales
 from app.modules.sales.models import Sale
 from app.modules.sales.schemas import InvoiceSeller, ModeAmount
+from app.modules.transfers import guards as transfer_guards
 from app.rbac.models import User
 
 _ZERO = Decimal("0")
@@ -387,6 +388,7 @@ async def cancel(session: AsyncSession, order_id: int, body: OrderCancel, actor:
         if order.status == DELIVERED:
             raise ConflictError(f"Product Order {order.order_no} is delivered. Cancel or edit its sale bill instead.")
         _require_open(order, "it cannot be cancelled again")
+        await transfer_guards.repair_item(session, order, "cancelled", settled_too=True)
         from app.modules.schemes import redemption, transfers
         await redemption.lock_sources(session, [(redemption.SRC_ORDER, order.id)])     # order -> chit -> disbursement
         await lock_row(session, Customer, order.customer_id, "updated_at")

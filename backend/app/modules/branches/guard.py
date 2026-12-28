@@ -1,5 +1,6 @@
 """Whose record an API address opens. ``auth.deps.get_current_user`` calls ``check`` for every address with an id in it.
 
+* A record of two branches (a Stock Transfer) belongs to both: ``branch`` then selects two rows, and each step checks its side.
 * A record of a branch that is not the person's: the same answer as for an id that does not exist.
 * Reading a record of another branch of the person: allowed (a print opens in a tab of its own).
 * Changing it: only while working in its branch, so the numbers, money and goods it causes are booked there.
@@ -11,7 +12,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from fastapi import Request
-from sqlalchemy import Select, func, select
+from sqlalchemy import Select, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -28,6 +29,7 @@ from app.modules.purchase_returns.models import PurchaseReturn
 from app.modules.purchases.models import Purchase
 from app.modules.sales.models import Sale
 from app.modules.schemes.models import SchemeGiftIssue, SchemePayment
+from app.modules.transfers.models import StockTransfer
 from app.modules.whatsapp.models import WhatsAppMessage
 
 
@@ -45,7 +47,7 @@ def _of(model) -> Callable[[str], Select]:
 
 
 def _tag(value: str) -> Select:
-    return select(Product.branch_id).where(func.lower(Product.tag_number) == value.strip().lower()).order_by(Product.id.desc())
+    return select(Product.branch_id).where(func.lower(Product.tag_number) == value.strip().lower()).order_by(Product.id.desc()).limit(1)
 
 
 def _submission(value: str) -> Select:
@@ -54,6 +56,11 @@ def _submission(value: str) -> Select:
 
 def _message(value: str) -> Select:
     return select(Sale.branch_id).join(WhatsAppMessage, WhatsAppMessage.sale_id == Sale.id).where(WhatsAppMessage.id == int(value))
+
+
+def _transfer(value: str) -> Select:
+    return select(Branch.id).join(StockTransfer, or_(Branch.id == StockTransfer.from_branch_id, Branch.id == StockTransfer.to_branch_id)).where(
+        StockTransfer.id == int(value)).order_by(Branch.id)
 
 
 BILL = "Bill not found"
@@ -76,6 +83,7 @@ RECORDS = (
     Record("/orders/{order_id}", _of(ProductOrder), "Order not found"),
     Record("/schemes/payments/{payment_id}", _of(SchemePayment), "Payment not found."),
     Record("/schemes/gifts/{gift_id}", _of(SchemeGiftIssue), "Gift issue not found."),
+    Record("/stock-transfers/{transfer_id}", _transfer, "Transfer not found"),
     Record("/gst/documents/{document_id}", _of(GstDocument), "Document not found", open_to="gst:read"),
 )
 
@@ -117,14 +125,14 @@ async def check(session: AsyncSession, request: Request, codes: set[str]) -> Non
     value = str(request.path_params[name])
     if name.endswith("_id") and not value.isdecimal():
         return                                                                    # not an id: the endpoint says so
-    branch_id = (await session.execute(rule.branch(value).limit(1))).scalar_one_or_none()
-    if branch_id is None:
+    of = (await session.execute(rule.branch(value))).scalars().all()
+    if not of:
         return                                                                    # the endpoint gives its own answer
     changing = request.method != "GET"
-    if branch_id not in await service.own(session) and not (rule.open_to and not changing and {"*", rule.open_to} & codes):
+    if not set(of) & set(await service.own(session)) and not (rule.open_to and not changing and {"*", rule.open_to} & codes):
         raise NotFoundError(rule.missing.replace("{value}", value))
-    if changing and branch_id != await service.current_id(session) and (
+    if changing and await service.current_id(session) not in of and (
             f"{request.method} {path[len(rule.path):]}" not in rule.anywhere):
-        b = await session.get(Branch, branch_id)
-        raise ConflictError(f"This belongs to {b.name}. Choose {b.name} at the top of the page to change it. Nothing was saved.",
-                            details={"belongs_to": branch_id})
+        name = " and ".join([(await session.get(Branch, i)).name for i in of])
+        raise ConflictError(f"This belongs to {name}. Choose {name if len(of) == 1 else 'one of them'} at the top of the page to change it. Nothing was saved.",
+                            details={"belongs_to": of[0]})

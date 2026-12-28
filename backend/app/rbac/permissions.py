@@ -41,6 +41,13 @@ PERMISSION_CATALOG: list[tuple[str, str, str]] = [
     ("inventory:create", "products", "Add inventory / products"),
     ("inventory:update", "products", "Edit inventory / products"),
     ("inventory:delete", "products", "Delete inventory / products"),
+    # Stock Transfer between branches
+    ("stock_transfer:read", "stock_transfers", "View stock transfers and print their challans"),
+    ("stock_transfer:request", "stock_transfers", "Ask another branch for goods"),
+    ("stock_transfer:dispatch", "stock_transfers", "Prepare and send goods to another branch"),
+    ("stock_transfer:receive", "stock_transfers", "Receive goods from another branch"),
+    ("stock_transfer:call_back", "stock_transfers", "Call sent goods back and confirm their return"),
+    ("stock_transfer:settle", "stock_transfers", "Settle differences: accept, write off as lost, take back, settle a customer's item"),
     # Dealer — purchases
     ("purchase:read", "dealers", "View dealer purchases"),
     ("purchase:create", "dealers", "Add dealer purchases (as draft)"),

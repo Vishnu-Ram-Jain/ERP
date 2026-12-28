@@ -74,6 +74,8 @@ from app.modules.old_silver.schemas import (
 from app.modules.product_types.models import ProductType
 from app.modules.sales.models import (
     ACTIVE as SALE_ACTIVE,
+    OS_IN_TRANSIT,
+    OS_LOST,
     OS_PROCESSED,
     OS_PROCESSING,
     OS_RECEIVED,
@@ -84,6 +86,8 @@ from app.modules.sales.models import (
 ENTITY = "old_silver_batch"
 NUMBERS = {MELTING: numbers.MELTING, RECEIPT: numbers.OLD_SILVER}
 LIVE_STATUSES = (OS_RECEIVED, OS_PROCESSING, OS_PROCESSED)
+SAID = {OS_PROCESSING: "is already being processed", OS_IN_TRANSIT: "is on the way to another branch",
+        OS_LOST: "was lost on the way to another branch"}
 PROCESS_STATUS = {OS_RECEIVED: "awaiting", OS_PROCESSING: "pending", OS_PROCESSED: "processed"}
 STATUS_OF = {v: k for k, v in PROCESS_STATUS.items()}
 _WT = Decimal("0.001")
@@ -226,7 +230,7 @@ async def _create(session: AsyncSession, kind: str, body: BatchCreate, actor: in
         elif s.is_deleted or s.status != SALE_ACTIVE or x.status == "cancelled":
             errors.append(f"{ref}: its bill is cancelled.")
         elif x.status != OS_RECEIVED:
-            errors.append(f"{ref} is already {'being processed' if x.status == OS_PROCESSING else 'processed'}.")
+            errors.append(f"{ref} {SAID.get(x.status, 'is already processed')}.")
     if errors:
         raise ValidationError("Cannot process these items: " + " ".join(errors), details={"items": errors})
     day = body.batch_date or business_today()

@@ -30,6 +30,7 @@ from app.modules.orders.models import (
     CONSUMED, DELIVERED, IN_PROGRESS, K_ADVANCE, K_REFUND, READY, REPAIR, ProductOrder, ProductOrderEvent, ProductOrderPayment,
     ProductOrderPiece,
 )
+from app.modules.transfers import guards as transfer_guards
 
 _ZERO = Decimal("0")
 SOURCE = "order"           # customer ledger source_type of an advance kept as credit
@@ -88,6 +89,7 @@ async def prepare(session: AsyncSession, body, party_type: str, party_id: int, d
     if name := await branches.elsewhere(session, order.branch_id):
         raise ConflictError(f"{order.order_no} belongs to {name}. Choose {name} at the top of the page to deliver it. Nothing was saved.")
     if order.order_type == REPAIR:
+        await transfer_guards.repair_item(session, order, "delivered")
         return await _prepare_repair(session, order, body, party_type, party_id, day, errors)
     if body.repair_charge is not None:
         errors["repair_charge"] = f"{order.order_no} is not a Repair order: its pieces carry the prices."

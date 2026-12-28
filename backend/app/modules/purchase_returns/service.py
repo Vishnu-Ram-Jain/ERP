@@ -53,6 +53,7 @@ from app.common.references import raise_field_errors
 from app.core.exceptions import ConflictError, NotFoundError, ValidationError
 from app.modules.branches import service as branches
 from app.modules.branches.models import Branch
+from app.modules.transfers import balances
 from app.modules.dealer_transactions import guards as dt_guards
 from app.modules.dealer_transactions import service as dt_service
 from app.modules.dealer_transactions.guards import active_join
@@ -261,8 +262,11 @@ async def plan_block(session: AsyncSession, block, *, dealer: Dealer, errors: di
     line_ids = [i.purchase_item_id for i in block.items] + [p.purchase_item_id for p in products.values()]
     lines = await _lines(session, line_ids)
     purchases = await _purchases(session, [ln.purchase_id for ln in lines.values()])
-    use = await lots.line_use(session, [lines[i.purchase_item_id] for i in block.items
-                                        if i.purchase_item_id in lines], exclude_return_id=ret_id)
+    untagged = [lines[i.purchase_item_id] for i in block.items if i.purchase_item_id in lines]
+    use = await lots.line_use(session, untagged, exclude_return_id=ret_id)
+    here = await branches.current_id(session) if ret is None else ret.branch_id
+    use_here = await lots.line_use(session, untagged, branch_id=here, exclude_return_id=ret_id)
+    held = await balances.holding(session, {ln.purchase_id for ln in untagged}, [here])
     plans: list[ItemPlan] = []
     seen_lines: set[int] = set()
     for n, req in enumerate(block.items):
@@ -323,12 +327,14 @@ async def plan_block(session: AsyncSession, block, *, dealer: Dealer, errors: di
                 w3(p.net_wt), lots.piece_snapshot(purchase, line, p), product=p))
         else:
             line = lines.get(req.purchase_item_id)
-            purchase = await branches.known(session, purchases.get(line.purchase_id)) if line is not None else None
+            purchase = purchases.get(line.purchase_id) if line is not None else None
+            if purchase is not None and purchase.id not in held:
+                purchase = await branches.known(session, purchase)
             if purchase is None or line.is_deleted:
                 errors[name] = "This purchase line was not found."
                 continue
             ref = purchase.receipt_no or f"#{line.purchase_id}"
-            if at := await branches.elsewhere(session, purchase.branch_id):
+            if purchase.id not in held and (at := await branches.elsewhere(session, purchase.branch_id)):
                 errors[name] = f"{ref} is a purchase of {at}; its untagged goods are returned from there."
                 continue
             if line.id in seen_lines:
@@ -350,7 +356,7 @@ async def plan_block(session: AsyncSession, block, *, dealer: Dealer, errors: di
                     w3(prev.net_wt), prev.snapshot, cost_discrepancy=prev.cost_discrepancy,
                     seq_after=prev.seq_after_product_id))
                 continue
-            problem = lots.untagged_problem(line, use[line.id], req.qty, gross)
+            problem = lots.untagged_problem(line, use_here[line.id], req.qty, gross)
             if problem:
                 errors[name] = f"{ref}: {problem}"
                 continue
@@ -1005,7 +1011,8 @@ async def lot(session: AsyncSession, receipt_no: str, *, return_id: int | None =
         select(Purchase).options(selectinload(Purchase.items))
         .where(or_(func.lower(Purchase.receipt_no) == key, func.lower(Purchase.original_receipt_no) == key),
                Purchase.is_deleted.is_(False)).execution_options(populate_existing=True))).unique().scalar_one_or_none()
-    purchase = await branches.known(session, purchase)
+    if purchase is not None and not await balances.holding(session, [purchase.id], await branches.own(session)):
+        purchase = await branches.known(session, purchase)
     if purchase is None:
         raise NotFoundError(f"No purchase found for Purchase ID '{receipt_no}'")
     if purchase.status != STATUS_POSTED:
@@ -1014,19 +1021,19 @@ async def lot(session: AsyncSession, receipt_no: str, *, return_id: int | None =
     if not purchase.dealer_id:
         raise ValidationError(f"Purchase {purchase.receipt_no} has no dealer.")
     lines = [ln for ln in purchase.items if not ln.is_deleted]
-    use = await lots.line_use(session, lines, exclude_return_id=return_id)
+    here = await branches.current_id(session)
+    use = await lots.line_use(session, lines, branch_id=here, exclude_return_id=return_id)
     own = set()
     if return_id is not None:
         own = {it.product_id for it in (await session.execute(
             select(I).where(I.return_id == return_id, I.is_current.is_(True)))).scalars() if it.product_id}
-    here = await branches.current_id(session)
     out_lines = []
     for ln in lines:
         pieces = list((await session.execute(
             select(Product).where(Product.purchase_item_id == ln.id, Product.is_deleted.is_(False))
             .order_by(Product.id))).unique().scalars())
         consumers = await queries.untagged_consumers(session, ln.id)
-        returned_pv = [pv for *_, pv in consumers]
+        returned_pv = [pv for *_, pv in consumers]                 # returned to the dealer, or lost on the way
         tagged_known = all(p.purchase_value is not None for p in pieces)
         tagged_value = money(sum((money(p.purchase_value) for p in pieces if p.purchase_value is not None), _ZERO))
         untagged_value = money(sum((money(v) for v in returned_pv if v is not None), _ZERO))

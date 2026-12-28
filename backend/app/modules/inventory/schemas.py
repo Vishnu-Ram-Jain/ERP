@@ -367,6 +367,8 @@ class ReceiptLine(BaseModel):
     # Returned to the dealer untagged (Purchase Return): no longer pending.
     returned_qty: int = 0
     returned_g_wt: Decimal = Decimal("0")
+    # The figures above are of this branch. Pieces of the line that are, or were, not here: sent to another branch.
+    elsewhere_qty: int = 0
     # prefill hints for the tagging dialog
     product_type_id: int | None = None
     category_id: int | None = None

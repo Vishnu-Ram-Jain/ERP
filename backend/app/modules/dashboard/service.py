@@ -40,7 +40,7 @@ from app.modules.purchases.models import STATUS_POSTED, Purchase
 from app.modules.purchases.pricing import CASH_AND_CARRY
 from app.modules.purchases.pricing import PAYMENT_MODES as DT_PAYMENT_MODES
 from app.modules.sales.models import (
-    ACTIVE as SALE_ACTIVE, EXCESS_CASH, EXCESS_CREDIT, K_PAYMENT, K_REFUND, OS_PROCESSED, OS_PROCESSING, OS_RECEIVED,
+    ACTIVE as SALE_ACTIVE, EXCESS_CASH, EXCESS_CREDIT, K_PAYMENT, K_REFUND, OS_IN_TRANSIT, OS_LOST, OS_PROCESSED, OS_PROCESSING, OS_RECEIVED,
     OS_RESTOCKED, OldSilverItem, Sale,
     SaleEvent, SaleItem, SalePayment,
 )
@@ -293,7 +293,7 @@ async def _exchange(session: AsyncSession, date_from: dt.date, date_to: dt.date)
                  Sale.bill_date >= date_from, Sale.bill_date <= date_to)
     # ERP-DEV-087: old silver stays old silver taken in while it is processed (melted / retagged).
     rows = and_(bills, OldSilverItem.own_product.is_(False),
-                OldSilverItem.status.in_((OS_RECEIVED, OS_PROCESSING, OS_PROCESSED)))
+                OldSilverItem.status.in_((OS_RECEIVED, OS_PROCESSING, OS_PROCESSED, OS_IN_TRANSIT, OS_LOST)))
     nb, ne, gw, lw, nw, pw, value = (await session.execute(select(
         func.count(func.distinct(OldSilverItem.sale_id)), func.count(OldSilverItem.id),
         func.coalesce(func.sum(OldSilverItem.gross_wt), 0), func.coalesce(func.sum(OldSilverItem.less_wt), 0),

@@ -9,6 +9,9 @@ from app.modules.inventory.models import Product
 from app.modules.itc.models import AT_PIECE, AT_SOLD, GstCostEntry
 from app.modules.metal_stock.models import ShopMetalStock
 from app.modules.sales.models import SaleItem
+from app.modules.transfers import service as transfers
+from tests._branches import at, two  # noqa: F401
+from tests._transfers import arrive, loose, send, settle
 from tests.gst_credit import CREDIT, D, act, credit_of, expense, gst_bill, states, supplier
 from tests.gst_register import bill, filing_clock, option  # noqa: F401
 from tests.test_dealer_ledger import _balance
@@ -64,11 +67,11 @@ async def pl(client, h, clock, n=0) -> dict:  # noqa: F811
     assert r.status_code == 200, r.text
     d = r.json()
     assert D(d["net_profit"]) == D(d["gross_profit"]) - D(d["gst_not_recoverable"]) - D(d["expenses"]) - D(d["gifts_given"]) - D(
-        d["scheme_costs"])
+        d["transfer_loss"]) - D(d["scheme_costs"])
     assert D(d["gross_profit"]) == D(d["known_net_sales"]) - D(d["known_cost"]) - D(d["gst_in_cost"])
     for line, field in (("in_cost", "gst_in_cost"), ("not_recoverable", "gst_not_recoverable")):
         assert sum((D(x["amount"]) for x in d["gst_costs"] if x["line"] == line), D(0)) == D(d[field])
-    for field in ("gst_in_cost", "gst_not_recoverable", "expenses", "gifts_given", "gross_profit", "net_profit"):
+    for field in ("gst_in_cost", "gst_not_recoverable", "expenses", "gifts_given", "transfer_loss", "gross_profit", "net_profit"):
         assert sum((D(m[field]) for m in d["by_month"]), D(0)) == D(d[field]), field
     assert sum((D(x["amount"]) for x in d["expenses_by_category"]), D(0)) == D(d["expenses"])
     return d
@@ -211,6 +214,40 @@ async def test_a_gift_whose_gst_is_not_claimed_yet(client, h, clock):  # noqa: F
     s = await sell(client, h, [other])
     await give(client, h, s["id"], tag_number=(await _stored(piece)).tag_number)
     assert states(await detail(client, h, i)) == {"claimed": "30.00", "blocked": "30.00"}
+
+
+# ------------------------------------------------------------------ goods lost on the way to another branch
+async def test_goods_lost_on_the_way_to_another_branch(client, h, clock, two, monkeypatch):  # noqa: F811
+    """Of six pieces of 1,000 four are tagged. One tagged and one untagged piece are lost after their GST was claimed."""
+    async def rate(session, day):
+        return D("100")
+    monkeypatch.setattr(transfers, "today_rate", rate)
+    did, p, i = await bought(client, h, clock, "LO1", 6)
+    piece, *_ = await _tag_pieces(client, h, p, 4)
+    await file_month(client, h, clock, 0)
+    owed = await _balance(client, h, did)
+    t = await send(client, at(h, two.one), two.two, {"kind": "piece", "tag_number": (await _stored(piece)).tag_number},
+                   loose(p["items"][0]["id"], 1, value="1200"))
+    assert states(await detail(client, h, i)) == {"claimed": "180.00"} and await places(i) == {}               # sending changes nothing
+    t = await settle(client, h, t, "write-off")
+    assert states(await detail(client, h, i)) == {"claimed": "120.00", "permanently_reversed": "60.00"}
+    assert await places(i) == {"lost": "60.00"}
+    m = await pl(client, h, clock, 1)
+    assert (m["transfer_loss"], m["net_profit"], m["gst_not_recoverable"]) == ("2060.00", "-2060.00", "0.00")
+    assert sum(D(x["amount"]) for x in m["gst_costs"] if x["line"] == "transfer_loss") == 60
+    assert await _balance(client, h, did) == owed
+    # found before the return is filed: nothing happened
+    t = await settle(client, h, t, "found")
+    assert states(await detail(client, h, i)) == {"claimed": "180.00"} and await places(i) == {}
+    assert (await pl(client, h, clock, 1))["transfer_loss"] == "0.00"
+    # lost again and filed: the reversal stays in that return, and the GST lies on the goods when they are found
+    t = await settle(client, h, t, "write-off")
+    await file_month(client, h, clock, 1)
+    t = await settle(client, h, t, "found")
+    assert states(await detail(client, h, i)) == {"claimed": "120.00", "permanently_reversed": "60.00"}
+    assert await places(i) == {"piece": "30.00", "line": "30.00"} and await carried([piece]) == ["30.00"]
+    t = await arrive(client, at(h, two.two), t)
+    assert t["status"] == "completed" and await places(i) == {"piece": "30.00", "line": "30.00"}
 
 
 async def test_things_bought_to_be_given_away(client, h, clock):  # noqa: F811

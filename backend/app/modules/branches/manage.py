@@ -26,6 +26,7 @@ from app.modules.metal_stock.models import ShopMetalStock
 from app.modules.orders.models import OPEN_STATUSES, ProductOrder
 from app.modules.print_settings import service as print_settings
 from app.modules.reports import stock as stock_report
+from app.modules.transfers.models import DRAFT, ON_THE_WAY, REQUESTED, StockTransfer
 from app.rbac.models import User
 
 FIELDS = ("name", "address_line1", "address_line2", "city", "state_code", "pincode", "phone", "email", "transit_alert_days")
@@ -146,6 +147,11 @@ async def blockers(session: AsyncSession, b: Branch) -> list[str]:
         ProductOrder.status.in_(OPEN_STATUSES), (ProductOrder.branch_id == b.id) | (ProductOrder.item_branch_id == b.id)))).scalar()
     if orders:
         out.append(f"{orders} open order(s) or repair(s)")
+    transfers = (await session.execute(select(func.count()).select_from(StockTransfer).where(
+        StockTransfer.status.in_((REQUESTED, DRAFT, *ON_THE_WAY)),
+        (StockTransfer.from_branch_id == b.id) | (StockTransfer.to_branch_id == b.id)))).scalar()
+    if transfers:
+        out.append(f"{transfers} open stock transfer(s)")
     return out
 
 

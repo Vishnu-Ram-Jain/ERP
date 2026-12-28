@@ -16,6 +16,7 @@ from sqlalchemy.orm import aliased
 
 from app.common.dates import business_today
 from app.common.money import money
+from app.modules.branches import service as branches
 from app.modules.dashboard import service as dash
 from app.modules.dealers import ledger
 from app.modules.dealers.history import posting_date
@@ -399,6 +400,9 @@ NOTES = [
     "closure, the Weight rate difference at use and the stored rounding; they are taken from the net profit.",
     "Gifts given: silver pieces from stock given away, at their Purchase Value and the GST on them that can no longer be "
     "claimed, on the day given. Articles bought to be given away are in the expenses already and are not counted again.",
+    "Stock lost in transfer: goods written off on the way to another branch, once, at their cost and the GST on them that can no "
+    "longer be claimed, on the day written off and at the branch that sent them. Goods found again are taken off on that day. Pure "
+    "silver has no rupee value in the ERP, so its loss is in grams only.",
     "GST that the shop can claim back, GST collected on sales and GST paid to the government are never income or cost. GST "
     "that can never be claimed is a cost once: with the piece when it is sold (GST in cost), in its own expense category, or, "
     "when it becomes known after the sale or belongs to silver received, as GST not recoverable in that month.",
@@ -467,11 +471,12 @@ async def profit_loss(session: AsyncSession, date_from: dt.date, date_to: dt.dat
     gifts, gift_months, gifts_unknown = await gift_lines(session, p.date_from, p.date_to)
     for day, amount in costs.gifts:
         gifts, gift_months[_month(day)] = money(gifts + amount), gift_months.get(_month(day), _ZERO) + amount
+    loss, loss_months, loss_unknown = await _transfer_losses(session, p, costs)
     lost = money(sum((amount for _, amount in costs.lost), _ZERO))
-    complete = not incomplete and not gifts_unknown
+    complete = not incomplete and not gifts_unknown and not loss_unknown
     late = money(sum((amount for _, amount in costs.interest), _ZERO))
-    net_profit = money(gross - lost - late - expenses - gifts - scheme["total"])
-    by_month = await _pl_months(session, where, set(bad_ids), costs, scheme["by_month"], gift_months)
+    net_profit = money(gross - lost - late - expenses - gifts - loss - scheme["total"])
+    by_month = await _pl_months(session, where, set(bad_ids), costs, scheme["by_month"], gift_months, loss_months)
     by_category = await _pl_categories(session, where, bad_ids)
     warning = "" if not incomplete else (
         f"Incomplete profit: {len(incomplete)} bill(s) with {len(items)} item(s) have an unknown or unreliable "
@@ -480,13 +485,16 @@ async def profit_loss(session: AsyncSession, date_from: dt.date, date_to: dt.dat
     if gifts_unknown:
         warning = " ".join(x for x in (warning, f"{len(gifts_unknown)} gift(s) from stock have no known cost and are not in "
                                                 f"Gifts given: {', '.join(gifts_unknown[:5])}.") if x)
+    if loss_unknown:
+        warning = " ".join(x for x in (warning, f"{len(loss_unknown)} lost item(s) have no known cost and are not in Stock lost in "
+                                                f"transfer: {', '.join(loss_unknown[:5])}.") if x)
     return ProfitLoss(
         period=p, bills=int(n), net_sales=money(net), gst=money(gst), known_bills=int(kn), known_net_sales=known_sales,
         known_cost=known_cost, gst_in_cost=gst_in_cost, gst_not_recoverable=lost,
         gst_interest=late, gross_profit=gross, gross_margin_pct=margin, incomplete_bills=len(incomplete),
         incomplete_net_sales=money(sum((b.taxable for b in incomplete), _ZERO)), incomplete=incomplete,
         incomplete_items=items, expenses=expenses, expenses_by_category=by_cat, gifts_given=gifts,
-        gifts_unknown=gifts_unknown, net_profit=net_profit,
+        gifts_unknown=gifts_unknown, transfer_loss=loss, transfer_loss_unknown=loss_unknown, net_profit=net_profit,
         is_complete=complete, warning=warning, own_product_takebacks=int(tb_n),
         own_product_takeback_value=money(tb_v), notes=NOTES, gross_sales=money(gross_sales), discount=money(disc),
         operating_margin_pct=_pct(net_profit, known_sales), by_month=by_month, by_category=by_category,
@@ -518,8 +526,27 @@ def _month(day: dt.date) -> str:
     return day.strftime("%Y-%m")
 
 
+async def _transfer_losses(session: AsyncSession, p: Period, costs: "gst_costs.Costs") -> tuple[Decimal, dict[str, Decimal], list[str]]:
+    """(total, by month, goods without a known cost) of what was lost on the way to another branch."""
+    from app.modules.transfers import loss
+    from app.modules.transfers.models import METAL, WRITTEN_OFF
+    months: dict[str, Decimal] = {}
+    unknown: dict[int, str] = {}
+    for day, e, ln, no in await loss.losses(session, p.date_from, p.date_to, await branches.seen(session)):
+        if e.cost_value is not None:
+            months[_month(day)] = months.get(_month(day), _ZERO) + (e.cost_value if e.kind == WRITTEN_OFF else -e.cost_value)
+        elif ln.kind != METAL:
+            if e.kind == WRITTEN_OFF:
+                unknown[ln.id] = ln.tag_number or f"{ln.item_name} ({no})"
+            else:
+                unknown.pop(ln.id, None)
+    for day, amount in costs.transfer_loss:
+        months[_month(day)] = months.get(_month(day), _ZERO) + amount
+    return money(sum(months.values(), _ZERO)), months, list(unknown.values())
+
+
 async def _pl_months(session: AsyncSession, where, bad: set[int], costs: "gst_costs.Costs",
-                     scheme: dict[str, Decimal], gifts: dict[str, Decimal]) -> list[PLMonth]:
+                     scheme: dict[str, Decimal], gifts: dict[str, Decimal], losses: dict[str, Decimal]) -> list[PLMonth]:
     s = func.sum
     acc: dict[str, list] = defaultdict(lambda: [_ZERO, _ZERO, _ZERO, _ZERO, 0, _ZERO, _ZERO, _ZERO])
     ok = Sale.id.not_in(bad) if bad else literal(True)
@@ -541,7 +568,7 @@ async def _pl_months(session: AsyncSession, where, bad: set[int], costs: "gst_co
         acc[_month(d)][6] += amount
     for d, amount in costs.interest:
         acc[_month(d)][7] += amount
-    for m in (*scheme, *gifts):
+    for m in (*scheme, *gifts, *losses):
         acc[m]                                         # a month with nothing else in it
     out = []
     for k in sorted(acc):
@@ -549,9 +576,11 @@ async def _pl_months(session: AsyncSession, where, bad: set[int], costs: "gst_co
         gp = money(ks - kc - kg)
         sc = scheme.get(k, _ZERO)
         given = gifts.get(k, _ZERO)
-        npf = money(gp - lost - late - ex - given - sc)
+        gone = losses.get(k, _ZERO)
+        npf = money(gp - lost - late - ex - given - gone - sc)
         out.append(PLMonth(month=k, net_sales=money(ns), known_net_sales=money(ks), known_cost=money(kc), gst_in_cost=money(kg),
                            gst_not_recoverable=money(lost), gst_interest=money(late), gross_profit=gp, expenses=money(ex), net_profit=npf, scheme_costs=money(sc), gifts_given=money(given),
+                           transfer_loss=money(gone),
                            gross_margin_pct=_pct(gp, ks), operating_margin_pct=_pct(npf, ks),
                            incomplete_bills=nb))
     return out

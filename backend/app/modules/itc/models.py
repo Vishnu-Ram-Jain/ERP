@@ -56,11 +56,11 @@ PLANNED, POSTED, WITHDRAWN = "planned", "posted", "withdrawn"
 RECORDED, AMENDED, CONFIRMED, FILED_CLAIM = "recorded", "amended", "confirmed", "filed"
 UNPAID, NOT_FILED, NOT_RECEIVED, MISTAKE = "unpaid_180", "supplier_not_filed", "not_received", "mistake"
 CURED, NOTE, CORRECTION = "cured", "credit_note", "correction"
-GIFT, PERSONAL, TIME_LIMIT, PLACE, RULE_BLOCKED, ON_THE_BILL = (
-    "gift", "personal", "time_limit", "place_of_supply", "blocked_by_law", "on_the_bill")
+GIFT, PERSONAL, TIME_LIMIT, PLACE, RULE_BLOCKED, ON_THE_BILL, LOST_GOODS = (
+    "gift", "personal", "time_limit", "place_of_supply", "blocked_by_law", "on_the_bill", "lost")
 HOLDS = (UNPAID, NOT_FILED, NOT_RECEIVED, MISTAKE)                       # reasons that can be cured
 FOR_GOOD = (GIFT, PERSONAL, TIME_LIMIT, PLACE, RULE_BLOCKED, ON_THE_BILL, MISTAKE)
-CAUSES = tuple(dict.fromkeys((RECORDED, AMENDED, CONFIRMED, FILED_CLAIM, *HOLDS, CURED, NOTE, CORRECTION, *FOR_GOOD)))
+CAUSES = tuple(dict.fromkeys((RECORDED, AMENDED, CONFIRMED, FILED_CLAIM, *HOLDS, CURED, NOTE, CORRECTION, *FOR_GOOD, LOST_GOODS)))
 
 # itc_documents.route / status
 OTHER, REVERSE = "other", "reverse_charge"
@@ -428,8 +428,9 @@ protect((GstCreditLedgerEntry,), LEDGER_REFUSED, (), LEDGER_NO_DELETE)
 
 
 # GstCostEntry.place: where GST that can never be claimed was recognised as a cost
-AT_PIECE, AT_LINE, AT_SOLD, AT_GIFT, AT_EXPENSE, AT_METAL, AT_OTHER = "piece", "line", "sold", "gift", "expense", "metal", "other"
-PLACES = (AT_PIECE, AT_LINE, AT_SOLD, AT_GIFT, AT_EXPENSE, AT_METAL, AT_OTHER)
+AT_PIECE, AT_LINE, AT_SOLD, AT_GIFT, AT_EXPENSE, AT_METAL, AT_OTHER, AT_LOST = (
+    "piece", "line", "sold", "gift", "expense", "metal", "other", "lost")
+PLACES = (AT_PIECE, AT_LINE, AT_SOLD, AT_GIFT, AT_EXPENSE, AT_METAL, AT_OTHER, AT_LOST)
 
 
 class GstCostEntry(PKMixin, Created, Base):
@@ -439,13 +440,15 @@ class GstCostEntry(PKMixin, Created, Base):
     __tablename__ = "gst_cost_entries"
     __table_args__ = (
         CheckConstraint(_in("place", PLACES), name="place_valid"),
-        CheckConstraint("(place IN ('piece', 'sold', 'gift')) = (product_id IS NOT NULL) AND (place = 'gift') = (gift_id IS NOT NULL) "
+        CheckConstraint("(place = 'lost' OR (place IN ('piece', 'sold', 'gift')) = (product_id IS NOT NULL)) AND "
+                        "(place = 'lost') = (transfer_event_id IS NOT NULL) AND (place = 'gift') = (gift_id IS NOT NULL) "
                         "AND (place = 'line') = (purchase_item_id IS NOT NULL) AND (place = 'expense') = (expense_id IS NOT NULL)",
                         name="place_given"),
         CheckConstraint("amount <> 0", name="amount_not_zero"),
         Index("ix_gst_cost_entries_document_id", "document_id"),
         Index("ix_gst_cost_entries_product_id", "product_id"),
         Index("ix_gst_cost_entries_entry_date", "entry_date"),
+        Index("ix_gst_cost_entries_transfer_event_id", "transfer_event_id"),
     )
 
     document_id: Mapped[int] = mapped_column(ForeignKey("itc_documents.id"), nullable=False)
@@ -455,6 +458,8 @@ class GstCostEntry(PKMixin, Created, Base):
     purchase_item_id: Mapped[int | None] = mapped_column(ForeignKey("purchase_items.id"), nullable=True)
     gift_id: Mapped[int | None] = mapped_column(ForeignKey("scheme_gift_issues.id"), nullable=True)
     expense_id: Mapped[int | None] = mapped_column(ForeignKey("expenses.id"), nullable=True)
+    # The loss of goods on their way to another branch (app/modules/transfers).
+    transfer_event_id: Mapped[int | None] = mapped_column(ForeignKey("stock_transfer_events.id"), nullable=True)
     entry_date: Mapped[dt.date] = mapped_column(Date, nullable=False)
     amount: Mapped[Decimal] = mapped_column(_MONEY, nullable=False)                      # + a cost, - taken back
 

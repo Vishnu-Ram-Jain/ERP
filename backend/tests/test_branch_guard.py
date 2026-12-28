@@ -73,6 +73,8 @@ async def _lists(client, h) -> dict:
             params["page_size"] = 100
         if r.path in ("/api/tag-print/candidates", "/api/tag-print/preview"):
             continue                                                                          # about named pieces
+        if r.path == "/api/stock-transfers/check":
+            continue                          # Admin's comparison of all branches; it has the time of the check and only what is wrong
         answer = await client.get(r.path, headers=h, params=params)
         assert answer.status_code == 200, (r.path, answer.text)
         out[r.path] = answer.text

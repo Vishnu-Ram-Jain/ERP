@@ -51,7 +51,7 @@ from app.modules.hsn_codes import service as hsn_codes
 from app.modules.instance import numbers
 from app.modules.inventory import numbering
 from app.modules.inventory import service as inventory
-from app.modules.inventory.models import Product
+from app.modules.inventory.models import IN_TRANSIT, LOST, Product
 from app.modules.print_settings import service as print_settings
 from app.modules.product_categories.models import ProductCategory
 from app.modules.product_subcategories.models import ProductSubcategory
@@ -298,6 +298,10 @@ async def not_sellable_reason(session: AsyncSession, p: Product | None, tag: str
         return f"{p.tag_number} is already sold{f' on bill {bill}' if bill else ''}."
     if p.status == inventory.STATUS_GIFTED:
         return f"{p.tag_number} was given as a gift and cannot be sold. Cancel the gift first if it came back."
+    if p.status == IN_TRANSIT:
+        return f"{p.tag_number} is on the way to another branch. It can be sold when it has arrived."
+    if p.status == LOST:
+        return f"{p.tag_number} was written off as lost on the way to another branch."
     if p.status != inventory.STATUS_IN_STOCK or p.is_deleted or not inventory.is_tagged(p):
         return f"{p.tag_number} is not in stock ({p.status})."
     if name := await branches.elsewhere(session, p.branch_id):

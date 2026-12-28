@@ -138,6 +138,8 @@ async def exchange_blockers(session: AsyncSession, sale: Sale) -> list[str]:
         if p is None or p.status != inventory.STATUS_IN_STOCK or p.is_deleted:
             out.append(f"{x.tag_number} taken back on this bill is no longer in stock "
                        f"({p.status if p else 'missing'}); the exchange cannot be reversed.")
+        elif p.branch_id != sale.branch_id:
+            out.append(f"{x.tag_number} taken back on this bill is now at another branch. Send it back first.")
     held = await reserved_for(session, [x.product_id for x in _restocked(sale)])
     for x in _restocked(sale):
         if x.product_id in held:

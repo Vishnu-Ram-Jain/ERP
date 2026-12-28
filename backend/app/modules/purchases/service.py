@@ -66,6 +66,7 @@ from app.modules.purchases.schemas import (
     TaxLine,
 )
 from app.modules.taxes.models import Tax
+from app.modules.transfers import guards as transfer_guards
 from app.rbac.models import User
 
 _WT_Q = Decimal("0.001")
@@ -828,6 +829,7 @@ async def amend_purchase(
     # the return is based on; the dealer and Business Model stay.
     await pr_service.guard_purchase_amendment(session, purchase, changes, dealer_before=dealer_before,
                                               model_before=model_before)
+    await transfer_guards.purchase_amendment(session, purchase, changes)
     changes += lifecycle.derived_changes(before, purchase)
     purchase.updated_by = actor_user_id
     reason = data.reason.strip()
@@ -954,6 +956,7 @@ async def cancel_purchase(
     await gst_imports.guard(session, "purchase", purchase.id)
     await dt_guards.guard_purchase_cancel(session, purchase)   # ERP-DEV-034 (L)
     await pr_service.guard_purchase_cancel(session, purchase)  # Purchase Return (2026-12-16)
+    await transfer_guards.purchase_cancel(session, purchase)
 
     item_ids = [it.id for it in purchase.items]
     pieces = (

@@ -33,6 +33,8 @@ from app.modules.metal_stock.models import (
     DEALER_TRANSACTION,
     MELTING,
     OPENING,
+    TRANSFER_IN,
+    TRANSFER_OUT,
     ShopMetalMovement as M,
     ShopMetalStock,
 )
@@ -115,6 +117,15 @@ def _reversal(m: M, day: dt.date, reason: str, version: int | None) -> dict:
     return dict(movement_date=day, source_type=m.source_type, source_id=m.source_id, source_version=version,
                 reference=m.reference, pure_wt=-w3(m.pure_wt), gross_wt=m.gross_wt, purity_pct=m.purity_pct,
                 reverses_id=m.id, reason=reason)
+
+
+async def transfer(session: AsyncSession, branch_id: int, pure: Decimal, *, transfer_id: int, reference: str, actor: int) -> None:
+    """Pure silver that left the branch on a Stock Transfer (-), or arrived or came back there (+)."""
+    out = pure < 0
+    await _post(session, await stock(session, branch_id, lock=True), [dict(
+        movement_date=business_today(), source_type=TRANSFER_OUT if out else TRANSFER_IN, source_id=transfer_id, reference=reference,
+        pure_wt=pure, gross_wt=abs(pure), purity_pct=Decimal("99.9"), reason="Sent to another branch" if out else "Stock Transfer")],
+        actor=actor, refusal=f"{reference} cannot be sent.")
 
 
 # ------------------------------------------------------------------ dealer transactions

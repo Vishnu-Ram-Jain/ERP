@@ -43,13 +43,14 @@ from app.modules.reports.schemas import (
     OldSilverRegister, OldSilverSummary, Period,
 )
 from app.modules.sales.models import (
-    ACTIVE as SALE_ACTIVE, OS_PROCESSED, OS_PROCESSING, OS_RECEIVED, OS_RESTOCKED, OldSilverItem, Sale, SaleItem,
+    ACTIVE as SALE_ACTIVE, OS_IN_TRANSIT, OS_LOST, OS_PROCESSED, OS_PROCESSING, OS_RECEIVED, OS_RESTOCKED, OldSilverItem, Sale, SaleItem,
 )
 
 _ZERO = Decimal("0")
 _WQ = Decimal("0.001")
 PROCESS_LABEL = {OS_RECEIVED: "Awaiting processing", OS_PROCESSING: "Processing pending", OS_PROCESSED: "Processed",
-                 OS_RESTOCKED: "Back in stock (our product)"}
+                 OS_RESTOCKED: "Back in stock (our product)", OS_IN_TRANSIT: "On the way to another branch",
+                 OS_LOST: "Lost on the way to another branch"}
 
 
 def _w(v) -> Decimal:
