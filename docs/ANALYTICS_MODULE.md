@@ -1,0 +1,310 @@
+# Business Analytics and Forecasting (ERP-DEV-098)
+
+Owner approval 2026-12-27: the final plan (owner's decisions 1–4 below). **Status: Phase 1 (Business Trends: sales
+and money) merged into `master` (PR #85, `d038480`, 2026-12-27, CI green); Phase 2 (purchases, stock, customers, silver
+rate) merged into `master` (PR #88, `1bb2bb2`, 2026-12-27, CI green); Phases 3–6 not in this branch yet.** Both
+phases came into the integration branch on 2026-12-28 (owner), so that branches are added to them there. Each phase needs
+its own pull request and the owner's approval.
+
+This document is the specification for the code. When the code and this document disagree, the code wins and this document
+is corrected in the same pull request (CLAUDE.md §1).
+
+## 1. Owner decisions (2026-12-27)
+
+| # | Decision |
+|---|---|
+| 1 | Build on `feature/data-analysis`, branched from `master` `7c3b2b0`. Do **not** rebase onto the integration branch (unreleased GST work). `master`'s Profit & Loss is the source of truth. Analytics must reconcile with the later GST changes without duplicating any financial calculation (§6.1). |
+| 2 | The shop went live in mid-December 2026. Each figure is labelled as either calculable now, an early observation, a forecast waiting for history, or unavailable (§4). No misleading period comparisons or forecasts. "Not enough historical data yet" is shown where they would be. Every forecast has a stated and justified minimum (§5.1). |
+| 3 | Summary, Orders and Savings Scheme stay exactly as they are. The new tabs complement them. Nothing disappears without explicit approval. |
+| 4 | Reports' calculations are reused. Profit follows the existing P&L rules. Missing cost is always identified. Incomplete profit is never presented as total shop profit. Totals reconcile with Reports (§3.3). |
+| — | Incremental delivery: each phase can be tested on its own and comes through its own pull request (§7). |
+
+Still open (§8): the release path to `master`, the thresholds, the best-seller level, the average-bill scope and the cache delay.
+
+## 2. Layout and navigation
+
+Dashboard tabs, in order: **Summary** (opens first, unchanged) · **Business Trends** (`?tab=trends`) ·
+**Forecast & Suggestions** (`?tab=forecast`) · **Orders** (unchanged) · **Savings Scheme** (unchanged). The only change to
+`DashboardPage.tsx` is two entries in its tab list.
+
+- **Business Trends**
+  - **Toolbar:** This Week, Last Week, This Month, Last Month, This FY, Custom (≤ 366 days, not after today, the existing `check_period`). The comparison period is named, with "Records since D0" and Refresh.
+  - **Sections, top to bottom:**
+    - a headline sentence built from a template;
+    - 6 KPI cards: net sales, bills, average bill, gross profit on bills with known cost, money collected, to collect;
+    - sales each day;
+    - sales by category;
+    - Going well / Needs attention;
+    - stock health;
+    - bought compared with sold;
+    - customers;
+    - silver rate.
+  - **Shown to** users with any of `sale:read`, `purchase:read`, `inventory:read`. Each section has its own permission (§3.2), and sections a user may not read come back empty.
+  - **Phase 1 as built:** the tab is listed for `sale:read` only, because its only sections so far are sales and money (the endpoint already accepts any of the three permissions; Phase 2 widens the tab). The sixth KPI card is Discounts given (S5) until Phase 3 adds gross profit; Going well / Needs attention follows in Phase 5.
+  - **Phase 2 as built:** the tab is listed for any of `sale:read`, `purchase:read`, `inventory:read`. Below the sales sections: Stock health (K1 cost only with `sale:view_cost`, K2 Stock Ageing with the opening-stock note, K3, K5) and Pieces in and out by week (K6); Purchases (P1, P2 with `dealer:read`) with owed to dealers (P4, `dealer_transaction:read`); Bought compared with sold (P3, also `sale:read`); Customers (C1–C3, walk-in check); Silver rate (R1, `metal_rate:read`). Each comes back null without its permission. Differences from this text: DECISION_LOG "Phase 2 as built".
+- **Forecast & Suggestions**
+  - **Sections, top to bottom:** a banner stating the basis (dates, number of bills); estimate cards, or "waiting" cards that give the date they become available; the weekly chart; the stock outlook; suggestions; what is still waiting.
+  - **No period picker.** It works "as of yesterday", from complete days only.
+  - **Shown to** users with `sale:read`. The stock outlook also needs `inventory:read`.
+- **Links:** each card links to the existing report or list for the same period.
+- **Charts:** in-house SVG, following `DailyBars` / `RateLine`. No chart library is added.
+- **Theme:** BRAND emerald.
+
+## 3. Catalogue and exact definitions
+
+### 3.1 Notation
+
+- **B(p)**: the bills of period p, i.e. `reports.details.sale_filters(from, to, {})`. That is: not deleted, status active, `bill_date` in p. It is the filter Reports use, called, never copied. Cancelled bills count nothing, and an edited bill counts its current figures.
+- **Items**: the bill's `sale_items` with `is_active`.
+- **Dates**: IST business dates (`business_today()`).
+- **Money**: `Decimal`, 2 dp ROUND_HALF_UP, rounded where produced (`app/common/money`).
+- **Percentages**: 2 dp. A division by zero gives "—".
+- **Weights**: 3 dp.
+- **D0**: the date of the first active bill, worked out from the records.
+
+### 3.2 Metrics
+
+The "Taken from" column names the existing function whose value is passed through. "Must equal" is the reconciliation test.
+
+| # | Metric | Definition | Taken from | Must equal | Permission |
+|---|---|---|---|---|---|
+| S1 | Net sales | Σ `taxable_value` over B(p) (before GST; dealer bills included) | `sales_report().revenue.taxable` | P&L Net sales; Sales Report taxable | `sale:read` |
+| S2 | Bills | count of B(p) | `sales_report().revenue.bills` | Sales Report; Summary Bills | `sale:read` |
+| S3 | Average bill | Σ `taxable_value` ÷ count over B(p) with `party_type` = customer | `sales_report()` with that filter | Sales Report, Party = Customer | `sale:read` |
+| S4 | Items, weight sold | count, Σ `net_wt` of active items of B(p) | `sales_report()` pieces; `series` | Sales Report; Summary Items sold | `sale:read` |
+| S5 | Discounts | Σ (`line_discount` + `bill_discount`) over B(p); share = ÷ Σ `subtotal`. Coupons come off before GST (COUPON_MODULE rule 2); a Phase 1 test confirms they are in this sum | `sales_report().revenue.discount`, `.subtotal` | P&L Discount and Gross sales; Sales Report | `sale:read` |
+| S6 | Sales each day | Σ `taxable_value` per `bill_date` | `sales_report(group=day)` | Sales Report rows | `sale:read` |
+| S7 | Sales by category | Σ `line_value` of active items by `category_name`. Repair Services = Σ `repair_charge`. A line "Bill discounts and adjustments" = S1 − (categories + repairs), so the total equals S1 | Sales Report grouping | Sales Report by category; total = S1 | `sale:read` |
+| S8 | Category change | (S7 now − S7 previous) ÷ S7 previous × 100, under the comparison rule (§3.4) with ≥ 10 pieces in both periods | from S7 | S7 of both periods | `sale:read` |
+| S9 | Best sellers | Top 10 at the agreed product level (§8) by pieces, then by value | `series` | Sold Items | `sale:read` |
+| S10 | Slow sellers | ≥ 5 pieces in stock and ≤ 1 sold in the last 90 days | `series` + stock | Inventory list | `inventory:read` + `sale:read` |
+| S11 | Sales by weekday | Average daily Σ `taxable_value` per weekday over complete weeks | `series` | daily rows | `sale:read` |
+| M1 | Money collected, by mode | Summary's net received for p (received − refunded, including dealer-bill money and order advances), and Payments by mode | `sales_report().extra.net_received`, `.collections` (the Summary's own figures) | Summary; Day Book | `sale:read` |
+| M2 | To collect | Customer ledger receivable now, and the overdue amount and bills exactly as Customer Outstanding shows them (past their due date). Current position only, so it has no "up / down" | `customer_outstanding()` | Customer Outstanding | `sale:read` |
+| M3 | Exchange share | Σ (`bill_total` − `net_payable`) ÷ Σ `bill_total` | `sales_report().revenue` | Sales Report | `sale:read` |
+| P1 | Purchases | Posted purchases by `transaction_date`: count, Σ `gross_value` (`calc_version` 2 only; older ones counted, not valued), Σ `gross_wt`, Σ `pure_wt` | `get_summary().purchases` | Summary Purchases; Purchase Report | `purchase:read` |
+| P2 | Purchases by dealer | P1 per dealer; share of Σ `gross_value` | `series`, P1's filter | Purchase Report by dealer | `purchase:read` + `dealer:read` |
+| P3 | Bought vs sold | Σ `gross_wt` of posted purchases vs Σ `gross_wt` of active items, per month. **By weight**: Purchase Value and Gross Value are not verified as comparable in money | P1 + `series` | P1; Sold Items | `purchase:read` + `sale:read` |
+| P4 | Owed to dealers | Dealer Outstanding totals now | `dealer_outstanding()` | Dealer Outstanding | `dealer_transaction:read` |
+| K1 | Stock at cost | Σ `purchase_value` of in-stock pieces with `purchase_value` > 0; coverage = those pieces ÷ all in-stock pieces | stock report function | Stock Report | `sale:view_cost` |
+| K2 | Stock ageing | In-stock pieces, grams and cost per `AGE_BUCKETS` of (today − `inward_date`) | Stock Ageing function | Stock Ageing | `inventory:read` |
+| K3 | Sell-through | Sold in W ÷ (sold in W + in stock now); W = 90 days, or since D0 if shorter | `series` | S4, stock counts | `inventory:read` + `sale:read` |
+| K4 | Weeks of cover | In stock ÷ (sold in the last N complete weeks ÷ N), N = min(12, complete weeks); needs ≥ 10 pieces sold | `series` | stock, S4 | `inventory:read` + `sale:read` |
+| K5 | Rate effect on stock | Σ `net_wt` × (rate today − rate 30 days earlier), per purity, over in-stock weight-priced pieces with a rate on both days. Indicative, never profit | Summary's stock method + `daily_rates` | Summary Indicative Stock Metal Value | `inventory:read` + `metal_rate:read` |
+| K6 | Pieces in and out | Pieces tagged (`inward_date`) vs pieces sold, per week. A past stock level is not available | `series` | Summary Tagged in period; S4 | `inventory:read` |
+| K7 | Low / excess stock vs target | **Not available**: no target field exists; it needs a decision and a schema change | — | — | — |
+| G1 | Gross profit on bills with known cost | `profit_loss().gross_profit`, always with its coverage (`known_net_sales` ÷ `net_sales`) | `profit_loss()` | P&L Gross profit | `report:profit_loss` |
+| G2 | Gross margin | `profit_loss().gross_margin_pct`; hidden when coverage < 80% (§8) | `profit_loss()` | P&L | `report:profit_loss` |
+| G3 | Missing cost | `incomplete_bills`, `incomplete_net_sales`; linked to the P&L list | `profit_loss()` | P&L | `report:profit_loss` |
+| G4 | Net profit | `profit_loss().net_profit`, **only when `is_complete`** | `profit_loss()` | P&L | `report:profit_loss` |
+| G5 | Profit by category | `profit_loss().by_category` | `profit_loss()` | P&L | `report:profit_loss` |
+| G6 | Monthly profit, expenses | `profit_loss(window).by_month`; a partial month is marked | `profit_loss()` | P&L monthly | `report:profit_loss` |
+| G7 | Expenses by category | `profit_loss().expenses_by_category` | `profit_loss()` | P&L; Expense Report | `expense:read` |
+| C1 | Buying customers | Distinct `customer_id` of customer bills of B(p). A record with ≥ 20 bills and ≥ 10% of the period's customer bills is named in a note (it may be a shared walk-in record); it is still counted (owner 2026-12-27) | `series` | Sales Report per customer | `sale:read` |
+| C2 | First bill in Silvix / returning | First = the customer's first active bill falls in p; returning = an active bill exists before p. Never called "new customer" | `series` | C1 = first + returning | `sale:read` |
+| C3 | Top 10 customers' share | Σ `taxable_value` of the top 10 ÷ Σ of customer bills | `series` | Sales Report | `sale:read` |
+| C4 | Repeat rate | Customers with bills on ≥ 2 days in the last 180 days ÷ customers with ≥ 1 | `series` | — | `sale:read` |
+| R1 | Silver rate history | `rate_per_gram` of the base purity by `rate_date`. Gaps are shown, never filled | `daily_rates` | Silver Rate history | `metal_rate:read` |
+
+### 3.3 Profit display rule
+
+- Gross profit is always labelled **"on bills with known cost"** and shows its coverage.
+- If any bill lacks cost, the card names the number of bills and their net sales, says they are left out and not counted as 0, and links to the P&L list.
+- The margin is hidden below 80% coverage.
+- Net profit is shown only when every bill in the period has a known cost. This stops partial gross profit minus full expenses from reading as the shop's result.
+- No headline says "profit" without "on bills with known cost".
+
+### 3.4 Comparison rule
+
+1. The previous period is calendar-aligned (owner 2026-12-27; the period buttons send it as `basis`):
+   - **Week** (This Week, Last Week): the same weekdays of the week before (Mon–Wed → Mon–Wed).
+   - **Month** (This Month, Last Month): the same dates of the month before (1–27 Dec → 1–27 Nov). A shorter month before stops at its last day (1–29, 1–30 or 1–31 Mar → 1–28 Feb; 1–29 Feb in a leap year). A complete month is compared with the complete month before (all of April → all of March), so This Month on its last day equals Last Month the next day.
+   - **FY** (This FY): the same dates of the year before (1 Apr–27 Dec 2027 → 1 Apr–27 Dec 2026). The last day of February maps to the last day of February (28 Feb 2029 → 29 Feb 2028; 29 Feb 2028 → 28 Feb 2027).
+   - **Custom**: the same number of days, ending the day before the period starts.
+   - The two periods can differ in length by a few days (month and FY edge cases); the figures are period totals, and the compared dates are always named on screen.
+2. A comparison is shown only if the whole previous period lies on or after D0. If not: "No comparison yet: Silvix records start on D0".
+3. Both periods need ≥ 20 bills (KPI cards) or ≥ 10 pieces (a category). If not: "Too few sales to compare".
+4. Change = (current − previous) ÷ previous × 100, 2 dp. A change within ±5% reads "about the same". Percentage points are used for margins and shares.
+5. While fewer than 8 complete weeks exist, every comparison is labelled "Early observation".
+
+## 4. Availability labels
+
+The backend works out each label from the records: D0, complete weeks (Monday–Sunday, IST) and counts.
+
+| Label | Meaning |
+|---|---|
+| **Ready** | A figure for the period, or a current position. Reliable now |
+| **Early observation** | Calculated on limited history. Shown as "Early observation · based on N days since D0". Never triggers a suggestion |
+| **Waiting for history** | Not calculated. Shows "Not enough historical data yet", what is needed, what exists, and when it becomes available |
+| **Not available** | Cannot be calculated from the records, or needs a decision or schema change. Not shown; listed under "What is still waiting" |
+
+**Today (2026-12-27):**
+
+| Label | Metrics |
+|---|---|
+| Ready | S1–S7, M1–M3, P1–P4, K1, K2, K6, G1–G5, G7, C1, C3, R1 |
+| Early observation | S9, K3, G6, C2 |
+| Waiting for history | S8, S10, S11, K4, K5, C4 |
+| Not available | K7 |
+
+**Dates when D0 = 15-12-2026** (first complete week from 21-12-2026):
+
+| Comparison | First shown |
+|---|---|
+| Week over week | 28-12-2026, as an early observation; Ready from 15-02-2027 |
+| This Month vs the same days last month | 01-02-2027 |
+| Last Month vs the month before | 01-03-2027 |
+| Same month last year | 01-01-2028 |
+| FY to date vs last FY to date | 01-04-2028 |
+
+| Metric | Date |
+|---|---|
+| K5 (30 days of rates) | 14-01-2027 |
+| K4 | 18-01-2027 early; Ready 15-03-2027 |
+| S9, S11 (8 weeks) | 15-02-2027 |
+| S10, K3 (90 days) | 15-03-2027 |
+| C4 (180 days) | 13-06-2027 |
+| C2, G6 | Ready 01-07-2027 |
+
+Known limitations:
+- Pieces tagged at go-live look new in K2: Inward Date is the tagging day. Stock health notes how many in-stock pieces were tagged on or before D0 (owner 2026-12-27).
+- Customers' purchases before go-live are not in Silvix (C2).
+- M2 and P4 have no as-of history.
+- Any test bills dated before the real go-live would move D0. The coverage panel shows D0 for the owner to check. Records are never deleted.
+
+## 5. Forecasting
+
+Forecasts use plain Python and `Decimal`. There is no ML library, no AI service and no LLM producing numbers. Only complete days up to yesterday and complete weeks are used; today and the partial go-live week are left out. Records are never altered. **The silver rate is not forecast** (it is a market price); Summary's 7-day Estimate stays.
+
+### 5.1 Eligibility
+
+| Estimate | Method | Minimum history | Why | Earliest (D0 15-12-2026) | Confidence cap |
+|---|---|---|---|---|---|
+| Sales and bills, next 7 days | Weekday-adjusted average of the last 8 weeks | 8 complete weeks | ~8 observations per weekday for a stable mean; the backtest needs 4 weeks to fit and 4 to test | 15-02-2027 | Medium until 26 weeks, then High |
+| Sales, next 4 weeks | Holt linear smoothing on weekly totals | 12 complete weeks | A trend needs ≥ 8 weekly points, plus 4 for the 4-week-ahead backtest | 15-03-2027 | Medium until 26 weeks, then High |
+| Sales, next 1–3 months | The same, on monthly totals | 6 months (Low); 12 (Medium) | Under 6 points, a trend cannot be told from noise | 01-07-2027; 01-01-2028 | Medium |
+| Festival and wedding seasons | Month-of-year factors | 24 months | Each month must be seen twice | 01-01-2029 | Medium |
+| Category demand, next 4 weeks | Category's 12-week share × the 4-week estimate | ≥ 30 pieces of the category in 12 weeks | Under 30 sales, the share moves more than ±18% by chance | 15-03-2027 | Never above the total's |
+| May run out | K4 < cover target | 4 weeks and ≥ 10 pieces sold | Under 10 sales, the pace is ±30% | 18-01-2027 early; 15-03-2027 | Medium |
+| May stay unsold | Weeks to clear > 26, or > 30% of a category older than the slow-moving age | 90 days | A shorter window cannot tell slow from not yet sold | 15-03-2027 | Medium |
+| Suggested purchase quantity | Expected pieces over (lead time + cover target) − in stock − pieces on open orders | Category demand eligible, plus the owner's lead time and cover target | Builds on category demand | Phase 6 | Low–Medium, always a range |
+
+### 5.2 Confidence
+
+1. **Backtest:** at each of the last K week-ends (K = 4 at the minimum, up to 12), fit only on the earlier weeks and predict horizons 1…H.
+2. **Error:** WAPE = Σ |actual − estimate| ÷ Σ actual.
+3. **Baseline:** the average of the last 4 same weekdays (daily) or the last 4 weeks (weekly). A method is used only if its WAPE is lower; otherwise the baseline is shown, labelled as such.
+4. **Range:** estimate ± 1.28 × the backtest RMSE at that horizon. With ≥ 20 backtest errors, the empirical 10th–90th percentiles are used instead. The range never goes below 0, and the card shows how many recent weeks fell inside their range.
+5. **Labels:**
+   - **High**: ≥ 26 weeks, WAPE ≤ 15%, and ≥ 70% of backtest weeks inside their range.
+   - **Medium**: WAPE ≤ 30%.
+   - **Low**: WAPE ≤ 50%.
+   - **Withheld** above 50%.
+
+   The label never exceeds the cap in §5.1.
+6. **Closed days:** a weekday with no bills in ≥ 75% of complete weeks is a closed day. Its estimate is 0, and it is left out of the averages.
+7. **Not modelled:** festivals, wedding seasons and one-off large orders. The forecast banner says so.
+
+### 5.3 Suggestions
+
+Each suggestion is a fixed rule with minimum evidence, and its text is a template filled with calculated figures. A card shows:
+- what we saw;
+- why it matters;
+- what you could do;
+- the confidence;
+- what it is based on (dates and records, with a link).
+
+It is shown only to users who may see all of its evidence.
+
+| Rule | Fires when (proposed) | Minimum evidence |
+|---|---|---|
+| Category growing / falling | change ≥ 20% | Comparison rule; ≥ 10 pieces in both periods |
+| May run out | K4 < 3 weeks, confidence ≥ Medium | As §5.1 |
+| Slow stock | > 30% of a category's pieces older than 180 days | ≥ 20 pieces in stock |
+| Bought ahead of sold | purchased weight > sold weight by > 15%, 2 months running | Two complete months |
+| Margin change | ≥ 3 points | Coverage ≥ 80% in both periods; comparison rule |
+| Missing cost | any bill without cost | — |
+| Discounts rising | share up ≥ 1 point | Comparison rule |
+| Returning customers falling | share down ≥ 5 points | ≥ 50 buying customers per period; C2 Ready |
+| Unusual day | beyond the weekday median ± 3 median absolute deviations | 8 complete weeks |
+| Old dues | bills owed > 30 days | — |
+| Rate move | base rate ± 5% in 30 days | 30 days of rates |
+
+## 6. Architecture
+
+**Backend: `app/modules/analytics/`**
+- `sources.py`
+- `series.py`
+- `coverage.py`
+- `trends.py`
+- `forecast.py`
+- `insights.py`
+- `schemas.py`
+- `router.py`
+
+The router is registered with one line in `app/main.py`. The endpoints are read-only:
+- `GET /api/analytics/trends?date_from&date_to[&basis=week|month|fy|custom][&refresh=true]` (Phase 1; a `basis` whose shape the period does not have is a 422): the coverage (D0, days, complete weeks, early),
+  the comparison period and state, and the sales section (null without `sale:read`); Phase 2 adds `purchases`, `dealers_owed`,
+  `stock`, `customers` and `silver_rate`, each null without its permission (§3.2). Coverage is part of this response; a
+  separate `/coverage` is added only if the Forecast tab needs it.
+- `/forecast`
+- `/insights?date_from&date_to`
+
+**Frontend: `features/analytics/`**
+- `TrendsTab.tsx`, `ForecastTab.tsx`, `api.ts`.
+- `analyticsRules.ts`: labels and formatting only, no money arithmetic; unit-tested.
+- `components/charts/`: `LineChart` and `BarList` (Phase 1), plus `InsightCard`, `WaitingCard` later. The KPI card is local to `TrendsTab.tsx` until a second tab needs it.
+- Phase 1 tests: `backend/tests/test_analytics_trends.py` (rules with worked examples; reconciliation with Sales Report,
+  P&L and Customer Outstanding; bills, cancellation and coupon deltas; cache, permissions, period checks) and
+  `frontend/tests/analyticsRules.test.ts`. Phase 2: `backend/tests/test_analytics_phase2.py` (rules; reconciliation with
+  Purchase, Dealer Outstanding, Stock, Stock Ageing, Sales and Summary; K5 and R1 against the Silver Rate; the walk-in
+  check; cost and section permissions); `TrendsSections.tsx` holds the Phase 2 sections.
+
+### 6.1 Reconciliation with the GST work
+
+`sources.py` is the only file that calls Reports and Dashboard code, and it calls public functions only:
+- `profit_loss`
+- `sales_report`
+- `details.sale_filters`
+- `dashboard.service.get_summary`
+- `customer_outstanding`
+- `dealer_outstanding`
+- the stock and ageing report functions
+
+It never calls private helpers such as `_pl_months` or `_pl_categories`. On the integration branch, GST changes those helpers' signatures, while it keeps `ProfitLoss`'s field names and only adds fields with defaults (checked 2026-12-27 against `0271706`). When the GST work reaches `master`, analytics shows the new P&L with no duplicated calculation. The reconciliation tests (analytics = P&L) keep guarding that.
+
+### 6.2 Performance and security
+
+- **No migration**: the date columns used are already indexed.
+- **Calculated on request.** Trends are cached in memory for 5 minutes, keyed by endpoint, period, permission set and business date; Refresh bypasses the cache. Forecasts are cached for the business day.
+- **No background job** unless Phase 6 measures a call over 1 s on a large synthetic database. A job would need approval; a pre-computed table would be a migration.
+- **Reads only**: short transactions, no locks, nothing written.
+- **Permissions:** existing ones only, as in §3.2. Cost and profit are never shown, or used in a suggestion, without their permission.
+- **No external service.**
+
+## 7. Phases
+
+Each phase is a vertical slice with its own pull request. Tests are run by risk while working, with the full regression before each pull request. Manual checks use a scratch database only. No phase adds a migration, a dependency or a permission.
+
+| Phase | Scope | Accepted when |
+|---|---|---|
+| 0 | This document; DECISION_LOG and PROJECT_STATUS entries | Owner approves the documents |
+| 1 | Foundation (`sources`, `coverage`, `series`), S1–S8, M1–M3, the Business Trends tab (toolbar, coverage, headline, KPI cards, sales chart, categories), chart components, cache | Every figure equals Reports to the paisa, including cancelled, edited, repair, dealer and coupon bills; "No comparison yet" before D0; Summary, Orders and Savings Scheme unchanged |
+| 2 | P1–P4, K1–K3, K5–K6, C1–C3, R1; opening-stock age and walk-in checks | Totals equal Purchase, Stock, Stock Ageing, Customer and Dealer Outstanding reports; cost only with `sale:view_cost` |
+| 3 | G1–G7 through `profit_loss()`; profit display rule | Identical to P&L for complete and incomplete periods; incomplete profit never shown as shop profit |
+| 4 | `forecast.py`, eligibility, the Forecast tab, the K4 stock outlook | With today's data, every card waits with the right date; synthetic 26-week series match hand calculations |
+| 5 | `insights.py`, `InsightCard`, Going well / Needs attention, suggestions | Each rule fires and stays silent on fixtures; no suggestion without its evidence |
+| 6 | Purchase-quantity ranges, S9–S11, C4, performance on a 50,000-bill synthetic database, final docs | Each call < 1 s at that size |
+
+## 8. Open decisions (recommendation in brackets)
+
+1. **Release path:** CLAUDE.md §4 sends releases to `master` from the integration branch only. [Phase PRs into `feature/data-analysis`. A release PR `feature/data-analysis` → `master` at milestones, approved by the owner as with PR #81, followed by a `master` → integration sync.]
+2. **Thresholds:**
+   - slow-moving age [180 days];
+   - cover target [6 weeks];
+   - purchase lead time [ask the dealers];
+   - margin hidden below cost coverage of [80%];
+   - "about the same" band [±5%].
+3. **Product level** for best and slow sellers. [Subcategory, with category totals.]
+4. **Average bill** on customer bills only. [Yes.]
+5. **Trends cache delay** of 5 minutes, with Refresh. [Yes.]

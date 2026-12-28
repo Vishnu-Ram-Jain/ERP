@@ -1,5 +1,34 @@
 # Project Status
 
+**2026-12-28**: **Business Trends brought into the integration branch** (ERP-DEV-098; owner approved it as the baseline of the
+multi-instance and multi-branch work), branch `chore/business-trends-baseline`: `master` `2462ca0` merged into the integration
+branch `f14bebe`. New here: `app/modules/analytics/`, its two charts, the Business Trends tab and their tests. Everything else on
+`master` was already here in a newer form: the integration version was kept in the conflicts and in `sales/schemas.py`,
+`SaleViewPage.tsx` and `sales/api.ts`, which merged without a conflict but repeated the `warnings` field. The Business Trends tests
+now also run on PostgreSQL. No migration, permission or dependency; nothing released. Phase 3 (PR #91, to `master`) is not included.
+
+**2026-12-27**: **Business analytics, Phase 2 (purchases, stock, customers, silver rate)** (ERP-DEV-098) merged into
+`master` (PR #88, merge `1bb2bb2`; CI green on `16eb77f`; not yet deployed to the shop): Business Trends adds Stock health (cost, Stock Ageing with the
+opening-stock note, sell-through, rate effect), pieces in and out by week, purchases by dealer, owed to dealers, bought
+compared with sold by weight, customers (first Silvix bill / returning, top 10, walk-in check) and the silver rate. Figures
+are the Purchase, Stock, Stock Ageing and Dealer Outstanding reports' own; each section needs its permission and cost needs
+`sale:view_cost`. Owner 2026-12-27: walk-in records flagged, not excluded; opening-stock age shown with a note. No
+migration, permission or dependency.
+
+**2026-12-27**: **Business analytics, Phase 1 (Business Trends: sales and money)** (ERP-DEV-098) merged into
+`master` (PR #85, merge `d038480`; CI green on `de14652`; not yet deployed to the shop): `app/modules/analytics/`
+(read-only `GET /api/analytics/trends`, figures passed through from Reports → Sales and Customer Outstanding, 5-minute cache with Refresh), and a **Business Trends** Dashboard tab after Summary
+(for `sale:read`) with headline, KPI cards, sales each day, categories, collections by mode. The previous period is calendar-aligned
+(same weekdays / same dates of the month or FY before; owner 2026-12-27) and is shown only once that whole period has
+records (≥ 20 bills each); otherwise "No comparison yet". No migration,
+permission or dependency. Summary, Orders and Savings Scheme unchanged.
+
+**2026-12-27**: **Business analytics and forecasting, Phase 0 (specification)** (ERP-DEV-098; owner approved the final
+plan), branch `feature/data-analysis` from `master` `7c3b2b0`. Documentation only: [ANALYTICS_MODULE.md](ANALYTICS_MODULE.md)
+(two new Dashboard tabs, Business Trends and Forecast & Suggestions; Summary, Orders and Savings Scheme unchanged; every
+figure from existing Reports functions; availability labels for the short history; forecast minimums). No code, migration,
+permission or dependency. Phases 1–6 each need their own pull request and approval.
+
 **2026-12-27**: **WhatsApp improvements released to `master` on their own** (ERP-DEV-097; owner: release only the completed
 WhatsApp improvements, not the integration branch, then the merge approval): PR #81, branch `release/whatsapp-improvements`
 from `master` `a19426f`, merged as `7c3b2b0`, CI green. It holds PRs #75, #76 and #77, cherry-picked commit by commit and
@@ -10,9 +39,10 @@ out. No migration; not deployed to the shop, WhatsApp stays off. The next releas
 changes again in `sales/cancel.py`, `whatsapp/render.py`, `ci.yml` and the shared docs: keep the integration side there.
 
 **2026-12-28**: **GST review made simpler, built** (ERP-DEV-080; owner: eight changes approved with six safeguards) on
-`feature/gst-review-simplification`, PR #89, **waiting for the owner's merge approval**: three kinds of open lines with explanations and no section
+`feature/gst-review-simplification`, PR #89, merged into the integration branch as `f14bebe`: three kinds of open lines with explanations and no section
 for the accountant, everything counted from the register's first day, a changed HSN code follows the category of each record. No
-migration, no permission change; the owner's application is not updated yet. [GST_MODULE.md §7.9](GST_MODULE.md).
+migration, no permission change. The owner's local application runs it since the same day (backup
+`silvix-before-before-gst-review-update-20261228-014001.db`). [GST_MODULE.md §7.9](GST_MODULE.md).
 
 **2026-12-27**: **The owner's local application updated** to the integration branch `75c4e3a`, database `f5b8d2a6c3e1` (backup
 `silvix-before-gst-settings-update-20261227-234123.db`, rows compared before and after). For testing on the development computer; not a release.
@@ -148,7 +178,7 @@ Labels: **Implemented** (code + automated tests) · **Manually verified** (the o
 | `master` | **`a19426f`** (release PR #63, 2026-12-25, invoice print formats; in production since the same day). Before it: **`5c22ff7`** (release PR #58, 2026-12-24, owner feedback, released to the shop the same day; the same files as the integration branch `0913c0a`). Earlier: `95316f5` (release PR #53, 2026-12-24, WhatsApp and Savings Scheme, released to the shop database the same day; the same files as the integration branch `da10498`). Earlier: `b8a94e3` (PR #47, 2026-12-22; release PR #45 `53a7209`), **`7ccbdc1`** (PR #41, 2026-12-22, a code merge, not a production release): the same files as the integration branch `a7b0121`, so `master` holds the latest integrated code, including Product Orders, payment receipts and dealer vouchers, Tag Printing, Reporting, Expenses and Coupon Code. Earlier merges into `master`: PR #40 `9ab45f4` (documents), PR #37 `a6d487e`, PR #33 `4890e25`, PR #30, PR #24 `c56e5ae`, PR #16 `6f2665f` |
 | Alembic head | Integration branch: **`f5b8d2a6c3e1`** (one HSN list, PR #86, not released), after `e4a7c1d9f2b8` (GST final enhancements, PR #80, not released), after `c8d2f5a1e7b4` (GST Phase 2, PRs #72, #73, #74, #79, not released), after `a9e4c2f7d5b1`, `d3f8b1c6a4e2` and `b7d2f4a9c6e1`, after `f1a6d3c8e5b7` (GST Phase 1B, PRs #69–#71, not released), after `e9b5c2d7f4a6`, `d6e3b9f2a5c1` and `c7f2a9e4d1b8` (GST Phase 1A, PR #68, not released), after `b8e4d1f6a3c7` (Savings Scheme, PR #50: `c4e7a1d9b2f6` → `e5a2c8f1d7b3` WhatsApp → `e5b9c2d7f1a4` → `f7d3a8c5e2b9` → `b8e4d1f6a3c7`). `master`: `b8e4d1f6a3c7` since the release of 2026-12-24; before it `c4e7a1d9b2f6` (Repair orders, Tray Number, Order Type values, 2026-12-22), after the merge revision `b3f9d1e7c5a2` that joins Product Orders `a8d3f6c1e9b5` and the coupon migrations `a7e2c9f4b1d6`, `d4b8f1c6a3e9` |
 | Owner's `silvix.db` | **`f5b8d2a6c3e1`** since 2026-12-27 (entry at the top), after `e4a7c1d9f2b8` the same day. Before it `b8e4d1f6a3c7` (unchanged by the owner-feedback release of 2026-12-24, no migration; its backup `backend/backups/silvix-before-owner-feedback-20261224-162154.db`. Migrated 2026-12-24 from `c4e7a1d9b2f6`; backup `backend/backups/silvix-before-whatsapp-savings-scheme-20261224-024939.db`; details in the release entry at the top). Earlier: `c4e7a1d9b2f6` (migrated 2026-12-22 from `a8d3f6c1e9b5`; backup `backend/backups/silvix-before-screens-repairs-coupons-20261222-215332.db`), `a8d3f6c1e9b5` (migrated 2026-12-22 from `f3c6a9d2e7b4`; backup `backend/backups/silvix-before-product-orders-20261222-133220.db`, integrity and restore checked; all 72 existing tables identical in counts and totals before and after; the four `order:*` permissions added, Admin has them as superuser) |
-| **The owner's application** (main checkout and its database, on the development computer) | Integration branch **`75c4e3a`**, revision `f5b8d2a6c3e1`, updated 2026-12-27 for testing. Before it `f202cf6` / `e4a7c1d9f2b8` the same day; before that `a40107c`, the same files as `master` `a19426f`; revision `b8e4d1f6a3c7`; updated 2026-12-25 (no migration; backup `silvix-before-invoice-print-20261225-125613.db`). Records from the old ERP are not imported yet; open items in §4 and §5 |
+| **The owner's application** (main checkout and its database, on the development computer) | Integration branch **`f14bebe`**, revision `f5b8d2a6c3e1`, updated 2026-12-28 for testing. Before it `75c4e3a` (2026-12-27), `f202cf6` / `e4a7c1d9f2b8` the same day; before that `a40107c`, the same files as `master` `a19426f`; revision `b8e4d1f6a3c7`; updated 2026-12-25 (no migration; backup `silvix-before-invoice-print-20261225-125613.db`). Records from the old ERP are not imported yet; open items in §4 and §5 |
 | Not on GitHub, by owner decision | `.env`, `silvix.db` and backups, `backend/qa/reports/evidence/`, `backend/qa/dataset/`, `backend/tests/test_dataset_script.py`, uploads |
 | Branch protection | **Not on yet.** Both rule files in `.github/rulesets/` can be switched on now, by Vishnu ([DEVELOPMENT_WORKFLOW.md §8.1](DEVELOPMENT_WORKFLOW.md)). Until then the full regression is also run locally |
 | Published history | Rewritten before publication to exclude QA evidence; differs from the owner's older local `master` |
@@ -208,6 +238,7 @@ Every open, deferred or recently closed tracked item. Anything open here needs t
 |---|---|---|---|
 | ERP-DEV-016 | Dependency security: frontend findings, extended to the backend (2026-12-13) | **Done** (PR #23), except react-router (see next row) | Final (2026-12-15): axios 1.7.9 → 1.20.0; react-router-dom 6.28.0 → 6.30.6 (react-router 6.30.6, @remix-run/router 1.23.4); follow-redirects → 1.16.3; source-map-js 1.2.1 → 1.3.0 (build only, via Vite → postcss); PyJWT 2.10.1 → 2.15.0; python-multipart 0.0.19 → 0.0.31; Pillow 11.3.0 → 13.0.0; FastAPI 0.115.5 → 0.133.0 with Starlette 0.41.3 → 1.3.1 (now pinned); pytest 8.3.4 → 9.0.3 with pytest-asyncio 0.24.0 → 1.3.0 (dev). Backend audit: 0 advisories in 45 packages. Frontend: only react-router |
 | ERP-DEV-016 (react-router) | react-router 6.30.6: four advisories with no 6.x fix | **Mitigated in the app; the package stays vulnerable** | GHSA-wrjc-x8rr-h8h6 (open redirect via backslash, applies only to the post-login return path): `safeInternalPath`. GHSA-x8j4-g9rr-8j87 (polynomial route matching, browser only: a crafted link could freeze the tab that opens it): `routablePath` collapses slash runs and caps the path at 2,048 characters before the router starts. GHSA-337j-9hxr-rhxg (SSR) and GHSA-7m2v-44vx-v55w (`redirect()` in data routers): not applicable, the app is a client-only declarative `<BrowserRouter>`. **Future technical requirement: migrate to react-router 7** (major), which fixes all four |
+| ERP-DEV-098 | Business analytics and forecasting dashboard (owner 2026-12-27): Business Trends and Forecast & Suggestions tabs | **Phase 0 (specification)** in `master` (PR #84); **Phase 1 (Business Trends: sales and money)** in `master` (PR #85, `d038480`); **Phase 2** (purchases, stock, customers, silver rate) in `master` (PR #88, `1bb2bb2`) | [ANALYTICS_MODULE.md](ANALYTICS_MODULE.md); phases 1–6 each need a pull request and approval; no migration, permission or dependency planned |
 | ERP-DEV-017 | Dealer address layout warning | Open | Named by the owner; not investigated yet |
 | ERP-DEV-050 | Statutory GST item (named by the owner; its own definition was never recorded in this repository) | **Closed into ERP-DEV-080** (owner 2026-12-25) | Nothing is dropped: every item recorded for ERP-DEV-050 / 080 is placed in a phase in [GST_MODULE.md](GST_MODULE.md) §3 |
 | ERP-DEV-052 | Migration downgrade permission cleanup: downgrading `e3b9d5a7c2f4` / `d2f7b4a9c1e6` leaves the `sale:edit` and `sale:view_cost` permission rows | Open, Low | Additive cleanup in the next migration that touches permissions (deployed migrations are not rewritten), plus a migration-test assertion |
@@ -273,6 +304,7 @@ Every open, deferred or recently closed tracked item. Anything open here needs t
 | ERP-DEV-080 | ~~GST adjustments, credit / debit notes and monthly GST filing support~~: the owner decided the business rules on 2026-12-25 ([GST_MODULE.md](GST_MODULE.md)). The Phase 1A database design was approved the same day; still to approve: the detailed design of each later phase |
 | ~~ERP-DEV-089~~ | ~~**Dealer cancel credit**~~: decided 2026-12-19 (owner: Option B, a migration), done as ERP-DEV-090. Was: credit kept from a cancelled dealer sale bill is not an open item in Dealer Transactions (it cannot be selected to settle); Dealer Outstanding shows it as Unexplained. Add it as an open item? |
 | ERP-DEV-089 | **Expense Remarks**: a separate Remarks field on expenses (consolidated specification §4) needs a migration (one nullable column). Until approved, Description is used |
+| ERP-DEV-098 | **Business analytics open decisions**: release path to `master` (CLAUDE.md §4 exception), thresholds (slow-moving age, cover target, purchase lead time, margin-hide coverage, "about the same" band), best-seller level, average bill on customer bills only, 5-minute Trends cache. Recommendations: [ANALYTICS_MODULE.md](ANALYTICS_MODULE.md) §8 |
 
 ## 6. Known limitations
 

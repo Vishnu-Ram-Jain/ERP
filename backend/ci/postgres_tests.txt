@@ -5,6 +5,8 @@
 # Removing an entry needs the owner's approval, like removing a test (ci/removed_tests.txt).
 
 # Whole files
+tests/test_analytics_phase2.py
+tests/test_analytics_trends.py
 tests/test_coupons.py
 tests/test_coupons_journey.py
 tests/test_coupons_printing.py

@@ -56,6 +56,7 @@ from app.modules.itc.router import router as itc_router
 from app.modules.itc.unpaid_router import router as unpaid_router
 from app.modules.gst.router import router as gst_router
 from app.modules.dashboard.router import router as dashboard_router
+from app.modules.analytics.router import router as analytics_router
 from app.modules.taxes.router import router as taxes_router
 from app.rbac.router import router as rbac_router
 
@@ -136,3 +137,4 @@ app.include_router(gst_return_router, prefix=settings.api_prefix)
 app.include_router(itc_router, prefix=settings.api_prefix)
 app.include_router(unpaid_router, prefix=settings.api_prefix)
 app.include_router(dashboard_router, prefix=settings.api_prefix)
+app.include_router(analytics_router, prefix=settings.api_prefix)
