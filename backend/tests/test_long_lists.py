@@ -39,3 +39,25 @@ async def test_a_list_is_counted_without_reading_or_sorting_it():
     assert "ORDER BY" not in text and "tag_number" not in text and "LEFT OUTER JOIN dealers" in text
     async with AsyncSessionLocal() as s:
         assert await s.scalar(count_of(stmt)) == await s.scalar(select(func.count()).select_from(stmt.subquery()))
+
+
+async def test_a_page_sorts_only_the_keys_and_shows_the_same_rows():
+    """Whole records are read for the shown page alone; every page has the rows and the order of the whole list."""
+    from app.common.list_query import only_keys, paginate
+    from app.modules.metal_rates.models import Purity
+    from app.modules.product_types.models import ProductType
+    stmt = (select(Purity).outerjoin(ProductType, Purity.product_type_id == ProductType.id)
+            .order_by(ProductType.name.desc(), Purity.id.desc()))
+    text = str(only_keys(stmt))
+    assert text.startswith("SELECT purities.id") and "purities.label" not in text and "ORDER BY product_types.name DESC" in text
+    async with AsyncSessionLocal() as s:
+        whole = [p.id for p in (await s.execute(stmt)).scalars()]
+        assert len(whole) >= 4
+        size, seen = 3, []
+        for page in range(1, len(whole) // size + 2):
+            got = await paginate(s, stmt, page, size)
+            assert got.total == len(whole)
+            seen += [p.id for p in got.items]
+        assert seen == whole
+        beyond = await paginate(s, stmt, 9_999, size)
+        assert (beyond.items, beyond.total) == ([], len(whole))

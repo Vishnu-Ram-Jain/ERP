@@ -24,7 +24,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from decimal import Decimal
 
-from sqlalchemy import case, func, select, update
+from sqlalchemy import and_, case, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -1177,20 +1177,18 @@ async def list_sales(session: AsyncSession, params: ListParams, panel: SaleFilte
         repair_charge=s.repair_charge, purchase_value=s.purchase_value if cost else None, gst_cost=s.gst_cost if cost else None,
         markup=s.markup if cost else None) for s in sales]
     matching = stmt.with_only_columns(Sale.id).order_by(None)
+    overdue = and_(Sale.amount_due > 0, Sale.due_date < business_today())
     agg = (await session.execute(select(
         func.count(), func.coalesce(func.sum(Sale.bill_total), 0), func.coalesce(func.sum(Sale.exchange_value), 0),
         func.coalesce(func.sum(Sale.net_payable), 0), func.coalesce(func.sum(Sale.amount_paid), 0),
         func.coalesce(func.sum(Sale.amount_due), 0), func.count(Sale.markup), func.coalesce(func.sum(Sale.markup), 0),
-        func.coalesce(func.sum(Sale.credit_used), 0), func.coalesce(func.sum(Sale.order_advance), 0))
+        func.coalesce(func.sum(Sale.credit_used), 0), func.coalesce(func.sum(Sale.order_advance), 0),
+        func.count(case((overdue, Sale.id))), func.coalesce(func.sum(case((overdue, Sale.amount_due))), 0))
         .where(Sale.id.in_(matching), Sale.status == ACTIVE))).one()
-    overdue_n, overdue_amt = (await session.execute(select(
-        func.count(), func.coalesce(func.sum(Sale.amount_due), 0))
-        .where(Sale.id.in_(matching), Sale.status == ACTIVE, Sale.amount_due > 0,
-               Sale.due_date < business_today()))).one()
     summary = SaleSummary(count=agg[0], bill_total=money(agg[1]), exchange_value=money(agg[2]),
                           net_payable=money(agg[3]), amount_paid=money(agg[4]), amount_due=money(agg[5]),
                           markup=money(agg[7]) if cost and agg[6] == agg[0] else None,
-                          credit_used=money(agg[8]), order_advance=money(agg[9]), overdue_count=int(overdue_n), overdue_amount=money(overdue_amt))
+                          credit_used=money(agg[8]), order_advance=money(agg[9]), overdue_count=int(agg[10]), overdue_amount=money(agg[11]))
     return rows, result.total, summary, cost
 
 

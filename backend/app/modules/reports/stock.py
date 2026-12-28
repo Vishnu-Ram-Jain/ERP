@@ -262,7 +262,7 @@ async def _pieces(session: AsyncSession, where, today: dt.date, cost: bool, page
             .where(OldSilverItem.own_product.is_(True), OldSilverItem.status == OS_RESTOCKED, BackSale.status == SALE_ACTIVE)
             .group_by(OldSilverItem.product_id).subquery())
     back_date = back.c.day
-    rows = (await session.execute(
+    stmt = (
         select(Product, _source_expr().label("source"), Purchase.id, Purchase.receipt_no, OldSilverBatch.id,
                OldSilverBatch.batch_no, back_date.label("back"), ProductOrderItem.order_id)
         .outerjoin(PurchaseItem, Product.purchase_item_id == PurchaseItem.id)
@@ -272,8 +272,11 @@ async def _pieces(session: AsyncSession, where, today: dt.date, cost: bool, page
         .outerjoin(ProductOrderItem, Product.order_item_id == ProductOrderItem.id)
         .outerjoin(back, back.c.product_id == Product.id)
         .where(*where).order_by(*order_for(sort, _piece_sorts(back_date, cost),
-                                           [Product.inward_date.is_(None), Product.inward_date], [Product.id]))
-        .limit(page_size).offset((page - 1) * page_size))).unique().all()
+                                           [Product.inward_date.is_(None), Product.inward_date], [Product.id])))
+    # Only the keys are sorted; whole records are read for this page alone.
+    ids = list((await session.execute(stmt.with_only_columns(Product.id, maintain_column_froms=True)
+                                      .limit(page_size).offset((page - 1) * page_size))).scalars())
+    rows = (await session.execute(stmt.where(Product.id.in_(ids)))).unique().all() if ids else []
     out = []
     for p, src, pid, rno, bid, bno, back, oid in rows:
         age = (today - p.inward_date).days if p.inward_date else None

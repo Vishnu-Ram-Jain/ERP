@@ -186,21 +186,25 @@ def user_name_of(fk):
             .correlate_except(u).scalar_subquery())
 
 
-def count_of(stmt: Select) -> Select:
-    """How many rows ``stmt`` (a select of one entity) gives: only their keys are read, in no order."""
+def only_keys(stmt: Select) -> Select:
+    """``stmt`` (a select of one entity) reading only the keys of its rows: the same joins, filters and order."""
     entity = stmt.column_descriptions[0]["entity"]
     keys = [getattr(entity, inspect(entity).mapper.get_property_by_column(k).key) for k in inspect(entity).mapper.primary_key]
-    inner = stmt.order_by(None).with_only_columns(*keys, maintain_column_froms=True)
-    return select(func.count()).select_from(inner.subquery())
+    return stmt.with_only_columns(*keys, maintain_column_froms=True)
+
+
+def count_of(stmt: Select) -> Select:
+    """How many rows ``stmt`` (a select of one entity) gives: only their keys are read, in no order."""
+    return select(func.count()).select_from(only_keys(stmt).order_by(None).subquery())
 
 
 async def paginate(
     session: AsyncSession, stmt: Select, page: int, page_size: int
 ) -> PageResult:
+    """One page of ``stmt``. The database sorts the keys of all rows and then reads whole records only for this page."""
     total = (await session.execute(count_of(stmt))).scalar_one()
-    rows = (
-        (await session.execute(stmt.limit(page_size).offset((page - 1) * page_size)))
-        .scalars()
-        .all()
-    )
+    page_keys = only_keys(stmt).limit(page_size).offset((page - 1) * page_size)
+    ids = list((await session.execute(page_keys)).scalars())
+    key = next(iter(page_keys.selected_columns))
+    rows = (await session.execute(stmt.where(key.in_(ids)))).scalars().all() if ids else []
     return PageResult(items=list(rows), total=total, page=page, page_size=page_size)

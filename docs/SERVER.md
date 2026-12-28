@@ -87,9 +87,12 @@ works, update, a broken update that is undone, the emergency command, and this l
 | Yearly reports, one after another | 10 seconds |
 | 3 invoice PDFs at once (one is printed at a time: the third is ready when three in a row are) | 10 seconds |
 
-Measured on 2026-12-28 (run 52347575154, both instances busy while a copy was made; seconds, 95 of 100): bill 0.5, lists 0.6, reports 2.4, three
-PDFs 5.1; Main came back in 34 seconds without a difference. GitHub's machines differ: on a slower one, before the reports were made lighter,
-lists took 1.8 and a recovery 95 seconds.
+Measured on 2026-12-28 (both instances busy while a copy was made; seconds, 95 of 100). GitHub's machines differ from run to run:
+
+| Run | Bill | Lists | Reports | Three PDFs | Result |
+|---|---|---|---|---|---|
+| 52347575154 | 0.5 | 0.6 | 2.4 | 5.1 | passed; Main came back in 34 seconds without a difference |
+| the next one, slower machine | 0.7 | 1.04 | 4.1 | 8.8 | lists over the limit; since then a page sorts only the keys |
 
 The rehearsal also prints the slowest requests and the most expensive database requests (`pg_stat_statements`, in the database `postgres`).
 
