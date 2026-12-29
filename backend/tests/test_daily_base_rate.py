@@ -341,8 +341,9 @@ async def test_rate_save_does_not_modify_the_purity_master(client, admin_token):
         event.remove(engine.sync_engine, "before_cursor_execute", capture)
 
     assert await purities() == before
+    marker = "$1::INTEGER" if engine.dialect.name == "postgresql" else "?"       # how each database writes the id
     assert statements and all(
-        s == "UPDATE purities SET updated_at=purities.updated_at WHERE purities.id = ?" for s in statements
+        s == f"UPDATE purities SET updated_at=purities.updated_at WHERE purities.id = {marker}" for s in statements
     ), statements
 
 
