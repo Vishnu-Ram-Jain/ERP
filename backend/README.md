@@ -1,7 +1,7 @@
 # Silvix ERP — Backend
 
-FastAPI + SQLAlchemy (async) + Alembic. Runs on SQLite locally (no install) and
-PostgreSQL in production (change `DATABASE_URL`).
+FastAPI + SQLAlchemy (async) + Alembic. Runs on PostgreSQL 17, which must be installed
+first ([docs/LOCAL_DEVELOPMENT_SETUP.md](../docs/LOCAL_DEVELOPMENT_SETUP.md) §1).
 
 ## First-time setup (Windows PowerShell)
 
@@ -10,6 +10,7 @@ cd backend
 py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
 copy .env.example .env
+.\.venv\Scripts\python.exe -m tools.database setup --name silvix_main --env .env
 .\.venv\Scripts\python.exe -m alembic upgrade head
 .\.venv\Scripts\python.exe -m app.seed
 ```
@@ -32,7 +33,7 @@ copy .env.example .env
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-Tests run on a throw-away SQLite file, never on `silvix.db`. They sign in as `admin` / `admin123`. If your `.env` uses
+Tests run on throw-away PostgreSQL databases of their own (`python -m tools.database setup-tests`, once). They sign in as `admin` / `admin123`. If your `.env` uses
 another password, run them with `$env:SEED_ADMIN_PASSWORD="admin123"` set. See [docs/TESTING_AND_QA.md](../docs/TESTING_AND_QA.md).
 
 ## Common tasks

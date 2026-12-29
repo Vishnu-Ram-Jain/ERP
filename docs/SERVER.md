@@ -16,10 +16,11 @@ owner ── WireGuard ── ssh                                          └�
 - **`app`**: screens, API, WhatsApp queue and PDF printer in one image, so all have one version. One process. Read-only, no rights.
 - **`reports`**: the same image once more, in its own process with a lower share of the processor. The gateway sends it everything that only
   reads a report or the dashboard, so a long report never makes the counter wait. It has no WhatsApp queue.
-- **`db`**: PostgreSQL 16, no address outside. Three users: `erp_owner` changes tables (updates only), `erp_app` works with records and can
+- **`db`**: PostgreSQL 17.12, the same as on every computer, no address outside. Three users: `erp_owner` changes tables (updates only), `erp_app` works with records and can
   change no table or trigger, `erp_backup` copies.
 - **`gateway`**: the only open ports, 80 and 443. It alone may say who a visitor is, so nobody can pretend to be another address.
-- Memory, at most: for each instance database 1.5 GB, app 1.1 GB, reports 1 GB, backup 256 MB; gateway 192 MB. Used under load: §6.
+- Memory, at most: for each instance database 1 GB, app 1.1 GB, reports 768 MB, backup 256 MB; gateway 192 MB: about 6.5 GB for
+  both, of the 8 GB of the server (lowered 2026-12-30; before it 7.8 GB). Used under load: §6.
 
 ## 2. A new server (after its purchase is approved)
 
@@ -39,7 +40,8 @@ owner ── WireGuard ── ssh                                          └�
 |---|---|
 | `erp status`, `erp check main` | What runs; last point, last tested copy |
 | `erp update main <version>` | Stops the ERP, makes a point and a copy, notes the count and every sum of every table, upgrades, compares, starts. When anything differs or does not start it goes back by itself. 2–5 minutes |
-| `erp back main` | The version and records from before the update. **Only while nobody has worked since**; afterwards a fault is corrected with a newer version |
+| `erp back main` | The version from before the update, **with everything entered since**: the tables go back by the update's own way back, and the count and every sum of every table are compared. When the version before cannot hold a newer record it refuses, changes nothing and the ERP runs on; the fault is then corrected with a newer version |
+| `erp back main as-before` | Only when the records themselves are damaged: also the records of before the update. The database as it was stays beside it under another name, nothing is deleted |
 | `erp safe main` | Settings and secrets in one locked file, for the owner; after each change of a setting |
 | `erp reset-admin main <name>` | No Admin can log in ([LOGIN_SAFETY](LOGIN_SAFETY.md) §4) |
 
@@ -78,7 +80,8 @@ The other instance is not touched. A database of one instance does not start wit
 
 `deploy/load/rehearsal.sh` runs on a throw-away GitHub machine, limited to 2 processors, with two instances and three years of made-up records:
 what the internet sees, what the ERP's database user cannot do, first login, backup with its test, total loss and recovery of Main while Second
-works, update, a broken update that is undone, the emergency command, and this load at both instances at the same time while a copy is made:
+works, update, a broken update that is undone, **an update that is undone after more bills were made (none is lost, the next number goes on)**, the emergency
+command, the memory of every container, and this load at both instances at the same time while a copy is made:
 
 | | Limit (95 of 100) |
 |---|---|
@@ -96,7 +99,10 @@ Measured on 2026-12-28 (both instances busy while a copy was made; seconds, 95 o
 | 52355323964, first time | 0.8 | 0.6 | 2.6 | 7.4 | passed |
 | 52355323964, repeated | 0.7 | 1.0 | 9.0 | 11.4 | three PDFs over the limit; since then the Stock report takes half the time |
 
-The results after that are in pull request 95.
+The results after that are in pull request 95. The memory is looked at every two seconds during the load: what a program itself holds
+must stay under 85 % of its limit, and none may have been stopped or started again for want of memory.
+
+**The CI gate waits for this rehearsal** when something a server is made of changes, and for every release ([DEVELOPMENT_WORKFLOW.md §8](DEVELOPMENT_WORKFLOW.md)).
 
 The rehearsal also prints the slowest requests and the most expensive database requests (`pg_stat_statements`, in the database `postgres`).
 

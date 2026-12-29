@@ -108,7 +108,7 @@ secrets; publishing anything under `backend/qa/reports/evidence/` or `backend/qa
 ## 6. Security rules
 
 - Never commit `.env`, credentials, secrets, tokens or private keys.
-- Never commit `silvix.db` or database backups.
+- Never commit a database file or a backup.
 - Never commit customer/dealer/business data.
 - Never upload local QA evidence unless explicitly approved.
 - Never reset the owner's existing development database without explicit approval.
@@ -121,7 +121,7 @@ secrets; publishing anything under `backend/qa/reports/evidence/` or `backend/qa
 
 ## 7. Two developers
 
-- Each developer has their own clone, `.env`, `SECRET_KEY`, admin password and `backend/silvix.db`. Nothing is shared except
+- Each developer has their own clone, `.env`, `SECRET_KEY`, admin password and database. Nothing is shared except
   the repository.
 - Coordinate before touching the same area. Purchase calculation files (`purchases/service.py`, `lifecycle.py`,
   `pricing.py`, `purchaseRules.ts`, `PurchaseFormPage.tsx`) and migrations conflict easily.
@@ -142,20 +142,20 @@ included) and on every push to the integration branch. A pull request is tested 
 | Job | What it does |
 |---|---|
 | Scope and documents | Documents only, or code? No private file (database, `.env`, backup, upload) tracked; links between documents work; a PR into `master` comes from the integration branch |
-| Migrations and test list | One Alembic head; upgrade and `alembic check` on empty SQLite and PostgreSQL databases; every migration from Savings Scheme on, down and up; the list of every test the gate expects |
-| Backend group 1–4 | The whole backend suite, divided by measured duration; each group has its own SQLite database |
-| PostgreSQL group 1–3 | The tests of `backend/ci/postgres_tests.txt`; each group has its own PostgreSQL 16 server |
+| Migrations and test list | One Alembic head; upgrade and `alembic check` on an empty database; every migration from Savings Scheme on, down and up; the list of every test the gate expects |
+| Backend group 1–8 | The whole backend suite, divided by measured duration; each group has its own PostgreSQL 17.12 server |
 | Frontend tests and build | `npm test` (every `*.test.ts(x)` is found automatically), type-check and build |
+| Server rehearsal | `server.yml`: the whole life of a server with two ERPs ([SERVER.md §6](SERVER.md)). Only when a file changed that a server or its database is made of (`backend/ci/scope.py`), and for **every release** |
 | **CI gate** | **The one required check** (`backend/ci/gate.py`) |
 
 **The gate fails closed.** It passes only when every job succeeded, every report is there, complete and made for this
-commit, and every test on the expected list ran exactly once and passed. It fails on a failed, cancelled or skipped job,
+commit, and every test on the expected list ran exactly once and passed. Where the server rehearsal is needed, it must have succeeded and
+handed in a report, for this commit, of every step of its script; a missing answer whether it is needed is a failure. It fails on a failed, cancelled or skipped job,
 a missing or incomplete report, a test that is absent, run twice, deselected, or skipped without being in
 `backend/ci/expected_skips.json`, and on a test removed or renamed without an entry in `backend/ci/removed_tests.txt`
 (owner approval). Its summary page lists the problems, the counts and the slowest tests.
 
-- **A new test file needs no registration.** It is found and given to a group. Exception: a test that sends requests at
-  the same time must also be added to `postgres_tests.txt`.
+- **A new test file needs no registration.** It is found and given to a group.
 - **Documents only** (`docs/**.md`, `requirements/**.md`, `CLAUDE.md` and the README files, and nothing else): only the
   first job and the gate run. Anything else, or any doubt, is code.
 - **Retries** apply to downloading packages and the browser only, never to tests.
@@ -199,15 +199,15 @@ the full CI runs on the result.
 On 2026-12-12 the owner's running backend (`uvicorn --reload` in the main checkout) reloaded uncommitted model changes
 while the shop database was still on the previous schema. A branch alone does not isolate a running application.
 
-- Never let development changes reload into an application connected to the shop database (`backend/silvix.db`).
+- Never let development changes reload into an application connected to a database with records to keep.
 - While the owner's application must keep running, develop schema or financial-rule changes in an **isolated working
   directory**: one feature worktree per coherent feature (e.g. `.worktrees/<feature>`), reused for all of that feature's
   requirements, never one per requirement. Small changes that cannot affect the running application may stay in the main
   checkout.
 - If isolation is not needed and the running application has to be stopped instead, ask the owner before stopping it.
-- Development and QA servers use **scratch databases** only (`DATABASE_URL=sqlite+aiosqlite:///<scratch path>`), on
-  their own ports (`.claude/launch.json`: `silvix-api-qa` on 8001 with `backend/qa-scratch.db`, `silvix-frontend-qa` on 5174). Before starting one, check the
-  database path and that the ports are free; never start one without `DATABASE_URL` pointing at a scratch file.
+- Development and QA servers use **scratch databases** only (`DATABASE_URL` with the name of a scratch database), on
+  their own ports (`.claude/launch.json`: `silvix-api-qa` on 8001 with `silvix_qa_scratch`, `silvix-frontend-qa` on 5174). Before starting one, check the
+  database name and that the ports are free; never start one without `DATABASE_URL` naming a scratch database.
 - Application code and the database revision move together at release: stop the application, back up, migrate, update
   the checkout, restart, smoke test.
 
@@ -240,14 +240,14 @@ production* (the shop computer runs it). Every step marked ✋ needs the owner's
    ```
 
    `ready`: clean checkout, one migration head, whether a migration is needed. `backup`: a new write-protected copy in
-   `backend/backups/`, compared table by table with the live file and restored into a scratch file to prove that it works.
+   `backend/backups/` (database, uploaded files, settings), restored into a scratch database and compared table by table to prove that it works.
    Then `git merge --ff-only <released commit>`, and `pip` / `npm` installs only if the plan names them.
 6. ✋ **Migrate**, only if the plan names a migration, after a rehearsal on a scratch copy
    ([DATABASE_AND_MIGRATIONS.md](DATABASE_AND_MIGRATIONS.md)): `alembic upgrade head`.
 7. **Check**, before anyone uses the application; restart it (§9) between the two commands:
 
    ```bash
-   .venv/bin/python -m tools.release_check reconcile --backup backups/<file>.db
+   .venv/bin/python -m tools.release_check reconcile --backup backups/<file>.dump
    .venv/bin/python -m tools.release_check smoke --web http://127.0.0.1:5173
    ```
 

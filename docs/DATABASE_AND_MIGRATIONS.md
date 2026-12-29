@@ -7,15 +7,13 @@ Verified 2026-12-05 against the code and a fresh `alembic upgrade head` (33 tabl
 | Item | Value |
 |---|---|
 | ORM | SQLAlchemy 2.0, async (`backend/app/core/database.py`) |
-| Local database | SQLite through `aiosqlite`. `DATABASE_URL=sqlite+aiosqlite:///./silvix.db`, so the file is `backend/silvix.db`, relative to the `backend/` folder you start from |
-| PostgreSQL | Supported by the code (`asyncpg`, e.g. `postgresql+asyncpg://user:pass@host:5432/silvix`). Not deployed. Used only by the opt-in tests |
+| Database | **PostgreSQL 17** everywhere (`asyncpg`, `DATABASE_URL=postgresql+asyncpg://user:password@host:5432/name`): development, tests, GitHub and servers. One version, 17.12, and one set of settings for a new database: `backend/app/core/postgres.py`. SQLite is not supported since 2026-12-30 (§9) |
 | Configuration | `DATABASE_URL` in `backend/.env` (git-ignored; template `backend/.env.example`). An environment variable overrides `.env` |
-| Foreign keys on SQLite | Enforced: `PRAGMA foreign_keys=ON` on every connection |
-| Naming convention | `Base.metadata` names every index and constraint (`ix_…`, `uq_…`, `fk_…`, `pk_…`) so SQLite batch migrations can alter them |
-| Precision | Money `NUMERIC(14,2)`; weights `NUMERIC(12,3)`; percentages `NUMERIC(8,3)` (purchases) / `NUMERIC(6,3)` (purity, tax rate). SQLite does not round `NUMERIC`, so the application rounds every value before storing it |
+| Naming convention | `Base.metadata` names every index and constraint (`ix_…`, `uq_…`, `fk_…`, `pk_…`) so a migration can name them |
+| Precision | Money `NUMERIC(14,2)`; weights `NUMERIC(12,3)`; percentages `NUMERIC(8,3)` (purchases) / `NUMERIC(6,3)` (purity, tax rate). The application rounds every value before storing it, so the database never has to |
 | Timestamps | `UTCDateTime` (`app/common/types.py`): stored UTC, read back timezone-aware |
 
-`backend/silvix.db`, `*.db`, `backups/`, `backend/storage/` and `.env` are git-ignored. **Each developer has their own
+`*.db`, `backups/`, `backend/storage/` and `.env` are git-ignored. **Each developer has their own
 database.** No database file, backup or business record is ever committed.
 
 ## 2. Common columns (mixins, `app/common/models.py`)
@@ -197,7 +195,7 @@ separate tables and columns), so Alembic may run `a4c8e2f6b9d1` and `d2f7b4a9c1e
 | 61 | `e2b7f4c9a1d6` | **Login safety** (ERP-DEV-099, owner 2026-12-28; follows `a3c9e5d1b7f4`). New tables `login_sessions`, `user_second_step`, `login_attempts`; `users.must_change_password` (No for everybody present). No password, user or permission changes; everybody logs in once again. **Downgrade refused** while anybody has a confirmed second step |
 
 Every model module must be imported in `backend/alembic/env.py`, or autogenerate will not see it (the ledger was added there).
-`env.py` uses `render_as_batch=True` (needed for SQLite ALTERs) and `compare_type=True`, and reads the URL from the app settings.
+`env.py` uses `compare_type=True` and reads the URL from the app settings.
 
 ## 6. Historical compatibility strategy
 
@@ -217,10 +215,10 @@ Every model module must be imported in `backend/alembic/env.py`, or autogenerate
 
 | Situation | What to do |
 |---|---|
-| New developer | Create **your own** database: `alembic upgrade head`, then `python -m app.seed` ([LOCAL_DEVELOPMENT_SETUP.md](LOCAL_DEVELOPMENT_SETUP.md)). The seed creates the system's own lists only (HSN codes, GST rates, taxes, general lookups, expense categories): no product master data, dealers, purchases, inventory or daily rates |
-| Owner's database | `backend/silvix.db` on the owner's machine holds dummy development data (including historical purchases). It is never shared, reset or modified without the owner's explicit approval |
-| Testing a change by hand | Copy your database to a scratch file and point `DATABASE_URL` at the copy (see [TESTING_AND_QA.md](TESTING_AND_QA.md)) |
-| Automated tests | Always a throw-away SQLite file in the temp folder (`backend/tests/conftest.py` refuses to run against `backend/silvix.db`) |
+| New developer | Create **your own** database: `python -m tools.database setup`, `alembic upgrade head`, then `python -m app.seed` ([LOCAL_DEVELOPMENT_SETUP.md](LOCAL_DEVELOPMENT_SETUP.md)). The seed creates the system's own lists only (HSN codes, GST rates, taxes, general lookups, expense categories): no product master data, dealers, purchases, inventory or daily rates |
+| Owner's databases | They hold dummy development data (including historical purchases). They are never shared, reset or modified without the owner's explicit approval |
+| Testing a change by hand | `python -m tools.release_check backup --label x`, then `restore --backup … --into <scratch name>`, and point `DATABASE_URL` at the copy (see [TESTING_AND_QA.md](TESTING_AND_QA.md)) |
+| Automated tests | Always throw-away databases of their own ([TESTING_AND_QA.md §4](TESTING_AND_QA.md)); the address of an ERP is refused |
 
 A fresh clone cannot reproduce the owner's historical purchases. Those exist only in the owner's local database.
 
@@ -229,13 +227,13 @@ A fresh clone cannot reproduce the owner's historical purchases. Those exist onl
 1. Get approval for the schema change first (it is an application change).
 2. Change the model and import it in `alembic/env.py` if it is a new module. Then generate:
    `.\.venv\Scripts\python.exe -m alembic revision --autogenerate -m "short description"`.
-3. **Read and edit the generated file.** It must be additive and reversible, with an explicit `downgrade()`, batch mode for
-   SQLite, and no data deletion. If data must be transformed, use the same Python rules as the application, and abort with a
+3. **Read and edit the generated file.** It must be additive and reversible, with an explicit `downgrade()` that refuses to
+   lose a record, and no data deletion. PostgreSQL makes the whole migration or nothing. If data must be transformed, use the same Python rules as the application, and abort with a
    clear message instead of guessing.
-4. Test on scratch files only:
-   - empty file: `alembic upgrade head`, then `alembic check` ("No new upgrade operations detected");
+4. Test on scratch databases only:
+   - empty database: `alembic upgrade head`, then `alembic check` ("No new upgrade operations detected");
    - round trip: `alembic downgrade -1`, then `alembic upgrade head`;
-   - a **copy** of a populated database: `upgrade head`, then `PRAGMA integrity_check` and `PRAGMA foreign_key_check`.
+   - a **copy** of a populated database: `upgrade head`, then `python -m qa.db_audit`.
 5. `alembic heads` must show exactly one head.
 6. Run the full backend suite (it builds the schema from the models, so model and migration must agree; `alembic check`
    proves they do).
@@ -243,14 +241,44 @@ A fresh clone cannot reproduce the owner's historical purchases. Those exist onl
    totals, ledger sums per dealer, payments, every copied reference), `downgrade`, compare with the snapshot, `upgrade`
    again and compare (deterministic). The 2026-12-09 migrations were reconciled this way (34 checks, all passed); see
    [TESTING_AND_QA.md](TESTING_AND_QA.md).
-8. Before applying to a real database: stop the backend, back up the file with SQLite's backup API (or copy it while the
-   backend is stopped), verify the copy, then upgrade. Rollback = restore the backup (or `alembic downgrade <rev>` when the
-   downgrade is known to be lossless).
+8. Before applying to a real database: stop the backend, `python -m tools.release_check backup --label <title>` (it proves the copy by restoring
+   it), then upgrade and `reconcile`. Way back: `alembic downgrade <rev>` when the downgrade keeps everything, else the restored backup in a
+   new database.
 
-To point any Alembic command at a scratch file without touching `.env`:
+To point any Alembic command at a scratch database without touching `.env`:
 
 ```powershell
-$env:DATABASE_URL = "sqlite+aiosqlite:///C:/path/to/scratch.db"
+$env:DATABASE_URL = "postgresql+asyncpg://user@localhost:5432/scratch"
 .\.venv\Scripts\python.exe -m alembic upgrade head
 Remove-Item Env:DATABASE_URL
 ```
+
+## 9. Moving an ERP from SQLite to PostgreSQL (temporary)
+
+Owner, 2026-12-30. `backend/tools/sqlite_move.py` and its tests are an **emergency facility, not a part of the ERP**; the ERP does not use them.
+They are deleted when the owner no longer wants a way back. The last version that knows SQLite is the Git tag
+**`release-2026-12-30-last-sqlite`** (`master` `8ae2e1b`).
+
+**There** (each ERP on its own; ✋ each needs the owner's approval; from `backend/`, with the ERP stopped):
+
+1. A copy of the settings, the uploaded files and the SQLite file into `backend/backups/`; the SQLite file stays where it is, write-protected.
+2. The old version's database must be at revision `e2b7f4c9a1d6`; the tool refuses another one.
+3. `python -m tools.database setup --name <name> --env .env --only-user`, then
+   `python -m tools.sqlite_move to-postgres --sqlite silvix.db --server <administrator's address> --into <name> --owner <name>`.
+   It holds the file so that nobody can write, makes the tables with the ERP's own migrations, copies every record with its id, sets
+   the next numbers, and **compares every value of every record both ways**, then record counts, control totals, links and next numbers. One
+   difference: the new database is removed and nothing has changed.
+4. Start the ERP and look at the screens. The uploaded files are not touched: they are not in the database.
+
+Kept exactly: ids, document and Tag Numbers, next numbers, branches, users with their passwords and rights, settings, GST, history, times, and
+every figure to its last decimal. One visible difference: in grouped tables "Not set" now stands last instead of first, as in every other list.
+
+**Back, in an emergency, with everything entered since** (✋): stop the ERP;
+`python -m tools.sqlite_move to-sqlite --database <address> --original <the protected file> --out <new file>.db`. The protected file is not
+changed. The new file has every record of PostgreSQL, compared again value by value; it is opened with the version of the tag above, which
+goes on with the next numbers. A database whose tables are newer than `e2b7f4c9a1d6` first needs `alembic downgrade e2b7f4c9a1d6`, which refuses
+when it would lose a record. **So the way back ends with the first update that the old version cannot hold.** After that the ways back are the backups
+and `alembic downgrade` on PostgreSQL ([SERVER.md §3](SERVER.md)).
+
+Rehearsed with copies of both ERPs on 2026-12-30: every record the same, both ways; purchases, tagging, bills, a cancellation, an order with
+its advance and an expense entered after the move were in the file that came back, and the old version made the next bill with the next number.

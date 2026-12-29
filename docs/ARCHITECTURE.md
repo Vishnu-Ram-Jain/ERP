@@ -9,8 +9,7 @@ The architecture as it is **in the code today** (verified 2026-12-05 against `fe
 
 ## 1. Overview: a modular monolith
 
-One FastAPI application and one React single-page application. They share one database (SQLite locally; the code is written
-so it can also run on PostgreSQL). The domain modules are separate Python packages and frontend feature folders that share the
+One FastAPI application and one React single-page application. They share one PostgreSQL 17 database. The domain modules are separate Python packages and frontend feature folders that share the
 same foundations.
 
 ```mermaid
@@ -26,7 +25,7 @@ flowchart TB
       COMMON["common: money · locking · list_query · references · types"]
       AUTH["auth · rbac · audit"]
     end
-    ORM --> DB[("SQLite backend/silvix.db<br/>(PostgreSQL-capable)")]
+    ORM --> DB[("PostgreSQL 17")]
     SVC --> FILES[("Private storage backend/storage/<br/>served only via authed endpoints")]
 ```
 
@@ -38,7 +37,7 @@ flowchart TB
 |---|---|
 | `app/main.py` | Creates the app. Adds CORS and the upload size limit, registers the error handlers and includes every router under `/api` |
 | `app/core/config.py` | `Settings` (pydantic-settings) read from the environment and `backend/.env`: `DATABASE_URL`, `SECRET_KEY`, token lifetimes, CORS, storage, seed admin |
-| `app/core/database.py` | Async engine, `AsyncSessionLocal`, `Base` with a constraint **naming convention** (so SQLite migrations can alter constraints), `PRAGMA foreign_keys=ON` on SQLite |
+| `app/core/database.py` | Async engine, `AsyncSessionLocal`, `Base` with a constraint **naming convention** (so migrations can name them); refuses any other database than PostgreSQL |
 | `app/core/security.py` | Argon2 password hashing; JWT access tokens (`type=access`, naming the instance and the login) and the ticket between password and code |
 | `app/core/exceptions.py` | `AppError` subclasses and handlers (see §5) |
 | `app/core/uploads.py` | Upload validation (checks the real bytes, re-encodes images, structural PDF check) and private storage |
@@ -121,25 +120,24 @@ sequenceDiagram
 
 - One request is one transaction. Services call `session.commit()` once, at the end. Any exception rolls the whole operation
   back, so a refusal never leaves partial data.
-- `common/locking.lock_row(session, Model, id)` runs a no-op `UPDATE` as the first statement. That takes a real write lock on
-  **both** SQLite (database write lock) and PostgreSQL (row lock); `SELECT … FOR UPDATE` alone does nothing on SQLite.
+- `common/locking.lock_row(session, Model, id)` runs a no-op `UPDATE` as the first statement. That takes a real
+  row lock for the rest of the transaction.
 - Lock order for purchases: **purchase → branch → dealer** (in full: purchase → sale bill → product order → scheme chit → scheme disbursement → stock transfer → cash transfer → branch, lowest id first → dealer or customer → metal stock, lowest id first; the Tag Number counter, then GST month, credit record and number series last). Tagging, voiding, amendment and cancellation of one purchase all
   serialise on the purchase lock.
-- A lock wait that times out (SQLite "database is locked"; PostgreSQL 55P03/40P01/40001) returns **503 `database_busy`**
+- A lock wait that times out (55P03, 40P01, 40001) returns **503 `database_busy`**
   ("Nothing was saved. Please try again"), with `Retry-After: 2`.
 - Concurrency tests: `test_purchase_concurrency.py`, `test_inventory_void_concurrency.py`, plus concurrent-request cases in
-  `test_duplicate_invoice.py` and `test_gm_weight_limit.py`. PostgreSQL-only variants run only when `TEST_POSTGRES_URL` is set.
+  `test_duplicate_invoice.py` and `test_gm_weight_limit.py`.
 - Tag Print Configuration (`tag_print`) takes no lock: each save inserts a new row `base_version + 1` into
   `tag_print_config_versions` (unique `version`, check `base_version = version - 1`). Two saves from the same base: one wins,
   the other gets 409 `config_version_conflict` (stale base, or the unique version on a race). Rows are append-only:
-  triggers refuse UPDATE/DELETE (SQLite) and UPDATE/DELETE/TRUNCATE (PostgreSQL). Tests: `test_tag_print_config.py`,
+  triggers refuse UPDATE, DELETE and TRUNCATE. Tests: `test_tag_print_config.py`,
   `test_tag_print_config_migration.py`.
 - Tag print requests (`tag_print/printing.py`, P4) lock **purchases (ascending id) → items (ascending id)** with `lock_row`
   on `updated_at` (no value changes), then re-check the retry key, the configuration version, each item's stock status,
   the print/reprint classification and the permissions **under those locks**, and insert `tag_print_requests` +
   `tag_print_log` in the same transaction. Every stock-status change is an UPDATE of the item's row and sales, voids,
-  cancellations and tagging lock the purchase first, so none can commit between the print's check and its commit
-  (PostgreSQL: row locks; SQLite: the database write lock). Unique `request_key` and the partial unique index
+  cancellations and tagging lock the purchase first, so none can commit between the print's check and its commit (row locks). Unique `request_key` and the partial unique index
   `uq_tag_print_log_first_print` (one `print` per item) are the final guards; a unique violation rolls back and the
   request is evaluated again. A refusal writes nothing and leaves the key unused. Tests: `test_tag_print_requests.py`
   (gated races against sale, void, purchase cancellation and other prints), `test_tag_print_requests_migration.py`.
@@ -234,23 +232,13 @@ Invoice Already Generated. Try Another") and `tag_weight_exceeded`.
 
 ## 7. Known architectural limitations
 
-- SQLite locks the whole database for writes. Row-level behaviour is verified by the PostgreSQL tests in CI
-  ([TESTING_AND_QA.md §4](TESTING_AND_QA.md)).
 - `Idempotent-Replayed` is not in CORS `expose_headers`. This matters only if the frontend is ever served from another
   origin.
-- There is no CI pipeline and no Docker/deployment configuration in the repository.
 - Tagging-recovery state lives in the browser's `sessionStorage`. Unresolved operations end when the tab is closed.
-- The Tag Print Configuration's append-only triggers are tested live on SQLite only. On PostgreSQL they are verified
-  statically (the rendered migration SQL); the PostgreSQL-only TRUNCATE test runs only when `TEST_POSTGRES_URL` is set.
-  Triggers do not stop a database owner who deliberately disables them or drops the table.
-- Tag print locking (P4) is tested live on SQLite only (whole-database write lock). The PostgreSQL row-lock behaviour
-  follows from the same lock order and is covered by the same gated tests when `TEST_POSTGRES_URL` is set; it has not
-  been run against a live PostgreSQL server. Items with no purchase (Non-Tag Entry) are locked by item only, so a
-  multi-item print and a multi-item sale sharing two such items in opposite order can deadlock on PostgreSQL: PostgreSQL
-  aborts one with 503 `database_busy` and a retry with the same key is safe. Any database error other than a unique
-  violation rolls the whole request back before it is reported, so nothing is kept and the key stays unused; this is
-  tested offline (the real asyncpg error translation) and by injecting that PostgreSQL error into a real request on
-  SQLite, plus a live SQLite lock timeout, not against a live PostgreSQL server.
+- Append-only triggers do not stop a database owner who deliberately disables them or drops the table. On a server the ERP's own database user
+  can do neither ([SERVER.md](SERVER.md)).
+- Tag prints of items with no purchase (Non-Tag Entry) are locked by item only, so a multi-item print and a multi-item sale sharing two such
+  items in opposite order can deadlock: PostgreSQL aborts one with 503 `database_busy`, nothing is kept, and a retry with the same key is safe.
 - The tag-print gate (`tag_print_not_configured`) checks only that label width, height and flag split are saved; it
   cannot tell whether they are the shop's confirmed P0 measurements (any values inside the provisional limits pass).
   A server-side physical-layout confirmation must be designed and approved separately before real printing is enabled

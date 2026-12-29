@@ -38,7 +38,7 @@ WhatsApp**. Dealer bills and cancelled bills are never sent. No unofficial Whats
 | `whatsapp_render_tickets` | One-time 60-second passes for the server's headless browser (only a SHA-256 is stored) |
 | `whatsapp_status_events` | Statuses from Meta's webhook, one per (Meta message id, status) |
 
-Triggers (SQLite and PostgreSQL; the migration carries a frozen copy that a test compares with the models) refuse
+Triggers (the migration carries a frozen copy that a test compares with the models) refuse
 deleting history rows and changing what was saved. Downgrade is refused once any number, PDF, attempt or status
 exists; otherwise it drops the tables and the four permissions with their grants.
 
@@ -163,7 +163,7 @@ from Meta. It sends no message. **Check PDF printer** (§10d) checks the PDF sid
 - **The message**: the approved template, the PDF as its Document header ("Invoice <bill no>.pdf" or "… (revised).pdf"),
   and four values: customer name, shop name (the bill's seller snapshot, as printed; else the print settings company
   name), bill number, bill date DD-MM-YYYY. No amounts.
-- The worker polls every 10 s and writes only when there is work (SQLite locks). Housekeeping daily: expired PDF
+- The worker polls every 10 s and writes only when there is work. Housekeeping daily: expired PDF
   files, render tickets older than a day.
 
 ## 10b. Delivery status (phase 4b; built, switched off)
