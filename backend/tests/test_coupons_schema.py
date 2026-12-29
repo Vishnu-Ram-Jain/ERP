@@ -1,5 +1,5 @@
 """Coupon Code tables (ERP-DEV-094): what the DATABASE refuses on its own, whatever the program does.
-Runs on SQLite and, in CI, on PostgreSQL. Everything is rolled back."""
+Everything is rolled back."""
 import datetime as dt
 import uuid
 from decimal import Decimal as D

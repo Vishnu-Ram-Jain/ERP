@@ -23,6 +23,7 @@ from app.modules.whatsapp.models import (
 )
 from tests.test_whatsapp_render import FAKE_PDF, _post
 from tests.test_whatsapp_settings import _h, _user
+from tests import _clock
 
 pytestmark = pytest.mark.asyncio
 
@@ -153,7 +154,7 @@ async def test_check_tickets_are_one_use_short_lived_and_local_only(client, monk
     assert not preflight.consume("t-" + uuid.uuid4().hex)
     late = preflight.issue()
     with monkeypatch.context() as m:
-        m.setattr(render, "now", lambda: dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=61))
+        m.setattr(render, "now", lambda: _clock.now() + dt.timedelta(seconds=61))
         assert not preflight.consume(late)
     remote = AsyncClient(transport=ASGITransport(app=app, client=("10.1.2.3", 5000)), base_url="http://test")
     far = preflight.issue()

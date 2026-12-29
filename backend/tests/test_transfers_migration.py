@@ -1,17 +1,15 @@
 """Migration a3c9e5d1b7f4 (transfers and cash, owner approval 2026-12-28): new empty tables, every piece keeps the branch that
 tagged it, nothing else changes, it goes back to exactly what was there, and it refuses, before anything changes, what the version
-before cannot keep. SQLite here; test_gst_migration_postgres.py runs the same steps on PostgreSQL."""
-import sqlite3
+before cannot keep. test_gst_migration_postgres.py runs the same steps from an empty database."""
 
 import pytest
 
-from tests.migration_db import alembic_run, database_at, insert, migration
+from tests.migration_db import alembic_run, connect, database_at, insert, IntegrityError, migration, objects, problems
 from tests.test_branches_migration import fill_records as fill_older
 from tests.test_instance_migration import tools
 
 OLDER, BEFORE, THIS = "c1a7e4f9b2d6", "d7f3b1a9c5e8", "a3c9e5d1b7f4"
 M = migration(THIS)
-CHANGED = tuple(M.CHECKS)
 
 
 def fill_records(add) -> None:
@@ -63,10 +61,10 @@ def the_downgrade_refuses(run, step, same, sql, text) -> None:
     assert same()
 
 
-@pytest.fixture(scope="module")
-def filled(tmp_path_factory):
-    db = database_at(OLDER, tmp_path_factory.mktemp("filled") / "shop.db")
-    con = sqlite3.connect(db)
+@pytest.fixture
+def shop():
+    db = database_at(OLDER)
+    con = connect(db)
     fill_records(lambda table, **values: insert(con, table, **values))
     con.commit()
     con.close()
@@ -75,17 +73,8 @@ def filled(tmp_path_factory):
     return db
 
 
-@pytest.fixture
-def shop(filled, tmp_path):
-    a, b = sqlite3.connect(filled), sqlite3.connect(tmp_path / "shop.db")
-    a.backup(b)
-    a.close()
-    b.close()
-    return tmp_path / "shop.db"
-
-
 def test_pieces_keep_their_branch_and_everything_goes_back(shop):
-    pieces_keep_their_branch(*tools(shop), sqlite3.IntegrityError)
+    pieces_keep_their_branch(*tools(shop), IntegrityError)
 
 
 @pytest.mark.parametrize(("sql", "text"), IN_USE, ids=[t for _, t in IN_USE])
@@ -94,28 +83,33 @@ def test_what_the_version_before_cannot_keep_refuses_the_downgrade(shop, sql, te
 
 
 def test_every_protection_of_before_is_still_there(shop):
-    run, step, _ = tools(shop)
-    triggers = "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' ORDER BY name"
-    indexes = "SELECT name, sql FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL ORDER BY name"
-    before, listed = dict(run(triggers)), dict(run(indexes))
-    assert step("upgrade", THIS) == ""
-    after = dict(run(triggers))
-    assert before.items() <= after.items() and listed.items() <= dict(run(indexes)).items()
-    assert {n for n in set(after) - set(before)} == {
-        *(f"{t}_{name}" for t, name, _, _ in M.REFUSED_UPDATES), *(f"{t}_no_delete" for t in M.NO_DELETE)}
-    con = sqlite3.connect(shop)
-    with pytest.raises(sqlite3.IntegrityError, match="tagged_branch_given"):              # a purchased piece names its branch
+    def found() -> tuple[dict, dict]:
+        con = connect(shop)
+        try:
+            assert problems(con) == []
+            return objects(con, kinds=("trigger",)), objects(con, kinds=("index",))
+        finally:
+            con.close()
+    before, listed = found()
+    assert tools(shop)[1]("upgrade", THIS) == ""
+    after, lists = found()
+    assert before.items() <= after.items() and listed.items() <= lists.items()
+    assert set(after) - set(before) == {
+        *(f"{t}_{name}" for t, name, _, _ in M.REFUSED_UPDATES), *(f"{t}_{s}" for t in M.NO_DELETE for s in ("no_delete", "no_truncate"))}
+    con = connect(shop)
+    with pytest.raises(IntegrityError, match="tagged_branch_given"):              # a purchased piece names its branch
         insert(con, "products", tag_number="X", status="in_stock", branch_id=1, purchase_item_id=1)
     con.close()
-    assert run("PRAGMA foreign_key_check") == [] and run("PRAGMA integrity_check") == [("ok",)]
 
 
-@pytest.mark.parametrize("table", [CHANGED[-1], "gst_cost_entries"])
-def test_a_stop_half_way_leaves_nothing_behind(shop, table):
+@pytest.mark.parametrize("name", ["ix_products_tagged_branch_id", "ix_gst_cost_entries_transfer_event_id"])
+def test_a_stop_half_way_leaves_nothing_behind(shop, name):
+    """Two of the last steps find something in their way: every change before them is taken back."""
     run, step, same = tools(shop)
-    run(f"CREATE TABLE _new_{table} (x INTEGER)")
+    run(f"CREATE INDEX {name} ON branches (id)")
     same()
-    assert "already exists" in step("upgrade", THIS)
+    error = step("upgrade", THIS)
+    assert f'"{name}" already exists' in error, error[-1500:]
     assert same()
 
 
@@ -129,8 +123,8 @@ def test_the_words_of_the_lists_are_the_models():
             assert now in rules.values(), (table, name)
 
 
-def test_a_new_database_is_the_same_as_the_models(tmp_path):
-    db = database_at(BEFORE, tmp_path / "new.db")
+def test_a_new_database_is_the_same_as_the_models():
+    db = database_at(BEFORE)
     assert tools(db)[1]("upgrade", "head") == ""
     r = alembic_run(db, "check")
     assert r.returncode == 0, r.stdout[-1500:]

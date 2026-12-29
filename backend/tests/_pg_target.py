@@ -1,6 +1,7 @@
-"""Safety gate for the OPTIONAL PostgreSQL test run (TEST_POSTGRES_URL).
+"""Safety gate for the database of the tests (TEST_POSTGRES_URL).
 
-!!! The PostgreSQL test run DESTROYS every table in its target database. !!!
+Every run makes a database of its own beside the one named there (``<name>_run_<random>``), works only in that one and drops it
+at the end. Two runs at the same time therefore never share a database, and no existing database is ever wiped.
 
 A test target is accepted only if ALL of these hold. The first group is checked from
 the URL and environment alone, before the app is imported or any connection exists:
@@ -24,14 +25,18 @@ Then, on the live connection and BEFORE anything is dropped:
    the marker table this suite writes after its first setup. A database holding
    tables without the marker was not created by this suite and is never wiped.
 
-Any failure raises before the destructive step; there is no fallback to SQLite or to
-any other database.
+Any failure raises before the destructive step; there is no fallback to any other database.
+
+The values come from the environment or, on a developer's computer, from ``backend/tests.env`` (written by
+``python -m tools.database setup-tests``, never in Git).
 """
 from __future__ import annotations
 
 import os
 import re
-from dataclasses import dataclass
+import secrets
+import time
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from sqlalchemy.engine import URL, make_url
@@ -60,6 +65,13 @@ class PgTarget:
 
     def describe(self) -> str:  # never includes the password
         return f"{self.host}:{self.port}/{self.database}"
+
+
+def environment(file: Path = _BACKEND_DIR / "tests.env") -> dict[str, str]:
+    """The environment, and what the setup wrote for the tests of this computer."""
+    lines = file.read_text(encoding="utf-8").splitlines() if file.is_file() else []
+    saved = dict(line.split("=", 1) for line in lines if line.startswith("TEST_POSTGRES_") and "=" in line)
+    return {**saved, **os.environ}
 
 
 def _refuse(reason: str) -> UnsafeTestDatabase:
@@ -152,6 +164,41 @@ def check_existing_tables(tables: set[str], current_database: str, target: PgTar
         )
 
 
+def own_database(target: PgTarget) -> PgTarget:
+    """The new database of this run, beside the validated one."""
+    name = f"{target.database}_run_{int(time.time()):x}_{secrets.token_hex(3)}"
+    return replace(target, url=make_url(target.url).set(database=name).render_as_string(hide_password=False), database=name)
+
+
+async def create_own(base: PgTarget, own: PgTarget) -> None:
+    """CREATE DATABASE fails when the name exists: nothing that is already there can be used or wiped."""
+    from app.core.postgres import NEW_DATABASE              # a module without any setting: safe before the app is configured
+
+    con = await _connect(base)
+    try:
+        for (old,) in await con.fetch("SELECT datname FROM pg_database WHERE datname ~ $1", f"^{base.database}_run_[0-9a-f]+_[0-9a-f]+"):
+            made = int(old[len(base.database) + 5:].split("_")[0], 16)
+            if time.time() - made > 24 * 3600:                              # left by a run that was stopped
+                await con.execute(f'DROP DATABASE IF EXISTS "{old}"')
+        await con.execute(f'CREATE DATABASE "{own.database}" {NEW_DATABASE}')
+    finally:
+        await con.close()
+
+
+async def drop_own(base: PgTarget, own: PgTarget) -> None:
+    con = await _connect(base)
+    try:
+        await con.execute(f'DROP DATABASE "{own.database}" WITH (FORCE)')
+    finally:
+        await con.close()
+
+
+async def _connect(target: PgTarget):
+    import asyncpg
+
+    return await asyncpg.connect(make_url(target.url).set(drivername="postgresql").render_as_string(hide_password=False))
+
+
 async def verify_connected_target(conn, target: PgTarget) -> None:
     """Run on the test connection BEFORE drop_all."""
     from sqlalchemy import text
@@ -180,6 +227,6 @@ async def mark_target(conn) -> None:
 
 def warning_banner(target: PgTarget) -> str:
     return (
-        f"WARNING: PostgreSQL test run against {target.describe()} - ALL tables in this "
-        "database are DROPPED and recreated by the test suite."
+        f"WARNING: PostgreSQL test run in {target.describe()}, a new database of this run - it is "
+        "DROPPED with all its tables at the end."
     )

@@ -14,6 +14,7 @@ from tests.test_gst_sale_documents import edited, pieces
 from tests.test_inventory_edit import _user
 from tests.test_purchase_transaction_type import _h
 from tests.test_sales import _db, balance, cancel, customer, exchange_row, saved
+from tests import _clock
 
 pytestmark = pytest.mark.asyncio
 D = Decimal
@@ -126,7 +127,7 @@ async def test_bills_saved_while_it_is_off_get_their_invoice_later_once(client, 
     assert sorted(d["doc_type"] for d in await documents(client, h, swap["id"])) == ["INV", "PV"]
     # The date is the bill's; the time it was issued is the real one (the server's clock, not the test's).
     kept = await _db(lambda s: _created(s, a["id"]))
-    assert abs(kept - dt.datetime.now(dt.timezone.utc)) < dt.timedelta(minutes=5)
+    assert abs(kept - _clock.now()) < dt.timedelta(minutes=5)
     out = await excluded(client, h, *off)
     assert {i: out[i]["state"] for i in off} == {
         a["id"]: "invoiced", b["id"]: "invoiced", c["id"]: "cancelled", swap["id"]: "invoiced", after["id"]: "missing"}

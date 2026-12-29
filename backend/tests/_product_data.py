@@ -203,8 +203,10 @@ async def _product_labels(session) -> None:
 
 if __name__ == "__main__":
     import asyncio
+    import re
 
-    from app.core.config import settings
-    if settings.database_url.rstrip("/").endswith("silvix.db"):
-        raise SystemExit("Not in silvix.db: these are made-up entries for a scratch database")
+    import app.main  # noqa: F401  (knows every table)
+    from app.core.database import engine
+    if not re.search("qa|test|scratch", str(engine.url.database)):
+        raise SystemExit("These are made-up entries, only for a database with qa, test or scratch in its name")
     asyncio.run(ensure())

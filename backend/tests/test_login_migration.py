@@ -1,11 +1,10 @@
 """Migration e2b7f4c9a1d6 (login safety, owner approval 2026-12-28): new empty tables, no login, password or permission changes, it
-goes back to exactly what was there, and it refuses while somebody has a second step. SQLite here; test_gst_migration_postgres.py
-runs the same steps on PostgreSQL."""
-import sqlite3
+goes back to exactly what was there, and it refuses while somebody has a second step. test_gst_migration_postgres.py runs
+the same steps from an empty database."""
 
 import pytest
 
-from tests.migration_db import alembic_run, database_at, insert, migration
+from tests.migration_db import alembic_run, connect, database_at, insert, migration
 from tests.test_instance_migration import tools
 
 BEFORE, THIS = "a3c9e5d1b7f4", "e2b7f4c9a1d6"
@@ -45,9 +44,9 @@ def a_second_step_refuses_the_downgrade(run, step, same) -> None:
 
 
 @pytest.fixture
-def shop(tmp_path):
-    db = database_at(BEFORE, tmp_path / "shop.db")
-    con = sqlite3.connect(db)
+def shop():
+    db = database_at(BEFORE)
+    con = connect(db)
     fill_records(lambda table, **values: insert(con, table, **values))
     con.commit()
     con.close()

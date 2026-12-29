@@ -1,11 +1,10 @@
 """Migration d7f3b1a9c5e8 (branches, owner approval 2026-12-28): every record gets the one present branch, nothing else changes,
-it goes back to exactly what was there, and it refuses, before anything changes, what the other version cannot keep. SQLite
-here; test_gst_migration_postgres.py runs the same steps on PostgreSQL."""
-import sqlite3
+it goes back to exactly what was there, and it refuses, before anything changes, what the other version cannot keep. test_gst_migration_postgres.py
+runs the same steps from an empty database."""
 
 import pytest
 
-from tests.migration_db import alembic_run, database_at, insert, migration
+from tests.migration_db import alembic_run, connect, database_at, insert, IntegrityError, migration, objects, problems, seed
 from tests.test_instance_migration import fill_numbers, tools
 
 BEFORE, THIS = "c1a7e4f9b2d6", "d7f3b1a9c5e8"
@@ -89,9 +88,9 @@ def the_downgrade_refuses(run, step, same, sql, text) -> None:
 
 
 @pytest.fixture
-def shop(tmp_path):
-    db = database_at(BEFORE, tmp_path / "shop.db")
-    con = sqlite3.connect(db)
+def shop():
+    db = database_at(BEFORE)
+    con = connect(db)
     fill_records(lambda table, **values: insert(con, table, **values))
     con.commit()
     con.close()
@@ -99,7 +98,7 @@ def shop(tmp_path):
 
 
 def test_every_record_gets_the_one_branch_and_goes_back(shop):
-    every_record_gets_the_branch(*tools(shop), sqlite3.IntegrityError)
+    every_record_gets_the_branch(*tools(shop), IntegrityError)
 
 
 def test_a_second_branch_stops_the_upgrade(shop):
@@ -111,36 +110,43 @@ def test_what_the_version_before_cannot_keep_refuses_the_downgrade(shop, sql, te
     the_downgrade_refuses(*tools(shop), sql, text)
 
 
-def test_the_same_as_the_models_and_every_protection_is_back(shop):
-    """SQLite makes 26 tables again: the result is what the models say, and each trigger from before is there word for word."""
-    run, step, _ = tools(shop)
-    triggers = "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' ORDER BY name"
-    before = dict(run(triggers))
-    assert step("upgrade", THIS) == ""
-    after = dict(run(triggers))
+def triggers(db) -> dict[str, str]:
+    con = connect(db)
+    try:
+        assert problems(con) == []
+        return objects(con, kinds=("trigger",))
+    finally:
+        con.close()
+
+
+def test_every_protection_is_still_there(shop):
+    """Each trigger from before is there word for word, and each table with a branch got its own."""
+    before = triggers(shop)
+    assert tools(shop)[1]("upgrade", THIS) == ""
+    after = triggers(shop)
     assert before.items() <= after.items()
     assert set(after) - set(before) == {f"{t}_branch_fixed" for t in M.TABLES}
-    assert run("PRAGMA foreign_key_check") == [] and run("PRAGMA integrity_check") == [("ok",)]
 
 
 def test_a_stop_half_way_leaves_nothing_behind(shop):
-    """All or nothing also on SQLite: a table in the way of the last step, and every change before it is taken back."""
+    """All or nothing: a trigger in the way of the last step, and every change before it is taken back."""
     run, step, same = tools(shop)
-    run("CREATE TABLE _new_audit_logs (x INTEGER)")
+    last = f"{M.TABLES[-1]}_branch_fixed"
+    run(f"CREATE TRIGGER {last} BEFORE UPDATE ON {M.TABLES[-1]} FOR EACH ROW EXECUTE FUNCTION gst_refuse('in the way')")
     same()
-    assert "_new_audit_logs already exists" in step("upgrade", THIS)
+    error = step("upgrade", THIS)
+    assert f'"{last}"' in error and "already exists" in error, error[-1500:]
     assert same()
 
 
-def test_an_empty_database_gets_its_branch_from_the_setup(tmp_path):
-    from tests.test_tag_number_counter_migration import _seed
-    db = database_at(BEFORE, tmp_path / "new.db")
+def test_an_empty_database_gets_its_branch_from_the_setup():
+    db = database_at(BEFORE)
     run, step, _ = tools(db)
     assert step("upgrade", THIS) == "" and run("SELECT count(*) FROM shop_metal_stock") == [(0,)]
     assert step("downgrade", BEFORE) == "" and run("SELECT id, balance FROM shop_metal_stock") == [(1, 0)]
     assert step("upgrade", "head") == ""
     r = alembic_run(db, "check")
     assert r.returncode == 0, r.stdout[-1500:]
-    _seed(db)
+    seed(db)
     assert run("SELECT number_code, name FROM branches") == [("01", "Manikonda")]
     assert run("SELECT branch_id, balance FROM shop_metal_stock") == [(1, 0)]

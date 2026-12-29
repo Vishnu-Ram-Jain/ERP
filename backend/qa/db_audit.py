@@ -1,26 +1,20 @@
 """READ-ONLY database integrity audit for Silvix.
 
-Opens the SQLite file in read-only mode (``mode=ro``) — it cannot modify data.
+Opens the database read-only: it cannot modify data. QA_DB is its address (postgresql+asyncpg://…).
 
-    python -m qa.db_audit [path/to/silvix.db]
+    python -m qa.db_audit
 
 Each check prints PASS / FAIL / WARN with a count and up to 5 sample rows.
 FAIL = violates a schema/business invariant. WARN = suspicious or legacy data
 that the current rules would reject but which pre-dates them.
 """
-import sqlite3
-import sys
 from decimal import Decimal
 
-DB = sys.argv[1] if len(sys.argv) > 1 else "silvix.db"
+from qa._database import Opened
+from tools.release_check import broken_links
+
 TOL = Decimal("0.050")  # tagging weight tolerance (tagging._WT_TOLERANCE)
 results: list[tuple[str, str, int]] = []
-
-
-def conn():
-    c = sqlite3.connect(f"file:{DB}?mode=ro", uri=True)
-    c.row_factory = sqlite3.Row
-    return c
 
 
 def check(name: str, sql: str, level: str = "FAIL", params=()):
@@ -37,45 +31,44 @@ def D(v) -> Decimal:
     return Decimal(str(v or 0))
 
 
-c = conn()
-print(f"== Silvix DB integrity audit :: {DB}\n")
+c = Opened()
+print(f"== Silvix DB integrity audit :: {c.name}\n")
 
 print("-- Engine-level")
-fk = c.execute("pragma foreign_key_check").fetchall()
-results.append(("SQLite foreign_key_check", "PASS" if not fk else "FAIL", len(fk)))
-print(f"[{'PASS' if not fk else 'FAIL':4}] SQLite foreign_key_check: {len(fk)}")
-ic = c.execute("pragma integrity_check").fetchone()[0]
-results.append(("SQLite integrity_check", "PASS" if ic == "ok" else "FAIL", 0 if ic == "ok" else 1))
-print(f"[{'PASS' if ic == 'ok' else 'FAIL':4}] SQLite integrity_check: {ic}")
+links = broken_links(c.database)
+results.append(("Every link leads to a record", "PASS" if not links else "FAIL", len(links)))
+print(f"[{'FAIL' if links else 'PASS':4}] Every link leads to a record: {len(links)}")
+for link in links[:5]:
+    print("        ", link)
 print("   alembic:", c.execute("select version_num from alembic_version").fetchone()[0])
 
 print("\n-- Uniqueness")
 check("Duplicate Tag Numbers (case-insensitive, incl. voided)",
-      "select lower(tag_number) t, count(*) n from products group by lower(tag_number) having n>1")
+      "select lower(tag_number) t, count(*) n from products group by lower(tag_number) having count(*)>1")
 check("Duplicate Receipt Numbers (case-insensitive)",
-      "select lower(receipt_no) r, count(*) n from purchases where receipt_no is not null group by r having n>1")
+      "select lower(receipt_no) r, count(*) n from purchases where receipt_no is not null group by r having count(*)>1")
 check("Tag Numbers still in '__pending__' placeholder state",
       "select id, tag_number from products where tag_number like '__pending__%'")
 check("Live dealers sharing a short code (case-insensitive)",
-      "select lower(short_code) s, count(*) n from dealers where is_deleted=0 group by s having n>1")
+      "select lower(short_code) s, count(*) n from dealers where is_deleted=false group by s having count(*)>1")
 check("Live customers sharing a code",
-      "select code, count(*) n from customers where is_deleted=0 group by code having n>1")
+      "select code, count(*) n from customers where is_deleted=false group by code having count(*)>1")
 check("Live employees sharing a code",
-      "select code, count(*) n from employees where is_deleted=0 group by code having n>1")
+      "select code, count(*) n from employees where is_deleted=false group by code having count(*)>1")
 
 print("\n-- Purchase -> Purchase Item -> Inventory relationships")
 check("Purchase Items without an existing Purchase",
       "select i.id, i.purchase_id from purchase_items i left join purchases p on p.id=i.purchase_id where p.id is null")
 check("Active Purchase Items under a deleted Purchase",
       "select i.id, p.id pid from purchase_items i join purchases p on p.id=i.purchase_id "
-      "where i.is_deleted=0 and p.is_deleted=1")
+      "where i.is_deleted=false and p.is_deleted=true")
 check("Inventory pointing to a missing purchase_item_id",
       "select pr.id, pr.tag_number, pr.purchase_item_id from products pr left join purchase_items i "
       "on i.id=pr.purchase_item_id where pr.purchase_item_id is not null and i.id is null")
 check("Live inventory pointing to a deleted Purchase Item / Purchase",
       "select pr.id, pr.tag_number, i.is_deleted item_del, p.is_deleted pur_del from products pr "
       "join purchase_items i on i.id=pr.purchase_item_id join purchases p on p.id=i.purchase_id "
-      "where pr.is_deleted=0 and (i.is_deleted=1 or p.is_deleted=1)")
+      "where pr.is_deleted=false and (i.is_deleted=true or p.is_deleted=true)")
 check("Inventory Receipt Number != its purchase's Receipt Number",
       "select pr.id, pr.tag_number, pr.receipt_number, p.receipt_no from products pr "
       "join purchase_items i on i.id=pr.purchase_item_id join purchases p on p.id=i.purchase_id "
@@ -89,9 +82,9 @@ check("Inventory tagged from a purchase that is not posted/cancelled",
 print("\n-- Quantities & weights per purchase line (live inventory only)")
 lines = c.execute(
     "select i.id, i.purchase_id, i.line_no, i.pcs, i.gross_wt, p.receipt_no, p.status, "
-    "(select count(*) from products pr where pr.purchase_item_id=i.id and pr.is_deleted=0) tq, "
-    "(select coalesce(sum(gross_wt),0) from products pr where pr.purchase_item_id=i.id and pr.is_deleted=0) tg "
-    "from purchase_items i join purchases p on p.id=i.purchase_id where i.is_deleted=0 and p.is_deleted=0"
+    "(select count(*) from products pr where pr.purchase_item_id=i.id and pr.is_deleted=false) tq, "
+    "(select coalesce(sum(gross_wt),0) from products pr where pr.purchase_item_id=i.id and pr.is_deleted=false) tg "
+    "from purchase_items i join purchases p on p.id=i.purchase_id where i.is_deleted=false and p.is_deleted=false"
 ).fetchall()
 over_q = [dict(r) for r in lines if r["tq"] > r["pcs"]]
 over_g = [dict(r) for r in lines if r["tq"] and D(r["tg"]) > D(r["gross_wt"]) + TOL]
@@ -105,7 +98,7 @@ for name, rows, lvl in (("Tagged Qty > Purchased Qty (negative pending qty)", ov
 
 print("\n-- Status combinations")
 check("Draft with a Receipt No / Posted or Cancelled without one",
-      "select id, status, receipt_no from purchases where is_deleted=0 and "
+      "select id, status, receipt_no from purchases where is_deleted=false and "
       "((status='draft' and receipt_no is not null) or (status in ('posted','cancelled') and receipt_no is null))")
 check("Unknown purchase status", "select id, status from purchases where status not in ('draft','posted','cancelled')")
 check("Posted/Cancelled without posted_at", "select id, status from purchases where status!='draft' and posted_at is null")
@@ -115,17 +108,17 @@ check("Non-cancelled purchase carrying cancellation data",
       "select id, status from purchases where status!='cancelled' and cancelled_at is not null")
 check("Cancelled purchase with pieces still in stock",
       "select pr.id, pr.tag_number from products pr join purchase_items i on i.id=pr.purchase_item_id "
-      "join purchases p on p.id=i.purchase_id where p.status='cancelled' and pr.is_deleted=0 and pr.status='in_stock'")
+      "join purchases p on p.id=i.purchase_id where p.status='cancelled' and pr.is_deleted=false and pr.status='in_stock'")
 check("'reversed' piece whose purchase is not cancelled",
       "select pr.id, pr.tag_number, p.status from products pr join purchase_items i on i.id=pr.purchase_item_id "
       "join purchases p on p.id=i.purchase_id where pr.status='reversed' and p.status!='cancelled'")
 check("Unknown inventory status",
       "select id, status from products where status not in ('in_stock','reversed','voided','sold')")
 check("Voided piece that is still live stock (status voided but not soft-deleted)",
-      "select id, tag_number from products where status='voided' and is_deleted=0")
+      "select id, tag_number from products where status='voided' and is_deleted=false")
 check("Removed piece with no void record (deleted but status not 'voided')",
-      "select id, tag_number, status from products where is_deleted=1 and status!='voided' "
-      "and tag_number not like '\_\_pending\_\_%' escape '\'")
+      "select id, tag_number, status from products where is_deleted=true and status!='voided' "
+      "and tag_number not like '\\_\\_pending\\_\\_%'")
 check("Voided piece missing who/when",
       "select id, tag_number from products where status='voided' and (voided_at is null or voided_by is null)")
 check("Voided piece without a reason",
@@ -135,9 +128,9 @@ check("Voided Tag Number reused by another piece (case-insensitive)",
       "and o.id!=v.id where v.status='voided'")
 check("Piece floor differs from its section's floor",
       "select pr.id, pr.tag_number, pr.floor_id, s.floor_id as section_floor from products pr "
-      "join product_sections s on s.id=pr.section_id where pr.is_deleted=0 "
+      "join product_sections s on s.id=pr.section_id where pr.is_deleted=false "
       "and coalesce(pr.floor_id,-1)!=coalesce(s.floor_id,-1)", level="WARN")
-check("Deleted (voided) purchase that was posted", "select id, receipt_no, status from purchases where is_deleted=1 and status!='draft'")
+check("Deleted (voided) purchase that was posted", "select id, receipt_no, status from purchases where is_deleted=true and status!='draft'")
 
 print("\n-- Classification consistency (tagged piece vs its purchase line)")
 check("Category differs from purchase line",
@@ -170,16 +163,16 @@ check("Purchase line subcategory not under its category",
       "on s.id=i.subcategory_id where s.category_id is not null and s.category_id!=i.category_id", level="WARN")
 check("Category without an active HSN code",
       "select c.id, c.name, h.hsn_code from product_categories c left join hsn_codes h on h.id=c.hsn_id "
-      "where c.is_deleted=0 and (h.id is null or h.is_active=0 or h.is_deleted=1)")
+      "where c.is_deleted=false and (h.id is null or h.is_active=false or h.is_deleted=true)")
 check("Posted line violating current posting rules (pcs/gross/purity/category)",
       "select i.id, p.receipt_no, i.line_no, i.pcs, i.gross_wt, i.purity, i.category_id from purchase_items i "
-      "join purchases p on p.id=i.purchase_id where p.status='posted' and p.is_deleted=0 and i.is_deleted=0 "
+      "join purchases p on p.id=i.purchase_id where p.status='posted' and p.is_deleted=false and i.is_deleted=false "
       "and (i.pcs<=0 or i.gross_wt<=0 or i.purity<=0 or i.category_id is null)", level="WARN")
 
 print("\n-- Stored arithmetic")
 bad_calc = []
 for r in c.execute("select id, tag_number, gross_wt, less_wt, net_wt, pure_wt, hm_charge, hm_tax_pct, hm_with_tax, "
-                   "(select value from purities where id=purity_id) pv from products where is_deleted=0"):
+                   "(select value from purities where id=purity_id) pv from products where is_deleted=false"):
     net = D(r["gross_wt"]) - D(r["less_wt"])
     pure = (net * D(r["pv"]) / 100).quantize(Decimal("0.001")) if r["pv"] else Decimal(0)
     hm = (D(r["hm_charge"]) * (1 + D(r["hm_tax_pct"]) / 100)).quantize(Decimal("0.01"))
@@ -194,9 +187,9 @@ for r in bad_calc[:5]:
     print("        ", r)
 
 bad_tot = []
-for p in c.execute("select id, receipt_no, total_pcs, gross_wt, net_wt, pure_wt, mc_amt from purchases where is_deleted=0"):
+for p in c.execute("select id, receipt_no, total_pcs, gross_wt, net_wt, pure_wt, mc_amt from purchases where is_deleted=false"):
     s = c.execute("select coalesce(sum(pcs),0), coalesce(sum(gross_wt),0), coalesce(sum(net_wt),0), "
-                  "coalesce(sum(pure_wt),0), coalesce(sum(mc_amt),0) from purchase_items where purchase_id=? and is_deleted=0",
+                  "coalesce(sum(pure_wt),0), coalesce(sum(mc_amt),0) from purchase_items where purchase_id=? and is_deleted=false",
                   (p["id"],)).fetchone()
     if int(s[0]) != p["total_pcs"] or any(abs(D(a) - D(b)) > Decimal("0.0015") for a, b in
                                           zip(s[1:], (p["gross_wt"], p["net_wt"], p["pure_wt"], p["mc_amt"]))):
@@ -219,14 +212,14 @@ check("Posted purchases with no 'post' history entry (pre-lifecycle legacy)",
       "select p.id, p.receipt_no from purchases p where p.status!='draft' and not exists "
       "(select 1 from purchase_change_logs l where l.purchase_id=p.id and l.change_type='post')", level="WARN")
 check("Voided pieces without a 'void' audit entry",
-      "select pr.id, pr.tag_number from products pr where pr.is_deleted=1 and not exists (select 1 from audit_logs a "
+      "select pr.id, pr.tag_number from products pr where pr.is_deleted=true and not exists (select 1 from audit_logs a "
       "where a.entity_type='product' and a.entity_id=pr.id and a.action in ('void','delete'))")
 check("Active logins whose employee is inactive/deleted (blocked at sign-in)",
       "select u.id, u.username from users u join employees e on e.id=u.employee_id "
-      "where u.is_active=1 and u.is_deleted=0 and (e.is_active=0 or e.is_deleted=1)", level="WARN")
+      "where u.is_active=true and u.is_deleted=false and (e.is_active=false or e.is_deleted=true)", level="WARN")
 check("No active Admin login",
       "select 1 where not exists (select 1 from users u join roles r on r.id=u.role_id "
-      "where r.is_superuser=1 and u.is_active=1 and u.is_deleted=0)")
+      "where r.is_superuser=true and u.is_active=true and u.is_deleted=false)")
 check("Audit actors that are not users",
       "select distinct a.actor_user_id from audit_logs a left join users u on u.id=a.actor_user_id "
       "where a.actor_user_id is not null and u.id is null")
@@ -237,7 +230,7 @@ for label, col, table in (("category", "category_id", "product_categories"), ("s
                           ("dealer", "dealer_id", "dealers"), ("product type", "product_type_id", "product_types")):
     check(f"Live inventory referencing a deleted {label}",
           f"select pr.id, pr.tag_number from products pr join {table} m on m.id=pr.{col} "
-          f"where pr.is_deleted=0 and m.is_deleted=1", level="WARN")
+          f"where pr.is_deleted=false and m.is_deleted=true", level="WARN")
 
 fails = sum(1 for _, s, _ in results if s == "FAIL")
 warns = sum(1 for _, s, _ in results if s == "WARN")

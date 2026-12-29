@@ -14,7 +14,7 @@ import pytest
 from sqlalchemy import select, text, update
 
 from app.audit.models import AuditLog
-from app.core.database import AsyncSessionLocal, engine
+from app.core.database import AsyncSessionLocal
 from app.modules.whatsapp import client as wa_client
 from app.modules.gst import sale_documents as tax_docs
 from app.modules.whatsapp import guards, pdf, worker
@@ -332,7 +332,7 @@ async def test_bill_cancelled_or_switched_off_after_the_request(client, on, meta
 
 async def test_a_bill_cancelled_just_before_the_send_is_claimed_is_never_sent(client, on, meta, monkeypatch):
     """The race: the cancellation commits after the worker's first check and before its claim. The claim takes the
-    bill's lock and checks again in the same transaction, so Meta is never asked to send (SQLite and PostgreSQL)."""
+    bill's lock and checks again in the same transaction, so Meta is never asked to send."""
     h = on
     sale = await _bill(client, h)
     m = await queued(client, h, sale["id"])
@@ -385,10 +385,8 @@ def _pause(monkeypatch, module, name):
     return inside, go
 
 
-async def _lock_waits() -> int | None:
-    """How many sessions PostgreSQL reports waiting for a lock (None on SQLite, which cannot tell)."""
-    if engine.dialect.name != "postgresql":
-        return None
+async def _lock_waits() -> int:
+    """How many sessions PostgreSQL reports waiting for a lock."""
     async with AsyncSessionLocal() as watch:
         return (await watch.execute(text("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
                                          "AND wait_event_type = 'Lock'"))).scalar_one()
@@ -405,7 +403,7 @@ async def test_a_cancellation_that_locks_the_bill_first_stops_the_send(client, o
     sending = asyncio.create_task(worker._send(m["id"]))
     await asyncio.sleep(0.4)
     assert not sending.done()                                     # the claim waits for the bill's lock
-    assert await _lock_waits() in (None, 1)
+    assert await _lock_waits() == 1
     go.set()
     r = await asyncio.wait_for(cancelling, 10)
     assert r.status_code == 200, r.text
@@ -436,7 +434,7 @@ async def test_a_send_claimed_first_refuses_cancellation_until_meta_answers(clie
     cancelling = asyncio.create_task(cancel(client, h, sale["id"], items_returned=True))
     await asyncio.sleep(0.4)
     assert not cancelling.done()                                  # waits for the claim's lock on the bill
-    assert await _lock_waits() in (None, 1)
+    assert await _lock_waits() == 1
     go.set()
     r = await asyncio.wait_for(cancelling, 10)
     assert r.status_code == 409, r.text

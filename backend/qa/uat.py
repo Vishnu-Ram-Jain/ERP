@@ -2,7 +2,7 @@
 
 Drives the REAL HTTP API of the running UAT server as different shop users
 (Admin, Store Manager, Purchase Clerk, Sales Executive, read-only Auditor) through
-realistic jewellery-shop workflows, then reads the UAT SQLite file READ-ONLY for
+realistic jewellery-shop workflows, then reads the UAT database (QA_DB) READ-ONLY for
 facts the API doesn't expose. It never writes to the database directly.
 
     python -m qa.uat            # writes qa/uat_results.json + prints the matrix
@@ -14,15 +14,15 @@ import datetime as dt
 import json
 import os
 import re
-import sqlite3
 import sys
 import uuid
 from decimal import Decimal
 
 import httpx
 
+from qa._database import Opened
+
 BASE = os.environ.get("UAT_BASE", "http://127.0.0.1:8000/api")
-UAT_DB = os.environ.get("UAT_DB", "silvix.db")
 RUN = uuid.uuid4().hex[:4].upper()
 RESULTS: list[dict] = []
 cli = httpx.Client(base_url=BASE, timeout=60)
@@ -72,9 +72,7 @@ def ev(method, path, r):
 
 
 def db():
-    c = sqlite3.connect(f"file:{UAT_DB}?mode=ro", uri=True)
-    c.row_factory = sqlite3.Row
-    return c
+    return Opened()
 
 
 ADMIN = login("admin", "admin123")["access_token"]
@@ -455,7 +453,7 @@ rec("AM04", M, "Inventory keeps pointing to the same purchase_item_id", "product
     "Store Manager", "same products, same line id", f"before={live_before} after={live_after}",
     live_before.items() <= live_after.items(), "Critical", "products table (read-only)")
 pieces = db().execute("select tag_number, dealer_id, purchase_order_number, section_id, floor_id, status "
-                      "from products where purchase_item_id=? and is_deleted=0", (LINE_ID,)).fetchall()
+                      "from products where purchase_item_id=? and not is_deleted", (LINE_ID,)).fetchall()
 prop_ok = all(p["dealer_id"] == DEALER_B["id"] and p["purchase_order_number"] == f"BAL/{RUN}/1-R"
               and p["section_id"] == SECTIONS["Silver Section"] for p in pieces)
 rec("AM05", M, "Dealer / Invoice / Section changes carried to tagged pieces", "inspect live pieces",
@@ -792,6 +790,5 @@ if GHOST:
 # ------------------------------------------------------------------ output
 json.dump(RESULTS, open("qa/uat_results.json", "w", encoding="utf-8"), indent=1, ensure_ascii=False)
 by = {k: sum(r["status"] == k for r in RESULTS) for k in ("PASS", "FAIL", "GAP", "QUESTION")}
-print(f"
-== {len(RESULTS)} checks: {by}  (run {RUN})")
+print(f"\n== {len(RESULTS)} checks: {by}  (run {RUN})")
 sys.exit(0)

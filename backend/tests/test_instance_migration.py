@@ -1,13 +1,12 @@
 """Migration c1a7e4f9b2d6 (instance and numbers, owner approval 2026-12-28): every series starts from the highest number in use,
 no record changes, it goes back to exactly what was there, and it refuses, before anything changes, what it cannot
-read. SQLite here; test_gst_migration_postgres.py runs the same steps on PostgreSQL."""
-import sqlite3
+read. test_gst_migration_postgres.py runs the same steps from an empty database."""
 
 import pytest
 
-from tests.migration_db import alembic_run, database_at, insert
+from tests.migration_db import alembic_run, connect, copy_of, database_at, insert, seed
 from tests.test_gst_documents_migration import same_as_before
-from tests.test_gst_migration import copy_of, run as run_sql
+from tests.test_gst_migration import run as run_sql
 
 BEFORE, THIS = "f5b8d2a6c3e1", "c1a7e4f9b2d6"
 # Numbers as the shop has them today: cancelled and deleted ones, an invoice added to an older bill, dealers whose
@@ -105,9 +104,9 @@ def the_downgrade_refuses(run, step, same, sql, text) -> None:
 
 
 @pytest.fixture
-def shop(tmp_path):
-    db = database_at(BEFORE, tmp_path / "shop.db")
-    con = sqlite3.connect(db)
+def shop():
+    db = database_at(BEFORE)
+    con = connect(db)
     fill_numbers(lambda table, **values: insert(con, table, **values))
     con.commit()
     con.close()
@@ -123,7 +122,7 @@ def tools(db):
 
     def same() -> bool:
         if not kept:
-            return bool(kept.append(copy_of(db, "before.db")))
+            return bool(kept.append(copy_of(db)))
         return same_as_before(kept[0], db)
     return (lambda sql: run_sql(db, sql)), step, same
 
@@ -142,10 +141,9 @@ def test_a_number_of_another_instance_or_branch_refuses_the_downgrade(shop, sql,
     the_downgrade_refuses(*tools(shop), sql, text)
 
 
-def test_an_empty_database_becomes_the_instance_its_settings_name(tmp_path, monkeypatch):
+def test_an_empty_database_becomes_the_instance_its_settings_name(monkeypatch):
     """The setup, not the migration, decides: here Secondary. Going back is refused because of its letter."""
-    from tests.test_tag_number_counter_migration import _seed
-    db = database_at(BEFORE, tmp_path / "new.db")
+    db = database_at(BEFORE)
     run, step, same = tools(db)
     assert step("upgrade", THIS) == ""
     assert run("SELECT count(*) FROM instance_identity") == run("SELECT count(*) FROM tag_number_counter") == [(0,)]
@@ -154,7 +152,7 @@ def test_an_empty_database_becomes_the_instance_its_settings_name(tmp_path, monk
     assert step("upgrade", "head") == ""
     monkeypatch.setenv("INSTANCE_LETTER", "B")
     monkeypatch.setenv("INSTANCE_NAME", "Secondary")
-    _seed(db)
+    seed(db)
     assert run("SELECT letter, name, tag_first, tag_last FROM instance_identity") == [("B", "Secondary", 2_000_000, 2_999_999)]
     assert run("SELECT next_value, first_value, last_value FROM tag_number_counter") == [(2_000_000, 2_000_000, 2_999_999)]
     error = step("downgrade", BEFORE)

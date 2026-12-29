@@ -191,7 +191,7 @@ async def test_a_refused_key_records_nothing_so_a_corrected_request_may_use_it(c
 
 # ------------------------------------------------------------------ concurrency (row 6)
 _role: contextvars.ContextVar[str | None] = contextvars.ContextVar("gm012_role", default=None)
-HOLD = 0.6  # well under SQLite's 5 s busy timeout
+HOLD = 0.6
 
 
 class WeightGate:

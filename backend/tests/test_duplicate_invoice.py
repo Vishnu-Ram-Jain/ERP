@@ -17,13 +17,13 @@ control run without the dealer lock proves the race they guard against is real.
 """
 import asyncio
 import contextvars
-import sqlite3
 import time
 import uuid
 
+import asyncpg
 import pytest
 from sqlalchemy import text
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import DBAPIError
 
 from app.core.database import engine
 from app.modules.purchases import lifecycle
@@ -204,7 +204,7 @@ async def test_dealer_row_is_not_modified_by_its_lock(client, admin_token):
     q = text("SELECT updated_at, updated_by FROM dealers WHERE id = :i")
     async with engine.connect() as conn:
         before = (await conn.execute(q, {"i": dealer})).one()
-    await asyncio.sleep(1.1)  # CURRENT_TIMESTAMP has 1 s resolution on SQLite
+    await asyncio.sleep(1.1)  # a later second
     await _draft(client, h, c, _inv(), dealer=dealer)
     async with engine.connect() as conn:
         assert (await conn.execute(q, {"i": dealer})).one() == before
@@ -216,7 +216,8 @@ async def test_lock_timeout_is_a_clear_503_and_saves_nothing(client, admin_token
     c = await _ctx(client, h)
 
     async def busy(*_a, **_k):
-        raise OperationalError("UPDATE dealers ...", {}, sqlite3.OperationalError("database is locked"))
+        refused = asyncpg.LockNotAvailableError("canceling statement due to lock timeout")
+        raise DBAPIError("UPDATE dealers ...", {}, refused)
 
     monkeypatch.setattr(lifecycle, "lock_row", busy)
     before = await _counts()
@@ -229,7 +230,7 @@ async def test_lock_timeout_is_a_clear_503_and_saves_nothing(client, admin_token
 
 # ------------------------------------------------------------------ concurrency (row 12)
 _role: contextvars.ContextVar[str | None] = contextvars.ContextVar("p29_role", default=None)
-HOLD = 0.6  # well under SQLite's 5 s busy timeout
+HOLD = 0.6
 
 
 class CheckGate:

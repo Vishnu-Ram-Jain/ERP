@@ -1,23 +1,20 @@
 """Migration d2f7b4a9c1e6: inventory Purchase Value and selling price (Sales Stage 2).
 
-Runs Alembic in a subprocess against a throw-away SQLite file of its own (never the test
+Runs Alembic in a subprocess against a throw-away database of its own (never the test
 database and never a developer database): upgrade to the revision before, insert
 representative rows, upgrade, check the backfill, downgrade, check, upgrade again.
 """
-import sqlite3
-import tempfile
-from pathlib import Path
 
 import pytest
 
-from tests.migration_db import alembic as _alembic, database_at, insert as _insert
+from tests.migration_db import alembic as _alembic, columns, connect, database_at, insert as _insert
 
 BEFORE = "c9e5a1f3d7b2"
 THIS = "d2f7b4a9c1e6"
 
 
-def _seed(db: Path) -> dict:
-    con = sqlite3.connect(db)
+def _seed(db: str) -> dict:
+    con = connect(db)
     branch = _insert(con, "branches", code="M", name="Manikonda")
     dealer = _insert(con, "dealers", name="Mig Dealer", short_code="MIG", unique_id="MIG-C1", is_deleted=0)
     purchase = _insert(con, "purchases", branch_id=branch, receipt_no="Y2627MIG0001", dealer_id=dealer,
@@ -51,9 +48,9 @@ def _seed(db: Path) -> dict:
     return ids
 
 
-def _state(db: Path) -> dict:
-    con = sqlite3.connect(db)
-    cols = [r[1] for r in con.execute("PRAGMA table_info(products)")]
+def _state(db: str) -> dict:
+    con = connect(db)
+    cols = columns(con, "products")
     extra = ", purchase_value, sale_price" if "purchase_value" in cols else ""
     out = {
         "products": {r[0]: tuple(r[1:]) for r in con.execute(
@@ -68,10 +65,7 @@ def _state(db: Path) -> dict:
 
 @pytest.fixture()
 def db():
-    path = Path(tempfile.mkdtemp(prefix="silvix_cost_mig_")) / "mig.db"
-    yield path
-    for suffix in ("", "-wal", "-shm"):
-        Path(f"{path}{suffix}").unlink(missing_ok=True)
+    return database_at(BEFORE)
 
 
 def _money(v):
@@ -79,7 +73,6 @@ def _money(v):
 
 
 def test_backfill_downgrade_and_upgrade_again(db):
-    database_at(BEFORE, db)
     ids = _seed(db)
     before = _state(db)
     assert not before["has_columns"]
@@ -114,8 +107,7 @@ def test_sale_charge_columns_copy_the_current_values(db):
     """Owner 2026-12-12 (decision E): the new Sale MC Type, Sale Wastage and Sale Wst Type start
     as copies of each piece's current MC Type, Wastage and Wst Type (unknown types fall back to
     /gm and %); the downgrade drops them again."""
-    database_at(BEFORE, db)
-    con = sqlite3.connect(db)
+    con = connect(db)
     branch = _insert(con, "branches", code="M", name="Manikonda")
 
     def product(tag, **kw):
@@ -132,7 +124,7 @@ def test_sale_charge_columns_copy_the_current_values(db):
     con.close()
 
     _alembic(db, "upgrade", THIS)
-    con = sqlite3.connect(db)
+    con = connect(db)
     got = {k: con.execute("SELECT sale_mc_type, sale_wastage, sale_wastage_type, mc_type, wastage_type "
                           "FROM products WHERE id = ?", (i,)).fetchone() for k, i in ids.items()}
     con.close()
@@ -146,7 +138,7 @@ def test_sale_charge_columns_copy_the_current_values(db):
         "gm": ("/gm", "%"), "pcs": ("/pcs", "/pcs"), "pct": ("%", "/gm"), "odd": ("Fixed", "weird")}
 
     _alembic(db, "downgrade", BEFORE)
-    con = sqlite3.connect(db)
-    cols = {r[1] for r in con.execute("PRAGMA table_info(products)")}
+    con = connect(db)
+    cols = columns(con, "products")
     con.close()
-    assert not cols & {"sale_mc_type", "sale_wastage", "sale_wastage_type"}
+    assert not set(cols) & {"sale_mc_type", "sale_wastage", "sale_wastage_type"}

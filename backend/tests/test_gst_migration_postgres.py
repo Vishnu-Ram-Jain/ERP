@@ -1,13 +1,12 @@
-"""Migration c7f2a9e4d1b8 (GST Phase 1A) on PostgreSQL, with the shop's masters in the database: upgrade,
-downgrade to the exact original rows without the audit log, upgrade again, and both refusals. The SQLite twin is
-test_gst_migration.py. It works in a database of its own beside the test database, created and dropped here."""
+"""The update steps from GST Phase 1A (c7f2a9e4d1b8) on, each from an EMPTY database that goes the whole way up: upgrade, downgrade
+to the exact original rows without the audit log, upgrade again, and the refusals. test_gst_migration.py and its neighbours
+begin at the revision before instead, and compare with the release tool; here records and structure are compared directly."""
 import asyncio
 import json
 
 import pytest
 
-from app.core.database import engine
-from tests.migration_db import alembic, alembic_run, head
+from tests.migration_db import alembic, alembic_run, empty_database, head, url_of
 from tests.test_gst_documents_migration import (CREDIT_RECORDS, LATE_FEE, PORTAL, REFUSED_DOWNGRADES, RETURNS,
                                                 late_fee_settings_up_down_and_up, parents, returns_with_notes)
 from tests.test_gst_hsn_list_migration import a_code_twice_stops_the_upgrade, error_of, one_list_up_down_and_up
@@ -17,15 +16,9 @@ from tests import test_transfers_migration as transfers
 from tests import test_instance_migration as instance
 from tests.test_gst_migration import BEFORE, CATEGORIES, KEPT, THIS, fill, only_one_current_registration
 
-pytestmark = pytest.mark.skipif(engine.dialect.name != "postgresql", reason="needs PostgreSQL: set TEST_POSTGRES_URL")
-
-NAME = "silvix_test_gst_migration"
+NAME = ""                                                    # the database of the running test
 MASTERS = {"taxes", "hsn_codes", "product_categories"}
 _BLANK = {"boolean": "false", "date": "2026-05-01", "json": "{}", "jsonb": "{}"}
-
-
-def _url(name: str, driver: str = "postgresql") -> str:
-    return engine.url.set(drivername=driver, database=name).render_as_string(hide_password=False)
 
 
 def _with(name: str, work):
@@ -33,7 +26,7 @@ def _with(name: str, work):
     import asyncpg
 
     async def go():
-        con = await asyncpg.connect(_url(name))
+        con = await asyncpg.connect(url_of(name))
         try:
             return await work(con)
         finally:
@@ -96,18 +89,10 @@ def structure() -> list[tuple]:
 
 @pytest.fixture
 def empty():
-    """The URL of a database without any table, dropped at the end."""
-    async def create(con):
-        await con.execute(f"CREATE DATABASE {NAME}")        # fails if it exists: only a database made here is dropped
-
-    async def drop(con):
-        await con.execute(f"DROP DATABASE {NAME}")
-
-    _with(engine.url.database, create)
-    try:
-        yield _url(NAME, "postgresql+asyncpg")
-    finally:
-        _with(engine.url.database, drop)
+    """A database without any table, dropped at the end."""
+    global NAME
+    NAME = empty_database()
+    return NAME
 
 
 @pytest.fixture

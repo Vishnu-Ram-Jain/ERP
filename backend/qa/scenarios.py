@@ -1,7 +1,7 @@
 """Black-box, requirement-based QA scenarios for Silvix.
 
 Drives the REAL HTTP API of a running server (default: the isolated QA instance on
-:8001 backed by qa/qa.db — never the dev DB) and inspects that server's SQLite file
+:8001 with a scratch database, never the dev DB) and inspects that server's database (QA_DB)
 read-only where the API can't show something (e.g. "row still exists after void").
 
     python -m qa.scenarios            # writes qa/results.json + prints the matrix
@@ -12,7 +12,6 @@ import asyncio
 import json
 import os
 import re
-import sqlite3
 import sys
 import time
 import uuid
@@ -20,8 +19,9 @@ from decimal import Decimal
 
 import httpx
 
+from qa._database import Opened
+
 BASE = os.environ.get("QA_BASE", "http://127.0.0.1:8001/api")
-QA_DB = os.environ.get("QA_DB", "qa/qa.db")
 RUN = uuid.uuid4().hex[:6].upper()
 RESULTS: list[dict] = []
 cli = httpx.Client(base_url=BASE, timeout=60)
@@ -60,13 +60,11 @@ def msg(r):
 
 
 def db():
-    c = sqlite3.connect(f"file:{QA_DB}?mode=ro", uri=True)
-    c.row_factory = sqlite3.Row
-    return c
+    return Opened()
 
 
 def dbw():  # used ONLY to simulate states no module can produce yet (e.g. "sold")
-    return sqlite3.connect(QA_DB)
+    return Opened(read_only=False)
 
 
 ADMIN = login("admin", "admin123")["access_token"]
@@ -437,7 +435,7 @@ rec("I07", M, "Section comes from purchase", "tag sending a different section", 
     r.status_code in (409, 422) or (x.get("section") or {}).get("id") == SECTIONS[0])
 st = receipt(pt)
 l1 = st["lines"][0]
-live = db().execute("select count(*), coalesce(sum(gross_wt),0) from products where purchase_item_id=? and is_deleted=0",
+live = db().execute("select count(*), coalesce(sum(gross_wt),0) from products where purchase_item_id=? and not is_deleted",
                     (pt["items"][0]["id"],)).fetchone()
 rec("I08", M, "Purchased/Tagged/Pending", "receipt status vs live pieces in DB", f"20/{live[0]}/{20 - live[0]}",
     f"{l1['total_qty']}/{l1['tagged_qty']}/{l1['pending_qty']}",
