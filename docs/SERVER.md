@@ -102,7 +102,8 @@ Measured on 2026-12-28 (both instances busy while a copy was made; seconds, 95 o
 The results after that are in pull request 95. The memory is looked at every two seconds during the load: what a program itself holds
 must stay under 85 % of its limit, and none may have been stopped or started again for want of memory.
 Measured on 2026-12-30 with both at work and a nightly copy (run 52611179607): database 459 of 1,024 MB, app 541 of 1,152 MB, reports 369 of
-768 MB, every speed limit kept; the nightly copy needed 242 of its 256 MB, so it got 384 MB.
+768 MB, every speed limit kept; the test of the nightly copy needed 242 of its
+256 MB. It has 384 MB now and compares the tables one after another, without compiling the request (`jit`).
 
 **The CI gate waits for this rehearsal** when something a server is made of changes, and for every release ([DEVELOPMENT_WORKFLOW.md §8](DEVELOPMENT_WORKFLOW.md)).
 
