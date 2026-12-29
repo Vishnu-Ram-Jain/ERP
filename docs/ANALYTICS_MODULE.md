@@ -4,7 +4,7 @@ Owner approval 2026-12-27: the final plan (owner's decisions 1–4 below). **Sta
 and money) merged into `master` (PR #85, `d038480`, 2026-12-27, CI green); Phase 2 (purchases, stock, customers, silver
 rate) merged into `master` (PR #88, `1bb2bb2`, 2026-12-27, CI green); Phase 3 (profit) merged into `master` (PR #91,
 `4cf8b08`, 2026-12-28, CI green); Phase 4 (Forecast & Suggestions tab) merged into `master` (PR #94, `da61362`,
-2026-12-28, CI green);
+2026-12-28, CI green); source alignment (§6.3) merged into `master` (PR #97, `23a3d67`, 2026-12-29, CI green);
 Phases 5–6 not started.** Each phase needs
 its own pull request and the owner's approval.
 
