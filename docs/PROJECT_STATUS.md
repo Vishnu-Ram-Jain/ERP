@@ -14,6 +14,9 @@ stays the same); **checkpoint 2, branches and who works where** (§3; migration 
 everybody logs in once again after the update);
 **checkpoint 9, server package, backup and recovery** ([SERVER.md](SERVER.md); no migration; its rehearsal on GitHub, with every speed limit, passed on 2026-12-28; nothing
 bought or open).
+**2026-12-29**: every backend test was run on PostgreSQL for the first time ([TESTING_AND_QA.md](TESTING_AND_QA.md) §4). 21 failed and were
+corrected: 20 were written for SQLite only, one was the ERP (an empty Inventory total was sent as 0 instead of 0.00). One database
+engine everywhere is planned as separate work; nothing of it has started.
 
 **2026-12-28**: **Business Trends brought into the integration branch** (ERP-DEV-098; owner approved it as the baseline of the
 multi-instance and multi-branch work), branch `chore/business-trends-baseline`: `master` `2462ca0` merged into the integration
@@ -257,7 +260,7 @@ Every open, deferred or recently closed tracked item. Anything open here needs t
 | ERP-DEV-017 | Dealer address layout warning | Open | Named by the owner; not investigated yet |
 | ERP-DEV-050 | Statutory GST item (named by the owner; its own definition was never recorded in this repository) | **Closed into ERP-DEV-080** (owner 2026-12-25) | Nothing is dropped: every item recorded for ERP-DEV-050 / 080 is placed in a phase in [GST_MODULE.md](GST_MODULE.md) §3 |
 | ERP-DEV-052 | Migration downgrade permission cleanup: downgrading `e3b9d5a7c2f4` / `d2f7b4a9c1e6` leaves the `sale:edit` and `sale:view_cost` permission rows | Open, Low | Additive cleanup in the next migration that touches permissions (deployed migrations are not rewritten), plus a migration-test assertion |
-| ERP-DEV-053 | PostgreSQL integration and row-locking tests (skipped without a dedicated database) | Open, Medium; High before any PostgreSQL deployment | A dedicated `silvix_test` PostgreSQL database (local or CI service) running `test_purchase_concurrency` and the lock tests |
+| ERP-DEV-053 | PostgreSQL integration and row-locking tests (skipped without a dedicated database) | Done 2026-12-29: CI since 2026-12-25; the complete suite once on `e36e574` | A dedicated `silvix_test` PostgreSQL database (local or CI service) running `test_purchase_concurrency` and the lock tests |
 | ERP-DEV-054 | Automated upgrade test from an older deployed revision to the head | Open, Medium | Build a small populated database at a deployed revision (template `c9e5a1f3d7b2`), upgrade, check integrity, foreign keys and unchanged rows |
 | ERP-DEV-055 | Direct entry accepted H/M | **Done** 2026-12-12 | PR #14 (`46c6d50`): a direct entry ignores H/M and stores 0, like tagging |
 | ERP-DEV-056 | Parallel backend tests (`pytest-xdist`, [TESTING_AND_QA §12](TESTING_AND_QA.md)) | **Deferred** (owner 2026-12-12) | Revisit when test time is a real bottleneck; new dependency needs approval |
