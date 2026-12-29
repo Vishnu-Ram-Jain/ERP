@@ -76,7 +76,7 @@ export function ChallanPage() {
             </table>
             <div style={{ marginTop: 8 }}>
               {c.notes.map((n) => <div key={n}>{n}</div>)}
-              {c.rate && <div>Value: net weight × the silver rate of the day, ₹{c.rate} per gram{anyOwner || c.lines.some((x) => !Number(x.net)) ? ", or the value stated for goods without weight" : ""}.</div>}
+              {c.rate && !c.value_rule && <div>Value: net weight × the silver rate of the day, ₹{c.rate} per gram{anyOwner || c.lines.some((x) => !Number(x.net)) ? ", or the value stated for goods without weight" : ""}.</div>}
               {c.carried_by && <div>Carried by: {c.carried_by}</div>}
               {c.vehicle_no && <div>Vehicle: {c.vehicle_no}</div>}
               {c.remark && <div>Remark: {c.remark}</div>}

@@ -7,6 +7,7 @@ import pytest_asyncio
 from sqlalchemy import delete
 
 from app.common.dates import business_today
+from tests._branches import at, two  # noqa: F401
 from tests.test_gst_masters import _audit, _get
 from tests.test_purchase_transaction_type import _ctx, _h
 from tests.test_repair_orders import bill_repair, repair
@@ -45,6 +46,30 @@ async def _bills(client, h, n=1):
 
 async def _seller(client, h, sid):
     return (await _get(client, h, f"sales/{sid}/invoice"))["invoice"]["seller"]
+
+
+async def test_the_invoice_prints_the_branch_and_not_the_registered_address(client, admin_token, two):  # noqa: F811
+    """Owner 2026-12-29. The registered name and GSTIN stay; a document already issued keeps what it was issued with."""
+    h = _h(admin_token)
+    one, other = at(h, two.one), at(h, two.two)
+    await _enter(client, h)
+
+    async def place(**kw):
+        r = await client.put(f"/api/branches/{two.two}", headers=h, json={
+            "name": "Second", "address_line1": "5 Lake Road", "city": "Hyderabad", "state_code": "36", "pincode": "500032",
+            "phone": "9000000002", **kw})
+        assert r.status_code == 200, r.text
+    c = await _ctx(client, other)
+    cust, ids = await customer(client, other), await weight_pieces(client, other, c, 3)
+    before = await saved(client, other, bill(cust, ids[:1]))                                    # the branch has no address of its own yet
+    await place()
+    after = await saved(client, other, bill(cust, ids[1:2]))
+    here = await saved(client, one, bill(cust, await weight_pieces(client, one, await _ctx(client, one), 1)))
+    await place(address_line1="9 Hill Road")
+    a, b, m = [await _seller(client, x, s["id"]) for x, s in ((other, before), (other, after), (one, here))]
+    assert [x["issued_from"] for x in (a, b, m)] == ["", "5 Lake Road, Hyderabad - 500032", ""]
+    assert {(x["trade_name"], x["gstin"], x["registered_address"]) for x in (a, b, m)} == {
+        ("Test Registered Jewellery", GSTIN, "1 Test Road, Test Town, Telangana - 500001")}
 
 
 async def test_a_new_bill_keeps_the_registered_details_and_an_old_one_its_own(client, admin_token):

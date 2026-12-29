@@ -47,7 +47,7 @@ flowchart TB
 | `app/rbac/` | `Permission`, `Role`, `User`, `role_permissions`, `user_permissions`; `permissions.py` is the permission catalogue (upserted by the seed); user management endpoints under `/rbac` |
 | `app/audit/` | `AuditLog` model and `record_audit()` |
 | `app/modules/<name>/` | One package per domain (below) |
-| `app/seed.py` | Idempotent seed: permissions, roles, branch, admin user, product types, purities, metal standards, categories, subcategories, labels, lookups, taxes, sections, HSN codes |
+| `app/seed.py` | Idempotent seed: permissions, roles, branch, admin user, lookups, taxes, GST rates, HSN codes, expense categories. No product master data (owner 2026-12-29): every shop enters its own; the tests have theirs in `tests/_product_data.py` |
 
 Domain packages: `branches`, `customers`, `dealers` (incl. `ledger.py`), `employees`, `geo` (pincode lookup and cache),
 `hsn_codes`, `inventory` (incl. `tagging.py`), `lookups`, `metal_rates`, `metal_standards`, `product_categories`,

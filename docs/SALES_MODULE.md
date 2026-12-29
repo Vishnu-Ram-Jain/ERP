@@ -250,7 +250,7 @@ Customer balance: −77.80 before; after, +226.90 (refund the 200) or +426.90 (k
     no new permission.
 * **GST registration** (GST Phase 1A, Settings → GST): once entered, every new bill copies the registered trade name, legal
   name, address, GSTIN and State beside the brand in `seller`; a bill date without an active registration is refused. In
-  every format the brand heading stays, the trade name and address print beside the GSTIN, and "For …" names the trade
+  every format the brand heading stays, the trade name and the issuing branch's address (the registered one while the branch has none; owner 2026-12-29) print beside the GSTIN, and "For …" names the trade
   name. The GSTIN in Bill Print Configuration is then read-only. Saved bills keep their own copy.
 * **HSN on a line**: the category's code (`hsn_codes.service.for_pieces`), saved with the bill; [GST_MODULE §7.8](GST_MODULE.md) corrects a wrong one.
   A repair bill saves and prints 9987.
@@ -302,7 +302,7 @@ No permission was added in Stages 4–5.
 
 * **Employee** (067): every new bill names an active employee (`sales.employee_id`, `employee_name` as saved);
   changeable in Edit Bill (audited); on the bill, Sales list, Sold Items and the invoice ("Sales person"). Billed By
-  stays the signed-in user. `GET /sales/context` lists the active employees.
+  stays the signed-in user. `GET /sales/context` lists the active employees of the chosen branch ([INSTANCES_AND_BRANCHES.md](INSTANCES_AND_BRANCHES.md) §3).
 * **Edit Bill from the Sales list** (069): Action menu → Edit Bill (active bills, `sale:edit`).
 * **Add items in Edit Bill** (070): `add_lines` (in-stock pieces by Tag Number, from `GET /sales/sellable`) and
   `silver_rate` (default today's 99.9 rate; required when a calculated piece is added; never an older day's) on

@@ -61,7 +61,7 @@ export function InvoiceSheet({ invoice: inv, settings, mode, images = {}, coupon
   const phys = settings.physical;
   const digital = mode === "digital";
   const seller: Invoice["seller"] = preview ? { name: g.company_name, address: g.address, gstin: g.gstin } : inv.seller;
-  const registered = registeredSeller(seller);
+  const registered = registeredSeller(seller, mode);
   const cancelled = inv.status === "cancelled";
   const cols = settings.columns.filter((c) => c.visible);
   const hasDescription = cols.some((c) => c.key === "description");
@@ -91,7 +91,7 @@ export function InvoiceSheet({ invoice: inv, settings, mode, images = {}, coupon
           <div><b>{inv.statement ? "BILL NO" : "INVOICE NO"}: {inv.bill_no}{Number(inv.revision_no) > 1 ? ` (Revision ${inv.revision_no})` : ""}</b></div>
           <div><b>DATE: {dayjs(inv.bill_date).format("DD-MM-YYYY")}{inv.bill_time ? ` / ${inv.bill_time}` : ""}</b></div>
           {seller.gstin && <div><b>GSTIN: {seller.gstin}</b></div>}
-          {registered && <div style={{ fontSize: "8pt", maxWidth: "78mm", marginLeft: "auto" }}><b>{registered.name}</b>, {registered.address}</div>}
+          {registered && <div style={{ fontSize: "8pt", maxWidth: "78mm", marginLeft: "auto" }}><b>{registered[0]}</b>{registered[1] && `, ${registered[1]}`}</div>}
           {inv.added_to && <div>Added to bill <b>{inv.added_to}</b></div>}
           {inv.replaces && <div>Replaces invoice <b>{inv.replaces}</b></div>}
           {inv.supply_date && <div>Date of sale: <b>{dayjs(inv.supply_date).format("DD-MM-YYYY")}</b></div>}

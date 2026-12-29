@@ -96,7 +96,7 @@ export function AddSalePage() {
   const [payments, setPayments] = useState<PaymentRow[]>([]);
   const [remark, setRemark] = useState("");
   // ERP-DEV-067: the employee who made the sale (required; Billed By is the signed-in user).
-  const [employeeId, setEmployeeId] = useState<number | null>(null);
+  const [seller, setEmployeeId] = useState<number | null>(null);
   const [ownTag, setOwnTag] = useState("");
   const [ownLoading, setOwnLoading] = useState(false);
   // Owner 2026-12-12: a Due Date for an amount left due (default bill date + 30), and the
@@ -114,6 +114,8 @@ export function AddSalePage() {
   const createWithCoupon = useCreateCouponBill();
   const saving = create.isPending || createWithCoupon.isPending;
   const ctx = useSaleContext(billDate);
+  // Who took the order may work in another branch by now: then the seller is chosen again.
+  const employeeId = ctx.data?.employees?.some((e) => e.id === seller) ? seller : null;
   const dealers = useDealerPicker();
   const categories = useCategoryOptions();
   const subcategories = useSubcategoryOptions();

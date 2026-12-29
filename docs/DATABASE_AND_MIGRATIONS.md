@@ -118,7 +118,7 @@ b5d7f9a1c3e6 ── c3e7a9d5f1b4 (dealer sale settlement) ── d8e2f4a6b1c3 (s
 d8e2f4a6b1c3 ──┬── a9c4e6f8b2d5 (Purchase Return) ── e7b3d9f1a5c8 (Old Silver) ───────────────┬── c7a4e1d9f3b8 (merge)
                └── b2df8b917e21 ── e7c3a9f1b5d2 ── a4d8c2e6f9b3 ── b8e3d1f5a2c7 ── c4f7a2e9d6b1 ┘   (Tag Printing)
 
-e7b3d9f1a5c8 ── c4f8a2e6d9b1 (Expenses, Reporting) ── b6d2e8f4a1c7 (dealer bill credit) ──┬── f3c6a9d2e7b4 (merge) ── a8d3f6c1e9b5 (Product Orders) ── b3f9d1e7c5a2 (merge) ── c4e7a1d9b2f6 (repairs, tray) ── e5a2c8f1d7b3 (WhatsApp) ── e5b9c2d7f1a4 ── f7d3a8c5e2b9 ── b8e4d1f6a3c7 (Savings Scheme) ── c7f2a9e4d1b8 (GST foundation) ── … ── e4a7c1d9f2b8 (GST final enhancements) ── f5b8d2a6c3e1 (one HSN list) ── c1a7e4f9b2d6 (instance and numbers, head)
+e7b3d9f1a5c8 ── c4f8a2e6d9b1 (Expenses, Reporting) ── b6d2e8f4a1c7 (dealer bill credit) ──┬── f3c6a9d2e7b4 (merge) ── a8d3f6c1e9b5 (Product Orders) ── b3f9d1e7c5a2 (merge) ── c4e7a1d9b2f6 (repairs, tray) ── e5a2c8f1d7b3 (WhatsApp) ── e5b9c2d7f1a4 ── f7d3a8c5e2b9 ── b8e4d1f6a3c7 (Savings Scheme) ── c7f2a9e4d1b8 (GST foundation) ── … ── e4a7c1d9f2b8 (GST final enhancements) ── f5b8d2a6c3e1 (one HSN list) ── c1a7e4f9b2d6 (instance and numbers) ── d7f3b1a9c5e8 (branches) ── a3c9e5d1b7f4 (transfers and cash) ── e2b7f4c9a1d6 (login safety, head)
 c7a4e1d9f3b8 (Tag Printing merged) ───────────────────────────────────────────────────────┘
 ```
 
@@ -217,7 +217,7 @@ Every model module must be imported in `backend/alembic/env.py`, or autogenerate
 
 | Situation | What to do |
 |---|---|
-| New developer | Create **your own** database: `alembic upgrade head`, then `python -m app.seed` ([LOCAL_DEVELOPMENT_SETUP.md](LOCAL_DEVELOPMENT_SETUP.md)). The seed creates master data only: no dealers, purchases, inventory or daily rates |
+| New developer | Create **your own** database: `alembic upgrade head`, then `python -m app.seed` ([LOCAL_DEVELOPMENT_SETUP.md](LOCAL_DEVELOPMENT_SETUP.md)). The seed creates the system's own lists only (HSN codes, GST rates, taxes, general lookups, expense categories): no product master data, dealers, purchases, inventory or daily rates |
 | Owner's database | `backend/silvix.db` on the owner's machine holds dummy development data (including historical purchases). It is never shared, reset or modified without the owner's explicit approval |
 | Testing a change by hand | Copy your database to a scratch file and point `DATABASE_URL` at the copy (see [TESTING_AND_QA.md](TESTING_AND_QA.md)) |
 | Automated tests | Always a throw-away SQLite file in the temp folder (`backend/tests/conftest.py` refuses to run against `backend/silvix.db`) |

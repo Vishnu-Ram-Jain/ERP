@@ -1,3 +1,4 @@
+import { firstEntry } from "./masterData";
 import { useEffect } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import {
@@ -100,12 +101,12 @@ export function SubcategoryFormPage() {
                 <Row gutter={12} key={key}>
                   <Col xs={24} md={5}>
                     <Form.Item name={[name, "product_type_id"]} label="Type" rules={[{ required: true }]}>
-                      <Select showSearch optionFilterProp="label" options={opts(types)} />
+                      <Select showSearch optionFilterProp="label" options={opts(types)} notFoundContent={firstEntry(types, "Product Type")} />
                     </Form.Item>
                   </Col>
                   <Col xs={24} md={5}>
                     <Form.Item name={[name, "category_id"]} label="Category" rules={[{ required: true }]}>
-                      <Select showSearch optionFilterProp="label" options={opts(cats)} />
+                      <Select showSearch optionFilterProp="label" options={opts(cats)} notFoundContent={firstEntry(cats, "Category")} />
                     </Form.Item>
                   </Col>
                   <Col xs={24} md={8}>
@@ -221,7 +222,7 @@ export function SpecificationFormPage() {
                 <Row gutter={12} key={key}>
                   <Col xs={24} md={5}>
                     <Form.Item name={[name, "product_type_id"]} label="Metal Type" rules={[{ required: true }]}>
-                      <Select showSearch optionFilterProp="label" options={opts(types)} />
+                      <Select showSearch optionFilterProp="label" options={opts(types)} notFoundContent={firstEntry(types, "Product Type")} />
                     </Form.Item>
                   </Col>
                   <Col xs={24} md={5}>

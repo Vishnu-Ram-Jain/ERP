@@ -14,7 +14,7 @@ import { useAuth } from "@/core/auth";
 import { dateRangeError } from "@/core/listFilters";
 import { activeFilterCount, DEFAULT_PAGE_SIZE, PAGE_SIZES, useListState } from "@/core/listState";
 import { CustomerPicker, NewCustomerModal, type Party } from "@/features/customers/CustomerPicker";
-import { useEmployeeOptions } from "@/features/employees/api";
+import { employeeChoices, useEmployeeOptions } from "@/features/employees/api";
 import { newIdempotencyKey } from "@/features/inventory/api";
 import { fmtDate, fmtMoney } from "@/features/sales/SalesListPage";
 import { EMPTY_CHIT_FILTERS, fetchChitsPage, useChits, useChitWrite, useSchemeTypes, type ChitFilters, type ChitRow } from "./api";
@@ -138,7 +138,7 @@ export function EnrolPage() {
   const { can } = useAuth();
   const { message } = App.useApp();
   const types = (useSchemeTypes().data ?? []).filter((t) => t.status === "active");
-  const employees = useEmployeeOptions();
+  const employees = useEmployeeOptions(true);
   const [customer, setCustomer] = useState<Party | null>(null);
   const [newCustomer, setNewCustomer] = useState(false);
   const [typeId, setTypeId] = useState<number | null>(null);
@@ -204,7 +204,7 @@ export function EnrolPage() {
             {enrolDate < today && <div style={{ fontSize: 11, color: "#b45309" }}>An existing chit (earlier date)</div>}</Col>
           <Col xs={12} lg={5}><L>Employee</L>
             <Select showSearch allowClear style={{ width: "100%" }} optionFilterProp="label" value={employeeId ?? undefined} onChange={(v) => setEmployeeId(v ?? null)}
-              options={(employees.data ?? []).map((e) => ({ value: e.id, label: e.name }))} /></Col>
+              options={employeeChoices(employees.data)} /></Col>
           <Col xs={12} lg={4}><L>Collection type</L><Select style={{ width: "100%" }} value={collection} onChange={setCollection} options={COLLECTION_TYPES.map((v) => ({ value: v, label: v }))} /></Col>
           <Col xs={12} lg={4}><L>Enrolment type</L><Select style={{ width: "100%" }} value={enrolment} onChange={setEnrolment} options={ENROLMENT_TYPES.map((v) => ({ value: v, label: v }))} /></Col>
           <Col xs={12} lg={3}><L>Credibility</L><Select style={{ width: "100%" }} value={credibility} onChange={setCredibility}

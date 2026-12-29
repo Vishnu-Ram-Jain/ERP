@@ -471,9 +471,10 @@ async def test_a_lost_repair_item_without_compensation_needs_a_reason_and_the_or
 async def test_the_challan_never_changes_and_has_no_cost(client, w):
     t = await send(client, w.one, w.b.two, piece(w.tags[0]), loose(w.line, 2, 20), vehicle_no="TS09AB1234", remark="For the weekend")
     paper = (await client.get(f"{URL}/{t['id']}/challan", headers=w.one)).json()["challan"]
-    net = [D(ln["net_wt"]) for ln in t["lines"]]
     assert (paper["title"], paper["number"], paper["totals"]["pieces"], len(paper["number"]) <= 16) == ("Delivery Challan", t["transfer_no"], 3, True)
-    assert [ln["value"] for ln in paper["lines"]] == [f"{n * RATE:.2f}" for n in net] and "not a sale" in paper["notes"][0]
+    # the piece: 10 g x 92.5 % x 100 + Sale MC 10 per gram; the 20 g untagged: their pure weight x 100 + 10 of the 50 making charge
+    assert [ln["value"] for ln in paper["lines"]] == ["1025.00", "1860.00"] and "not a sale" in paper["notes"][0]
+    assert paper["value_rule"] == 2 and "sale value" in paper["notes"][2]
     text_ = str(paper).lower()
     assert "cost" not in text_ and "dealer" not in text_
     await arrive(client, w.other, t)
@@ -484,6 +485,71 @@ async def test_the_challan_never_changes_and_has_no_cost(client, w):
         with pytest.raises(Exception):
             async with engine.begin() as c:
                 await c.execute(text(change), {"i": t["id"]})
+
+
+async def _value(client, w, *lines) -> list[str]:
+    """The challan value of each line of a draft: what sending it now would print."""
+    return [ln["challan_value"] for ln in (await draft(client, w.one, w.b.two, *lines))["lines"]]
+
+
+async def test_a_tagged_piece_has_the_value_the_sales_screen_gives_it(client, w):
+    from app.modules.inventory.models import Product
+
+    async def change(pid, **kw):
+        await db(lambda s: s.execute(update(Product).where(Product.id == pid).values(**kw)))
+    cust = await customer(client, w.one)
+    for twin, kw in zip(w.ids[1:], ({"sale_wastage": D("5"), "sale_wastage_type": "%"}, {"sale_wastage": D("0"), "sale_mc": D("500"), "sale_mc_type": "/pcs"}, {"sale_price": D("1234.50")})):
+        for i in (w.ids[0], twin):
+            await change(i, **kw)
+        [value] = await _value(client, w, piece(w.tags[0]))
+        sold = await saved(client, w.one, bill(cust, [twin], silver_rate=str(RATE)))
+        assert value == sold["items"][0]["sale_value"], kw
+    assert value == "1234.50"
+    await change(w.ids[0], sale_price=None, purity_id=None)
+    r = await post(client, w.one, "", {"to_branch_id": w.b.two, "lines": [piece(w.tags[0])]}, status=422)
+    assert "The challan needs its Sale Value" in r["message"] and w.tags[0] in r["message"]
+
+
+async def test_untagged_goods_have_the_value_of_their_purchase(client, w, monkeypatch):
+    """The owner's example: 100 g, 60 % + 5 % wastage, making charge 10 per gram, 155.60 per gram."""
+    async def rate(session, day):
+        return D("155.60")
+    monkeypatch.setattr(service, "today_rate", rate)
+    p = await _purchase(client, w.one, w.c, w.dealer, [
+        gm_line(w.c, pcs=10, gross="100", purity="60", calc_type="Wastage", touch_pct="0", wastage="5", wst_type="%", mc="10", mc_units="gm"),
+        gm_line(w.c, pcs=10, gross="100", purity="60", calc_type="Touch in %", touch_pct="65", mc="0")])
+    a, b = (ln["id"] for ln in p["items"])
+    assert await _value(client, w, loose(a, 10, 100), loose(b, 10, 100)) == ["11114.00", "10114.00"]
+    assert await _value(client, w, loose(a, 5, 50)) == ["5557.00"]
+
+
+async def test_the_form_suggests_the_purchases_with_goods_in_this_branch(client, w):
+    no = w.p["receipt_no"]
+
+    async def found(h, q=no):
+        r = await client.get(f"{URL}/purchases", headers=h, params={"q": q})
+        assert r.status_code == 200, r.text
+        return {x["receipt_no"]: (x["pieces"], x["weight"]) for x in r.json()}
+    assert (await found(w.one))[no] == (6, "60.000") and (await found(w.one, no[2:].lower()))[no] == (6, "60.000")
+    assert 1 <= len(await found(w.one, "")) <= 10                                               # nothing typed: the latest ones
+    assert no not in await found(w.other) and await found(w.one, "no such purchase") == {}
+    t = await send(client, w.one, w.b.two, loose(w.line, 4, 40))
+    assert (await found(w.one))[no] == (2, "20.000") and no not in await found(w.other)
+    await arrive(client, w.other, t)
+    assert (await found(w.other))[no] == (4, "40.000")
+    await send(client, w.one, w.b.two, loose(w.line, 2, 20))
+    assert no not in await found(w.one)                                                          # nothing is left here
+    reader = await login(client, w.h, ["stock_transfer:read"], w.b.one)
+    assert (await client.get(f"{URL}/purchases", headers=reader.h)).status_code == 403
+
+
+async def test_goods_without_weight_need_no_rate_and_keep_their_cost(client, w, monkeypatch):
+    async def none(session, day):
+        return None
+    monkeypatch.setattr(service, "today_rate", none)
+    p = await _purchase(client, w.one, w.c, w.dealer, [piece_line(w.c, pcs=4, rate="250")])
+    t = await send(client, w.one, w.b.two, loose(p["items"][0]["id"], 2, value="300"))
+    assert [(ln["challan_value"], ln["cost_as_sent"]) for ln in t["lines"]] == [("600.00", "500.00")]
 
 
 async def test_no_rate_no_challan(client, w, monkeypatch):
@@ -498,16 +564,30 @@ async def test_no_rate_no_challan(client, w, monkeypatch):
 async def test_a_request_is_answered_by_the_other_branch(client, w):
     t = await post(client, w.other, "/requests", {"from_branch_id": w.b.one, "note": "Ten anklets, please"})
     assert (t["status"], t["from_branch"], t["to_branch"]) == ("requested", "Manikonda", "Second")
-    got = (await client.get(URL, headers=w.one, params={"tab": "to_send"})).json()
-    assert t["id"] in [x["id"] for x in got["items"]]
+
+    async def tabs(h):
+        out = {}
+        for tab in ("to_send", "to_receive", "on_the_way"):
+            got = (await client.get(URL, headers=h, params={"tab": tab, "page_size": 200})).json()
+            out[tab] = t["id"] in [x["id"] for x in got["items"]]
+        return [k for k, there in out.items() if there]
+
+    async def number(h):
+        return (await client.get(f"{URL}/waiting", headers=h)).json()["to_receive"]
+    # it is to receive for the branch that asked, and to send for the other; only goods that were sent are counted
+    waiting_there = await number(w.other)
+    assert (await tabs(w.one), await tabs(w.other)) == (["to_send"], ["to_receive"])
     r = await client.put(f"{URL}/{t['id']}", headers=w.one, json={"version": 1, "to_branch_id": w.b.two, "lines": [piece(w.tags[0])]})
     assert r.status_code == 200 and r.json()["status"] == "draft", r.text
     r = await client.put(f"{URL}/{t['id']}", headers=w.one, json={"version": 2, "to_branch_id": w.b.two, "lines": [piece(w.tags[1])]})
     d = r.json()
     assert [ln["tag_number"] for ln in d["lines"]] == [w.tags[1]]
+    assert (await tabs(w.one), await tabs(w.other)) == (["to_send"], ["to_receive"]) and await number(w.other) == waiting_there
+    await arrive(client, w.other, d, status=409)                                                 # nothing was sent yet
     await post(client, w.other, f"/{t['id']}/cancel", {"version": d["version"], "reason": REASON}, status=409)
     await dispatch(client, w.one, t, status=409)                                                 # an old screen
     d = await dispatch(client, w.one, d)
+    assert (await tabs(w.one), await tabs(w.other)) == (["on_the_way"], ["to_receive"]) and await number(w.other) == waiting_there + 1
     await post(client, w.one, f"/{t['id']}/cancel", {"version": d["version"], "reason": REASON}, status=409)
     counts = (await client.get(f"{URL}/waiting", headers=w.other)).json()
     assert counts["to_receive"] >= 1 and [b["name"] for b in counts["branches"]] == ["Manikonda", "Second"]

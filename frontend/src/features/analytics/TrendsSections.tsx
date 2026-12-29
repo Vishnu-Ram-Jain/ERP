@@ -1,6 +1,6 @@
 /**
- * Business Trends, Phase 2 sections (ERP-DEV-098; docs/ANALYTICS_MODULE.md §3.2 P1–P4, K1–K3, K5–K6,
- * C1–C3, R1). Each section comes back null without its permission and is then not drawn. Every
+ * Business Trends, Phase 2–3 sections (ERP-DEV-098; docs/ANALYTICS_MODULE.md §3.2 P1–P4, K1–K3, K5–K6,
+ * C1–C3, R1, G1–G7; §3.3 profit display rule). Each section comes back null without its permission and is then not drawn. Every
  * figure is the server's (the Reports' own where a report has it); this file only lays them out.
  */
 import { Link } from "react-router-dom";
@@ -8,8 +8,11 @@ import { Alert, Card, Col, Row, Table, Tag, Typography } from "antd";
 import { BarList, type BarRow } from "@/components/charts/BarList";
 import { LineChart } from "@/components/charts/LineChart";
 import { BRAND } from "@/theme";
-import type { CustomerTrends, DealersOwed, PurchaseTrends, RateHistory, StockTrends, Trends } from "./api";
-import { dmy, grams, inr, monthLabel, ratePerDay, sharedRecordNote, shortInr, weekLabel } from "./analyticsRules";
+import type { CustomerTrends, DealersOwed, ProfitTrends, PurchaseTrends, RateHistory, StockTrends, Trends } from "./api";
+import {
+  P3_UNAVAILABLE_TEXT, dmy, grams, inr, monthLabel, monthNetProfit, profitCoverage, ratePerDay, sharedRecordNote, shortInr,
+  weekLabel,
+} from "./analyticsRules";
 
 const MUTED = "#64748b";
 const small = { fontSize: 12 } as const;
@@ -123,6 +126,14 @@ function BoughtVsSold({ months }: { months: NonNullable<PurchaseTrends["bought_v
   );
 }
 
+function BoughtVsSoldUnavailable() {
+  return (
+    <Card size="small" title="Bought compared with sold, by weight" style={{ height: "100%" }}>
+      <Alert type="warning" showIcon message={P3_UNAVAILABLE_TEXT} />
+    </Card>
+  );
+}
+
 function Customers({ c }: { c: CustomerTrends }) {
   const shared = sharedRecordNote(c.shared_record);
   return (
@@ -166,22 +177,83 @@ function SilverRate({ r, from, to }: { r: RateHistory; from: string; to: string 
   );
 }
 
+function Profit({ g }: { g: ProfitTrends }) {
+  const cats: BarRow[] = g.by_category.map((c) => ({
+    key: c.category, label: c.category, value: Number(c.gross_profit), figure: shortInr(c.gross_profit),
+    note: c.margin_pct && !g.margin_hidden ? <span style={{ color: MUTED }}>{c.margin_pct}%</span> : null,
+  }));
+  return (
+    <Card size="small" title="Gross profit on bills with known cost" style={{ height: "100%" }}
+      extra={<Link to="/reports/profit-loss">Profit &amp; Loss</Link>}>
+      <Typography.Paragraph style={{ margin: "0 0 4px" }}>
+        <b>{inr(g.gross_profit.value ?? 0)}</b> on {g.known_bills} of {g.bills} bill(s): {inr(g.known_net_sales)} of net sales
+        less {inr(g.known_cost)} recorded cost.
+        {g.gross_margin_pct && <> Margin <b>{g.gross_margin_pct}%</b>.</>}
+      </Typography.Paragraph>
+      <Note>{profitCoverage(g)}{g.margin_hidden && " The margin is not shown while less than 80% of net sales has a known cost."}</Note>
+      {g.incomplete_bills > 0 && (
+        <Alert type="warning" showIcon style={{ margin: "8px 0" }}
+          message={<>Incomplete: this is not the shop's profit. <Link to="/reports/profit-loss">See the bills without a known cost</Link>.</>} />
+      )}
+      <Typography.Paragraph style={{ margin: "8px 0 4px" }}>
+        {g.net_profit !== null
+          ? <>Net profit <b>{inr(g.net_profit)}</b>: gross profit less expenses {inr(g.expenses)}{Number(g.scheme_costs) !== 0 && <> and Savings Scheme costs {inr(g.scheme_costs)}</>}.</>
+          : <>Net profit is shown only when every bill of the period has a known cost. Expenses in the period: {inr(g.expenses)}.</>}
+      </Typography.Paragraph>
+      <Typography.Text type="secondary" style={small}>By category (known-cost bills; bill discounts are not spread over categories)</Typography.Text>
+      <BarList rows={cats} empty="No known-cost bills in this period" />
+    </Card>
+  );
+}
+
+function ProfitMonths({ g }: { g: ProfitTrends }) {
+  const exp: BarRow[] = (g.expenses_by_category ?? []).map((e) => ({ key: e.category, label: e.category, value: Number(e.amount), figure: inr(e.amount) }));
+  return (
+    <Card size="small" title={<>Profit by month{g.months_early && <Early text="Early observation" />}</>} style={{ height: "100%" }}>
+      <Table size="small" pagination={false} rowKey="month" dataSource={g.by_month} scroll={{ x: true }}
+        columns={[
+          { title: "Month", dataIndex: "month", render: (m: string, r) => <>{monthLabel(m)}{r.partial && <Tag style={{ marginInlineStart: 6 }}>part</Tag>}</> },
+          { title: "Net sales", dataIndex: "net_sales", align: "right", render: inr },
+          { title: "Gross profit (known cost)", dataIndex: "gross_profit", align: "right", render: inr },
+          { title: "Expenses", dataIndex: "expenses", align: "right", render: inr },
+          { title: "Net profit", key: "net", align: "right",
+            render: (_: unknown, r) => { const v = monthNetProfit(r); return v !== null ? inr(v) : <span style={{ color: MUTED }}>{r.incomplete_bills} bill(s) without cost</span>; } },
+        ]} />
+      <Note>A month's net profit is shown only when all its bills have a known cost. "part": the period covers only part of the month.</Note>
+      {g.expenses_by_category && (
+        <>
+          <Typography.Text type="secondary" style={small}>Expenses by category</Typography.Text>
+          <BarList rows={exp} empty="No expenses in this period" />
+        </>
+      )}
+    </Card>
+  );
+}
+
 export function TrendsSections({ t }: { t: Trends }) {
   const s = t.stock;
   const months = t.purchases?.bought_vs_sold;
+  const p3Unavailable = !months && !!t.purchases?.bought_vs_sold_unreconciled;
   const buying = t.purchases || t.dealers_owed;
   return (
     <>
+      {t.profit && (
+        <Row gutter={[12, 12]} style={{ marginTop: 12 }}>
+          <Col xs={24} lg={12}><Profit g={t.profit} /></Col>
+          <Col xs={24} lg={12}><ProfitMonths g={t.profit} /></Col>
+        </Row>
+      )}
       {s && (
         <Row gutter={[12, 12]} style={{ marginTop: 12 }}>
           <Col xs={24} lg={14}><StockHealth s={s} recordsStart={t.coverage.records_start} /></Col>
           <Col xs={24} lg={10}><PiecesInOut s={s} /></Col>
         </Row>
       )}
-      {(buying || months) && (
+      {(buying || months || p3Unavailable) && (
         <Row gutter={[12, 12]} style={{ marginTop: 12 }}>
-          {buying && <Col xs={24} lg={months ? 12 : 24}><Purchases p={t.purchases} owed={t.dealers_owed} /></Col>}
+          {buying && <Col xs={24} lg={months || p3Unavailable ? 12 : 24}><Purchases p={t.purchases} owed={t.dealers_owed} /></Col>}
           {months && <Col xs={24} lg={12}><BoughtVsSold months={months} /></Col>}
+          {p3Unavailable && <Col xs={24} lg={12}><BoughtVsSoldUnavailable /></Col>}
         </Row>
       )}
       {(t.customers || t.silver_rate) && (

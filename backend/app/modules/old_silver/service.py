@@ -463,7 +463,7 @@ async def _purity(session: AsyncSession, product_type_id: int, pct: Decimal, whe
     match = next((r for r in rows if Decimal(r.value).quantize(_WT) == target), None)
     if match is None:
         raise ValidationError(f"{where}purity {target.normalize():f}% is not in the Purity master for this product type, "
-                              "so the piece can't be tagged. Add it under Products → Meta Data → Purity.")
+                              "so the piece can't be tagged. Add it under Products → Master Data → Purity.")
     return match
 
 

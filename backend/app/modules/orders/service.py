@@ -172,8 +172,8 @@ async def _check_items(session: AsyncSession, items, errors: dict[str, str]) -> 
     return names
 
 
-async def _employee(session: AsyncSession, employee_id: int | None, errors: dict[str, str]):
-    return await sales.employee_for(session, employee_id, errors) if employee_id is not None else None
+async def _employee(session: AsyncSession, employee_id: int | None, errors: dict[str, str], branch_id: int | None = None):
+    return await sales.employee_for(session, employee_id, errors, branch_id=branch_id) if employee_id is not None else None
 
 
 def _fill(row: ProductOrderItem, it, names: tuple[str, str]) -> None:
@@ -254,7 +254,7 @@ async def update(session: AsyncSession, order_id: int, body: OrderUpdate, actor:
             errors["delivery_date"] = "The delivery date cannot be before the order date."
         employee = None
         if body.employee_id is not None and body.employee_id != order.employee_id:
-            employee = await _employee(session, body.employee_id, errors)
+            employee = await _employee(session, body.employee_id, errors, order.branch_id)
         names = await _check_items(session, body.items, errors)
         errors.update(await reference_errors(session, [
             RefCheck("maker_dealer_id", "Dealer", Dealer, body.maker_dealer_id)]))

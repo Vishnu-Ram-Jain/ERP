@@ -4,7 +4,7 @@ export type TransferStatus = "requested" | "draft" | "in_transit" | "coming_back
 export type Tab = "to_send" | "on_the_way" | "to_receive" | "differences" | "all";
 
 export const TABS: { key: Tab; label: string; tip: string }[] = [
-  { key: "to_receive", label: "To receive", tip: "Sent to this branch and not received yet." },
+  { key: "to_receive", label: "To receive", tip: "Sent to this branch and not received yet, and what this branch asked for." },
   { key: "to_send", label: "To send", tip: "Drafts of this branch, and goods another branch asked for." },
   { key: "on_the_way", label: "On the way", tip: "Sent from this branch and not received yet." },
   { key: "differences", label: "Differences", tip: "Part of the goods arrived, part is still missing." },
@@ -18,9 +18,15 @@ export const STATUS: Record<TransferStatus, { text: string; color: string }> = {
   completed: { text: "Completed", color: "green" },
   cancelled: { text: "Cancelled", color: "red" },
 };
+/** What the status says in branch ``here``. The goods a branch asked for are being prepared by the other one. */
+export function statusOf(t: { status: TransferStatus; to_branch_id: number }, here: number | undefined) {
+  return t.status === "draft" && t.to_branch_id === here ? { text: "Being prepared", color: "blue" } : STATUS[t.status];
+}
 export const KIND: Record<Kind, string> = {
   piece: "Tagged piece", untagged: "Untagged goods", metal: "Pure silver", old_silver: "Old silver", repair: "Customer's repair item",
 };
+/** The two steps that bring goods or money back, in their order (owner 2026-12-29). */
+export const CALL_BACK = "1. Call back", TAKE_BACK = "2. Take back";
 export const EVENT: Record<string, string> = {
   requested: "Asked for", sent: "Sent", received: "Received", called_back: "Called back", returned: "Taken back",
   written_off: "Written off as lost", write_off_reversed: "Found again", difference: "Scale difference accepted",
@@ -181,3 +187,10 @@ export const goodsText = (pieces: number, weight: string) =>
 
 /** The comparison of all branches was clean today (kept on this computer): it is not repeated before tomorrow. */
 export const checkedToday = (saved: string | null, now = new Date()): boolean => saved === now.toDateString();
+
+/** One line of the Purchase ID list: the ID (and its earlier one), the day and what is still untagged here. */
+export function purchaseText(p: { receipt_no: string; original_receipt_no: string | null; transaction_date: string | null; dealer_name: string;
+  pieces: number; weight: string }) {
+  const id = p.original_receipt_no && p.original_receipt_no !== p.receipt_no ? `${p.receipt_no} (earlier ${p.original_receipt_no})` : p.receipt_no;
+  return [id, p.transaction_date?.split("-").reverse().join("-"), p.dealer_name, goodsText(p.pieces, p.weight)].filter(Boolean).join(" · ");
+}

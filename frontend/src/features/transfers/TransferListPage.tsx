@@ -12,7 +12,7 @@ import { InfoTip } from "@/features/gst/points";
 import { fmtDate } from "@/features/sales/SalesListPage";
 import { CheckBranches } from "./BranchCheck";
 import { fetchTransfers, useSaveTransfer, useTransfers, useWaiting, type TransferRow } from "./api";
-import { g3, STATUS, TABS, type Tab } from "./transferRules";
+import { g3, statusOf, TABS, type Tab } from "./transferRules";
 
 /** The branches goods can go to or come from. */
 export function useOtherBranches() {
@@ -20,8 +20,8 @@ export function useOtherBranches() {
   return (useWaiting().data?.branches ?? []).filter((b) => b.id !== here && b.status === "open").map((b) => ({ value: b.id, label: b.name }));
 }
 
-export function TransferStatusTag({ t }: { t: Pick<TransferRow, "status" | "days" | "late"> }) {
-  const s = STATUS[t.status];
+export function TransferStatusTag({ t }: { t: Pick<TransferRow, "status" | "days" | "late" | "to_branch_id"> }) {
+  const s = statusOf(t, useHere());
   return (
     <Space size={4}>
       <Tag color={s.color} style={{ marginRight: 0 }}>{s.text}</Tag>
@@ -58,6 +58,7 @@ function AskForGoods({ onClose }: { onClose: () => void }) {
 export function TransferListPage() {
   const navigate = useNavigate();
   const { can } = useAuth();
+  const here = useHere();
   const { data: waiting } = useWaiting();
   const [open, setOpen] = useState<"ask" | "check" | null>(null);
   const list = useListState<{ tab: Tab }>("stock-transfers", {
@@ -68,8 +69,8 @@ export function TransferListPage() {
 
   const columns: DataColumn<TransferRow>[] = [
     { key: "transfer_no", title: "Transfer", alwaysVisible: true, width: 170,
-      render: (r) => <Link to={`/stock-transfers/${r.id}`}>{r.transfer_no ?? (r.status === "requested" ? "Request" : "Draft")}</Link>, exportValue: (r) => r.transfer_no ?? "" },
-    { key: "status", title: "Status", width: 170, render: (r) => <TransferStatusTag t={r} />, exportValue: (r) => STATUS[r.status].text },
+      render: (r) => <Link to={`/stock-transfers/${r.id}`}>{r.transfer_no ?? (r.status === "requested" || r.to_branch_id === here ? "Request" : "Draft")}</Link>, exportValue: (r) => r.transfer_no ?? "" },
+    { key: "status", title: "Status", width: 170, render: (r) => <TransferStatusTag t={r} />, exportValue: (r) => statusOf(r, here).text },
     { key: "transfer_date", title: "Sent on", width: 110, render: (r) => fmtDate(r.transfer_date), excel: { kind: "date", value: (r) => r.transfer_date } },
     { key: "from_branch", title: "From", dataIndex: "from_branch", render: (r) => r.from_branch },
     { key: "to_branch", title: "To", dataIndex: "to_branch", render: (r) => r.to_branch },

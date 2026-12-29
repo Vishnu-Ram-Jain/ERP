@@ -217,6 +217,7 @@ def test_a_new_installation_gets_the_corrected_lists_from_the_seed(tmp_path):
     import os
     import subprocess
     import sys
+    from app.modules.gst.reference import GST_RATES
     from tests.migration_db import BACKEND
     db = database_at(BEFORE, tmp_path / "new.db")
     alembic(db, "upgrade", "head")                          # the seed belongs to the latest version
@@ -224,13 +225,17 @@ def test_a_new_installation_gets_the_corrected_lists_from_the_seed(tmp_path):
     r = subprocess.run([sys.executable, "-m", "app.seed"], cwd=BACKEND, capture_output=True, text=True, timeout=300,
                        env={**os.environ, "DATABASE_URL": f"sqlite+aiosqlite:///{db}"})
     assert r.returncode == 0, r.stderr[-2000:]
-    codes = dict(run(db, "SELECT c.name, h.hsn_code FROM product_categories c JOIN hsn_codes h ON h.id = c.hsn_id"))
     four = lambda code: "7113" if code == "711311" else code  # noqa: E731
-    assert codes == {name: four(code) for name, (_, code) in CATEGORIES.items() if name != "Rings"}
+    assert {c for c, in run(db, "SELECT hsn_code FROM hsn_codes")} == {c for c, *_, in GST_RATES if c not in ("9987", "9988")}
     assert run(db, "SELECT count(*) FROM taxes") == [(9,)]
+    # No product master data (owner 2026-12-29): the shop enters its own, and a later start of the seed brings nothing back.
+    for table in ("product_types", "purities", "metal_standards", "product_categories", "product_subcategories",
+                  "product_specifications", "product_labels", "product_sections"):
+        assert run(db, f"SELECT count(*) FROM {table}") == [(0,)], table
+    assert run(db, "SELECT count(*) FROM lookup_items WHERE category IN ('floor', 'section', 'weight_range')") == [(0,)]
+    assert run(db, "SELECT count(*) FROM lookup_items")[0][0] and run(db, "SELECT count(*) FROM expense_categories")[0][0]
     # The seed and the migration state the same reference rows.
     import importlib.util
-    from app.modules.gst.reference import GST_RATES
     spec = importlib.util.spec_from_file_location("gst_migration", BACKEND / "alembic/versions/c7f2a9e4d1b8_gst_foundation.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

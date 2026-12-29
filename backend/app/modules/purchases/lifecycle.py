@@ -350,7 +350,7 @@ async def validate_purity_corrections(session: AsyncSession, purchase: Purchase,
             except ValidationError:
                 raise ValidationError(
                     f"Line {c.item.line_no}: purity {_norm(Decimal(c.new))}% is not in the Purity master for this "
-                    "product type, so the pieces in stock cannot take it. Add it under Products → Meta Data → "
+                    "product type, so the pieces in stock cannot take it. Add it under Products → Master Data → "
                     "Purity, then amend again.") from None
 
 

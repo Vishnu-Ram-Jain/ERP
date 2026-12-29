@@ -56,6 +56,7 @@ from app.modules.print_settings import service as print_settings
 from app.modules.product_categories.models import ProductCategory
 from app.modules.product_subcategories.models import ProductSubcategory
 from app.modules.purchases.models import Purchase, PurchaseItem
+from app.modules.employees import service as staff
 from app.modules.employees.models import Employee
 from app.modules.orders import billing, places, reservations
 from app.modules.orders.models import ProductOrder
@@ -204,23 +205,19 @@ async def _supply_taxes(session: AsyncSession, supply: str, day: dt.date, repair
 async def context(session: AsyncSession, day: dt.date) -> SaleContext:
     out = {s: await _supply_taxes(session, s, day) for s in (INTRA, INTER)}
     repair = {s: await _supply_taxes(session, s, day, repair=True) for s in (INTRA, INTER)}
-    employees = (await session.execute(select(Employee).where(
-        Employee.is_active.is_(True), Employee.is_deleted.is_(False)).order_by(Employee.name))).scalars().all()
+    employees = await staff.options(session, await branches.seen(session))
     return SaleContext(bill_date=day, silver_rate=await today_rate(session, day), intra=out[INTRA], inter=out[INTER],
                        repair_intra=repair[INTRA], repair_inter=repair[INTER],
                        employees=[EmployeeOption(id=e.id, code=e.code, name=e.name) for e in employees])
 
 
-async def employee_for(session: AsyncSession, employee_id: int | None, errors: dict[str, str]) -> Employee | None:
-    """ERP-DEV-067: the chosen employee (active, not deleted), or a field error."""
+async def employee_for(session: AsyncSession, employee_id: int | None, errors: dict[str, str], *, branch_id: int | None = None
+                       ) -> Employee | None:
+    """ERP-DEV-067: the chosen employee (active, working in the branch), or a field error."""
     if employee_id is None:
         errors["employee_id"] = "Choose the employee who made this sale."
         return None
-    e = await session.get(Employee, employee_id)
-    if e is None or e.is_deleted or not e.is_active:
-        errors["employee_id"] = "Choose an active employee."
-        return None
-    return e
+    return await staff.chosen(session, employee_id, errors, branch_id=branch_id)
 
 
 async def own_product_lookup(session: AsyncSession, tag: str) -> OwnProductOut:
@@ -819,14 +816,14 @@ async def _create(session: AsyncSession, body: SaleCreate, actor: User, key: str
         pv_total, bill_markup = _ZERO, t.taxable
 
     settings, _, _ = await print_settings.current(session, branch_id=bid)
-    g = settings.general
+    g, heading = settings.general, await print_settings.place(session, bid)
     now = dt.datetime.now(dt.timezone.utc)
     sale = Sale(
         bill_no=await numbers.issue(session, numbers.SALE, day, bid), bill_date=day, branch_id=bid, party_type=party.type,
         customer_id=party.id if party.type == CUSTOMER else None, dealer_id=party.id if party.type == DEALER else None,
         party_code=party.code, party_name=party.name, party_mobile=party.mobile, party_address=party.address,
         party_state=party.state, b2b=body.b2b, buyer_gstin=gstin if body.b2b else "", supply=body.supply,
-        seller=await gst.seller(session, g, day), branch_print=await print_settings.place(session, bid),
+        seller=await gst.seller(session, g, day, heading), branch_print=heading,
         silver_rate=silver_rate, employee_id=employee.id, employee_name=employee.name, taxes=tax_snapshot, cgst_rate=rates.cgst, sgst_rate=rates.sgst, igst_rate=rates.igst,
         subtotal=t.subtotal, discount_mode=mode, discount_pct=body.discount_pct if mode == D_PERCENT else None,
         final_amount=body.final_amount if mode == D_FINAL else None, line_discount=t.line_discount,

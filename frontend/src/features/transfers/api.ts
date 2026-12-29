@@ -41,6 +41,8 @@ export interface Transfer extends TransferRow {
 
 export interface ChallanSide { branch: string; address: string; phone: string; gstin: string; shop: string }
 export interface Challan {
+  /** Missing on a challan before 2026-12-29, whose value was net weight × rate; later ones say it in their notes. */
+  value_rule?: number;
   title: string; number: string; date: string; from: ChallanSide; to: ChallanSide; registered_name: string; rate: string | null;
   lines: { no: number; kind: Kind; tag: string; item: string; ref: string; hsn: string; pieces: number; gross: string; net: string;
     purity: string | null; value: string; owner?: string }[];
@@ -92,6 +94,14 @@ export function useChallan(id: number) {
 
 export function useTransferCheck(on: boolean) {
   return useQuery({ queryKey: [KEY, "check"], enabled: on, gcTime: 0, staleTime: 0, queryFn: async () => (await api.get<CheckResult>(`${URL}/check`)).data });
+}
+
+/** A purchase with untagged goods in this branch. */
+export interface PurchaseHere {
+  receipt_no: string; original_receipt_no: string | null; dealer_name: string; transaction_date: string | null; pieces: number; weight: string;
+}
+export async function findPurchases(q: string, signal: AbortSignal) {
+  return (await api.get<PurchaseHere[]>(`${URL}/purchases`, { params: { q }, signal })).data;
 }
 
 export async function findGoods(kind: Kind, q = "") {

@@ -9,6 +9,7 @@ from app.common.list_query import ListParams
 from app.core.database import get_session
 from app.core.exceptions import NotFoundError
 from app.core.uploads import discard, file_response, store_document, store_image
+from app.modules.branches import service as branches
 from app.modules.employees import service
 from app.modules.employees.models import Employee, EmployeeDocument
 from app.modules.employees.schemas import (
@@ -71,9 +72,12 @@ async def list_employees(
 
 @router.get("/options")
 async def employee_options(
+    here: bool = Query(False, description="Only those who work in the branch of this request"),
     session: AsyncSession = Depends(get_session), _: User = Depends(CAN_READ)
 ):
-    """Lightweight list for 'Reports To' dropdowns."""
+    """Lightweight list: everybody ('Reports To', the filter of a report), or who can be named on a new record (``here``)."""
+    if here:
+        return [{"id": e.id, "name": e.name, "code": e.code} for e in await service.options(session, await branches.seen(session))]
     rows = (
         await session.execute(
             select(Employee.id, Employee.name, Employee.code)

@@ -112,6 +112,16 @@ class GoodsOut(BaseModel):
     note: str = ""
 
 
+class PurchaseHere(BaseModel):
+    """A purchase with untagged goods in this branch, to choose its Purchase ID from."""
+    receipt_no: str
+    original_receipt_no: str | None
+    dealer_name: str
+    transaction_date: dt.date | None
+    pieces: int
+    weight: Decimal
+
+
 class TransferLineOut(BaseModel):
     id: int
     line_no: int

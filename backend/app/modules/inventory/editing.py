@@ -67,6 +67,7 @@ from app.modules.metal_rates.models import Purity
 from app.modules.product_categories.models import ProductCategory
 from app.modules.product_labels.models import ProductLabel
 from app.modules.product_sections.models import ProductSection
+from app.modules.product_specifications import service as specifications
 from app.modules.product_subcategories.models import ProductSubcategory
 from app.modules.product_types.models import ProductType
 
@@ -399,6 +400,9 @@ async def edit_product(session: AsyncSession, product_id: int, body: ProductEdit
             errors.setdefault("sale_price", "Sale Piece Price must be greater than 0.")
     if kind not in ("piece", "direct_piece") and "sale_price" in given and values["sale_price"] is None:
         errors.setdefault("sale_price", "Enter a Sale Value (0 = priced at sale).")
+    if "specifications" in given and (why := await specifications.not_on_the_list(
+            session, values["specifications"] or [], _norm("specifications", product.specifications) or [], values)):
+        errors.setdefault("specifications", why)
     raise_field_errors(errors, "Cannot save this edit: ")
 
     # Recalculate, with the rules the asset was created with.

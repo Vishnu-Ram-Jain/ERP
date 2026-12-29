@@ -627,6 +627,7 @@ class InvoiceSeller(BaseModel):
     # Only on a bill saved after the shop's GST registration was entered (GST Phase 1A): its own copy.
     trade_name: str = ""
     registered_address: str = ""
+    issued_from: str = ""              # the address of the branch, printed in place of the registered one; "" on earlier bills
     state_code: str = ""
 
 

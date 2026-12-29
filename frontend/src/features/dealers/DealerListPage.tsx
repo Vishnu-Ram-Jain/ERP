@@ -8,6 +8,7 @@ import { DataTable, type DataColumn } from "@/components/DataTable";
 import { DateFilter, FilterField, FilterGrid, TextFilter } from "@/components/FilterFields";
 import { TypeAheadInput } from "@/components/TypeAheadInput";
 import { GoldButton } from "@/components/GoldButton";
+import { useStateNames } from "@/components/StateField";
 import { useAuth } from "@/core/auth";
 import { errorMessage } from "@/core/api";
 import { dateRangeError, trimFilters } from "@/core/listFilters";
@@ -38,6 +39,7 @@ export function DealerListPage() {
   const listQuery = { ...list.query, search: list.search, filters: list.filters };
   const { data: types } = useLookup(LOOKUP.dealerType);
   const { data: metals } = useProductTypeOptions();
+  const states = useStateNames();
   const { data, isFetching } = useDealers(listQuery);
   const del = useDeleteDealer();
   const [draft, setDraft] = useState<DealerFilters>(list.filters);
@@ -177,7 +179,10 @@ export function DealerListPage() {
                   options={(metals ?? []).map((x) => ({ value: x.id, label: x.label }))} onChange={(v) => set("metal_type_id", v ?? null)} />
               </FilterField>
               <FilterField label="Address"><TextFilter value={draft.address} onChange={(v) => set("address", v)} /></FilterField>
-              <FilterField label="State"><TextFilter value={draft.state} onChange={(v) => set("state", v)} /></FilterField>
+              <FilterField label="State">
+                <Select allowClear showSearch optionFilterProp="label" placeholder="All" style={{ width: "100%" }} value={draft.state || undefined}
+                  options={states} onChange={(v) => set("state", v ?? "")} />
+              </FilterField>
               <FilterField label="District"><TextFilter value={draft.district} onChange={(v) => set("district", v)} /></FilterField>
               <FilterField label="Taluk"><TextFilter value={draft.taluk} onChange={(v) => set("taluk", v)} /></FilterField>
               <FilterField label="Enrolled From"><DateFilter value={draft.date_from} onChange={(v) => set("date_from", v)} status={rangeError ? "error" : undefined} /></FilterField>

@@ -138,12 +138,22 @@ test("the Qty column shows the saved piece count; a repair line leaves it empty"
   assert.equal(repairCell("amount", inv({ repair_charge: "500.00" }), true), "500.00");
 });
 
-test("the registered trade name and address print beside the GSTIN on every copy; an older bill prints as before", () => {
+test("the registered trade name prints beside the GSTIN with the address of the branch, once; an older bill prints as before", () => {
   const seller = { name: "Silver House", address: "Shop 1\nManikonda", gstin: "36ABCDE1234F1Z1", state_code: "36",
     trade_name: "Silver House Registered", registered_address: "Shop 1\nManikonda, Telangana - 500089" };
-  assert.deepEqual(registeredSeller(seller), { name: "Silver House Registered", address: "Shop 1, Manikonda, Telangana - 500089" });
-  assert.equal(registeredSeller({ name: "Silver House", address: "Shop 1", gstin: "" }), null);
-  assert.equal(registeredSeller({ ...seller, trade_name: "", registered_address: "" }), null);
+  const name = "Silver House Registered", registered = "Shop 1, Manikonda, Telangana - 500089";
+  // Saved before 2026-12-29, or by a branch without an own address: the registered address, as always.
+  for (const mode of ["letterhead", "plain", "digital"] as const) {
+    assert.deepEqual(registeredSeller(seller, mode), [name, registered]);
+    assert.deepEqual(registeredSeller({ ...seller, issued_from: "" }, mode), [name, registered]);
+  }
+  // A branch with its own address: only that one, and on the plain copy only in the heading.
+  const branch = { ...seller, address: "5 Lake Road, Hyderabad - 500032", issued_from: "5 Lake Road, Hyderabad - 500032" };
+  assert.deepEqual(registeredSeller(branch, "letterhead"), [name, "5 Lake Road, Hyderabad - 500032"]);
+  assert.deepEqual(registeredSeller(branch, "digital"), [name, "5 Lake Road, Hyderabad - 500032"]);
+  assert.deepEqual(registeredSeller(branch, "plain"), [name]);
+  assert.equal(registeredSeller({ name: "Silver House", address: "Shop 1", gstin: "" }, "plain"), null);
+  assert.equal(registeredSeller({ ...seller, trade_name: "", registered_address: "" }, "plain"), null);
 });
 
 test("a repair line prints the service code saved on the bill", () => {

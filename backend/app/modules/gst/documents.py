@@ -181,7 +181,8 @@ async def issue(session: AsyncSession, d: Draft, actor: int) -> GstDocument:
         body = {"invoice": {**d.invoice, "bill_no": d.number}}
     else:
         general = print_settings.parse(SALE_INVOICE, copy["settings"]).general
-        body = {"paper": _paper(d, d.number, await gst.seller(session, general, d.day), amounts)}
+        place = await print_settings.place(session, d.branch_id)
+        body = {"paper": _paper(d, d.number, await gst.seller(session, general, d.day, place), amounts)}
     snapshot = {"layout": LAYOUT, **body, **copy}
     doc = GstDocument(
         doc_type=d.doc_type, doc_no=d.number, revision_no=d.revision, fy=fy, status=ISSUED, statutory=statutory,

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { firstEntry, silverTypes } from "./masterData";
 import { useNavigate } from "react-router-dom";
 import {
   App,
@@ -183,11 +184,6 @@ export function PurityPage() {
   const [editing, setEditing] = useState<any>(null);
   const [form] = Form.useForm();
 
-  // Purity applies only to Silver & Silver Articles.
-  const silverTypes = (types ?? []).filter((t) =>
-    ["Silver", "Silver Articles"].includes(t.label),
-  );
-
   const columns: ColumnsType<any> = [
     sno(),
     { title: "Purity", dataIndex: "label" },
@@ -222,7 +218,7 @@ export function PurityPage() {
         onCancel={() => setOpen(false)} onOk={onOk} confirmLoading={create.isPending || update.isPending} okText="Save">
         <Form form={form} layout="vertical">
           <Form.Item name="product_type_id" label="Type" rules={[{ required: true }]}>
-            <Select showSearch optionFilterProp="label" options={typeOpts(silverTypes)} />
+            <Select showSearch optionFilterProp="label" options={typeOpts(silverTypes(types ?? []))} notFoundContent={firstEntry(types, "Product Type")} />
           </Form.Item>
           <Form.Item name="value" label="Purity" rules={[{ required: true }]}>
             <InputNumber style={{ width: "100%" }} min={0} step={0.1} placeholder="e.g. 92.5" />

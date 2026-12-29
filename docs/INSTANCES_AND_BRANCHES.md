@@ -1,7 +1,8 @@
 # Instances and branches (ERP-DEV-099)
 
 Approved by the owner on 2026-12-28 (architecture, database design version 2, safeguards S1–S3). Built on the branch
-`feature/multi-instance-multi-branch` in nine checkpoints and one pull request. Not released.
+`feature/multi-instance-multi-branch` in nine checkpoints and one pull request (PR #95, merged into the integration branch on
+2026-12-29). Corrected after the owner's acceptance test (2026-12-29). Not released.
 
 | Word | Meaning |
 |---|---|
@@ -15,6 +16,10 @@ Approved by the owner on 2026-12-28 (architecture, database design version 2, sa
   later change.
 - At every start the settings are compared with the database. On a difference **the ERP does not start**, so a backup of
   one instance restored into the other is never used by mistake.
+- **A new ERP starts without product master data** (owner 2026-12-29): no product types, purities, metal standards, categories,
+  subcategories, specifications, labels, sections, floors or weight ranges. The setup enters only HSN codes, GST rates, taxes,
+  permissions, roles, the branch, the first login, general lookups and expense categories. An existing ERP keeps everything, and
+  an update never brings back an entry that was renamed or removed. Empty lists say where the first entry is made.
 - Extending a used-up range of Tag Numbers is a migration, never a setting.
 
 | Instance | Letter | Tag Numbers (with check digit) |
@@ -62,6 +67,8 @@ the row stays locked until the save ends. Two saves never get the same number, a
   saved there. The only open branch can be neither. A branch is removed only when no record names it; its number is not reused.
 - **Employees** have one branch, a default branch and any others (`employee_branches`; one taken away stays with
   `is_active` = no). Changing them needs *Manage branches*; whoever may add employees can add one to the branch they work in.
+- **Employee lists** (owner 2026-12-29; `employees.service.working_in`): sales, orders, Savings Scheme and gifts offer and accept only
+  the active employees who work in the chosen branch. A saved record keeps its employee. *Reports To* and report filters offer everybody.
 
 **The branch of a request.** The browser sends `X-Branch` (an id, or `all`). `auth.deps.get_current_user` →
 `branches.service.enter` compares it with the person's branches **at every request** and keeps the answer on the session. A
@@ -114,8 +121,9 @@ the person's cannot be opened from there.
 **Coupons** can be used at every branch, unless the lot was made "only at" the branch where it was generated.
 
 **Printing.** Invoices, receipts, return notes and reports of a branch that has its own address (Settings → Branches) print that
-address and phone; otherwise those of Bill Print Configuration. Name, brand and GSTIN are always the shop's. A saved bill keeps
-the address it was saved with. *Invoices are printed on* chooses letterhead or plain paper for one branch.
+address and phone; otherwise those of Bill Print Configuration. Name, brand and GSTIN are always the shop's. GST invoices, notes
+and other GST documents print the registered trade name and GSTIN with the **issuing branch's address only**; a branch without an
+address prints the registered one (owner 2026-12-29). A saved document keeps the address it was saved with. *Invoices are printed on* chooses letterhead or plain paper for one branch.
 
 
 ## 5. Stock Transfer (`app/modules/transfers/`)
@@ -125,11 +133,11 @@ The menu item *Products → Stock Transfer* is shown only while the shop has mor
 
 | Step | What happens |
 |---|---|
-| Request | The receiving branch says what it needs. No stock changes |
-| Draft | The sender scans tags and picks untagged goods, pure silver, old silver or a customer's repair item. No stock changes |
+| Request | The receiving branch says what it needs. No stock changes. It stands under *To receive* there, as *Asked for* and then *Being prepared*, and under *To send* at the other branch. The number beside *To receive* counts only goods that were sent |
+| Draft | The sender scans tags and picks untagged goods (the Purchase IDs with goods left at that branch are suggested), pure silver, old silver or a customer's repair item. No stock changes |
 | Dispatch | Number `ST…`, challan, and the goods are *on the way*: in no branch's stock, not to be sold, returned, tagged or voided |
 | Receive | Pieces are scanned; the rest is counted and weighed. What was not counted stays on the way |
-| Call back, take back | The other branch can no longer receive. The goods are stock of the sender again **only after they were counted there** |
+| 1. Call back, 2. Take back | The other branch can no longer receive. The goods are stock of the sender again **only after they were counted there** |
 | Settle (Admin) | *Accept scale difference*, *Write off as lost*, *Found again*, *Settle* a customer's lost item |
 
 - **Origin never changes**: Purchase ID, line, dealer, cost, weight and Tag Number of a piece stay; the dealer's balance is not
@@ -139,8 +147,12 @@ The menu item *Products → Stock Transfer* is shown only while the shop has mor
 - **Scales** (S1): limit 0.1 % of the weight sent, at least 0.050 g, at most 1.000 g; the measured weight is always kept on
   the event. Short: the measured weight becomes stock, the rest waits to be found, accepted (within the limit) or written off.
   Over within the limit: only the weight sent becomes stock. Over beyond the limit: refused.
-- **Challan** (S2): a delivery challan without GST, two A4 copies, saved at the dispatch and never changed. Value = net weight ×
-  the 99.9 rate of the day; without weight the Sale Piece Price, or the value typed by the sender. Never cost or dealer.
+- **Challan** (S2): a delivery challan without GST, two A4 copies, saved at the dispatch and never changed. Value (owner
+  2026-12-29, replaces weight × rate): a **tagged piece** its Sale Value as on the Add Sale screen, before discount and GST, and refused
+  when it cannot be priced; **untagged goods** pure weight with the purchase's wastage × the 99.9 rate of the day + their share of the
+  purchase's making charge (100 g, 60 % + 5 %, 10 per gram, rate 155.60: 65 × 155.60 + 1,000 = 11,114.00); **old and pure silver**
+  by purity only; goods without a weight the value typed by the sender. Never dealer or cost: the screen shows the purchase cost
+  beside it, *not printed*. A challan already sent keeps its values.
 - **Loss**: at the cost of the goods, on the sending branch, in Profit & Loss (*Stock lost in transfer*). *Found again* takes it back
   and the goods are on the way again, never directly in stock.
 - **Customer's repair item** (S3): never stock and never a loss of stock. A lost one is closed with the compensation paid (an
@@ -216,7 +228,7 @@ branch every report looks as before. `test_branch_reports.py` proves for each re
 - The dealer ledger adds *Entries by branch*: parts of the one balance, not something to pay.
 - A document of a branch that is not the person's is named, not linked.
 - With several branches the title says the branch or *All branches*, on screen, in print, in the PDF and in Excel (`reportTitle`).
-- Business Trends keeps its figures per set of branches; a customer is new only on the first bill at any branch.
+- Business Trends and Forecast & Suggestions keep their figures per set of branches (a new branch has a forecast once it has its own weeks); a customer is new only on the first bill at any branch.
 - *Reports → For other branches* (`reports/across.py`): money and silver a branch **collected** or **paid** for another one, with totals
   for each pair. Nothing is posted between branches; a Cash Transfer settles it.
 - *Stock Transfer → Check branches* (`stock_transfer:settle`): pieces, weight and cost of all branches, on the way and written off against

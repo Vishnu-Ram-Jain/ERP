@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  actionsFor, arrival, arrivedBody, checkedToday, draftTotals, goodsText, lineBody, lineOf, lineProblem, scanned, steps, type DraftLine, type OnTheWay,
+  actionsFor, arrival, arrivedBody, CALL_BACK, checkedToday, draftTotals, goodsText, lineBody, lineOf, lineProblem, purchaseText, scanned, statusOf, steps,
+  TAKE_BACK, type DraftLine, type OnTheWay,
 } from "../src/features/transfers/transferRules.ts";
 
 const goods = { kind: "untagged" as const, tag_number: "", purchase_item_id: 7, old_silver_item_id: null, order_id: null, item_name: "Anklet (line 1)",
@@ -103,4 +104,26 @@ test("a clean comparison of the branches is not repeated on the same day", () =>
   assert.equal(checkedToday(null, now), false);
   assert.equal(checkedToday(new Date(2026, 11, 27, 23).toDateString(), now), false);
   assert.equal(checkedToday(new Date(2026, 11, 28, 1).toDateString(), now), true);
+});
+
+test("goods a branch asked for are 'Being prepared' there and a draft at the branch that sends", () => {
+  const t = { status: "draft" as const, to_branch_id: 1 };
+  assert.equal(statusOf(t, 1).text, "Being prepared");
+  assert.equal(statusOf(t, 2).text, "Draft");
+  assert.equal(statusOf({ status: "requested", to_branch_id: 1 }, 1).text, "Asked for");
+  assert.equal(statusOf({ status: "in_transit", to_branch_id: 1 }, 1).text, "On the way");
+  // The branch that asked may cancel the request, never the goods being prepared, and receives only what was sent.
+  const all = () => true;
+  const at = (status: "requested" | "draft" | "in_transit") => actionsFor({ status, from_branch_id: 2, to_branch_id: 1 }, 1, all);
+  assert.deepEqual([at("requested").cancel, at("requested").receive, at("draft").cancel, at("draft").receive, at("in_transit").receive],
+    [true, false, false, false, true]);
+});
+
+test("the two steps back are numbered", () => assert.deepEqual([CALL_BACK, TAKE_BACK], ["1. Call back", "2. Take back"]));
+
+test("a suggested purchase says its ID, day, dealer and what is still untagged", () => {
+  const p = { receipt_no: "A-2627-00012", original_receipt_no: "A-2627-00012", transaction_date: "2026-12-05", dealer_name: "Test Dealer", pieces: 12, weight: "240.000" };
+  assert.equal(purchaseText(p), "A-2627-00012 · 05-12-2026 · Test Dealer · 12 pieces, 240.000 g");
+  assert.equal(purchaseText({ ...p, original_receipt_no: "OLD-1", transaction_date: null, pieces: 1, weight: "0.000" }),
+    "A-2627-00012 (earlier OLD-1) · Test Dealer · 1 piece");
 });

@@ -195,16 +195,18 @@ SUGGEST_MIN_CHARS = 5
 SUGGEST_LIMIT = 10
 
 
-async def receipt_suggestions(session: AsyncSession, q: str, limit: int = SUGGEST_LIMIT) -> list[ReceiptSuggestion]:
+async def receipt_suggestions(session: AsyncSession, q: str, limit: int = SUGGEST_LIMIT, *, least: int = SUGGEST_MIN_CHARS
+                              ) -> list[ReceiptSuggestion]:
     """Purchases the Add Product type-ahead offers for ``q`` (Phase 3, item 8).
 
     Only purchases that can be tagged: posted (not drafts, not cancelled), not deleted, with
     at least one piece still to tag. ``q`` matches the current or the earlier Purchase ID
     anywhere, ignoring case. Pending pieces are counted per line exactly as the tagging
     screen counts them (pieces - live tagged pieces, never below 0), in one aggregate query.
-    Eligibility is checked again when tagging (``tag_items``)."""
+    Eligibility is checked again when tagging (``tag_items``). ``least``: a new Stock Transfer offers the
+    latest purchases before anything is typed."""
     q = q.strip()
-    if len(q) < SUGGEST_MIN_CHARS:
+    if len(q) < least:
         return []
     # What this branch bought and received, less what it sent, tagged and returned (transfers/balances.py), in one query.
     here = await branches.seen(session)
@@ -313,7 +315,7 @@ async def _purity_for_line(session: AsyncSession, purchase: Purchase, line: Purc
         raise ValidationError(
             f"Line {line.line_no}: purity {target.normalize()}% is not in the Purity master for this "
             "product type, so its pieces can't get a valid Tag Number. Add it under "
-            "Products → Meta Data → Purity (or correct the purchase line) before tagging."
+            "Products → Master Data → Purity (or correct the purchase line) before tagging."
         )
     return match
 

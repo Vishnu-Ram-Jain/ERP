@@ -9,6 +9,7 @@ import pytest_asyncio
 from sqlalchemy import select
 
 from app.common.dates import business_today
+from app.modules.analytics import forecast
 from app.modules.analytics.trends import clear_cache
 from app.modules.inventory.models import Product
 from app.modules.reports import gst_costs
@@ -272,6 +273,25 @@ async def test_business_trends_keep_the_branches_apart(client, w):
     await saved(client, w.other, bill(cust, await weight_pieces(client, w.other, c)))
     after = (await _read(client, w.other, "/analytics/trends", {**DAYS, "refresh": True}))["customers"]
     assert after["returning"] == before["returning"] + 1
+
+
+async def test_the_forecast_keeps_the_branches_apart(client, w):
+    """Weeks and stock of a branch are its own, also from the figures kept for five minutes."""
+    from app.modules.sales.models import Sale
+    monday = business_today() - dt.timedelta(days=business_today().weekday() + 21)
+
+    async def read(h):
+        f = await _read(client, h, "/analytics/forecast")
+        week = next(x for x in f["weekly"] if x["week_start"] == monday.isoformat())
+        rows = f["stock"]["rows"]
+        return D(week["sales"]), week["bills"], sum(r["in_stock"] for r in rows), sum(r["reserved"] for r in rows)
+    for h in (w.one, w.other, w.other):
+        made = await _branch_records.make(client, h)
+        await db(lambda s: s.execute(Sale.__table__.update().where(Sale.id.in_([made.sold["id"], made.due["id"]])).values(bill_date=monday)))
+    forecast.clear_cache()
+    one, other, both = [await read(h) for h in (w.one, w.other, w.all)]                    # the second and third are not the first's figures
+    assert tuple(a + b for a, b in zip(one, other)) == both and one != other and all(one[:3]) and all(other[:3])
+    assert [await read(h) for h in (w.one, w.other, w.all)] == [one, other, both]
 
 
 async def test_the_title_says_whose_figures_they_are(client, w):

@@ -28,6 +28,7 @@ import { isCheckableMobile, mobileTakenMessage } from "./mobile";
 import { notSavedMessage, useWhatsAppCapture } from "@/features/whatsapp/WhatsAppCapture";
 import { useDebouncedValue } from "@/core/useDebouncedValue";
 import { GstFields, gstPayload } from "@/components/GstFields";
+import { StateField, useSetState } from "@/components/StateField";
 
 const { Title } = Typography;
 
@@ -40,6 +41,7 @@ export function CustomerFormPage() {
   const { message } = App.useApp();
   const [form] = Form.useForm();
   const [pincodeLoading, setPincodeLoading] = useState(false);
+  const setState = useSetState(form, "gstin");
 
   const { data: customer, isLoading } = useCustomer(customerId);
   const create = useCreateCustomer();
@@ -80,7 +82,8 @@ export function CustomerFormPage() {
     setPincodeLoading(true);
     try {
       const { data } = await api.get(`/geo/pincode/${pincode}`);
-      form.setFieldsValue({ state: data.state, district: data.district });
+      setState(data.state);
+      form.setFieldValue("district", data.district);
       message.success(`${data.district}, ${data.state}`);
     } catch (err) {
       message.error(errorMessage(err, "Pincode lookup failed"));
@@ -218,9 +221,7 @@ export function CustomerFormPage() {
               </Form.Item>
             </Col>
             <Col xs={24} md={8}>
-              <Form.Item name="state" label="State">
-                <Input />
-              </Form.Item>
+              <StateField countryField="home_country" gstinField="gstin" />
             </Col>
             <Col xs={24} md={8}>
               <Form.Item name="district" label="District">

@@ -24,6 +24,7 @@ import dayjs from "dayjs";
 import { api, errorMessage } from "@/core/api";
 import { useAuth } from "@/core/auth";
 import { LookupSelect } from "@/components/LookupSelect";
+import { StateField, useSetState } from "@/components/StateField";
 import { useBranchNames } from "@/features/branches/api";
 import { LOOKUP } from "@/features/lookups/api";
 import {
@@ -44,6 +45,7 @@ export function EmployeeFormPage() {
   const { can } = useAuth();
   const [form] = Form.useForm();
   const [pincodeLoading, setPincodeLoading] = useState(false);
+  const setState = useSetState(form);
 
   const { data: employee, isLoading: loadingEmployee } = useEmployee(employeeId);
   const { data: branches } = useBranchNames();
@@ -89,7 +91,8 @@ export function EmployeeFormPage() {
     setPincodeLoading(true);
     try {
       const { data } = await api.get(`/geo/pincode/${pincode}`);
-      form.setFieldsValue({ state: data.state, district: data.district });
+      setState(data.state);
+      form.setFieldValue("district", data.district);
       message.success(`${data.district}, ${data.state}`);
     } catch (err) {
       message.error(errorMessage(err, "Pincode lookup failed"));
@@ -347,9 +350,7 @@ export function EmployeeFormPage() {
               </Form.Item>
             </Col>
             <Col xs={24} md={8}>
-              <Form.Item name="state" label="State" rules={[{ required: true }]}>
-                <Input />
-              </Form.Item>
+              <StateField countryField="country" required />
             </Col>
             <Col xs={24} md={8}>
               <Form.Item name="district" label="District" rules={[{ required: true }]}>

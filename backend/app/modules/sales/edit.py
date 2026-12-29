@@ -762,7 +762,7 @@ async def edit(session: AsyncSession, sale_id: int, body: SaleEdit, actor: User,
     # ERP-DEV-067: the employee may be changed (audited).
     employee = None
     if body.employee_id is not None and body.employee_id != sale.employee_id:
-        employee = await service.employee_for(session, body.employee_id, errors)
+        employee = await service.employee_for(session, body.employee_id, errors, branch_id=sale.branch_id)
     # Due date: required when an amount is left due, on or after the bill date.
     due_date = None
     if p.due > 0:

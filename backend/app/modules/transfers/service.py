@@ -283,7 +283,7 @@ async def update_draft(session: AsyncSession, transfer_id: int, body, user) -> i
     """New contents of a draft, or the answer to a request. Nothing was sent yet, so the old lines are only put aside."""
     async def work(s: Step) -> None:
         _at(s, s.t.from_branch_id, "sending")
-        if s.t.status == REQUESTED and body.to_branch_id != s.t.to_branch_id:
+        if s.t.request_note and body.to_branch_id != s.t.to_branch_id:
             raise ValidationError("A request is answered by sending to the branch that asked.")
         s.t.to_branch_id = (await other_branch(session, body.to_branch_id, s.here, receives=True)).id
         for ln in s.t.active_lines:
@@ -315,10 +315,7 @@ async def dispatch(session: AsyncSession, transfer_id: int, body, user, *, key: 
         await lock_row(session, Branch, s.here, "code")
         rate = await today_rate(session, day)
         lines = t.active_lines
-        rows = await goods.describe(session, [goods.of(ln) for ln in lines], s.here, rate, sending=rate is not None)
-        if rate is None and any(r["net_wt"] > 0 for r in rows):
-            raise ValidationError(f"No 99.9 silver rate is set for {day:%d-%m-%Y}. The challan needs it. Set the rate first.",
-                                  details={"field": "silver_rate"})
+        rows = await goods.describe(session, [goods.of(ln) for ln in lines], s.here, rate, sending=True)
         for ln, r in zip(lines, rows):
             for column, value in r.items():
                 setattr(ln, column, value)
@@ -356,7 +353,8 @@ async def _challan(session: AsyncSession, t: T, lines: list[L], no: str, day: dt
              "pieces": ln.sent_pcs, "gross": f"{w3(ln.gross_wt):.3f}", "net": f"{w3(ln.net_wt):.3f}",
              "purity": None if ln.purity_pct is None else f"{ln.purity_pct.normalize():f}", "value": f"{ln.challan_value:.2f}",
              **({"owner": owners[ln.order_id]} if ln.order_id else {})} for n, ln in enumerate(lines, start=1)]
-    return {"title": "Delivery Challan", "number": no, "date": day.isoformat(), "from": await side(t.from_branch_id),
+    # ``value_rule``: 2 since 2026-12-29 (goods.py); a paper without it was net weight x rate.
+    return {"title": "Delivery Challan", "value_rule": 2, "number": no, "date": day.isoformat(), "from": await side(t.from_branch_id),
             "to": await side(t.to_branch_id), "registered_name": reg.legal_name if reg is not None else "",
             "rate": None if rate is None else f"{rate:.2f}", "lines": rows, "carried_by": t.carried_by, "vehicle_no": t.vehicle_no,
             "remark": t.remark,
@@ -365,6 +363,8 @@ async def _challan(session: AsyncSession, t: T, lines: list[L], no: str, day: dt
                        "value": f"{sum((ln.challan_value for ln in lines), _ZERO):.2f}"},
             "notes": ["Goods sent to a branch of the same business. This is not a sale: no tax is charged.",
                       "The value is only declared for the transport.",
+                      "Value: tagged pieces at their sale value" + (f"; other silver at ₹{rate:.2f} per gram of pure silver, plus its making charge" if rate else "")
+                      + "; goods without a weight at the stated value.",
                       *(["Goods marked with a customer's name are the property of that customer, sent for repair."] if owners else [])]}
 
 
