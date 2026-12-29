@@ -19,8 +19,8 @@ owner ── WireGuard ── ssh                                          └�
 - **`db`**: PostgreSQL 17.12, the same as on every computer, no address outside. Three users: `erp_owner` changes tables (updates only), `erp_app` works with records and can
   change no table or trigger, `erp_backup` copies.
 - **`gateway`**: the only open ports, 80 and 443. It alone may say who a visitor is, so nobody can pretend to be another address.
-- Memory, at most: for each instance database 1 GB, app 1.1 GB, reports 768 MB, backup 256 MB; gateway 192 MB: about 6.5 GB for
-  both, of the 8 GB of the server (lowered 2026-12-30; before it 7.8 GB). Used under load: §6.
+- Memory, at most: for each instance database 1 GB, app 1.1 GB, reports 768 MB, backup 384 MB; gateway 192 MB: 6.7 GB in all,
+  of the 8 GB of the server (2026-12-30; before it 7.9 GB). Used under load: §6.
 
 ## 2. A new server (after its purchase is approved)
 
@@ -101,6 +101,8 @@ Measured on 2026-12-28 (both instances busy while a copy was made; seconds, 95 o
 
 The results after that are in pull request 95. The memory is looked at every two seconds during the load: what a program itself holds
 must stay under 85 % of its limit, and none may have been stopped or started again for want of memory.
+Measured on 2026-12-30 with both at work and a nightly copy (run 52611179607): database 459 of 1,024 MB, app 541 of 1,152 MB, reports 369 of
+768 MB, every speed limit kept; the nightly copy needed 242 of its 256 MB, so it got 384 MB.
 
 **The CI gate waits for this rehearsal** when something a server is made of changes, and for every release ([DEVELOPMENT_WORKFLOW.md §8](DEVELOPMENT_WORKFLOW.md)).
 

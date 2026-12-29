@@ -122,7 +122,7 @@ services:
       - work:/work
     networks: [inside, out]
     shm_size: 64m
-    mem_limit: ${BACKUP_MEMORY:-256m}
+    mem_limit: ${BACKUP_MEMORY:-384m}
     cpuset: ${CPUSET:-}
     cpu_shares: 128                      # the counter comes first
     cap_drop: [ALL]
