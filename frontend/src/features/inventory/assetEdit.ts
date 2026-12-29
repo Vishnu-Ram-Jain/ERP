@@ -225,3 +225,13 @@ export function historyRows(entries: HistoryEntry[]): HistoryRow[] {
     };
   });
 }
+
+export interface Specification { name: string; value: string }
+
+/** "Size: 5", or the name alone when the value only repeats it ("SIZE 1.14") or is empty. */
+export const specificationText = ({ name, value }: Specification) => (!value || name.includes(value) ? name : `${name}: ${value}`);
+
+/** A copy of the chosen entry goes on the piece; the same one is not added twice. */
+export function addSpecification(on: Specification[], chosen: Specification): Specification[] {
+  return on.some((s) => s.name === chosen.name && s.value === chosen.value) ? on : [...on, { name: chosen.name, value: chosen.value }];
+}

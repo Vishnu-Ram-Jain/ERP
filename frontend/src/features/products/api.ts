@@ -64,6 +64,15 @@ export function useDeleteProductType() {
   });
 }
 
+/** The specifications a piece of this type, category and subcategory can be given; the server decides which fit. */
+export function useSpecificationChoices(piece: { product_type_id?: number; category_id?: number; subcategory_id?: number }) {
+  return useQuery({
+    queryKey: ["product-specifications", "options", piece],
+    queryFn: async () => (await api.get<{ id: number; name: string; value: string }[]>("/product-specifications/options", { params: piece })).data,
+    enabled: Boolean(piece.subcategory_id),
+  });
+}
+
 /** Generic delete for a meta table (invalidates its list query). */
 export function useDeleteMeta(path: string, key: string) {
   const qc = useQueryClient();
