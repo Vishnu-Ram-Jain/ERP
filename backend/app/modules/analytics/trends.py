@@ -92,8 +92,8 @@ async def _sales(session: AsyncSession, date_from: dt.date, date_to: dt.date, st
         prev = await sources.sales(session, prev_from, prev_to)
         state = cov.comparison_state(start, prev_from, cur.revenue.bills, prev.revenue.bills)
     ok = state == cov.OK
-    cn, ctx = await series.customer_bills(session, date_from, date_to)
-    pn, ptx = await series.customer_bills(session, prev_from, prev_to) if prev else (0, money(0))
+    cn, ctx = await sources.customer_bills(session, date_from, date_to)
+    pn, ptx = await sources.customer_bills(session, prev_from, prev_to) if prev else (0, money(0))
     avg = money(ctx / cn) if cn else None
     pavg = money(ptx / pn) if pn else None
     rv, pr = cur.revenue, prev.revenue if prev else None
@@ -131,19 +131,22 @@ async def _purchases(session: AsyncSession, date_from: dt.date, date_to: dt.date
     by_dealer = [DealerShare(dealer_id=r.dealer_id, dealer=r.dealer, purchases=r.purchases, gross_wt=r.gross_wt,
                              gross_value=r.gross_value, share_pct=cov.share_pct(r.gross_value, t.gross_value))
                  for r in sorted(rep.by_dealer, key=lambda r: (-r.gross_value, -r.gross_wt, r.dealer))]
-    months = None
+    months, unreconciled = None, False
     if can_sales:
-        bought = await series.bought_by_month(session, date_from, date_to)
-        sold = await series.sold_by_month(session, date_from, date_to)
-        months, d = [], date_from.replace(day=1)
-        while d <= date_to:
-            k = d.strftime("%Y-%m")
-            months.append(MonthWeight(month=k, bought_wt=bought.get(k, Decimal(0)).quantize(_W3),
-                                      sold_wt=sold.get(k, Decimal(0)).quantize(_W3)))
-            d = (d.replace(day=28) + dt.timedelta(days=4)).replace(day=1)
+        bought = await sources.bought_by_month(session, date_from, date_to, t.gross_wt)
+        sold = await sources.sold_by_month(session, date_from, date_to)
+        if bought is not None and sold is not None:   # either does not add up to its report: not shown
+            months, d = [], date_from.replace(day=1)
+            while d <= date_to:
+                k = d.strftime("%Y-%m")
+                months.append(MonthWeight(month=k, bought_wt=bought.get(k, Decimal(0)).quantize(_W3),
+                                          sold_wt=sold.get(k, Decimal(0)).quantize(_W3)))
+                d = (d.replace(day=28) + dt.timedelta(days=4)).replace(day=1)
+        else:
+            unreconciled = True
     return PurchaseTrends(purchases=t.count, gross_value=t.gross_value, gross_wt=t.gross_wt, pure_wt=t.pure_wt,
                           earlier_calculation=t.earlier_calculation, by_dealer=by_dealer if can_dealer else None,
-                          bought_vs_sold=months)
+                          bought_vs_sold=months, bought_vs_sold_unreconciled=unreconciled)
 
 
 async def _dealers_owed(session: AsyncSession) -> DealersOwed:
@@ -187,7 +190,7 @@ async def _stock(session: AsyncSession, codes: set[str], date_from: dt.date, dat
     sell = None
     if can_sales:
         wf, days = cov.sell_window(start, today)
-        sold = await series.pieces_sold(session, wf, today) if start else 0
+        sold = await sources.pieces_sold(session, wf, today) if start else 0
         sell = SellThrough(window_from=wf, window_to=today, days=days, sold=sold, in_stock=s.pieces,
                            pct=cov.share_pct(Decimal(sold), Decimal(sold + s.pieces)),
                            early=days < cov.SELL_WINDOW_DAYS)

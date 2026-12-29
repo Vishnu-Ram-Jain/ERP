@@ -267,6 +267,11 @@ The router is registered with one line in `app/main.py`. The endpoints are read-
   `stock`, `customers` and `silver_rate`, each null without its permission (§3.2); Phase 3 adds `profit` (null without
   `report:profit_loss`). Coverage is part of this response; a
   separate `/coverage` is added only if the Forecast tab needs it.
+  **API extension (2026-12-29, intentional, additive):** `purchases.bought_vs_sold_unreconciled` (boolean, default
+  `false`) is `true` only when P3 is withheld because its months do not add up to the report totals (§6.3); then
+  `bought_vs_sold` is null and the tab says the chart is temporarily unavailable. It is the only field added; every other
+  field, figure, filter and chart series is unchanged. It is computed in analytics only and changes no report or business
+  calculation. The Silvix frontend is the endpoint's only consumer.
 - `GET /api/analytics/forecast[?refresh=true]` (Phase 4, `sale:read`): as of yesterday; every estimate, or its waiting
   entry with the first date it can be shown; `stock` null without `inventory:read`. Cached 5 minutes, like Trends.
   Stock outlook per category: in stock (the Stock Report's rule), reserved for a Product Order, available (in stock −
@@ -294,25 +299,76 @@ The router is registered with one line in `app/main.py`. The endpoints are read-
 
 ### 6.1 Reconciliation with the GST work
 
-`sources.py` is the only file that calls Reports and Dashboard code, and it calls public functions only:
-- `profit_loss`
-- `sales_report`
-- `details.sale_filters`
-- `dashboard.service.get_summary`
-- `customer_outstanding`
-- `dealer_outstanding`
-- the stock and ageing report functions
+`sources.py` is the only file that calls Reports code, and it calls public functions only:
+- `reports.service`: `sales_report`, `purchase_report`, `profit_loss`
+- `reports.details`: `sale_bills` (its totals row only)
+- `reports.outstanding`: `customer_outstanding`, `dealer_outstanding`
+- `reports.stock`: `stock_report`
+- `metal_rates.service`: `get_daily_rates`, `get_history`
 
-It never calls private helpers such as `_pl_months` or `_pl_categories`. On the integration branch, GST changes those helpers' signatures, while it keeps `ProfitLoss`'s field names and only adds fields with defaults (checked 2026-12-27 against `0271706`). When the GST work reaches `master`, analytics shows the new P&L with no duplicated calculation. The reconciliation tests (analytics = P&L) keep guarding that.
+`series.py` holds only the figures and breakdowns no report gives (§6.3); for bills and purchases it uses the Reports
+filters `details.sale_filters` and `details.purchase_filters`, called, not copied. Neither file calls private helpers such as `_pl_months` or `_pl_categories`. On the integration branch, GST changes those helpers' signatures, while it keeps `ProfitLoss`'s field names and only adds fields with defaults (checked 2026-12-27 against `0271706`). When the GST work reaches `master`, analytics shows the new P&L with no duplicated calculation. The reconciliation tests (analytics = P&L) keep guarding that.
 
 ### 6.2 Performance and security
 
 - **No migration**: the date columns used are already indexed.
-- **Calculated on request.** Trends are cached in memory for 5 minutes, keyed by endpoint, period, permission set and business date; Refresh bypasses the cache. Forecasts are cached for the business day.
+- **Calculated on request.** Trends are cached in memory for 5 minutes, keyed by endpoint, period, permission set and business date; Refresh bypasses the cache. Forecasts are cached for 5 minutes in the same way (keyed by business date and stock permission).
 - **No background job** unless Phase 6 measures a call over 1 s on a large synthetic database. A job would need approval; a pre-computed table would be a migration.
+- **Measured 2026-12-29** (synthetic copies of a scratch database, 366 days, 18,244 and 54,115 bills; a loaded laptop, so
+  medians): the Trends tab for 366 days takes about 10 s and 19 s, mostly in the reports it reads (Sales Report about
+  13 s and 31 s, Customer Outstanding 3–9 s, Stock Report, P&L); the forecasts take about 1.5–1.8 s. A cached answer takes
+  under 1 ms. The cache is per server process and does not stop two simultaneous cold requests from both computing; while
+  one computes, the server's other requests can wait up to 2–4 s. Making the reports faster, or computing each cache key
+  once at a time, is separate work for the owner to schedule; no report is changed for the dashboard.
 - **Reads only**: short transactions, no locks, nothing written.
 - **Permissions:** existing ones only, as in §3.2. Cost and profit are never shown, or used in a suggestion, without their permission.
 - **No external service.**
+
+### 6.3 Source of truth for every figure (owner 2026-12-29)
+
+**Rule.** Before a dashboard figure is added or changed, the existing application is searched for it. If a report or
+service already calculates it, analytics calls that function and uses its output unchanged (same filters, exclusions and
+rounding). Only a figure that exists nowhere gets a dashboard-specific definition, kept in `analytics/`, defined here,
+tested (unit, boundary, reconciliation). Reports and business modules are never changed for the dashboard. A
+report that cannot give a figure is never altered to give it: that is raised with the owner first.
+
+| Figure (phase) | Source of truth | Kind |
+|---|---|---|
+| Net sales, bills, items, gross sales, discount, GST, collections, categories (1) | `sales_report` | Report output |
+| Average bill: customer bills and their net sales (1) | `sale_bills(party_type=customer).totals` (`sources.customer_bills`) | Report output |
+| To collect, overdue, ageing (1) | `customer_outstanding` | Report output |
+| Purchases, gross value and weight, dealers (2) | `purchase_report` | Report output |
+| Bought and sold gross weight by month, P3 (2) | `series.bought_by_month`, `series.sold_by_month`; shown only when the months add up exactly to `purchase_report(...).totals.gross_wt` and `sale_bills(...).totals.gross_wt` for the period; otherwise the chart's place says it is temporarily unavailable (`bought_vs_sold_unreconciled`) and the rest of the purchases section stays | Checked breakdown |
+| Daily net sales and bills, forecasts (4) | `series.daily_sales`; used only when the days add up exactly to `sale_bills(...).totals` bills and net sales for the same dates; otherwise the Forecast tab shows "Forecasts are temporarily unavailable" (409, reason `not_reconciled`), with no automatic retry, and the other tabs are unaffected | Checked breakdown |
+| Sell-through pieces sold, K3 (2) | `sale_bills(...).totals.items` (`sources.pieces_sold`) | Report output |
+| Stock pieces, weight, cost, ageing, K1, K2 (2) | `stock_report` | Report output |
+| Dealers owed, P4 (2) | `dealer_outstanding` | Report output |
+| Profit, margin, cost coverage, by month and category (3) | `profit_loss` | Report output |
+| D0 (first active bill date), complete weeks and months (1–4) | `series.records_start`, `coverage` | Dashboard-specific |
+| Tagged and sold pieces by day, K6; pieces tagged by go-live (2) | `series.pieces_by_day`, `series.tagged_by` (the Summary's "Tagged in period" condition; tested to add up to it) | Dashboard-specific |
+| Weight-priced stock weight by purity, K5 (2) | `series.stock_weight_by_purity` (Piece Rate pieces left out by design) | Dashboard-specific |
+| Customers buying, first in Silvix, returning, top 10 (2) | `series.customer_totals` | Dashboard-specific |
+| First silver rate date (2) | `series.first_rate_date` | Dashboard-specific |
+| Category demand pieces and value, 12 weeks (4) | `series.category_sold` (by category id; see note) | Dashboard-specific |
+| Pieces sold from open stock, order deliveries left out (4) | `series.category_sold(from_stock=True)` | Dashboard-specific |
+| Stock outlook: in stock, reserved, available, held since go-live (4) | `series.category_stock` (in-stock pieces tested equal to the Stock Report's per category) | Dashboard-specific |
+| Last recorded sale per category (4) | `series.category_last_sale` | Dashboard-specific |
+| Forecasts, ranges, confidence, signals (4) | `forecast.py` | Dashboard-specific |
+
+Note on category demand: the Sales Report's `by_category` groups by category id and the name saved on each bill line, and
+adds a Repair Services row; Phase 4 groups by category id only. The two differ when a category was renamed after it was
+sold, and in the order of categories with equal pieces, so Phase 4 keeps its own grouping (the totals are reconciled in
+`test_analytics_forecast.py`).
+
+**Checked breakdown.** No report gives a figure by month or by day for a whole period (the Sales Report's day view is
+limited to 366 days and computes much the dashboard does not use). Such a breakdown is computed in `series.py` with the
+report's own filter, and `sources.py` shows it only when it adds up exactly (Decimal, no tolerance) to the report's own total
+for the same dates; otherwise it is withheld and a warning is logged (fail-closed). One report call replaces one per month
+(P3) or per 366 days (forecasts): on a synthetic 18,000-bill year the per-month report calls took 16 s against 1.4 s
+(§6.2).
+
+The parity tests in `backend/tests/test_analytics_sources.py` compare each figure with the query it replaced
+(2026-12-29), the whole Trends and Forecast responses either way, and the fail-closed cases.
 
 ## 7. Phases
 

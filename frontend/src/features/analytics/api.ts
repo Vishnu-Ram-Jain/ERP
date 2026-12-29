@@ -1,7 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
+import axios from "axios";
 import { api } from "@/core/api";
 import type { ModeRow } from "@/features/dashboard/api";
-import type { CompareBasis, Comparison, Coverage } from "./analyticsRules";
+import { retryForecast, type CompareBasis, type Comparison, type Coverage } from "./analyticsRules";
 
 /** GET /analytics/trends (ERP-DEV-098; docs/ANALYTICS_MODULE.md §3). Money is a string, 2 dp.
  * previous / change_pct / direction are null unless comparison.state is "ok". */
@@ -25,6 +26,7 @@ export interface PurchaseTrends {
   purchases: number; gross_value: string; gross_wt: string; pure_wt: string; earlier_calculation: number;
   by_dealer: { dealer_id: number | null; dealer: string; purchases: number; gross_wt: string; gross_value: string; share_pct: string | null }[] | null;
   bought_vs_sold: { month: string; bought_wt: string; sold_wt: string }[] | null;
+  bought_vs_sold_unreconciled: boolean;   // P3 withheld: it did not add up to the report totals
 }
 export interface DealersOwed {
   as_of: string; dealers: number; money_payable: string; money_receivable: string; metal_payable: string; metal_receivable: string;
@@ -139,6 +141,7 @@ export function useForecast(enabled = true) {
     queryKey: ["analytics-forecast"],
     queryFn: async () => (await api.get<Forecast>("/analytics/forecast")).data,
     enabled,
+    retry: (failures, err) => retryForecast(failures, axios.isAxiosError(err) ? err.response?.status : undefined),
   });
 }
 
