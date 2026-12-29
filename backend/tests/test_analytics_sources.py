@@ -8,6 +8,7 @@ same data, and the Trends and Forecast responses are identical either way.
 Reconciliation: the dashboard-specific stock and tagging figures agree with the reports they mirror.
 """
 import datetime as dt
+from contextlib import asynccontextmanager
 from decimal import Decimal
 
 import pytest
@@ -18,6 +19,7 @@ from app.common.money import money
 from app.core.database import AsyncSessionLocal
 from app.modules.analytics import forecast, series, sources, trends
 from app.modules.branches import service as branches
+from app.modules.branches.models import Branch
 from app.modules.purchases.models import Purchase
 from app.modules.reports.details import purchase_filters, sale_filters
 from app.modules.sales.models import CUSTOMER as SALE_CUSTOMER
@@ -29,6 +31,16 @@ from tests.test_sales import bill, cancel, customer, piece_piece, saved, weight_
 from tests.test_sales_edit import edit
 
 TODAY = business_today()
+
+
+@asynccontextmanager
+async def _here():
+    """A session that sees what the requests of these tests see: the shop's first branch, whatever other tests opened."""
+    async with AsyncSessionLocal() as s:
+        with branches.showing(s, await s.scalar(select(func.min(Branch.id)))):
+            yield s
+
+
 _W3 = Decimal("0.001")
 d = dt.date
 
@@ -114,7 +126,7 @@ PERIODS = [(TODAY, TODAY), (TODAY - dt.timedelta(days=45), TODAY), (TODAY - dt.t
 
 @pytest.mark.parametrize("a,b", PERIODS)
 async def test_report_backed_figures_equal_the_previous_queries(mixed_bills, a, b):
-    async with AsyncSessionLocal() as s:
+    async with _here() as s:
         assert await sources.customer_bills(s, a, b) == await previous_customer_bills(s, a, b)
         assert await sources.pieces_sold(s, a, b) == await previous_pieces_sold(s, a, b)
         report_wt = (await sources.purchases(s, a, b)).totals.gross_wt
@@ -128,7 +140,7 @@ async def test_report_backed_figures_equal_the_previous_queries(mixed_bills, a, 
 async def test_daily_sales_over_more_than_366_days_equals_the_previous_query(mixed_bills):
     """Forecasts read the whole history (no 366-day limit): the days add up to one Sales Bills total."""
     a = TODAY - dt.timedelta(days=800)
-    async with AsyncSessionLocal() as s:
+    async with _here() as s:
         assert await sources.daily_sales(s, a, TODAY) == await previous_daily_sales(s, a, TODAY)
 
 
@@ -175,7 +187,7 @@ async def test_category_stock_in_stock_equals_the_stock_report(client, mixed_bil
     pieces per category are the Stock Report's."""
     rep = (await client.get("/api/reports/stock", headers=mixed_bills)).json()
     by_report = {g["label"]: g["pieces"] for g in rep["groups"]["category"]}
-    async with AsyncSessionLocal() as s:
+    async with _here() as s:
         start = await series.records_start(s)
         mine = await series.category_stock(s, start, TODAY)
     by_dashboard = {}
@@ -189,7 +201,7 @@ async def test_tagged_by_day_adds_up_to_the_dashboard_summary(client, mixed_bill
     a = TODAY - dt.timedelta(days=60)
     summary = (await client.get("/api/dashboard/summary", headers=mixed_bills,
                                 params={"date_from": a.isoformat(), "date_to": TODAY.isoformat()})).json()
-    async with AsyncSessionLocal() as s:
+    async with _here() as s:
         tagged, _sold = await series.pieces_by_day(s, a, TODAY)
     assert sum(tagged.values()) == summary["stock"]["tagged_in_period"] > 0
 
@@ -206,7 +218,7 @@ def _off_by_a_milligram(fn):
 @pytest.mark.parametrize("name", ["bought_by_month", "sold_by_month"])
 async def test_p3_is_withheld_when_its_months_do_not_add_up(client, mixed_bills, monkeypatch, name):
     a = TODAY - dt.timedelta(days=45)
-    async with AsyncSessionLocal() as s:
+    async with _here() as s:
         report_wt = (await sources.purchases(s, a, TODAY)).totals.gross_wt
         assert await sources.bought_by_month(s, a, TODAY, report_wt) is not None
         assert await sources.sold_by_month(s, a, TODAY) is not None
@@ -229,10 +241,10 @@ async def test_no_forecast_when_the_daily_sales_do_not_add_up(client, mixed_bill
         out = await previous_daily_sales(session, a, b)
         n, v = out.get(a, (0, money(0)))
         return {**out, a: (n + 1, v)}          # one bill more than the report has
-    async with AsyncSessionLocal() as s:
+    async with _here() as s:
         assert await sources.daily_sales(s, TODAY, TODAY) is not None
     monkeypatch.setattr(series, "daily_sales", tampered)
-    async with AsyncSessionLocal() as s:
+    async with _here() as s:
         assert await sources.daily_sales(s, TODAY, TODAY) is None
     forecast.clear_cache()
     # The forecast reads up to yesterday; the test database's bills may all be today's, so the records
