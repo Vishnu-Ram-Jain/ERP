@@ -43,7 +43,7 @@ async def list_sections(session: AsyncSession = Depends(get_session), _=Depends(
         await session.execute(
             select(ProductSection)
             .where(ProductSection.is_deleted.is_(False))
-            .order_by(ProductSection.name)
+            .order_by(ProductSection.name, ProductSection.id)
         )
     ).scalars().all()
     return rows

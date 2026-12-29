@@ -105,7 +105,7 @@ class PurchaseReturnCreditNote(PKMixin, TimestampMixin, AuditMixin, Base):
         Index("ix_purchase_return_credit_notes_purchase_id", "purchase_id"),
         # The same note is entered once, on whichever return or purchase.
         Index("ux_purchase_return_credit_notes_active", "dealer_id", "kind", text("lower(note_no)"), "fy", unique=True,
-              sqlite_where=text("status = 'active'"), postgresql_where=text("status = 'active'")),
+              postgresql_where=text("status = 'active'")),
     )
 
     kind: Mapped[str] = mapped_column(String(2), default=CREDIT_NOTE, server_default=CREDIT_NOTE, nullable=False)

@@ -16,7 +16,7 @@ class Settings(BaseSettings):
     api_prefix: str = "/api"
 
     # Database
-    database_url: str = "sqlite+aiosqlite:///./silvix.db"
+    database_url: str = ""                                 # postgresql+asyncpg://…, this ERP's own (python -m tools.database setup)
 
     # Security
     secret_key: str = "dev-secret-change-me-to-a-long-random-string"
@@ -88,10 +88,6 @@ class Settings(BaseSettings):
     @property
     def is_production(self) -> bool:
         return self.environment.strip().lower() == "production"
-
-    @property
-    def is_sqlite(self) -> bool:
-        return self.database_url.startswith("sqlite")
 
 
 @lru_cache

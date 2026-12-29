@@ -13,8 +13,7 @@ from sqlalchemy.orm import DeclarativeBase
 
 from app.core.config import settings
 
-# Consistent constraint names so migrations can always drop/alter them
-# (SQLite in particular cannot drop unnamed constraints).
+# Consistent constraint names so migrations can always drop/alter them.
 NAMING_CONVENTION = {
     "ix": "ix_%(column_0_label)s",
     "uq": "uq_%(table_name)s_%(column_0_name)s",
@@ -23,16 +22,10 @@ NAMING_CONVENTION = {
     "pk": "pk_%(table_name)s",
 }
 
+if not settings.database_url.startswith("postgresql+asyncpg://"):               # never print the address: it has a password
+    raise RuntimeError("DATABASE_URL must be the address of this ERP's PostgreSQL database (postgresql+asyncpg://…). A computer is prepared "
+                       "with: python -m tools.database setup. An ERP with a SQLite file is moved first: docs/DATABASE_AND_MIGRATIONS.md.")
 engine = create_async_engine(settings.database_url, echo=False, future=True)
-
-# SQLite does not enforce foreign keys unless explicitly enabled per connection.
-if settings.is_sqlite:
-
-    @event.listens_for(engine.sync_engine, "connect")
-    def _enable_sqlite_fk(dbapi_connection, _record):  # pragma: no cover - infra
-        cursor = dbapi_connection.cursor()
-        cursor.execute("PRAGMA foreign_keys=ON")
-        cursor.close()
 
 
 # PostgreSQL takes at most 32,767 values with one statement. A report over some years names more records than that.
@@ -53,13 +46,11 @@ def with_numbers_inside(statement: str, values: tuple) -> tuple[str, tuple]:
     return statement, tuple(values[n - 1] for n in kept)
 
 
-if engine.dialect.name == "postgresql":
-
-    @event.listens_for(engine.sync_engine, "before_cursor_execute", retval=True)
-    def _long_lists(_conn, _cursor, statement, parameters, _context, executemany):
-        if not executemany and len(parameters) > MOST_VALUES:
-            return with_numbers_inside(statement, tuple(parameters))
-        return statement, parameters
+@event.listens_for(engine.sync_engine, "before_cursor_execute", retval=True)
+def _long_lists(_conn, _cursor, statement, parameters, _context, executemany):
+    if not executemany and len(parameters) > MOST_VALUES:
+        return with_numbers_inside(statement, tuple(parameters))
+    return statement, parameters
 
 
 AsyncSessionLocal = async_sessionmaker(

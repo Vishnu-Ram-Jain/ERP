@@ -52,7 +52,7 @@ class InstanceIdentity(PKMixin, Base):
 
 class NumberSeries(PKMixin, Base):
     """The last number of one kind, for one branch (``scope`` = the branch) or the whole instance (``scope`` 0), in one
-    financial year. ``scope`` is never empty, so the unique rule works on SQLite and PostgreSQL alike."""
+    financial year. ``scope`` is never empty: empty values would not count as equal in the unique rule."""
 
     __tablename__ = "number_series"
     __table_args__ = (

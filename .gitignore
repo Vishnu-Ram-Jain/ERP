@@ -10,7 +10,7 @@ venv/
 *.env
 !*.env.example
 
-# SQLite databases
+# Databases of before 2027 and their copies
 *.db
 *.sqlite3
 

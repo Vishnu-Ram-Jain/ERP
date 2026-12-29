@@ -12,8 +12,8 @@ Transaction of an inventory-label request (one transaction, all or nothing):
    that changes no value). Every change of an item's stock status (sale, sale cancellation or
    edit, exchange, void, purchase cancellation, asset edit) is an UPDATE of that item's row, and
    sales, voids, cancellations and tagging lock the item's purchase first. So no status change
-   can commit between these locks and this request's commit: on PostgreSQL the row locks block
-   it, on SQLite the database write lock does.
+   can commit between these locks and this request's commit: the row locks block
+   it.
 3. Under the locks: the key again (a concurrent same-key request may have committed while this
    one waited), the configuration again, then each item's eligibility, the print/reprint
    classification from the accepted history, and the permission for every label.
@@ -314,7 +314,7 @@ def _layout(row: TagPrintConfigVersion) -> dict:
 async def _run(session: AsyncSession, key: str, req_hash: str, user: Actor, accept, sig: Signals) -> tuple[dict, bool]:
     """Replay, or accept once; a unique violation (a concurrent duplicate or a concurrent first
     print of the same item) rolls back and evaluates the request again. Any other database error
-    (a PostgreSQL deadlock or lock timeout, SQLite "database is locked") rolls the whole request
+    (a deadlock or lock timeout) rolls the whole request
     back and is re-raised: the app maps lock errors to 503 database_busy, nothing is kept and the
     key stays unused, so the same request may simply be sent again."""
     for _ in range(MAX_ATTEMPTS):

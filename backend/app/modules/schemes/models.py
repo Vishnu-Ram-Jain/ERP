@@ -309,7 +309,7 @@ class SchemeGiftIssue(PKMixin, OfBranchMixin, Base):
         CheckConstraint("(unit_cost IS NULL OR unit_cost >= 0) AND (gst_rate IS NULL OR gst_rate >= 0) "
                         "AND (gst_amount IS NULL OR gst_amount >= 0)", name="amounts_not_negative"),
         Index("ux_scheme_gift_issues_piece", "product_id", unique=True,
-              sqlite_where=text("status = 'issued'"), postgresql_where=text("status = 'issued'")),
+              postgresql_where=text("status = 'issued'")),
     )
 
     # A gift to a scheme member, or (GST Phase 1B) with a sale bill: one register for both.
@@ -346,7 +346,7 @@ class SchemeDisbursement(PKMixin, TimestampMixin, AuditMixin, Base):
     __tablename__ = "scheme_disbursements"
     __table_args__ = (
         Index("uq_scheme_disbursements_active", "chit_id", unique=True,
-              sqlite_where=text("status = 'active'"), postgresql_where=text("status = 'active'")),
+              postgresql_where=text("status = 'active'")),
         CheckConstraint("closure_type IN ('maturity', 'early')", name="closure_type_valid"),
         CheckConstraint("basis IN ('INR', 'WEIGHT')", name="basis_valid"),
         CheckConstraint("disbursement_type IN ('sale', 'new_advance')", name="disbursement_type_valid"),

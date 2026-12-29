@@ -15,7 +15,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 
 from sqlalchemy import func, select
-from sqlalchemy.dialects import postgresql, sqlite
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.dates import fy_code
@@ -123,9 +123,8 @@ async def take(session: AsyncSession, kind: str, *, branch_id: int | None = None
     """The next counter of a series, locked until the save ends."""
     if (branch_id is None) != (kind in CODES):
         raise ValueError(f"{kind}: a branch is {'not ' if kind in CODES else ''}needed")
-    dialect = postgresql if session.get_bind().dialect.name == "postgresql" else sqlite
     t = NumberSeries.__table__
-    stmt = dialect.insert(t).values(kind=kind, branch_id=branch_id, scope=branch_id or 0, fy=fy, last_no=1, updated_at=func.now())
+    stmt = insert(t).values(kind=kind, branch_id=branch_id, scope=branch_id or 0, fy=fy, last_no=1, updated_at=func.now())
     stmt = stmt.on_conflict_do_update(index_elements=[t.c.kind, t.c.scope, t.c.fy],
                                       set_={"last_no": t.c.last_no + 1, "updated_at": func.now()}).returning(t.c.last_no)
     return (await session.execute(stmt)).scalar_one()

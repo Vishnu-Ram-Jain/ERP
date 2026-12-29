@@ -11,7 +11,7 @@ creates or changes a number.
 
 Allocation (``allocate``) runs inside the caller's transaction, after the caller's other locks:
 
-1. Lock the counter row (``lock_row``: a real write lock on SQLite and PostgreSQL). Lock order
+1. Lock the counter row (``lock_row``: a real write lock). Lock order
    everywhere is: the purchase row (receipt tagging) or the Old Silver Receipt, THEN the
    counter. After taking the counter a caller only writes rows of its own, already locked purchase
    or receipt and rows it inserts, so it never waits for a transaction that is itself waiting for the counter: no deadlock cycle can form.

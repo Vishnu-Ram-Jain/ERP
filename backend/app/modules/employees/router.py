@@ -82,7 +82,7 @@ async def employee_options(
         await session.execute(
             select(Employee.id, Employee.name, Employee.code)
             .where(Employee.is_deleted.is_(False), Employee.is_active.is_(True))
-            .order_by(Employee.name)
+            .order_by(Employee.name, Employee.id)
         )
     ).all()
     return [{"id": r.id, "name": r.name, "code": r.code} for r in rows]

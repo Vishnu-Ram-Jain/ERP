@@ -41,7 +41,7 @@ async def list_labels(
         await session.execute(
             select(ProductLabel)
             .where(ProductLabel.is_deleted.is_(False))
-            .order_by(ProductLabel.name)
+            .order_by(ProductLabel.name, ProductLabel.id)
         )
     ).scalars().all()
     return rows

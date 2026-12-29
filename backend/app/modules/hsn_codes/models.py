@@ -17,7 +17,7 @@ _IN_USE = text("is_active AND NOT is_deleted")
 
 class HsnCode(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, Base):
     __tablename__ = "hsn_codes"
-    __table_args__ = (Index("ux_hsn_codes_code", "hsn_code", unique=True, sqlite_where=_IN_USE, postgresql_where=_IN_USE),)
+    __table_args__ = (Index("ux_hsn_codes_code", "hsn_code", unique=True, postgresql_where=_IN_USE),)
 
     product_type_id: Mapped[int | None] = mapped_column(
         ForeignKey("product_types.id"), nullable=True

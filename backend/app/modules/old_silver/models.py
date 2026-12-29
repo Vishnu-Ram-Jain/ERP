@@ -106,7 +106,7 @@ class OldSilverBatchLine(PKMixin, Base):
         # One active line per exchange item: never processed twice at once; reprocessing after
         # a cancellation is allowed (the cancelled entry's lines become inactive).
         Index("uq_old_silver_batch_lines_active_item", "old_silver_item_id", unique=True,
-              sqlite_where=text("is_active = 1"), postgresql_where=text("is_active")),
+              postgresql_where=text("is_active")),
     )
 
     batch_id: Mapped[int] = mapped_column(ForeignKey("old_silver_batches.id"), nullable=False, index=True)

@@ -70,7 +70,7 @@ async def list_categories(
         await session.execute(
             select(ProductCategory)
             .where(ProductCategory.is_deleted.is_(False))
-            .order_by(ProductCategory.name)
+            .order_by(ProductCategory.name, ProductCategory.id)
         )
     ).scalars().all()
     return await _shown(session, rows)
