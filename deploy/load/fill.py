@@ -39,7 +39,7 @@ def unique_texts(table, chosen: set[str]) -> set[str]:
     return {n for n in out if isinstance(table.c[n].type, (String, Text)) and not table.c[n].foreign_keys}
 
 
-def doubling(table, chosen: set[str], tops: dict[str, int], sqlite: bool) -> str:
+def doubling(table, chosen: set[str], tops: dict[str, int]) -> str:
     """INSERT … SELECT of every record once more, moved behind the last one."""
     q = lambda n: f'"{n}"'  # noqa: E731
     new_id, unique = f"(id + {tops[table.name]})", unique_texts(table, chosen)
@@ -54,7 +54,7 @@ def doubling(table, chosen: set[str], tops: dict[str, int], sqlite: bool) -> str
             values.append(f"CASE WHEN {q(c.name)} IS NULL THEN NULL ELSE 'L' || CAST({new_id} AS TEXT) END")
         elif isinstance(c.type, Date) and not isinstance(c.type, DateTime):
             back = f"(({new_id} * 7) % {DAYS})"
-            values.append(f"date({q(c.name)}, '-' || {back} || ' days')" if sqlite else f"{q(c.name)} - {back}::int")
+            values.append(f"{q(c.name)} - {back}::int")
         elif isinstance(c.type, Integer) and c.name.endswith("_sequence"):
             values.append(f"{q(c.name)} + {tops[table.name]}")
         else:
@@ -65,31 +65,20 @@ def doubling(table, chosen: set[str], tops: dict[str, int], sqlite: bool) -> str
 async def fill(bills: int) -> dict[str, int]:
     if "load" not in str(engine.url.database) and os.environ.get("CI") != "true":
         raise SystemExit("This is not a database for the load test. Nothing was written.")
-    sqlite = engine.dialect.name == "sqlite"
     tables = copied_tables()
     chosen = {t.name for t in tables}
     async with engine.connect() as con:
-        if sqlite:
-            await con.execute(text("PRAGMA foreign_keys = OFF"))
-            kept = (await con.execute(text("SELECT name, sql FROM sqlite_master WHERE type = 'trigger'"))).all()
-            for name, _ in kept:
-                await con.execute(text(f"DROP TRIGGER {name}"))
-        else:
-            await con.execute(text("SET session_replication_role = replica"))
+        await con.execute(text("SET session_replication_role = replica"))
         while True:
             tops = {t.name: (await con.execute(select(func.coalesce(func.max(t.c.id), 0)))).scalar_one() for t in tables}
             n = (await con.execute(text("SELECT count(*) FROM sales"))).scalar_one()
             if not n or n >= bills:
                 break
             for t in tables:
-                await con.execute(text(doubling(t, chosen, tops, sqlite)))
-        if sqlite:
-            for _, sql in kept:
-                await con.execute(text(sql))
-        else:
-            for t in tables:
-                await con.execute(text(f"SELECT setval(pg_get_serial_sequence('{t.name}', 'id'), {max(tops[t.name], 1)})"))
-            await con.execute(text("SET session_replication_role = origin"))
+                await con.execute(text(doubling(t, chosen, tops)))
+        for t in tables:
+            await con.execute(text(f"SELECT setval(pg_get_serial_sequence('{t.name}', 'id'), {max(tops[t.name], 1)})"))
+        await con.execute(text("SET session_replication_role = origin"))
         counts = {t.name: (await con.execute(select(func.count()).select_from(t))).scalar_one() for t in tables}
         await con.commit()
     async with engine.connect() as con:

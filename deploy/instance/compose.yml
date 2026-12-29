@@ -9,14 +9,14 @@ services:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD_FILE: /run/secrets/db_admin
       POSTGRES_DB: erp
-      POSTGRES_INITDB_ARGS: "--data-checksums --encoding=UTF8 --locale=C.UTF-8 --auth-host=scram-sha-256"
+      POSTGRES_INITDB_ARGS: "--data-checksums --encoding=UTF8 --locale-provider=builtin --locale=C.UTF-8 --auth-host=scram-sha-256"
     secrets: [db_admin, db_owner, db_app, db_backup]
     command:
       - postgres
-      - -cshared_buffers=384MB
-      - -ceffective_cache_size=900MB
+      - -cshared_buffers=256MB
+      - -ceffective_cache_size=640MB
       - -cwork_mem=12MB
-      - -cmaintenance_work_mem=96MB
+      - -cmaintenance_work_mem=64MB
       - -cmax_connections=60
       - -crandom_page_cost=1.1
       - -cjit=off                        # it pays only for very long queries, and delays the short ones of the counter
@@ -34,7 +34,7 @@ services:
       - ./roles.sh:/docker-entrypoint-initdb.d/10-roles.sh:ro
     networks: [inside]
     shm_size: 128m
-    mem_limit: ${DB_MEMORY:-1536m}
+    mem_limit: ${DB_MEMORY:-1024m}
     cpuset: ${CPUSET:-}
     cpu_shares: 1024
     security_opt: ["no-new-privileges:true"]
@@ -89,7 +89,7 @@ services:
     networks:
       inside: {}
       gateway: {aliases: ["${INSTANCE}-reports"]}
-    mem_limit: ${REPORTS_MEMORY:-1024m}
+    mem_limit: ${REPORTS_MEMORY:-768m}
     cpuset: ${CPUSET:-}
     cpu_shares: 256                      # the counter comes first
     pids_limit: 200

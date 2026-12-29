@@ -7,7 +7,7 @@ RUN CGO_ENABLED=0 GOBIN=/out go install filippo.io/age/cmd/age@v1.4.0 \
  && CGO_ENABLED=0 GOBIN=/out go install github.com/tianon/gosu@1.20
 FROM rclone/rclone:1.76.1 AS copier
 
-FROM postgres:16-bookworm
+FROM postgres:17.12-bookworm
 RUN apt-get update \
  && apt-get install -y --no-install-recommends python3 zstd ca-certificates \
  && rm -rf /var/lib/apt/lists/*

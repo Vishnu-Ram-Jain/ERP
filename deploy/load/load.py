@@ -1,6 +1,7 @@
 """The load test (docs/SERVER.md §6): both instances at work at the same time, with three years of made-up records.
 
     python deploy/load/load.py base  <web address>              a few real records through the API, for fill.py
+    python deploy/load/load.py bills <web address> <number>     some more bills, one after another
     python deploy/load/load.py work  <main> <second> [seconds]  counter work in both, then the measured limits; ends with an error
                                                                 when one is missed
 
@@ -146,6 +147,19 @@ async def instance(t: Times, where: str, address: str, seconds: int) -> None:
                              look_up(t, where, c, h, until), reports(t, where, c, h, until), pdfs(t, where, c, h, until))
 
 
+async def bills(address: str, number: int) -> None:
+    from tests.test_sales import _key, bill
+    new_names()
+    async with browser(address) as c:
+        h = await login(c)
+        customer, ids = await pieces(c, h, address, number)
+        for i in ids:
+            r = await c.post("/api/sales", headers={**h, "Idempotency-Key": _key()},
+                             json=bill(customer, [i], employee_id=int(os.environ.get("LOAD_EMPLOYEE", "1"))))
+            r.raise_for_status()
+            print("bill", r.json()["bill_no"])
+
+
 async def work(main: str, second: str, seconds: int) -> int:
     new_names()
     alone, both = Times(), Times()
@@ -172,5 +186,7 @@ async def work(main: str, second: str, seconds: int) -> int:
 if __name__ == "__main__":
     if sys.argv[1] == "base":
         asyncio.run(base(sys.argv[2]))
+    elif sys.argv[1] == "bills":
+        asyncio.run(bills(sys.argv[2], int(sys.argv[3])))
     else:
         sys.exit(1 if asyncio.run(work(sys.argv[2], sys.argv[3], int(sys.argv[4]) if len(sys.argv) > 4 else 120)) else 0)

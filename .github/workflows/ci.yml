@@ -40,6 +40,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       code: ${{ steps.scope.outputs.code }}
+      server: ${{ steps.scope.outputs.server }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -53,7 +54,7 @@ jobs:
         run: python3 -m ci.scope
 
   checks:
-    # The migrations on both databases, and the list of tests the gate expects to see.
+    # The migrations, and the list of tests the gate expects to see.
     name: Migrations and test list
     needs: scope
     if: needs.scope.outputs.code == 'true'
@@ -61,11 +62,12 @@ jobs:
     timeout-minutes: 15
     services:
       postgres: &postgres
-        image: postgres:16
+        image: postgres:17.12                   # as everywhere: backend/app/core/postgres.py
         env:
           POSTGRES_USER: silvix_ci
           POSTGRES_PASSWORD: ci-only-password
           POSTGRES_DB: silvix_test
+          POSTGRES_INITDB_ARGS: "--encoding=UTF8 --locale-provider=builtin --locale=C.UTF-8"
         ports:
           - 5432:5432
         options: >-
@@ -92,13 +94,7 @@ jobs:
         run: |
           python -m alembic heads
           test "$(python -m alembic heads | grep -c '(head)')" -eq 1
-      - name: "SQLite: upgrade an empty database and compare it with the models"
-        env:
-          DATABASE_URL: sqlite+aiosqlite:///${{ runner.temp }}/ci_migrations.db
-        run: |
-          python -m alembic upgrade head
-          python -m alembic check
-      - name: "PostgreSQL: upgrade an empty database and compare it with the models"
+      - name: "Upgrade an empty database and compare it with the models"
         env:
           DATABASE_URL: postgresql+asyncpg://silvix_ci:ci-only-password@localhost:5432/silvix_ci_migrations
           PGPASSWORD: ci-only-password
@@ -106,9 +102,9 @@ jobs:
           psql -h localhost -U silvix_ci -d silvix_test -c "CREATE DATABASE silvix_ci_migrations"
           python -m alembic upgrade head
           python -m alembic check
-      - name: "PostgreSQL: Savings Scheme migrations down and up again"
+      - name: Savings Scheme migrations down and up again
         # Back to WhatsApp (e5a2c8f1d7b3), the revision before the three scheme migrations, then to
-        # head again: their downgrade and upgrade run on PostgreSQL, and the result still matches the models.
+        # head again: the result still matches the models.
         env:
           DATABASE_URL: postgresql+asyncpg://silvix_ci:ci-only-password@localhost:5432/silvix_ci_migrations
         run: |
@@ -118,16 +114,13 @@ jobs:
           python -m alembic current | grep -q "(head)"
           python -m alembic check
       - name: List every test
-        env:
+        env: &test-database
+          TEST_POSTGRES_URL: postgresql+asyncpg://silvix_ci:ci-only-password@localhost:5432/silvix_test
           TEST_POSTGRES_CONFIRM_WIPE: silvix_test
         run: |
           mkdir -p "$RUNNER_TEMP/reports"
-          CI_SUITE=sqlite CI_REPORT_FILE="$RUNNER_TEMP/reports/tests-sqlite.json" \
+          CI_SUITE=backend CI_REPORT_FILE="$RUNNER_TEMP/reports/tests-backend.json" \
             python -m pytest -p ci.report_plugin -p no:cacheprovider -q --collect-only | tail -3
-          python -m ci.groups postgres 1 1 > "$RUNNER_TEMP/arguments.txt"
-          TEST_POSTGRES_URL=postgresql+asyncpg://silvix_ci:ci-only-password@localhost:5432/silvix_test \
-          CI_SUITE=postgres CI_REPORT_FILE="$RUNNER_TEMP/reports/tests-postgres.json" \
-            python -m pytest -p ci.report_plugin -p no:cacheprovider -q --collect-only "@$RUNNER_TEMP/arguments.txt" | tail -3
       - uses: actions/upload-artifact@v4
         with:
           name: tests
@@ -137,6 +130,8 @@ jobs:
           retention-days: 14
 
   backend:
+    # Every test runs on PostgreSQL. Each group has its own throw-away server, and each run makes its own databases there
+    # (tests/_pg_target.py).
     name: Backend group ${{ matrix.group }}
     needs: scope
     if: needs.scope.outputs.code == 'true'
@@ -145,12 +140,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [1, 2, 3, 4]         # change together with the number of groups in the "gate" job
+        group: [1, 2, 3, 4, 5, 6, 7, 8]     # change together with the number of groups in the "gate" job
+    services:
+      postgres: *postgres
     defaults:
       run:
         working-directory: backend
     env:
-      CI_SUITE: sqlite
+      CI_SUITE: backend
       CI_GROUP: ${{ matrix.group }}
       CI_GROUPS: ${{ strategy.job-total }}
     steps:
@@ -167,9 +164,10 @@ jobs:
         # Only for the tests of test_whatsapp_render.py and test_whatsapp_pdf_check.py. Without it they skip, and the gate fails.
         if: steps.tests.outputs.browser == 'true'
         run: ../.github/scripts/install.sh 180 python -m playwright install --with-deps --only-shell chromium
-      - &run-tests
-        name: Tests
-        # conftest.py gives each run a database of its own.
+      - name: PostgreSQL for tests, and its programs
+        run: ../.github/scripts/postgres.sh postgres:17.12
+      - name: Tests
+        env: *test-database
         run: |
           set -o pipefail
           mkdir -p "$RUNNER_TEMP/reports"
@@ -184,39 +182,6 @@ jobs:
           if-no-files-found: error
           overwrite: true
           retention-days: 14
-
-  postgres:
-    # Row locks can only be proved on PostgreSQL. Each group has its own throw-away server; the test
-    # database is empty at the start and wiped by the test session (tests/_pg_target.py).
-    name: PostgreSQL group ${{ matrix.group }}
-    needs: scope
-    if: needs.scope.outputs.code == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        group: [1, 2, 3]            # change together with the number of groups in the "gate" job
-    services:
-      postgres: *postgres
-    defaults:
-      run:
-        working-directory: backend
-    env:
-      CI_SUITE: postgres
-      CI_GROUP: ${{ matrix.group }}
-      CI_GROUPS: ${{ strategy.job-total }}
-      TEST_POSTGRES_URL: postgresql+asyncpg://silvix_ci:ci-only-password@localhost:5432/silvix_test
-      TEST_POSTGRES_CONFIRM_WIPE: silvix_test
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with: *python
-      - *python-packages
-      - name: Choose this group's tests
-        run: python -m ci.groups "$CI_SUITE" "$CI_GROUPS" "$CI_GROUP" | tee "$RUNNER_TEMP/arguments.txt"
-      - *run-tests
-      - *upload-result
 
   frontend:
     name: Frontend tests and build
@@ -247,10 +212,18 @@ jobs:
         # `npm run build` runs `tsc --noEmit` before `vite build`, so there is no separate type-check step.
         run: npm run build
 
+  server:
+    # The whole life of a server with two instances (docs/SERVER.md §6). Only when something a server runs or its database is made of
+    # changes, and for every release to master (backend/ci/scope.py); the gate knows when it must have run.
+    name: Server rehearsal
+    needs: scope
+    if: needs.scope.outputs.server == 'true'
+    uses: ./.github/workflows/server.yml
+
   gate:
     # The required check. It always runs: GitHub counts a skipped check as passed.
     name: CI gate
-    needs: [scope, checks, backend, postgres, frontend]
+    needs: [scope, checks, backend, frontend, server]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -270,8 +243,8 @@ jobs:
         env:
           NEEDS: ${{ toJSON(needs) }}
         run: >-
-          python3 -m ci.gate --reports "$RUNNER_TEMP/reports" --jobs checks,backend,postgres,frontend
-          --groups sqlite=4,postgres=3 --timings "$RUNNER_TEMP/timings.json"
+          python3 -m ci.gate --reports "$RUNNER_TEMP/reports" --jobs checks,backend,frontend
+          --groups backend=8 --timings "$RUNNER_TEMP/timings.json"
           ${{ github.event_name == 'pull_request' && '--base HEAD^1' || '' }}
       - uses: actions/upload-artifact@v4
         if: always() && needs.scope.outputs.code == 'true'

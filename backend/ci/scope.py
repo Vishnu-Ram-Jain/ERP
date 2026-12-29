@@ -1,9 +1,10 @@
 """What does this change contain? Decides whether the tests must run, and checks the documents.
 
-    python -m ci.scope            # in GitHub Actions: writes code=true|false to $GITHUB_OUTPUT
+    python -m ci.scope            # in GitHub Actions: writes code=true|false and server=true|false to $GITHUB_OUTPUT
 
 A change is "documents only" when **every** changed file matches the short allow-list below. Anything
-else, and anything that cannot be determined, is code and gets the full regression.
+else, and anything that cannot be determined, is code and gets the full regression. The server rehearsal is needed as well when a file a
+server or its database is made of changes, for every release to ``master``, and when it cannot be determined.
 """
 from __future__ import annotations
 
@@ -21,6 +22,12 @@ INTEGRATION_BRANCH = "feature/purchase-settlement-manual-qa"
 # No test and no part of the application reads any of them (checked by tests/test_ci_tools.py).
 _DOCUMENT_FOLDERS = re.compile(r"(docs|requirements)/[^\x00-\x1f]+\.md")
 _DOCUMENT_FILES = {"CLAUDE.md", "README.md", "backend/README.md", "frontend/README.md"}
+
+# What a server is made of: its package, the programs and versions in its images, how the ERP starts, logs in, updates its database and
+# is checked. The rest of the application is proved by the tests, and by the rehearsal before every release.
+_SERVER = re.compile(
+    r"(deploy|\.github|backend/(alembic|ci|tools|app/(core|auth|common)))/.*|backend/(alembic\.ini|requirements[^/]*\.txt|app/(main|seed)\.py)"
+    r"|frontend/(package(-lock)?\.json|vite\.config\.[a-z]+|index\.html)")
 
 # Never in the repository, which is public.
 _PRIVATE = re.compile(
@@ -52,6 +59,14 @@ def documents_only(changed: list[tuple[str, str, str]]) -> bool:
     """False for an empty list: nothing to go by means the full regression."""
     return bool(changed) and all(
         is_document(p) and old in _PLAIN_FILE and new in _PLAIN_FILE for p, old, new in changed)
+
+
+def server_needed(changed: list[tuple[str, str, str]], env) -> bool:
+    """Only for a code change. True for an empty list: nothing to go by."""
+    if documents_only(changed):
+        return False
+    release = env.get("GITHUB_EVENT_NAME") == "pull_request" and env.get("GITHUB_BASE_REF") == "master"
+    return release or not changed or any(_SERVER.fullmatch(p) for p, _, _ in changed)
 
 
 def base_commit(env, root: Path = ROOT) -> str | None:
@@ -97,11 +112,11 @@ def main(env=os.environ) -> int:
     problems = []
     base = base_commit(env)
     changed = changes(base) if base else []
-    code = not documents_only(changed)
+    code, server = not documents_only(changed), server_needed(changed, env)
     for path, _, _ in changed:
         print(path)
     print(f"compared with {base or 'nothing (cannot be determined)'}: "
-          f"{'code, full regression' if code else 'documents only'}")
+          f"{'code, full regression' if code else 'documents only'}{', with the server rehearsal' if server else ''}")
 
     problems += [f"private file in the repository: {p}" for p in private_files()]
     documents = [p for p, _, _ in changed if p.endswith(".md")]
@@ -112,7 +127,7 @@ def main(env=os.environ) -> int:
 
     if env.get("GITHUB_OUTPUT"):
         with open(env["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
-            f.write(f"code={'true' if code else 'false'}\n")
+            f.write(f"code={'true' if code else 'false'}\nserver={'true' if server else 'false'}\n")
     for p in problems:
         print(f"::error::{p}")
     return 1 if problems else 0
