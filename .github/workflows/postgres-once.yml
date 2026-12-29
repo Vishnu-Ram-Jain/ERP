@@ -1,5 +1,5 @@
-# Temporary branch, never merged: one run of the ERP tests that were not yet run on PostgreSQL. Throw-away databases only.
-name: Missing tests on PostgreSQL, once
+# Temporary branch, never merged: one run of every backend test on PostgreSQL. Throw-away databases only.
+name: Complete regression on PostgreSQL, once
 on:
   push:
     branches: [chore/postgres-missing-tests-once]
@@ -7,13 +7,13 @@ permissions:
   contents: read
 jobs:
   postgres:
-    name: PostgreSQL, missing tests ${{ matrix.group }}
+    name: PostgreSQL, complete, ${{ matrix.group }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        group: [1, 2, 3, 4]
+        group: [1, 2, 3, 4, 5, 6, 7, 8]
     services:
       postgres:
         image: postgres:16
@@ -49,6 +49,11 @@ jobs:
             backend/requirements-dev.txt
       - run: ../.github/scripts/install.sh 180 pip install -r requirements.txt -r requirements-dev.txt
       - run: python -m ci.postgres_once "$CI_GROUPS" "$CI_GROUP" | tee "$RUNNER_TEMP/arguments.txt"
+      - name: Install the WhatsApp PDF printer (headless Chromium)
+        run: |
+          if grep -qE 'test_whatsapp_(render|pdf_check)' "$RUNNER_TEMP/arguments.txt"; then
+            ../.github/scripts/install.sh 180 python -m playwright install --with-deps --only-shell chromium
+          fi
       - name: Tests
         run: |
           set -o pipefail

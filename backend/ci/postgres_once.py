@@ -1,26 +1,13 @@
-"""One-time run (temporary branch, never merged): the ERP tests that are not in postgres_tests.txt, on PostgreSQL.
+"""One-time run (temporary branch, never merged): every backend test file with the test database on PostgreSQL.
 
-    python -m ci.postgres_once 4 1     # the pytest arguments of group 1 of 4, one per line
-
-Left out: tests of database upgrades (written for SQLite files; PostgreSQL has its own, test_gst_migration_postgres.py) and
-tests that use no database. Tests of a file that already run on PostgreSQL are not repeated.
+    python -m ci.postgres_once 8 1     # the test files of group 1 of 8, one per line
 """
 import json
 import sys
 
-from ci.groups import BACKEND, assign, backend_files, read_list
-
-NO_DATABASE = {f"tests/test_{n}.py" for n in (
-    "ci_tools", "gst_credit_use", "gst_notes", "pg_target_guard", "release_check", "server_package", "whatsapp_phone")}
-
-
-def arguments(groups: int, group: int) -> list[str]:
-    listed = read_list(BACKEND / "ci" / "postgres_tests.txt")
-    files = [f for f in backend_files() if f not in listed and f not in NO_DATABASE and "migration" not in f]
-    seconds = json.loads((BACKEND / "ci" / "timings.json").read_text(encoding="utf-8"))["sqlite"]
-    mine = assign(files, seconds, groups)[group - 1]
-    return mine + [f"--deselect={e}" for e in listed if "::" in e and e.split("::", 1)[0] in mine]
-
+from ci.groups import BACKEND, assign, backend_files
 
 if __name__ == "__main__":
-    print("\n".join(arguments(int(sys.argv[1]), int(sys.argv[2]))))
+    t = json.loads((BACKEND / "ci" / "timings.json").read_text(encoding="utf-8"))
+    seconds = {f: t["postgres"].get(f, t["sqlite"].get(f, 5) * (1 if "migration" in f else 3)) for f in backend_files()}
+    print("\n".join(assign(backend_files(), seconds, int(sys.argv[1]))[int(sys.argv[2]) - 1]))
