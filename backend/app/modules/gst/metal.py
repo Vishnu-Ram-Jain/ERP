@@ -13,7 +13,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit.service import record_audit
-from app.common.dates import business_today
+from app.common.dates import business_today, fy_code
 from app.common.gst_states import STATES, code_of
 from app.common.money import money
 from app.core.exceptions import ConflictError, ValidationError
@@ -45,7 +45,6 @@ from app.modules.gst.sale_documents import EXCLUDED
 from app.modules.itc import register as itc_register
 from app.modules.purchases.lifecycle import INVOICE_RESERVING_STATUSES, invoice_key
 from app.modules.purchases.models import Purchase
-from app.modules.purchases.receipts import fy_code
 
 _ZERO = Decimal("0")
 _HUNDRED = Decimal("100")
@@ -414,10 +413,10 @@ async def needed(session: AsyncSession, txn: DealerTransaction | None, dealer: D
     return Needed(r, s, correct, held, correct and billed_as != m.hsn)
 
 
-def _draft(txn: DealerTransaction, party: docs.PartyDetails, doc_type: str, day: dt.date, lines, version: int, **kw
-           ) -> docs.Draft:
-    return docs.Draft(doc_type=doc_type, day=day, transaction_date=txn.txn_date, party=party, lines=lines,
-                      line_items=[None] * len(lines), dealer_transaction_id=txn.id, source_version=version,
+def _draft(txn: DealerTransaction, party: docs.PartyDetails, branch_id: int, doc_type: str, day: dt.date, lines, version: int,
+           **kw) -> docs.Draft:
+    return docs.Draft(doc_type=doc_type, day=day, transaction_date=txn.txn_date, party=party, branch_id=branch_id,
+                      lines=lines, line_items=[None] * len(lines), dealer_transaction_id=txn.id, source_version=version,
                       source_ref=txn.txn_no, rule=supply.DEALER, **kw)
 
 
@@ -427,7 +426,7 @@ async def _issue(session: AsyncSession, txn: DealerTransaction, dealer: Dealer, 
     if n is None or n.result.nothing:
         return
     r, s, today = n.result, n.standing, business_today()
-    party = sale_documents.dealer_party(dealer)
+    party, branch_id = sale_documents.dealer_party(dealer), txn.branch_id
     code = sale_documents.R_CANCEL if m is None else sale_documents.R_CORRECT if n.correct else sale_documents.R_EDIT
 
     def originals(group) -> list[docs.Related]:
@@ -438,7 +437,7 @@ async def _issue(session: AsyncSession, txn: DealerTransaction, dealer: Dealer, 
             continue
         first = await session.get(GstDocument, group[0].issued.document)
         d = _draft(txn, replace(party, name=first.party_name, gstin=first.party_gstin,
-                                state_code=first.party_gstin[:2] or first.party_state_code), doc_type, today,
+                                state_code=first.party_gstin[:2] or first.party_state_code), branch_id, doc_type, today,
                    [c.line for c in group], version, reason_code=code, reason=reason, round_off=round_off,
                    line_originals=[c.issued.line_id for c in group], related=originals(group),
                    gst_effective=all(today <= periods.last_day_for_notes(s.dates[c.issued.document]) for c in group),
@@ -460,7 +459,7 @@ async def _issue(session: AsyncSession, txn: DealerTransaction, dealer: Dealer, 
             await docs.supersede(session, old, actor)
         extra = {"settles": settles, "rate_per_gram": str(m.rate)}
         await docs.issue(session, _draft(
-            txn, party, MI, day, r.invoice, version, tax_rate=m.tax_rate, supply=m.supply, place=m.place, related=related,
+            txn, party, branch_id, MI, day, r.invoice, version, tax_rate=m.tax_rate, supply=m.supply, place=m.place, related=related,
             round_off=r.invoice_round, number=old.doc_no if old is not None else None,
             revision=old.revision_no + 1 if old is not None else 1, reason_code=code if version > 1 else "", reason=reason,
             extra=extra), actor)

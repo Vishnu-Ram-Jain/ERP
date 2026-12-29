@@ -32,6 +32,7 @@ from app.common.locking import lock_row
 from app.common.money import money
 from app.common.references import Ref, raise_field_errors, validate_references
 from app.core.exceptions import AppError, ConflictError, NotFoundError, ValidationError
+from app.modules.branches import service as branches
 from app.modules.dealers.models import Dealer
 from app.modules.inventory import charges, numbering
 from app.modules.inventory import service as inventory
@@ -72,7 +73,7 @@ async def suggestions(session: AsyncSession, q: str, limit: int = SUGGEST_LIMIT)
     rows = (await session.execute(
         select(ProductOrder, need.c.n, func.coalesce(have.c.n, 0)).join(need, need.c.order_id == ProductOrder.id)
         .outerjoin(have, have.c.order_id == ProductOrder.id)
-        .where(ProductOrder.status == IN_PROGRESS, or_(ilike(ProductOrder.order_no, q)))
+        .where(ProductOrder.status == IN_PROGRESS, await branches.shown(session, ProductOrder.branch_id), or_(ilike(ProductOrder.order_no, q)))
         .order_by(ProductOrder.delivery_date, ProductOrder.id).limit(min(max(limit, 1), SUGGEST_LIMIT)))).unique().all()
     return [OrderSuggestion(order_no=o.order_no, customer_name=o.customer_name, delivery_date=o.delivery_date,
                             pending_qty=int(n) - int(h)) for o, n, h in rows]
@@ -80,7 +81,8 @@ async def suggestions(session: AsyncSession, q: str, limit: int = SUGGEST_LIMIT)
 
 async def id_of(session: AsyncSession, order_no: str) -> int:
     oid = (await session.execute(select(ProductOrder.id).where(
-        func.upper(ProductOrder.order_no) == order_no.strip().upper()))).scalar_one_or_none()
+        func.upper(ProductOrder.order_no) == order_no.strip().upper(),
+        ProductOrder.branch_id.in_(await branches.own(session))))).scalar_one_or_none()
     if oid is None:
         raise NotFoundError(f"No Product Order found for Order ID '{order_no.strip()}'")
     return oid
@@ -145,6 +147,9 @@ async def tag(session: AsyncSession, req: OrderTagRequest, actor: User, branch_i
 
 async def _tag(session: AsyncSession, order: ProductOrder, req: OrderTagRequest, actor: int, branch_id: int, key: str,
                req_hash: str) -> OrderTagResult:
+    if order.branch_id != branch_id:
+        name = await branches.elsewhere(session, order.branch_id)
+        raise ConflictError(f"{order.order_no} belongs to {name}. Choose {name} at the top of the page to tag it. Nothing was tagged.")
     by_piece = req.transaction_type == PIECE
     errors: dict[str, str] = {}
     if by_piece:

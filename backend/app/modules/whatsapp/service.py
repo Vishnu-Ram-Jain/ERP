@@ -27,10 +27,12 @@ from app.common.list_query import SortParams, ilike, order_for
 from app.core.uploads import file_response
 from app.core.config import settings as config
 from app.core.exceptions import AppError, ConflictError, NotFoundError, PermissionDeniedError, ValidationError
+from app.modules.branches import service as branches
 from app.modules.coupons.lots import on_days
 from app.modules.dashboard.service import check_period
 from app.modules.customers.models import Customer
 from app.modules.sales import service as sales
+from app.modules.sales.models import Sale
 from app.modules.sales.service import check_key
 from app.modules.whatsapp import documents, numbers, phone, worker
 from app.modules.whatsapp import settings as wa_settings
@@ -271,7 +273,8 @@ async def history(session: AsyncSession, user: User, *, date_from: dt.date, date
                   search: str | None, page: int, page_size: int, sort: SortParams) -> dict:
     """Every attempt requested on these days. The counts cover every matching row, not only the page shown."""
     check_period(date_from, date_to, business_today())
-    where = on_days(WhatsAppMessage.requested_at, date_from, date_to)
+    where = [*on_days(WhatsAppMessage.requested_at, date_from, date_to),
+             WhatsAppMessage.sale_id.in_(select(Sale.id).where(await branches.shown(session, Sale.branch_id)))]
     if search and search.strip():
         where.append(or_(ilike(WhatsAppMessage.bill_no, search), ilike(WhatsAppMessage.customer_name, search)))
     counted = list(where)

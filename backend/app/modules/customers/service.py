@@ -12,7 +12,6 @@ from app.common.list_query import ListParams, apply_list_query, name_of, paginat
 from app.common.dates import business_today
 from app.core.exceptions import ConflictError, NotFoundError
 from app.modules.customers import financials
-from app.modules.customers.code_gen import build_customer_code, next_customer_sequence
 from app.modules.customers.mobile import normalise_mobile
 from app.modules.customers.models import Customer
 from app.modules.customers.schemas import (
@@ -20,6 +19,7 @@ from app.modules.customers.schemas import (
     CustomerListRow,
     CustomerUpdate,
 )
+from app.modules.instance import numbers
 from app.modules.lookups.models import LookupItem
 from app.rbac.models import User
 
@@ -167,8 +167,7 @@ async def _flush_unique_mobile(session: AsyncSession, cust: Customer, reveal: bo
 async def create_customer(
     session: AsyncSession, data: CustomerCreate, actor_user_id: int, *, reveal: bool = True
 ) -> Customer:
-    seq = await next_customer_sequence(session)
-    code = build_customer_code(seq)
+    code, seq = await numbers.issue_code(session, numbers.CUSTOMER)
     cust = Customer(
         code=code,
         cust_seq=seq,

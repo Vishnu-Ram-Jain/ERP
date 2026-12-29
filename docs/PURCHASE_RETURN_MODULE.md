@@ -64,7 +64,7 @@ Gross + Value −20 g −200 · Pure + Value −18.5 g −200.
 - **D6**: Value and Metal + Value take an **agreed amount** (default as above); a different amount needs a reason
   (≥ 5 characters) and is shared over the items exactly and deterministically (largest remainder, ties by item order).
 - A **return reason** (≥ 5 characters) is required. **D9**: Return Date = the shop's business date, not editable.
-- Numbering: `PR` + financial year + dealer short code + one shop-wide counter per year, e.g. `PR2627LDX0001`.
+- Numbering: `PR` + financial year + dealer short code + one counter per branch and year, e.g. `PR2627LDX0001`.
 
 ## 5. Dealer ledger (append-only; − Dr = the dealer owes)
 

@@ -78,6 +78,8 @@ if (
 # The tests start from the default Tag Printing settings, whatever the developer's backend/.env holds.
 settings.tag_print_owner_username = settings.tag_print_owner_passphrase_hash = ""
 settings.tag_print_require_p6 = False
+# They are the Main instance.
+settings.instance_letter, settings.instance_name, settings.instance_uid = "", "Main", ""
 
 
 def pytest_report_header(config):
@@ -139,4 +141,5 @@ async def admin_token(client):
         )
         assert resp.status_code == 200, resp.text
         _admin_login.update(token=resp.json()["access_token"], at=time.monotonic())
+        client.cookies.clear()                 # so that a later login in the same test is not on the admin's computer
     return _admin_login["token"]

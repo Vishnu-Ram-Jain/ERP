@@ -105,7 +105,7 @@ async def _draft(session: AsyncSession, p: Purchase, day: dt.date) -> docs.Draft
         lines.append(Line(key=0, description=name or "Goods purchased", hsn=code, unit=unit, pcs=int(i.pcs or 0),
                           quantity=Decimal(int(i.pcs or 0)) if unit in ("PCS", "NOS") else weight / 1000 if unit == "KGS" else weight,
                           taxable=value, gross=weight, net=Decimal(i.net_wt or 0), purity=i.purity, **tax))
-    return docs.Draft(doc_type=SI, day=day, transaction_date=p.transaction_date, party=party, lines=lines,
+    return docs.Draft(doc_type=SI, day=day, transaction_date=p.transaction_date, party=party, branch_id=p.branch_id, lines=lines,
                       line_items=[None] * len(lines), tax_rate=rate, supply=kind, place=reg.state_code, rule=supply.DEALER,
                       reverse_charge=True, purchase_id=p.id, source_ref=p.receipt_no,
                       extra={"supplier_invoice_no": p.invoice_no or "",

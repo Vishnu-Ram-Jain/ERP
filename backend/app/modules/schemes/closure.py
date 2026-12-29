@@ -30,10 +30,10 @@ from app.common.dates import business_today
 from app.common.locking import lock_row
 from app.common.money import money
 from app.common.references import raise_field_errors
-from app.core.config import settings
 from app.core.exceptions import ConflictError, NotFoundError, ValidationError
+from app.modules.branches import service as branches
 from app.modules.branches.models import Branch
-from app.modules.purchases import receipts
+from app.modules.instance import numbers
 from app.modules.sales import service as sales
 from app.modules.sales.pricing import w3
 from app.modules.schemes import rules
@@ -48,7 +48,6 @@ from app.modules.schemes.schemas import (
 )
 from app.rbac.models import User
 
-DISB_TAG = "DISB"
 _ZERO = Decimal("0")
 
 
@@ -109,15 +108,6 @@ async def preview(session: AsyncSession, chit_id: int) -> ClosurePreview:
         blocked=blocked)
 
 
-async def next_disb_no(session: AsyncSession, day: dt.date) -> str:
-    """Branch code + FY + DISB + counter (the caller holds the branch lock). M2627DISB0002."""
-    prefix = f"{settings.default_branch_code}{receipts.fy_code(day)}{DISB_TAG}"
-    rows = (await session.execute(select(SchemeDisbursement.disb_no)
-                                  .where(SchemeDisbursement.disb_no.like(f"{prefix}%")))).scalars()
-    n = max((int(x[len(prefix):]) for x in rows if x[len(prefix):].isdigit()), default=0) + 1
-    return f"{prefix}{n:0{svc.RECEIPT_DIGITS}d}"
-
-
 # ------------------------------------------------------------------ close
 async def close(session: AsyncSession, chit_id: int, body: CloseIn, actor: User, *, key: str | None) -> int:
     """Close a chit: one disbursement, once per key. Returns the disbursement id."""
@@ -162,9 +152,10 @@ async def close(session: AsyncSession, chit_id: int, body: CloseIn, actor: User,
         # The bonus enters the P&L once, here, at its ₹ value on the closing day.
         bonus_value = (Decimal("0.00") if not f["eligible"] else
                        money(opt.bonus) if opt.basis == BASIS_INR else money(f["bonus"] * rate))
-        await lock_row(session, Branch, chit.branch_id, "code")
+        here = await branches.current_id(session)                      # any branch closes a chit; the payout is its own
+        await lock_row(session, Branch, here, "code")
         d = SchemeDisbursement(
-            disb_no=await next_disb_no(session, today), chit_id=chit.id, branch_id=chit.branch_id, disb_date=today,
+            disb_no=await numbers.issue(session, numbers.SCHEME_PAYOUT, today, here), chit_id=chit.id, branch_id=here, disb_date=today,
             closure_type=found, basis=opt.basis, disbursement_type=body.disbursement_type, rate=rate,
             employee_id=employee.id if employee else None, employee_name=employee.name if employee else "",
             principal_cost=f["cost"], principal_grams=f["grams"], principal_open=opt.principal,
@@ -337,7 +328,7 @@ async def voucher(session: AsyncSession, disb_id: int) -> DisbursementVoucher:
                                                         .where(SchemePayment.chit_id == chit.id,
                                                                SchemePayment.status == PAY_ACTIVE))).scalar_one())
     return DisbursementVoucher(
-        seller=await svc._seller(session), show_rate=await svc.show_rate(session),
+        seller=await svc._seller(session, d.branch_id), show_rate=await svc.show_rate(session),
         disbursement=await disbursement_out(session, chit, d), chit_no=chit.chit_no,
         scheme_name=chit.scheme_name, kind=chit.kind, adjustment_type=chit.adjustment_type,
         customer_name=chit.customer_name, customer_mobile=chit.customer_mobile, customer_address=chit.customer_address,

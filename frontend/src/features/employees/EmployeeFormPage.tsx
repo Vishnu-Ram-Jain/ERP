@@ -1,7 +1,6 @@
 import { useState } from "react";
 import { useGoBack } from "@/components/BackButton";
 import { useNavigate, useParams } from "react-router-dom";
-import { useQuery } from "@tanstack/react-query";
 import {
   Button,
   Card,
@@ -25,6 +24,7 @@ import dayjs from "dayjs";
 import { api, errorMessage } from "@/core/api";
 import { useAuth } from "@/core/auth";
 import { LookupSelect } from "@/components/LookupSelect";
+import { useBranchNames } from "@/features/branches/api";
 import { LOOKUP } from "@/features/lookups/api";
 import {
   useCreateEmployee,
@@ -34,15 +34,6 @@ import {
 } from "./api";
 
 const { Title } = Typography;
-
-function useBranches() {
-  return useQuery({
-    queryKey: ["branches"],
-    queryFn: async () =>
-      (await api.get<{ id: number; name: string }[]>("/branches")).data,
-    staleTime: 5 * 60_000,
-  });
-}
 
 export function EmployeeFormPage() {
   const { id } = useParams();
@@ -55,7 +46,10 @@ export function EmployeeFormPage() {
   const [pincodeLoading, setPincodeLoading] = useState(false);
 
   const { data: employee, isLoading: loadingEmployee } = useEmployee(employeeId);
-  const { data: branches } = useBranches();
+  const { data: branches } = useBranchNames();
+  const branchOptions = (branches ?? []).map((b) => ({ value: b.id, label: b.name }));
+  const several = branchOptions.length > 1;
+  const home = Form.useWatch("branch_id", form);
   const { data: options } = useEmployeeOptions();
   const create = useCreateEmployee();
   const update = useUpdateEmployee(employeeId ?? 0);
@@ -75,6 +69,7 @@ export function EmployeeFormPage() {
         work_shift_id: employee.work_shift?.id ?? null,
         branch_id: employee.branch?.id,
         default_branch_id: employee.default_branch?.id,
+        branch_ids: employee.branch_ids,
         reports_to_id: employee.reports_to?.id ?? null,
         bank: {
           bank_id: employee.bank?.bank?.id ?? null,
@@ -106,6 +101,8 @@ export function EmployeeFormPage() {
   async function onFinish(values: Record<string, unknown>) {
     const payload = {
       ...values,
+      // With one branch nothing is asked: it is also the default one.
+      default_branch_id: several ? values.default_branch_id : values.branch_id,
       dob: values.dob ? dayjs(values.dob as dayjs.Dayjs).format("YYYY-MM-DD") : null,
       doj: values.doj ? dayjs(values.doj as dayjs.Dayjs).format("YYYY-MM-DD") : null,
     };
@@ -264,22 +261,21 @@ export function EmployeeFormPage() {
             </Col>
             <Col xs={24} md={8}>
               <Form.Item name="branch_id" label="Branch" rules={[{ required: true }]}>
-                <Select
-                  options={(branches ?? []).map((b) => ({ value: b.id, label: b.name }))}
-                />
+                <Select options={branchOptions} />
               </Form.Item>
             </Col>
-            <Col xs={24} md={8}>
-              <Form.Item
-                name="default_branch_id"
-                label="Default Branch"
-                rules={[{ required: true }]}
-              >
-                <Select
-                  options={(branches ?? []).map((b) => ({ value: b.id, label: b.name }))}
-                />
-              </Form.Item>
-            </Col>
+            {several && (<>
+              <Col xs={24} md={8}>
+                <Form.Item name="branch_ids" label="Also works in" tooltip="The branches this person may see and work in, besides the one on the left.">
+                  <Select mode="multiple" disabled={!can("branch:manage")} options={branchOptions.map((b) => ({ ...b, disabled: b.value === home }))} />
+                </Form.Item>
+              </Col>
+              <Col xs={24} md={8}>
+                <Form.Item name="default_branch_id" label="Default Branch" rules={[{ required: true }]} tooltip="The branch that is open after the login.">
+                  <Select options={branchOptions} />
+                </Form.Item>
+              </Col>
+            </>)}
             <Col xs={24} md={8}>
               <Form.Item name="department_id" label="Department" rules={[{ required: true }]}>
                 <LookupSelect category={LOOKUP.department} placeholder="Department" />

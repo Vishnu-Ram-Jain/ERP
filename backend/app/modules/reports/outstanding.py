@@ -13,6 +13,10 @@ Customer Outstanding
       negative: a negative value means the ledger and the bills disagree and is reported as such
       (``mismatch``).
 
+    With several branches the bills due (receivable, overdue, ageing) are those of the branches shown. A customer has one
+    balance with the whole shop, so the net balance and the credit are always whole, and a credit is listed at every branch:
+    it can be used at any of them. Never add the credit of two branches.
+
     Ageing uses each bill's Due Date against today; a bill without a Due Date is "No due date",
     never overdue.
 
@@ -20,7 +24,8 @@ Dealer Outstanding
     One call per dealer to the Dealer Transaction outstanding service (the same open items the
     Dealer Transaction screen settles: opening balance, credit purchases, dealer sale bills,
     Purchase Returns, after settlements and returns), so no second allocation calculation
-    exists. Money and metal, payable (+ Cr) and receivable (- Dr), are totalled separately; an
+    exists. The shop has one balance with a dealer, so this report is the same at every branch; each item names the branch of its
+    document. Money and metal, payable (+ Cr) and receivable (- Dr), are totalled separately; an
     optional net is labelled as such. Due dates: a purchase's Credit Date, a sale bill's Due
     Date; others have none."""
 import datetime as dt
@@ -33,6 +38,7 @@ from sqlalchemy.orm import aliased
 from app.common.dates import business_today
 from app.common.list_query import Reversed, SortParams, ilike, name_of, order_for, sort_items
 from app.common.money import money
+from app.modules.branches import service as branches
 from app.modules.customers.ledger import (
     OP_CANCEL_CREDIT, OP_CREDIT_USED, OP_EDIT_CREDIT, OP_EXCHANGE_CREDIT, OP_ORDER_CREDIT, OPERATION_LABELS, SOURCE_SALE,
     CustomerLedgerEntry,
@@ -42,7 +48,9 @@ from app.modules.dealer_transactions import service as dt_service
 from app.modules.dealers import ledger as dealer_ledger
 from app.modules.dealers.history import posting_date
 from app.modules.dealers.models import Dealer
+from app.modules.orders import places as order_places
 from app.modules.orders.billing import SOURCE as SOURCE_ORDER
+from app.modules.purchase_returns.models import PurchaseReturn
 from app.modules.purchases.models import Purchase
 from app.modules.reports.schemas import (
     AgeingBucket, CreditMovement, CreditMovements, CustomerOutstanding, CustomerOutstandingRow, DealerOutstandingItem, DealerOutstandingReport,
@@ -81,8 +89,9 @@ def bucket_of(due: dt.date | None, today: dt.date) -> tuple[str, int]:
 
 
 # ================================================================= Customer Outstanding
-def _due_bills():
-    return and_(Sale.is_deleted.is_(False), Sale.status == SALE_ACTIVE, Sale.party_type == SALE_CUSTOMER,
+def _due_bills(here=None):
+    """``here``: of these branches; None: of the whole shop."""
+    return and_(*([] if here is None else [Sale.branch_id.in_(here)]), Sale.is_deleted.is_(False), Sale.status == SALE_ACTIVE, Sale.party_type == SALE_CUSTOMER,
                 Sale.customer_id.is_not(None), Sale.amount_due > 0)
 
 
@@ -92,6 +101,7 @@ async def customer_outstanding(session: AsyncSession, *, search: str | None = No
     """``only``: "receivable" (customers who owe) or "credit" (customers the shop owes)."""
     today = business_today()
     rows = await _customer_rows(session, today)
+    everybody = len(rows)
     if search and search.strip():
         q = search.strip().lower()
         rows = [r for r in rows if q in r.name.lower() or q in r.mobile or q in r.code.lower()]
@@ -106,9 +116,9 @@ async def customer_outstanding(session: AsyncSession, *, search: str | None = No
         "rec": lambda r: r.receivable, "cr": lambda r: r.credit, "net": lambda r: r.net_balance,
         "oldest": lambda r: r.oldest_bill_date, "due": lambda r: r.earliest_due_date, "od": lambda r: r.overdue,
         "days": lambda r: r.days_overdue, "last": lambda r: r.last_payment_date, "mm": lambda r: int(r.mismatch)})
-    ages = await _customer_ageing(session, today, [r.customer_id for r in rows])
+    ages = await _customer_ageing(session, today, None if len(rows) == everybody else [r.customer_id for r in rows])
     return CustomerOutstanding(
-        as_of=today, customers=len(rows), customers_owing=sum(1 for r in rows if r.receivable > 0),
+        one_branch=not await branches.whole(session), as_of=today, customers=len(rows), customers_owing=sum(1 for r in rows if r.receivable > 0),
         receivable=money(sum((r.receivable for r in rows), _ZERO)),
         credit=money(sum((r.credit for r in rows), _ZERO)), bills=sum(r.bills for r in rows),
         overdue=money(sum((r.overdue for r in rows), _ZERO)), overdue_bills=sum(r.overdue_bills for r in rows),
@@ -134,7 +144,7 @@ async def credit_movements(session: AsyncSession, *, customer_id: int | None = N
     names = {r.customer_id: r for r in holders}
     L, R = CustomerLedgerEntry, aliased(CustomerLedgerEntry)
     where = [L.customer_id.in_(list(names) or [0]), L.operation.in_(CREDIT_OPS), L.reverses_id.is_(None),
-             ~select(R.id).where(R.reverses_id == L.id).exists()]
+             L.id.not_in(select(R.reverses_id).where(R.reverses_id.is_not(None)))]
     total, cr, used = (await session.execute(select(
         func.count(L.id), func.coalesce(func.sum(case((L.amount > 0, L.amount), else_=0)), 0),
         func.coalesce(func.sum(case((L.amount < 0, -L.amount), else_=0)), 0)).where(*where))).one()
@@ -143,12 +153,16 @@ async def credit_movements(session: AsyncSession, *, customer_id: int | None = N
         "mob": name_of(Customer, "mobile", L.customer_id), "no": L.source_ref,
         "src": case({op: OPERATION_LABELS.get(op, op) for op in CREDIT_OPS}, value=L.operation, else_=L.operation),
         "cr": case((L.amount > 0, L.amount)), "used": case((L.amount < 0, -L.amount))}
-    entries = (await session.execute(select(L).where(*where).order_by(*order_for(sort, sorts, [L.entry_date], [L.id]))
-                                     .limit(page_size).offset((page - 1) * page_size))).scalars()
+    entries = list((await session.execute(select(L).where(*where).order_by(*order_for(sort, sorts, [L.entry_date], [L.id]))
+                                          .limit(page_size).offset((page - 1) * page_size))).scalars())
+    places = await branches.names(session)
+    sales = set((await session.execute(select(Sale.id).where(
+        Sale.id.in_([e.source_id for e in entries if e.source_type == SOURCE_SALE]), Sale.branch_id.in_(await branches.own(session))))).scalars())
+    orders = await order_places.opened(session, {e.source_id for e in entries if e.source_type == SOURCE_ORDER})
     items = [CreditMovement(
         entry_id=e.id, date=e.entry_date, customer_id=e.customer_id, customer=names[e.customer_id].name,
-        mobile=names[e.customer_id].mobile, sale_id=e.source_id if e.source_type == SOURCE_SALE else None,
-        order_id=e.source_id if e.source_type == SOURCE_ORDER else None,
+        mobile=names[e.customer_id].mobile, sale_id=e.source_id if e.source_type == SOURCE_SALE and e.source_id in sales else None,
+        order_id=e.source_id if e.source_type == SOURCE_ORDER and e.source_id in orders else None, branch=places.get(e.branch_id, ""),
         bill_no=e.source_ref or "", source=OPERATION_LABELS.get(e.operation, e.operation),
         credit=money(e.amount) if e.amount > 0 else money(0), used=money(-e.amount) if e.amount < 0 else money(0))
         for e in entries]
@@ -165,15 +179,18 @@ async def _customer_rows(session: AsyncSession, today: dt.date) -> list[Customer
         select(Sale.customer_id, func.count(Sale.id), func.sum(Sale.amount_due), func.min(Sale.bill_date),
                func.min(Sale.due_date), func.sum(case((overdue, Sale.amount_due), else_=0)),
                func.sum(case((overdue, 1), else_=0)))
-        .where(_due_bills()).group_by(Sale.customer_id))).all()}
+        .where(_due_bills(await branches.seen(session))).group_by(Sale.customer_id))).all()}
+    owed = dict((await session.execute(select(Sale.customer_id, func.sum(Sale.amount_due))      # at every branch
+                                       .where(_due_bills()).group_by(Sale.customer_id))).all())
     last_paid = dict((await session.execute(
         select(Sale.customer_id, func.max(SaleEvent.event_date)).select_from(SalePayment)
         .join(SaleEvent, SalePayment.event_id == SaleEvent.id).join(Sale, SalePayment.sale_id == Sale.id)
         .where(Sale.customer_id.is_not(None), SalePayment.kind == K_PAYMENT, SalePayment.mode != CUSTOMER_BALANCE)
         .group_by(Sale.customer_id))).all())
-    ids = {c for c, v in balances.items() if v != 0} | set(bills)
-    custs = {c.id: c for c in (await session.execute(
-        select(Customer).where(Customer.id.in_(ids or [0])))).scalars()}
+    # One who owes only at another branch is in that branch's list; a credit, or a difference to be looked at, is in every list.
+    ids = {c for c, v in balances.items() if v != 0 and money(v + (owed.get(c) or 0)) != 0} | set(bills)
+    # Only what the report shows, of every customer: after some years nearly all of them are in ``ids``.
+    custs = {c.id: c for c in (await session.execute(select(Customer.id, Customer.name, Customer.code, Customer.mobile))).all()}
     rows: list[CustomerOutstandingRow] = []
     for cid in ids:
         c = custs.get(cid)
@@ -182,7 +199,7 @@ async def _customer_rows(session: AsyncSession, today: dt.date) -> list[Customer
         b = bills.get(cid)
         receivable = money(b[2] if b else 0)
         bal = money(balances.get(cid, 0))
-        credit = money(bal + receivable)
+        credit = money(bal + money(owed.get(cid, 0)))
         earliest_due = b[4] if b else None
         _bucket, days = bucket_of(earliest_due, today)
         rows.append(CustomerOutstandingRow(
@@ -195,11 +212,13 @@ async def _customer_rows(session: AsyncSession, today: dt.date) -> list[Customer
     return rows
 
 
-async def _customer_ageing(session: AsyncSession, today: dt.date, ids: list[int]) -> list[AgeingBucket]:
+async def _customer_ageing(session: AsyncSession, today: dt.date, ids: list[int] | None) -> list[AgeingBucket]:
+    """``ids``: of these customers; None: of everybody with a bill due."""
     acc = {b: [0, _ZERO] for b in BUCKETS}
     for due, n, amt in (await session.execute(
             select(Sale.due_date, func.count(Sale.id), func.sum(Sale.amount_due))
-            .where(_due_bills(), Sale.customer_id.in_(ids or [0])).group_by(Sale.due_date))).all():
+            .where(_due_bills(await branches.seen(session)), *([] if ids is None else [Sale.customer_id.in_(ids or [0])]))
+            .group_by(Sale.due_date))).all():
         b, _ = bucket_of(due, today)
         acc[b][0] += int(n)
         acc[b][1] += money(amt)
@@ -210,7 +229,7 @@ async def outstanding_bills(session: AsyncSession, *, customer_id: int | None = 
                             search: str | None = None, page: int = 1, page_size: int = 50,
                             sort: SortParams | None = None) -> tuple[list[OutstandingBill], int]:
     today = business_today()
-    where = [_due_bills()]
+    where = [_due_bills(await branches.seen(session))]
     if customer_id:
         where.append(Sale.customer_id == customer_id)
     if search and search.strip():
@@ -250,6 +269,18 @@ def _bucket_clause(bucket: str, today: dt.date):
 
 
 # ================================================================= Dealer Outstanding
+async def _document_branches(session: AsyncSession, rows) -> dict[tuple[str, int], int]:
+    """{(id column, id): branch} of the documents of these open items."""
+    out: dict[tuple[str, int], int] = {}
+    for column, model in _DOCUMENTS:
+        if wanted := {getattr(r, column) for r in rows} - {None}:
+            out |= {(column, i): b for i, b in (await session.execute(select(model.id, model.branch_id).where(model.id.in_(wanted)))).all()}
+    return out
+
+
+_DOCUMENTS = (("purchase_id", Purchase), ("sale_id", Sale), ("purchase_return_id", PurchaseReturn))
+
+
 async def dealer_outstanding(session: AsyncSession, *, dealer_id: int | None = None,
                              search: str | None = None) -> DealerOutstandingReport:
     today = business_today()
@@ -263,6 +294,7 @@ async def dealer_outstanding(session: AsyncSession, *, dealer_id: int | None = N
     sums = {d: (money(v), _w(m), last) for d, v, m, last in (await session.execute(
         select(E.dealer_id, func.sum(E.value), func.sum(E.metal), func.max(E.created_at)).group_by(E.dealer_id))).all()}
     rows: list[DealerOutstandingRow] = []
+    places, own = await branches.names(session), await branches.own(session)
     for d in dealers:
         ov, om = dealer_ledger.opening_of(d)
         lv, lm, last = sums.get(d.id, (_ZERO, _ZERO, None))
@@ -273,10 +305,13 @@ async def dealer_outstanding(session: AsyncSession, *, dealer_id: int | None = N
             select(Purchase.id, Purchase.credit_date).where(
                 Purchase.id.in_([r.purchase_id for r in o.rows if r.purchase_id] or [0])))).all())
         items = []
+        at = await _document_branches(session, o.rows) if places else {}
         for r in o.rows:
+            branch_id = next((at[c, i] for c, _ in _DOCUMENTS if (i := getattr(r, c)) and (c, i) in at), None)
             due = r.due_date if r.target == "sale" else credit_dates.get(r.purchase_id) if r.purchase_id else None
             b, days = bucket_of(due, today)
             items.append(DealerOutstandingItem(
+                branch=places.get(branch_id, ""), can_open=branch_id is None or branch_id in own,
                 target=r.target, ref=r.ref, date=r.date, due_date=due, purchase_id=r.purchase_id, sale_id=r.sale_id,
                 purchase_return_id=r.purchase_return_id, original_value=r.original_value,
                 original_metal=r.original_metal, settled_value=r.settled_value, settled_metal=r.settled_metal,

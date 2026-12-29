@@ -8,14 +8,16 @@ import { Link } from "react-router-dom";
 import { Alert, Col, Row, Segmented, Tabs, Tag, Typography } from "antd";
 import { Table } from "@/components/SortableTable";
 import { useAuth } from "@/core/auth";
+import { useSeveralBranches } from "@/components/BranchSelect";
 import { SummaryStrip } from "@/components/SummaryStrip";
+import { InfoTip } from "@/features/gst/points";
 import { balanceColor, balanceText } from "@/features/dealers/balance";
 import { useCategoryOptions, useProductTypeOptions, usePurities, useSections, useSubcategoryOptions } from "@/features/products/api";
 import { EXPENSE_MODES } from "@/features/expenses/expenseRules";
 import { useDealerOptions } from "@/features/purchases/api";
 import { fmtDate, fmtMoney } from "@/features/sales/SalesListPage";
 import {
-  type CustomerOutstanding, type CustomerOutstandingRow, type DayBook, type DayBookRow, type DealerOutstandingItem,
+  type AcrossPair, type AcrossReport, type AcrossRow, type CustomerOutstanding, type CustomerOutstandingRow, type DayBook, type DayBookRow, type DealerOutstandingItem,
   type DealerOutstandingReport, type DealerOutstandingRow, type EmployeeSalesReport, type EmployeeSalesRow,
   type ExchangeRegisterRow, type MetalMovementRow, type MetalReport, type OldSilverRegister, type BatchRow,
   type CreditMovement, type CreditMovements, type OutstandingBill, type ReportParams, type StockAgeRow, type StockGroupRow, type StockPiece, type StockReport,
@@ -25,6 +27,7 @@ import {
   Bars, PageActions, PagedTable, PeriodBar, ReportCard, Section, dateCol, g, intCol, moneyCol, textCol, usePaged, useRange,
   weightCol,
 } from "./reportKit";
+import { DOC_LINK } from "./docLinks";
 import { Pick, SaleFilterFields } from "./ReportsPages";
 
 const opt = (rows: { id: number; name?: string; label?: string; value?: string }[] | undefined) =>
@@ -33,12 +36,6 @@ const MODES = EXPENSE_MODES.map((m) => ({ value: m, label: m }));          // th
 const signed = (v: string, kind: "value" | "metal") => <span style={{ color: balanceColor(v) }}>{balanceText(v, kind)}</span>;
 
 // ------------------------------------------------------------------ Day Book
-const DOC_LINK: Record<string, (id: number) => string> = {
-  sale: (id) => `/sales/${id}`, dealer_transaction: (id) => `/dealers-transaction/${id}`,
-  purchase: (id) => `/dealers-purchase/${id}/edit`, expense: () => "/expenses",
-  order: (id) => `/products/orders/${id}`, order_cost: (id) => `/products/orders/${id}`, scheme: (id) => `/schemes/${id}`, gst: () => "/gst/returns?tab=gstr3b",
-};
-
 export function DayBookPage() {
   const [range, setRange, ok] = useRange("today");
   const [f, setF] = useState<Record<string, string | undefined>>({});
@@ -47,10 +44,11 @@ export function DayBookPage() {
   const { data, isFetching, error } = useReport<DayBook>("day-book", params, ok);
   const cols = [
     dateCol<DayBookRow>("day", "Date", (r) => r.day, fmtDate, { alwaysVisible: true }),
+    ...(data?.rows.some((r) => r.branch) ? [textCol<DayBookRow>("branch", "Branch", (r) => r.branch)] : []),
     textCol<DayBookRow>("src", "Source", (r) => r.source_label),
     textCol<DayBookRow>("type", "Transaction", (r) => r.txn_type),
     { ...textCol<DayBookRow>("doc", "Document", (r) => r.doc_no), alwaysVisible: true,
-      render: (r: DayBookRow) => (r.source === "expense" ? r.doc_no : <Link to={DOC_LINK[r.source](r.doc_id)}>{r.doc_no}</Link>) },
+      render: (r: DayBookRow) => (r.source === "expense" || !r.can_open ? r.doc_no : <Link to={DOC_LINK[r.source](r.doc_id)}>{r.doc_no}</Link>) },
     textCol<DayBookRow>("party", "Party / paid to", (r) => r.party),
     textCol<DayBookRow>("mode", "Mode", (r) => r.mode),
     textCol<DayBookRow>("ref", "Reference", (r) => r.reference, { defaultHidden: true }),
@@ -61,7 +59,7 @@ export function DayBookPage() {
   ];
   const up = (k: string) => (v: string | number | undefined) => setF({ ...f, [k]: v as string | undefined });
   return (
-    <ReportCard title="Day Book" error={error}
+    <ReportCard title="Day Book" of="branch" error={error}
       note="Every movement of money in the period, by the date it moved: sale payments and collections, refunds and payouts, Dealer Transactions, Cash and Carry purchase payments, expenses, advances of Product Orders (received and refunded), what was paid for pieces bought directly for an order, and GST paid to the government. An advance is not a sale. Customer Balance, exchange and metal are not money and are not listed.">
       <PeriodBar range={range} onChange={setRange} onReset={() => setF({})}>
         <Pick placeholder="All sources" value={f.source} onChange={up("source")} width={190}
@@ -132,6 +130,7 @@ export function CustomerOutstandingPage() {
       render: (m: CreditMovement) => (m.sale_id ? <Link to={`/sales/${m.sale_id}`}>{m.bill_no}</Link>
         : m.order_id ? <Link to={`/products/orders/${m.order_id}`}>{m.bill_no}</Link> : m.bill_no || "—") },
     textCol<CreditMovement>("src", "Source", (m) => m.source),
+    ...(credits.data?.items.some((m) => m.branch) ? [textCol<CreditMovement>("branch", "Branch", (m) => m.branch)] : []),
     moneyCol<CreditMovement>("cr", "Credit added", (m) => m.credit, fmtMoney),
     moneyCol<CreditMovement>("used", "Credit used", (m) => m.used, fmtMoney),
   ];
@@ -167,7 +166,7 @@ export function CustomerOutstandingPage() {
     intCol<OutstandingBill>("days", "Days overdue", (b) => b.days_overdue),
   ];
   return (
-    <ReportCard title="Customer Outstanding" error={error}
+    <ReportCard title="Customer Outstanding" of="branch" error={error}
       note="The current position (today), from the customer ledger and the bills with an amount due. What a customer owes and the Customer Balance the shop holds for them are shown apart, never netted.">
       <Segmented value={only ?? "all"} onChange={(v) => { setOnly(v === "all" ? undefined : String(v)); paged.reset(); }}
         options={[{ value: "receivable", label: "Customers who owe" }, { value: "credit", label: "Customers with credit" }, { value: "all", label: "All" }]} />
@@ -179,7 +178,8 @@ export function CustomerOutstandingPage() {
         { label: "Receivable", value: fmtMoney(data?.receivable ?? 0), tone: "emerald" },
         { label: "Bills due", value: data?.bills ?? 0 },
         { label: "Overdue", value: fmtMoney(data?.overdue ?? 0), tone: "gold" },
-        { label: "Customer Balance held (credit)", value: fmtMoney(data?.credit ?? 0) },
+        { label: "Customer Balance held (credit)", extra: data?.one_branch && <InfoTip text="Of all branches: a customer has one balance and can use it at any branch. The bills are those of this branch." />,
+          value: fmtMoney(data?.credit ?? 0) },
       ]} />
       <Bars title="Ageing of the amount due" rows={data?.ageing ?? []} label={(a) => `${a.bucket} (${a.count})`} value={(a) => a.value} format={(v) => fmtMoney(String(v))} />
       <Tabs style={{ marginTop: 8 }} items={[
@@ -224,8 +224,9 @@ export function DealerOutstandingPage() {
   const { data, error, isFetching } = useReport<DealerOutstandingReport>("dealer-outstanding", { dealer_id: dealer });
   const itemCols = [
     { title: "Item", render: (_: unknown, i: DealerOutstandingItem) => TARGET_LABEL[i.target] ?? i.target },
-    { title: "Reference", render: (_: unknown, i: DealerOutstandingItem) => (i.purchase_id ? <Link to={`/dealers-purchase/${i.purchase_id}/edit`}>{i.ref}</Link>
+    { title: "Reference", render: (_: unknown, i: DealerOutstandingItem) => (!i.can_open ? i.ref : i.purchase_id ? <Link to={`/dealers-purchase/${i.purchase_id}/edit`}>{i.ref}</Link>
       : i.sale_id ? <Link to={`/sales/${i.sale_id}`}>{i.ref}</Link> : i.ref) },
+    ...(data?.rows.some((r) => r.items.some((i) => i.branch)) ? [{ title: "Branch", dataIndex: "branch" }] : []),
     { title: "Date", render: (_: unknown, i: DealerOutstandingItem) => (i.date ? fmtDate(i.date) : "—") },
     { title: "Due", render: (_: unknown, i: DealerOutstandingItem) => (i.due_date ? fmtDate(i.due_date) : "—") },
     { title: "Original", align: "right" as const, render: (_: unknown, i: DealerOutstandingItem) => <>{signed(i.original_value, "value")}<br />{signed(i.original_metal, "metal")}</> },
@@ -235,7 +236,7 @@ export function DealerOutstandingPage() {
     { title: "Ageing", dataIndex: "bucket" },
   ];
   return (
-    <ReportCard title="Dealer Outstanding" error={error}
+    <ReportCard title="Dealer Outstanding" of="shop" error={error}
       note="The current position, from the same dealer ledger and open items as Dealer Transactions. Cr = the shop owes the dealer; Dr = the dealer owes the shop. Money and metal are kept apart.">
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
         <Pick placeholder="All dealers" value={dealer} onChange={(v) => setDealer(v as number | undefined)} options={opt(dealers)} width={240} />
@@ -362,7 +363,7 @@ export function StockReportPage({ ageing = false }: { ageing?: boolean }) {
       }} />
   );
   return (
-    <ReportCard title={ageing ? "Stock Ageing" : "Stock Report"} error={error}
+    <ReportCard title={ageing ? "Stock Ageing" : "Stock Report"} of="branch" error={error}
       note="Saleable tagged pieces in stock now. Age is from the inward date (purchase date, old-silver receipt date, or the date a piece came back into stock). Purchase values are recorded costs: a piece without one is counted apart, never valued at 0.">
       <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
         <Pick placeholder="All product types" value={f.product_type_id} onChange={up("product_type_id")} options={opt(types)} />
@@ -503,7 +504,7 @@ export function OldSilverRegisterPage() {
     { key: "l", title: "Loss (g)", kind: "weight" as const, value: (b: BatchRow) => b.loss_wt }];
   const up = (k: string) => (v: string | number | undefined) => { setF({ ...f, [k]: v as string | undefined }); paged.reset(); };
   return (
-    <ReportCard title="Old Silver Register" error={error}
+    <ReportCard title="Old Silver Register" of="branch" error={error}
       note="Old silver taken in exchange on active bills in the period, and what happened to it: our own products go back into stock; other old silver is processed into receipts (retagged) or melted into Shop Metal Stock.">
       <PeriodBar range={range} onChange={setRange} onReset={() => setF({})}>
         <Pick placeholder="Own and other" value={f.kind} onChange={up("kind")} width={150}
@@ -547,12 +548,14 @@ export function OldSilverRegisterPage() {
 }
 
 // ------------------------------------------------------------------ Shop Metal Stock Report
+const TRANSFERS = [{ value: "transfer_out", label: "Sent to another branch" }, { value: "transfer_in", label: "Received from another branch" }];
 const METAL_SOURCES = [{ value: "opening", label: "Opening" }, { value: "adjustment", label: "Adjustment" },
   { value: "melting", label: "Melting" }, { value: "dealer_transaction", label: "Dealer Transaction" }];
 
 export function ShopMetalReportPage() {
   const [range, setRange, ok] = useRange();
   const [source, setSource] = useState<string | undefined>();
+  const several = useSeveralBranches();
   const paged = usePaged();
   const params: ReportParams = { ...range, source, page: paged.params.page, page_size: paged.params.page_size,
     sort_by: paged.params.sort_by, sort_dir: paged.params.sort_dir };
@@ -571,10 +574,10 @@ export function ShopMetalReportPage() {
     textCol<MetalMovementRow>("rem", "Remarks", (m) => m.remarks, { defaultHidden: true }),
   ];
   return (
-    <ReportCard title="Shop Metal Stock Report" error={error}
+    <ReportCard title="Shop Metal Stock Report" of="branch" error={error}
       note="Pure silver the shop holds, from the Shop Metal Stock movements (melting, Dealer Transactions, opening and adjustments). Weights in pure grams.">
       <PeriodBar range={range} onChange={setRange} onReset={() => setSource(undefined)}>
-        <Pick placeholder="All sources" value={source} onChange={(v) => { setSource(v as string | undefined); paged.reset(); }} width={190} options={METAL_SOURCES} />
+        <Pick placeholder="All sources" value={source} onChange={(v) => { setSource(v as string | undefined); paged.reset(); }} width={230} options={several ? [...METAL_SOURCES, ...TRANSFERS] : METAL_SOURCES} />
       </PeriodBar>
       {source && <Alert type="info" showIcon style={{ marginBottom: 8 }} message="Filtered by source: the running balance column is the balance of all movements, not only those shown." />}
       <SummaryStrip items={[
@@ -582,6 +585,7 @@ export function ShopMetalReportPage() {
         { label: "In", value: g(data?.metal_in), tone: "emerald" },
         { label: "Out", value: g(data?.metal_out) },
         { label: "Adjustments", value: g(data?.adjustments) },
+        ...(several ? [{ label: "From / to other branches", value: g(data?.transfers) }] : []),
         { label: "Closing", value: g(data?.closing), tone: "gold" },
         { label: "Balance now", value: g(data?.current) },
       ]} />
@@ -605,7 +609,7 @@ export function EmployeeSalesPage() {
   const cost = !!data?.can_view_cost;
   const t = data?.totals;
   return (
-    <ReportCard title="Employee Sales" error={error}
+    <ReportCard title="Employee Sales" of="branch" error={error}
       note="Bills by the employee saved on each bill (bills without one are Unassigned). Gross profit counts only bills whose every item has a known cost, as in Profit & Loss.">
       <PeriodBar range={range} onChange={setRange} onReset={() => setF({})} />
       <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}><SaleFilterFields f={f} set={setF} withStatus={false} /></div>
@@ -647,6 +651,68 @@ export function EmployeeSalesPage() {
           { key: "gw", title: "Gross Wt (g)", kind: "weight", value: (r) => r.gross_wt }, { key: "pw", title: "Pure Wt (g)", kind: "weight", value: (r) => r.pure_wt },
           { key: "ri", title: "Items removed in edits", kind: "int", value: (r) => r.removed_items },
           ...(cost ? [{ key: "gp", title: "Gross profit", kind: "money" as const, value: (r: EmployeeSalesRow) => r.gross_profit }] : [])]} />
+      {!!data?.by_branch.length && <Section<EmployeeSalesRow> title="Employees by branch" name="Employee sales by branch" range={range}
+        rowKey={(r) => `${r.branch}-${r.employee_id ?? r.employee}`} rows={data.by_branch}
+        columns={[{ title: "Branch", dataIndex: "branch" }, { title: "Employee", dataIndex: "employee" }, { title: "Bills", align: "right", dataIndex: "bills" },
+          { title: "Items", align: "right", dataIndex: "items" }, { title: "Net sales", align: "right", render: (_, r) => <b>{fmtMoney(r.net_sales)}</b> },
+          { title: "Bill total", align: "right", render: (_, r) => fmtMoney(r.bill_total) },
+          ...(cost ? [{ title: "Gross profit", align: "right" as const, render: (_: unknown, r: EmployeeSalesRow) => fmtMoney(r.gross_profit ?? "0") }] : [])]}
+        exportColumns={[{ key: "br", title: "Branch", kind: "text", value: (r) => r.branch }, { key: "e", title: "Employee", kind: "text", value: (r) => r.employee },
+          { key: "b", title: "Bills", kind: "int", value: (r) => r.bills }, { key: "i", title: "Items", kind: "int", value: (r) => r.items },
+          { key: "ns", title: "Net sales", kind: "money", value: (r) => r.net_sales }, { key: "bt", title: "Bill total", kind: "money", value: (r) => r.bill_total },
+          ...(cost ? [{ key: "gp", title: "Gross profit", kind: "money" as const, value: (r: EmployeeSalesRow) => r.gross_profit }] : [])]} />}
+    </ReportCard>
+  );
+}
+
+// ------------------------------------------------------------------ Money between branches
+type Way = "collected" | "paid";
+
+export function AcrossBranchesPage() {
+  const [range, setRange, ok] = useRange();
+  const [way, setWay] = useState<Way>("collected");
+  const paged = usePaged();
+  const params: ReportParams = { ...range, way, ...paged.params };
+  const { data, isFetching, error } = useReport<AcrossReport>("across-branches", params, ok);
+  const silver = !!data && (Number(data.grams) !== 0 || data.pairs.some((p) => Number(p.grams_collected) || Number(p.grams_paid)));
+  const took = way === "collected" ? "Collected at" : "Paid at";
+  const cols = [
+    dateCol<AcrossRow>("day", "Date", (r) => r.day, fmtDate, { alwaysVisible: true }),
+    textCol<AcrossRow>("at", took, (r) => r.at, { alwaysVisible: true }),
+    textCol<AcrossRow>("of", "For branch", (r) => r.of, { alwaysVisible: true }),
+    { ...textCol<AcrossRow>("doc_no", "Document", (r) => r.doc_no), render: (r: AcrossRow) => (r.can_open ? <Link to={DOC_LINK[r.source](r.doc_id)}>{r.doc_no}</Link> : r.doc_no) },
+    textCol<AcrossRow>("txn_type", "Transaction", (r) => r.txn_type),
+    textCol<AcrossRow>("party", "Party", (r) => r.party),
+    textCol<AcrossRow>("mode", "Mode", (r) => r.mode),
+    moneyCol<AcrossRow>("amount", "Amount", (r) => r.amount, (v) => <b>{fmtMoney(v)}</b>),
+    ...(silver ? [weightCol<AcrossRow>("grams", "Pure silver", (r) => r.grams)] : []),
+  ];
+  return (
+    <ReportCard title="Collected and paid for other branches" of="branch" error={error}>
+      <PeriodBar range={range} onChange={setRange} />
+      {!!data?.hidden_sources.length && <Alert type="info" showIcon style={{ marginBottom: 8 }}
+        message={`Not shown (no permission to read them): ${data.hidden_sources.join(", ")}.`} />}
+      <Section<AcrossPair> title={<>Totals <InfoTip text="Money stays at the branch that took it; the bill stays at its own branch. Nothing is posted between branches. A Cash Transfer brings the cash over when you want it." /></>}
+        name="For other branches" range={range} rowKey={(p) => `${p.at}-${p.of}`} rows={data?.pairs ?? []}
+        columns={[{ title: "Branch", dataIndex: "at" }, { title: "For branch", dataIndex: "of" },
+          { title: "Collected", align: "right", render: (_, p) => fmtMoney(p.collected) }, { title: "Paid", align: "right", render: (_, p) => fmtMoney(p.paid) },
+          { title: "Holds for that branch", align: "right", render: (_, p) => <b>{fmtMoney(p.net)}</b> },
+          ...(silver ? [{ title: "Silver received", align: "right" as const, render: (_: unknown, p: AcrossPair) => g(p.grams_collected) },
+            { title: "Silver given", align: "right" as const, render: (_: unknown, p: AcrossPair) => g(p.grams_paid) }] : [])]}
+        exportColumns={[{ key: "a", title: "Branch", kind: "text", value: (p) => p.at }, { key: "o", title: "For branch", kind: "text", value: (p) => p.of },
+          { key: "c", title: "Collected", kind: "money", value: (p) => p.collected }, { key: "p", title: "Paid", kind: "money", value: (p) => p.paid },
+          { key: "n", title: "Holds for that branch", kind: "money", value: (p) => p.net },
+          { key: "gi", title: "Silver received (g)", kind: "weight", value: (p) => p.grams_collected }, { key: "go", title: "Silver given (g)", kind: "weight", value: (p) => p.grams_paid }]} />
+      <Segmented style={{ margin: "12px 0 4px" }} value={way} onChange={(v) => { setWay(v as Way); paged.reset(); }}
+        options={[{ value: "collected", label: "Collected" }, { value: "paid", label: "Paid" }]} />
+      <PagedTable<AcrossRow> name={way === "collected" ? "Collected for other branches" : "Paid for other branches"} rowKey="key" columns={cols}
+        rows={data?.rows ?? []} total={data?.total ?? 0} loading={isFetching} paged={paged} idOf={(r) => r.key} searchPlaceholder="Search document, party…"
+        fetchPage={async (page, size) => {
+          const r = await fetchReport<AcrossReport>("across-branches", { ...params, page, page_size: size });
+          return { items: r.rows, total: r.total };
+        }} />
+      <SummaryStrip items={[{ label: way === "collected" ? "Collected for other branches" : "Paid for other branches", value: fmtMoney(data?.amount ?? 0), tone: "gold" },
+        ...(silver ? [{ label: "Pure silver", value: g(data?.grams) }] : [])]} />
     </ReportCard>
   );
 }

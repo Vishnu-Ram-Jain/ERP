@@ -3,27 +3,32 @@
  * header read once per session. The layout itself is core/printDocument.ts (pure, unit-tested).
  */
 import { api } from "@/core/api";
+import { requestBranch } from "@/core/branch";
 import { type PrintDoc, type ShopHeader, printedAt, reportHtml } from "@/core/printDocument";
 
-let shopPromise: Promise<ShopHeader | null> | null = null;
+/** By branch: each prints its own address. */
+const shopPromises = new Map<string, Promise<ShopHeader | null>>();
 let logoPromise: Promise<string | null> | null = null;
 
 /** The shop header, read once per session (null if it cannot be read: the document still prints). */
 export function loadShopHeader(): Promise<ShopHeader | null> {
-  if (!shopPromise) {
-    shopPromise = api.get<ShopHeader>("/reports/shop-header")
+  const branch = requestBranch();
+  let shop = shopPromises.get(branch);
+  if (!shop) {
+    shop = api.get<ShopHeader>("/reports/shop-header")
       .then((r) => ({ ...r.data, logo: null }))
       .catch(() => {
-        shopPromise = null;
+        shopPromises.delete(branch);
         return null;
       });
+    shopPromises.set(branch, shop);
   }
-  return shopPromise;
+  return shop;
 }
 
-/** Read the shop header again (its GSTIN changed in Settings → GST). */
+/** Read the shop header again (its GSTIN changed in Settings → GST, or the address of a branch). */
 export function forgetShopHeader(): void {
-  shopPromise = null;
+  shopPromises.clear();
 }
 
 /** The invoice logo as a data: URL for printed documents (owner 2026-12-22), read once per session;

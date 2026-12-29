@@ -74,8 +74,8 @@ export function ReturnNoteDocument({ ret, settings, logoUrl }: {
         <div style={{ flex: 1 }}>
           {sec.company_details && <>
             <div style={{ fontSize: 22, fontWeight: 700 }}>{g.company_name || "—"}</div>
-            <div style={{ whiteSpace: "pre-line" }}>{g.address}</div>
-            {g.contact && <div>{g.contact}</div>}
+            <div style={{ whiteSpace: "pre-line" }}>{doc.shop?.address ?? g.address}</div>
+            {(doc.shop?.phone || g.contact) && <div>{doc.shop?.phone || g.contact}</div>}
             {g.gstin && <div>GSTIN: <b>{g.gstin}</b></div>}
           </>}
           {g.header_text && <div style={{ whiteSpace: "pre-line", marginTop: 2 }}>{g.header_text}</div>}

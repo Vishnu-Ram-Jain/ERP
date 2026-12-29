@@ -734,7 +734,7 @@ async def edit(session: AsyncSession, sale_id: int, body: SaleEdit, actor: User,
     await lock_row(session, Sale, sale.id)
     await scheme.lock_sources(session, [(SRC_SALE, sale.id)])     # lock order: sale bill -> chit -> disbursement
     if await tax_docs.active(session):
-        await gst.lock_branch(session)                            # an added invoice takes the next bill number
+        await gst.lock_branch(session, sale.branch_id)                            # an added invoice takes the next bill number
     await lock_row(session, Customer if sale.party_type == CUSTOMER else Dealer,
                    sale.customer_id if sale.party_type == CUSTOMER else sale.dealer_id, "updated_at")
     done = await _replay(session, key, req_hash, actor.id)          # re-checked under the locks

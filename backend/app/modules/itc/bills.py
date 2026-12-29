@@ -11,9 +11,10 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit.service import record_audit
-from app.common.dates import business_today
+from app.common.dates import business_today, fy_code
 from app.common.money import money
 from app.core.exceptions import ConflictError, ValidationError
+from app.modules.branches import service as branches
 from app.modules.gst import documents as docs
 from app.modules.gst import options, periods, self_invoice, supply
 from app.modules.gst import service as gst
@@ -35,7 +36,6 @@ from app.modules.itc.models import (
     ItcDocument,
     SupplierBill,
 )
-from app.modules.purchases.receipts import fy_code
 
 ENTITY = "supplier_bill"
 _ZERO = Decimal("0")
@@ -248,8 +248,8 @@ async def _draft(session: AsyncSession, b: SupplierBill, ref: str, day: dt.date,
     party = docs.PartyDetails("supplier", b.id, b.supplier_name, state_code=b.state_code or reg.state_code)
     line = Line(key=0, description=reverse_charge.NAMES[b.reverse_charge_case], hsn=b.hsn_code, unit="NA", pcs=0, quantity=_ZERO,
                 taxable=b.taxable, cgst=b.cgst, sgst=b.sgst, igst=b.igst, gross=None, net=None, purity=None)
-    return docs.Draft(doc_type=SI, day=own.document_date if own is not None else today, transaction_date=day, party=party, lines=[line],
-                      line_items=[None], tax_rate=b.rate, supply=kind, place=reg.state_code, rule=supply.SERVICE, reverse_charge=True,
+    return docs.Draft(doc_type=SI, day=own.document_date if own is not None else today, transaction_date=day, party=party,
+                      branch_id=await branches.current_id(session), lines=[line], line_items=[None], tax_rate=b.rate, supply=kind, place=reg.state_code, rule=supply.SERVICE, reverse_charge=True,
                       supplier_bill_id=b.id, source_ref=ref,
                       extra={"supplier_invoice_no": "", "supplier_invoice_date": ""})
 

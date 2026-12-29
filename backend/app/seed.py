@@ -7,18 +7,22 @@ from decimal import Decimal
 
 from sqlalchemy import select
 
+from app.common.dates import business_today
 from app.core.config import settings
 from app.core.database import AsyncSessionLocal
+from app.auth.reset_admin import random_password
 from app.core.security import hash_password
 from app.modules.branches.models import Branch
 from app.modules.expenses.models import ExpenseCategory, ExpenseSubcategory
 from app.modules.lookups.models import LookupCategory, LookupItem
+from app.modules.instance import identity, numbers
 from app.modules.metal_rates.models import Purity
 from app.modules.metal_standards.models import MetalStandard
+from app.modules.metal_stock import service as metal_stock
 from app.modules.gst.models import GstRate
 from app.modules.gst.reference import GST_RATES, VALID_FROM
 from app.modules.hsn_codes.models import HsnCode
-from app.modules.inventory.models import TAG_SERIAL_FIRST, TagNumberCounter
+from app.modules.inventory.models import TagNumberCounter
 from app.modules.product_categories.models import ProductCategory
 from app.modules.product_labels.models import ProductLabel
 from app.modules.product_sections.models import ProductSection
@@ -200,30 +204,38 @@ async def _seed_branch(session) -> Branch:
         branch = Branch(
             code=settings.default_branch_code,
             name=settings.default_branch_name,
+            number_code=numbers.FIRST_BRANCH,
+            opened_on=business_today(),
             sort_order=0,
         )
         session.add(branch)
         await session.flush()
+        await metal_stock.stock(session, branch.id)        # its metal is counted from now on
     return branch
 
 
-async def _seed_admin_user(session, admin_role: Role) -> None:
+async def _seed_admin_user(session, admin_role: Role) -> str:
+    """Returns the password when the login was made. On a server it is random, shown once and changed at the first login."""
     exists = (
         await session.execute(
             select(User).where(User.username == settings.seed_admin_username)
         )
     ).scalar_one_or_none()
-    if exists is None:
-        session.add(
-            User(
-                username=settings.seed_admin_username,
-                password_hash=hash_password(settings.seed_admin_password),
-                full_name="Administrator",
-                is_active=True,
-                role_id=admin_role.id,
-            )
+    if exists is not None:
+        return ""
+    password = random_password() if settings.is_production else settings.seed_admin_password
+    session.add(
+        User(
+            username=settings.seed_admin_username,
+            password_hash=hash_password(password),
+            must_change_password=settings.is_production,
+            full_name="Administrator",
+            is_active=True,
+            role_id=admin_role.id,
         )
-        await session.flush()
+    )
+    await session.flush()
+    return password
 
 
 async def _seed_product_types(session) -> dict[str, ProductType]:
@@ -319,11 +331,10 @@ async def _seed_taxes(session) -> None:
 
 
 async def _seed_tag_number_counter(session) -> None:
-    """The single Tag Number counter row (migration b2df8b917e21 creates it on a migrated
-    database; a schema built from the models, as in the tests, gets it here). Never resets an
-    existing counter: an already-migrated or already-seeded database keeps its own value."""
+    """The single Tag Number counter row, with the range of this instance. Never resets an existing counter."""
     if await session.get(TagNumberCounter, 1) is None:
-        session.add(TagNumberCounter(id=1, next_value=TAG_SERIAL_FIRST))
+        own = await identity.current(session)
+        session.add(TagNumberCounter(id=1, next_value=own.tag_first, first_value=own.tag_first, last_value=own.tag_last))
         await session.flush()
 
 
@@ -408,10 +419,11 @@ async def _seed_expense_categories(session) -> None:
 
 async def seed() -> None:
     async with AsyncSessionLocal() as session:
+        await identity.ensure(session)
         await _seed_permissions(session)
         roles = await _seed_roles(session)
         await _seed_branch(session)
-        await _seed_admin_user(session, roles["Admin"])
+        password = await _seed_admin_user(session, roles["Admin"])
         types = await _seed_product_types(session)
         await _seed_purities(session, types)
         await _seed_metal_standards(session, types)
@@ -427,10 +439,10 @@ async def seed() -> None:
         await _seed_expense_categories(session)
         await session.commit()
     print("Seed complete.")
-    print(
-        f"  Admin login -> username: {settings.seed_admin_username} "
-        f"password: {settings.seed_admin_password}"
-    )
+    if password:
+        print(f"  Admin login -> username: {settings.seed_admin_username} password: {password}")
+        if settings.is_production:
+            print("  This password is shown only now. It must be changed at the first login.")
 
 
 if __name__ == "__main__":

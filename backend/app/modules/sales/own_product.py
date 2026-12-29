@@ -107,14 +107,14 @@ def row(item: SaleItem, sale: Sale, purity: Decimal) -> pricing.ExchangeRow:
 
 
 async def restore(session: AsyncSession, x: OldSilverItem, sale: Sale, actor: int, tag: str = "") -> None:
-    """Saving the exchange: the source line is marked taken back; the piece goes back to stock."""
+    """Saving the exchange: the source line is marked taken back; the piece goes back to stock, at the branch that took it."""
     res = await session.execute(
         update(SaleItem).where(SaleItem.id == x.source_sale_item_id, SaleItem.is_active.is_(True),
                                SaleItem.exchanged.is_(False))
         .values(exchanged=True).execution_options(synchronize_session=False))
     moved = await session.execute(
         update(Product).where(Product.id == x.product_id, Product.status == STATUS_SOLD, Product.is_deleted.is_(False))
-        .values(status=inventory.STATUS_IN_STOCK, updated_by=actor).execution_options(synchronize_session=False))
+        .values(status=inventory.STATUS_IN_STOCK, branch_id=sale.branch_id, updated_by=actor).execution_options(synchronize_session=False))
     if res.rowcount != 1 or moved.rowcount != 1:
         from app.core.exceptions import ConflictError
         raise ConflictError(f"{tag or 'The piece'} was just taken back or changed by another request. "
@@ -138,6 +138,8 @@ async def exchange_blockers(session: AsyncSession, sale: Sale) -> list[str]:
         if p is None or p.status != inventory.STATUS_IN_STOCK or p.is_deleted:
             out.append(f"{x.tag_number} taken back on this bill is no longer in stock "
                        f"({p.status if p else 'missing'}); the exchange cannot be reversed.")
+        elif p.branch_id != sale.branch_id:
+            out.append(f"{x.tag_number} taken back on this bill is now at another branch. Send it back first.")
     held = await reserved_for(session, [x.product_id for x in _restocked(sale)])
     for x in _restocked(sale):
         if x.product_id in held:
@@ -146,13 +148,14 @@ async def exchange_blockers(session: AsyncSession, sale: Sale) -> list[str]:
 
 
 async def reverse(session: AsyncSession, sale: Sale, actor: int) -> list[int]:
-    """Cancelling the exchange bill: each piece goes back to ``sold`` on its source line."""
+    """Cancelling the exchange bill: each piece goes back to ``sold`` on its source line, at the branch of that sale."""
     from app.core.exceptions import ConflictError
     done: list[int] = []
     for x in _restocked(sale):
         moved = await session.execute(
             update(Product).where(Product.id == x.product_id, Product.status == inventory.STATUS_IN_STOCK)
-            .values(status=STATUS_SOLD, updated_by=actor).execution_options(synchronize_session=False))
+            .values(status=STATUS_SOLD, updated_by=actor, branch_id=select(Sale.branch_id).join(
+                SaleItem, SaleItem.sale_id == Sale.id).where(SaleItem.id == x.source_sale_item_id).scalar_subquery()).execution_options(synchronize_session=False))
         line = await session.execute(
             update(SaleItem).where(SaleItem.id == x.source_sale_item_id, SaleItem.exchanged.is_(True))
             .values(exchanged=False).execution_options(synchronize_session=False))

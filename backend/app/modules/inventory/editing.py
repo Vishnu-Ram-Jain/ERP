@@ -232,9 +232,9 @@ async def _check_line_weight(session: AsyncSession, product: Product, old_gross:
     """GM-012 for an edit (called under the purchase lock): the line's other live pieces
     plus this piece's new weight may equal but never exceed the line's purchased Gross Wt.
     Only an increase is checked: a decrease is always allowed."""
-    from app.modules.inventory.tagging import TagWeightExceededError, tagged_totals
-    from app.modules.purchase_returns.queries import returned_untagged
+    from app.modules.inventory.tagging import TagWeightExceededError
     from app.modules.purchases.models import PurchaseItem
+    from app.modules.transfers import balances
 
     if new_gross <= old_gross:
         return
@@ -244,11 +244,11 @@ async def _check_line_weight(session: AsyncSession, product: Product, old_gross:
     line = await session.get(PurchaseItem, product.purchase_item_id)
     if line is None:
         return
-    _qty, tagged_g = (await tagged_totals(session, [line.id])).get(line.id, (0, _ZERO))
-    # Weight returned to the dealer untagged (Purchase Return) is used up as well.
-    _rqty, returned_g = (await returned_untagged(session, [line.id])).get(line.id, (0, _ZERO))
-    others = Decimal(tagged_g).quantize(_WT_Q) + returned_g - old_gross
+    # The weight that the branch where it was tagged still holds; what was returned or sent to a branch is used up.
+    use = (await balances.line_use(session, [line], branch_id=product.tagged_branch_id))[line.id]
+    whole = (await balances.line_use(session, [line]))[line.id]
     purchased = Decimal(line.gross_wt or 0).quantize(_WT_Q)
+    others = purchased - min(use.pending_g, whole.pending_g) - old_gross
     available = purchased - others
     if new_gross > available:
         shown = max(available, _ZERO)
@@ -311,6 +311,7 @@ async def edit_product(session: AsyncSession, product_id: int, body: ProductEdit
         raise NotFoundError("Product not found")
     if product.status != service.STATUS_IN_STOCK or product.is_deleted:
         state = {"voided": "voided", "reversed": "reversed (its purchase was cancelled)",
+                 "in_transit": "on the way to another branch (Stock Transfer)", "lost": "lost on the way to another branch",
                  "returned": "returned to its dealer (Purchase Return)", "gifted": "given as a gift"}.get(
             product.status, f"'{product.status}'")
         raise ConflictError(

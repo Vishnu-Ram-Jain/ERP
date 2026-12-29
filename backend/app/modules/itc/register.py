@@ -12,7 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit.service import record_audit
-from app.common.dates import business_today
+from app.common.dates import business_today, fy_code
 from app.common.gstin import normalise
 from app.modules.dealers.models import Dealer
 from app.modules.gst import options, periods
@@ -38,7 +38,6 @@ from app.modules.itc.models import (
     SupplierBill,
 )
 from app.modules.purchases.models import STATUS_POSTED, Purchase
-from app.modules.purchases.receipts import fy_code
 
 ENTITY = "itc_document"
 DAYS = 180

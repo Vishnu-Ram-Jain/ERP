@@ -14,6 +14,7 @@ from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.common.dates import fy_code
 from app.common.money import money
 from app.modules.dealer_transactions.models import (
     ACTIVE,
@@ -28,6 +29,7 @@ from app.modules.dealer_transactions.models import (
 )
 from app.modules.dealers.ledger import DealerLedgerEntry
 from app.modules.gst import document_views, metal, options, registers, returns
+from app.modules.gst import documents as docs
 from app.modules.gst import service as gst
 from app.modules.gst.dealer_models import GIVEN, RECEIVED, DealerTransactionGst
 from app.modules.gst.document_models import (
@@ -43,7 +45,6 @@ from app.modules.gst.document_models import (
     SUPERSEDED,
     GstDocument,
     GstDocumentDetail,
-    GstDocumentSeries,
     GstPeriod,
 )
 from app.modules.gst.models import REPORTED, ImportRecord
@@ -67,11 +68,11 @@ from app.modules.gst.return_models import (
 )
 from app.modules.gst.returns import FIGURES, Figures, Month, first_day, last_day
 from app.modules.gst.supply import COUNTER_OTHER_STATE
+from app.modules.instance import numbers
 from app.modules.metal_stock.models import ShopMetalMovement, ShopMetalStock
 from app.modules.metal_stock.service import tracked
 from app.modules.orders.models import ProductOrder, ProductOrderEvent, ProductOrderPayment
 from app.modules.purchases.models import Purchase
-from app.modules.purchases.receipts import fy_code
 from app.modules.sales.models import CANCELLED, EV_CANCEL, Sale, SaleEvent
 from app.modules.schemes.models import GIFT_ISSUED, SchemeGiftIssue
 
@@ -279,23 +280,21 @@ async def checks(session: AsyncSession, m: Month) -> list[Check]:
 
 
 async def _numbers(session: AsyncSession, period: str) -> list[str]:
+    """Each branch has its own series, so a series is known by the beginning of its numbers: CN2627, CN2627-02."""
     fy = fy_code(first_day(period))
-    numbers: dict[str, set[int]] = defaultdict(set)
-    prefix: dict[str, str] = {}
+    every: dict[tuple[str, str], set[int]] = defaultdict(set)
     for t, no in (await session.execute(select(D.doc_type, D.doc_no).where(D.fy == fy).distinct())).all():
-        numbers[t].add(returns.number_of(no))
-        prefix[t] = no.rsplit("-", 1)[0]
-    last = dict((await session.execute(select(GstDocumentSeries.doc_type, GstDocumentSeries.last_no).where(
-        GstDocumentSeries.fy == fy))).all())
+        every[t, returns.series_of(no)].add(returns.number_of(no))
+    last = await numbers.last_numbers(session, docs.NUMBERS.values(), fy)
     out = []
-    for t, have in numbers.items():
+    for (t, prefix), have in every.items():
         # Invoices continue the bill numbers, which began before the register; the other series begin at 1.
-        want = set(range(min(have) if t == INV else 1, max(max(have), last.get(t, 0)) + 1))
+        want = set(range(min(have) if t == INV else 1, max(max(have), last.get(prefix, 0)) + 1))
         if t == INV:                                # a bill without its invoice is listed as such, not as a gap
             have |= {returns.number_of(no) for no in (await session.execute(select(S.bill_no).where(
-                S.bill_no.startswith(f"{prefix[t]}-", autoescape=True)))).scalars()}
+                S.bill_no.startswith(f"{prefix}-", autoescape=True)))).scalars() if returns.series_of(no) == prefix}
         if missing := sorted(want - have):
-            shown = ", ".join(f"{prefix[t]}-{n:05d}" for n in missing[:5])
+            shown = ", ".join(f"{prefix}-{n:05d}" for n in missing[:5])
             out.append(f"Missing number{'s' if len(missing) > 1 else ''}: {shown}"
                        + (f" and {len(missing) - 5} more" if len(missing) > 5 else ""))
     return out
@@ -390,12 +389,13 @@ async def _silver(session: AsyncSession, m: Month, given: dict[int, Pair]) -> li
         .group_by(ShopMetalMovement.source_id))).all()}
     invoiced = set((await session.execute(select(D.dealer_transaction_id).where(
         D.dealer_transaction_id.in_(ids), D.doc_type == MI, D.status == ISSUED))).scalars())
-    stock = (await session.execute(select(ShopMetalStock).limit(1))).scalar_one_or_none()
+    stocks = {s.branch_id: s for s in (await session.execute(select(ShopMetalStock))).scalars()}
     out = []
     for t, g, _ in rows:
         way = -1 if g.kind == GIVEN else 1
         if entries.get(t.id, []) != ([way * g.gst] if g.gst else []):
             out.append(f"{t.txn_no}: its GST of {g.gst:,.2f} is not one line of the dealer's account")
+        stock = stocks.get(t.branch_id)
         if stock is not None and tracked(stock, t.created_at) and grams.get(t.id, _ZERO) != way * g.pure_wt:
             out.append(f"{t.txn_no}: {g.pure_wt} g is not one movement of the Shop Metal Stock")
         if g.kind == GIVEN and t.id not in invoiced:

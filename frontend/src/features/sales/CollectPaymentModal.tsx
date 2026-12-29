@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { Alert, App, Button, Checkbox, Descriptions, Input, InputNumber, Modal, Select, Space, Typography } from "antd";
 import { DeleteOutlined, PlusOutlined } from "@ant-design/icons";
+import { useHere } from "@/components/BranchSelect";
 import { errorMessage } from "@/core/api";
 import { newIdempotencyKey } from "@/features/inventory/api";
-import { useCollectPayment, useDeliver, useSale } from "./api";
+import { useCollectPayment, useDeliver, useSale, type OpenBill } from "./api";
 import { collections } from "./paymentReceipt";
 import { MONEY_MODES, collectionProblems, formatPaise, paise, type PaymentRow } from "./saleRules";
-import { fmtMoney } from "./SalesListPage";
+import { fmtDate, fmtMoney } from "./SalesListPage";
 
 /** Open the Payment Receipt of one collection on a bill (A4, refers to the tax invoice; printing saves nothing). */
 export function printCollectionReceipt(saleId: number, eventNo: number) {
@@ -16,9 +17,14 @@ export function printCollectionReceipt(saleId: number, eventNo: number) {
 const EMPTY_ROW: PaymentRow = { mode: "Cash", amount: "", reference: "" };
 
 /** Collect Payment (ERP-DEV-041): money against a customer bill's outstanding amount, by mode
- * (no Customer Balance in this release), optionally delivering items in the same save. */
-export function CollectPaymentModal({ saleId, open, onClose }: { saleId: number; open: boolean; onClose: () => void }) {
-  const { data: s } = useSale(open ? saleId : undefined);
+ * (no Customer Balance in this release), optionally delivering items in the same save. Any branch may collect; the goods are
+ * handed over at the bill's branch. ``other``: a bill of a branch that is not the person's, which they may not open. */
+export function CollectPaymentModal({ saleId, other, open, onClose }: {
+  saleId: number; other?: OpenBill & { customer: string }; open: boolean; onClose: () => void;
+}) {
+  const { data: s } = useSale(open && !other ? saleId : undefined);
+  const here = useHere();
+  const due = other ?? s;
   const collect = useCollectPayment(saleId);
   const { message, modal } = App.useApp();
   const [rows, setRows] = useState<PaymentRow[]>([EMPTY_ROW]);
@@ -29,10 +35,11 @@ export function CollectPaymentModal({ saleId, open, onClose }: { saleId: number;
     if (open) { setRows([EMPTY_ROW]); setDeliver([]); setRemark(""); keyRef.current = newIdempotencyKey(); }
   }, [open]);
 
-  const outstanding = s ? paise(s.amount_due) : 0;
-  const problems = s ? collectionProblems(rows, outstanding) : [];
+  const outstanding = due ? paise(due.amount_due) : 0;
+  const problems = due ? collectionProblems(rows, outstanding) : [];
   const total = rows.reduce((t, r) => t + (paise(r.amount) > 0 ? paise(r.amount) : 0), 0);
-  const undelivered = (s?.items ?? []).filter((i) => i.is_active && !i.delivered);
+  const elsewhere = Boolean(other) || (Boolean(s) && here !== undefined && s!.branch_id !== here);
+  const undelivered = elsewhere ? [] : (s?.items ?? []).filter((i) => i.is_active && !i.delivered);
   const settled = s ? paise(s.amount_paid) + paise(s.credit_used) + paise(s.order_advance ?? "0") : 0;
   const set = (i: number, patch: Partial<PaymentRow>) => setRows((rs) => rs.map((r, n) => (n === i ? { ...r, ...patch } : r)));
 
@@ -43,15 +50,15 @@ export function CollectPaymentModal({ saleId, open, onClose }: { saleId: number;
         key: keyRef.current,
         payload: { payments: rows.map((r) => ({ mode: r.mode, amount: r.amount, reference: r.reference })), deliver_product_ids: deliver, remark },
       });
-      message.success(`Collected ${formatPaise(total)} on bill ${s?.bill_no}.`);
+      message.success(`Collected ${formatPaise(total)} on bill ${due?.bill_no}.`);
       onClose();
-      const latest = collections(saved)[0];
+      const latest = "event_no" in saved ? { eventNo: saved.event_no, total: saved.received } : collections(saved)[0];
       if (latest) {
         modal.confirm({
           title: "Payment saved",
           content: `₹${fmtMoney(String(latest.total))} received on ${saved.bill_no}. Print the receipt for the customer?`,
           okText: "Print receipt", cancelText: "Close",
-          onOk: () => printCollectionReceipt(saved.id, latest.eventNo),
+          onOk: () => printCollectionReceipt(saleId, latest.eventNo),
         });
       }
     } catch (e) {
@@ -60,11 +67,20 @@ export function CollectPaymentModal({ saleId, open, onClose }: { saleId: number;
   }
 
   return (
-    <Modal open={open} onCancel={onClose} title={`Collect Payment${s ? ` — ${s.bill_no}` : ""}`} width={640}
-      okText="Save Collection" onOk={submit} okButtonProps={{ disabled: !s || problems.length > 0, loading: collect.isPending }}>
-      {s && (
+    <Modal open={open} onCancel={onClose} title={`Collect Payment${due ? ` — ${due.bill_no}` : ""}`} width={640}
+      okText="Save Collection" onOk={submit} okButtonProps={{ disabled: !due || problems.length > 0, loading: collect.isPending }}>
+      {due && (
         <>
-          <Descriptions size="small" column={2} bordered style={{ marginBottom: 12 }}>
+          {other && (
+            <Descriptions size="small" column={2} bordered style={{ marginBottom: 12 }}>
+              <Descriptions.Item label="Customer" span={2}>{other.customer}</Descriptions.Item>
+              <Descriptions.Item label="Bill Date">{fmtDate(other.bill_date)}</Descriptions.Item>
+              <Descriptions.Item label="Branch">{other.branch_name}</Descriptions.Item>
+              <Descriptions.Item label="Outstanding" span={2}><b>₹{fmtMoney(other.amount_due)}</b></Descriptions.Item>
+            </Descriptions>
+          )}
+          {s && <Descriptions size="small" column={2} bordered style={{ marginBottom: 12 }}>
+            {elsewhere && <Descriptions.Item label="Bill of" span={2}>{s.branch_name}</Descriptions.Item>}
             <Descriptions.Item label="Customer" span={2}>{s.party_name} · {s.party_mobile}</Descriptions.Item>
             <Descriptions.Item label="Net Payable">₹{fmtMoney(s.net_payable)}</Descriptions.Item>
             <Descriptions.Item label="Settled so far">
@@ -72,7 +88,7 @@ export function CollectPaymentModal({ saleId, open, onClose }: { saleId: number;
               <div style={{ fontSize: 12, color: "#64748b" }}>money ₹{fmtMoney(s.amount_paid)}{Number(s.order_advance) > 0 ? ` · order advance ₹${fmtMoney(s.order_advance)}` : ""}{paise(s.credit_used) > 0 ? ` · Customer Balance ₹${fmtMoney(s.credit_used)}` : ""}</div>
             </Descriptions.Item>
             <Descriptions.Item label="Outstanding" span={2}><b>₹{fmtMoney(s.amount_due)}</b></Descriptions.Item>
-          </Descriptions>
+          </Descriptions>}
           <Typography.Text strong>Payments</Typography.Text>
           {rows.map((r, i) => (
             <Space key={i} style={{ display: "flex", margin: "6px 0" }} wrap>

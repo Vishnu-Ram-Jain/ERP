@@ -13,6 +13,7 @@ from app.common.locking import lock_row
 from app.common.money import money
 from app.common.references import Ref, raise_field_errors, reference_errors
 from app.core.exceptions import ConflictError, NotFoundError, ValidationError
+from app.modules.branches import service as branches
 from app.modules.dealers.models import Dealer
 from app.modules.lookups.models import LookupCategory, LookupItem
 from app.modules.inventory import charges, numbering
@@ -325,6 +326,7 @@ async def get_by_tag(session: AsyncSession, tag_number: str) -> Product:
             )
         )
     ).scalar_one_or_none()
+    p = await branches.known(session, p)
     if p is None:
         not_found = f"No inventory item found for Tag '{tag_number}'"
         # Only when NO record carries the number (not even a hidden one) is an 8-digit number
@@ -382,7 +384,7 @@ async def list_inventory(
     stmt = (
         select(Product)
         .outerjoin(dealer_alias, Product.dealer_id == dealer_alias.id)
-        .where(Product.is_deleted.is_(False))
+        .where(Product.is_deleted.is_(False), await branches.shown(session, Product.branch_id))
     )
     if status and status != "all":
         stmt = stmt.where(Product.status == status)
@@ -439,8 +441,9 @@ async def list_inventory(
     ).one()
     summary = InventorySummary(
         count=agg[0], total_pcs=int(agg[1]),
-        total_gross_wt=Decimal(str(agg[2])), total_net_wt=Decimal(str(agg[3])),
-        total_pure_wt=Decimal(str(agg[4])), total_amount=Decimal(str(agg[5])),
+        # An empty sum is a plain 0 on PostgreSQL: always written with its decimal places.
+        total_gross_wt=charges.w3(agg[2]), total_net_wt=charges.w3(agg[3]),
+        total_pure_wt=charges.w3(agg[4]), total_amount=money(agg[5]),
     )
     return rows, result.total, summary
 
@@ -645,6 +648,12 @@ async def delete_product(
         raise ConflictError(
             f"{product.tag_number} was acquired for Product Order {product.receipt_number}. To correct it, undo its "
             "tagging on that order: the piece is voided and its payment is reversed together.")
+    if (product.purchase_item_id or product.old_silver_line_id) and product.tagged_branch_id != product.branch_id:
+        # Its goods would wait untagged in a branch where they are not.
+        from app.modules.branches.models import Branch
+
+        there = (await session.get(Branch, product.tagged_branch_id)).name
+        raise ConflictError(f"{product.tag_number} was tagged at {there}, so it can be voided only there. Send it back first.")
     before_status = product.status
     if product.supplier_bill_id is not None:
         from app.modules.inventory import gst_bill

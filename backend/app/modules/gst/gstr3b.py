@@ -12,7 +12,7 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.common.dates import business_today
+from app.common.dates import business_today, fy_code
 from app.common.money import money
 from app.core.exceptions import ValidationError
 from app.modules.gst import credit_use, options, portal, reconcile, registers, returns
@@ -42,7 +42,6 @@ from app.modules.itc import interest, table4, unpaid, views
 from app.modules.itc.amounts import NONE, Tax
 from app.modules.itc.models import HEADS, MOVE, WITHDRAWN, ItcDocument, ItcEntry
 from app.modules.itc.table4 import A3, A5, B1, B2, D1, D2, Amount
-from app.modules.purchases.receipts import fy_code
 
 _ZERO = Decimal("0")
 _CAPS = {"small": LATE_FEE_CAP_SMALL, "medium": LATE_FEE_CAP_MEDIUM, "large": LATE_FEE_CAP}

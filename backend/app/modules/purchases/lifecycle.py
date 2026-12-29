@@ -29,7 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.audit.service import record_audit
-from app.common.dates import business_today
+from app.common.dates import business_today, fy_code
 from app.common.locking import lock_row
 from app.common.money import money
 from app.common.references import Ref, validate_references
@@ -37,13 +37,12 @@ from app.core.exceptions import ConflictError, NotFoundError, ValidationError
 from app.modules.dealers.models import Dealer
 from app.modules.hsn_codes.models import HsnCode
 from app.modules.inventory.models import Product
-from app.modules.inventory.tagging import tagged_totals
+from app.modules.transfers.balances import tagged_totals
 from app.modules.product_categories.models import ProductCategory
 from app.modules.product_sections.models import ProductSection
 from app.modules.product_subcategories.models import ProductSubcategory
 from app.modules.product_types.models import ProductType
 from app.modules.purchases import gst_snapshot, pricing
-from app.modules.purchases.receipts import fy_code
 from app.modules.purchases.models import (
     STATUS_CANCELLED,
     STATUS_DRAFT,
@@ -464,7 +463,7 @@ async def _correct_purity(session: AsyncSession, purchase: Purchase, c: Change, 
 # finished or historical record (reversed by a cancellation, voided, and any later
 # state such as a sale) and keeps the rate and value it had: an allow-list, so a
 # status added later is protected by default.
-RERATE_STATUSES = frozenset({"in_stock"})
+RERATE_STATUSES = frozenset({"in_stock", "in_transit"})
 
 
 async def _rerate_pieces(session: AsyncSession, purchase: Purchase, c: Change, actor: int | None) -> int:

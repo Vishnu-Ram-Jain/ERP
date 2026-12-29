@@ -17,13 +17,14 @@ from sqlalchemy.exc import IntegrityError
 
 from app.core.database import AsyncSessionLocal
 from app.modules.inventory import numbering
-from app.modules.inventory.models import TAG_SERIAL_FIRST, TAG_SERIAL_LAST, Product, TagNumberCounter
+from app.modules.inventory.models import TAG_SERIAL_FIRST, Product, TagNumberCounter
 from app.modules.inventory.numbering import (
     is_valid_tag_number,
     luhn_check_digit,
     luhn_valid,
     tag_number_for,
 )
+from tests._tag_counter import LAST
 
 pytestmark = pytest.mark.asyncio
 
@@ -145,26 +146,26 @@ async def test_allocation_skips_numbers_already_on_a_product():
 async def test_range_exhaustion_fails_clearly_and_issues_nothing():
     start = await _counter()
     async with AsyncSessionLocal() as s:
-        await s.execute(update(TagNumberCounter).values(next_value=TAG_SERIAL_LAST))
+        await s.execute(update(TagNumberCounter).values(next_value=LAST))
         with pytest.raises(numbering.TagNumbersExhausted) as e:
             await numbering.allocate(s, 2)
         assert "used up" in e.value.message and e.value.details["remaining"] == 1
-        assert await numbering.allocate(s, 1) == ["99999997"]                      # the very last
+        assert await numbering.allocate(s, 1) == ["19999994"]                      # the very last of Main
         with pytest.raises(numbering.TagNumbersExhausted):
             await numbering.allocate(s, 1)
-        assert (await s.execute(select(TagNumberCounter.next_value))).scalar_one() == TAG_SERIAL_LAST + 1
+        assert (await s.execute(select(TagNumberCounter.next_value))).scalar_one() == LAST + 1
         await s.rollback()
     assert await _counter() == start
 
 
 async def test_database_constraints_protect_the_counter():
-    for value in (TAG_SERIAL_FIRST - 1, TAG_SERIAL_LAST + 2):
+    for value in (TAG_SERIAL_FIRST - 1, LAST + 2):
         async with AsyncSessionLocal() as s:
             with pytest.raises(IntegrityError):
                 await s.execute(update(TagNumberCounter).values(next_value=value))
             await s.rollback()
     async with AsyncSessionLocal() as s:
-        s.add(TagNumberCounter(id=2, next_value=TAG_SERIAL_FIRST))                 # one row only
+        s.add(TagNumberCounter(id=2, next_value=TAG_SERIAL_FIRST, first_value=TAG_SERIAL_FIRST, last_value=LAST))                 # one row only
         with pytest.raises(IntegrityError):
             await s.flush()
         await s.rollback()

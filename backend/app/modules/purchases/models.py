@@ -16,7 +16,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.common.types import UTCDateTime
-from app.common.models import AuditMixin, PKMixin, SoftDeleteMixin, TimestampMixin
+from app.common.models import AuditMixin, OfBranchMixin, PKMixin, SoftDeleteMixin, TimestampMixin
 from app.core.database import Base
 from app.modules.dealers.models import Dealer
 from app.modules.hsn_codes.models import HsnCode
@@ -40,6 +40,7 @@ STATUS_CANCELLED = "cancelled"
 class Purchase(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, Base):
     __tablename__ = "purchases"
     __table_args__ = (
+        Index("ix_purchases_branch_id_transaction_date", "branch_id", "transaction_date"),
         CheckConstraint("tax_source IN ('', 'saved', 'amended', 'imported', 'derived')", name="tax_source_valid"),
     )
 
@@ -283,7 +284,7 @@ class PurchaseItem(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, Base):
     tax: Mapped[Tax | None] = relationship(foreign_keys=[tax_id], lazy="joined")
 
 
-class PurchasePayment(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, Base):
+class PurchasePayment(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, OfBranchMixin, Base):
     """One payment of a Cash and Carry purchase (split payments, 2026-12-08).
 
     A purchase has at most one active row per mode (partial unique index); the rows

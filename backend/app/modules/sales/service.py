@@ -24,7 +24,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from decimal import Decimal
 
-from sqlalchemy import case, func, select, update
+from sqlalchemy import and_, case, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -35,8 +35,8 @@ from app.common.list_query import ListParams, apply_list_query, ilike, paginate,
 from app.common.locking import lock_row
 from app.common.money import money
 from app.common.references import raise_field_errors
-from app.core.config import settings
 from app.core.exceptions import ConflictError, NotFoundError, ValidationError
+from app.modules.branches import service as branches
 from app.modules.branches.models import Branch
 from app.modules.customers import ledger as cledger
 from app.modules.customers.models import Customer
@@ -46,19 +46,18 @@ from app.modules.dealers.models import Dealer
 from app.modules.gst import corrections, options
 from app.modules.gst import sale_documents as tax_docs
 from app.modules.gst import service as gst
-from app.modules.gst.document_models import INV, GstDocument
 from app.modules.gst.reference import REPAIR_CODE
 from app.modules.hsn_codes import service as hsn_codes
+from app.modules.instance import numbers
 from app.modules.inventory import numbering
 from app.modules.inventory import service as inventory
-from app.modules.inventory.models import Product
+from app.modules.inventory.models import IN_TRANSIT, LOST, Product
 from app.modules.print_settings import service as print_settings
 from app.modules.product_categories.models import ProductCategory
 from app.modules.product_subcategories.models import ProductSubcategory
-from app.modules.purchases import receipts
 from app.modules.purchases.models import Purchase, PurchaseItem
 from app.modules.employees.models import Employee
-from app.modules.orders import billing, reservations
+from app.modules.orders import billing, places, reservations
 from app.modules.orders.models import ProductOrder
 from app.modules.sales import own_product, pricing
 from app.modules.schemes import redemption as scheme
@@ -113,8 +112,6 @@ from app.rbac.models import User
 ENTITY = "sale"
 SOURCE = "sale"           # ledger source_type of sale entries (customer and dealer)
 STATUS_SOLD = "sold"
-BILL_PREFIX = "S"
-COUNTER_DIGITS = 5
 CUSTOMER_BALANCE = "Customer Balance"
 MONEY_MODES = ("Cash", "UPI", "Debit Card", "Credit Card", "Bank Transfer", "Cheque")
 PAYMENT_MODES = MONEY_MODES + (CUSTOMER_BALANCE,)
@@ -133,22 +130,6 @@ class IdempotencyConflictError(ConflictError):
 
 
 # ------------------------------------------------------------------ helpers
-def bill_prefix(day: dt.date) -> str:
-    return f"{BILL_PREFIX}{receipts.fy_code(day)}-"
-
-
-async def next_bill_no(session: AsyncSession, day: dt.date) -> str:
-    """``S`` + FY + ``-`` + a shop-wide counter (5 digits, grows past 99999, never wraps).
-    The caller holds the branch lock; ``bill_no`` is unique as well."""
-    prefix = bill_prefix(day)
-    # Invoices added to an older bill take their number from the same series (GST Phase 1B).
-    rows = [*(await session.execute(select(Sale.bill_no).where(Sale.bill_no.like(f"{prefix}%")))).scalars(),
-            *(await session.execute(select(GstDocument.doc_no).where(
-                GstDocument.doc_type == INV, GstDocument.doc_no.like(f"{prefix}%")))).scalars()]
-    counters = [int(n[len(prefix):]) for n in rows if n[len(prefix):].isdigit()]
-    return f"{prefix}{max(counters, default=0) + 1:0{COUNTER_DIGITS}d}"
-
-
 def check_key(key: str | None) -> str:
     key = (key or "").strip()
     if not key:
@@ -305,7 +286,7 @@ async def not_sellable_reason(session: AsyncSession, p: Product | None, tag: str
                               order_id: int | None = None) -> str | None:
     """Why a piece cannot be sold, or None when it can. A piece reserved for a Product Order is sold
     only on the bill that delivers that order (``order_id``)."""
-    if p is None:
+    if await branches.known(session, p) is None:
         # After the exact lookup: an 8-digit number with a wrong check digit was probably mistyped.
         return numbering.lookup_miss_message(tag, f"No asset has the Tag Number {tag}.")
     if p.status == inventory.STATUS_VOIDED:
@@ -317,8 +298,14 @@ async def not_sellable_reason(session: AsyncSession, p: Product | None, tag: str
         return f"{p.tag_number} is already sold{f' on bill {bill}' if bill else ''}."
     if p.status == inventory.STATUS_GIFTED:
         return f"{p.tag_number} was given as a gift and cannot be sold. Cancel the gift first if it came back."
+    if p.status == IN_TRANSIT:
+        return f"{p.tag_number} is on the way to another branch. It can be sold when it has arrived."
+    if p.status == LOST:
+        return f"{p.tag_number} was written off as lost on the way to another branch."
     if p.status != inventory.STATUS_IN_STOCK or p.is_deleted or not inventory.is_tagged(p):
         return f"{p.tag_number} is not in stock ({p.status})."
+    if name := await branches.elsewhere(session, p.branch_id):
+        return f"{p.tag_number} is at {name}. Goods of another branch come here with a Stock Transfer first."
     held = (await reservations.reserved_for(session, [p.id])).get(p.id)
     if held is not None and held[0] != order_id:
         return reservations.reserved_message(p.tag_number, held[1])
@@ -333,7 +320,7 @@ async def sellable(session: AsyncSession, tag: str, user: User) -> SellablePiece
                                .execution_options(populate_existing=True))).unique().scalar_one_or_none()
     reason = await not_sellable_reason(session, p, tag)
     if reason:
-        if p is None:
+        if await branches.known(session, p) is None:
             raise NotFoundError(reason)
         raise ConflictError(reason)
     hsn = (await hsn_codes.for_pieces(session, [p]))[p.id]
@@ -350,16 +337,6 @@ async def sellable(session: AsyncSession, tag: str, user: User) -> SellablePiece
         sale_mc=Decimal(p.sale_mc or 0), mc_type=p.sale_mc_type or "/gm", sale_price=p.sale_price,
         pricing=pricing.FIXED if fixed else pricing.CALCULATED,
         purchase_value=p.purchase_value if cost else None, gst_cost=p.gst_cost if cost else None, cost_visible=cost)
-
-
-async def branch_id(session: AsyncSession) -> int:
-    bid = (await session.execute(select(Branch.id).where(Branch.code == settings.default_branch_code))
-           ).scalar_one_or_none()
-    if bid is None:
-        bid = (await session.execute(select(Branch.id).limit(1))).scalar_one_or_none()
-    if bid is None:
-        raise ValidationError("No branch configured")
-    return bid
 
 
 # ------------------------------------------------------------------ party
@@ -513,7 +490,7 @@ async def _create(session: AsyncSession, body: SaleCreate, actor: User, key: str
     if dupes:
         raise ValidationError("The same piece is on the bill more than once. Each tag can be sold once per bill.")
     party = await load_party(session, body.party_type, body.customer_id, body.dealer_id)
-    bid = await branch_id(session)
+    bid = await (branches.current_id if body.order_id else branches.new_work_id)(session)      # an order's delivery is no new work
     # ERP-DEV-075: the bills the shop's own pieces were sold on are locked too.
     source_bills = [src.id for x in body.exchange if x.own_product
                     for _, _, src, _ in [await own_product.find(session, x.tag_number or "")] if src is not None]
@@ -841,15 +818,15 @@ async def _create(session: AsyncSession, body: SaleCreate, actor: User, key: str
         # No stock piece and no acquisition cost: the repair charge is all margin (no inventory cost of goods).
         pv_total, bill_markup = _ZERO, t.taxable
 
-    settings, _, _ = await print_settings.current(session)
+    settings, _, _ = await print_settings.current(session, branch_id=bid)
     g = settings.general
     now = dt.datetime.now(dt.timezone.utc)
     sale = Sale(
-        bill_no=await next_bill_no(session, day), bill_date=day, branch_id=bid, party_type=party.type,
+        bill_no=await numbers.issue(session, numbers.SALE, day, bid), bill_date=day, branch_id=bid, party_type=party.type,
         customer_id=party.id if party.type == CUSTOMER else None, dealer_id=party.id if party.type == DEALER else None,
         party_code=party.code, party_name=party.name, party_mobile=party.mobile, party_address=party.address,
         party_state=party.state, b2b=body.b2b, buyer_gstin=gstin if body.b2b else "", supply=body.supply,
-        seller=await gst.seller(session, g, day),
+        seller=await gst.seller(session, g, day), branch_print=await print_settings.place(session, bid),
         silver_rate=silver_rate, employee_id=employee.id, employee_name=employee.name, taxes=tax_snapshot, cgst_rate=rates.cgst, sgst_rate=rates.sgst, igst_rate=rates.igst,
         subtotal=t.subtotal, discount_mode=mode, discount_pct=body.discount_pct if mode == D_PERCENT else None,
         final_amount=body.final_amount if mode == D_FINAL else None, line_discount=t.line_discount,
@@ -1032,13 +1009,13 @@ def _line_out(item: SaleItem, cost: bool) -> SaleLineOut:
 
 async def detail(session: AsyncSession, sale_id: int, user: User) -> SaleDetail:
     s = await load(session, sale_id)
-    cost = can_view_cost(user)
+    cost, at = can_view_cost(user), await branches.names(session)
     pays = await payments_of(session, s.id)
     events = await events_of(session, s.id)
     names = await user_names(session, {s.created_by, s.cancelled_by, *(e.created_by for e in events)})
     return SaleDetail(
         **{f: getattr(s, f) for f in (
-            "id", "bill_no", "bill_date", "party_type", "customer_id", "dealer_id", "party_code", "party_name",
+            "id", "branch_id", "bill_no", "bill_date", "party_type", "customer_id", "dealer_id", "party_code", "party_name",
             "party_mobile", "party_address", "party_state", "b2b", "buyer_gstin", "supply", "silver_rate", "taxes",
             "cgst_rate", "sgst_rate", "igst_rate", "subtotal", "discount_mode", "discount_pct", "final_amount",
             "line_discount", "bill_discount", "taxable_value", "cgst", "sgst", "igst", "bill_total",
@@ -1047,7 +1024,7 @@ async def detail(session: AsyncSession, sale_id: int, user: User) -> SaleDetail:
             "cancel_settlement", "created_at", "due_date", "excess_settlement", "excess_payout_mode",
             "employee_id", "employee_name", "order_id", "order_advance", "scheme_paid", "repair_charge",
             "delivery_address", "delivery_state_code", "supply_reason")},
-        delivery_mode=s.delivery_mode or "",
+        delivery_mode=s.delivery_mode or "", branch_name=at.get(s.branch_id, ""),
         scheme=await scheme.on_bill(session, s.id) if s.scheme_paid > 0 else None,
         order_no=(await order_nos(session, [s.order_id])).get(s.order_id, ""),
         repair_summary=await repair_summary(session, s),
@@ -1058,7 +1035,8 @@ async def detail(session: AsyncSession, sale_id: int, user: User) -> SaleDetail:
         exchange=[ExchangeOut.model_validate(x) for x in s.old_silver],
         dealer_settlements=await dealer_settlements_of(session, s.id) if s.party_type == DEALER else [],
         payments=[PaymentOut(id=p.id, event_no=e.event_no, event_kind=e.kind, date=e.event_date, kind=p.kind,
-                             mode=p.mode, amount=p.amount, reference=p.reference or "") for p, e in pays],
+                             mode=p.mode, amount=p.amount, reference=p.reference or "",
+                             branch_name=at.get(p.branch_id, "")) for p, e in pays],
         events=[EventOut(event_no=e.event_no, kind=e.kind, date=e.event_date, reason=e.reason or "",
                          details=_event_details(e.details, cost), actor_name=names.get(e.created_by, ""),
                          created_at=e.created_at) for e in events])
@@ -1167,7 +1145,7 @@ def _list_sorts(cost: bool) -> dict:
 
 async def list_sales(session: AsyncSession, params: ListParams, panel: SaleFilters, user: User):
     cost = can_view_cost(user)
-    stmt = select(Sale).where(Sale.is_deleted.is_(False), *panel.clauses())
+    stmt = select(Sale).where(Sale.is_deleted.is_(False), await branches.shown(session, Sale.branch_id), *panel.clauses())
     stmt = apply_list_query(
         stmt, {"bill_no": Sale.bill_no, "bill_date": Sale.bill_date, "party_name": Sale.party_name,
                "party_mobile": Sale.party_mobile, "party_type": Sale.party_type, "bill_total": Sale.bill_total,
@@ -1199,20 +1177,18 @@ async def list_sales(session: AsyncSession, params: ListParams, panel: SaleFilte
         repair_charge=s.repair_charge, purchase_value=s.purchase_value if cost else None, gst_cost=s.gst_cost if cost else None,
         markup=s.markup if cost else None) for s in sales]
     matching = stmt.with_only_columns(Sale.id).order_by(None)
+    overdue = and_(Sale.amount_due > 0, Sale.due_date < business_today())
     agg = (await session.execute(select(
         func.count(), func.coalesce(func.sum(Sale.bill_total), 0), func.coalesce(func.sum(Sale.exchange_value), 0),
         func.coalesce(func.sum(Sale.net_payable), 0), func.coalesce(func.sum(Sale.amount_paid), 0),
         func.coalesce(func.sum(Sale.amount_due), 0), func.count(Sale.markup), func.coalesce(func.sum(Sale.markup), 0),
-        func.coalesce(func.sum(Sale.credit_used), 0), func.coalesce(func.sum(Sale.order_advance), 0))
+        func.coalesce(func.sum(Sale.credit_used), 0), func.coalesce(func.sum(Sale.order_advance), 0),
+        func.count(case((overdue, Sale.id))), func.coalesce(func.sum(case((overdue, Sale.amount_due))), 0))
         .where(Sale.id.in_(matching), Sale.status == ACTIVE))).one()
-    overdue_n, overdue_amt = (await session.execute(select(
-        func.count(), func.coalesce(func.sum(Sale.amount_due), 0))
-        .where(Sale.id.in_(matching), Sale.status == ACTIVE, Sale.amount_due > 0,
-               Sale.due_date < business_today()))).one()
     summary = SaleSummary(count=agg[0], bill_total=money(agg[1]), exchange_value=money(agg[2]),
                           net_payable=money(agg[3]), amount_paid=money(agg[4]), amount_due=money(agg[5]),
                           markup=money(agg[7]) if cost and agg[6] == agg[0] else None,
-                          credit_used=money(agg[8]), order_advance=money(agg[9]), overdue_count=int(overdue_n), overdue_amount=money(overdue_amt))
+                          credit_used=money(agg[8]), order_advance=money(agg[9]), overdue_count=int(agg[10]), overdue_amount=money(agg[11]))
     return rows, result.total, summary, cost
 
 
@@ -1231,16 +1207,21 @@ async def balance_history(session: AsyncSession, customer_id: int) -> BalanceHis
         raise NotFoundError("Customer not found")
     entries = await cledger.entries_of(session, customer_id)
     names = await user_names(session, {e.created_by for e in entries})
+    branch_names, own = await branches.names(session), await branches.own(session)
+    of = {t: {e.source_id for e in entries if e.source_type == t} for t in (SOURCE, billing.SOURCE)}
+    bills = set((await session.execute(select(Sale.id).where(Sale.id.in_(of[SOURCE]), Sale.branch_id.in_(own)))).scalars())
+    orders = await places.opened(session, of[billing.SOURCE])
     running = _ZERO
     out = []
     for e in entries:
         running = money(running + Decimal(e.amount))
         out.append(BalanceEntry(
-            id=e.id, date=e.entry_date, source_ref=e.source_ref or "", sale_id=e.source_id if e.source_type == SOURCE else None,
-            order_id=e.source_id if e.source_type == billing.SOURCE else None,
+            id=e.id, date=e.entry_date, source_ref=e.source_ref or "",
+            sale_id=e.source_id if e.source_type == SOURCE and e.source_id in bills else None,
+            order_id=e.source_id if e.source_type == billing.SOURCE and e.source_id in orders else None,
             operation=e.operation, operation_label=cledger.OPERATION_LABELS.get(e.operation, e.operation),
             amount=money(e.amount), running_balance=running, narration=e.narration or "",
-            actor_name=names.get(e.created_by, ""), created_at=e.created_at))
+            actor_name=names.get(e.created_by, ""), created_at=e.created_at, branch_name=branch_names.get(e.branch_id, "")))
     return BalanceHistory(customer_id=customer_id, balance=running, entries=out)
 
 

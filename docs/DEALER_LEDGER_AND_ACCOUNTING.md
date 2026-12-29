@@ -197,7 +197,7 @@ design: [proposals/DEALER_TRANSACTIONS_DESIGN.md](proposals/DEALER_TRANSACTIONS_
   `source_ref` = Transaction ID, operation `dt_post`; the allocation stores the entry id. An **edit** (reason required,
   version + 1) appends `dt_amend_rev` reversals of the open entries and `dt_amend` entries of the new version; a **cancel**
   (reason required, final) appends `dt_cancel_rev` reversals. Earlier versions' rows are kept.
-- **Transaction ID** (D-A): `DT` + FY + the dealer's 3-letter code + one shop-wide counter per FY, e.g. `DT2627AMA0001`;
+- **Transaction ID** (D-A): `DT` + FY + the dealer's 3-letter code + one counter per branch and FY, e.g. `DT2627AMA0001`;
   kept when cancelled.
 - **Safeguards** (`guards.py`, rule L, D-D): while active settlements exist, a purchase cannot be amended below what is
   settled (value or metal), cannot change dealer or Business Model, and cannot be cancelled; the dealer's opening balance

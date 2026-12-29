@@ -5,7 +5,9 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.auth.router import router as auth_router
+from app.core import screens, start_check
 from app.core.config import settings
+from app.core.database import AsyncSessionLocal
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
 from app.core.exceptions import (
@@ -21,6 +23,7 @@ from app.modules.dealers.router import router as dealers_router
 from app.modules.dealer_transactions.router import router as dealer_transactions_router
 from app.modules.employees.router import router as employees_router
 from app.modules.hsn_codes.router import router as hsn_codes_router
+from app.modules.instance import identity
 from app.modules.inventory.router import router as inventory_router
 from app.modules.geo.router import router as geo_router
 from app.modules.lookups.router import router as lookups_router
@@ -56,6 +59,9 @@ from app.modules.itc.router import router as itc_router
 from app.modules.itc.unpaid_router import router as unpaid_router
 from app.modules.gst.router import router as gst_router
 from app.modules.dashboard.router import router as dashboard_router
+from app.modules.cash_book.router import book_router as cash_book_router
+from app.modules.cash_book.router import transfer_router as cash_transfers_router
+from app.modules.transfers.router import router as stock_transfers_router
 from app.modules.analytics.router import router as analytics_router
 from app.modules.taxes.router import router as taxes_router
 from app.rbac.router import router as rbac_router
@@ -64,18 +70,24 @@ from app.rbac.router import router as rbac_router
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     """The WhatsApp send worker runs inside the API process (WHATSAPP_WORKER_ENABLED, default on). It does
-    nothing while sending is switched off; queued attempts survive a restart."""
+    nothing while sending is switched off; queued attempts survive a restart. Before that, the database must belong to
+    this instance."""
+    await identity.at_start()
+    async with AsyncSessionLocal() as session:
+        await start_check.check(session)
     if settings.whatsapp_worker_enabled:
         whatsapp_worker.start()
     yield
     await whatsapp_worker.stop()
 
 
-app = FastAPI(title=f"{settings.app_name} ERP API", version="0.1.0", lifespan=lifespan)
+# The help pages of the API are for development only.
+_help = {"docs_url": None, "redoc_url": None, "openapi_url": None} if settings.is_production else {}
+app = FastAPI(title=f"{settings.app_name} ERP API", version="0.1.0", lifespan=lifespan, **_help)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=settings.cors_origins,
+    allow_origins=[] if settings.is_production else settings.cors_origins,       # there the pages and the API have one address
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -136,5 +148,9 @@ app.include_router(gst_router, prefix=settings.api_prefix)
 app.include_router(gst_return_router, prefix=settings.api_prefix)
 app.include_router(itc_router, prefix=settings.api_prefix)
 app.include_router(unpaid_router, prefix=settings.api_prefix)
+app.include_router(stock_transfers_router, prefix=settings.api_prefix)
+app.include_router(cash_transfers_router, prefix=settings.api_prefix)
+app.include_router(cash_book_router, prefix=settings.api_prefix)
 app.include_router(dashboard_router, prefix=settings.api_prefix)
 app.include_router(analytics_router, prefix=settings.api_prefix)
+screens.mount(app, settings.screens_dir)          # last: it answers whatever is left

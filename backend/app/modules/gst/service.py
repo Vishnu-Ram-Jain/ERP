@@ -13,8 +13,8 @@ from app.audit.service import record_audit
 from app.common.dates import business_today
 from app.common.gst_states import STATES
 from app.common.locking import lock_row
-from app.core.config import settings
 from app.core.exceptions import ConflictError, NotFoundError, ValidationError
+from app.modules.branches import service as branches
 from app.modules.branches.models import Branch
 from app.modules.gst.models import REVIEW, GstRate, GstRegistration, ImportRecord
 from app.modules.gst.document_models import TURNOVER_BAND, GstOption
@@ -47,13 +47,13 @@ def values(row, *, skip=("created_at", "updated_at", "created_by", "updated_by")
     return out
 
 
-async def lock_branch(session: AsyncSession) -> None:
-    """The lock a bill takes while it is saved (lock order: ... -> branch -> dealer)."""
-    bid = (await session.execute(select(Branch.id).order_by(Branch.code != settings.default_branch_code, Branch.id)
-                                 .limit(1))).scalar_one_or_none()
-    if bid is None:
-        raise ValidationError("No branch configured")
-    await lock_row(session, Branch, bid, "code")
+async def lock_branch(session: AsyncSession, branch_id: int | None = None) -> None:
+    """The lock a bill takes while it is saved (lock order: ... -> branch -> dealer). Without a branch, those of all of them:
+    a GST setting applies to every branch, so no bill anywhere is being saved while it changes."""
+    if branch_id is None:
+        await branches.lock_all(session)
+    else:
+        await lock_row(session, Branch, branch_id, "code")
 
 
 def within(model, day: dt.date):

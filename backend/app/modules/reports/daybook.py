@@ -33,16 +33,29 @@ the rows nor the totals of a source they cannot read. Cancelled or superseded re
 nothing: a cancelled Dealer Transaction or expense, an amended version's earlier payments, a
 removed purchase payment. A sale refund is its own money-out row on the day it was paid.
 
-This is not a cash book: there is no opening cash or bank balance, so no closing balance is
-claimed (``NOTES``)."""
+* Money between branches (ERP-DEV-099): out of the branch that sent it, into the branch that counted it.
+
+Every row is of the branch where the money moved, whichever branch its bill, order or chit belongs to. The Day Book shows the
+branches the person has chosen; a document of a branch that is not theirs is named, not opened.
+
+There is no opening cash or bank balance here, so no closing balance is claimed (``NOTES``). The Cash Book
+(``cash_book/balance.py``) reads the same rows (``moves``) for the drawer of one branch."""
 import datetime as dt
+from collections.abc import Iterable
 from decimal import Decimal
 
 from sqlalchemy import String, and_, case, cast, func, literal, or_, select, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
-from app.common.list_query import SortParams, ilike, order_for
+from app.common.list_query import SortParams, ilike, name_of, order_for
 from app.common.money import money
+from app.modules.branches import service as branches
+from app.modules.branches.models import Branch
+from app.modules.cash_book.models import RECEIVED as CT_RECEIVED
+from app.modules.cash_book.models import RETURNED as CT_RETURNED
+from app.modules.cash_book.models import SENT as CT_SENT
+from app.modules.cash_book.models import CashTransfer, CashTransferEvent
 from app.modules.dealer_transactions.models import ACTIVE as DT_ACTIVE
 from app.modules.dealer_transactions.models import MONEY as DT_MONEY
 from app.modules.dealer_transactions.models import RECEIVE as DT_RECEIVE
@@ -56,6 +69,7 @@ from app.modules.orders.models import (
     ACQ_ACTIVE, K_ADVANCE, REPAIR, ProductOrder, ProductOrderAcquisition, ProductOrderAcquisitionPayment, ProductOrderEvent,
     ProductOrderPayment,
 )
+from app.modules.orders import places as order_places
 from app.modules.purchases.models import STATUS_POSTED, Purchase, PurchasePayment
 from app.modules.purchases.pricing import CASH_AND_CARRY
 from app.rbac.models import User
@@ -81,6 +95,7 @@ ORDER = "order"
 ORDER_COST = "order_cost"
 SCHEME = "scheme"
 GST = "gst"
+BETWEEN = "cash_transfer"
 # source -> (label, the permission that shows it)
 SOURCES = {
     SALE: ("Sales", "sale:read"),
@@ -91,6 +106,7 @@ SOURCES = {
     ORDER_COST: ("Order acquisitions", "sale:view_cost"),
     SCHEME: ("Savings Scheme", "scheme:read"),
     GST: ("GST paid", "gst:read"),
+    BETWEEN: ("Money between branches", "cash_transfer:read"),
 }
 
 NOTES = [
@@ -107,13 +123,13 @@ NOTES = [
     "nor purchases, and are listed once, against the Order ID.",
     "GST paid is a payment to the government (challan), not an expense. Only its interest and late fee are a cost, in Profit "
     "& Loss when the return is filed.",
-    "This is not a cash book: there is no opening cash or bank balance, so no closing cash-on-hand or bank balance "
-    "is shown. The Cash filter shows the cash movement only.",
+    "There is no opening or closing balance here: the cash in the drawer is in the Cash Book. The Cash filter shows the cash "
+    "movement only.",
 ]
 
 
-def allowed_sources(codes: set[str]) -> list[str]:
-    return [s for s, (_label, perm) in SOURCES.items() if "*" in codes or perm in codes]
+def allowed_sources(codes: set[str], sources: Iterable[str] = tuple(SOURCES)) -> list[str]:
+    return [s for s in sources if "*" in codes or SOURCES[s][1] in codes]
 
 
 def _sale_rows(p: Period):
@@ -132,7 +148,7 @@ def _sale_rows(p: Period):
         Sale.bill_no.label("doc_no"), Sale.id.label("doc_id"), Sale.party_name.label("party"),
         P.mode.label("mode"), P.reference.label("reference"), money_in.label("money_in"),
         money_out.label("money_out"), E.created_by.label("user_id"), Sale.status.label("status"),
-        P.created_at.label("created_at"), (literal("s") + cast(P.id, String)).label("key"))
+        P.created_at.label("created_at"), (literal("s") + cast(P.id, String)).label("key"), P.branch_id.label("branch_id"))
         .join(E, P.event_id == E.id).join(Sale, P.sale_id == Sale.id)
         .where(Sale.is_deleted.is_(False), P.mode != CUSTOMER_BALANCE,
                P.kind.in_((K_PAYMENT, K_REFUND, K_PAYOUT, K_PAID_BACK)),
@@ -149,7 +165,7 @@ def _dealer_rows(p: Period):
         X.reference.label("reference"), case((receive, X.amount), else_=0).label("money_in"),
         case((receive, 0), else_=X.amount).label("money_out"),
         func.coalesce(T.updated_by, T.created_by).label("user_id"), T.status.label("status"),
-        X.created_at.label("created_at"), (literal("d") + cast(X.id, String)).label("key"))
+        X.created_at.label("created_at"), (literal("d") + cast(X.id, String)).label("key"), T.branch_id.label("branch_id"))
         .join(T, and_(X.transaction_id == T.id, X.version == T.version)).join(Dealer, T.dealer_id == Dealer.id)
         .where(X.kind == DT_MONEY, T.status == DT_ACTIVE, T.is_deleted.is_(False),
                T.txn_date >= p.date_from, T.txn_date <= p.date_to))
@@ -163,7 +179,7 @@ def _purchase_rows(p: Period):
         func.coalesce(Dealer.name, "").label("party"), PP.mode.label("mode"), PP.reference.label("reference"),
         literal(0).label("money_in"), PP.amount.label("money_out"),
         func.coalesce(P.updated_by, P.created_by).label("user_id"), P.status.label("status"),
-        PP.created_at.label("created_at"), (literal("p") + cast(PP.id, String)).label("key"))
+        PP.created_at.label("created_at"), (literal("p") + cast(PP.id, String)).label("key"), PP.branch_id.label("branch_id"))
         .join(P, PP.purchase_id == P.id).outerjoin(Dealer, P.dealer_id == Dealer.id)
         .where(PP.is_deleted.is_(False), P.is_deleted.is_(False), P.status == STATUS_POSTED,
                P.business_model == CASH_AND_CARRY, P.transaction_date >= p.date_from,
@@ -177,7 +193,7 @@ def _expense_rows(p: Period):
         E.expense_no.label("doc_no"), E.id.label("doc_id"), E.paid_to.label("party"), EP.mode.label("mode"),
         EP.reference.label("reference"), literal(0).label("money_in"), EP.amount.label("money_out"),
         func.coalesce(E.updated_by, E.created_by).label("user_id"), E.status.label("status"),
-        E.updated_at.label("created_at"), (literal("e") + cast(EP.id, String)).label("key"))
+        E.updated_at.label("created_at"), (literal("e") + cast(EP.id, String)).label("key"), EP.branch_id.label("branch_id"))
         .join(E, and_(EP.expense_id == E.id, EP.version == E.version))
         .where(E.status == EXP_ACTIVE, E.expense_date >= p.date_from, E.expense_date <= p.date_to))
 
@@ -193,7 +209,7 @@ def _order_rows(p: Period):
         O.order_no.label("doc_no"), O.id.label("doc_id"), O.customer_name.label("party"), P.mode.label("mode"),
         P.reference.label("reference"), case((got, P.amount), else_=0).label("money_in"),
         case((got, 0), else_=P.amount).label("money_out"), E.created_by.label("user_id"), O.status.label("status"),
-        E.created_at.label("created_at"), (literal("o") + cast(P.id, String)).label("key"))
+        E.created_at.label("created_at"), (literal("o") + cast(P.id, String)).label("key"), P.branch_id.label("branch_id"))
         .join(E, P.event_id == E.id).join(O, P.order_id == O.id)
         .where(E.event_date >= p.date_from, E.event_date <= p.date_to, P.mode != SCHEME_MODE))
 
@@ -205,7 +221,7 @@ def _order_cost_rows(p: Period):
         O.order_no.label("doc_no"), O.id.label("doc_id"), A.paid_to.label("party"), AP.mode.label("mode"),
         AP.reference.label("reference"), literal(0).label("money_in"), AP.amount.label("money_out"),
         A.created_by.label("user_id"), A.status.label("status"), A.created_at.label("created_at"),
-        (literal("a") + cast(AP.id, String)).label("key"))
+        (literal("a") + cast(AP.id, String)).label("key"), AP.branch_id.label("branch_id"))
         .join(A, AP.acquisition_id == A.id).join(O, A.order_id == O.id)
         .where(A.status == ACQ_ACTIVE, A.acquired_on >= p.date_from, A.acquired_on <= p.date_to))
 
@@ -220,7 +236,7 @@ def _scheme_rows(p: Period):
         P.receipt_no.label("doc_no"), C.id.label("doc_id"), C.customer_name.label("party"), P.mode.label("mode"),
         P.reference.label("reference"), P.amount.label("money_in"), literal(0).label("money_out"),
         P.created_by.label("user_id"), P.status.label("status"), P.created_at.label("created_at"),
-        (literal("c") + cast(P.id, String)).label("key"))
+        (literal("c") + cast(P.id, String)).label("key"), P.branch_id.label("branch_id"))
         .join(C, P.chit_id == C.id)
         .where(P.status == SCH_ACTIVE, P.entry_kind != SCH_IMPORTED, P.posting_date >= p.date_from,
                P.posting_date <= p.date_to))
@@ -233,7 +249,7 @@ def _scheme_refund_rows(p: Period):
         D.disb_no.label("doc_no"), C.id.label("doc_id"), C.customer_name.label("party"), E.mode.label("mode"),
         E.reference.label("reference"), literal(0).label("money_in"), E.amount.label("money_out"),
         E.created_by.label("user_id"), D.status.label("status"), E.created_at.label("created_at"),
-        (literal("r") + cast(E.id, String)).label("key"))
+        (literal("r") + cast(E.id, String)).label("key"), E.branch_id.label("branch_id"))
         .join(D, E.disbursement_id == D.id).join(C, D.chit_id == C.id)
         .where(E.kind == SCH_REFUND, E.entry_date >= p.date_from, E.entry_date <= p.date_to))
 
@@ -245,33 +261,69 @@ def _gst_rows(p: Period):
         G.id.label("doc_id"), (literal("Government, GST for ") + func.substr(G.period, 6, 2) + "-" + func.substr(G.period, 1, 4)).label("party"), G.mode.label("mode"),
         G.reference.label("reference"), literal(0).label("money_in"),
         (G.cgst + G.sgst + G.igst + G.interest + G.late_fee).label("money_out"), G.created_by.label("user_id"), G.status.label("status"),
-        G.created_at.label("created_at"), (literal("g") + cast(G.id, String)).label("key"))
+        G.created_at.label("created_at"), (literal("g") + cast(G.id, String)).label("key"), G.branch_id.label("branch_id"))
         .where(G.status == GST_ACTIVE, G.paid_on >= p.date_from, G.paid_on <= p.date_to))
 
 
-_BUILDERS = {GST: _gst_rows, SCHEME: _scheme_rows, ORDER: _order_rows, ORDER_COST: _order_cost_rows, SALE: _sale_rows, DEALER_TXN: _dealer_rows, PURCHASE: _purchase_rows, EXPENSE: _expense_rows}
+def _between_rows(p: Period):
+    """Money between two branches of the shop: it leaves one and arrives in the other, so it is in both branches' figures."""
+    E, T, Other = CashTransferEvent, CashTransfer, aliased(Branch)
+    sent = E.kind == CT_SENT
+    return (select(
+        E.event_date.label("day"), literal(BETWEEN).label("source"),
+        case((sent, literal("Sent to another branch")), (E.kind == CT_RECEIVED, literal("Received from another branch")),
+             else_=literal("Came back from another branch")).label("txn_type"),
+        T.transfer_no.label("doc_no"), T.id.label("doc_id"), Other.name.label("party"), T.method.label("mode"),
+        T.reference.label("reference"), case((sent, 0), else_=E.amount).label("money_in"), case((sent, E.amount), else_=0).label("money_out"),
+        E.created_by.label("user_id"), T.status.label("status"), E.created_at.label("created_at"),
+        (literal("b") + cast(E.id, String)).label("key"), E.branch_id.label("branch_id"))
+        .join(T, E.transfer_id == T.id)
+        .join(Other, Other.id == case((E.branch_id == T.from_branch_id, T.to_branch_id), else_=T.from_branch_id))
+        .where(E.kind.in_((CT_SENT, CT_RECEIVED, CT_RETURNED)), E.event_date >= p.date_from, E.event_date <= p.date_to))
 
 
-def _union(p: Period, sources: list[str]):
+_BUILDERS = {BETWEEN: _between_rows, GST: _gst_rows, SCHEME: _scheme_rows, ORDER: _order_rows, ORDER_COST: _order_cost_rows, SALE: _sale_rows, DEALER_TXN: _dealer_rows, PURCHASE: _purchase_rows, EXPENSE: _expense_rows}
+
+
+def moves(p: Period, sources: Iterable[str]):
+    """The rows of these sources as one table."""
     parts = [_BUILDERS[s](p) for s in sources]
     if SCHEME in sources:
         parts.append(_scheme_refund_rows(p))
     return (union_all(*parts) if len(parts) > 1 else parts[0]).subquery("moves")
 
 
+async def not_opened(session: AsyncSession, documents: Iterable[tuple[str, int]]) -> set[tuple[str, int]]:
+    """Those of the documents (source, id) that belong to a branch the person does not work in."""
+    ids: dict[str, set[int]] = {}
+    for source, doc_id in documents:
+        ids.setdefault(source, set()).add(doc_id)
+    own, out = await branches.own(session), set()
+    for source, model in ((SALE, Sale), (DEALER_TXN, DealerTransaction), (PURCHASE, Purchase)):
+        if source in ids:
+            out |= {(source, i) for i in (await session.execute(select(model.id).where(
+                model.id.in_(ids[source]), model.branch_id.not_in(own)))).scalars()}
+    if orders := ids.get(ORDER, set()) | ids.get(ORDER_COST, set()):
+        for i in orders - await order_places.opened(session, orders):
+            out |= {(ORDER, i), (ORDER_COST, i)}
+    return out
+
+
 async def day_book(session: AsyncSession, p: Period, codes: set[str], *, source: str | None = None,
                    mode: str | None = None, search: str | None = None, direction: str | None = None,
                    page: int = 1, page_size: int = 50, sort: SortParams | None = None) -> DayBook:
     """Totals cover every row matching the filters (not only the page)."""
-    visible = allowed_sources(codes)
+    known = [s for s in SOURCES if s != BETWEEN or await branches.names(session)]        # only with more than one branch
+    visible = allowed_sources(codes, known)
     sources = [s for s in visible if not source or s == source]
-    hidden = [SOURCES[s][0] for s in SOURCES if s not in visible]
+    hidden = [SOURCES[s][0] for s in known if s not in visible]
     if not sources:
         return DayBook(period=p, sources=[], hidden_sources=hidden, rows=[], total=0, money_in=money(0),
                        money_out=money(0), net=money(0), count=0, by_mode=[], by_source=[], cash_only=mode == "Cash",
                        notes=NOTES)
-    u = _union(p, sources)
-    where = []
+    u = moves(p, sources)
+    here, places = await branches.seen(session), await branches.names(session)
+    where = [u.c.branch_id.in_(here)]
     if mode:
         where.append(u.c.mode == mode)
     if direction == "in":
@@ -294,14 +346,15 @@ async def day_book(session: AsyncSession, p: Period, codes: set[str], *, source:
         .order_by(*order_for(sort, {
             "day": u.c.day, "src": case({k: v[0] for k, v in SOURCES.items()}, value=u.c.source),
             "type": u.c.txn_type, "doc": u.c.doc_no, "party": u.c.party, "mode": u.c.mode, "ref": u.c.reference,
-            "in": func.nullif(u.c.money_in, 0), "out": func.nullif(u.c.money_out, 0),
+            "branch": name_of(Branch, "name", u.c.branch_id), "in": func.nullif(u.c.money_in, 0), "out": func.nullif(u.c.money_out, 0),
             "user": func.coalesce(func.nullif(User.full_name, ""), User.username), "status": u.c.status,
         }, [u.c.day, u.c.created_at], [u.c.key])).limit(page_size).offset((page - 1) * page_size))).all()
+    closed = await not_opened(session, [(r.source, r.doc_id) for r in rows]) if places else set()
     mode_map = {m: (g, pd, c) for m, g, pd, c in modes}
     order = [*MONEY_MODES, *sorted(set(mode_map) - set(MONEY_MODES))]
     return DayBook(
         period=p, sources=[{"key": k, "label": SOURCES[k][0]} for k in visible], hidden_sources=hidden,
-        rows=[DayBookRow(day=r.day, source=r.source, source_label=SOURCES[r.source][0], txn_type=r.txn_type,
+        rows=[DayBookRow(branch=places.get(r.branch_id, "") if len(here) > 1 else "", can_open=(r.source, r.doc_id) not in closed, day=r.day, source=r.source, source_label=SOURCES[r.source][0], txn_type=r.txn_type,
                          doc_no=r.doc_no or "", doc_id=r.doc_id, party=r.party or "", mode=r.mode,
                          reference=r.reference or "", money_in=money(r.money_in), money_out=money(r.money_out),
                          user=r.full_name or r.username or "", status=r.status or "", key=r.key) for r in rows],

@@ -3,6 +3,7 @@
 Every purchased unit of a line is counted exactly once:
 
     Purchased = live tagged pieces (in stock, sold, returned, ...) + active untagged returns + pending
+                + lost on the way to a branch (app/modules/transfers/balances.py)
 
 A TAGGED item is one inventory piece in stock: its CURRENT Gross / Net / Pure Wt, its Purchase
 MC (``net_mc``) and its stored Purchase Value are used (D1); nothing on the piece changes except
@@ -22,7 +23,6 @@ recorded in ``cost_discrepancy`` and reported, never hidden and never pushed ont
 
 D7: a return may not leave a weight line with pieces but no weight, or weight but no pieces.
 """
-from dataclasses import dataclass
 from decimal import Decimal
 
 from sqlalchemy import func, select
@@ -31,75 +31,41 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.common.money import money
 from app.modules.inventory import costing
 from app.modules.inventory.models import Product
-from app.modules.inventory.tagging import tagged_totals
 from app.modules.purchase_returns import queries
 from app.modules.purchase_returns.settlement import w3
 from app.modules.purchases.models import Purchase, PurchaseItem
-from app.modules.purchases.pricing import PIECE
+from app.modules.transfers.balances import LineUse, line_use, weighted as is_weight_line  # noqa: F401
 
 _ZERO = Decimal("0")
 _PAISA = Decimal("0.01")
 
 
-def is_weight_line(line: PurchaseItem) -> bool:
-    return line.transaction_type != PIECE
+BACK = {"counted": "returned", "do": "return", "doing": "returning"}
 
 
-@dataclass
-class LineUse:
-    pcs: int
-    gross: Decimal
-    tagged_qty: int
-    tagged_g: Decimal
-    returned_qty: int
-    returned_g: Decimal
-
-    @property
-    def pending_qty(self) -> int:
-        return self.pcs - self.tagged_qty - self.returned_qty
-
-    @property
-    def pending_g(self) -> Decimal:
-        return w3(self.gross - self.tagged_g - self.returned_g)
-
-
-async def line_use(session: AsyncSession, lines: list[PurchaseItem], *,
-                   exclude_return_id: int | None = None) -> dict[int, LineUse]:
-    ids = [ln.id for ln in lines]
-    tagged = await tagged_totals(session, ids)
-    returned = await queries.returned_untagged(session, ids, exclude_return_id=exclude_return_id)
-    out = {}
-    for ln in lines:
-        t_qty, t_g = tagged.get(ln.id, (0, _ZERO))
-        r_qty, r_g = returned.get(ln.id, (0, _ZERO))
-        out[ln.id] = LineUse(int(ln.pcs or 0), w3(ln.gross_wt) if is_weight_line(ln) else _ZERO,
-                             t_qty, w3(t_g) if is_weight_line(ln) else _ZERO, r_qty, w3(r_g))
-    return out
-
-
-def untagged_problem(line: PurchaseItem, use: LineUse, qty: int, gross: Decimal) -> str | None:
-    """Why ``qty`` / ``gross`` cannot be returned untagged from ``line``, or None."""
+def untagged_problem(line: PurchaseItem, use: LineUse, qty: int, gross: Decimal, words: dict[str, str] = BACK) -> str | None:
+    """Why ``qty`` / ``gross`` cannot leave ``line`` untagged, or None. ``words``: returned to the dealer, or sent to a branch."""
     if qty < 1:
-        return "Enter how many untagged pieces are returned (at least 1)."
+        return f"Enter how many untagged pieces are {words['counted']} (at least 1)."
     if qty > use.pending_qty:
-        return (f"Line {line.line_no}: only {max(use.pending_qty, 0)} untagged piece(s) are left to return; "
+        return (f"Line {line.line_no}: only {max(use.pending_qty, 0)} untagged piece(s) are left to {words['do']}; "
                 f"{qty} entered.")
     if not is_weight_line(line):
         if gross:
             return f"Line {line.line_no} is priced per piece and has no weight: enter only the quantity."
         return None
     if gross <= 0:
-        return f"Line {line.line_no}: enter the gross weight of the untagged pieces returned."
+        return f"Line {line.line_no}: enter the gross weight of the untagged pieces {words['counted']}."
     if gross > use.pending_g:
         return (f"Line {line.line_no}: only {max(use.pending_g, _ZERO):.3f} g of untagged weight is left to "
-                f"return; {gross:.3f} g entered.")
+                f"{words['do']}; {gross:.3f} g entered.")
     left_qty, left_g = use.pending_qty - qty, w3(use.pending_g - gross)
     if left_qty == 0 and left_g > 0:
-        return (f"Line {line.line_no}: returning all {qty} untagged piece(s) would leave {left_g:.3f} g with no "
-                f"piece. Return the remaining {use.pending_g:.3f} g with them, or keep at least one piece.")
+        return (f"Line {line.line_no}: {words['doing']} all {qty} untagged piece(s) would leave {left_g:.3f} g with no "
+                f"piece. {words['do'].capitalize()} the remaining {use.pending_g:.3f} g with them, or keep at least one piece.")
     if left_qty > 0 and left_g <= 0:
-        return (f"Line {line.line_no}: returning {gross:.3f} g would leave {left_qty} untagged piece(s) with no "
-                "weight. Return all of them, or less weight.")
+        return (f"Line {line.line_no}: {words['doing']} {gross:.3f} g would leave {left_qty} untagged piece(s) with no "
+                f"weight. {words['do'].capitalize()} all of them, or less weight.")
     return None
 
 

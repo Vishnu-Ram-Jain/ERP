@@ -79,7 +79,7 @@ def make_user(perms, active=True):
                                                   "role_id": ROLE_EMP, "permission_codes": perms})
     r.raise_for_status()
     tok = login(uname, "secret123")
-    return tok["access_token"], r.json()["id"], tok["refresh_token"]
+    return tok["access_token"], r.json()["id"], dict(cli.cookies)
 
 
 # ------------------------------------------------------------------ fixtures (QA-only masters)
@@ -533,7 +533,7 @@ r = call("PUT", f"/rbac/users/{NOP_ID}", NOP_T, json={"permission_codes": ["purc
 rec("R05", M, "No self-escalation", "user grants itself purchase:amend", "403", msg(r), r.status_code == 403)
 call("PUT", f"/rbac/users/{NOP_ID}", ADMIN, json={"is_active": False})
 r = call("GET", "/auth/me", NOP_T)
-rr = cli.post("/auth/refresh", json={"refresh_token": NOP_RT})
+rr = httpx.post(f"{BASE}/auth/refresh", cookies=NOP_RT, timeout=60)
 rec("R06", M, "Deactivated user loses access", "old access token + refresh after deactivation", "401, 401",
     [r.status_code, rr.status_code], r.status_code == 401 and rr.status_code == 401)
 SAL_T, _, _ = make_user(["employee:read"])

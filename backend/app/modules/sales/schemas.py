@@ -295,6 +295,7 @@ class PaymentOut(BaseModel):
     mode: str
     amount: Decimal
     reference: str
+    branch_name: str = ""          # where the money was taken or given; with several branches
 
 
 class EventOut(BaseModel):
@@ -321,6 +322,8 @@ class DealerSettlementOut(BaseModel):
 
 class SaleDetail(BaseModel):
     id: int
+    branch_id: int
+    branch_name: str = ""          # with several branches
     bill_no: str
     bill_date: dt.date
     party_type: str
@@ -575,6 +578,16 @@ class BalanceOut(BaseModel):
     available_credit: Decimal
 
 
+class OpenBill(BaseModel):
+    """A customer's bill with an amount outstanding, of any branch: what a branch needs to collect it (ERP-DEV-099)."""
+    sale_id: int
+    bill_no: str
+    bill_date: dt.date
+    branch_name: str               # "" with one branch
+    amount_due: Decimal
+    can_open: bool                 # the person has the bill's branch
+
+
 class BalanceEntry(BaseModel):
     id: int
     date: dt.date
@@ -588,6 +601,7 @@ class BalanceEntry(BaseModel):
     narration: str
     actor_name: str
     created_at: dt.datetime
+    branch_name: str = ""          # with several branches
 
 
 class BalanceHistory(BaseModel):
@@ -824,6 +838,27 @@ class CollectIn(_In):
     payments: list[PaymentIn] = Field(min_length=1, max_length=10)
     deliver_product_ids: list[int] = Field(default_factory=list, max_length=MAX_LINES)
     remark: str = Field(default="", max_length=255)
+
+
+class CollectionReceipt(BaseModel):
+    """Money collected on a bill, as recorded with the payment. The answer to a branch that may not open the bill, and the printed
+    receipt of money another branch took."""
+    sale_id: int
+    event_no: int
+    receipt_no: str
+    date: dt.date
+    seller: InvoiceSeller          # the branch that took the money
+    bill_no: str
+    bill_date: dt.date
+    bill_branch: str               # "" with one branch
+    elsewhere: bool                # taken at another branch than the bill's
+    customer_name: str
+    customer_mobile: str
+    payments: list[PaymentIn]
+    received: Decimal
+    due_before: Decimal
+    due_after: Decimal
+    cancelled: bool                # the bill, since then
 
 
 class SoldItemRow(BaseModel):

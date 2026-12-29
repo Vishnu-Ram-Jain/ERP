@@ -22,32 +22,39 @@ export const ORDER_STATUS: Record<OrderStatus, { label: string; color: string }>
   cancelled: { label: "Cancelled", color: "red" },
 };
 
-/** An Order ID as typed (O2627-00001): tells it apart from a Purchase ID on the Tagging screen. */
-export const isOrderNo = (v: string | null | undefined) => /^O\d{4}-\d{5,}$/i.test((v ?? "").trim());
+/** An Order ID as typed (O2627-00001; BO2627-02-00001 = instance B, branch 02): tells it apart from a Purchase ID on the
+ *  Tagging screen. */
+export const isOrderNo = (v: string | null | undefined) => /^[BCD]?O\d{4}-(\d{2}-)?\d{5,}$/i.test((v ?? "").trim());
 /** The start of an Order ID, enough to search orders. */
-export const looksLikeOrderNo = (v: string) => /^O\d{0,4}(-\d*)?$/i.test(v.trim());
+export const looksLikeOrderNo = (v: string) => /^[BCD]?O\d{0,4}(-\d*){0,2}$/i.test(v.trim());
 /** An Old Silver Receipt ID (OS2627-0001). */
-export const isOldSilverReceiptNo = (v: string | null | undefined) => /^OS\d{4}-\d+$/i.test((v ?? "").trim());
+export const isOldSilverReceiptNo = (v: string | null | undefined) => /^[BCD]?OS\d{4}-(\d{2}-)?\d+$/i.test((v ?? "").trim());
 
 export type WorkflowKey = "start" | "tag" | "deliver" | "bill" | "view";
 export interface WorkflowAction { key: WorkflowKey; label: string; /** Why it cannot be done now ("" = it can). */ blocked: string }
 
 /** The one next step of an order. It only opens a screen: the status changes when the server saves. */
-export function workflowAction(o: { status: OrderStatus; tagged: number; sale_id: number | null; order_type?: OrderType },
-  can: (code: string) => boolean): WorkflowAction {
-  const need = (codes: string[]) => {
+/** The name of the order's branch when it is not the one the person works in, else "". */
+export const bookedElsewhere = (o: { branch_id: number; branch_name: string }, here: number | undefined) =>
+  (here !== undefined && o.branch_id !== here ? o.branch_name || "another branch" : "");
+
+/** ``bookedAt``: the name of the order's branch when the person works in another one; there it is only paid and delivered. */
+export function workflowAction(o: { status: OrderStatus; tagged: number; sale_id: number | null; order_type?: OrderType; bill_no?: string },
+  can: (code: string) => boolean, bookedAt = ""): WorkflowAction {
+  const need = (codes: string[], changes = false) => {
+    if (changes && bookedAt) return `This is done at ${bookedAt}, where the order was booked.`;
     const missing = codes.filter((c) => !can(c));
     return missing.length ? `You need the permission ${missing.join(" and ")}.` : "";
   };
   switch (o.status) {
-    case "ordered": return { key: "start", label: "Start Processing", blocked: need(["order:update"]) };
+    case "ordered": return { key: "start", label: "Start Processing", blocked: need(["order:update"], true) };
     // A Repair is never tagged: In Progress opens the repair bill (Add Sale in Repair mode).
     case "in_progress": return o.order_type === "repair" ? { key: "deliver", label: "Bill Repair", blocked: need(["sale:create"]) } : {
       key: "tag", label: o.tagged > 0 ? "Continue Tagging" : "Tag Product",
-      blocked: need(["order:update", "inventory:create"]),
+      blocked: need(["order:update", "inventory:create"], true),
     };
     case "ready": return { key: "deliver", label: "Deliver Order", blocked: need(["sale:create"]) };
-    case "delivered": return { key: "bill", label: "View Sales Bill", blocked: o.sale_id ? need(["sale:read"]) : "No bill." };
+    case "delivered": return { key: "bill", label: "View Sales Bill", blocked: o.sale_id ? need(["sale:read"]) : o.bill_no ? `Bill ${o.bill_no} belongs to another branch.` : "No bill." };
     default: return { key: "view", label: "View Order", blocked: "" };
   }
 }

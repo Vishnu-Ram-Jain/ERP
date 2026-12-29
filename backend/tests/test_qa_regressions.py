@@ -335,8 +335,9 @@ async def _staff_login(client, h, perms, name="UAT Staff"):
         "employee_id": emp.json()["id"], "permission_codes": perms})
     assert u.status_code == 201, u.text
     tok = (await client.post("/api/auth/login", data={"username": f"u{run}", "password": "secret123"})).json()
+    refresh = dict(client.cookies)                              # the long token is only in the cookie of that login
     return dict(user_id=u.json()["id"], emp_id=emp.json()["id"], username=f"u{run}", roles=roles,
-                access=tok["access_token"], refresh=tok["refresh_token"])
+                access=tok["access_token"], refresh=refresh)
 
 
 async def test_user_manager_cannot_escalate_to_admin(client, admin_token):
@@ -376,7 +377,8 @@ async def test_deactivating_employee_blocks_their_login(client, admin_token):
     assert (await client.get("/api/customers", headers=_h(s["access"]))).status_code == 200
     await client.patch(f"/api/employees/{s['emp_id']}/active", headers=h, json={"is_active": False})
     assert (await client.get("/api/customers", headers=_h(s["access"]))).status_code == 401
-    assert (await client.post("/api/auth/refresh", json={"refresh_token": s["refresh"]})).status_code == 401
+    client.cookies.update(s["refresh"])
+    assert (await client.post("/api/auth/refresh")).status_code == 401
     r = await client.post("/api/auth/login", data={"username": s["username"], "password": "secret123"})
     assert r.status_code == 403
     await client.patch(f"/api/employees/{s['emp_id']}/active", headers=h, json={"is_active": True})

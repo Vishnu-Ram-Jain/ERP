@@ -1,7 +1,7 @@
 /** Report periods (owner 2026-12-18): presets and the backend's period check, mirrored. */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { PRESETS, barPct, periodError, presetOf, seriesMax } from "../src/features/reports/reportRules.ts";
+import { PRESETS, barPct, excelHeading, periodError, presetOf, reportTitle, seriesMax } from "../src/features/reports/reportRules.ts";
 
 test("presets", () => {
   assert.deepEqual(PRESETS.thisMonth("2026-12-18"), { date_from: "2026-12-01", date_to: "2026-12-18" });
@@ -38,4 +38,13 @@ test("chart bars", () => {
   assert.equal(barPct("5", 0), 0);                                    // no division by zero
   assert.equal(barPct("abc", 10), 0);
   assert.equal(seriesMax([]), 0);
+});
+
+test("the title and the Excel file say whose figures they are, only when there are several branches", () => {
+  assert.equal(reportTitle("Day Book", ""), "Day Book");
+  assert.equal(reportTitle("Day Book", undefined), "Day Book");
+  assert.equal(reportTitle("Day Book", "All branches"), "Day Book · All branches");
+  assert.equal(excelHeading("Day Book", "Period 01-12-2026 to 28-12-2026", ""), undefined);
+  assert.deepEqual(excelHeading("Day Book", "Period 01-12-2026 to 28-12-2026", "Second"), ["Day Book · Second, Period 01-12-2026 to 28-12-2026"]);
+  assert.deepEqual(excelHeading("Stock Report", "", "Second", ["As of today"]), ["Stock Report · Second", "As of today"]);
 });

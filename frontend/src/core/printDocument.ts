@@ -10,6 +10,8 @@ import { escapeHtml } from "./html.ts";
 const SHOP_FALLBACK = "Mayuri 360";
 
 export interface ShopHeader {
+  /** With several branches: whose figures a report shows. */
+  scope?: string;
   name: string;
   address: string;
   gstin: string;

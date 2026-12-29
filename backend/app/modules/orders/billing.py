@@ -22,13 +22,15 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.money import money
-from app.core.exceptions import ConflictError
+from app.core.exceptions import ConflictError, NotFoundError
 from app.modules.customers import ledger as cledger
+from app.modules.orders import places
 from app.modules.orders import reservations as res
 from app.modules.orders.models import (
     CONSUMED, DELIVERED, IN_PROGRESS, K_ADVANCE, K_REFUND, READY, REPAIR, ProductOrder, ProductOrderEvent, ProductOrderPayment,
     ProductOrderPiece,
 )
+from app.modules.transfers import guards as transfer_guards
 
 _ZERO = Decimal("0")
 SOURCE = "order"           # customer ledger source_type of an advance kept as credit
@@ -81,8 +83,11 @@ async def prepare(session: AsyncSession, body, party_type: str, party_id: int, d
         if body.repair_charge is not None:
             errors["repair_charge"] = "An Amount Charged is entered only on the bill of a Repair order."
         return None
-    order = await res.load(session, body.order_id)
+    order = await places.known(session, await res.load(session, body.order_id))
+    if order is None:
+        raise NotFoundError("Order not found")
     if order.order_type == REPAIR:
+        await transfer_guards.repair_item(session, order, "delivered")
         return await _prepare_repair(session, order, body, party_type, party_id, day, errors)
     if body.repair_charge is not None:
         errors["repair_charge"] = f"{order.order_no} is not a Repair order: its pieces carry the prices."
@@ -188,6 +193,7 @@ async def complete(session: AsyncSession, d: Delivery, sale, actor: int) -> None
     o = d.order
     o.status = DELIVERED
     o.delivered_at = dt.datetime.now(dt.timezone.utc)
+    o.delivery_branch_id = sale.branch_id
     o.advance_applied = d.applied
     if d.settlement == REFUND:
         o.advance_refunded = money(Decimal(o.advance_refunded) + d.excess)

@@ -60,6 +60,7 @@ CANCELLED = "cancelled"
 class OldSilverBatch(PKMixin, TimestampMixin, AuditMixin, Base):
     __tablename__ = "old_silver_batches"
     __table_args__ = (
+        Index("ix_old_silver_batches_branch_id_batch_date", "branch_id", "batch_date"),
         CheckConstraint("kind IN ('melting', 'receipt')", name="kind_valid"),
         CheckConstraint("(kind = 'melting' AND status IN ('pending', 'processed', 'cancelled')) OR "
                         "(kind = 'receipt' AND status IN ('open', 'completed', 'cancelled'))",

@@ -115,7 +115,7 @@ async def correct(session: AsyncSession, sale_id: int, body: InvoiceCorrection, 
         return done, True
     sale = await service.load(session, sale_id)
     await lock_row(session, Sale, sale.id)
-    await gst.lock_branch(session)
+    await gst.lock_branch(session, sale.branch_id)
     await lock_row(session, Customer if sale.party_type == CUSTOMER else Dealer, sale.customer_id or sale.dealer_id,
                    "updated_at")
     if (done := await _replay(session, key, req_hash, actor.id)) is not None:

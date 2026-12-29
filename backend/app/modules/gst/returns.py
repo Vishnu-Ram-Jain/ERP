@@ -273,6 +273,11 @@ def hsn(m: Month) -> list[HsnRow]:
                     lambda r: (not r["business"], r["hsn_code"], r["unit_code"], r["rate"]))
 
 
+def series_of(doc_no: str) -> str:
+    """A number without its counter: the series of one branch and year, e.g. CN2627 or CN2627-02."""
+    return doc_no.rsplit("-", 1)[0]
+
+
 def number_of(doc_no: str) -> int:
     tail = doc_no.rsplit("-", 1)[-1]
     return int(tail) if tail.isdigit() else 0
@@ -285,8 +290,8 @@ def series(m: Month) -> list[SeriesRow]:
         for d in m.documents:
             if d.doc_type == t and d.status != SUPERSEDED:
                 last[d.fy, d.doc_no] = d.status
-        for fy in sorted({k[0] for k in last}):
-            nos = sorted((n for f, n in last if f == fy), key=number_of)
+        for fy, one in sorted({(fy, series_of(no)) for fy, no in last}):
+            nos = sorted((n for f, n in last if (f, series_of(n)) == (fy, one)), key=number_of)
             gone = sum(last[fy, n] == DOC_CANCELLED for n in nos)
             out.append(SeriesRow(doc_type=t, nature=nature, first_no=nos[0], last_no=nos[-1], total=len(nos), cancelled=gone,
                                  net=len(nos) - gone))

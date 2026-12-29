@@ -29,7 +29,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.common.models import AuditMixin, PKMixin, TimestampMixin
+from app.common.models import AuditMixin, OfBranchMixin, PKMixin, TimestampMixin
 from app.common.types import UTCDateTime
 from app.core.database import Base
 from app.modules.gst.triggers import changed, protect
@@ -111,7 +111,7 @@ class GstPeriod(PKMixin, TimestampMixin, AuditMixin, Base):
 
 
 class GstDocumentSeries(PKMixin, TimestampMixin, Base):
-    """The last number of each yearly series except the invoices', which use the bill numbers."""
+    """Not used any more: ``number_series`` continues it (migration c1a7e4f9b2d6). Kept so that going back is possible."""
 
     __tablename__ = "gst_document_series"
     __table_args__ = (
@@ -125,11 +125,12 @@ class GstDocumentSeries(PKMixin, TimestampMixin, Base):
     last_no: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
 
 
-class GstDocument(PKMixin, Base):
+class GstDocument(PKMixin, OfBranchMixin, Base):
     """One revision of one issued document, with a complete copy of what was printed."""
 
     __tablename__ = "gst_documents"
     __table_args__ = (
+        Index("ix_gst_documents_branch_id_document_date", "branch_id", "document_date"),
         CheckConstraint(_in("doc_type", DOC_TYPES), name="doc_type_valid"),
         CheckConstraint(_in("status", (ISSUED, SUPERSEDED, DOC_CANCELLED)), name="status_valid"),
         CheckConstraint("revision_no >= 1 AND source_version >= 1", name="versions_positive"),

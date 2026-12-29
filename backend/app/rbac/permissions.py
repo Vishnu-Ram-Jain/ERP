@@ -12,6 +12,10 @@ PERMISSION_CATALOG: list[tuple[str, str, str]] = [
     ("metal_rate:manage", "metal_rates", "Set / edit daily silver rates"),
     # Branches
     ("branch:read", "branches", "View branches"),
+    ("branch:manage", "branches", "Add, edit, pause and close branches, and assign employees to them"),
+    ("branch:all", "branches", "Work and see in every branch"),
+    ("report:all_branches", "branches", "See all branches together in the dashboard and reports"),
+    ("stock:other_branches", "branches", "Search the stock of other branches (without cost)"),
     # Employees / HR
     ("employee:read", "employees", "View employees"),
     ("employee:create", "employees", "Add employees"),
@@ -37,6 +41,23 @@ PERMISSION_CATALOG: list[tuple[str, str, str]] = [
     ("inventory:create", "products", "Add inventory / products"),
     ("inventory:update", "products", "Edit inventory / products"),
     ("inventory:delete", "products", "Delete inventory / products"),
+    ("stock:other_branches", "products", "Look up what other branches have in stock (without cost)"),
+    # Stock Transfer between branches
+    ("stock_transfer:read", "stock_transfers", "View stock transfers and print their challans"),
+    ("stock_transfer:request", "stock_transfers", "Ask another branch for goods"),
+    ("stock_transfer:dispatch", "stock_transfers", "Prepare and send goods to another branch"),
+    ("stock_transfer:receive", "stock_transfers", "Receive goods from another branch"),
+    ("stock_transfer:call_back", "stock_transfers", "Call sent goods back and confirm their return"),
+    ("stock_transfer:settle", "stock_transfers", "Settle differences: accept, write off as lost, take back, settle a customer's item"),
+    # Cash Book of a branch, and cash between branches
+    ("cash_book:read", "cash_book", "View the Cash Book"),
+    ("cash_book:count", "cash_book", "Count the drawer; enter bank deposits, withdrawals and the owner's money"),
+    ("cash_book:settle", "cash_book", "Enter or correct the opening cash and accept a counted difference"),
+    ("cash_transfer:read", "cash_transfers", "View money sent between branches"),
+    ("cash_transfer:send", "cash_transfers", "Send money to another branch"),
+    ("cash_transfer:receive", "cash_transfers", "Confirm money received from another branch"),
+    ("cash_transfer:call_back", "cash_transfers", "Call sent money back and confirm its return"),
+    ("cash_transfer:settle", "cash_transfers", "Close money that was never found, or take that back"),
     # Dealer — purchases
     ("purchase:read", "dealers", "View dealer purchases"),
     ("purchase:create", "dealers", "Add dealer purchases (as draft)"),

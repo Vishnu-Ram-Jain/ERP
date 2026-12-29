@@ -1,11 +1,12 @@
 import { Alert, Button, Input, Select, Space, Tag } from "antd";
 import { DeleteOutlined, PlusOutlined } from "@ant-design/icons";
 import { useNavigate } from "react-router-dom";
+import { useHere } from "@/components/BranchSelect";
 import { useAuth } from "@/core/auth";
 import { formatPaise, MONEY_MODES, paise, type PaymentRow } from "@/features/sales/saleRules";
 import { fmtMoney } from "@/features/sales/SalesListPage";
 import type { OrderRow } from "./api";
-import { ORDER_STATUS, ORDER_TYPE, rowsTotal, workflowAction, type OrderStatus, type OrderType } from "./orderRules";
+import { ORDER_STATUS, ORDER_TYPE, rowsTotal, bookedElsewhere, workflowAction, type OrderStatus, type OrderType } from "./orderRules";
 
 /** New or Repair (owner 2026-12-22), shown wherever orders are listed. */
 export function OrderTypeTag({ type }: { type?: OrderType }) {
@@ -62,8 +63,9 @@ export const tagUrl = (orderNo: string) => `/products/products/inventory/add?ord
 export function useOrderWorkflow() {
   const navigate = useNavigate();
   const { can } = useAuth();
-  return (o: Pick<OrderRow, "id" | "order_no" | "status" | "tagged" | "sale_id"> & { order_type?: OrderType }) => {
-    const a = workflowAction(o, can);
+  const here = useHere();
+  return (o: Pick<OrderRow, "id" | "order_no" | "status" | "tagged" | "sale_id" | "bill_no" | "branch_id" | "branch_name"> & { order_type?: OrderType }) => {
+    const a = workflowAction(o, can, bookedElsewhere(o, here));
     const to = { start: `/products/orders/${o.id}?start=1`, tag: tagUrl(o.order_no), deliver: `/sales/add?order=${o.id}`,
       bill: `/sales/${o.sale_id}`, view: `/products/orders/${o.id}` }[a.key];
     return { ...a, run: () => navigate(to) };

@@ -80,23 +80,24 @@ async def test_counter_migration_seed_and_guarded_downgrade():
         con.rollback()
         con.close()
 
-        # The first numbers on a migrated database; the typed 10000016 is skipped, not reused.
-        assert await _allocate(db, 3) == ["10000008", "10000024", "10000032"]
-        con = sqlite3.connect(db)
-        assert con.execute("SELECT next_value FROM tag_number_counter").fetchall() == [(1000004,)]
-        con.close()
-
-        # The seed on an already-migrated database adds no second row and never resets the counter. It
-        # belongs to the current schema, so it runs on a copy at the head.
+        # The first numbers on a migrated database; the typed 10000016 is skipped, not reused. The allocation and the seed
+        # belong to the current schema, so they run on a copy at the head. The seed adds no second row and never resets
+        # the counter.
         head = Path(tmp) / "head.db"
         shutil.copyfile(db, head)
         _alembic(head, "upgrade", "head")
+        assert await _allocate(head, 3) == ["10000008", "10000024", "10000032"]
         _seed(head)
         _seed(head)
         con = sqlite3.connect(head)
-        assert con.execute("SELECT id, next_value FROM tag_number_counter").fetchall() == [(1, 1000004)]
+        assert con.execute("SELECT id, next_value, first_value, last_value FROM tag_number_counter").fetchall() == [
+            (1, 1000004, 1000000, 1999999)]
         con.close()
 
+        con = sqlite3.connect(db)
+        con.execute("UPDATE tag_number_counter SET next_value = 1000004")      # the same three numbers, in the version of then
+        con.commit()
+        con.close()
         refused = alembic_run(db, "downgrade", BEFORE)
         assert refused.returncode != 0 and "Downgrade refused" in refused.stderr
         con = sqlite3.connect(db)

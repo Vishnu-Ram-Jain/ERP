@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   repairTotals, startingPrices,
-  dueText, isOldSilverReceiptNo, isOrderNo, looksLikeOrderNo, moneyRowProblems, orderTotals, splitAdvance, toOrderTagBody, workflowAction
+  bookedElsewhere, dueText, isOldSilverReceiptNo, isOrderNo, looksLikeOrderNo, moneyRowProblems, orderTotals, splitAdvance, toOrderTagBody, workflowAction
 } from "../src/features/orders/orderRules.ts";
 
 const INTRA = { cgst: "1.5", sgst: "1.5", igst: "0" };
@@ -48,6 +48,8 @@ test("the advance settles the bill first and only the rest is left over", () => 
 test("source IDs are told apart", () => {
   assert.ok(isOrderNo(" o2627-00001 "));
   assert.ok(!isOrderNo("OS2627-0001") && !isOrderNo("Y2627AMA0001"));
+  assert.ok(isOrderNo("BO2627-00001") && isOrderNo("O2627-02-00001") && isOrderNo("BO2627-02-00001") && !isOrderNo("XO2627-00001"));
+  assert.ok(isOldSilverReceiptNo("BOS2627-02-0001") && looksLikeOrderNo("BO2627-02-0") && !looksLikeOrderNo("BY2627"));
   assert.ok(isOldSilverReceiptNo("OS2627-0001") && !isOldSilverReceiptNo("O2627-00001"));
   assert.ok(looksLikeOrderNo("O26") && looksLikeOrderNo("O2627-0") && !looksLikeOrderNo("OS2") && !looksLikeOrderNo("Y2627"));
 });
@@ -59,6 +61,15 @@ test("the next step follows the status, and says why it is not allowed", () => {
     ["Start Processing", "Tag Product", "Continue Tagging", "Deliver Order", "View Sales Bill", "View Order"]);
   assert.match(workflowAction(o("ready", 2), (c) => c !== "sale:create").blocked, /sale:create/);
   assert.match(workflowAction(o("in_progress"), (c) => c === "order:update").blocked, /inventory:create/);
+  // Working in another branch than the one that booked the order: it is delivered there, not changed.
+  assert.match(workflowAction(o("ordered"), all, "Main").blocked, /done at Main/);
+  assert.match(workflowAction(o("in_progress"), all, "Main").blocked, /done at Main/);
+  assert.equal(workflowAction(o("ready", 2), all, "Main").blocked, "");
+  assert.equal(workflowAction({ ...o("in_progress"), order_type: "repair" }, all, "Main").blocked, "");
+  assert.match(workflowAction({ ...o("delivered", 2), bill_no: "S1" }, all).blocked, /S1 belongs to another branch/);
+  assert.equal(bookedElsewhere({ branch_id: 1, branch_name: "Main" }, 2), "Main");
+  assert.equal(bookedElsewhere({ branch_id: 1, branch_name: "" }, 1), "");
+  assert.equal(bookedElsewhere({ branch_id: 1, branch_name: "" }, undefined), "");
 });
 
 test("money rows", () => {

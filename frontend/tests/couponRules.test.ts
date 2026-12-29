@@ -42,6 +42,7 @@ test("the body sent has no weight or type, and an empty minimum bill is null", (
 
 test("codes look like SLV-7K4M-Q9XT", () => {
   assert.equal(exampleCode(FORMAT), "SLV-7K4M-Q9XT");
+  assert.equal(exampleCode(FORMAT, "B"), "BSLV-7K4M-Q9XT");                 // another instance than Main
   assert.equal(combinations(FORMAT), 852_891_037_441);
   assert.equal(buildCode({ ...FORMAT, prefix: "", separator: "" }, "7K4MQ9XT"), "7K4MQ9XT");
   assert.equal(buildCode({ ...FORMAT, group_size: 3 }, "7K4MQ9XT"), "SLV-7K4-MQ9-XT");

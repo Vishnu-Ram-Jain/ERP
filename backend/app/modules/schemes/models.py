@@ -30,7 +30,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.types import JSON
 
-from app.common.models import AuditMixin, PKMixin, TimestampMixin
+from app.common.models import AuditMixin, OfBranchMixin, PKMixin, TimestampMixin
 from app.common.types import UTCDateTime
 from app.core.database import Base
 
@@ -165,6 +165,7 @@ class SchemeTypeAdjustment(_Charges, PKMixin, Base):
 class SchemeChit(PKMixin, TimestampMixin, AuditMixin, Base):
     __tablename__ = "scheme_chits"
     __table_args__ = (
+        Index("ix_scheme_chits_branch_id_enrol_date", "branch_id", "enrol_date"),
         UniqueConstraint("group_code", "serial", name="uq_scheme_chits_group_serial"),
         CheckConstraint("serial >= 1 AND serial <= 9999", name="serial_valid"),
         CheckConstraint("status IN ('active', 'closed', 'cancelled')", name="status_valid"),
@@ -225,9 +226,10 @@ class SchemeChitAdjustment(_Charges, PKMixin, Base):
     purity_value: Mapped[Decimal] = mapped_column(Numeric(6, 3), nullable=False)
 
 
-class SchemeEvent(PKMixin, Base):
+class SchemeEvent(PKMixin, OfBranchMixin, Base):
     __tablename__ = "scheme_events"
-    __table_args__ = (UniqueConstraint("chit_id", "event_no", name="uq_scheme_events_chit_event_no"),)
+    __table_args__ = (Index("ix_scheme_events_branch_id_event_date", "branch_id", "event_date"),
+                      UniqueConstraint("chit_id", "event_no", name="uq_scheme_events_chit_event_no"))
 
     chit_id: Mapped[int] = mapped_column(ForeignKey("scheme_chits.id"), nullable=False, index=True)
     event_no: Mapped[int] = mapped_column(Integer, nullable=False)
@@ -257,7 +259,7 @@ class _PaymentFigures:
     remarks: Mapped[str] = mapped_column(Text, default="", server_default="")
 
 
-class SchemePayment(_PaymentFigures, PKMixin, Base):
+class SchemePayment(_PaymentFigures, PKMixin, OfBranchMixin, Base):
     __tablename__ = "scheme_payments"
     __table_args__ = (
         CheckConstraint("entry_kind IN ('current', 'late', 'imported')", name="entry_kind_valid"),
@@ -296,9 +298,10 @@ class SchemePaymentVersion(_PaymentFigures, PKMixin, Base):
     created_at: Mapped[dt.datetime] = mapped_column(UTCDateTime(), server_default=func.now(), nullable=False)
 
 
-class SchemeGiftIssue(PKMixin, Base):
+class SchemeGiftIssue(PKMixin, OfBranchMixin, Base):
     __tablename__ = "scheme_gift_issues"
     __table_args__ = (
+        Index("ix_scheme_gift_issues_branch_id_issue_date", "branch_id", "issue_date"),
         CheckConstraint("quantity >= 1", name="quantity_positive"),
         CheckConstraint("status IN ('issued', 'cancelled')", name="status_valid"),
         CheckConstraint("(chit_id IS NULL) <> (sale_id IS NULL)", name="one_source"),
@@ -386,7 +389,7 @@ class SchemeDisbursement(PKMixin, TimestampMixin, AuditMixin, Base):
     cancelled_by: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
 
-class SchemeDisbursementEntry(PKMixin, Base):
+class SchemeDisbursementEntry(PKMixin, OfBranchMixin, Base):
     """One movement of a disbursement. Out (refund, use): positive parts. Back (reversal): the parts of
     the entry it reverses, returned exactly. ``amount`` is the ₹ value given (or paid out)."""
     __tablename__ = "scheme_disbursement_entries"

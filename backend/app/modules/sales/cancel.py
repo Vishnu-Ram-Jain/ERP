@@ -52,6 +52,7 @@ from app.modules.orders.models import ProductOrder
 from app.modules.sales import own_product, service
 from app.modules.schemes import redemption as scheme
 from app.modules.schemes.models import SCHEME_MODE, SRC_ORDER, SRC_SALE
+from app.modules.transfers import guards as transfer_guards
 from app.modules.sales.models import (
     CANCELLED,
     CUSTOMER,
@@ -157,7 +158,8 @@ async def _blockers(session: AsyncSession, sale: Sale, entries: list, *, credit_
         return [f"Bill {sale.bill_no} is already cancelled."]
     if (why := await tax_docs.import_blocker(session, sale.id)) is not None:
         out.append(why)
-    if any(x.status != OS_RECEIVED for x in sale.old_silver if not x.own_product):
+    out.extend(await transfer_guards.taken_silver(session, sale))
+    if any(x.status not in (OS_RECEIVED, *transfer_guards.AWAY) for x in sale.old_silver if not x.own_product):
         out.append("Some old silver from this bill has already been processed; it can no longer be returned.")
     # ERP-DEV-075: a shop piece taken back on this bill must still be in stock to reverse it;
     # a piece sold on this bill and since taken back in an exchange keeps this sale standing.

@@ -35,6 +35,7 @@ from app.modules.gst.document_models import (
 )
 from app.modules.gst.models import GstRate, ImportRecord
 from app.modules.gst.reference import REPAIR_CODE
+from app.modules.instance import numbers
 from app.modules.sales.models import CANCELLED, CUSTOMER, K_PAYOUT, Sale, SaleEvent, SaleItem, SalePayment
 
 _ZERO = Decimal("0")
@@ -360,7 +361,7 @@ def _place(sale: Sale, party: docs.PartyDetails, shop: str) -> str | None:
 def _draft(sale: Sale, event: SaleEvent, party: docs.PartyDetails, shop: str, doc_type: str, day: dt.date, lines,
            **kw) -> docs.Draft:
     return docs.Draft(
-        doc_type=doc_type, day=day, transaction_date=sale.bill_date, party=party, lines=lines,
+        doc_type=doc_type, day=day, transaction_date=sale.bill_date, party=party, branch_id=sale.branch_id, lines=lines,
         tax_rate=sum(_rates(sale).values(), _ZERO), supply=sale.supply, place=_place(sale, party, shop), rule=sale.supply_rule,
         supply_reason=sale.supply_reason, delivery_mode=sale.delivery_mode or supply.COLLECTED,
         delivery_address=sale.delivery_address, delivery_state=sale.delivery_state_code, supply_date=sale.supply_date,
@@ -441,12 +442,12 @@ async def on_changed(session: AsyncSession, b: Before | None, sale: Sale, event:
                                         revision=old.revision_no + 1, round_off=r.invoice_round, related=related,
                                         whole=not any(not i.current for i in b.issued), reason_code=code, reason=reason))
     elif r.invoice is not None:
-        from app.modules.sales import service as sales
         first = None if None in b.dates else min(b.dates)
         related = ([replace(o, relation=REPLACES) for o in _originals(b, r.credits)] if correct
                    else [replace(b.originals[first], relation=ADDED_TO)])
         out.append(await _issue_invoice(session, sale, event, r.invoice, b.today, actor, shop=b.shop,
-                                        number=await sales.next_bill_no(session, b.today), round_off=r.invoice_round,
+                                        number=await numbers.issue(session, numbers.SALE, b.today, sale.branch_id),
+                                        round_off=r.invoice_round,
                                         whole=False, related=related, reason_code=R_CORRECT if correct else R_ADDED,
                                         reason=reason))
     await _voucher(session, sale, event, b.voucher, b.today, actor, reason=reason)
@@ -512,7 +513,8 @@ async def _voucher(session: AsyncSession, sale: Sale, event: SaleEvent, old: Gst
     if old is not None:
         await docs.supersede(session, old, actor)
     d = docs.Draft(doc_type=PV, day=old.document_date if old is not None else day, transaction_date=sale.bill_date,
-                   party=await party_of(session, sale), lines=lines, sale_id=sale.id, sale_event_id=event.id, source_version=event.event_no, source_ref=sale.bill_no,
+                   party=await party_of(session, sale), branch_id=sale.branch_id, lines=lines, sale_id=sale.id,
+                   sale_event_id=event.id, source_version=event.event_no, source_ref=sale.bill_no,
                    number=old.doc_no if old is not None else None,
                    revision=old.revision_no + 1 if old is not None else 1, reason=reason, extra=extra)
     return await docs.issue(session, d, actor)

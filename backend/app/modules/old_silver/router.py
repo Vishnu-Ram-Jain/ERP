@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.auth.deps import require_permission
 from app.common.list_query import MAX_PAGE_SIZE, SortParams, order_for, user_name_of
 from app.core.database import get_session
+from app.modules.branches import service as branches
 from app.modules.metal_stock import service as metal
 from app.modules.old_silver import service
 from app.modules.old_silver.models import MELTING, RECEIPT
@@ -30,7 +31,6 @@ from app.modules.old_silver.schemas import (
     PagedMovements,
     ProcessStatus,
 )
-from app.modules.sales.service import branch_id
 from app.rbac.models import User
 
 router = APIRouter(prefix="/old-silver", tags=["old-silver"])
@@ -86,7 +86,7 @@ async def batch(batch_id: int, session: AsyncSession = Depends(get_session), use
 
 async def _create(kind: str, body: BatchCreate, response: Response, session: AsyncSession, user: User,
                   key: str | None) -> BatchDetail:
-    batch_id, replayed = await service.create_batch(session, kind, body, user.id, await branch_id(session),
+    batch_id, replayed = await service.create_batch(session, kind, body, user.id, await branches.current_id(session),
                                                     idempotency_key=key)
     response.status_code = 200 if replayed else 201
     return await service.detail(session, batch_id, can_cost=_cost(user))
@@ -128,7 +128,7 @@ async def cancel(batch_id: int, body: BatchCancel, session: AsyncSession = Depen
 async def tag(batch_id: int, line_id: int, body: OldSilverTagRequest, response: Response,
               session: AsyncSession = Depends(get_session), user: User = Depends(CAN_PROCESS),
               idempotency_key: str | None = Header(None, alias="Idempotency-Key")):
-    result, replayed = await service.tag_line(session, batch_id, line_id, body, user.id, await branch_id(session),
+    result, replayed = await service.tag_line(session, batch_id, line_id, body, user.id, await branches.current_id(session),
                                               idempotency_key=idempotency_key, can_cost=_cost(user))
     response.status_code = 200 if replayed else 201
     return result

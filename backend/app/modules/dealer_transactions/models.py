@@ -21,7 +21,7 @@ from decimal import Decimal
 from sqlalchemy import Boolean, CheckConstraint, Date, ForeignKey, Index, Integer, Numeric, String, Text, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from app.common.models import AuditMixin, PKMixin, SoftDeleteMixin, TimestampMixin
+from app.common.models import AuditMixin, OfBranchMixin, PKMixin, SoftDeleteMixin, TimestampMixin
 from app.common.types import UTCDateTime
 from app.core.database import Base
 from app.modules.dealers.models import Dealer
@@ -50,7 +50,7 @@ MONEY = "money"
 METAL = "metal"
 
 
-class DealerTransaction(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, Base):
+class DealerTransaction(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, OfBranchMixin, Base):
     __tablename__ = "dealer_transactions"
     __table_args__ = (
         CheckConstraint("direction IN ('pay', 'receive', 'adjust')", name="direction_valid"),

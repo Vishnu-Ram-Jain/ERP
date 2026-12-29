@@ -9,6 +9,7 @@ and each entry says where that part lies. The Purchase Value never changes, and 
 
 * A piece in stock carries its part in ``products.gst_cost``; the bill or gift saves it with the piece. What becomes known
   after a piece was sold or given is a cost of that day ("GST not recoverable", "Gifts given").
+* Goods lost on the way to another branch: a cost of the loss, like a gift.
 * Goods not tagged yet: the part waits on the purchase line and passes to the pieces when they are tagged.
 * An expense keeps its own category. Silver received is stock in grams without a value, so its part is "not recoverable".
 * The parts follow the goods: by the taxed value of each purchase line, then by the same weight rule as the Purchase Value.
@@ -41,6 +42,7 @@ from app.modules.itc.models import (
     AT_EXPENSE,
     AT_GIFT,
     AT_LINE,
+    AT_LOST,
     AT_METAL,
     AT_OTHER,
     AT_PIECE,
@@ -54,7 +56,9 @@ from app.modules.itc.models import (
     ItcEntry,
     SupplierBill,
 )
+from app.modules.inventory import models as inv
 from app.modules.purchase_returns.models import PurchaseReturnItem
+from app.modules.purchase_returns.queries import LOSS
 from app.modules.purchases import pricing
 from app.modules.purchases.models import Purchase, PurchaseItem
 
@@ -66,7 +70,8 @@ IN_STOCK, SOLD, GIFTED, RETURNED = "in_stock", "sold", "gifted", "returned"
 
 @dataclass(frozen=True)
 class Key:
-    """One thing that can carry GST: a piece, a purchase line's untagged goods, an expense, or none of these."""
+    """One thing that can carry GST: a piece, a purchase line's untagged goods, untagged goods that were lost (the id of the loss),
+    an expense, or none of these."""
     place: str
     id: int = 0
 
@@ -114,6 +119,8 @@ async def _purchase_units(session: AsyncSession, purchase_id: int) -> list[Unit]
             rest -= v
             if x is not None:
                 out.append(Unit(Key(AT_PIECE, x.id), v * (of_piece.get(x.id, Decimal(1)) if x.status == RETURNED else 1)))
+            elif order[2] >= LOSS:
+                out.append(Unit(Key(AT_LOST, order[2] - LOSS), v))
             else:
                 untagged += v * of_item.get(order[2], Decimal(1))
         if (untagged := untagged + max(rest, _ZERO)) > 0:
@@ -166,6 +173,11 @@ async def documents_of(session: AsyncSession, product: Product) -> list[int]:
                                        )).scalars())
 
 
+async def documents_of_purchase(session: AsyncSession, purchase_id: int) -> list[int]:
+    return list((await session.execute(select(ItcDocument.id).where(
+        _of_purchase(purchase_id), ItcDocument.status == ACTIVE).order_by(ItcDocument.id))).scalars())
+
+
 def _of_purchase(purchase_id):
     N = PurchaseReturnCreditNote
     return or_(ItcDocument.purchase_id == purchase_id, ItcDocument.credit_note_id.in_(
@@ -187,25 +199,25 @@ async def lock_goods(session: AsyncSession, doc: ItcDocument) -> None:
 
 
 # ------------------------------------------------------------------ where the cost lies now
-Where = tuple[str, int | None]                     # (place, gift)
+Where = tuple[str, int | None]                     # (place, the gift or the loss)
 
 
 def _key(row) -> Key:
     if row.product_id is not None:
         return Key(AT_PIECE, row.product_id)
-    return Key(row.place, row.purchase_item_id or row.expense_id or 0)
+    return Key(row.place, row.purchase_item_id or row.expense_id or row.transfer_event_id or 0)
 
 
 async def standing(session: AsyncSession, document_id: int) -> dict[Key, dict[Where, Decimal]]:
     """{piece, line, ...: {place: amount}} without what adds up to nothing."""
     out: dict[Key, dict[Where, Decimal]] = {}
     for r in (await session.execute(select(
-            C.place, C.product_id, C.purchase_item_id, C.expense_id, C.gift_id, func.sum(C.amount).label("amount"))
+            C.place, C.product_id, C.purchase_item_id, C.expense_id, C.gift_id, C.transfer_event_id, func.sum(C.amount).label("amount"))
             .where(C.document_id == document_id)
-            .group_by(C.place, C.product_id, C.purchase_item_id, C.expense_id, C.gift_id)
+            .group_by(C.place, C.product_id, C.purchase_item_id, C.expense_id, C.gift_id, C.transfer_event_id)
             .order_by(C.place, C.product_id, C.purchase_item_id))).all():
         if v := money(r.amount):
-            out.setdefault(_key(r), {})[(r.place, r.gift_id)] = v
+            out.setdefault(_key(r), {})[(r.place, r.gift_id or r.transfer_event_id)] = v
     return out
 
 
@@ -215,20 +227,27 @@ def _sum(places: dict[Where, Decimal]) -> Decimal:
 
 async def _now(session: AsyncSession, keys: Iterable[Key]) -> dict[Key, Where]:
     """The place that takes a cost of each of these today."""
-    out: dict[Key, Where] = {k: (k.place, None) for k in keys}
+    out: dict[Key, Where] = {k: (k.place, k.id if k.place == AT_LOST else None) for k in keys}
     ids = [k.id for k in out if k.place == AT_PIECE]
-    given = []
+    given, lost = [], []
     for n in range(0, len(ids), 500):
         for pid, status in (await session.execute(select(Product.id, Product.status).where(Product.id.in_(ids[n:n + 500])))).all():
             if status == SOLD:
                 out[Key(AT_PIECE, pid)] = (AT_SOLD, None)
             elif status == GIFTED:
                 given.append(pid)
+            elif status == inv.LOST:
+                lost.append(pid)
     if given:
         from app.modules.schemes.models import GIFT_ISSUED, SchemeGiftIssue
         for pid, gift in (await session.execute(select(SchemeGiftIssue.product_id, SchemeGiftIssue.id).where(
                 SchemeGiftIssue.product_id.in_(given), SchemeGiftIssue.status == GIFT_ISSUED))).all():
             out[Key(AT_PIECE, pid)] = (AT_GIFT, gift)
+    if lost:
+        from app.modules.transfers.models import WRITTEN_OFF, StockTransferEvent as E, StockTransferLine as L
+        for pid, event in (await session.execute(select(L.product_id, func.max(E.id)).join(L, E.line_id == L.id).where(
+                L.product_id.in_(lost), E.kind == WRITTEN_OFF).group_by(L.product_id))).all():
+            out[Key(AT_PIECE, pid)] = (AT_LOST, event)
     return out
 
 
@@ -238,13 +257,13 @@ async def _write(session: AsyncSession, doc: ItcDocument, rows: list[tuple[Key, 
     for key, where, amount in rows:
         added[key, where] = added.get((key, where), _ZERO) + amount
     pieces: dict[int, Decimal] = {}
-    for (key, (place, gift)), amount in added.items():
+    for (key, (place, about)), amount in added.items():
         if not amount:
             continue
         piece = key.id if key.place == AT_PIECE else None
         session.add(C(document_id=doc.id, itc_entry_id=entry.id if entry is not None else None, place=place, product_id=piece,
                       purchase_item_id=key.id if place == AT_LINE else None, expense_id=key.id if place == AT_EXPENSE else None,
-                      gift_id=gift, entry_date=day or (entry.entry_date if entry is not None else business_today()), amount=amount,
+                      gift_id=about if place == AT_GIFT else None, transfer_event_id=about if place == AT_LOST else None, entry_date=day or (entry.entry_date if entry is not None else business_today()), amount=amount,
                       created_by=actor))
         if place == AT_PIECE:
             pieces[piece] = amount
@@ -280,7 +299,7 @@ def _split(amount: Decimal, weights: list[Decimal]) -> list[Decimal]:
 
 
 async def follow(reg, e: ItcEntry) -> None:
-    """One movement of the register. ``reg.gift``: it is about a piece given away (``itc.gifts``)."""
+    """One movement of the register. ``reg.about``: it is about goods given away or lost (``itc.gifts``)."""
     if (e.from_state in LOST) != (e.to_state in LOST):
         await (_add if e.to_state in LOST else _take)(reg, e, Tax.of(e).total)
 
@@ -293,8 +312,8 @@ async def undo(reg, e: ItcEntry) -> None:
 
 async def _add(reg, e: ItcEntry, amount: Decimal) -> None:
     s, doc = reg.session, reg.doc
-    if reg.gift is not None:
-        rows = [(Key(AT_PIECE, reg.gift.product_id), (AT_GIFT, reg.gift.id), amount)]
+    if reg.about is not None:
+        rows = [(reg.about.key, reg.about.where, amount)]
     else:
         have = {k: _sum(v) for k, v in (await standing(s, doc.id)).items()}
         rows = await _spread(s, await units(s, doc), whole(reg.balance).total, have, amount)
@@ -318,8 +337,8 @@ async def _take(reg, e: ItcEntry, amount: Decimal) -> None:
     first: dict[Key, Decimal] = {}
     for r in (await s.execute(select(C).where(C.itc_entry_id == e.id))).scalars():
         first[_key(r)] = first.get(_key(r), _ZERO) + r.amount                # an undone plan: where it was put
-    if reg.gift is not None:
-        first = {Key(AT_PIECE, reg.gift.product_id): amount}
+    if reg.about is not None:
+        first = {reg.about.key: amount}
     elif e.credit_note_id is not None and e.to_state not in LOST:
         first = dict.fromkeys(await _returned_goods(s, doc, e.credit_note_id), amount)
     now, rows = await _now(s, have), []
@@ -357,33 +376,57 @@ async def _documents(session: AsyncSession, *where) -> list[ItcDocument]:
 
 async def tagged(session: AsyncSession, line_id: int, new_ids: Iterable[int], actor: int) -> None:
     """Pieces were tagged: they take their part of what waits on their purchase line."""
-    pool, new = Key(AT_LINE, line_id), {Key(AT_PIECE, i) for i in new_ids}
+    await _off_line(session, line_id, {Key(AT_PIECE, i): (AT_PIECE, None) for i in new_ids}, actor)
+
+
+async def lost_untagged(session: AsyncSession, line_id: int, event_id: int, actor: int) -> None:
+    """Untagged goods were lost: they take their part of what waits on the line, as a cost of the loss."""
+    await _off_line(session, line_id, {Key(AT_LOST, event_id): (AT_LOST, event_id)}, actor)
+
+
+async def _off_line(session: AsyncSession, line_id: int, new: dict[Key, Where], actor: int) -> None:
+    pool = Key(AT_LINE, line_id)
     for doc in await _documents(session, C.purchase_item_id == line_id):
         waiting = _sum((await standing(session, doc.id)).get(pool, {}))
         found = [u for u in await units(session, doc) if u.key in new or u.key == pool]
         if waiting <= 0 or not any(u.key in new and u.weight > 0 for u in found):
             continue
         parts = zip(found, _split(waiting, [u.weight for u in found]))
-        rows = [(u.key, (AT_PIECE, None), part) for u, part in parts if u.key != pool]
+        rows = [(u.key, new[u.key], part) for u, part in parts if u.key != pool]
         await _write(session, doc, [*rows, (pool, (AT_LINE, None), -sum((r[2] for r in rows), _ZERO))], actor)
 
 
-async def _relocate(session: AsyncSession, product_id: int, frm: Where, to: tuple[Key, Where], actor: int) -> None:
-    piece = Key(AT_PIECE, product_id)
-    for doc in await _documents(session, C.product_id == product_id):
-        if amount := (await standing(session, doc.id)).get(piece, {}).get(frm, _ZERO):
-            await _write(session, doc, [(piece, frm, -amount), (*to, amount)], actor)
+async def _relocate(session: AsyncSession, key: Key, frm: Where, to: tuple[Key, Where], actor: int) -> None:
+    for doc in await _documents(session, C.product_id == key.id if key.place == AT_PIECE else C.transfer_event_id == key.id):
+        if amount := (await standing(session, doc.id)).get(key, {}).get(frm, _ZERO):
+            await _write(session, doc, [(key, frm, -amount), (*to, amount)], actor)
 
 
 async def voided(session: AsyncSession, product: Product, actor: int) -> None:
     """A tag entered by mistake, still in stock: what the piece carries waits on its purchase line again."""
     if product.purchase_item_id is not None and product.gst_cost:
-        await _relocate(session, product.id, (AT_PIECE, None), (Key(AT_LINE, product.purchase_item_id), (AT_LINE, None)), actor)
+        await _relocate(session, Key(AT_PIECE, product.id), (AT_PIECE, None), (Key(AT_LINE, product.purchase_item_id), (AT_LINE, None)), actor)
 
 
 async def gift_back(session: AsyncSession, gift, actor: int) -> None:
     """A gift came back, its piece is in stock again: what was a cost of the gift lies on the piece."""
-    await _relocate(session, gift.product_id, (AT_GIFT, gift.id), (Key(AT_PIECE, gift.product_id), (AT_PIECE, None)), actor)
+    piece = Key(AT_PIECE, gift.product_id)
+    await _relocate(session, piece, (AT_GIFT, gift.id), (piece, (AT_PIECE, None)), actor)
+
+
+async def lost_piece(session: AsyncSession, product_id: int, event_id: int, actor: int) -> None:
+    """A piece was lost on the way to another branch: what it carried is a cost of the loss."""
+    piece = Key(AT_PIECE, product_id)
+    await _relocate(session, piece, (AT_PIECE, None), (piece, (AT_LOST, event_id)), actor)
+
+
+async def found_piece(session: AsyncSession, product_id: int, event_id: int, actor: int) -> None:
+    piece = Key(AT_PIECE, product_id)
+    await _relocate(session, piece, (AT_LOST, event_id), (piece, (AT_PIECE, None)), actor)
+
+
+async def found_untagged(session: AsyncSession, line_id: int, event_id: int, actor: int) -> None:
+    await _relocate(session, Key(AT_LOST, event_id), (AT_LOST, event_id), (Key(AT_LINE, line_id), (AT_LINE, None)), actor)
 
 
 async def regroup(session: AsyncSession, doc: ItcDocument | None, actor: int) -> None:
@@ -408,15 +451,15 @@ async def regroup(session: AsyncSession, doc: ItcDocument | None, actor: int) ->
     await _write(session, doc, [*((k, now[k], -v) for k, v in moving.items()), *rows], actor)
 
 
-# ------------------------------------------------------------------ a gift
-async def share_of(reg, product_id: int) -> Tax:
-    """The GST of the document that belongs to this piece and is not a cost yet."""
+# ------------------------------------------------------------------ goods given away or lost
+async def share_of(reg, key: Key) -> Tax:
+    """The GST of the document that belongs to these goods and is not a cost yet."""
     found = await units(reg.session, reg.doc)
-    n = next((i for i, u in enumerate(found) if u.key == Key(AT_PIECE, product_id)), None)
+    n = next((i for i, u in enumerate(found) if u.key == key), None)
     if n is None:
         return NONE
     tax = Tax(*(_split(head, [u.weight for u in found])[n] for head in whole(reg.balance)))
-    left = tax.total - _sum((await standing(reg.session, reg.doc.id)).get(Key(AT_PIECE, product_id), {}))
+    left = tax.total - _sum((await standing(reg.session, reg.doc.id)).get(key, {}))
     if left <= 0:
         return NONE
     return (tax if left == tax.total else tax.share(left, tax.total)).lower(reg.balance.in_play)

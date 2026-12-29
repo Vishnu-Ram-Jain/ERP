@@ -45,7 +45,10 @@ backend/app/core/        config, database, security (JWT), exceptions (error env
 backend/app/common/      money rounding, row locking, list-query engine, reference validation, UTC type
 backend/app/auth|rbac|audit/   login/refresh/me, roles+permissions, audit log
 backend/app/modules/<m>/ models.py · schemas.py · service.py · router.py  (purchases also: pricing.py, lifecycle.py)
-backend/alembic/versions/      migrations (integration branch: f5b8d2a6c3e1, one HSN list, PR #86, after
+backend/alembic/versions/      migrations (feature/multi-instance-multi-branch: e2b7f4c9a1d6, login safety, after
+                               a3c9e5d1b7f4, transfers and cash, after
+                               d7f3b1a9c5e8, branches, after
+                               c1a7e4f9b2d6, instance and numbers, not merged; integration branch: f5b8d2a6c3e1, one HSN list, PR #86, after
                                e4a7c1d9f2b8, GST final enhancements, PR #80, after c8d2f5a1e7b4, GST Phase 2, PRs #72-#74 and #79, after a9e4c2f7d5b1,
                                d3f8b1c6a4e2, b7d2f4a9c6e1 and f1a6d3c8e5b7, GST Phase 1B, PRs #69-#71, after d6e3b9f2a5c1,
                                e9b5c2d7f4a6 and c7f2a9e4d1b8, GST Phase 1A, PR #68; none released;
@@ -145,6 +148,9 @@ Workflow details: [docs/DEVELOPMENT_WORKFLOW.md](docs/DEVELOPMENT_WORKFLOW.md).
 | GST (phases, decisions, Zinger dependencies) | [GST_MODULE](docs/GST_MODULE.md) |
 | Tag Printing | [tag-printing/CURRENT_STATUS](docs/tag-printing/CURRENT_STATUS.md) |
 | Coupon Code | [COUPON_MODULE](docs/COUPON_MODULE.md) |
+| Instances, branches, numbering, transfers between branches | [INSTANCES_AND_BRANCHES](docs/INSTANCES_AND_BRANCHES.md) |
+| Login, second step, sessions, start checks of a server | [LOGIN_SAFETY](docs/LOGIN_SAFETY.md) |
+| Server, backup, recovery, updates, load test | [SERVER](docs/SERVER.md) |
 | WhatsApp invoice sending | [WHATSAPP_MODULE](docs/WHATSAPP_MODULE.md), [WHATSAPP_SETUP](docs/WHATSAPP_SETUP.md) |
 | Business analytics dashboard (Trends, Forecast & Suggestions) | [ANALYTICS_MODULE](docs/ANALYTICS_MODULE.md), [REPORTING_AND_EXPENSES](docs/REPORTING_AND_EXPENSES.md) §3 |
 | Rates, purity | BUSINESS_RULES §10 |

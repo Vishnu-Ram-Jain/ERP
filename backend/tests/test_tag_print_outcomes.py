@@ -20,7 +20,7 @@ from app.modules.tag_print import outcome_models as om
 from app.modules.tag_print import p6_rules, physical, printing
 from app.modules.tag_print.models import TagPrintLog, TagPrintRequest
 from app.modules.tag_print.outcome_models import TagPrintHandover, TagPrintOutcome
-from app.modules.tag_print.physical_models import TagPrintPhysicalAcceptance, TagPrintRequestPhysical
+from app.modules.tag_print.physical_models import TagPrintPhysicalAcceptance, TagPrintPhysicalTestRun, TagPrintRequestPhysical
 from app.rbac.models import User
 from tests._tag_physical import PRINT_HEADERS, accept_p6_for_tests, confirm_p0, name_the_owner, readiness, synthetic_metrics
 from tests.test_purchase_transaction_type import _h
@@ -398,11 +398,10 @@ async def test_withdrawing_never_brings_an_older_acceptance_back(client, admin_t
                 s.add(TagPrintPhysicalAcceptance(**row | {"guard_generation": gen}))
                 await s.flush()
         assert run is not None
+        cols = ", ".join(c.name for c in TagPrintPhysicalTestRun.__table__.columns if c.name != "id")
         new_run = (await s.execute(text(
-            "INSERT INTO tag_print_physical_test_runs SELECT kind, config_version, f1v, f2, layout_sha256, layout_snapshot, "
-            "renderer_version, lineage_id, printer_serial, scanner_serial, environment, checklist, outcome, test_request_ids, "
-            "recorded_by_user_id, recorded_at, guard_generation, NULL FROM tag_print_physical_test_runs WHERE id = :r "
-            "RETURNING id"), {"r": a.test_run_id})).scalar_one()
+            f"INSERT INTO tag_print_physical_test_runs ({cols}) SELECT {cols} FROM tag_print_physical_test_runs "
+            "WHERE id = :r RETURNING id"), {"r": a.test_run_id})).scalar_one()
         s.add(TagPrintPhysicalAcceptance(**row | {"guard_generation": gen, "test_run_id": new_run}))
         await s.commit()
     newer = (await readiness(client, h))["acceptance"]["id"]

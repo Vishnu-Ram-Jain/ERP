@@ -32,12 +32,12 @@ import datetime as dt
 from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal
 
-from sqlalchemy import Date, ForeignKey, Integer, Numeric, String, Text, func, select
+from sqlalchemy import Date, ForeignKey, Index, Integer, Numeric, String, Text, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.common.money import money
-from app.common.models import PKMixin
+from app.common.models import OfBranchMixin, PKMixin
 from app.common.types import UTCDateTime
 from app.core.database import Base
 from app.modules.dealers.models import Dealer
@@ -57,10 +57,11 @@ OP_CANCEL_REVERSAL = "cancel_reversal"  # reversal of an open entry, by a cancel
 CREDIT = "Credit"
 
 
-class DealerLedgerEntry(PKMixin, Base):
+class DealerLedgerEntry(PKMixin, OfBranchMixin, Base):
     """One movement of a dealer's balance. Append-only."""
 
     __tablename__ = "dealer_ledger_entries"
+    __table_args__ = (Index("ix_dealer_ledger_entries_branch_id_entry_date", "branch_id", "entry_date"),)
 
     dealer_id: Mapped[int] = mapped_column(ForeignKey("dealers.id"), nullable=False, index=True)
     entry_date: Mapped[dt.date | None] = mapped_column(Date, nullable=True)

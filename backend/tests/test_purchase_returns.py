@@ -335,7 +335,7 @@ async def test_historical_purchase_return_is_a_receivable_and_never_reduces_the_
                                                                       business_model="Cash and Carry")))["id"])
     (a,) = await _tag_gm(client, h, p, ["5"])
     async with engine.begin() as conn:                      # as a purchase posted before the ledger
-        await conn.execute(text("UPDATE purchase_payments SET is_deleted=1 WHERE purchase_id=:i"), {"i": p["id"]})
+        await conn.execute(text("UPDATE purchase_payments SET is_deleted=true WHERE purchase_id=:i"), {"i": p["id"]})
         await conn.execute(text("UPDATE purchases SET calc_version=NULL, bill_value_by='Net Weight & Value', "
                                 "business_model='Credit' WHERE id=:i"), {"i": p["id"]})
     ret = await _one(client, h, dealer, [tagged(a)])

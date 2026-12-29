@@ -23,6 +23,10 @@ class Settings(BaseSettings):
     access_token_expire_minutes: int = 60
     refresh_token_expire_days: int = 7
     jwt_algorithm: str = "HS256"
+    # Login safety (docs/LOGIN_SAFETY.md). ENVIRONMENT=production starts only when all of it is set.
+    public_url: str = ""                                   # the exact address of this instance, https://…
+    second_step_keys: SecretStr = SecretStr("")            # "1:<32 random bytes, base64>"; never in the database or its backup
+    admin_networks: list[str] = []                         # e.g. ["10.8.0.0/24"]: an Admin logs in only from there; empty = anywhere
 
     # CORS
     cors_origins: list[str] = ["http://localhost:5173"]
@@ -34,6 +38,14 @@ class Settings(BaseSettings):
     # through authenticated, permission-checked endpoints (app/core/uploads.py).
     storage_dir: str = "storage"
     max_upload_mb: int = 5
+
+    screens_dir: str = ""                  # the built screens, on a server only (app/core/screens.py)
+
+    # Which instance this is (docs/ARCHITECTURE.md). Written into the database once, by the setup, and compared with it
+    # at every start: the ERP does not start on the database of another instance.
+    instance_letter: str = ""              # empty: Main. Another instance has B, C or D in front of its numbers
+    instance_name: str = "Main"
+    instance_uid: str = ""                 # compared when set
 
     # Default branch for single-branch setups / code generation
     default_branch_code: str = "M"
@@ -68,6 +80,10 @@ class Settings(BaseSettings):
     whatsapp_graph_base_url: str = "https://graph.facebook.com"
     whatsapp_app_secret: SecretStr = SecretStr("")
     whatsapp_webhook_verify_token: SecretStr = SecretStr("")
+
+    @property
+    def is_production(self) -> bool:
+        return self.environment.strip().lower() == "production"
 
     @property
     def is_sqlite(self) -> bool:

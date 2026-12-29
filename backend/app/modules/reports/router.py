@@ -10,10 +10,11 @@ from app.common.list_query import MAX_PAGE_SIZE, ListParams, SortParams
 from app.core.database import get_session
 from app.core.exceptions import NotFoundError, ValidationError
 from app.core.uploads import file_response
+from app.modules.branches import service as branches
 from app.modules.print_settings import service as print_settings
-from app.modules.reports import daybook, details, outstanding, registers, service, statement, stock
+from app.modules.reports import across, daybook, details, outstanding, registers, service, statement, stock
 from app.modules.reports.schemas import (
-    CreditMovements, CustomerOutstanding, ShopHeader, DayBook, DealerOutstandingReport, EmployeeSalesReport, MetalReport,
+    AcrossReport, CreditMovements, CustomerOutstanding, ShopHeader, DayBook, DealerOutstandingReport, EmployeeSalesReport, MetalReport,
     OldSilverRegister, OutstandingBills, PurchaseRows, ReturnRows, SaleBillRows, StockReport,
 )
 from app.modules.sales.service import can_view_cost
@@ -66,7 +67,7 @@ async def employee_sales(date_from: dt.date, date_to: dt.date, f: dict = Depends
                          session: AsyncSession = Depends(get_session),
                          user: User = Depends(require_permission("sale:read"))):
     p = service.period(date_from, date_to)
-    where = details.sale_filters(p.date_from, p.date_to, f)
+    where = details.sale_filters(p.date_from, p.date_to, f, await branches.seen(session))
     cost = _has(user, "sale:view_cost")
     bad = await service.incomplete_bill_ids(session, where) if cost else set()
     return await registers.employee_sales(session, p, where, cost=cost, bad_ids=bad)
@@ -201,7 +202,7 @@ async def old_silver_register(date_from: dt.date, date_to: dt.date, kind: str | 
 
 @router.get("/shop-metal", response_model=MetalReport)
 async def shop_metal(date_from: dt.date, date_to: dt.date,
-                     source: str | None = Query(None, pattern="^(opening|adjustment|melting|dealer_transaction)$"),
+                     source: str | None = Query(None, pattern="^(opening|adjustment|melting|dealer_transaction|transfer_out|transfer_in)$"),
                      page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=MAX_PAGE_SIZE),
                      sort: SortParams = Depends(), session: AsyncSession = Depends(get_session), _: User = Depends(require_permission("shop_metal:read"))):
     return await registers.metal_report(session, service.period(date_from, date_to), source=source, page=page,
@@ -219,10 +220,11 @@ async def expenses(date_from: dt.date, date_to: dt.date, category_id: int | None
 @router.get("/shop-header", response_model=ShopHeader)
 async def shop_header(session: AsyncSession = Depends(get_session), _: User = Depends(get_current_user)):
     """The header of every printed report and list (owner 2026-12-20): the shop name, address and GSTIN of the
-    Bill Print Configuration, as printed on every invoice. Any signed-in user; nothing else is returned."""
-    settings, _version, has_logo = await print_settings.current(session)
+    Bill Print Configuration, as printed on every invoice; the address of the branch shown, if it has its own. Any signed-in user; nothing else is returned."""
+    here = await branches.seen(session)
+    settings, _version, has_logo = await print_settings.current(session, branch_id=here[0] if len(here) == 1 else None)
     g = settings.general
-    return ShopHeader(name=g.company_name, address=g.address, gstin=g.gstin, has_logo=bool(has_logo and g.show_logo))
+    return ShopHeader(name=g.company_name, address=g.address, gstin=g.gstin, has_logo=bool(has_logo and g.show_logo), scope=await branches.scope(session))
 
 
 @router.get("/shop-header/logo")
@@ -244,7 +246,7 @@ async def profit_loss(date_from: dt.date, date_to: dt.date, session: AsyncSessio
 
 @router.get("/day-book", response_model=DayBook)
 async def day_book(date_from: dt.date, date_to: dt.date,
-                   source: str | None = Query(None, pattern="^(sale|dealer_transaction|purchase|expense|order|order_cost|scheme)$"),
+                   source: str | None = Query(None, pattern="^(sale|dealer_transaction|purchase|expense|order|order_cost|scheme|gst|cash_transfer)$"),
                    mode: str | None = Query(None, max_length=30), direction: str | None = Query(None, pattern="^(in|out)$"),
                    search: str | None = Query(None, max_length=100), page: int = Query(1, ge=1),
                    page_size: int = Query(50, ge=1, le=MAX_PAGE_SIZE), sort: SortParams = Depends(), session: AsyncSession = Depends(get_session),
@@ -253,6 +255,16 @@ async def day_book(date_from: dt.date, date_to: dt.date,
     return await daybook.day_book(session, service.period(date_from, date_to), user.effective_permission_codes,
                                   source=source, mode=mode, search=search, direction=direction, page=page,
                                   page_size=page_size, sort=sort)
+
+
+@router.get("/across-branches", response_model=AcrossReport)
+async def across_branches(date_from: dt.date, date_to: dt.date, way: str = Query("collected", pattern="^(collected|paid)$"),
+                          search: str | None = Query(None, max_length=100), page: int = Query(1, ge=1),
+                          page_size: int = Query(50, ge=1, le=MAX_PAGE_SIZE), sort: SortParams = Depends(), session: AsyncSession = Depends(get_session),
+                          user: User = Depends(require_permission(*[daybook.SOURCES[s][1] for s in across.SOURCES]))):
+    """Money one branch took or paid for another. Each source as in the Day Book, only for a user who may read it."""
+    return await across.across(session, service.period(date_from, date_to), user.effective_permission_codes, way=way, search=search,
+                               page=page, page_size=page_size, sort=sort)
 
 
 # ================================================================== Savings Scheme reports (Batch D, owner 2026-12-23)
@@ -291,7 +303,8 @@ async def scheme_chits(view: str = Query(..., pattern="^(active|pending|maturity
     rows, total, summary = await scheme_service.list_chits(
         session, params, status="active", kind=kind, scheme_type_id=scheme_type_id, employee_id=employee_id,
         progress=progress, maturity_from=maturity_from if view == "maturity" else None,
-        maturity_to=maturity_to if view == "maturity" else None, gift="pending" if view == "gifts_pending" else None)
+        maturity_to=maturity_to if view == "maturity" else None, gift="pending" if view == "gifts_pending" else None,
+        here=await branches.seen(session))
     if view == "pending":
         summary = {**summary, **{f"pending_{k}": v for k, v in (await scheme_reports.pending_summary(session)).items()}}
     return PagedChits(items=rows, total=total, page=params.page, page_size=params.page_size, summary=summary)

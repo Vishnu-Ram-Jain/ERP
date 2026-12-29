@@ -45,13 +45,14 @@ import re
 import unicodedata
 from dataclasses import dataclass
 
-from sqlalchemy import case, func, select
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.dates import business_tz
 from app.common.locking import lock_row
 from app.core.exceptions import AppError, ConflictError, NotFoundError, PermissionDeniedError, ValidationError
+from app.modules.branches import service as branches
 from app.modules.inventory import numbering
 from app.modules.inventory import service as inventory
 from app.modules.inventory.models import Product
@@ -377,8 +378,8 @@ async def request_labels(session: AsyncSession, user: User, key: str | None, *, 
         for pid in late:
             await lock_row(session, Product, pid, "updated_at")
         products = {p.id: p for p in (await session.execute(
-            select(Product).where(Product.id.in_(ids)).execution_options(populate_existing=True)
-        )).unique().scalars()}
+            select(Product).where(Product.id.in_(ids), Product.branch_id == await branches.current_id(session))
+            .execution_options(populate_existing=True))).unique().scalars()}
         refused = [{"product_id": pid, "tag_number": products[pid].tag_number if pid in products else None,
                     "reason": why}
                    for pid in ids if (why := labels.refusal(products.get(pid), pid))]
@@ -498,7 +499,8 @@ async def candidates(session: AsyncSession, product_ids: list[int], tag_number: 
     if not 1 <= len(ids) <= MAX_LABELS:
         msg = f"Give between 1 and {MAX_LABELS} items."
         raise ValidationError(msg, details={"field_errors": {"product_ids": msg}})
-    products = {p.id: p for p in (await session.execute(select(Product).where(Product.id.in_(ids)))).unique().scalars()}
+    products = {p.id: p for p in (await session.execute(select(Product).where(
+        Product.id.in_(ids), Product.branch_id.in_(await branches.own(session))))).unique().scalars()}
     last = dict((await session.execute(
         select(TagPrintLog.product_id, func.max(TagPrintRequest.requested_at))
         .join(TagPrintRequest, TagPrintRequest.id == TagPrintLog.request_id)
@@ -528,7 +530,8 @@ async def _preview_item_by_tag(session: AsyncSession, tag_number: str) -> Produc
     together; then the one stored exactly as entered wins, otherwise the caller must use the id."""
     wanted = tag_number.strip()
     found = (await session.execute(
-        select(Product).where(func.lower(Product.tag_number) == wanted.lower()).order_by(Product.id)
+        select(Product).where(func.lower(Product.tag_number) == wanted.lower(), Product.branch_id.in_(await branches.own(session)))
+        .order_by(Product.id)
     )).unique().scalars().all()
     if not found:
         # As Find the Asset: an 8-digit number with a wrong check digit is reported as mistyped.
@@ -560,7 +563,8 @@ async def preview(session: AsyncSession, product_id: int | None, tag_number: str
     if given_tag:
         p = await _preview_item_by_tag(session, tag_number)
     else:
-        p = (await session.execute(select(Product).where(Product.id == product_id))).unique().scalar_one_or_none()
+        p = await branches.known(session, (await session.execute(select(Product).where(Product.id == product_id)))
+                                 .unique().scalar_one_or_none())
         if p is None:
             raise NotFoundError(f"Inventory item {product_id} does not exist.")
     cur = await service.current(session)
@@ -587,9 +591,17 @@ def _time_filters(col, date_from, date_to) -> list:
     return [c for c in ((col >= lo) if lo else None, (col < hi) if hi else None) if c is not None]
 
 
+async def _shown_items(session: AsyncSession):
+    """The pieces that are now in the branches shown."""
+    return select(Product.id).where(await branches.shown(session, Product.branch_id))
+
+
 async def list_requests(session: AsyncSession, *, page: int, page_size: int, kind: str | None,
                         user_id: int | None, date_from: dt.date | None, date_to: dt.date | None) -> tuple[list, int]:
-    where = _time_filters(TagPrintRequest.requested_at, date_from, date_to)
+    items = await _shown_items(session)
+    where = [*_time_filters(TagPrintRequest.requested_at, date_from, date_to),            # a test label has no item
+             or_(TagPrintRequest.kind == KIND_TEST, TagPrintRequest.id.in_(select(TagPrintLog.request_id).where(
+                 TagPrintLog.product_id.in_(items))))]
     if kind:
         where.append(TagPrintRequest.kind == kind)
     if user_id:
@@ -638,7 +650,7 @@ async def get_request(session: AsyncSession, request_id: int) -> dict:
 async def list_log(session: AsyncSession, *, page: int, page_size: int, tag_number: str | None,
                    product_id: int | None, user_id: int | None, action: str | None,
                    date_from: dt.date | None, date_to: dt.date | None) -> tuple[list, int]:
-    where = _time_filters(TagPrintRequest.requested_at, date_from, date_to)
+    where = [*_time_filters(TagPrintRequest.requested_at, date_from, date_to), TagPrintLog.product_id.in_(await _shown_items(session))]
     if tag_number and tag_number.strip():
         where.append(func.lower(TagPrintLog.tag_number) == tag_number.strip().lower())   # as Find the Asset
     if product_id:

@@ -7,10 +7,14 @@ import json
 import pytest
 
 from app.core.database import engine
-from tests.migration_db import alembic, alembic_run
+from tests.migration_db import alembic, alembic_run, head
 from tests.test_gst_documents_migration import (CREDIT_RECORDS, LATE_FEE, PORTAL, REFUSED_DOWNGRADES, RETURNS,
                                                 late_fee_settings_up_down_and_up, parents, returns_with_notes)
-from tests.test_gst_hsn_list_migration import HSN_LIST, a_code_twice_stops_the_upgrade, error_of, one_list_up_down_and_up
+from tests.test_gst_hsn_list_migration import a_code_twice_stops_the_upgrade, error_of, one_list_up_down_and_up
+from tests import test_branches_migration as branches
+from tests import test_login_migration as logins
+from tests import test_transfers_migration as transfers
+from tests import test_instance_migration as instance
 from tests.test_gst_migration import BEFORE, CATEGORIES, KEPT, THIS, fill, only_one_current_registration
 
 pytestmark = pytest.mark.skipif(engine.dialect.name != "postgresql", reason="needs PostgreSQL: set TEST_POSTGRES_URL")
@@ -67,7 +71,7 @@ def _fill(rows_of=fill) -> None:
 
         rows_of(add)
         for table, values, expected in rows:
-            literals = ", ".join("'" + str(v).replace("'", "''") + "'" for v in values.values())    # PostgreSQL gives each its type
+            literals = ", ".join("NULL" if v is None else "'" + str(v).replace("'", "''") + "'" for v in values.values())    # PostgreSQL gives each its type
             row_id = await con.fetchval(f"INSERT INTO {table} ({', '.join(values)}) VALUES ({literals}) RETURNING id")
             assert row_id == expected, (table, row_id, expected)
     _with(NAME, work)
@@ -91,8 +95,8 @@ def structure() -> list[tuple]:
 
 
 @pytest.fixture
-def shop():
-    """The URL of a database at the revision before the release, with the shop's masters."""
+def empty():
+    """The URL of a database without any table, dropped at the end."""
     async def create(con):
         await con.execute(f"CREATE DATABASE {NAME}")        # fails if it exists: only a database made here is dropped
 
@@ -101,12 +105,17 @@ def shop():
 
     _with(engine.url.database, create)
     try:
-        url = _url(NAME, "postgresql+asyncpg")
-        alembic(url, "upgrade", BEFORE)
-        _fill()
-        yield url
+        yield _url(NAME, "postgresql+asyncpg")
     finally:
         _with(engine.url.database, drop)
+
+
+@pytest.fixture
+def shop(empty):
+    """The database at the revision before the release, with the shop's masters."""
+    alembic(empty, "upgrade", BEFORE)
+    _fill()
+    return empty
 
 
 def test_up_down_and_up_again_with_the_shops_masters(shop):
@@ -170,7 +179,10 @@ def test_phase_1b_up_down_and_up_again(shop):
     for table in before:
         columns = before[table][0].keys() if before[table] else ()
         assert sorted(({k: r[k] for k in columns} for r in after[table]), key=str) == before[table], table
-    assert {t for t in set(after) - set(before) if after[t]} == set()                       # every new table is empty
+    # Every new table is empty, except that the instance knows who it is (its number series start with the first numbers)
+    # and each employee has the one branch.
+    assert {t for t in set(after) - set(before) if after[t]} - {"employee_branches"} == {"instance_identity"}
+    assert len(after["employee_branches"]) == len(before["employees"])
     alembic(shop, "downgrade", THIS)
     assert contents() == before and structure() == shape
     assert run("SELECT count(*) FROM pg_proc WHERE proname LIKE 'gst\\_%'") == [(0,)]
@@ -193,13 +205,15 @@ def test_a_phase_2_record_refuses_its_downgrade(shop, revision, before, table, s
     """From the newest revision, as the shop would be: the steps above the refusing one are undone as well."""
     alembic(shop, "upgrade", "head")
     _fill(lambda add: parents(add, revision))
+    if run(f"SELECT 1 FROM information_schema.columns WHERE table_name = '{table}' AND column_name = 'branch_id' AND is_nullable = 'NO'"):
+        run(f"ALTER TABLE {table} ALTER COLUMN branch_id SET DEFAULT 1")                      # the records are written as before the branches
     run(sql)
     records, shape = contents(), structure()
     r = alembic_run(shop, "downgrade", before)
     assert r.returncode != 0 and "nothing was changed" in r.stderr and text in r.stderr, r.stderr[-1500:]
     assert f"before revision {revision}" in r.stderr                                        # this migration refused, not another
     assert contents() == records and structure() == shape
-    assert run("SELECT version_num FROM alembic_version") == [(HSN_LIST,)]
+    assert run("SELECT version_num FROM alembic_version") == [(head(),)]
 
 
 def test_the_late_fee_settings_up_down_and_up(shop):
@@ -248,3 +262,90 @@ def test_phase_2_steps_back_alone_and_keeps_every_phase_1b_record(shop):
     assert run("SELECT count(*) FROM dealer_ledger_entries WHERE operation LIKE 'pr\\_note%'") == [(0,)]        # nothing is posted
     alembic(shop, "downgrade", RETURNS)
     assert contents() == before and structure() == shape
+
+
+# ------------------------------------------------------------------ instance and numbers (c1a7e4f9b2d6)
+@pytest.fixture
+def numbered(empty):
+    """The database at the revision before, with a record of every kind of number."""
+    alembic(empty, "upgrade", instance.BEFORE)
+    _fill(instance.fill_numbers)
+    same = _same()
+    return run, (lambda *a: error_of(empty, *a)), (lambda: same("numbers"))
+
+
+def test_every_series_starts_from_the_highest_number_and_goes_back(numbered):
+    instance.series_start_and_go_back(*numbered)
+
+
+@pytest.mark.parametrize(("sql", "text"), instance.UNREADABLE, ids=["bill", "expense", "tag", "branches"])
+def test_what_cannot_be_read_stops_the_numbers(numbered, sql, text):
+    instance.the_upgrade_refuses(*numbered, sql, text)
+
+
+@pytest.mark.parametrize(("sql", "text"), instance.FOREIGN, ids=["instance", "branch", "purchase"])
+def test_a_number_of_another_instance_or_branch_refuses_the_downgrade(numbered, sql, text):
+    instance.the_downgrade_refuses(*numbered, sql, text)
+
+
+# ------------------------------------------------------------------ branches (d7f3b1a9c5e8)
+@pytest.fixture
+def branched(empty):
+    """The database at the revision before, with money, ledger entries and events."""
+    alembic(empty, "upgrade", branches.BEFORE)
+    _fill(branches.fill_records)
+    same = _same()
+    return run, (lambda *a: error_of(empty, *a)), (lambda: same("branches"))
+
+
+def test_every_record_gets_the_one_branch_and_goes_back(branched):
+    import asyncpg
+
+    branches.every_record_gets_the_branch(*branched, asyncpg.IntegrityConstraintViolationError)
+
+
+def test_a_second_branch_stops_the_upgrade(branched):
+    branches.the_upgrade_refuses(*branched)
+
+
+@pytest.mark.parametrize(("sql", "text"), branches.IN_USE, ids=[t for _, t in branches.IN_USE])
+def test_what_the_version_before_cannot_keep_refuses_the_downgrade(branched, sql, text):
+    branches.the_downgrade_refuses(*branched, sql, text)
+
+
+# ------------------------------------------------------------------ transfers and cash (a3c9e5d1b7f4)
+@pytest.fixture
+def moved(empty):
+    alembic(empty, "upgrade", transfers.OLDER)
+    _fill(transfers.fill_records)
+    alembic(empty, "upgrade", transfers.BEFORE)
+    same = _same()
+    return run, (lambda *a: error_of(empty, *a)), (lambda: same("transfers"))
+
+
+def test_pieces_keep_their_branch_and_everything_goes_back(moved):
+    import asyncpg
+
+    transfers.pieces_keep_their_branch(*moved, asyncpg.IntegrityConstraintViolationError)
+
+
+@pytest.mark.parametrize(("sql", "text"), transfers.IN_USE, ids=[t for _, t in transfers.IN_USE])
+def test_goods_and_cash_on_the_way_refuse_the_downgrade(moved, sql, text):
+    transfers.the_downgrade_refuses(*moved, sql, text)
+
+
+# ------------------------------------------------------------------ login safety (e2b7f4c9a1d6)
+@pytest.fixture
+def people(empty):
+    alembic(empty, "upgrade", logins.BEFORE)
+    _fill(logins.fill_records)
+    same = _same()
+    return run, (lambda *a: error_of(empty, *a)), (lambda: same("logins"))
+
+
+def test_logins_stay_and_everything_goes_back(people):
+    logins.logins_stay_and_everything_goes_back(*people)
+
+
+def test_a_second_step_refuses_the_downgrade(people):
+    logins.a_second_step_refuses_the_downgrade(*people)

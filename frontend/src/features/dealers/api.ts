@@ -199,6 +199,10 @@ export interface LedgerHistoryRow {
   // Information rows only (a purchase with no ledger posting): its Net Payable and the money paid.
   info_amount?: string | null;
   info_paid?: string | null;
+  /** Only with several branches. */
+  branch_name: string;
+  /** False for a document of a branch the person does not work in. */
+  can_open: boolean;
 }
 
 export interface LedgerHistory {

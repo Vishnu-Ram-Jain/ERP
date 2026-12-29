@@ -13,6 +13,8 @@ export interface StatementLine {
   date: string; side: string; particulars: string; vch_type: string; vch_no: string; source_type: string;
   source_id: number; debit_value: string; credit_value: string; debit_metal: string; credit_metal: string;
   narration: string;
+  /** With several branches: where the entry was made, and whether its document opens here. */
+  branch?: string; can_open?: boolean;
 }
 export interface DealerStatement {
   dealer_id: number; dealer_name: string; dealer_code: string; address_lines: string[]; gstin: string; contact: string;

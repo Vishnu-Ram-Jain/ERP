@@ -46,7 +46,7 @@ from app.common.money import money
 from app.modules.inventory.models import Product
 
 PIECE = "piece"
-RECALC_STATUSES = frozenset({"in_stock"})
+RECALC_STATUSES = frozenset({"in_stock", "in_transit"})       # on the way to another branch it is still the shop's stock
 _ZERO = Decimal("0")
 
 

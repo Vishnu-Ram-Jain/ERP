@@ -25,6 +25,7 @@ from app.common.money import money
 from app.core.config import settings
 from app.core.exceptions import ConflictError, PermissionDeniedError, ValidationError
 from app.core.uploads import has_file
+from app.modules.branches import service as branches
 from app.modules.branches.models import Branch
 from app.modules.dealer_transactions import guards as dt_guards
 from app.modules.dealers import ledger
@@ -35,7 +36,8 @@ from app.modules.gst import self_invoice
 from app.modules.itc import cost as gst_cost
 from app.modules.itc import register as itc_register
 from app.modules.purchase_returns import service as pr_service
-from app.modules.purchases import gst_snapshot, lifecycle, pricing, receipts, silver
+from app.modules.instance import numbers
+from app.modules.purchases import gst_snapshot, lifecycle, pricing, silver
 from app.modules.inventory.models import Product
 from app.modules.inventory.service import STATUS_IN_STOCK, STATUS_REVERSED
 from app.modules.purchases.models import (
@@ -64,6 +66,7 @@ from app.modules.purchases.schemas import (
     TaxLine,
 )
 from app.modules.taxes.models import Tax
+from app.modules.transfers import guards as transfer_guards
 from app.rbac.models import User
 
 _WT_Q = Decimal("0.001")
@@ -80,17 +83,6 @@ def _q(v, q, rounding=ROUND_HALF_EVEN) -> Decimal:
     weights; purchases under the settlement rules round weights with
     ``pricing.round_weight`` (ROUND_HALF_UP) instead."""
     return Decimal(v or 0).quantize(q, rounding=rounding)
-
-
-async def _next_receipt_no(session: AsyncSession, day: dt.date, dealer_short_code: str | None) -> str:
-    """Next Receipt No (``receipts``): one shop-wide counter per financial year. The caller
-    holds the branch lock, so the highest counter cannot change underneath it."""
-    prefix = receipts.year_prefix(day)
-    rows = (
-        await session.execute(select(Purchase.receipt_no).where(Purchase.receipt_no.like(f"{prefix}%")))
-    ).scalars().all()
-    counters = [c for c in (receipts.counter_of(no, prefix) for no in rows) if c is not None]
-    return receipts.build(day, dealer_short_code, max(counters, default=0) + 1)
 
 
 async def _tax_rate_map(session: AsyncSession, tax_ids: set[int]) -> dict[int, Decimal]:
@@ -486,7 +478,8 @@ async def list_purchases(session: AsyncSession, params: ListParams, *, filters=N
         select(Purchase)
         .options(selectinload(Purchase.items))
         .outerjoin(dealer_alias, Purchase.dealer_id == dealer_alias.id)
-        .where(Purchase.is_deleted.is_(False), *_purchase_filter_clauses(panel, dealer_alias))
+        .where(Purchase.is_deleted.is_(False), await branches.shown(session, Purchase.branch_id),
+               *_purchase_filter_clauses(panel, dealer_alias))
     )
     columns = {
         "receipt_no": Purchase.receipt_no,
@@ -726,7 +719,7 @@ async def update_draft(
 
 
 async def post_purchase(
-    session: AsyncSession, purchase_id: int, actor_user_id: int, branch_code: str, body: PurchasePost | None = None,
+    session: AsyncSession, purchase_id: int, actor_user_id: int, body: PurchasePost | None = None,
 ) -> Purchase:
     """DRAFT -> POSTED: validate, issue the Receipt No, lock. Silver given on a Cash and Carry purchase makes its Metal
     Invoice in the same save (``purchases.silver``)."""
@@ -739,17 +732,15 @@ async def post_purchase(
                                      body.silver_hsn if body else None)
     silver.set_net_payable(purchase, two, given.total)
     await lifecycle.validate_for_posting(session, purchase)
-    # Serialise Receipt No issuance per branch: without this, simultaneous posts read
-    # the same max sequence and collide on the unique constraint.
     await lock_row(session, Branch, purchase.branch_id, "code")
     # PUR-029: posting re-checks the invoice under the dealer lock (taken last).
     await lifecycle.ensure_invoice_unique(session, purchase)
     if purchase.business_model == pricing.CREDIT:
         purchase.payment_mode = ""    # a draft saved before ERP-DEV-008 may still hold one
-    # ERP-DEV-006: Y + FY + the dealer's code + the year's shop-wide counter; fixed from now on.
+    # ERP-DEV-006: Y + FY + the dealer's code + the counter of the branch and year; fixed from now on.
     dealer = await session.get(Dealer, purchase.dealer_id) if purchase.dealer_id else None
-    receipt_no = await _next_receipt_no(session, purchase.transaction_date,
-                                         dealer.short_code if dealer else None)
+    receipt_no = await numbers.issue(session, numbers.PURCHASE, purchase.transaction_date, purchase.branch_id,
+                                     short_code=dealer.short_code if dealer else None)
     # GST Phase 1A: the purchase keeps its own rates, parts and supplier details from now on.
     gst = gst_snapshot.freeze(purchase, dealer, await _tax_rate_map(session, set(pricing.tax_row_ids(purchase))))
     purchase.metal_two_supply = two
@@ -838,6 +829,7 @@ async def amend_purchase(
     # the return is based on; the dealer and Business Model stay.
     await pr_service.guard_purchase_amendment(session, purchase, changes, dealer_before=dealer_before,
                                               model_before=model_before)
+    await transfer_guards.purchase_amendment(session, purchase, changes)
     changes += lifecycle.derived_changes(before, purchase)
     purchase.updated_by = actor_user_id
     reason = data.reason.strip()
@@ -964,6 +956,7 @@ async def cancel_purchase(
     await gst_imports.guard(session, "purchase", purchase.id)
     await dt_guards.guard_purchase_cancel(session, purchase)   # ERP-DEV-034 (L)
     await pr_service.guard_purchase_cancel(session, purchase)  # Purchase Return (2026-12-16)
+    await transfer_guards.purchase_cancel(session, purchase)
 
     item_ids = [it.id for it in purchase.items]
     pieces = (

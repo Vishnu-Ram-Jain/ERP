@@ -1,17 +1,19 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { App, Segmented, Select, Space, Tag, Typography } from "antd";
+import { App, Button, Segmented, Select, Space, Tag, Typography } from "antd";
 import { RowActions } from "@/components/RowActions";
 import { EyeOutlined, WalletOutlined } from "@ant-design/icons";
 import dayjs from "dayjs";
 import { DataTable, type DataColumn } from "@/components/DataTable";
 import { DateFilter, FilterField, FilterGrid, TextFilter } from "@/components/FilterFields";
 import { SummaryStrip } from "@/components/SummaryStrip";
+import { useSeveralBranches } from "@/components/BranchSelect";
 import { useAuth } from "@/core/auth";
 import { dateRangeError, trimFilters } from "@/core/listFilters";
 import { activeFilterCount, DEFAULT_PAGE_SIZE, PAGE_SIZES, useListState } from "@/core/listState";
 import { EMPTY_PENDING_FILTERS, fetchPendingPage, usePendingPayments, type PendingFilters, type SaleRow } from "./api";
 import { CollectPaymentModal } from "./CollectPaymentModal";
+import { FindOpenBills } from "./OpenBills";
 import { DELIVERY_STATUS_LABEL, PAYMENT_STATUS_LABEL, isOverdue } from "./saleRules";
 import { DeliveryTag, fmtDate, fmtMoney, PaymentTag } from "./SalesListPage";
 
@@ -46,6 +48,8 @@ export function PendingPaymentsPage() {
   const rangeError = dateRangeError(draft.date_from, draft.date_to) ?? dateRangeError(draft.due_from, draft.due_to);
   const canCollect = can("sale:collect");
   const [collectId, setCollectId] = useState<number | null>(null);
+  const [finding, setFinding] = useState(false);
+  const several = useSeveralBranches();
 
   function applyDraft() {
     if (rangeError) { app.message.error(rangeError); return; }
@@ -146,6 +150,7 @@ export function PendingPaymentsPage() {
             </FilterGrid>
           ),
         }}
+        rightToolbar={canCollect && several ? <Button icon={<WalletOutlined />} onClick={() => setFinding(true)}>Collect a bill of any branch</Button> : undefined}
         leftToolbar={
           <Space wrap>
             <span style={{ color: "#64748b" }}>Sorting:</span>
@@ -169,6 +174,7 @@ export function PendingPaymentsPage() {
           ]}
         />
       )}
+      {finding && <FindOpenBills onClose={() => setFinding(false)} />}
       {collectId != null && <CollectPaymentModal saleId={collectId} open onClose={() => setCollectId(null)} />}
     </div>
   );

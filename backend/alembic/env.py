@@ -13,6 +13,7 @@ from app.core.database import Base
 import app.rbac.models  # noqa: F401,E402
 import app.audit.models  # noqa: F401,E402
 import app.modules.branches.models  # noqa: F401,E402
+import app.modules.instance.models  # noqa: F401,E402
 import app.modules.metal_rates.models  # noqa: F401,E402
 import app.modules.lookups.models  # noqa: F401,E402
 import app.modules.geo.models  # noqa: F401,E402
@@ -52,6 +53,9 @@ import app.modules.gst.dealer_models  # noqa: F401,E402
 import app.modules.gst.return_models  # noqa: F401,E402
 import app.modules.itc.models  # noqa: F401,E402
 import app.modules.gst.portal_models  # noqa: F401,E402
+import app.modules.transfers.models  # noqa: F401,E402
+import app.modules.cash_book.models  # noqa: F401,E402
+import app.auth.models  # noqa: F401,E402
 
 config = context.config
 config.set_main_option("sqlalchemy.url", settings.database_url)

@@ -25,7 +25,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.types import JSON
 
-from app.common.models import AuditMixin, PKMixin, TimestampMixin
+from app.common.models import AuditMixin, OfBranchMixin, PKMixin, TimestampMixin
 from app.common.types import UTCDateTime
 from app.core.database import Base
 
@@ -67,6 +67,7 @@ PIECE = "piece"
 class ProductOrder(PKMixin, TimestampMixin, AuditMixin, Base):
     __tablename__ = "product_orders"
     __table_args__ = (
+        Index("ix_product_orders_branch_id_order_date", "branch_id", "order_date"),
         CheckConstraint("status IN ('ordered', 'in_progress', 'ready', 'delivered', 'cancelled')", name="status_valid"),
         CheckConstraint("advance_received >= 0 AND advance_refunded >= 0 AND advance_credited >= 0 "
                         "AND advance_applied >= 0 "
@@ -78,6 +79,9 @@ class ProductOrder(PKMixin, TimestampMixin, AuditMixin, Base):
     order_date: Mapped[dt.date] = mapped_column(Date, nullable=False, index=True)
     delivery_date: Mapped[dt.date] = mapped_column(Date, nullable=False, index=True)
     branch_id: Mapped[int] = mapped_column(ForeignKey("branches.id"), nullable=False)
+    # Set at delivery; and, for a repair, the branch that holds the customer's item (empty for a new order).
+    delivery_branch_id: Mapped[int | None] = mapped_column(ForeignKey("branches.id"), nullable=True)
+    item_branch_id: Mapped[int | None] = mapped_column(ForeignKey("branches.id"), nullable=True)
     status: Mapped[str] = mapped_column(String(12), nullable=False, default=ORDERED, index=True)
     order_type: Mapped[str] = mapped_column(String(10), nullable=False, default=NEW, server_default=NEW, index=True)
     # Copies taken when the order was placed (the receipt and the list show them).
@@ -149,9 +153,10 @@ class ProductOrderItem(PKMixin, Base):
         return self.description or self.subcategory_name or self.category_name or f"Item {self.line_no}"
 
 
-class ProductOrderEvent(PKMixin, Base):
+class ProductOrderEvent(PKMixin, OfBranchMixin, Base):
     __tablename__ = "product_order_events"
-    __table_args__ = (UniqueConstraint("order_id", "event_no", name="uq_product_order_events_order_event_no"),)
+    __table_args__ = (Index("ix_product_order_events_branch_id_event_date", "branch_id", "event_date"),
+                      UniqueConstraint("order_id", "event_no", name="uq_product_order_events_order_event_no"))
 
     order_id: Mapped[int] = mapped_column(ForeignKey("product_orders.id"), nullable=False, index=True)
     event_no: Mapped[int] = mapped_column(Integer, nullable=False)
@@ -166,7 +171,7 @@ class ProductOrderEvent(PKMixin, Base):
     created_at: Mapped[dt.datetime] = mapped_column(UTCDateTime(), server_default=func.now(), nullable=False)
 
 
-class ProductOrderPayment(PKMixin, Base):
+class ProductOrderPayment(PKMixin, OfBranchMixin, Base):
     __tablename__ = "product_order_payments"
     __table_args__ = (
         CheckConstraint("kind IN ('advance', 'refund')", name="kind_valid"),
@@ -186,9 +191,10 @@ class ProductOrderPayment(PKMixin, Base):
     created_at: Mapped[dt.datetime] = mapped_column(UTCDateTime(), server_default=func.now(), nullable=False)
 
 
-class ProductOrderAcquisition(PKMixin, Base):
+class ProductOrderAcquisition(PKMixin, OfBranchMixin, Base):
     __tablename__ = "product_order_acquisitions"
     __table_args__ = (
+        Index("ix_product_order_acquisitions_branch_id_acquired_on", "branch_id", "acquired_on"),
         CheckConstraint("status IN ('active', 'cancelled')", name="status_valid"),
         CheckConstraint("pieces >= 1 AND total_cost > 0", name="amounts_valid"),
     )
@@ -209,7 +215,7 @@ class ProductOrderAcquisition(PKMixin, Base):
     created_at: Mapped[dt.datetime] = mapped_column(UTCDateTime(), server_default=func.now(), nullable=False)
 
 
-class ProductOrderAcquisitionPayment(PKMixin, Base):
+class ProductOrderAcquisitionPayment(PKMixin, OfBranchMixin, Base):
     __tablename__ = "product_order_acquisition_payments"
     __table_args__ = (
         CheckConstraint("amount > 0", name="amount_positive"),

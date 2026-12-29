@@ -8,7 +8,7 @@ from decimal import Decimal
 from sqlalchemy import CheckConstraint, Date, ForeignKey, Index, Integer, Numeric, String, Text, UniqueConstraint, func, text
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.common.models import PKMixin
+from app.common.models import OfBranchMixin, PKMixin
 from app.common.types import UTCDateTime
 from app.core.database import Base
 from app.modules.gst.triggers import changed, protect
@@ -54,7 +54,7 @@ class GstPortalBalance(PKMixin, Base):
     created_by: Mapped[int] = mapped_column(Integer, nullable=False)
 
 
-class GstPayment(PKMixin, Base):
+class GstPayment(PKMixin, OfBranchMixin, Base):
     """Money that left the shop for GST: one challan. The Day Book shows it once. Using a balance that is already on the
     portal is not a payment and is never entered here."""
 

@@ -120,6 +120,8 @@ export interface SalePayment {
   mode: string;
   amount: string;
   reference: string;
+  /** Where the money was taken or given; empty while the shop has one branch. */
+  branch_name: string;
 }
 
 export interface SaleEvent {
@@ -134,6 +136,9 @@ export interface SaleEvent {
 
 export interface SaleDetail {
   id: number;
+  branch_id: number;
+  /** The bill's branch; empty while the shop has one. */
+  branch_name: string;
   bill_no: string;
   bill_date: string;
   party_type: "customer" | "dealer";
@@ -466,6 +471,8 @@ export interface BalanceEntry {
   narration: string;
   actor_name: string;
   created_at: string;
+  /** Only with several branches. */
+  branch_name: string;
 }
 
 export function useBalanceHistory(customerId: number | null, enabled = true) {
@@ -474,6 +481,31 @@ export function useBalanceHistory(customerId: number | null, enabled = true) {
     queryFn: async () => (await api.get<{ customer_id: number; balance: string; entries: BalanceEntry[] }>(
       `/sales/customer-balance/${customerId}/history`)).data,
     enabled: Boolean(customerId) && enabled,
+  });
+}
+
+/** A bill with an amount outstanding, of any branch (ERP-DEV-099). ``branch_name`` is empty while the shop has one branch. */
+export interface OpenBill { sale_id: number; bill_no: string; bill_date: string; branch_name: string; amount_due: string; can_open: boolean }
+
+export function useOpenBills(customerId: number) {
+  return useQuery({
+    queryKey: ["customer-balance", customerId, "open-bills"],
+    queryFn: async () => (await api.get<OpenBill[]>(`/sales/customer-balance/${customerId}/open-bills`)).data,
+  });
+}
+
+/** Money collected on a bill as it was recorded: the answer for a bill the person may not open, and its printed receipt. */
+export interface CollectionPaper {
+  sale_id: number; event_no: number; receipt_no: string; date: string; seller: { name: string; address: string; gstin: string };
+  bill_no: string; bill_date: string; bill_branch: string; elsewhere: boolean; customer_name: string; customer_mobile: string;
+  payments: { mode: string; amount: string; reference: string }[]; received: string; due_before: string; due_after: string; cancelled: boolean;
+}
+
+export function useCollectionPaper(saleId: number, eventNo: number) {
+  return useQuery({
+    ...FRESH_PRINT,
+    queryKey: ["sale-receipt", saleId, eventNo],
+    queryFn: async () => (await api.get<CollectionPaper>(`/sales/${saleId}/receipts/${eventNo}`)).data,
   });
 }
 
@@ -638,7 +670,7 @@ export function useCollectPayment(id: number) {
   const invalidate = useInvalidate();
   return useMutation({
     mutationFn: async ({ payload, key }: { payload: Record<string, unknown>; key: string }) =>
-      (await api.post<SaleDetail>(`/sales/${id}/collect`, payload, { headers: { "Idempotency-Key": key } })).data,
+      (await api.post<SaleDetail | CollectionPaper>(`/sales/${id}/collect`, payload, { headers: { "Idempotency-Key": key } })).data,
     onSuccess: invalidate,
   });
 }

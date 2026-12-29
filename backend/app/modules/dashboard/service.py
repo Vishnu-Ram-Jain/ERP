@@ -24,11 +24,13 @@ from app.modules.dashboard.schemas import (
     DashboardSummary, ExchangeSummary, MarkupSummary, ModeRow, PaymentsByMode, ProductRow, PurchaseDay,
     ProcessRow, PurchaseGroup, PurchaseSummary, RatePoint, RateTrend, SalesSummary, ShopMetalSummary, StockSummary
 )
+from app.modules.branches import service as branches
 from app.modules.metal_stock import service as metal_stock
 from app.modules.metal_stock.models import ADJUSTMENT as ADJUSTMENT_SOURCE
 from app.modules.metal_stock.models import DEALER_TRANSACTION as DT_SOURCE
 from app.modules.metal_stock.models import MELTING as MELTING_SOURCE
 from app.modules.metal_stock.models import OPENING as OPENING_SOURCE
+from app.modules.metal_stock.models import TRANSFER_IN, TRANSFER_OUT
 from app.modules.metal_stock.models import ShopMetalMovement
 from app.modules.old_silver import service as old_silver
 from app.modules.inventory.models import Product
@@ -40,7 +42,7 @@ from app.modules.purchases.models import STATUS_POSTED, Purchase
 from app.modules.purchases.pricing import CASH_AND_CARRY
 from app.modules.purchases.pricing import PAYMENT_MODES as DT_PAYMENT_MODES
 from app.modules.sales.models import (
-    ACTIVE as SALE_ACTIVE, EXCESS_CASH, EXCESS_CREDIT, K_PAYMENT, K_REFUND, OS_PROCESSED, OS_PROCESSING, OS_RECEIVED,
+    ACTIVE as SALE_ACTIVE, EXCESS_CASH, EXCESS_CREDIT, K_PAYMENT, K_REFUND, OS_IN_TRANSIT, OS_LOST, OS_PROCESSED, OS_PROCESSING, OS_RECEIVED,
     OS_RESTOCKED, OldSilverItem, Sale,
     SaleEvent, SaleItem, SalePayment,
 )
@@ -71,7 +73,7 @@ def check_period(date_from: dt.date, date_to: dt.date, today: dt.date) -> None:
 
 async def _purchases(session: AsyncSession, date_from: dt.date, date_to: dt.date) -> PurchaseSummary:
     v2 = Purchase.calc_version == 2
-    where = and_(Purchase.is_deleted.is_(False), Purchase.status == STATUS_POSTED,
+    where = and_(Purchase.is_deleted.is_(False), await branches.shown(session, Purchase.branch_id), Purchase.status == STATUS_POSTED,
                  Purchase.transaction_date >= date_from, Purchase.transaction_date <= date_to)
     gross_value = func.coalesce(func.sum(case((v2, Purchase.gross_value), else_=0)), 0)
     net_payable = func.coalesce(func.sum(Purchase.pay_amount), 0)
@@ -107,13 +109,15 @@ async def _purchases(session: AsyncSession, date_from: dt.date, date_to: dt.date
 
 async def _stock(session: AsyncSession, date_from: dt.date, date_to: dt.date, today: dt.date
                  ) -> tuple[StockSummary, MarkupSummary]:
-    in_stock = and_(Product.is_deleted.is_(False), Product.status == STATUS_IN_STOCK)
+    here = await branches.shown(session, Product.branch_id)
+    in_stock = and_(here, Product.is_deleted.is_(False), Product.status == STATUS_IN_STOCK)
     n, gw, pw = (await session.execute(
         select(func.count(Product.id), func.coalesce(func.sum(Product.gross_wt), 0),
                func.coalesce(func.sum(Product.pure_wt), 0)).where(in_stock)
     )).one()
     tagged = (await session.execute(
         select(func.count(Product.id)).where(
+            await branches.shown(session, Product.tagged_branch_id),
             Product.is_deleted.is_(False), Product.status.notin_([STATUS_VOIDED, STATUS_REVERSED]),
             or_(Product.purchase_item_id.is_not(None), Product.order_item_id.is_not(None)),
             Product.inward_date >= date_from, Product.inward_date <= date_to)
@@ -170,8 +174,8 @@ def _products(rows) -> list[ProductRow]:
 
 
 async def _sales(session: AsyncSession, date_from: dt.date, date_to: dt.date) -> SalesSummary:
-    """Grouped queries only (no per-bill query)."""
-    bills = and_(Sale.is_deleted.is_(False), Sale.status == SALE_ACTIVE,
+    """Grouped queries only (no per-bill query). A bill counts at its own branch, money at the branch that took or paid it."""
+    bills = and_(Sale.is_deleted.is_(False), await branches.shown(session, Sale.branch_id), Sale.status == SALE_ACTIVE,
                  Sale.bill_date >= date_from, Sale.bill_date <= date_to)
     n, total, applied, net, credit, due = (await session.execute(select(
         func.count(Sale.id), func.coalesce(func.sum(Sale.bill_total), 0),
@@ -197,7 +201,7 @@ async def _sales(session: AsyncSession, date_from: dt.date, date_to: dt.date) ->
         func.coalesce(func.sum(case((SalePayment.kind == K_PAYMENT, SalePayment.amount), else_=0)), 0),
         func.coalesce(func.sum(case((SalePayment.kind == K_REFUND, SalePayment.amount), else_=0)), 0))
         .join(SaleEvent, SalePayment.event_id == SaleEvent.id).join(Sale, SalePayment.sale_id == Sale.id)
-        .where(Sale.is_deleted.is_(False), SalePayment.mode != CUSTOMER_BALANCE,
+        .where(Sale.is_deleted.is_(False), await branches.shown(session, SalePayment.branch_id), SalePayment.mode != CUSTOMER_BALANCE,
                SaleEvent.event_date >= date_from, SaleEvent.event_date <= date_to))).one()
     dealer_txn = await _dealer_sale_money(session, date_from, date_to)
     order_money = await _order_money(session, date_from, date_to)
@@ -219,7 +223,7 @@ async def _order_money(session: AsyncSession, date_from: dt.date, date_to: dt.da
         select(P.mode, func.coalesce(func.sum(case((P.kind == K_ADVANCE, P.amount), else_=0)), 0),
                func.coalesce(func.sum(case((P.kind == K_ADVANCE, 0), else_=P.amount)), 0))
         .join(ProductOrderEvent, P.event_id == ProductOrderEvent.id)
-        .where(ProductOrderEvent.event_date >= date_from, ProductOrderEvent.event_date <= date_to)
+        .where(await branches.shown(session, P.branch_id), ProductOrderEvent.event_date >= date_from, ProductOrderEvent.event_date <= date_to)
         .group_by(P.mode))).all()
     return {m: (money(g), money(p)) for m, g, p in rows}
 
@@ -236,7 +240,7 @@ async def _dealer_sale_money(session: AsyncSession, date_from: dt.date, date_to:
     v = (await session.execute(
         select(func.coalesce(func.sum(DTA.value_by_money), 0))
         .join(DealerTransaction, dt_active_join())
-        .where(DTA.target == DT_SALE, DealerTransaction.txn_date >= date_from,
+        .where(DTA.target == DT_SALE, await branches.shown(session, DealerTransaction.branch_id), DealerTransaction.txn_date >= date_from,
                DealerTransaction.txn_date <= date_to))).scalar_one()
     return money(v)
 
@@ -262,7 +266,7 @@ async def _payments_by_mode(session: AsyncSession, date_from: dt.date, date_to: 
                    func.coalesce(func.sum(case((SalePayment.kind == K_PAYMENT, SalePayment.amount), else_=0)), 0),
                    func.coalesce(func.sum(case((SalePayment.kind == K_REFUND, SalePayment.amount), else_=0)), 0))
             .join(SaleEvent, SalePayment.event_id == SaleEvent.id).join(Sale, SalePayment.sale_id == Sale.id)
-            .where(Sale.is_deleted.is_(False), SalePayment.mode != CUSTOMER_BALANCE,
+            .where(Sale.is_deleted.is_(False), await branches.shown(session, SalePayment.branch_id), SalePayment.mode != CUSTOMER_BALANCE,
                    SalePayment.kind.in_((K_PAYMENT, K_REFUND)),
                    SaleEvent.event_date >= date_from, SaleEvent.event_date <= date_to)
             .group_by(SalePayment.mode))).all()
@@ -279,7 +283,7 @@ async def _payments_by_mode(session: AsyncSession, date_from: dt.date, date_to: 
                    func.coalesce(func.sum(case((DealerTransaction.direction == DT_PAY, X.amount), else_=0)), 0))
             .join(DealerTransaction, and_(X.transaction_id == DealerTransaction.id,
                                           X.version == DealerTransaction.version))
-            .where(X.kind == DT_MONEY, DealerTransaction.status == DT_ACTIVE,
+            .where(X.kind == DT_MONEY, await branches.shown(session, DealerTransaction.branch_id), DealerTransaction.status == DT_ACTIVE,
                    DealerTransaction.is_deleted.is_(False),
                    DealerTransaction.txn_date >= date_from, DealerTransaction.txn_date <= date_to)
             .group_by(X.mode))).all()
@@ -289,11 +293,11 @@ async def _payments_by_mode(session: AsyncSession, date_from: dt.date, date_to: 
 
 
 async def _exchange(session: AsyncSession, date_from: dt.date, date_to: dt.date) -> ExchangeSummary:
-    bills = and_(Sale.is_deleted.is_(False), Sale.status == SALE_ACTIVE,
+    bills = and_(Sale.is_deleted.is_(False), await branches.shown(session, Sale.branch_id), Sale.status == SALE_ACTIVE,
                  Sale.bill_date >= date_from, Sale.bill_date <= date_to)
     # ERP-DEV-087: old silver stays old silver taken in while it is processed (melted / retagged).
     rows = and_(bills, OldSilverItem.own_product.is_(False),
-                OldSilverItem.status.in_((OS_RECEIVED, OS_PROCESSING, OS_PROCESSED)))
+                OldSilverItem.status.in_((OS_RECEIVED, OS_PROCESSING, OS_PROCESSED, OS_IN_TRANSIT, OS_LOST)))
     nb, ne, gw, lw, nw, pw, value = (await session.execute(select(
         func.count(func.distinct(OldSilverItem.sale_id)), func.count(OldSilverItem.id),
         func.coalesce(func.sum(OldSilverItem.gross_wt), 0), func.coalesce(func.sum(OldSilverItem.less_wt), 0),
@@ -326,18 +330,20 @@ async def _exchange(session: AsyncSession, date_from: dt.date, date_to: dt.date)
 
 async def _shop_metal(session: AsyncSession, date_from: dt.date, date_to: dt.date) -> ShopMetalSummary:
     M = ShopMetalMovement
+    here = await branches.shown(session, M.branch_id)
     src = {k: _wt(v) for k, v in (await session.execute(
         select(M.source_type, func.coalesce(func.sum(M.pure_wt), 0))
-        .where(M.movement_date >= date_from, M.movement_date <= date_to, M.source_type != DT_SOURCE)
+        .where(here, M.movement_date >= date_from, M.movement_date <= date_to, M.source_type != DT_SOURCE)
         .group_by(M.source_type))).all()}
     received, paid = (await session.execute(select(
         func.coalesce(func.sum(case((M.pure_wt > 0, M.pure_wt), else_=0)), 0),
         func.coalesce(func.sum(case((M.pure_wt < 0, -M.pure_wt), else_=0)), 0))
-        .where(M.movement_date >= date_from, M.movement_date <= date_to, M.source_type == DT_SOURCE))).one()
-    balance = (await metal_stock.stock(session)).balance
+        .where(here, M.movement_date >= date_from, M.movement_date <= date_to, M.source_type == DT_SOURCE))).one()
+    balance = await metal_stock.balance(session)
     zero = _wt(0)
     return ShopMetalSummary(balance=_wt(balance), melting_in=src.get(MELTING_SOURCE, zero),
                             dealer_received=_wt(received), dealer_paid=_wt(paid),
+                            transfers=_wt(src.get(TRANSFER_IN, zero) + src.get(TRANSFER_OUT, zero)),
                             adjustments=_wt(src.get(OPENING_SOURCE, zero) + src.get(ADJUSTMENT_SOURCE, zero)))
 
 

@@ -378,7 +378,8 @@ async def test_numbers_have_no_gap_when_two_notes_are_saved_together(client, adm
 
 async def test_a_failed_save_uses_no_number_and_leaves_nothing(client, admin_token, clock, monkeypatch):
     from app.modules.gst import documents as docs
-    from app.modules.gst.document_models import GstDocument, GstDocumentSeries
+    from app.modules.gst.document_models import GstDocument
+    from app.modules.instance.models import NumberSeries
     h = _h(admin_token)
     cust = await customer(client, h, **ADDRESS)
     ids = await pieces(client, h, "1000", "2000")
@@ -387,7 +388,7 @@ async def test_a_failed_save_uses_no_number_and_leaves_nothing(client, admin_tok
 
     async def state():
         return await _db(lambda x: _rows(x, select(func.count(GstDocument.id)))), await _db(
-            lambda x: _rows(x, select(GstDocumentSeries.last_no).where(GstDocumentSeries.doc_type == "CN")))
+            lambda x: _rows(x, select(NumberSeries.last_no).where(NumberSeries.kind == "credit_note")))
     before = await state()
     real = docs.record_audit
 

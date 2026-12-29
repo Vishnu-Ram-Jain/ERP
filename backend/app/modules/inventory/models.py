@@ -6,16 +6,7 @@ grams; N.Wt = G.Wt - L.Wt and Pure.Wt = N.Wt x purity% are computed on save.
 import datetime as dt
 from decimal import Decimal
 
-from sqlalchemy import (
-    Boolean,
-    CheckConstraint,
-    Date,
-    ForeignKey,
-    Integer,
-    Numeric,
-    String,
-    Text,
-)
+from sqlalchemy import Boolean, CheckConstraint, Date, ForeignKey, Index, Integer, Numeric, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.types import JSON
 
@@ -23,6 +14,8 @@ from app.common.types import UTCDateTime
 from app.common.models import AuditMixin, PKMixin, SoftDeleteMixin, TimestampMixin
 from app.core.database import Base
 from app.modules.dealers.models import Dealer
+from app.modules.gst.triggers import changed, protect
+from app.modules.instance.models import NO_DELETE, REFUSED_UPDATES
 from app.modules.lookups.models import LookupItem
 from app.modules.metal_rates.models import Purity
 from app.modules.product_categories.models import ProductCategory
@@ -34,12 +27,24 @@ from app.modules.product_types.models import ProductType
 _WT = Numeric(12, 3)
 _MONEY = Numeric(14, 2)
 
+# products.status
+IN_STOCK = "in_stock"
+IN_TRANSIT = "in_transit"      # on its way to another branch; ``branch_id`` stays the sender until it arrives
+LOST = "lost"                  # written off on the way (app/modules/transfers)
+
 
 class Product(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, Base):
     __tablename__ = "products"
+    __table_args__ = (
+        Index("ix_products_branch_id_inward_date", "branch_id", "inward_date"),
+        CheckConstraint("purchase_item_id IS NULL OR tagged_branch_id IS NOT NULL", name="tagged_branch_given"),
+    )
 
     # Identity
     branch_id: Mapped[int] = mapped_column(ForeignKey("branches.id"), nullable=False)
+    # Where it was tagged; never changes. Untagged goods of its purchase line left that branch's balance.
+    tagged_branch_id: Mapped[int | None] = mapped_column(
+        ForeignKey("branches.id"), nullable=True, index=True, default=lambda c: c.get_current_parameters()["branch_id"])
     tag_number: Mapped[str] = mapped_column(
         String(60), unique=True, nullable=False, index=True
     )
@@ -198,8 +203,12 @@ class TagRequestRecord(PKMixin, TimestampMixin, Base):
     response: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 
 
+TAGGED_REFUSED = (("products", "tagged_branch_fixed", "OLD.tagged_branch_id IS NOT NULL AND (" + changed("tagged_branch_id") + ")",
+                   "The branch where a piece was tagged cannot be changed"),)
+protect((Product,), TAGGED_REFUSED, (), ())
+
 # Tag Numbers (owner-approved format, 2026-12-16): 8 digits = a 7-digit shop-wide serial plus
-# a Luhn check digit. The serial runs from 1000000 to 9999999; see inventory/numbering.py.
+# a Luhn check digit. A serial is 1000000 to 9999999; each instance has its own million (instance/identity.py).
 TAG_SERIAL_FIRST = 1_000_000
 TAG_SERIAL_LAST = 9_999_999
 
@@ -211,16 +220,21 @@ class TagNumberCounter(PKMixin, TimestampMixin, Base):
     row lock in the SAME transaction that creates the pieces, so a rolled-back creation gives
     its numbers back and two transactions never issue the same serial. It only ever moves
     forward: numbers of voided pieces stay with them and are never issued again.
-    ``next_value`` = 10000000 means every serial has been issued.
+    ``first_value`` to ``last_value`` is the range of this instance, fixed by its setup, so two instances never make
+    the same Tag Number. ``next_value`` = ``last_value`` + 1 means every serial has been issued.
     """
 
     __tablename__ = "tag_number_counter"
     __table_args__ = (
         CheckConstraint("id = 1", name="single_row"),
-        CheckConstraint(
-            f"next_value >= {TAG_SERIAL_FIRST} AND next_value <= {TAG_SERIAL_LAST + 1}",
-            name="next_value_range",
-        ),
+        CheckConstraint("next_value >= first_value AND next_value <= last_value + 1", name="next_value_range"),
+        CheckConstraint(f"first_value >= {TAG_SERIAL_FIRST} AND last_value > first_value AND last_value <= {TAG_SERIAL_LAST}",
+                        name="tag_range"),
     )
 
-    next_value: Mapped[int] = mapped_column(Integer, nullable=False, default=TAG_SERIAL_FIRST)
+    next_value: Mapped[int] = mapped_column(Integer, nullable=False)
+    first_value: Mapped[int] = mapped_column(Integer, nullable=False)
+    last_value: Mapped[int] = mapped_column(Integer, nullable=False)
+
+
+protect((TagNumberCounter,), REFUSED_UPDATES, (), NO_DELETE)

@@ -33,6 +33,7 @@ from app.modules.orders import reservations
 from app.modules.purchases.models import Purchase
 from app.modules.sales import service as sales
 from app.modules.sales.models import ACTIVE, EV_EDIT, Sale, SaleEvent
+from app.modules.branches import service as branches
 from app.modules.schemes.models import GIFT_CANCELLED, GIFT_ISSUED, SchemeGiftIssue
 from app.modules.schemes.schemas import GiftIn, ReasonIn
 from app.rbac.models import User
@@ -299,7 +300,7 @@ async def pl_lines(session: AsyncSession, date_from: dt.date, date_to: dt.date) 
     G = SchemeGiftIssue
     total, by_month, unknown = _ZERO, {}, []
     for day, item, cost in (await session.execute(
-            select(G.issue_date, G.item, G.unit_cost + G.gst_cost).where(G.product_id.is_not(None), G.status == GIFT_ISSUED,
+            select(G.issue_date, G.item, G.unit_cost + G.gst_cost).where(await branches.shown(session, G.branch_id), G.product_id.is_not(None), G.status == GIFT_ISSUED,
                                                             G.issue_date >= date_from, G.issue_date <= date_to)
             .order_by(G.issue_date, G.id))).all():
         if cost is None:

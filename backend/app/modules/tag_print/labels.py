@@ -67,6 +67,8 @@ def refusal(product: Product | None, product_id: int) -> str | None:
         return f"Tag Number {tag} is not in stock: its purchase was cancelled."
     if product.status == STATUS_GIFTED:
         return f"Tag Number {tag} was given as a gift."
+    if product.status == "in_transit":
+        return f"Tag Number {tag} is on the way to another branch. Print it where it arrives."
     if product.status != STATUS_IN_STOCK:
         return f"Tag Number {tag} is '{product.status}' and is not in stock."
     if not is_tagged(product):

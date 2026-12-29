@@ -1,0 +1,61 @@
+# The server package on a real Linux machine with Docker (docs/SERVER.md): two instances, backup, recovery, update, load.
+# Throw-away machine, made-up records, made-up addresses. It publishes and deploys nothing.
+name: Server package
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - deploy/**
+      - .github/workflows/server.yml
+      - backend/requirements.txt
+      - frontend/package-lock.json
+      - backend/app/auth/**
+      - backend/app/core/**
+
+concurrency:
+  group: server-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  rehearsal:
+    name: Two instances, backup, recovery, update and load
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            backend/requirements.txt
+            backend/requirements-dev.txt
+      - name: Install dependencies
+        working-directory: backend
+        run: ../.github/scripts/install.sh 180 pip install -r requirements.txt -r requirements-dev.txt
+      - name: Build both images
+        run: |
+          docker build --progress plain -f deploy/app/Dockerfile --build-arg VERSION=1 -t erp-test:1 .
+          docker build --progress plain -f deploy/backup/Dockerfile -t erp-test-database:1 deploy/backup
+      - name: Rehearse
+        run: bash deploy/load/rehearsal.sh
+      - name: What the programs said
+        if: failure()
+        run: |
+          sudo docker ps -a
+          for i in main second; do sudo docker compose -p "erp-$i" logs --no-color --tail 80 || true; done
+          sudo docker logs erp-gateway --tail 40 || true
+      - name: Known weaknesses that have a correction
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/scan"
+          for image in erp-test:1 erp-test-database:1; do
+            docker save "$image" -o "$RUNNER_TEMP/scan/image.tar"
+            chmod 644 "$RUNNER_TEMP/scan/image.tar"
+            docker run --rm -v "$RUNNER_TEMP/scan:/scan:ro" anchore/grype:v0.124.0 docker-archive:/scan/image.tar --only-fixed --fail-on critical 2>&1 | grep -vE " (Medium|Low|Negligible) " | tail -60
+          done

@@ -104,7 +104,11 @@ SQLite locks the whole database for a write, so it cannot prove a row lock. CI t
 (`test_ci_tools.py` fails when a new one is missing from the list) and the files whose rules depend on the database.
 `test_row_locks.py` proves the lock itself: the same row waits, another row does not.
 
-Such a test must use SQL both databases accept: `NOT is_deleted`, not `is_deleted = 0`; a date, not a text.
+**Complete suite on PostgreSQL 16, once (2026-12-29, `e36e574`, all 175 files, eight groups):** 2,752 passed, 1 skipped (it holds SQLite's own
+write lock), 0 failed. The migration tests in it still build SQLite files of their own; PostgreSQL has `test_gst_migration_postgres.py`.
+
+Such a test must use SQL both databases accept: `NOT is_deleted`, not `is_deleted = 0`; a date, not a text; a column list from the model, not `PRAGMA`;
+a saved JSON value read through its model, not as text.
 
 A local run is optional. It **destroys every table** in the target database, so
 it is protected by three environment variables (`backend/tests/_pg_target.py`):

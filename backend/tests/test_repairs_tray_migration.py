@@ -37,7 +37,7 @@ def test_upgrade_maps_the_order_types_and_downgrade_is_guarded():
                          order_type_id=ids[label]) for n, label in enumerate(("Order", "Approval"))]
         order = insert(con, "product_orders", order_no="O2627-00001", branch_id=branch, customer_id=cust,
                        status="in_progress")
-        sale = insert(con, "sales", bill_no="S1", branch_id=branch, party_type="customer", customer_id=cust,
+        sale = insert(con, "sales", bill_no="S2627-00001", branch_id=branch, party_type="customer", customer_id=cust,
                       net_payable="100.00", idempotency_key="k1", status="active", payment_status="unpaid",
                       delivery_status="delivered", supply="intra", discount_mode="none")
         insert(con, "taxes", label="CGST - 1.5 (Sale)", tax_type="CGST", rate="1.5", purpose="Sale", is_active=1,

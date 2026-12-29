@@ -159,6 +159,13 @@ each shown apart and taken from the net profit and the monthly trend; collection
 their own line below the expenses and in the monthly trend. A piece without a Purchase Value makes the profit incomplete, with a
 warning. Bought gift articles are expenses already and are not counted again.
 
+**Stock lost in transfer** (ERP-DEV-099, owner 2026-12-28): goods written off on the way between two branches, at their cost and on
+the day of the write-off, as their own line after Gifts given; a loss taken back is a minus on its own day. Pure silver has no rupee
+value in the ERP and is lost in grams only. GST of lost goods that cannot be claimed is part of the line. The line is shown only
+when there is such a loss.
+
+**By branch:** which branch each figure belongs to, and the report *For other branches*, are in [INSTANCES_AND_BRANCHES](INSTANCES_AND_BRANCHES.md) §8.
+
 ## 6. Limitations and open points
 
 - **Repair bills** (ERP-DEV-095): the Amount Charged excluding GST is revenue with no cost of goods; the Sales report bill
@@ -167,7 +174,7 @@ warning. Bought gift articles are expenses already and are not counted again.
   the bill adds no receipt).
 - **Expense Remarks** (spec §4) is not a separate field: it needs a migration (owner approval). Description is used.
 - P&L treats a Purchase Value of 0 as unknown (the approved rule), so a genuinely free item cannot be told apart.
-- Day Book has no opening / closing cash (no cash-in-hand balance exists); Day Book money includes exchange payouts and
+- Day Book has no opening / closing cash: the balance of a drawer is the Cash Book ([INSTANCES_AND_BRANCHES](INSTANCES_AND_BRANCHES.md) §6); Day Book money includes exchange payouts and
   payouts returned, which the dashboard's Payments by mode leaves out.
 - Outstanding and stock are current-position reports; GST reports are Phase 1B of the GST module (ERP-DEV-080, [GST_MODULE.md](GST_MODULE.md)).
 - **Owner's review 2026-12-20 (ERP-DEV-091)**, no schema change:

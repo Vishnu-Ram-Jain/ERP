@@ -191,6 +191,7 @@ export function SaleViewPage() {
                     : <Tag color={PAY_KIND[p.kind]?.[1] ?? "default"}>{PAY_KIND[p.kind]?.[0] ?? p.kind}</Tag>) },
                   { title: "Mode", dataIndex: "mode" },
                   { title: "Reference", render: (_v, p) => p.reference || "—" },
+                  ...(s.payments.some((p) => p.branch_name && p.branch_name !== s.branch_name) ? [{ title: "Taken at", dataIndex: "branch_name" }] : []),
                   { title: "Amount", align: "right", render: (_v, p) => fmtMoney(p.amount) },
                   { title: "", width: 120, render: (_v, p, i) => (p.kind === "payment" && p.event_kind === "collection"
                     && s.payments.findIndex((x) => x.event_no === p.event_no) === i

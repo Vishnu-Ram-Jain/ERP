@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.audit.service import record_audit
 from app.common.locking import lock_row
 from app.core.exceptions import ConflictError, NotFoundError, ValidationError
+from app.modules.branches.models import Branch
 from app.modules.gst import service as gst
 from app.modules.print_settings import catalog
 from app.modules.print_settings.models import PURCHASE_RETURN, SALE_INVOICE, SALES_CONFIG, PrintSetting
@@ -41,17 +42,72 @@ def parse(document_type: str, data: dict) -> BaseModel:
 async def row(session: AsyncSession, document_type: str = SALE_INVOICE) -> PrintSetting | None:
     _check_type(document_type)
     return (await session.execute(
-        select(PrintSetting).where(PrintSetting.document_type == document_type)
+        select(PrintSetting).where(PrintSetting.document_type == document_type, PrintSetting.scope == 0)
         .execution_options(populate_existing=True))).scalar_one_or_none()
 
 
-async def current(session: AsyncSession, document_type: str = SALE_INVOICE) -> tuple[BaseModel, int, bool]:
+def place_of(b: Branch) -> dict | None:
+    """The branch's own address, phone and email as a paper prints them; None while it has no address (then the shop's)."""
+    if not b.address_line1:
+        return None
+    address = ", ".join(x for x in (b.address_line1, b.address_line2, b.city) if x) + (f" - {b.pincode}" if b.pincode else "")
+    return {"address": address, "phone": b.phone, "email": b.email}
+
+
+async def place(session: AsyncSession, branch_id: int) -> dict | None:
+    return place_of(await session.get(Branch, branch_id))
+
+
+def at_place(settings: BaseModel, where: dict | None) -> BaseModel:
+    """The settings with this address, phone and email in place of the shop's. Name, trade name and GSTIN stay."""
+    if where:
+        settings.general.address = where["address"]
+        if contact := getattr(settings, "contact", None):
+            contact.address = where["address"]
+            if where["phone"]:
+                contact.phone1, contact.phone2 = where["phone"], ""
+            contact.email = where["email"] or contact.email
+    return settings
+
+
+async def paper(session: AsyncSession, branch_id: int) -> str:
+    """What the branch prints its invoices on: "shop" (as the shop), "letterhead" or "plain"."""
+    own = (await session.execute(select(PrintSetting.settings).where(
+        PrintSetting.document_type == SALE_INVOICE, PrintSetting.scope == branch_id))).scalar_one_or_none()
+    return "shop" if own is None else "letterhead" if own["physical"]["letterhead"] else "plain"
+
+
+async def set_paper(session: AsyncSession, branch_id: int, wanted: str, actor: int) -> None:
+    """The caller holds the branch's lock, audits and commits."""
+    mine = (await session.execute(select(PrintSetting).where(
+        PrintSetting.document_type == SALE_INVOICE, PrintSetting.scope == branch_id))).scalar_one_or_none()
+    if wanted == "shop":
+        if mine is not None:
+            await session.delete(mine)
+        return
+    own = {"physical": {"letterhead": wanted == "letterhead"}}
+    if mine is None:
+        session.add(PrintSetting(document_type=SALE_INVOICE, branch_id=branch_id, scope=branch_id, settings=own, version=1,
+                                 created_by=actor, updated_by=actor))
+    elif mine.settings != own:
+        mine.settings, mine.version, mine.updated_by = own, mine.version + 1, actor
+
+
+async def current(session: AsyncSession, document_type: str = SALE_INVOICE, *,
+                  branch_id: int | None = None, bill=None) -> tuple[BaseModel, int, bool]:
     """(settings, version, has_logo). Defaults (version 0) until the first save. The GSTIN is the one of the shop's
-    GST registration once that is entered (GST Phase 1A)."""
+    GST registration once that is entered (GST Phase 1A). ``branch_id``: as that branch prints, with its own address.
+    ``bill``: the same for a saved bill, with the address it was saved with."""
     r = await row(session, document_type)
     settings = spec(document_type).defaults() if r is None else spec(document_type).model.model_validate(r.settings)
     if document_type in LOGO_TYPES:
         settings.general.gstin = await gst.current_gstin(session, settings.general.gstin)
+    if bill is not None:
+        branch_id = bill.branch_id
+    if branch_id is not None:
+        at_place(settings, bill.branch_print if bill is not None else await place(session, branch_id))
+        if document_type == SALE_INVOICE and (own := await paper(session, branch_id)) != "shop":
+            settings.physical.letterhead = own == "letterhead"
     return settings, 0 if r is None else r.version, bool(r is not None and r.logo_path)
 
 

@@ -93,8 +93,9 @@ async def clock(client, admin_token, monkeypatch):
     await clean()
 
 
-# ``test_receipt_numbers`` expects to be the only one posting in 2041 to 2048 (a receipt number shows two digits of the year).
-_years = (n for n in itertools.count(2) if (business_today().year + n) % 100 not in range(39, 50))
+# ``test_receipt_numbers`` expects to be the only one posting in 2041 to 2048, and ``test_instance_numbers`` in 2081 to 2090 (a
+# number shows two digits of the year).
+_years = (n for n in itertools.count(2) if (business_today().year + n) % 100 not in (*range(39, 50), *range(80, 92)))
 _early_years = iter([1])
 
 

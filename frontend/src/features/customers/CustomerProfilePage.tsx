@@ -137,7 +137,7 @@ export function CustomerProfilePage() {
             { key: "referrals", label: "Referrals", children: referrals },
             { key: "whatsapp", label: "WhatsApp", children: <CustomerWhatsAppTab customerId={c.id} /> },
             ...(can("sale:read") ? [{ key: "sales", label: "Sales", children: <CustomerSalesTab customerId={c.id} /> }] : []),
-            { key: "balance", label: "Balance History", children: <CustomerBalanceTab customerId={c.id} /> },
+            { key: "balance", label: "Balance History", children: <CustomerBalanceTab customerId={c.id} customer={`${c.name} · ${c.mobile}`} /> },
             ...(can("order:read") ? [{ key: "orders", label: "Orders", children: <CustomerOrdersTab customerId={c.id} /> }] : []),
             { key: "repairs", label: "Repairs", children: <ComingSoon module="Repairs" /> },
             ...(can("scheme:read") ? [{ key: "savings", label: "Savings Scheme", children: <CustomerSchemeTab customerId={c.id} /> }] : []),

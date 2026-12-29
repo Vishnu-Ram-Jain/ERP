@@ -20,8 +20,11 @@ from app.modules.purchase_returns.models import (
     PurchaseReturnApplication,
     PurchaseReturnItem,
 )
+from app.modules.transfers.models import WRITTEN_OFF, StockTransferEvent, StockTransferLine
 
 _WT_Q = Decimal("0.001")
+LOSS = 1 << 40
+E, L = StockTransferEvent, StockTransferLine
 _ZERO = Decimal("0")
 R = PurchaseReturn
 I = PurchaseReturnItem  # noqa: E741
@@ -41,8 +44,9 @@ def current_application():
 
 
 async def returned_untagged(session: AsyncSession, item_ids, *,
-                            exclude_return_id: int | None = None) -> dict[int, tuple[int, Decimal]]:
-    """{purchase_item_id: (qty, gross g)} returned UNTAGGED on active returns. These units
+                            exclude_return_id: int | None = None,
+                            branch_id: int | None = None) -> dict[int, tuple[int, Decimal]]:
+    """{purchase_item_id: (qty, gross g)} returned UNTAGGED on active returns (``branch_id``: by it). These units
     are no longer pending for tagging (counted exactly once: a returned TAGGED piece stays a
     live tagged piece and is counted by ``tagged_totals``)."""
     ids = [i for i in item_ids if i]
@@ -51,6 +55,8 @@ async def returned_untagged(session: AsyncSession, item_ids, *,
     where = [I.purchase_item_id.in_(ids), I.kind == UNTAGGED, I.is_current.is_(True)]
     if exclude_return_id is not None:
         where.append(I.return_id != exclude_return_id)
+    if branch_id is not None:
+        where.append(I.return_id.in_(select(R.id).where(R.branch_id == branch_id)))
     rows = (await session.execute(
         select(I.purchase_item_id, func.coalesce(func.sum(I.qty), 0), func.coalesce(func.sum(I.gross_wt), 0))
         .where(*where).group_by(I.purchase_item_id))).all()
@@ -58,15 +64,21 @@ async def returned_untagged(session: AsyncSession, item_ids, *,
 
 
 async def untagged_consumers(session: AsyncSession, line_id: int, *, exclude_return_id: int | None = None):
-    """The active untagged returns of a line, as cost-sequence entries:
-    [(seq_after_product_id, item id, basis, purchase_value)] in sequence order."""
+    """The active untagged returns of a line and its untagged goods lost on the way to a branch, as cost-sequence entries:
+    [(seq_after_product_id, item id, basis, purchase_value)] in sequence order. A loss has the id LOSS + its event id."""
     where = [I.purchase_item_id == line_id, I.kind == UNTAGGED, I.is_current.is_(True)]
     if exclude_return_id is not None:
         where.append(I.return_id != exclude_return_id)
     rows = (await session.execute(
         select(I.seq_after_product_id, I.id, I.qty, I.gross_wt, I.weighted, I.purchase_value)
         .where(*where).order_by(I.seq_after_product_id, I.id))).all()
-    return [(r[0] or 0, r[1], (_w(r[3]) if r[4] else Decimal(int(r[2]))), r[5]) for r in rows]
+    out = [(r[0] or 0, r[1], (_w(r[3]) if r[4] else Decimal(int(r[2]))), r[5]) for r in rows]
+    undone = select(E.reverses_id).where(E.reverses_id.is_not(None))
+    lost = (await session.execute(
+        select(E.seq_after_product_id, E.id, E.pieces, E.weight, E.cost_value, L.sent_wt).join(L, E.line_id == L.id)
+        .where(L.purchase_item_id == line_id, L.kind == "untagged", E.kind == WRITTEN_OFF, E.id.not_in(undone)))).all()
+    out += [(r[0] or 0, LOSS + r[1], (_w(r[3]) if r[5] else Decimal(int(r[2]))), r[4]) for r in lost]
+    return sorted(out, key=lambda c: c[:2])
 
 
 async def applied_to_purchases(session: AsyncSession, purchase_ids, *,

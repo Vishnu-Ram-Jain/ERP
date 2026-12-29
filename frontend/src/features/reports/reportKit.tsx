@@ -18,7 +18,7 @@ import { openPrintWindow } from "@/core/printWindow";
 import { type DataColumn, DataTable, type QueryState } from "@/components/DataTable";
 import { Table } from "@/components/SortableTable";
 import { BRAND } from "@/theme";
-import { PRESETS, PRESET_LABELS, type PresetKey, type Range, barPct, periodError, presetOf, seriesMax } from "./reportRules";
+import { PRESETS, PRESET_LABELS, type PresetKey, type Range, barPct, excelHeading, periodError, presetOf, reportTitle, seriesMax } from "./reportRules";
 import { useShopBranding } from "@/components/receiptBranding";
 
 export const g = (v: string | null | undefined) =>
@@ -37,6 +37,8 @@ interface ReportInfo {
   noExport?: boolean;
   /** Lines above the table in every Excel file of the page. */
   heading?: string[];
+  /** With several branches: the branch, or All branches (also in the name of its files). */
+  scope?: string;
 }
 const ReportContext = createContext<ReportInfo | null>(null);
 const fmtDay = (d: string) => dayjs(d).format("DD-MM-YYYY");
@@ -115,7 +117,7 @@ export function ExcelButton<T>({ name, columns, rows, range }: { name: string; c
   return (
     <Button size="small" icon={<DownloadOutlined />} disabled={!rows.length} className="no-print" onClick={() => {
       try {
-        const label = range ? `${name} ${range.date_from} to ${range.date_to}` : name;
+        const label = [name, info?.scope, range && `${range.date_from} to ${range.date_to}`].filter(Boolean).join(" ");
         saveFile(workbookBytes(name.slice(0, 31), columns, rows, info?.heading), exportFileName(label, "All"));
       } catch (e) {
         message.error(errorMessage(e, "Could not download."));
@@ -160,13 +162,19 @@ function PrintHeader({ title, subtitle }: { title: string; subtitle: string }) {
   );
 }
 
-export function ReportCard({ title, children, error, note, noExport, heading, subtitle: fixed }: {
+/** ``of``: with several branches, whose figures these are: of the branch chosen above ("branch"), or always of the whole
+ *  shop ("shop": one balance with a dealer). Without it the title says nothing about branches. */
+export function ReportCard({ title: name, children, error, note, noExport, heading, subtitle: fixed, of }: {
   title: string; children: ReactNode; error?: unknown; note?: ReactNode; noExport?: boolean; heading?: string[]; subtitle?: string;
+  of?: "branch" | "shop";
 }) {
+  const chosen = useShopBranding().shop?.scope;
+  const scope = (chosen && of && (of === "shop" ? "All branches" : chosen)) || undefined;
+  const title = reportTitle(name, scope);
   const [own, setSubtitle] = useState("");
   const subtitle = fixed ?? own;
   return (
-    <ReportContext.Provider value={{ title, subtitle, setSubtitle, noExport, heading }}>
+    <ReportContext.Provider value={{ title, subtitle, setSubtitle, noExport, heading: excelHeading(name, subtitle, scope, heading), scope }}>
     <Card className="report-card">
       <PrintHeader title={title} subtitle={subtitle} />
       <Typography.Title level={4} style={{ marginTop: 0 }} className="no-print">{title}</Typography.Title>
@@ -239,7 +247,7 @@ export function PagedTable<T extends object>({ name, rowKey, columns, rows, tota
       onQueryChange={paged.setQuery} search={paged.search} onSearchChange={paged.setSearch}
       searchPlaceholder={searchPlaceholder ?? "Search…"} exportName={info ? `${info.title} · ${name}` : name}
       printSubtitle={info?.subtitle} pageSizes={PAGE_SIZES} leftToolbar={toolbar} noExport={info?.noExport}
-      excel={{ module: name, heading: info?.heading, fetchAll: (onProgress) => fetchAllRows(fetchPage, idOf, { onProgress }) }} />
+      excel={{ module: info?.scope ? `${name} ${info.scope}` : name, heading: info?.heading, fetchAll: (onProgress) => fetchAllRows(fetchPage, idOf, { onProgress }) }} />
   );
 }
 

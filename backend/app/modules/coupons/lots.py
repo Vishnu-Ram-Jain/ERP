@@ -18,6 +18,7 @@ from app.common.locking import lock_row
 from app.common.money import money
 from app.common.references import raise_field_errors
 from app.core.exceptions import NotFoundError, ValidationError
+from app.modules.branches import service as branches
 from app.modules.branches.models import Branch
 from app.modules.coupons import codes
 from app.modules.coupons.models import (
@@ -28,8 +29,9 @@ from app.modules.coupons.schemas import (
     CodeFormat, Counts, CouponList, CouponOut, HistoryEntry, LotDetail, LotIn, LotList, LotOut, PrintBrief, TermsGroup,
     TermsIn, TermsVersion,
 )
+from app.modules.instance import numbers
 from app.modules.sales.models import Sale
-from app.modules.sales.service import IdempotencyConflictError, branch_id, check_key, request_hash, user_names
+from app.modules.sales.service import IdempotencyConflictError, check_key, request_hash, user_names
 
 LOT, COUPON = "coupon_lot", "coupon"          # audit entity types
 REFUSED = "coupon.refused"                    # audit action: a code typed on a bill that could not be used
@@ -86,16 +88,10 @@ def print_state(r) -> str:
 
 
 # ================================================================= generating
-async def _next_no(session: AsyncSession) -> str:
-    """CL001, CL002 … The caller holds the branch lock; ``lot_no`` is unique as well."""
-    numbers = (await session.execute(select(CouponLot.lot_no))).scalars()
-    return f"CL{max((int(n[2:]) for n in numbers if n[2:].isdigit()), default=0) + 1:03d}"
-
-
 async def generate(session: AsyncSession, body: LotIn, actor: int, key: str | None) -> tuple[int, bool]:
     """The lot, its terms and all its coupons, saved together or not at all. Returns (lot id, replayed)."""
     key, req_hash = key_checked(key), request_hash(body)
-    bid = await branch_id(session)
+    bid = await branches.current_id(session)
     await lock_row(session, Branch, bid, "code")        # one numbering writer at a time
     try:
         done = await replay(session, CouponLot, key, req_hash, actor, "created_by")
@@ -106,8 +102,8 @@ async def generate(session: AsyncSession, body: LotIn, actor: int, key: str | No
         fmt = await codes.in_use(session, actor)
         shape = CodeFormat.model_validate(fmt, from_attributes=True)
         await codes.check_room(session, shape, body.quantity)
-        lot = CouponLot(lot_no=await _next_no(session), branch_id=bid, quantity=body.quantity, format_version_id=fmt.id,
-                        note=body.note, idempotency_key=key, request_hash=req_hash, created_by=actor)
+        lot = CouponLot(lot_no=(await numbers.issue_code(session, numbers.COUPON_LOT))[0], branch_id=bid, all_branches=body.all_branches, quantity=body.quantity,
+                        format_version_id=fmt.id, note=body.note, idempotency_key=key, request_hash=req_hash, created_by=actor)
         session.add(lot)
         await session.flush()
         terms = CouponLotTerms(lot_id=lot.id, version=1, amount=body.amount, min_bill=body.min_bill,
@@ -121,7 +117,8 @@ async def generate(session: AsyncSession, body: LotIn, actor: int, key: str | No
              "print_state": UNPRINTED} for n, c in enumerate(drawn, 1)])
         await record_audit(session, actor_user_id=actor, action="coupon_lot.generate", entity_type=LOT, entity_id=lot.id,
                            after={"lot_no": lot.lot_no, "quantity": body.quantity, "format_version": fmt.version,
-                                  "note": body.note, **snapshot(terms)})
+                                  "note": body.note, **snapshot(terms),
+                                  **({} if body.all_branches else {"only_branch": bid})})
         lot_id = lot.id
         await session.commit()
         return lot_id, False
@@ -152,10 +149,13 @@ async def locked_lot(session: AsyncSession, lot_id: int) -> CouponLot:
 
 
 async def used_on(session: AsyncSession, coupon_ids: list[int]) -> dict[int, str]:
-    """The bills these coupons are in use on: {coupon id: Bill No}. A use a cancelled bill gave back does not count."""
-    return dict((await session.execute(
-        select(CouponRedemption.coupon_id, Sale.bill_no).join(Sale, Sale.id == CouponRedemption.sale_id)
-        .where(CouponRedemption.coupon_id.in_(coupon_ids), CouponRedemption.reversed_at.is_(None)))).tuples().all())
+    """The bills these coupons are in use on: {coupon id: "bill 2627-…"}; of a branch that is not the person's only its name.
+    A use a cancelled bill gave back does not count."""
+    own = await branches.own(session)
+    return {c: f"bill {no}" if b in own else f"a bill of {name}" for c, no, b, name in (await session.execute(
+        select(CouponRedemption.coupon_id, Sale.bill_no, Sale.branch_id, Branch.name).join(Sale, Sale.id == CouponRedemption.sale_id)
+        .join(Branch, Branch.id == Sale.branch_id)
+        .where(CouponRedemption.coupon_id.in_(coupon_ids), CouponRedemption.reversed_at.is_(None)))).tuples().all()}
 
 
 @dataclass
@@ -216,10 +216,15 @@ async def facts(session: AsyncSession, lot_ids: list[int], today: dt.date) -> di
     return out
 
 
-def _lot_out(lot: CouponLot, f: _Facts, names: dict[int, str]) -> dict:
-    return {"id": lot.id, "lot_no": lot.lot_no, "quantity": lot.quantity, "counts": f.counts, "terms": f.terms,
+def _lot_out(lot: CouponLot, f: _Facts, names: dict[int, str], places: dict[int, str]) -> dict:
+    return {"only_branch": None if lot.all_branches else places[lot.branch_id],
+            "id": lot.id, "lot_no": lot.lot_no, "quantity": lot.quantity, "counts": f.counts, "terms": f.terms,
             "status": f.status, "note": lot.note, "created_by_name": names.get(lot.created_by, ""),
             "created_at": lot.created_at}
+
+
+async def _places(session: AsyncSession) -> dict[int, str]:
+    return dict((await session.execute(select(Branch.id, Branch.name))).tuples().all())
 
 
 def _count(*where):
@@ -263,8 +268,8 @@ async def list_lots(session: AsyncSession, *, search: str | None, date_from: dt.
     lots = list((await session.execute(select(CouponLot).where(*where).order_by(*order)
                                        .limit(page_size).offset((page - 1) * page_size))).scalars())
     f = await facts(session, [x.id for x in lots], business_today())
-    names = await user_names(session, {x.created_by for x in lots})
-    return LotList(items=[LotOut(**_lot_out(x, f[x.id], names)) for x in lots], total=total, page=page, page_size=page_size)
+    names, places = await user_names(session, {x.created_by for x in lots}), await _places(session)
+    return LotList(items=[LotOut(**_lot_out(x, f[x.id], names, places)) for x in lots], total=total, page=page, page_size=page_size)
 
 
 async def print_counts(session: AsyncSession, lot_id: int) -> tuple[int, bool]:
@@ -298,7 +303,7 @@ async def detail(session: AsyncSession, lot_id: int) -> LotDetail:
     changeable, waiting = await print_counts(session, lot.id)
     first = (await session.execute(select(Coupon.code).where(Coupon.lot_id == lot.id, Coupon.serial == 1))).scalar_one()
     return LotDetail(
-        **_lot_out(lot, f, names), changeable=changeable, waiting_answer=waiting, code_example=codes.masked(first),
+        **_lot_out(lot, f, names, await _places(session)), changeable=changeable, waiting_answer=waiting, code_example=codes.masked(first),
         terms_history=[TermsVersion(
             version=t.version, amount=money(t.amount), min_bill=t.min_bill, valid_from=t.valid_from,
             valid_until=t.valid_until, description=t.description, reason=t.reason,

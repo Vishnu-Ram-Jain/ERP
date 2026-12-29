@@ -8,7 +8,7 @@ from decimal import Decimal as D
 import pytest
 
 from app.common.dates import business_today
-from app.modules.purchases.receipts import fy_code
+from app.common.dates import fy_code
 from tests._unique import uniq
 from tests.test_inventory_edit import _user
 from tests.test_purchase_terminal_state import _png

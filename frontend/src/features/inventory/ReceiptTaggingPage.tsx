@@ -64,6 +64,8 @@ function StatusSummary({ s }: { s: ReceiptStatus }) {
   );
   // Purchase Return: untagged goods sent back to the dealer are neither tagged nor pending.
   const returned = (s.returned_qty ?? 0) > 0;
+  // Goods sent to another branch are counted and tagged there.
+  const elsewhere = s.lines.reduce((n, x) => n + (x.elsewhere_qty ?? 0), 0);
   const head = (label: string, color: string) => <div style={{ textAlign: "right", fontWeight: 600, color }}>{label}</div>;
   return (
     <Card size="small" style={{ background: BRAND.surface }}>
@@ -84,6 +86,7 @@ function StatusSummary({ s }: { s: ReceiptStatus }) {
         {returned && <div style={{ textAlign: "right" }}>{cell(s.returned_qty, C.returned)}</div>}
         <div style={{ textAlign: "right" }}>{cell(s.pending_qty, C.pending)}</div>
       </div>
+      {elsewhere > 0 && <div style={{ color: "#5B6B63", marginTop: 6 }}>{elsewhere} pcs of this purchase are not in this branch and not counted here.</div>}
     </Card>
   );
 }

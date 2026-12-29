@@ -55,6 +55,7 @@ class EmployeeBase(BaseModel):
     reports_to_id: int | None = None
     branch_id: int
     default_branch_id: int
+    branch_ids: list[int] | None = Field(default=None, max_length=99)   # every branch to work in; None = unchanged
     department_id: int
     designation_id: int
     work_shift_id: int
@@ -127,6 +128,7 @@ class EmployeeDetail(BaseModel):
     reports_to: ReportsToRef | None
     branch: BranchRef | None
     default_branch: BranchRef | None
+    branch_ids: list[int] = []
     department: LookupRef | None
     designation: LookupRef | None
     work_shift: LookupRef | None

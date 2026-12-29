@@ -219,7 +219,7 @@ def test_a_new_installation_gets_the_corrected_lists_from_the_seed(tmp_path):
     import sys
     from tests.migration_db import BACKEND
     db = database_at(BEFORE, tmp_path / "new.db")
-    alembic(db, "upgrade", THIS)
+    alembic(db, "upgrade", "head")                          # the seed belongs to the latest version
     assert run(db, "SELECT count(*) FROM gst_rates") == [(0,)]
     r = subprocess.run([sys.executable, "-m", "app.seed"], cwd=BACKEND, capture_output=True, text=True, timeout=300,
                        env={**os.environ, "DATABASE_URL": f"sqlite+aiosqlite:///{db}"})

@@ -10,13 +10,13 @@ from app.common.list_query import MAX_PAGE_SIZE, ListParams
 from app.core.database import get_session
 from app.core.exceptions import PermissionDeniedError
 from app.core.uploads import discard, file_response, store_image
+from app.modules.branches import service as branches
 from app.modules.orders import reservations as res
 from app.modules.orders import service, tagging
 from app.modules.orders.schemas import (
     AdvanceIn, DeliveryContext, LinkIn, MakerIn, OrderCancel, OrderCreate, OrderDashboard, OrderDetail, OrderReceipt,
     OrderSuggestion, OrderTagRequest, OrderTagResult, OrderTagStatus, OrderUpdate, PagedOrders, ReasonIn, ReleaseIn,
 )
-from app.modules.sales import service as sales
 from app.rbac.models import User
 
 router = APIRouter(prefix="/orders", tags=["orders"])
@@ -46,14 +46,14 @@ async def list_orders(
     due: str | None = Query(None, pattern="^(overdue|today|soon)$"),
     customer_id: int | None = Query(None, ge=1), employee_id: int | None = Query(None, ge=1),
     date_from: dt.date | None = None, date_to: dt.date | None = None,
-    order_type: str | None = Query(None, pattern="^(new|repair)$"),
+    order_type: str | None = Query(None, pattern="^(new|repair)$"), from_others: bool = False,
     page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=MAX_PAGE_SIZE),
     session: AsyncSession = Depends(get_session), _: User = Depends(READ),
 ):
     params = ListParams(search=search, sort_by=sort_by, sort_dir=sort_dir, page=page, page_size=page_size)
     rows, total, summary = await service.list_orders(session, params, status=status, due=due, customer_id=customer_id,
                                                      employee_id=employee_id, date_from=date_from, date_to=date_to,
-                                                     order_type=order_type)
+                                                     order_type=order_type, from_others=from_others)
     return PagedOrders(items=rows, total=total, page=page, page_size=page_size, summary=summary)
 
 
@@ -79,7 +79,7 @@ async def tag(body: OrderTagRequest, response: Response, idempotency_key: str | 
               session: AsyncSession = Depends(get_session), user: User = Depends(UPDATE)):
     """Tag pieces acquired directly for an order item, with their cost and payment, and reserve them."""
     needs(user, "inventory:create")
-    result, replayed = await tagging.tag(session, body, user, await sales.branch_id(session),
+    result, replayed = await tagging.tag(session, body, user, await branches.current_id(session),
                                          idempotency_key=idempotency_key)
     if replayed:
         response.headers["Idempotent-Replayed"] = "true"
