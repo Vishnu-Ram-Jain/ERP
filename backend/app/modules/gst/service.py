@@ -163,10 +163,11 @@ async def current_gstin(session: AsyncSession, configured: str) -> str:
     return reg.gstin if reg is not None and reg.status == "active" else ""
 
 
-async def seller(session: AsyncSession, general, day: dt.date) -> dict:
+async def seller(session: AsyncSession, general, day: dt.date, place: dict | None) -> dict:
     """The shop's details a bill of ``day`` keeps. ``name`` and ``address`` are always the brand of the Bill Print
     Configuration; once a registration is entered, its GSTIN, names, address and State are added, and a day without
-    an active registration is refused."""
+    an active registration is refused. ``place``: the own address of the branch that issues the document
+    (``print_settings.place``); it is printed beside the GSTIN in place of the registered one (owner 2026-12-29)."""
     brand = {"name": general.company_name, "address": general.address, "gstin": general.gstin}
     if not await entered(session):
         return brand
@@ -177,7 +178,7 @@ async def seller(session: AsyncSession, general, day: dt.date) -> dict:
                               "Nothing was saved.", details={"field_errors": {"bill_date": "no active GST registration"}})
     address = reg.address if reg.pincode in reg.address else f"{reg.address}, {STATES[reg.state_code]} - {reg.pincode}"
     return {**brand, "gstin": reg.gstin, "trade_name": reg.trade_name, "legal_name": reg.legal_name,
-            "registered_address": address, "state_code": reg.state_code}
+            "registered_address": address, "state_code": reg.state_code, **({"issued_from": place["address"]} if place else {})}
 
 
 # ------------------------------------------------------------------ rates

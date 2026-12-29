@@ -816,14 +816,14 @@ async def _create(session: AsyncSession, body: SaleCreate, actor: User, key: str
         pv_total, bill_markup = _ZERO, t.taxable
 
     settings, _, _ = await print_settings.current(session, branch_id=bid)
-    g = settings.general
+    g, heading = settings.general, await print_settings.place(session, bid)
     now = dt.datetime.now(dt.timezone.utc)
     sale = Sale(
         bill_no=await numbers.issue(session, numbers.SALE, day, bid), bill_date=day, branch_id=bid, party_type=party.type,
         customer_id=party.id if party.type == CUSTOMER else None, dealer_id=party.id if party.type == DEALER else None,
         party_code=party.code, party_name=party.name, party_mobile=party.mobile, party_address=party.address,
         party_state=party.state, b2b=body.b2b, buyer_gstin=gstin if body.b2b else "", supply=body.supply,
-        seller=await gst.seller(session, g, day), branch_print=await print_settings.place(session, bid),
+        seller=await gst.seller(session, g, day, heading), branch_print=heading,
         silver_rate=silver_rate, employee_id=employee.id, employee_name=employee.name, taxes=tax_snapshot, cgst_rate=rates.cgst, sgst_rate=rates.sgst, igst_rate=rates.igst,
         subtotal=t.subtotal, discount_mode=mode, discount_pct=body.discount_pct if mode == D_PERCENT else None,
         final_amount=body.final_amount if mode == D_FINAL else None, line_discount=t.line_discount,

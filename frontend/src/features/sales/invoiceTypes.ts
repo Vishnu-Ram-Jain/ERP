@@ -51,7 +51,7 @@ export interface Invoice {
   party_type: string;
   b2b: boolean;
   supply: string;
-  seller: { name: string; address: string; gstin: string; state_code?: string; trade_name?: string; registered_address?: string };
+  seller: { name: string; address: string; gstin: string; state_code?: string; trade_name?: string; registered_address?: string; issued_from?: string };
   buyer: { name: string; code: string; mobile: string; address: string; state: string; gstin: string };
   employee_name?: string;
   silver_rate: string | null;

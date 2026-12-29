@@ -50,7 +50,7 @@ async def build(session: AsyncSession, sale_id: int) -> InvoiceOut:
         party_type=s.party_type, b2b=s.b2b, supply=s.supply,
         seller=InvoiceSeller(name=seller.get("name", ""), address=seller.get("address", ""),
                              gstin=seller.get("gstin", ""), trade_name=seller.get("trade_name", ""),
-                             registered_address=seller.get("registered_address", ""),
+                             registered_address=seller.get("registered_address", ""), issued_from=seller.get("issued_from", ""),
                              state_code=seller.get("state_code", "")),
         buyer=InvoiceParty(name=s.party_name, code=s.party_code, mobile=s.party_mobile, address=s.party_address,
                            state=s.party_state, gstin=s.buyer_gstin),

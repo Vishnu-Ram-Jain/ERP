@@ -15,7 +15,7 @@ export function DocumentPaper({ paper: p, settings, mode, images = {}, status, c
   paper: Paper; settings: PrintSettings; mode: SheetMode; images?: SheetImages; status: string; cancelledOn?: string | null;
   details?: DocumentPrint["details"];
 }) {
-  const registered = registeredSeller(p.seller);
+  const registered = registeredSeller(p.seller, mode);
   const voucher = p.doc_type === "PV";
   const note = p.doc_type === "CN" || p.doc_type === "DN";
   const inter = p.supply === "inter";
@@ -46,7 +46,7 @@ export function DocumentPaper({ paper: p, settings, mode, images = {}, status, c
             <div><b>NO: {p.doc_no}{p.revision_no > 1 ? ` (Revision ${p.revision_no})` : ""}</b></div>
             <div><b>DATE: {ddmmyyyy(p.document_date)}</b></div>
             {p.seller.gstin && <div><b>GSTIN: {p.seller.gstin}</b></div>}
-            {registered && <div style={{ fontSize: "8pt", maxWidth: "78mm", marginLeft: "auto" }}><b>{registered.name}</b>, {registered.address}</div>}
+            {registered && <div style={{ fontSize: "8pt", maxWidth: "78mm", marginLeft: "auto" }}><b>{registered[0]}</b>{registered[1] && `, ${registered[1]}`}</div>}
             {p.originals.map((o, i) => <div key={i}>{RELATION[o.relation] ?? "Against"}: <b>{o.no}</b>{o.date ? ` dated ${ddmmyyyy(o.date)}` : ""}</div>)}
             {p.source_ref && !p.originals.some((o) => o.no === p.source_ref) && <div>{voucher ? "Bill" : "Reference"}: <b>{p.source_ref}</b></div>}
             {p.supplier_invoice_no && <div>Supplier's bill: <b>{p.supplier_invoice_no}</b>{p.supplier_invoice_date ? ` dated ${ddmmyyyy(p.supplier_invoice_date)}` : ""}</div>}

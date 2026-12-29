@@ -71,12 +71,16 @@ export function placeOfSupply(inv: Invoice): string {
   return inv.buyer.state ? `${inv.buyer.state} (${kind})` : kind;
 }
 
-/** The registered trade name and address, printed beside the GSTIN on every copy: the heading (artwork, pre-printed paper
- *  or the plain copy's shop name) stays the shop's brand (owner 2026-12-25). Null on a bill saved before the shop's
- *  registration was entered: it prints as it always did. */
-export function registeredSeller(seller: Invoice["seller"]): { name: string; address: string } | null {
+const oneLine = (address: string | undefined) => (address ?? "").split(/\s*\n\s*/).filter(Boolean).join(", ");
+
+/** What is printed beside the GSTIN on every copy: the registered trade name and the address of the branch that issued the
+ *  document, or the registered address when the branch has none of its own or the document is older (owner 2026-12-25 and
+ *  2026-12-29). The plain copy has the branch's address in its heading, so there it is not said twice. The heading stays the
+ *  shop's brand. Null on a bill saved before the shop's registration was entered: it prints as it always did. */
+export function registeredSeller(seller: Invoice["seller"], mode: SheetMode): string[] | null {
   if (!seller.trade_name) return null;
-  return { name: seller.trade_name, address: (seller.registered_address ?? "").split(/\s*\n\s*/).filter(Boolean).join(", ") };
+  const said = mode === "plain" && seller.issued_from && seller.issued_from === seller.address;
+  return [seller.trade_name, said ? "" : oneLine(seller.issued_from || seller.registered_address)].filter(Boolean);
 }
 
 /** The day's silver rate as printed: always one, the rate saved on the bill when it was made (owner 2026-12-24). Items
