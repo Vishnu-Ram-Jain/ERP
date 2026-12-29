@@ -214,7 +214,7 @@ async def test_cancellation_does_not_need_payments(client, admin_token):
     c = await _ctx(client, h)
     p = await _post(client, h, (await _create_paid(client, h, payload(c, [piece_line(c)], business_model=CC)))["id"])
     async with engine.begin() as conn:      # as a Cash and Carry purchase posted before the rule
-        await conn.execute(text("UPDATE purchase_payments SET is_deleted=1 WHERE purchase_id=:i"), {"i": p["id"]})
+        await conn.execute(text("UPDATE purchase_payments SET is_deleted=true WHERE purchase_id=:i"), {"i": p["id"]})
         await conn.execute(text("UPDATE purchases SET payment_mode='' WHERE id=:i"), {"i": p["id"]})
     r = await client.post(f"/api/purchases/{p['id']}/cancel", headers=h, json={"reason": "Returned to dealer"})
     assert r.status_code == 200 and r.json()["status"] == "cancelled", r.text

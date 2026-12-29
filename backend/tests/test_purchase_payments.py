@@ -312,7 +312,7 @@ async def test_purchase_recorded_with_a_single_payment_mode(client, admin_token)
     c = await _ctx(client, h)
     p = await _post(client, h, (await _create_paid(client, h, _cc(c)))["id"])
     async with engine.begin() as conn:
-        await conn.execute(text("UPDATE purchase_payments SET is_deleted=1 WHERE purchase_id=:i"), {"i": p["id"]})
+        await conn.execute(text("UPDATE purchase_payments SET is_deleted=true WHERE purchase_id=:i"), {"i": p["id"]})
         await conn.execute(text("UPDATE purchases SET payment_mode='Bank Transfer' WHERE id=:i"), {"i": p["id"]})
     d = (await client.get(f"/api/purchases/{p['id']}", headers=h)).json()
     assert (d["payment_mode"], d["recorded_payment_mode"], d["payments"], d["payment_status"]) == (

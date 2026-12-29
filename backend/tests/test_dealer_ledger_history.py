@@ -5,10 +5,11 @@ the type filter, search or page; the latest unfiltered closing equals ledger.bal
 import datetime as dt
 from decimal import Decimal
 
-from sqlalchemy import event, text
+from sqlalchemy import event, text, update
 
 from app.common.dates import business_today
 from app.core.database import engine
+from app.modules.dealers.ledger import DealerLedgerEntry
 from tests.test_dealer_ledger import _balance
 from tests.test_dealer_transactions import _save
 from tests.test_inventory_edit import _user
@@ -113,8 +114,8 @@ async def test_posting_date_period_brought_forward_and_historical_closing(client
     async with engine.begin() as conn:                 # as if posted 10 and 5 days ago (UTC noon)
         for group, days in ((early, 10), (mid, 5)):
             when = dt.datetime.combine(today - dt.timedelta(days=days), dt.time(6, 30))
-            await conn.execute(text(f"UPDATE dealer_ledger_entries SET created_at=:t WHERE id IN "
-                                    f"({','.join(str(r['id']) for r in group)})"), {"t": when.isoformat(" ")})
+            await conn.execute(update(DealerLedgerEntry).where(DealerLedgerEntry.id.in_([r["id"] for r in group]))
+                               .values(created_at=when))
     frm, to = today - dt.timedelta(days=6), today - dt.timedelta(days=1)
     out = await _history(client, h, dealer, date_from=frm.isoformat(), date_to=to.isoformat())
     assert [r["id"] for r in out["items"]] == [r["id"] for r in mid]
@@ -192,7 +193,7 @@ async def test_purchases_with_no_ledger_posting_are_information_rows(client, adm
     assert r.status_code == 200, r.text
     old = await cash_and_carry()
     async with engine.begin() as conn:                      # as a purchase posted before the ledger
-        await conn.execute(text("UPDATE purchase_payments SET is_deleted=1 WHERE purchase_id=:i"), {"i": old["id"]})
+        await conn.execute(text("UPDATE purchase_payments SET is_deleted=true WHERE purchase_id=:i"), {"i": old["id"]})
         await conn.execute(text("UPDATE purchases SET calc_version=NULL, bill_value_by='Net Weight & Value', "
                                 "business_model='Credit' WHERE id=:i"), {"i": old["id"]})
     out = await _history(client, h, dealer)

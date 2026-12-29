@@ -242,7 +242,7 @@ async def test_historical_purchases_never_enter_the_ledger(client, admin_token):
     p = await _post(client, h, (await _create_paid(client, h, payload(c, [gm_line(c)], dealer_id=dealer,
                                                                       business_model=CC)))["id"])
     async with engine.begin() as conn:                      # as a purchase posted before the ledger
-        await conn.execute(text("UPDATE purchase_payments SET is_deleted=1 WHERE purchase_id=:i"), {"i": p["id"]})
+        await conn.execute(text("UPDATE purchase_payments SET is_deleted=true WHERE purchase_id=:i"), {"i": p["id"]})
         await conn.execute(text("UPDATE purchases SET calc_version=NULL, bill_value_by='Net Weight & Value', "
                                 "business_model='Credit' WHERE id=:i"), {"i": p["id"]})
     old = (await client.get(f"/api/purchases/{p['id']}", headers=h)).json()

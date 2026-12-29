@@ -8,8 +8,9 @@ trimmed reason (purchase, change history and audit log).
 import uuid
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import select
 
+from app.audit.models import AuditLog
 from app.core.database import AsyncSessionLocal
 from tests.test_purchase_lifecycle import _amend_body, _h, _posted, _tag
 from tests.test_purchase_terminal_state import _snapshot
@@ -43,9 +44,9 @@ async def _tagged_purchase(client, h):
 
 async def _audit(purchase_id, action):
     async with AsyncSessionLocal() as s:
-        return [dict(r) for r in (await s.execute(text(
-            "SELECT * FROM audit_logs WHERE entity_type='purchase' AND entity_id=:i AND action=:a ORDER BY id"),
-            {"i": purchase_id, "a": action})).mappings()]
+        return (await s.execute(select(AuditLog).where(
+            AuditLog.entity_type == "purchase", AuditLog.entity_id == purchase_id, AuditLog.action == action)
+            .order_by(AuditLog.id))).scalars().all()
 
 
 async def _history(client, h, pid):
@@ -74,7 +75,7 @@ async def test_cancel_accepts_and_stores_the_trimmed_reason(client, admin_token,
     cancel_rows = [x for x in await _history(client, h, posted["id"]) if x["change_type"] == "cancel"]
     assert [x["reason"] for x in cancel_rows] == [stored]
     audit = await _audit(posted["id"], "cancel")
-    assert len(audit) == 1 and f'"reason": "{stored}"' in audit[0]["after"]
+    assert len(audit) == 1 and audit[0].after["reason"] == stored
     pieces = (await _snapshot(posted["id"]))["products"]
     assert pieces and all(p["status"] == "reversed" for p in pieces)  # reversal itself unchanged
 
@@ -102,6 +103,6 @@ async def test_amend_accepts_and_stores_the_trimmed_reason(client, admin_token, 
     amend_rows = [x for x in await _history(client, h, posted["id"]) if x["amendment_no"] >= 1]
     assert amend_rows and {x["reason"] for x in amend_rows} == {stored}
     audit = await _audit(posted["id"], "amend")
-    assert len(audit) == 1 and f'"reason": "{stored}"' in audit[0]["after"]
+    assert len(audit) == 1 and audit[0].after["reason"] == stored
     pieces = (await _snapshot(posted["id"]))["products"]
     assert all(p["purchase_order_number"] == inv_ok for p in pieces)  # propagation unchanged

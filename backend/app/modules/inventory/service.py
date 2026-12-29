@@ -441,8 +441,9 @@ async def list_inventory(
     ).one()
     summary = InventorySummary(
         count=agg[0], total_pcs=int(agg[1]),
-        total_gross_wt=Decimal(str(agg[2])), total_net_wt=Decimal(str(agg[3])),
-        total_pure_wt=Decimal(str(agg[4])), total_amount=Decimal(str(agg[5])),
+        # An empty sum is a plain 0 on PostgreSQL: always written with its decimal places.
+        total_gross_wt=charges.w3(agg[2]), total_net_wt=charges.w3(agg[3]),
+        total_pure_wt=charges.w3(agg[4]), total_amount=money(agg[5]),
     )
     return rows, result.total, summary
 
