@@ -37,7 +37,7 @@ the ERP-DEV-080 scope of 2026-12-12 has a place:
 | Filing periods and protection of filed months | 1B |
 | Old silver from customers and own-product exchange | 1B |
 | Purchase GST and input tax credit reports | 1A saves each purchase's tax; reports and credit in 2 |
-| Mandatory invoice fields (decision 9) | 1A prints the registered trade name, GSTIN and address; the rest in 1B |
+| Mandatory invoice fields (decision 9) | 1A prints the registered trade name, GSTIN and address (since 2026-12-29 the issuing branch's address, [INSTANCES_AND_BRANCHES.md](INSTANCES_AND_BRANCHES.md) §4); the rest in 1B |
 | ERP-DEV-096: GST on order and repair advances | Decided: only on the final bill. Monthly report of advances open across months: 1B |
 
 ## 4. Owner decisions (2026-12-25)

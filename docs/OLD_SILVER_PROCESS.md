@@ -40,7 +40,7 @@ index on the active line); cancelling an entry releases its items to Awaiting Pr
 2. **Tag pieces** per line: gross weight per piece (≤ what is left on the line), Sale MC (/gm; 0 only with a Sale Value),
    optional Sale Value, Category / Subcategory (default from the item) and Section. Purity comes from the item and must
    exist in the Purity master for the product type (the Tag Number needs it); otherwise the request is refused with a
-   message to add it under Products → Meta Data → Purity. Idempotency-Key per request.
+   message to add it under Products → Master Data → Purity. Idempotency-Key per request.
 3. Pieces: `products.old_silver_line_id` set, Purchase ID = the receipt number, no dealer, no purchase line, purchase rate =
    the exchange rate per gram, MC and wastage 0. They can never be returned to a dealer (Purchase Return refuses them).
 4. **Costing** reuses the exact allocation (`inventory/costing.py`): an open line gives each piece

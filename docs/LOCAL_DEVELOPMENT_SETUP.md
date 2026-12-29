@@ -109,15 +109,17 @@ password** to the console, so don't paste that output anywhere. On an empty data
 
 | Seeded | Count |
 |---|---|
-| Permissions | 32 |
+| Permissions | 124 |
 | Roles | 2: `Admin` (superuser) and `Employee` (no permissions) |
 | Users | 1: your seed admin |
 | Branch | 1: Manikonda (`M`) |
-| Product types / purities | 12 / 10 |
-| Taxes | 21, including the Purchase rows `IGST - 3`, `CGST - 1.5`, `SGST - 1.5` |
-| HSN codes / sections / categories / subcategories | 6 / 11 / 6 / 2 |
-| Lookup items | 79 |
+| Product types, purities, metal standards, categories, subcategories, specifications, labels, sections | **0**: entered under Products → Master Data (owner 2026-12-29) |
+| Taxes / GST rates | 9 / 6 |
+| HSN codes | 5 |
+| Lookup items | 71 |
 | Dealers, customers, purchases, daily rates | **0**: create your own test data in the UI |
+
+For a scratch database with the made-up product master data of the tests: `python -m tests._product_data` (refused for `silvix.db`).
 
 A fresh database has **no historical purchases** (`calc_version NULL`). The historical-compatibility paths can only be tried
 on a database that already holds them. The owner's database does, but it is not shared. Do not ask for it, and do not
