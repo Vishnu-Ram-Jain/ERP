@@ -5,7 +5,8 @@ and money) merged into `master` (PR #85, `d038480`, 2026-12-27, CI green); Phase
 rate) merged into `master` (PR #88, `1bb2bb2`, 2026-12-27, CI green); Phase 3 (profit) merged into `master` (PR #91,
 `4cf8b08`, 2026-12-28, CI green); Phase 4 (Forecast & Suggestions tab) merged into `master` (PR #94, `da61362`,
 2026-12-28, CI green); source alignment (§6.3) merged into `master` (PR #97, `23a3d67`, 2026-12-29, CI green);
-Phases 5–6 not started.** Each phase needs
+Phase 5 (Suggestions, §9, owner approval 2026-12-29) implemented on `feature/data-analysis`, not committed; Phase 6
+not started.** Each phase needs
 its own pull request and the owner's approval.
 
 This document is the specification for the code. When the code and this document disagree, the code wins and this document
@@ -226,6 +227,9 @@ Forecasts use plain Python and `Decimal`. There is no ML library, no AI service 
 
 ### 5.3 Suggestions
 
+**Superseded for V1 by §9** (owner approval 2026-12-29), which is what the code does. The table below is the original
+proposal, kept for the rules deferred from V1.
+
 Each suggestion is a fixed rule with minimum evidence, and its text is a template filled with calculated figures. A card shows:
 - what we saw;
 - why it matters;
@@ -312,14 +316,23 @@ filters `details.sale_filters` and `details.purchase_filters`, called, not copie
 ### 6.2 Performance and security
 
 - **No migration**: the date columns used are already indexed.
-- **Calculated on request.** Trends are cached in memory for 5 minutes, keyed by endpoint, period, permission set and business date; Refresh bypasses the cache. Forecasts are cached for 5 minutes in the same way (keyed by business date and stock permission).
+- **Calculated on request.** Trends are cached in memory for 5 minutes, keyed by endpoint, period, permission set and business date; Refresh computes again. Forecasts are cached for 5 minutes in the same way (keyed by business date and stock permission). Since Phase 5 every analytics cache (`analytics/cache.py`) has **single-flight**: identical requests that arrive while a result is being computed wait for that one computation; a Refresh always starts a new one and replaces the kept result (an older computation never replaces a newer result); a failed computation is not kept. Customer Outstanding is kept for 5 minutes too, shared by Business Trends and the suggestions (the report is called with the same arguments, so its figures are unchanged).
+- **Process-local.** The caches and the single-flight live in the memory of one API process. The shop runs one process (WhatsApp sending already requires it), so every user shares one computation. With several processes each would compute and keep its own; a restart empties them. Nothing is shared across processes.
 - **No background job** unless Phase 6 measures a call over 1 s on a large synthetic database. A job would need approval; a pre-computed table would be a migration.
 - **Measured 2026-12-29** (synthetic copies of a scratch database, 366 days, 18,244 and 54,115 bills; a loaded laptop, so
   medians): the Trends tab for 366 days takes about 10 s and 19 s, mostly in the reports it reads (Sales Report about
   13 s and 31 s, Customer Outstanding 3–9 s, Stock Report, P&L); the forecasts take about 1.5–1.8 s. A cached answer takes
   under 1 ms. The cache is per server process and does not stop two simultaneous cold requests from both computing; while
   one computes, the server's other requests can wait up to 2–4 s. Making the reports faster, or computing each cache key
-  once at a time, is separate work for the owner to schedule; no report is changed for the dashboard.
+  once at a time, is separate work for the owner to schedule; no report is changed for the dashboard. (Computing each
+  key once at a time is done since Phase 5: single-flight, above.)
+- **Phase 5, measured 2026-12-29** with the code (same synthetic copies; the laptop's CPU was at 34–99%): a cold
+  suggestions request takes about 2.1 s at 18,244 bills and 5.6–6.6 s at 54,115 (mostly Customer Outstanding, Sales
+  Bills totals, the stock outlook and the Sales report); another view of the kept result under 1 ms; three
+  simultaneous cold requests run one computation; the Forecast tab's two requests compute the stock outlook once.
+  Billing-like writes (a write transaction every 100 ms) waited at most 0.2 s and 0.7 s during a cold computation,
+  against 0.03 s without it; none failed (SQLite gives up after 5 s). One Refresh run of 22 s with a 3.6 s write wait
+  was seen with the CPU near 99%; three repeats took 6.3–6.6 s.
 - **Reads only**: short transactions, no locks, nothing written.
 - **Permissions:** existing ones only, as in §3.2. Cost and profit are never shown, or used in a suggestion, without their permission.
 - **No external service.**
@@ -396,3 +409,112 @@ Each phase is a vertical slice with its own pull request. Tests are run by risk 
 3. **Product level** for best and slow sellers. [Subcategory, with category totals.]
 4. **Average bill** on customer bills only. [Yes.]
 5. **Trends cache delay** of 5 minutes, with Refresh. [Yes.]
+
+## 9. Suggestions: Going well / Needs attention (Phase 5, owner approval 2026-12-29)
+
+`GET /api/analytics/insights[?refresh=true]` (`sale:read`), shown as the Suggestions panel of the Forecast &
+Suggestions tab. Code: `analytics/insights.py` (rules, the shared result, the per-user filter), `variation.py` (the
+check formulas), `cache.py`; screen: `InsightsPanel.tsx`, wording in `analyticsRules.ts`. Plain rules on the shop's
+own records: no LLM, no AI service. **Boundary:** no business module, report, workflow, permission, setting,
+migration or dependency is changed; reports are only called and their outputs read (§6.3).
+
+### 9.1 Scope
+
+| Column | V1 cards |
+|---|---|
+| Going well | GW1 category selling more · GW2 shop sales up · GW4 margin up |
+| Needs attention | NA1 category selling less (and no sales in the latest window) · NA13 shop sales down · NA6 discounts a bigger share · NA7 margin down · NA8 bought more than sold · NA2a may run low · NA2b none left to sell · NA3 ageing stock · NA4 no recent sale · NA5 slow to clear · NA9 overdue customer dues · NA10 bills without a recorded cost · NA11 regular customers with no recent activity |
+
+Deferred: GW3, GW5, NA12 and stale-while-revalidate.
+
+### 9.2 Shared rules
+
+- D0 = the first active bill date (`series.records_start`). Business date IST (`business_today`).
+- **Comparison cards**: the last 4 complete Monday–Sunday weeks against the 4 before (`coverage.insight_windows`), both
+  wholly after D0 (≥ 8 complete weeks), the minimums in each window and the clear-change check (§9.3).
+- **NA8**: the last 2 complete calendar months, both wholly after D0.
+- Every line is marked Fact or Estimate. Panel note: "A missing card does not mean nothing changed: only clear changes
+  are shown. Business Trends has every figure."
+
+### 9.3 Clear-change check (2.5×, fail-closed)
+
+Each bill is one unit. Totals: |ln(V₁/V₀)| ≥ 2.5·√(Σv₀²/V₀² + Σv₁²/V₁²). Ratios: |s₁ − s₀| ≥ 2.5·√(Var₀ + Var₁) with
+s = Σn/Σd and Var = Σ(n − s·d)²/(Σd)². A total or denominator of 0 gives no comparison.
+
+| Cards | Per-bill value | Must add up exactly (Decimal, no tolerance) to |
+|---|---|---|
+| GW1, NA1 | the category's active line value on the bill | Sales report `by_category` value and pieces |
+| GW2, NA13 | the bill's taxable value | `revenue.taxable` and `revenue.bills` |
+| NA6 | discount (line + bill) and subtotal | `revenue.discount`, `revenue.subtotal` |
+| GW4, NA7 | taxable − purchase value, and taxable, on P&L's known-cost bills (without P&L's `incomplete` ids) | `known_net_sales`, `known_cost`, `known_bills` |
+
+If a sum differs, that insight is withheld, a warning is logged and the panel says some suggestions could not be
+checked (P1); the others still show.
+
+**Category names (option A, owner 2026-12-29).** Category names are not unique (no unique index, no check on
+create or rename), and the Sales report (grouped by category id and the name saved on the line) and the stock
+outlook (by category id) give one row per category, so two rows can share a name; the report's rows carry no id.
+Cards are keyed by name, so a name on more than one row of either window's Sales report or of the stock outlook
+gets **no category or stock card** (two categories are never combined), with a logged warning and the P1 notice for
+those who may see such cards. A renamed category is shown as the report shows it: old bills keep the old name, so
+the old and new names are separate rows (the old one can read "No sales recorded … in the last four complete
+weeks").
+
+### 9.4 Card rules
+
+| Card | Fires when (in each window or month) |
+|---|---|
+| GW1 / NA1 | category value change ≥ +20% / ≤ −20%; ≥ 10 pieces; check passes. The Repair Services row is left out (P3); repair revenue stays in shop sales |
+| NA1, no sales | ≥ 10 pieces in the earlier window and no row in the latest; the latest per-bill rows must have none (else withheld). Fact: "No sales recorded for this category in the last four complete weeks." with the earlier ₹ and pieces; no percentage, no check |
+| NA1, none available | added to an NA1 card when the stock outlook shows 0 available (`inventory:read`) |
+| GW2 / NA13 | net sales change ≥ ±10%; ≥ 20 bills; check passes. Parts: B = money((N₁ − N₀)(A₀ + A₁)/2) from customer bills, A = ΔC − B from the average bill, D = ΔNet − ΔC from dealer bills (A = Trends' `money(C/N)`); B + A + D = ΔNet exactly; the largest is the greatest absolute value with its sign, ties B, A, D; without customer bills in a window only ΔC and D |
+| NA6 | discount share (Trends' `discount ÷ subtotal`) up ≥ 1 point; ≥ 20 bills; check passes |
+| GW4 / NA7 | P&L margin change ≥ ±3 points; coverage (`known_net_sales ÷ net_sales`) ≥ 80% and ≥ 20 known-cost bills in both windows; check passes |
+| NA8 | in each of the 2 months on its own: Sales Bills `totals.bills` ≥ 20 **and** `totals.items` ≥ 20 (owner 2026-12-29: an activity threshold, not a stock quantity), sold weight > 0, and (bought − returned − sold) ÷ sold > 15%. Bought: Purchase report `totals.gross_wt`; returned: its returns section `gross_wt` (return date); sold: Sales Bills `gross_wt`. Repair bills count in `bills` but add no items or weight, so 19 repair bills + 1 sale bill of 3 pieces do not qualify. Needs `purchase:read` and `purchase_return:read` (the Purchase report shows returns only with the latter). Wording: "Purchases are counted by their transaction date and returns by their return date. A returned tagged piece counts at its current weight. The figure is the net weight bought after returns in that month; it does not correct the month of the original purchase." |
+| NA2a (Estimate) | stock outlook `may_run_out`, available > 0, outlook Ready (12 complete weeks) |
+| NA2b | available 0 and pace "ok" |
+| NA3 / NA4 / NA5 | `slow_share_high` / `no_recent_sale` with available > 0 / `slow_to_clear` (Estimate); from D0 + 90 days |
+| NA9 | Customer Outstanding ageing 31–60, 61–90 and over 90 days overdue: total > 0 (a bill without a due date never counts) |
+| NA10 | P&L `incomplete_bills` ≥ 1 over [max(D0, yesterday − 27), yesterday] |
+| NA11 | regular customers (active bills on ≥ 2 dates; active, not deleted; not the walk-in record, `cov.is_shared_record`) with no active bill, non-cancelled Product Order (order date) or active savings payment (payment date) in the last 120 days, after 180 days of records. Last purchase from `customers.financials` (must equal the pre-filter, else withheld). "No active bill or other recorded activity in the last 120 days." Names (at most 20, oldest activity first) only with `customer:read`; never mobile numbers or addresses |
+
+### 9.5 Calculation mapping
+
+Existing figures are read from the report that defines them, unchanged: net sales and bills (`sales_report.revenue`),
+categories (`by_category`), customer bills and their net sales (`sources.customer_bills`, Sales Bills), discount share,
+margin and coverage (`profit_loss`), sold weight, bills and pieces (`sources.sale_totals`), bought and returned weight
+(`purchase_report(with_returns=True)`), overdue dues (`customer_outstanding.ageing`), bills without a cost
+(`profit_loss.incomplete_*`), the stock signals (the Forecast tab's `CoverRow`, from its cache), last purchase
+(`customers.financials`). New arithmetic (analytics only, tested): the per-bill rows (each reconciled), B, A and D, the
+NA8 percentage, NA11's "regular" and "other recorded activity", the NA9 bucket sum.
+
+### 9.6 Permissions (server-enforced on every response)
+
+The result is computed once per business date with full access and kept internally (`insights._Shared`); it is never
+returned. Each request reads the user's current permissions and `for_user` builds a new response with only what they
+allow; card lists (and so the counts), "Coming later" and the P1 warning are worked out after that filtering.
+
+| Without | Never returned |
+|---|---|
+| `customer:read` | NA11 names, codes, last-purchase and last-activity dates (the count only) |
+| `report:profit_loss` | GW4, NA7, NA10 and their figures and "Coming later" entries |
+| `inventory:read` | NA2a–NA5 and NA1's "none available" line |
+| `purchase:read`, or `purchase_return:read` (NA8 needs both; owner 2026-12-29) | NA8: no card, bought, returned, net or sold weight, or "Coming later" entry |
+| `sale:read` | anything (403) |
+
+A permission change applies at the next request; cache expiry and Refresh replace only the internal result. Tests:
+all 32 combinations of the five optional permissions on the filter, and over the real endpoint the shared result
+served to users with different permissions, Refresh by one of them, a permission change and an expired entry.
+
+### 9.7 Display
+
+One card per subject per column (a category's NA1 and stock lines share its card; the shop's sales, discount and margin
+lines share one), in the fixed order GW1, GW2, GW4, NA1, NA13, NA6, NA7, NA8, NA2a, NA2b, NA3, NA4, NA5, NA9, NA10,
+NA11; 3 per column with "Show more"; "Hide for 4 weeks" kept in this browser. The panel loads on its own. Refresh with
+`inventory:read` recalculates the suggestions (and so the stock outlook) and the forecast then reads that result. The
+Business Trends tab shows the counts only when the suggestions are already loaded, otherwise a link (P2).
+
+### 9.8 Availability (illustrative D0 15-12-2026)
+
+Now: NA9 · D0 + 1 day: NA10 · 18-01-2027: NA2b · 15-02-2027: GW1, GW2, GW4, NA1, NA6, NA7, NA13 · 01-03-2027: NA8 ·
+15-03-2027: NA2a, NA3, NA4, NA5 · 13-06-2027: NA11. Constants are in `coverage.py` (no new settings).

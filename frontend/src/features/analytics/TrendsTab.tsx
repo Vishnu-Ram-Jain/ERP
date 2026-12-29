@@ -15,11 +15,12 @@ import { useAuth } from "@/core/auth";
 import { BRAND } from "@/theme";
 import { BarList, type BarRow } from "@/components/charts/BarList";
 import { LineChart } from "@/components/charts/LineChart";
-import { fetchTrendsNow, useTrends, type Trends } from "./api";
+import { fetchTrendsNow, useInsights, useTrends, type Trends } from "./api";
+import { readHidden } from "./InsightsPanel";
 import { TrendsSections } from "./TrendsSections";
 import {
-  TREND_BASIS, TREND_PERIOD_OPTIONS, changeLabel, comparisonNote, dmy, headline, inr, periodLabel, profitCoverage, shortInr,
-  trendRange,
+  TREND_BASIS, TREND_PERIOD_OPTIONS, changeLabel, comparisonNote, dmy, headline, inr, insightCounts, periodLabel,
+  profitCoverage, shortInr, trendRange,
   type Figure, type TrendPeriod,
 } from "./analyticsRules";
 
@@ -53,6 +54,9 @@ export function TrendsTab() {
   const basis = TREND_BASIS[period];
   const query = useTrends(range.ok ? { from: range.from, to: range.to } : null, basis);
   const t = query.data;
+  // P2: the suggestion counts only when the Forecast tab has already loaded them (no request from here).
+  const insights = useInsights(false).data;
+  const counts = insights ? insightCounts(insights, readHidden()) : null;
 
   const refresh = async () => {
     if (!range.ok) return;
@@ -82,6 +86,11 @@ export function TrendsTab() {
         {t?.coverage.records_start && <Tag>Records since {dmy(t.coverage.records_start)} · {t.coverage.days} day{t.coverage.days === 1 ? "" : "s"}</Tag>}
         {t && <Typography.Text type="secondary" style={{ fontSize: 12 }}>Figures as of {dayjs(t.generated_at).format("HH:mm")}</Typography.Text>}
       </Space>
+      {can("sale:read") && (
+        <Typography.Paragraph type="secondary" style={{ fontSize: 12, marginTop: -4 }}>
+          {counts ? <>Suggestions: {counts.goingWell} going well, {counts.needsAttention} need{counts.needsAttention === 1 ? "s" : ""} attention · </> : null}
+          <Link to="/?tab=forecast">{counts ? "See them" : "See the suggestions"} on Forecast &amp; Suggestions</Link>
+        </Typography.Paragraph>)}
       {!range.ok && <Alert type="warning" showIcon message={range.message} style={{ marginBottom: 12 }} />}
       {query.error && <Alert type="error" showIcon message={errorMessage(query.error)} style={{ marginBottom: 12 }} />}
       {t && <TrendsBody t={t} canOutstanding={can("sale:read")} />}

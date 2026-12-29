@@ -9,7 +9,9 @@ from decimal import Decimal
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.common.dates import business_today
 from app.modules.analytics import series
+from app.modules.analytics.cache import TTLCache
 from app.modules.metal_rates import service as metal_rates
 from app.modules.metal_rates.models import DailyRate
 from app.modules.metal_rates.schemas import DailyRateRow
@@ -28,14 +30,32 @@ async def sales(session: AsyncSession, date_from: dt.date, date_to: dt.date) -> 
     return await reports.sales_report(session, date_from, date_to, "day", {})
 
 
-async def customer_receivable(session: AsyncSession) -> CustomerOutstanding:
-    """Reports → Customer Outstanding totals (current position). Only its totals are used."""
-    return await outstanding.customer_outstanding(session, page=1, page_size=1)
+RECEIVABLE_SECONDS = 300
+_receivable: TTLCache[CustomerOutstanding] = TTLCache(RECEIVABLE_SECONDS, max_entries=4)
+
+
+def clear_cache() -> None:
+    _receivable.clear()
+
+
+async def customer_receivable(session: AsyncSession, refresh: bool = False) -> CustomerOutstanding:
+    """Reports → Customer Outstanding totals (current position). Only its totals and ageing are used.
+    Business Trends and the insights share one result for 5 minutes (process-local, ``cache``); the
+    report is called with the same arguments as before, so the figures are the report's, unchanged.
+    Refresh calls the report again."""
+    return await _receivable.get(business_today(),
+                                 lambda: outstanding.customer_outstanding(session, page=1, page_size=1), refresh)
 
 
 async def purchases(session: AsyncSession, date_from: dt.date, date_to: dt.date) -> PurchaseReport:
     """Reports → Purchase for the period, every dealer (P1, P2). Returns are a separate report."""
     return await reports.purchase_report(session, date_from, date_to, with_returns=False)
+
+
+async def purchases_and_returns(session: AsyncSession, date_from: dt.date, date_to: dt.date) -> PurchaseReport:
+    """Reports → Purchase for the period with its returns section (NA8): returns by return date, as the
+    Purchase report gives them to holders of purchase_return:read. Its totals are passed through."""
+    return await reports.purchase_report(session, date_from, date_to, with_returns=True)
 
 
 async def dealer_owed(session: AsyncSession) -> DealerOutstandingReport:

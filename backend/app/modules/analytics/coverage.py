@@ -177,3 +177,42 @@ def month_is_partial(month: str, date_from: dt.date, date_to: dt.date) -> bool:
     """G6: a month ("YYYY-MM") the period covers only in part is marked as partial."""
     y, m = int(month[:4]), int(month[5:7])
     return date_from > dt.date(y, m, 1) or date_to < dt.date(y, m, _month_end(y, m))
+
+
+# ------------------------------------------------------------------ Phase 5 (insights, ANALYTICS_MODULE §9)
+# Owner approval 2026-12-29. Comparison insights: the last 4 complete Monday–Sunday weeks against the 4 before.
+INSIGHT_WINDOW_WEEKS = 4
+INSIGHT_MIN_WEEKS = 8           # both windows wholly after the first bill
+CLEAR_CHANGE_K = Decimal("2.5")  # a change is shown only when it is at least 2.5 × its bill-to-bill variation
+CATEGORY_CHANGE_PCT = Decimal("20")      # GW1 / NA1, with ≥ MIN_PIECES_TO_COMPARE pieces in each window
+SALES_CHANGE_PCT = Decimal("10")         # GW2 / NA13, with ≥ MIN_BILLS_TO_COMPARE bills in each window
+DISCOUNT_RISE_POINTS = Decimal("1")      # NA6, with ≥ MIN_BILLS_TO_COMPARE bills in each window
+MARGIN_CHANGE_POINTS = Decimal("3")      # GW4 / NA7, with cost coverage ≥ MARGIN_MIN_COVERAGE_PCT in both windows
+MIN_KNOWN_COST_BILLS = 20                # ... and at least this many bills with a known cost in each window
+BOUGHT_OVER_SOLD_PCT = Decimal("15")     # NA8: in each of the last 2 complete calendar months
+BOUGHT_MONTHS = 2
+BOUGHT_MIN_BILLS = MIN_BILLS_TO_COMPARE  # NA8, each month: Sales Bills ``totals.bills`` ≥ 20 ...
+BOUGHT_MIN_PIECES = 20                   # ... and ``totals.items`` ≥ 20 (an activity threshold, owner 2026-12-29)
+NO_COST_DAYS = 28                        # NA10: the 28 days ending yesterday (from the first bill if later)
+INACTIVE_DAYS = 120                      # NA11: no active bill, order or savings payment for this many days
+INACTIVE_MIN_RECORD_DAYS = 180           # ... shown only after this many days of records
+INACTIVE_MIN_BILL_DATES = 2              # a regular customer: active bills on at least 2 different dates
+INACTIVE_MAX_NAMES = 20
+INSIGHTS_CACHE_SECONDS = 300
+
+
+def insight_windows(today: dt.date) -> tuple[tuple[dt.date, dt.date], tuple[dt.date, dt.date]]:
+    """(earlier, latest) 4-week windows: the latest ends on the last complete Sunday before today."""
+    sunday = today - dt.timedelta(days=today.weekday() + 1)
+    days = 7 * INSIGHT_WINDOW_WEEKS
+    latest = (sunday - dt.timedelta(days=days - 1), sunday)
+    return (latest[0] - dt.timedelta(days=days), latest[0] - dt.timedelta(days=1)), latest
+
+
+def last_complete_months(today: dt.date, n: int) -> list[tuple[dt.date, dt.date]]:
+    """The last ``n`` complete calendar months before today's month, oldest first."""
+    out, end = [], today.replace(day=1) - dt.timedelta(days=1)
+    for _ in range(n):
+        out.append((end.replace(day=1), end))
+        end = end.replace(day=1) - dt.timedelta(days=1)
+    return out[::-1]

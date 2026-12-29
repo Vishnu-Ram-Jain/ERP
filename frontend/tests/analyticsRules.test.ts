@@ -6,6 +6,8 @@ import {
   ratePerDay, sharedRecordNote,
   shortInr, trendRange, weekLabel, type Comparison, type Coverage,
   FORECAST_UNAVAILABLE_TEXT, NOT_RECONCILED, P3_UNAVAILABLE_TEXT, forecastProblem, retryForecast,
+  INSIGHTS_NOTE, INSIGHTS_UNAVAILABLE_TEXT, NA8_BASIS_TEXT, hideInsight, insightCounts, insightText, insightTitle,
+  insightWaitingText, insightsProblem, isHidden, pruneHidden,
 } from "../src/features/analytics/analyticsRules.ts";
 
 const TODAY = "2027-06-27"; // a Sunday
@@ -229,4 +231,77 @@ test("P3 unavailable text says the chart is withheld, why, and that the other pu
   assert.match(P3_UNAVAILABLE_TEXT, /^This chart is temporarily unavailable/);
   assert.match(P3_UNAVAILABLE_TEXT, /could not be reconciled with the Purchase and Sales reports/);
   assert.match(P3_UNAVAILABLE_TEXT, /other purchase figures are not affected/);
+});
+
+// ------------------------------------------------------------------ Phase 5: Suggestions (ANALYTICS_MODULE §9)
+const line = (rule: string, figures: Record<string, string | number | boolean | null>, kind = "fact") => ({ rule, kind, figures });
+
+test("category insights: a change with its figures, and no sales as a plain fact without a percentage", () => {
+  assert.deepEqual(insightText(line("GW1", {
+    value_earlier: "10000.00", value_latest: "15000.00", pieces_earlier: 100, pieces_latest: 100, change_pct: "50.00",
+  })), ["₹15,000 (100 pieces) in the last 4 weeks, up 50.00% from ₹10,000 (100 pieces) in the 4 weeks before."]);
+  assert.match(insightText(line("NA1", { value_earlier: "15000", value_latest: "10000", pieces_earlier: 100,
+    pieces_latest: 90, change_pct: "-33.33" }))[0], /down 33\.33% from ₹15,000/);
+  const none = insightText(line("NA1", { no_sales: true, value_earlier: "51900.10", pieces_earlier: 14 }));
+  assert.deepEqual(none, ["No sales recorded for this category in the last four complete weeks.",
+    "₹51,900 (14 pieces) in the 4 weeks before."]);
+  assert.ok(!none.join(" ").includes("%"));
+  assert.deepEqual(insightText(line("NA1", { available: 0 })), ["None of this category is available to sell now."]);
+});
+
+test("shop sales: the largest part keeps its sign; without customer bills only the customer and dealer changes", () => {
+  const t = insightText(line("NA13", {
+    net_earlier: "120000", net_latest: "100000", bills_earlier: 50, bills_latest: 40, change_pct: "-16.67",
+    bills_part: "-21000.00", average_part: "-9000.00", dealer_part: "10000.00", customer_change: "-30000.00",
+    largest: "bills", largest_value: "-21000.00",
+  }));
+  assert.equal(t[0], "Net sales ₹1.00 lakh on 40 bills in the last 4 weeks, down 16.67% from ₹1.20 lakh on 50 bills.");
+  assert.equal(t[1], "Largest part: −₹21,000 from the number of customer bills (customer bills −₹21,000, average bill "
+    + "−₹9,000, dealer bills +₹10,000).");
+  assert.equal(insightText(line("GW2", { net_earlier: "1000", net_latest: "3000", bills_earlier: 20, bills_latest: 25,
+    change_pct: "200.00", customer_change: "800.00", dealer_part: "1200.00", largest: null }))[1],
+  "Customer bills +₹800, dealer bills +₹1,200.");
+});
+
+test("discount, margin, NA8 and the current-position lines", () => {
+  assert.equal(insightText(line("NA6", { share_earlier: "5.00", share_latest: "6.50", points: "1.50" }))[0],
+    "Discounts were 6.50% of the bills' value before discount in the last 4 weeks, up 1.50 points from 5.00%.");
+  assert.match(insightText(line("NA7", { margin_earlier: "34.00", margin_latest: "30.00", points: "-4.00",
+    coverage_earlier: "95.00", coverage_latest: "99.01" }))[0], /^Gross margin 30\.00% in the last 4 weeks, down 4\.00 points/);
+  assert.equal(insightText(line("NA8", { month: "2026-11", bought: "1500.500", returned: "100.000", net_bought: "1400.500",
+    sold: "1200.000", over_pct: "16.71", bills: 25, pieces: 22 }))[0],
+  "Nov 2026: bought 1,500.500 g, returned 100.000 g, net 1,400.500 g; sold 1,200.000 g (22 pieces on 25 bills). "
+    + "Net bought is 16.71% more than sold.");
+  assert.match(NA8_BASIS_TEXT, /transaction date.*return date.*current weight/);
+  assert.match(insightText(line("NA2a", { available: 296, days_of_cover: "25.06", per_week: "82.67",
+    cover_target_days: 30 }, "estimate"))[0], /would last about 25 days/);
+  assert.equal(insightText(line("NA4", { last_sale: null, available: 87, slow_moving_days: 90 }))[0],
+    "No sale recorded in the last 90 days; 87 pieces available.");
+  assert.equal(insightText(line("NA9", { value: "1200", bills: 12, over_90_bills: 0, over_90_value: "0", as_of: "2026-12-29" }))[0],
+    "₹1,200 on 12 bills is more than 30 days overdue, as of 29-12-2026.");
+  assert.equal(insightText(line("NA11", { customers: 1, inactive_days: 120 }))[0],
+    "1 regular customer: no active bill or other recorded activity in the last 120 days.");
+  assert.deepEqual(insightText(line("UNKNOWN", {})), []);
+});
+
+test("titles, waiting entries, the panel texts", () => {
+  assert.equal(insightTitle({ key: "needs_attention:category:Rings", subject: "Rings" }), "Rings");
+  assert.equal(insightTitle({ key: "going_well:shop:shop", subject: "shop" }), "Shop sales");
+  assert.equal(insightWaitingText({ key: "bought", rules: ["NA8"], needs: "2 complete months", available_from: "2027-03-01" }),
+    "Bought more than sold: needs 2 complete months; from 01-03-2027.");
+  assert.match(insightWaitingText({ key: "margin", rules: [], needs: "8 complete weeks", available_from: null }), /after the first bill/);
+  assert.match(INSIGHTS_NOTE, /^A missing card does not mean nothing changed/);
+  assert.deepEqual(insightsProblem(409), { type: "warning", message: INSIGHTS_UNAVAILABLE_TEXT });
+  assert.equal(insightsProblem(500).type, "error");
+});
+
+test("Hide for 4 weeks, and the Trends counts exclude hidden cards", () => {
+  const h = hideInsight({}, "needs_attention:dues:dues", "2026-12-29");
+  assert.deepEqual(h, { "needs_attention:dues:dues": "2027-01-26" });
+  assert.ok(isHidden(h, "needs_attention:dues:dues", "2027-01-25"));
+  assert.ok(!isHidden(h, "needs_attention:dues:dues", "2027-01-26"));
+  assert.deepEqual(pruneHidden(h, "2027-01-26"), {});
+  const ins = { today: "2026-12-29", going_well: [{ key: "a" }], needs_attention: [{ key: "needs_attention:dues:dues" }, { key: "b" }] };
+  assert.deepEqual(insightCounts(ins, h), { goingWell: 1, needsAttention: 1 });
+  assert.deepEqual(insightCounts(ins, {}), { goingWell: 1, needsAttention: 2 });
 });

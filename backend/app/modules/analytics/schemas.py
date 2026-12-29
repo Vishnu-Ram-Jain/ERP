@@ -432,3 +432,60 @@ class Forecast(BaseModel):
     categories: list[CategoryDemand] | None
     stock: StockOutlook | None          # needs inventory:read
     waiting: list[Waiting]              # every estimate not calculated, in card order
+
+
+# ------------------------------------------------------------------ Phase 5: insights (ANALYTICS_MODULE §9)
+# Response models only. The shared result the server computes once is internal (``insights._Shared``):
+# it is never returned. Each response is built from it for the user's own permissions.
+Figure = Decimal | int | str | dt.date | bool | None
+
+
+class InsightLine(BaseModel):
+    rule: str                           # GW1, NA1, ... (the line's own rule)
+    kind: str                           # fact | estimate
+    figures: dict[str, Figure]          # the numbers the line states; the wording is the screen's
+
+
+class InactiveCustomer(BaseModel):      # NA11, only with customer:read
+    customer_id: int
+    name: str
+    code: str
+    last_purchase: dt.date
+    last_activity: dt.date              # the latest active bill, non-cancelled order or active savings payment
+
+
+class InsightCard(BaseModel):
+    key: str                            # stable per subject and column ("Hide for 4 weeks")
+    column: str                         # going_well | needs_attention
+    rule: str                           # the card's first rule (its place in the fixed order)
+    subject: str                        # a category, "shop" or "customers"
+    lines: list[InsightLine]
+    customers: list[InactiveCustomer] | None = None   # NA11 names: only with customer:read
+    more_customers: int = 0             # NA11: customers beyond the names listed (only with customer:read)
+
+
+class InsightWaiting(BaseModel):
+    key: str
+    rules: list[str]
+    needs: str
+    available_from: dt.date | None      # None before the first bill
+
+
+class InsightWindows(BaseModel):
+    earlier_from: dt.date
+    earlier_to: dt.date
+    latest_from: dt.date
+    latest_to: dt.date
+
+
+class Insights(BaseModel):
+    """Suggestions (Going well / Needs attention), for the user's permissions (sale:read)."""
+    today: dt.date
+    generated_at: dt.datetime
+    records_start: dt.date | None
+    windows: InsightWindows
+    months: list[str]                   # NA8: the last 2 complete calendar months ("YYYY-MM")
+    going_well: list[InsightCard]
+    needs_attention: list[InsightCard]
+    waiting: list[InsightWaiting]
+    withheld: bool                      # P1: an insight this user may see could not be checked and is not shown

@@ -10,7 +10,6 @@ pieces, with its ₹ share alongside; the stock-cover target is 30 days and a pi
 recorded sale is slow-moving (both configurable: ``ANALYTICS_COVER_TARGET_DAYS``,
 ``ANALYTICS_SLOW_MOVING_DAYS``)."""
 import datetime as dt
-import time
 from decimal import ROUND_HALF_UP, Decimal
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -21,6 +20,7 @@ from app.core.config import get_settings
 from app.core.exceptions import ConflictError
 from app.modules.analytics import coverage as cov
 from app.modules.analytics import series, sources
+from app.modules.analytics.cache import TTLCache
 from app.modules.analytics.sources import NOT_RECONCILED
 from app.modules.analytics.schemas import (
     CategoryDemand, CoverRow, DayEstimate, Forecast, MonthEstimate, NextDays, NextMonths, NextWeeks, Quality, Range,
@@ -67,8 +67,8 @@ HOLDOUT, BASELINE_ONLY = "holdout", "baseline_only"
 _Q2 = Decimal("0.01")
 _ZERO = Decimal(0)
 
-CACHE_SECONDS = 300
-_cache: dict[tuple, tuple[float, Forecast]] = {}
+CACHE_SECONDS = 300                 # ANALYTICS_MODULE §6.2; Refresh computes again (process-local, ``cache``)
+_cache: TTLCache[Forecast] = TTLCache(CACHE_SECONDS, max_entries=16)
 
 
 def clear_cache() -> None:
@@ -422,11 +422,10 @@ def _wait(key, title, needs, has, date, state="waiting") -> Waiting:
 async def get_forecast(session: AsyncSession, codes: set[str], refresh: bool = False) -> Forecast:
     today = business_today()
     can_stock = "*" in codes or "inventory:read" in codes
-    key = (can_stock, today)
-    hit = _cache.get(key)
-    if hit and not refresh and hit[0] > time.monotonic():
-        return hit[1]
+    return await _cache.get((can_stock, today), lambda: _compute(session, today, can_stock), refresh)
 
+
+async def _compute(session: AsyncSession, today: dt.date, can_stock: bool) -> Forecast:
     start = await series.records_start(session)
     n_weeks = cov.complete_weeks(start, today)
     n_months = cov.complete_months(start, today)
@@ -564,7 +563,4 @@ async def get_forecast(session: AsyncSession, codes: set[str], refresh: bool = F
                    complete_weeks=n_weeks, complete_months=n_months, bills_in_weeks=bills_in_weeks, weekly=weekly,
                    next_days=next_days, next_weeks=next_weeks, next_months=next_months, seasons=seasons,
                    categories=categories, stock=stock, waiting=waiting)
-    if len(_cache) >= 16:
-        _cache.pop(min(_cache, key=lambda k: _cache[k][0]))
-    _cache[key] = (time.monotonic() + CACHE_SECONDS, out)
     return out

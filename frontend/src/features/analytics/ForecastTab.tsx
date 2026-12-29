@@ -13,7 +13,10 @@ import { errorMessage } from "@/core/api";
 import { useAuth } from "@/core/auth";
 import { BRAND } from "@/theme";
 import { LineChart } from "@/components/charts/LineChart";
-import { fetchForecastNow, useForecast, type Forecast, type Quality, type Waiting } from "./api";
+import {
+  fetchForecast, fetchForecastNow, fetchInsightsNow, useForecast, useInsights, type Forecast, type Quality, type Waiting,
+} from "./api";
+import { InsightsPanel } from "./InsightsPanel";
 import {
   CONFIDENCE_TEXT, aboutDays, dmy, forecastDetails, forecastProblem, inr, monthLabel, noSaleText, rangeText,
   reliabilityText, shortInr, stockSignals, waitingText, weekLabel,
@@ -215,19 +218,39 @@ export function ForecastTab() {
   const { can } = useAuth();
   const qc = useQueryClient();
   const query = useForecast();
+  const insights = useInsights();
   const [refreshing, setRefreshing] = useState(false);
   const [refreshError, setRefreshError] = useState<unknown>(null);
+  const [insightsError, setInsightsError] = useState<unknown>(null);
   const err = refreshError ?? query.error;
   const problem = err ? problemOf(err) : null;
   // Figures that no longer reconcile are not left on screen after a failed Refresh.
   const f = problem && !problem.reconciled ? undefined : query.data;
-  const refresh = async () => {
-    setRefreshing(true);
+  const refreshInsights = async () => {
     try {
-      qc.setQueryData(["analytics-forecast"], await fetchForecastNow());
+      qc.setQueryData(["analytics-insights"], await fetchInsightsNow());
+      setInsightsError(null);
+      return true;
+    } catch (e) {
+      setInsightsError(e);
+      return false;
+    }
+  };
+  const refreshForecast = async (now: boolean) => {
+    try {
+      qc.setQueryData(["analytics-forecast"], now ? await fetchForecastNow() : await fetchForecast());
       setRefreshError(null);
     } catch (e) {
       setRefreshError(e);
+    }
+  };
+  // With inventory:read the forecast and the suggestions share one stock outlook: the suggestions'
+  // Refresh recalculates it, and the forecast then reads that result (never calculated twice).
+  const refresh = async () => {
+    setRefreshing(true);
+    try {
+      if (can("inventory:read")) await refreshForecast(!(await refreshInsights()));
+      else await Promise.all([refreshInsights(), refreshForecast(true)]);
     } finally {
       setRefreshing(false);
     }
@@ -240,8 +263,10 @@ export function ForecastTab() {
           {f ? <>As of {dmy(f.as_of)} · records since {f.records_start ? dmy(f.records_start) : "—"} · {f.complete_weeks} complete
             week(s), {f.bills_in_weeks} bill(s) in them</> : "Forecast"}
         </Typography.Text>
-        <Button icon={<ReloadOutlined />} loading={refreshing || query.isFetching} onClick={refresh}>Refresh</Button>
+        <Button icon={<ReloadOutlined />} loading={refreshing || query.isFetching || insights.isFetching} onClick={refresh}>Refresh</Button>
       </Space>
+      <InsightsPanel data={insightsError ? undefined : insights.data} error={insightsError ?? insights.error}
+        loading={insights.isLoading} />
       {problem && <Alert type={problem.type} showIcon message={problem.message} description={problem.description} style={{ marginBottom: 12 }} />}
       {query.isLoading && <Card loading />}
       {f && <>
@@ -255,7 +280,6 @@ export function ForecastTab() {
           {f.waiting.filter((w) => w.state === "waiting").map((w) => (
             <div key={w.key} style={small}><b>{w.title}</b>: {w.available_from ? `from ${dmy(w.available_from)}` : "after the first bill"}</div>))}
           {later.map((w) => <div key={w.key} style={small}><b>{w.title}</b>: {waitingText(w)}</div>)}
-          <div style={small}><b>Suggestions (Going well / Needs attention)</b>: coming in a later update.</div>
         </Card>
       </>}
     </div>

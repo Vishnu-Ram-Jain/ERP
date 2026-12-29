@@ -317,3 +317,151 @@ export function forecastProblem(e: { status?: number; reason?: string; message: 
 export function retryForecast(failures: number, status?: number): boolean {
   return failures < 1 && (status === undefined || status >= 500);
 }
+
+// ------------------------------------------------------------------ Phase 5: Suggestions (docs/ANALYTICS_MODULE.md §9)
+// The server decides every insight and every figure; these functions only word, order and hide them.
+export type InsightFigure = string | number | boolean | null;
+export interface InsightLineData { rule: string; kind: "fact" | "estimate" | string; figures: Record<string, InsightFigure> }
+export interface InsightCardData {
+  key: string; column: "going_well" | "needs_attention" | string; rule: string; subject: string;
+  lines: InsightLineData[]; customers: { customer_id: number; name: string; code: string; last_purchase: string; last_activity: string }[] | null;
+  more_customers: number;
+}
+export interface InsightWaitingData { key: string; rules: string[]; needs: string; available_from: string | null }
+
+export const INSIGHTS_NOTE =
+  "A missing card does not mean nothing changed: only clear changes are shown. Business Trends has every figure.";
+export const INSIGHTS_WITHHELD_TEXT =
+  "Some suggestions could not be checked against the reports, so they are not shown. The suggestions below are not "
+  + "affected. Please report this.";
+export const INSIGHTS_UNAVAILABLE_TEXT = "Suggestions are temporarily unavailable. The rest of this tab is not affected.";
+export const NA8_BASIS_TEXT =
+  "Purchases are counted by their transaction date and returns by their return date. A returned tagged piece counts "
+  + "at its current weight. The figure is the net weight bought after returns in that month; it does not correct the "
+  + "month of the original purchase.";
+export const INSIGHTS_VISIBLE = 3;            // cards per column before "Show more"
+export const HIDE_DAYS = 28;                  // "Hide for 4 weeks"
+
+export const RULE_TITLE: Record<string, string> = {
+  GW1: "Selling more", GW2: "Shop sales up", GW4: "Margin up", NA1: "Selling less", NA13: "Shop sales down",
+  NA6: "Discounts a bigger share", NA7: "Margin down", NA8: "Bought more than sold", NA2a: "May run low",
+  NA2b: "None left to sell", NA3: "Ageing stock", NA4: "No recent sale", NA5: "Slow to clear",
+  NA9: "Overdue customer dues", NA10: "Bills without a recorded cost", NA11: "Regular customers with no recent activity",
+};
+const SUBJECT_TITLE: Record<string, string> = {
+  shop: "Shop sales", purchases: "Bought more than sold", dues: "Overdue customer dues",
+  costs: "Bills without a recorded cost", customers: "Regular customers with no recent activity",
+};
+const WAITING_TITLE: Record<string, string> = {
+  comparisons: "Category, shop sales and discount changes", margin: "Margin changes", bought: "Bought more than sold",
+  stock_none_left: "None left to sell", stock_running_low: "May run low",
+  stock_slow: "Ageing stock, no recent sale, slow to clear", missing_costs: "Bills without a recorded cost",
+  inactive: "Regular customers with no recent activity",
+};
+
+/** A card's title: the category's name, or what the card is about. */
+export function insightTitle(c: { subject: string; key: string }): string {
+  return c.key.split(":")[1] === "category" ? c.subject : SUBJECT_TITLE[c.subject] ?? c.subject;
+}
+
+const num = (v: InsightFigure) => Number(v ?? 0);
+const pct = (v: InsightFigure) => `${Math.abs(num(v)).toFixed(2)}%`;
+const pts = (v: InsightFigure) => `${Math.abs(num(v)).toFixed(2)} point${Math.abs(num(v)) === 1 ? "" : "s"}`;
+const pcs = (v: InsightFigure) => `${num(v).toLocaleString("en-IN")} piece${num(v) === 1 ? "" : "s"}`;
+const billsText = (v: InsightFigure) => `${num(v).toLocaleString("en-IN")} bill${num(v) === 1 ? "" : "s"}`;
+const signed = (v: InsightFigure) => `${num(v) < 0 ? "−" : "+"}${shortInr(Math.abs(num(v)))}`;
+const upDown = (v: InsightFigure) => (num(v) >= 0 ? "up" : "down");
+const PART_TEXT: Record<string, string> = {
+  bills: "from the number of customer bills", average_bill: "from the average customer bill", dealer: "from dealer bills",
+};
+
+/** A line in the owner's words: one or two sentences. */
+export function insightText(line: InsightLineData, slowDays = 90): string[] {
+  const f = line.figures;
+  switch (line.rule) {
+    case "GW1":
+    case "NA1":
+      if (f.no_sales) return ["No sales recorded for this category in the last four complete weeks.",
+        `${shortInr(num(f.value_earlier))} (${pcs(f.pieces_earlier)}) in the 4 weeks before.`];
+      if ("available" in f) return ["None of this category is available to sell now."];
+      return [`${shortInr(num(f.value_latest))} (${pcs(f.pieces_latest)}) in the last 4 weeks, ${upDown(f.change_pct)} `
+        + `${pct(f.change_pct)} from ${shortInr(num(f.value_earlier))} (${pcs(f.pieces_earlier)}) in the 4 weeks before.`];
+    case "GW2":
+    case "NA13": {
+      const out = [`Net sales ${shortInr(num(f.net_latest))} on ${billsText(f.bills_latest)} in the last 4 weeks, `
+        + `${upDown(f.change_pct)} ${pct(f.change_pct)} from ${shortInr(num(f.net_earlier))} on ${billsText(f.bills_earlier)}.`];
+      if (f.largest) out.push(`Largest part: ${signed(f.largest_value)} ${PART_TEXT[String(f.largest)]} (customer bills `
+        + `${signed(f.bills_part)}, average bill ${signed(f.average_part)}, dealer bills ${signed(f.dealer_part)}).`);
+      else out.push(`Customer bills ${signed(f.customer_change)}, dealer bills ${signed(f.dealer_part)}.`);
+      return out;
+    }
+    case "NA6":
+      return [`Discounts were ${pct(f.share_latest)} of the bills' value before discount in the last 4 weeks, up `
+        + `${pts(f.points)} from ${pct(f.share_earlier)}.`];
+    case "GW4":
+    case "NA7":
+      return [`Gross margin ${pct(f.margin_latest)} in the last 4 weeks, ${upDown(f.points)} ${pts(f.points)} from `
+        + `${pct(f.margin_earlier)}, on the bills with a known cost (${pct(f.coverage_latest)} and `
+        + `${pct(f.coverage_earlier)} of net sales).`];
+    case "NA8":
+      return [`${monthLabel(String(f.month))}: bought ${grams(num(f.bought))}, returned ${grams(num(f.returned))}, net `
+        + `${grams(num(f.net_bought))}; sold ${grams(num(f.sold))} (${pcs(f.pieces)} on ${billsText(f.bills)}). Net bought `
+        + `is ${pct(f.over_pct)} more than sold.`];
+    case "NA2a":
+      return [`${pcs(f.available)} available would last about ${aboutDays(String(f.days_of_cover))} at the recent pace `
+        + `(${num(f.per_week).toLocaleString("en-IN")} a week); the aim is at least ${num(f.cover_target_days)} days.`];
+    case "NA2b":
+      return [`None available to sell (${num(f.in_stock).toLocaleString("en-IN")} in stock, ${num(f.reserved).toLocaleString("en-IN")} reserved for orders); `
+        + `recently selling about ${num(f.per_week).toLocaleString("en-IN")} a week.`];
+    case "NA3":
+      return [`${pcs(f.slow_pieces)} of ${num(f.available).toLocaleString("en-IN")} available (${pct(f.slow_share_pct)}) have been in stock `
+        + `${num(f.slow_moving_days ?? slowDays)} days or more.`];
+    case "NA4":
+      return [`No sale recorded in the last ${num(f.slow_moving_days ?? slowDays)} days`
+        + `${f.last_sale ? ` (last sale ${dmy(String(f.last_sale))})` : ""}; ${pcs(f.available)} available.`];
+    case "NA5":
+      return [`${pcs(f.available)} available would take about ${aboutDays(String(f.days_of_cover))} to sell at the recent pace.`];
+    case "NA9":
+      return [`${shortInr(num(f.value))} on ${billsText(f.bills)} is more than 30 days overdue`
+        + `${num(f.over_90_bills) ? ` (${shortInr(num(f.over_90_value))} on ${billsText(f.over_90_bills)} over 90 days)` : ""}, `
+        + `as of ${dmy(String(f.as_of))}.`];
+    case "NA10":
+      return [`${billsText(f.incomplete_bills)} from ${dmy(String(f.date_from))} to ${dmy(String(f.date_to))} `
+        + `(${shortInr(num(f.incomplete_net_sales))} of net sales, ${num(f.incomplete_items)} item(s)) have no recorded cost. `
+        + "They are left out of the margin until a cost is entered."];
+    case "NA11":
+      return [`${num(f.customers).toLocaleString("en-IN")} regular customer${num(f.customers) === 1 ? "" : "s"}: `
+        + `no active bill or other recorded activity in the last ${num(f.inactive_days)} days.`];
+    default:
+      return [];
+  }
+}
+
+/** "Coming later": what a waiting insight needs and from when. */
+export function insightWaitingText(w: InsightWaitingData): string {
+  const title = WAITING_TITLE[w.key] ?? w.key;
+  return `${title}: needs ${w.needs}; ${w.available_from ? `from ${dmy(w.available_from)}` : "after the first bill"}.`;
+}
+
+/** "Hide for 4 weeks": the card key → the first day it shows again (kept in this browser). */
+export type HiddenInsights = Record<string, string>;
+export function hideInsight(hidden: HiddenInsights, key: string, today: string): HiddenInsights {
+  return { ...hidden, [key]: addDays(today, HIDE_DAYS) };
+}
+export const isHidden = (hidden: HiddenInsights, key: string, today: string) => !!hidden[key] && today < hidden[key];
+/** Hidden entries whose 4 weeks are over are dropped. */
+export function pruneHidden(hidden: HiddenInsights, today: string): HiddenInsights {
+  return Object.fromEntries(Object.entries(hidden).filter(([, until]) => today < until));
+}
+
+/** P2: the Trends summary counts: the cards this user may see (the server filtered them), not hidden here. */
+export function insightCounts(i: { going_well: { key: string }[]; needs_attention: { key: string }[]; today: string },
+                              hidden: HiddenInsights): { goingWell: number; needsAttention: number } {
+  const n = (cards: { key: string }[]) => cards.filter((c) => !isHidden(hidden, c.key, i.today)).length;
+  return { goingWell: n(i.going_well), needsAttention: n(i.needs_attention) };
+}
+
+/** The panel's message for a failed insights request (never the raw error). */
+export function insightsProblem(status?: number): { type: "warning" | "error"; message: string } {
+  return { type: status === 409 ? "warning" : "error", message: INSIGHTS_UNAVAILABLE_TEXT };
+}

@@ -6,8 +6,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.deps import require_permission
 from app.core.database import get_session
-from app.modules.analytics import forecast, trends
-from app.modules.analytics.schemas import Forecast, Trends
+from app.modules.analytics import forecast, insights, trends
+from app.modules.analytics.schemas import Forecast, Insights, Trends
 from app.rbac.models import User
 
 router = APIRouter(prefix="/analytics", tags=["analytics"])
@@ -34,3 +34,14 @@ async def get_forecast(
 ):
     """Forecast & Suggestions, as of yesterday. The stock outlook needs inventory:read. Nothing is written."""
     return await forecast.get_forecast(session, set(user.effective_permission_codes), refresh)
+
+
+@router.get("/insights", response_model=Insights)
+async def get_insights(
+    refresh: bool = Query(False),
+    session: AsyncSession = Depends(get_session),
+    user: User = Depends(require_permission("sale:read")),
+) -> Insights:
+    """Suggestions (Going well / Needs attention), ANALYTICS_MODULE §9. Each response holds only what the
+    user's own permissions allow (filtered on the server from one shared result)."""
+    return await insights.get_insights(session, set(user.effective_permission_codes), refresh)

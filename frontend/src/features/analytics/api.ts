@@ -2,7 +2,9 @@ import { useQuery } from "@tanstack/react-query";
 import axios from "axios";
 import { api } from "@/core/api";
 import type { ModeRow } from "@/features/dashboard/api";
-import { retryForecast, type CompareBasis, type Comparison, type Coverage } from "./analyticsRules";
+import {
+  retryForecast, type CompareBasis, type Comparison, type Coverage, type InsightCardData, type InsightWaitingData,
+} from "./analyticsRules";
 
 /** GET /analytics/trends (ERP-DEV-098; docs/ANALYTICS_MODULE.md §3). Money is a string, 2 dp.
  * previous / change_pct / direction are null unless comparison.state is "ok". */
@@ -145,7 +147,34 @@ export function useForecast(enabled = true) {
   });
 }
 
+/** The forecast as the server holds it (up to 5 minutes old), e.g. just after the insights recalculated it. */
+export async function fetchForecast(): Promise<Forecast> {
+  return (await api.get<Forecast>("/analytics/forecast")).data;
+}
+
 /** Refresh: recalculate now (the server otherwise serves figures up to 5 minutes old). */
 export async function fetchForecastNow(): Promise<Forecast> {
   return (await api.get<Forecast>("/analytics/forecast", { params: { refresh: true } })).data;
+}
+
+// Phase 5: Suggestions (sale:read; each card only with its own permission: the server filters every response).
+export interface Insights {
+  today: string; generated_at: string; records_start: string | null;
+  windows: { earlier_from: string; earlier_to: string; latest_from: string; latest_to: string };
+  months: string[]; going_well: InsightCardData[]; needs_attention: InsightCardData[]; waiting: InsightWaitingData[];
+  withheld: boolean;
+}
+
+export function useInsights(enabled = true) {
+  return useQuery({
+    queryKey: ["analytics-insights"],
+    queryFn: async () => (await api.get<Insights>("/analytics/insights")).data,
+    enabled,
+    retry: (failures, err) => retryForecast(failures, axios.isAxiosError(err) ? err.response?.status : undefined),
+  });
+}
+
+/** Refresh: recalculate now (also the stock outlook and Customer Outstanding it reads). */
+export async function fetchInsightsNow(): Promise<Insights> {
+  return (await api.get<Insights>("/analytics/insights", { params: { refresh: true } })).data;
 }

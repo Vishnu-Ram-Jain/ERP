@@ -191,3 +191,83 @@ async def category_stock(session: AsyncSession, records_start: dt.date, slow_on_
                    one(and_(~reserved, or_(Product.inward_date.is_(None), Product.inward_date <= records_start))))
             .outerjoin(ProductCategory, Product.category_id == ProductCategory.id)
             .where(*_in_stock()).group_by(Product.category_id))).all()}
+
+
+# ------------------------------------------------------------------ Phase 5 (ANALYTICS_MODULE §9)
+# Per-bill rows for the clear-change check. Each is used only when it adds up exactly to the report total
+# it breaks down (the insights check that, fail-closed). Read-only.
+async def bill_category_values(session: AsyncSession, date_from: dt.date, date_to: dt.date
+                               ) -> list[tuple[int, str, str, int, Decimal]]:
+    """(bill id, category key, label, pieces, Σ line value) of the active items of the period's bills,
+    grouped as Reports → Sales ``by_category`` groups them (category id and name; key "" and "Not set" when
+    missing)."""
+    return [(sid, str(k) if k is not None else "", lab or "Not set", int(n), money(v))
+            for sid, k, lab, n, v in (await session.execute(
+                select(Sale.id, SaleItem.category_id, SaleItem.category_name, func.count(SaleItem.id),
+                       func.coalesce(func.sum(SaleItem.line_value), 0))
+                .join(Sale, SaleItem.sale_id == Sale.id)
+                .where(*sale_filters(date_from, date_to, {}), SaleItem.is_active.is_(True))
+                .group_by(Sale.id, SaleItem.category_id, SaleItem.category_name))).all()]
+
+
+async def bill_values(session: AsyncSession, date_from: dt.date, date_to: dt.date
+                      ) -> list[tuple[int, Decimal, Decimal, Decimal, Decimal]]:
+    """(bill id, taxable value, discount (line + bill), subtotal, purchase value) of the period's bills,
+    with the Sales report's bill filter."""
+    return [(sid, money(tx or 0), money(d or 0), money(g or 0), money(pv or 0)) for sid, tx, d, g, pv in (
+        await session.execute(select(Sale.id, Sale.taxable_value, Sale.line_discount + Sale.bill_discount,
+                                     Sale.subtotal, Sale.purchase_value).where(*sale_filters(date_from, date_to, {}))
+                              )).all()]
+
+
+def _customer_bills():
+    """The bills Customers → financials counts for a customer: active, not deleted (any date)."""
+    return [Sale.status == SALE_ACTIVE, Sale.is_deleted.is_(False), Sale.customer_id.is_not(None)]
+
+
+async def inactive_candidates(session: AsyncSession, last_on_or_before: dt.date) -> dict[int, dt.date]:
+    """NA11 pre-filter: active, not deleted customers with active bills on at least 2 different dates whose
+    latest active bill is on or before ``last_on_or_before``: customer id → that bill date. One grouped query."""
+    return {cid: d for cid, d in (await session.execute(
+        select(Sale.customer_id, func.max(Sale.bill_date)).join(Customer, Customer.id == Sale.customer_id)
+        .where(*_customer_bills(), Customer.is_active.is_(True), Customer.is_deleted.is_(False))
+        .group_by(Sale.customer_id)
+        .having(func.count(func.distinct(Sale.bill_date)) >= 2, func.max(Sale.bill_date) <= last_on_or_before)
+        )).all()}
+
+
+async def latest_other_activity(session: AsyncSession, ids: list[int]) -> dict[int, dt.date]:
+    """NA11: customer id → the latest date of a non-cancelled Product Order (order date) or an active
+    Savings Scheme payment (payment date) of the customers ``ids``. Two grouped queries."""
+    from app.modules.orders.models import CANCELLED as ORDER_CANCELLED
+    from app.modules.orders.models import ProductOrder
+    from app.modules.schemes.models import PAY_ACTIVE, SchemeChit, SchemePayment
+    out: dict[int, dt.date] = {}
+    if not ids:
+        return out
+    for cid, d in [*(await session.execute(
+            select(ProductOrder.customer_id, func.max(ProductOrder.order_date))
+            .where(ProductOrder.status != ORDER_CANCELLED, ProductOrder.customer_id.in_(ids))
+            .group_by(ProductOrder.customer_id))).all(),
+                   *(await session.execute(
+            select(SchemeChit.customer_id, func.max(SchemePayment.payment_date))
+            .join(SchemeChit, SchemePayment.chit_id == SchemeChit.id)
+            .where(SchemePayment.status == PAY_ACTIVE, SchemeChit.customer_id.in_(ids))
+            .group_by(SchemeChit.customer_id))).all()]:
+        if d is not None and (cid not in out or d > out[cid]):
+            out[cid] = d
+    return out
+
+
+async def customer_bill_count(session: AsyncSession, date_from: dt.date, date_to: dt.date) -> int:
+    """Active customer bills of the period (the Sales Bills filter, Party = Customer), for the walk-in check."""
+    return int((await session.execute(select(func.count(Sale.id)).where(
+        *sale_filters(date_from, date_to, {"party_type": SALE_CUSTOMER})))).scalar_one())
+
+
+async def customer_names(session: AsyncSession, ids: list[int]) -> dict[int, tuple[str, str]]:
+    """Customer id → (name, code). Never the mobile number or the address."""
+    if not ids:
+        return {}
+    return {i: (n, c) for i, n, c in (await session.execute(
+        select(Customer.id, Customer.name, Customer.code).where(Customer.id.in_(ids)))).all()}

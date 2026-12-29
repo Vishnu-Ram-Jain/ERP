@@ -4,7 +4,6 @@ period before only when the history supports it. Specification: docs/ANALYTICS_M
 Every money figure is passed through from Reports (``sources``); this module only compares,
 divides for shares and averages, and labels. Read-only: nothing is written."""
 import datetime as dt
-import time
 from decimal import Decimal
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -14,6 +13,7 @@ from app.common.money import money
 from app.core.exceptions import ValidationError
 from app.modules.analytics import coverage as cov
 from app.modules.analytics import series, sources
+from app.modules.analytics.cache import TTLCache
 from app.modules.analytics.schemas import (
     CategoryRow, Comparison, Coverage, CountFigure, CustomerTrends, DayPoint, DealerShare, DealersOwed, MoneyFigure,
     MonthWeight, ProfitMonth, ProfitTrends, PurchaseTrends, RateEffect, RateEffectRow, RateHistory, SalesTrends, SellThrough, SharedRecord,
@@ -24,14 +24,15 @@ from app.modules.dashboard.service import check_period
 from app.modules.inventory.service import can_view_cost
 from app.modules.reports.schemas import SalesReport
 
-CACHE_SECONDS = 300             # ANALYTICS_MODULE §6.2 (owner decision 5 still open); Refresh bypasses it
+CACHE_SECONDS = 300             # ANALYTICS_MODULE §6.2; Refresh computes again (process-local, ``cache``)
 _CACHE_MAX = 128
-_cache: dict[tuple, tuple[float, Trends]] = {}
+_cache: TTLCache[Trends] = TTLCache(CACHE_SECONDS, _CACHE_MAX)
 _W3 = Decimal("0.001")
 
 
 def clear_cache() -> None:
     _cache.clear()
+    sources.clear_cache()
 
 
 def _has(codes: set[str], code: str) -> bool:
@@ -85,7 +86,7 @@ def _categories(cur: SalesReport, prev: SalesReport | None, ok: bool) -> list[Ca
 
 
 async def _sales(session: AsyncSession, date_from: dt.date, date_to: dt.date, start: dt.date | None,
-                 prev_from: dt.date, prev_to: dt.date, state: str) -> tuple[SalesTrends, str]:
+                 prev_from: dt.date, prev_to: dt.date, state: str, refresh: bool = False) -> tuple[SalesTrends, str]:
     cur = await sources.sales(session, date_from, date_to)
     prev = None
     if state != cov.NO_HISTORY:
@@ -98,7 +99,7 @@ async def _sales(session: AsyncSession, date_from: dt.date, date_to: dt.date, st
     pavg = money(ptx / pn) if pn else None
     rv, pr = cur.revenue, prev.revenue if prev else None
     cat_total = money(sum((r.value for r in cur.by_category), Decimal(0)))
-    rec = await sources.customer_receivable(session)
+    rec = await sources.customer_receivable(session, refresh)
     return SalesTrends(
         net_sales=_money_figure(rv.taxable, pr.taxable if pr else None, ok),
         bills=_count_figure(rv.bills, pr.bills if pr else None, ok),
@@ -284,17 +285,21 @@ async def get_trends(session: AsyncSession, codes: set[str], date_from: dt.date,
     flags = (can_sales, can_purchase, can_dealer, can_dt, can_stock, can_view_cost(codes), can_rates, can_profit,
              can_expenses)
     key = (flags, basis, date_from, date_to, today)
-    hit = _cache.get(key)
-    if hit and not refresh and hit[0] > time.monotonic():
-        return hit[1]
+    return await _cache.get(key, lambda: _compute(session, codes, date_from, date_to, basis, today, refresh, can_sales,
+                                                  can_purchase, can_dealer, can_dt, can_stock, can_rates, can_profit,
+                                                  can_expenses), refresh)
 
+
+async def _compute(session: AsyncSession, codes: set[str], date_from: dt.date, date_to: dt.date, basis: str,
+                   today: dt.date, refresh: bool, can_sales: bool, can_purchase: bool, can_dealer: bool, can_dt: bool,
+                   can_stock: bool, can_rates: bool, can_profit: bool, can_expenses: bool) -> Trends:
     start = await series.records_start(session)
     weeks = cov.complete_weeks(start, today)
     prev_from, prev_to = cov.previous_period(date_from, date_to, basis)
     state = cov.comparison_state(start, prev_from)
     sales = None
     if can_sales:
-        sales, state = await _sales(session, date_from, date_to, start, prev_from, prev_to, state)
+        sales, state = await _sales(session, date_from, date_to, start, prev_from, prev_to, state, refresh)
     out = Trends(
         date_from=date_from, date_to=date_to, today=today, generated_at=dt.datetime.now(dt.timezone.utc),
         coverage=Coverage(records_start=start, days=(today - start).days + 1 if start else 0,
@@ -309,7 +314,4 @@ async def get_trends(session: AsyncSession, codes: set[str], date_from: dt.date,
         silver_rate=await _silver_rate(session, date_from, date_to, today) if can_rates else None,
         profit=await _profit(session, date_from, date_to, today, start, prev_from, prev_to, state, can_expenses)
         if can_profit else None)
-    if len(_cache) >= _CACHE_MAX:
-        _cache.pop(min(_cache, key=lambda k: _cache[k][0]))
-    _cache[key] = (time.monotonic() + CACHE_SECONDS, out)
     return out
