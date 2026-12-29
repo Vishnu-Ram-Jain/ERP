@@ -21,6 +21,7 @@ from app.common.locking import lock_row
 from app.common.money import Money, money
 from app.common.references import raise_field_errors
 from app.core.exceptions import ConflictError, NotFoundError
+from app.modules.employees import service as staff
 from app.modules.employees.models import Employee
 from app.modules.gst import service as gst
 from app.modules.gst.dealer_models import GiftItem
@@ -234,9 +235,7 @@ async def give(session: AsyncSession, sale_id: int, body: GiftIn, actor: User, *
         errors["issue_date"] = "The gift date cannot be before the bill."
     employee = None
     if body.employee_id is not None:
-        employee = await session.get(Employee, body.employee_id)
-        if employee is None or employee.is_deleted or not employee.is_active:
-            errors["employee_id"] = "Choose an active employee."
+        employee = await staff.chosen(session, body.employee_id, errors)
     g = await build(session, body, day=day, employee=employee, actor=actor, errors=errors, sale_id=sale.id,
                     recipient_name=(sale.party_name or "")[:200])
     await _event(session, sale, g, "issued", actor.id, key, req_hash)

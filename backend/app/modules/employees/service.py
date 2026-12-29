@@ -1,7 +1,8 @@
 """Employee business logic."""
+from collections.abc import Iterable
 from decimal import Decimal
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -41,6 +42,35 @@ _SCALAR_FIELDS = [
     "country", "state", "district", "latitude", "longitude", "digipin",
     "is_travel_trackable",
 ]
+
+
+async def working_in(session: AsyncSession, branch_ids: Iterable[int]) -> tuple:
+    """The conditions of an active employee who works in one of these branches (*Also works in* included; owner 2026-12-29).
+    While one branch is in use, everybody works there, as with the logins (``branches.branches_of``)."""
+    active = (Employee.is_active.is_(True), Employee.is_deleted.is_(False))
+    in_use = await session.scalar(select(func.count(Branch.id)).where(
+        Branch.opened_on.is_not(None), Branch.closed_on.is_(None), Branch.is_deleted.is_(False)))
+    if in_use < 2:
+        return active
+    return (*active, Employee.id.in_(select(EmployeeBranch.employee_id).where(
+        EmployeeBranch.branch_id.in_(list(branch_ids)), EmployeeBranch.is_active.is_(True))))
+
+
+async def options(session: AsyncSession, branch_ids: Iterable[int]) -> list[Employee]:
+    """The employees a new record of these branches may name."""
+    return list((await session.execute(select(Employee).where(*await working_in(session, branch_ids)).order_by(Employee.name)))
+                .unique().scalars())
+
+
+async def chosen(session: AsyncSession, employee_id: int, errors: dict[str, str], *, branch_id: int | None = None,
+                 field: str = "employee_id") -> Employee | None:
+    """The employee named on a record of ``branch_id`` (the present branch without it), or a field error. A record that is only
+    changed keeps the employee it was saved with; its caller does not ask."""
+    where = await working_in(session, [branch_id or await branches.current_id(session)])
+    e = (await session.execute(select(Employee).where(Employee.id == employee_id, *where))).unique().scalar_one_or_none()
+    if e is None:
+        errors[field] = "Choose an active employee" + (" of this branch." if len(where) > 2 else ".")
+    return e
 
 
 async def branch_ids(session: AsyncSession, employee_id: int) -> list[int]:

@@ -12,6 +12,7 @@ from app.core.database import AsyncSessionLocal
 from app.modules.branches.models import Branch, EmployeeBranch
 from app.modules.employees.models import Employee
 from app.modules.metal_stock import service as metal_stock
+from tests import _employee
 
 PASSWORD = "Passw0rd123"
 
@@ -70,6 +71,7 @@ async def _with_one_more(number: str, name: str):
             s.add(b)
             await s.flush()
             await metal_stock.stock(s, b.id)
+            s.add(EmployeeBranch(employee_id=_employee.ID, branch_id=b.id, created_by=1, updated_by=1))      # sells in both
         return b.id
     second = await db(make, one)
     live = dict(is_deleted=False, is_active=True, closed_on=None, opened_on=dt.date(2026, 4, 1), name=name, address_line1="",

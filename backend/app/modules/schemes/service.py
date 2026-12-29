@@ -33,6 +33,7 @@ from app.core.exceptions import ConflictError, NotFoundError, PermissionDeniedEr
 from app.modules.branches import service as branches
 from app.modules.branches.models import Branch
 from app.modules.customers.models import Customer
+from app.modules.employees import service as staff
 from app.modules.employees.models import Employee
 from app.modules.instance import numbers
 from app.modules.inventory.models import Product
@@ -325,14 +326,8 @@ async def _write(session: AsyncSession, chit_id: int, kind: str, body, user: Use
 
 
 async def _employee(session: AsyncSession, employee_id: int | None, errors: dict[str, str],
-                    field: str = "employee_id") -> Employee | None:
-    if employee_id is None:
-        return None
-    e = await session.get(Employee, employee_id)
-    if e is None or e.is_deleted or not e.is_active:
-        errors[field] = "Choose an active employee."
-        return None
-    return e
+                    branch_id: int | None = None, field: str = "employee_id") -> Employee | None:
+    return None if employee_id is None else await staff.chosen(session, employee_id, errors, branch_id=branch_id, field=field)
 
 
 # ------------------------------------------------------------------ enrolment
@@ -416,11 +411,13 @@ async def enrol(session: AsyncSession, body: ChitCreate, actor: User, *, idempot
 async def update_chit(session: AsyncSession, chit_id: int, body: ChitUpdate, actor: User, *, key: str | None) -> int:
     async def work(chit: SchemeChit, k, h):
         errors: dict[str, str] = {}
-        employee = await _employee(session, body.employee_id, errors)
+        kept = body.employee_id is not None and body.employee_id == chit.employee_id      # the saved one stays, also after they left
+        employee = None if kept else await _employee(session, body.employee_id, errors, chit.branch_id)
         raise_field_errors(errors, "Cannot save: ")
         before = {f: getattr(chit, f) for f in ("employee_name", "enrolment_type", "collection_type", "source_ref", "remark")}
-        chit.employee_id = employee.id if employee else None
-        chit.employee_name = employee.name if employee else ""
+        if not kept:
+            chit.employee_id = employee.id if employee else None
+            chit.employee_name = employee.name if employee else ""
         for f in ("enrolment_type", "collection_type", "source_ref", "remark"):
             setattr(chit, f, getattr(body, f))
         after = {f: getattr(chit, f) for f in before}
@@ -507,7 +504,8 @@ async def _figures(session: AsyncSession, chit: SchemeChit, body, actor: User, e
         left = chit.months - chit.due_offset - recorded
         errors["instalments"] = (f"Only {left} of the {chit.months} instalments are still open." if left > 0
                                  else "Every instalment of this chit is already paid.")
-    agent = await _employee(session, body.agent_id, errors, "agent_id")
+    kept = old is not None and body.agent_id is not None and body.agent_id == old.agent_id        # a correction may keep who is on it
+    agent = None if kept else await _employee(session, body.agent_id, errors, field="agent_id")
     rate = grams = None
     if chit.kind == WEIGHT:
         day_rate = await base_rate(session, day)
@@ -527,8 +525,8 @@ async def _figures(session: AsyncSession, chit: SchemeChit, body, actor: User, e
             errors["rate"] = "A Money scheme records no rate or grams."
     return {"payment_date": day, "instalments": body.instalments, "amount": money(body.amount),
             "rate": money(rate) if rate is not None else None, "grams": w3(grams) if grams is not None else None,
-            "mode": body.mode, "reference": body.reference, "agent_id": agent.id if agent else None,
-            "agent_name": agent.name if agent else "", "counter_no": body.counter_no,
+            "mode": body.mode, "reference": body.reference, "agent_id": old.agent_id if kept else agent.id if agent else None,
+            "agent_name": old.agent_name if kept else agent.name if agent else "", "counter_no": body.counter_no,
             "collection_type": body.collection_type or "Direct", "remarks": body.remarks}
 
 

@@ -8,7 +8,7 @@ import dayjs from "dayjs";
 import { errorMessage } from "@/core/api";
 import { useAuth } from "@/core/auth";
 import { CustomerPicker, NewCustomerModal, type Party } from "@/features/customers/CustomerPicker";
-import { useEmployeeOptions } from "@/features/employees/api";
+import { employeeChoices, useEmployeeOptions } from "@/features/employees/api";
 import { newIdempotencyKey } from "@/features/inventory/api";
 import { subcategoriesFor } from "@/features/inventory/tagRows";
 import { useCategoryOptions, useSubcategoryOptions } from "@/features/products/api";
@@ -60,7 +60,7 @@ export function OrderFormPage() {
   const typeOf = (categoryId: number | null) =>
     (categories.data ?? []).find((c) => c.id === categoryId)?.product_type?.id ?? null;
   const [purityErrors, setPurityErrors] = useState<Record<number, string>>({});
-  const employees = useEmployeeOptions();
+  const employees = useEmployeeOptions(true);
   const loaded = useRef(false);
   useEffect(() => {
     if (!order || loaded.current) return;
@@ -156,7 +156,7 @@ export function OrderFormPage() {
           <Col xs={12} lg={5}>
             <L>Employee</L>
             <Select showSearch allowClear style={{ width: "100%" }} optionFilterProp="label" placeholder="Who took the order" value={employeeId ?? undefined}
-              onChange={(v) => setEmployeeId(v ?? null)} options={(employees.data ?? []).map((e) => ({ value: e.id, label: e.name }))} />
+              onChange={(v) => setEmployeeId(v ?? null)} options={employeeChoices(employees.data, order && { id: order.employee_id, name: order.employee_name })} />
           </Col>
           <Col xs={24} lg={6}>
             <L>Photo or design</L>

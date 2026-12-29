@@ -6,7 +6,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import dayjs from "dayjs";
 import { api, errorMessage } from "@/core/api";
 import { useAuth } from "@/core/auth";
-import { useEmployeeOptions } from "@/features/employees/api";
+import { employeeChoices, useEmployeeOptions } from "@/features/employees/api";
 import { newIdempotencyKey } from "@/features/inventory/api";
 import { GstInCost } from "@/features/sales/GstInCost";
 import { fmtDate, fmtMoney } from "@/features/sales/SalesListPage";
@@ -21,7 +21,7 @@ export const useGiftItems = (activeOnly: boolean, enabled = true) => useQuery({
 
 type Kind = "tag" | "item" | "other";
 export function GiftForm({ title, busy, onSave, onClose }: { title: string; busy: boolean; onSave: (body: Record<string, unknown>) => void; onClose: () => void }) {
-  const employees = useEmployeeOptions();
+  const employees = useEmployeeOptions(true);
   const items = useGiftItems(true).data ?? [];
   const [kind, setKind] = useState<Kind>("tag");
   const [tag, setTag] = useState("");
@@ -48,7 +48,7 @@ export function GiftForm({ title, busy, onSave, onClose }: { title: string; busy
         <Col span={12}><L>Date given</L><DatePicker style={{ width: "100%" }} format="DD-MM-YYYY" allowClear={false} value={dayjs(date)}
           disabledDate={(d) => d.isAfter(dayjs(), "day")} onChange={(d) => d && setDate(d.format("YYYY-MM-DD"))} /></Col>
         <Col span={12}><L>Employee</L><Select allowClear showSearch optionFilterProp="label" style={{ width: "100%" }} value={emp ?? undefined} onChange={(v) => setEmp(v ?? null)}
-          options={(employees.data ?? []).map((e) => ({ value: e.id, label: e.name }))} /></Col>
+          options={employeeChoices(employees.data)} /></Col>
         <Col span={24}><L>Remarks</L><Input maxLength={1000} value={remarks} onChange={(e) => setRemarks(e.target.value)} /></Col>
       </Row>
     </Modal>
