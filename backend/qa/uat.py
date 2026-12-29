@@ -88,8 +88,7 @@ P925 = next(p for p in PURITIES if p["product_type"]["id"] == SILVER and Decimal
 P70 = next(p for p in PURITIES if p["product_type"]["id"] == SILVER and Decimal(p["value"]) == Decimal("70"))
 SECTIONS = {s["name"]: s["id"] for s in call("GET", "/product-sections", ADMIN).json()}
 HSN = call("GET", "/hsn-codes", ADMIN).json()
-HSN_SILVER = next(h["id"] for h in HSN if (h.get("product_type") or {}).get("id") == SILVER)
-HSN_ARTICLES = next(h["id"] for h in HSN if (h.get("product_type") or {}).get("id") == ARTICLES)
+HSN_SILVER = next(h["id"] for h in HSN if h["is_active"] and h["hsn_code"].startswith("7113"))
 CATS = {c["name"]: c["id"] for c in call("GET", "/product-categories", ADMIN).json()}
 SUBS = {s["name"]: s for s in call("GET", "/product-subcategories", ADMIN).json()}
 DTYPE = lk("dealer_type")[0]["id"]
@@ -114,7 +113,7 @@ def login_for(emp, username, perms):
                                                   "employee_id": emp["id"], "permission_codes": perms})
     assert r.status_code == 201, r.text
     t = login(username, "Shop@2026")
-    return t["access_token"], r.json()["id"], t["refresh_token"]
+    return t["access_token"], r.json()["id"], dict(cli.cookies)
 
 
 READ_ALL = [p["code"] for p in call("GET", "/rbac/permissions", ADMIN).json() if p["code"].endswith(":read")]
@@ -223,8 +222,7 @@ rec("PU05", M, "Mandatory header fields enforced at posting", "post draft withou
     r.status_code == 422 and "nvoice" in msg(r), "High", ev("POST", f"/purchases/{bad['id']}/post", r))
 for i, (lbl, ln) in enumerate([("purity 0", line(purity="0")), ("pcs 0", line(pcs=0)),
                                ("gross 0", line(gross="0")),
-                               ("toe-ring subcategory under ANKLETS", {**line(), "subcategory_id": TOE["id"]}),
-                               ("Silver Articles HSN on a Silver purchase", line(hsn_id=HSN_ARTICLES))], start=1):
+                               ("toe-ring subcategory under ANKLETS", {**line(), "subcategory_id": TOE["id"]})], start=1):
     dd = call("POST", "/purchases", CLERK, json=payload(items=[ln]))
     if dd.status_code != 201:
         rec(f"PU06.{i}", M, "Invalid line rejected (at save or post)", f"line with {lbl}", "Store Manager",
@@ -760,7 +758,7 @@ GHOST = r.json().get("id") if r.status_code == 201 else None
 DT, DT_ID, DT_RT = login_for(employee(f"Temp Staff {RUN}", "9876500008"), f"temp{RUN.lower()}", ["customer:read"])
 call("PUT", f"/rbac/users/{DT_ID}", ADMIN, json={"is_active": False})
 r = call("GET", "/customers", DT)
-rr = cli.post("/auth/refresh", json={"refresh_token": DT_RT})
+rr = httpx.post(f"{BASE}/auth/refresh", cookies=DT_RT, timeout=60)
 rl = cli.post("/auth/login", data={"username": f"temp{RUN.lower()}", "password": "Shop@2026"})
 rec("RB10", M, "Deactivated login loses access immediately", "existing token, refresh, fresh login",
     "Deactivated user", "401 / 401 / 401(or 403)", [r.status_code, rr.status_code, rl.status_code],

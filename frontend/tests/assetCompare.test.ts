@@ -31,6 +31,9 @@ test("a % Sale MC has no amount before the sale; a Piece-line piece compares pri
   const piece = purchaseVsSale({ ...weight, transaction_type: "piece", pcs_rate: "350.00", sale_price: "500.00", purchase_value: "350.00" }, true);
   assert.deepEqual(piece.map((r) => [r.field, r.purchase, r.sale]), [
     ["Piece Price", "₹350.00", "₹500.00"], ["Value", "₹350.00", "₹500.00"], ["Markup", "", "₹150.00"]]);
+  // GST that can never be claimed is part of the cost.
+  const lost = purchaseVsSale({ ...weight, transaction_type: "piece", pcs_rate: "350.00", sale_price: "500.00", purchase_value: "350.00", gst_cost: "10.50" }, true);
+  assert.deepEqual(lost.slice(-2).map((r) => [r.field, r.purchase, r.sale]), [["GST in cost", "₹10.50", ""], ["Markup", "", "₹139.50"]]);
 });
 
 test("a Piece Rate entry of several pieces compares per piece", () => {

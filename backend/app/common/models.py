@@ -5,7 +5,7 @@ timestamps) stays consistent across the whole ERP.
 """
 import datetime as dt
 
-from sqlalchemy import Boolean, Integer, func
+from sqlalchemy import Boolean, ForeignKey, Integer, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.common.types import UTCDateTime
@@ -41,3 +41,10 @@ class SoftDeleteMixin:
     deleted_at: Mapped[dt.datetime | None] = mapped_column(
         UTCDateTime(), nullable=True
     )
+
+
+class OfBranchMixin:
+    """The branch where it really happened: where money was taken or paid, where an entry was made or a thing was done.
+    Filled when the row is saved (app/modules/branches/stamp.py); the database refuses a later change."""
+
+    branch_id: Mapped[int] = mapped_column(ForeignKey("branches.id"), nullable=False)

@@ -11,6 +11,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.common import gstin as gstin_rules
+from app.common.gst_states import STATES
 from app.common.money import Money
 
 MAX_LINES = 200
@@ -103,11 +104,30 @@ class SaleCreate(_In):
     advance_excess: Literal["refund", "credit"] | None = None
     advance_refunds: list[PaymentIn] = Field(default_factory=list, max_length=10)
     scheme: SchemePayIn | None = None
+    # GST Phase 1B: how the goods leave, for the place of supply; used only once the GST register has started.
+    delivery_mode: Literal["collected", "delivered", "courier"] | None = None
+    delivery_address: str = Field(default="", max_length=500)
+    delivery_state_code: str | None = None
+    # Required when the tax type differs from the place-of-supply rule; listed for the accountant.
+    supply_reason: str = Field(default="", max_length=500)
+
+    @field_validator("delivery_state_code")
+    @classmethod
+    def _state(cls, v: str | None) -> str | None:
+        if v and v not in STATES:
+            raise ValueError("Choose a State from the list")
+        return v or None
 
     @field_validator("buyer_gstin")
     @classmethod
     def _gstin(cls, v: str) -> str:
         return gstin_rules.check(v)
+
+
+class MissedSale(SaleCreate):
+    """A sale of an earlier month that was never entered (GST Phase 1B): dated today, with its real date."""
+    supply_date: dt.date
+    reason: str = Field(min_length=REASON_MIN, max_length=REASON_MAX)
 
 
 class SaleCancel(_In):
@@ -197,6 +217,7 @@ class SellablePiece(BaseModel):
     sale_price: Decimal | None
     pricing: str
     purchase_value: Decimal | None = None
+    gst_cost: Decimal | None = None
     cost_visible: bool = False
 
 
@@ -234,6 +255,7 @@ class SaleLineOut(BaseModel):
     discount_amount: Decimal
     line_value: Decimal
     purchase_value: Decimal | None = None
+    gst_cost: Decimal | None = None
     markup: Decimal | None = None
     markup_pct: Decimal | None = None
     delivered: bool
@@ -273,6 +295,7 @@ class PaymentOut(BaseModel):
     mode: str
     amount: Decimal
     reference: str
+    branch_name: str = ""          # where the money was taken or given; with several branches
 
 
 class EventOut(BaseModel):
@@ -293,11 +316,14 @@ class DealerSettlementOut(BaseModel):
     version: int
     value_by_money: Decimal       # settled with money received
     value_by_metal: Decimal       # settled with metal received (at the conversion rate)
+    value_by_gst: Decimal = Decimal("0")   # settled with the GST of that metal
     conversion_rate: Decimal | None = None
 
 
 class SaleDetail(BaseModel):
     id: int
+    branch_id: int
+    branch_name: str = ""          # with several branches
     bill_no: str
     bill_date: dt.date
     party_type: str
@@ -311,6 +337,10 @@ class SaleDetail(BaseModel):
     b2b: bool
     buyer_gstin: str
     supply: str
+    delivery_mode: str = ""
+    delivery_address: str = ""
+    delivery_state_code: str | None = None
+    supply_reason: str = ""
     silver_rate: Decimal | None
     taxes: list | None
     cgst_rate: Decimal
@@ -357,6 +387,7 @@ class SaleDetail(BaseModel):
     repair_charge: Decimal | None = None     # a Repair order's bill: the Amount Charged (no lines)
     repair_summary: str = ""                 # what was repaired (the order's items)
     purchase_value: Decimal | None = None
+    gst_cost: Decimal | None = None
     markup: Decimal | None = None
     cost_visible: bool = False
     items: list[SaleLineOut]
@@ -413,6 +444,7 @@ class SaleListRow(BaseModel):
     order_advance: Decimal = Decimal("0")
     repair_charge: Decimal | None = None
     purchase_value: Decimal | None = None
+    gst_cost: Decimal | None = None
     markup: Decimal | None = None
 
 
@@ -460,7 +492,6 @@ class CancelPreview(BaseModel):
     party_name: str
     can_cancel: bool
     blocked: list[str]
-    warnings: list[str] = Field(default_factory=list)   # e.g. a WhatsApp invoice that is Not confirmed (ERP-DEV-097)
     pieces: list[CancelPiece]
     any_delivered: bool
     money_paid: Decimal                         # includes a Product Order's advance applied
@@ -476,6 +507,19 @@ class CancelPreview(BaseModel):
     needs_settlement: bool
     refund_modes: list[str]
     cost_review: list[str] = Field(default_factory=list)
+    # GST Phase 1B: the tax documents saving will issue, and warnings that never stop it.
+    documents: list["PlannedDocumentOut"] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+
+
+class PlannedDocumentOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    kind: str
+    text: str
+    number: str
+    taxable: Decimal
+    tax: Decimal
+    total: Decimal
 
 
 class SupplyTaxes(BaseModel):
@@ -534,6 +578,16 @@ class BalanceOut(BaseModel):
     available_credit: Decimal
 
 
+class OpenBill(BaseModel):
+    """A customer's bill with an amount outstanding, of any branch: what a branch needs to collect it (ERP-DEV-099)."""
+    sale_id: int
+    bill_no: str
+    bill_date: dt.date
+    branch_name: str               # "" with one branch
+    amount_due: Decimal
+    can_open: bool                 # the person has the bill's branch
+
+
 class BalanceEntry(BaseModel):
     id: int
     date: dt.date
@@ -547,6 +601,7 @@ class BalanceEntry(BaseModel):
     narration: str
     actor_name: str
     created_at: dt.datetime
+    branch_name: str = ""          # with several branches
 
 
 class BalanceHistory(BaseModel):
@@ -569,6 +624,11 @@ class InvoiceSeller(BaseModel):
     name: str
     address: str
     gstin: str
+    # Only on a bill saved after the shop's GST registration was entered (GST Phase 1A): its own copy.
+    trade_name: str = ""
+    registered_address: str = ""
+    issued_from: str = ""              # the address of the branch, printed in place of the registered one; "" on earlier bills
+    state_code: str = ""
 
 
 class InvoiceLine(BaseModel):
@@ -667,6 +727,16 @@ class InvoiceOut(BaseModel):
     # = repair_charge. A SAC code can be added here later.
     repair_charge: Decimal | None = None
     repair_summary: str = ""
+    repair_code: str = ""                    # the service code (SAC) printed on the repair line
+    # GST Phase 1B, on the saved copy of a tax invoice. ``bill_no`` is then the invoice's own number.
+    revision_no: int = 0                      # 0 = not a saved copy (before the GST register, or the Bill Statement)
+    place_of_supply: str = ""                 # e.g. "36-Telangana"
+    delivery_address: str = ""
+    supply_date: dt.date | None = None        # a missed sale billed later
+    round_off: Decimal = Decimal("0")
+    added_to: str = ""                        # "Added to bill S2627-00040": payments are on that bill
+    replaces: str = ""                        # the invoice this one replaces after a correction
+    statement: bool = False                   # the Bill Statement: the bill as it is today, not a tax invoice
 
 
 class EditPreview(BaseModel):
@@ -724,6 +794,8 @@ class EditPreview(BaseModel):
     order_advance: Decimal = Decimal("0")   # its advance still applied after the edit
     # ERP-DEV-074: each remaining or added line after the edit (discount share, line value).
     lines: list["EditLineOut"] = Field(default_factory=list)
+    documents: list["PlannedDocumentOut"] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
 
 
 class AddedLineOut(BaseModel):
@@ -750,6 +822,7 @@ class EditLineOut(BaseModel):
 
 
 EditPreview.model_rebuild()
+CancelPreview.model_rebuild()
 
 
 # ------------------------------------------------------------------ Stage 4: delivery, collection, Sold Items
@@ -766,6 +839,27 @@ class CollectIn(_In):
     payments: list[PaymentIn] = Field(min_length=1, max_length=10)
     deliver_product_ids: list[int] = Field(default_factory=list, max_length=MAX_LINES)
     remark: str = Field(default="", max_length=255)
+
+
+class CollectionReceipt(BaseModel):
+    """Money collected on a bill, as recorded with the payment. The answer to a branch that may not open the bill, and the printed
+    receipt of money another branch took."""
+    sale_id: int
+    event_no: int
+    receipt_no: str
+    date: dt.date
+    seller: InvoiceSeller          # the branch that took the money
+    bill_no: str
+    bill_date: dt.date
+    bill_branch: str               # "" with one branch
+    elsewhere: bool                # taken at another branch than the bill's
+    customer_name: str
+    customer_mobile: str
+    payments: list[PaymentIn]
+    received: Decimal
+    due_before: Decimal
+    due_after: Decimal
+    cancelled: bool                # the bill, since then
 
 
 class SoldItemRow(BaseModel):
@@ -795,7 +889,8 @@ class SoldItemRow(BaseModel):
     # ERP-DEV-075: the piece was later taken back in an own-product exchange (this sale stands).
     exchanged: bool = False
     purchase_value: Decimal | None = None   # sale:view_cost only
-    markup: Decimal | None = None           # sale:view_cost only (line value - Purchase Value)
+    gst_cost: Decimal | None = None
+    markup: Decimal | None = None           # sale:view_cost only (line value - Purchase Value - GST in cost)
     payment_status: str              # the bill's
     delivered: bool
     delivered_at: dt.datetime | None
@@ -811,6 +906,7 @@ class SoldItemSummary(BaseModel):
     delivered: int
     pending_delivery: int
     purchase_value: Decimal | None = None   # only when every matching item's cost is known
+    gst_cost: Decimal | None = None
     markup: Decimal | None = None
 
 
@@ -824,3 +920,46 @@ class PagedSoldItems(BaseModel):
 
 
 SaleDetail.model_rebuild()
+
+
+# ------------------------------------------------------------------ correct an invoice (GST Phase 1B)
+class HsnCorrection(_In):
+    sale_item_id: int = Field(ge=1)
+    hsn_code: str = Field(pattern=r"^([0-9]{4}|[0-9]{6}|[0-9]{8})$")
+
+
+class InvoiceCorrectionDraft(_In):
+    """The bill's tax details as they should be. ``buyer_gstin`` empty: a consumer's bill."""
+    supply: Literal["intra", "inter"]
+    buyer_gstin: str = ""
+    # A wrongly written name on the invoice; the customer's account stays the same. Empty = as it is.
+    buyer_name: str = Field(default="", max_length=200)
+    delivery_mode: Literal["collected", "delivered", "courier"] = "collected"
+    delivery_address: str = Field(default="", max_length=500)
+    delivery_state_code: str | None = None
+    supply_reason: str = Field(default="", max_length=500)
+    hsn: list[HsnCorrection] = Field(default_factory=list, max_length=MAX_LINES)
+
+    @field_validator("delivery_state_code")
+    @classmethod
+    def _state(cls, v: str | None) -> str | None:
+        return SaleCreate._state(v)
+
+    @field_validator("buyer_gstin")
+    @classmethod
+    def _gstin(cls, v: str) -> str:
+        return gstin_rules.check(v)
+
+
+class InvoiceCorrection(InvoiceCorrectionDraft):
+    reason: str = Field(min_length=REASON_MIN, max_length=REASON_MAX)
+
+
+class CorrectionPreview(BaseModel):
+    documents: list[PlannedDocumentOut]
+    warnings: list[str]
+    taxable_value: Decimal
+    cgst: Decimal
+    sgst: Decimal
+    igst: Decimal
+    bill_total: Decimal

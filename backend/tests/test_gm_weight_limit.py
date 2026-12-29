@@ -20,6 +20,7 @@ from sqlalchemy import text
 
 from app.core.database import engine
 from app.modules.inventory import tagging
+from app.modules.transfers import balances
 from tests._idem import new_key, tag_headers
 from tests.test_purchase_transaction_type import _create, _ctx, _h, _post, gm_line, payload
 
@@ -57,7 +58,7 @@ async def _assets(p):
     async with engine.connect() as conn:
         n, total = (await conn.execute(text(
             "SELECT COUNT(*), COALESCE(SUM(gross_wt), 0) FROM products "
-            "WHERE purchase_item_id = :i AND is_deleted = 0"), {"i": p["items"][0]["id"]})).one()
+            "WHERE purchase_item_id = :i AND NOT is_deleted"), {"i": p["items"][0]["id"]})).one()
     return n, round(float(total), 3)
 
 
@@ -206,7 +207,7 @@ class WeightGate:
         self.requested: list[float] = []
         self.acquired: list[float] = []
         self.released_at: float | None = None
-        orig_totals, orig_lock = tagging.tagged_totals, tagging.lock_row
+        orig_totals, orig_lock = balances.tagged_totals, tagging.lock_row
 
         async def lock_row(session, model, row_id, column="updated_by"):
             later = self.first_held
@@ -217,16 +218,17 @@ class WeightGate:
             if later:
                 self.acquired.append(time.perf_counter())
 
-        async def tagged_totals(session, item_ids):
-            totals = await orig_totals(session, item_ids)
-            if self.armed and not self.first_held:
+        async def tagged_totals(session, item_ids, **kw):
+            totals = await orig_totals(session, item_ids, **kw)
+            # The line is counted twice: this branch, then all branches. The first request waits after its last count.
+            if self.armed and not self.first_held and kw.get("branch_id") is None:
                 self.first_held = True
                 self.holding.set()
                 await self.release.wait()
             return totals
 
         monkeypatch.setattr(tagging, "lock_row", lock_row)
-        monkeypatch.setattr(tagging, "tagged_totals", tagged_totals)
+        monkeypatch.setattr(balances, "tagged_totals", tagged_totals)
 
     async def race(self, first, second):
         self.armed = True

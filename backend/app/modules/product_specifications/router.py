@@ -7,6 +7,7 @@ from app.auth.deps import require_permission
 from app.common.crud import soft_delete_row
 from app.core.database import get_session
 from app.core.exceptions import NotFoundError
+from app.modules.product_specifications import service
 from app.modules.product_specifications.models import ProductSpecification
 from app.modules.product_types.schemas import ProductTypeRef
 from app.rbac.models import User
@@ -45,6 +46,22 @@ async def list_specifications(
         )
     ).scalars().all()
     return rows
+
+
+class SpecificationChoice(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    name: str
+    value: str
+
+
+@router.get("/options", response_model=list[SpecificationChoice])
+async def specification_options(
+    product_type_id: int | None = None, category_id: int | None = None, subcategory_id: int | None = None,
+    session: AsyncSession = Depends(get_session), _=Depends(require_permission("product_meta:read", "inventory:update")),
+):
+    """What a piece of this type, category and subcategory can be given."""
+    return await service.fitting(session, product_type_id, category_id, subcategory_id)
 
 
 class SpecificationIn(BaseModel):

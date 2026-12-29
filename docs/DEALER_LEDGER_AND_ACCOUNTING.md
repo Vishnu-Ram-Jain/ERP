@@ -74,6 +74,7 @@ flowchart LR
 | Condition | Value added | Metal added |
 |---|---|---|
 | `calc_version = 2` **and** status `posted` **and** Business Model **Credit** **and** a dealer is set | **Net Payable** (`pay_amount`) | **Settlement Pure Wt** (`settle_pure_wt`) |
+| `calc_version = 2`, posted, **Cash and Carry** with silver settlement as two sales (`pricing.two_sales`, owner 2026-12-26) | dealer's invoice with GST − Net Payable: the part its silver settles (0 without silver) | 0 |
 | Anything else: Cash and Carry, draft, cancelled, historical (`calc_version NULL`) | 0 | 0 |
 
 By Txn Adjust Type (formulas in [PURCHASE_MODULE.md §5–§7](PURCHASE_MODULE.md#5-settlement-header-formulas-service_compute_settlement)):
@@ -114,6 +115,7 @@ writes no entry (`test_refused_or_failed_posting_writes_no_ledger_entry`).
 |---|---|
 | Post a Credit purchase | 1 × `post` |
 | Post a Cash and Carry purchase | none |
+| Post a Cash and Carry purchase with silver (two sales) | 1 × `post` (10,300) + its silver entry's `dt_post` (−10,000) and `dt_gst` (−300) |
 | Amend with no change to dealer, Net Payable or Settlement Pure Wt | none |
 | Amend that changes Net Payable or Settlement Pure Wt | `amend_reversal` of the open entry + 1 × `amend` |
 | Amend to another dealer | `amend_reversal` on the **old** dealer + `amend` on the **new** dealer |
@@ -170,7 +172,8 @@ design: [proposals/DEALER_TRANSACTIONS_DESIGN.md](proposals/DEALER_TRANSACTIONS_
 
 - **What can be settled**: the dealer's opening balance (master Credit − Debit) and each posted **Credit** purchase under the
   settlement rules that still has something outstanding. Drafts, cancelled, Cash and Carry and historical purchases leave
-  nothing and are not listed. A purchase's original amount is what its open purchase entries hold (Net Payable, Settlement
+  nothing and are not listed (a Cash and Carry purchase whose silver was worth more than its invoice is listed as a Debit,
+  settled by a Receive). A purchase's original amount is what its open purchase entries hold (Net Payable, Settlement
   Pure Wt, as posted or amended). Rows are listed oldest first: opening, then purchases by date, then id.
 - **Direction** (chosen by the user, never from the payment mode; one per transaction, D-C): **Pay** settles Credit (+)
   balances, **Receive** settles Debit (−) balances. Settling moves the balance toward zero; never past it (no advances).
@@ -194,7 +197,7 @@ design: [proposals/DEALER_TRANSACTIONS_DESIGN.md](proposals/DEALER_TRANSACTIONS_
   `source_ref` = Transaction ID, operation `dt_post`; the allocation stores the entry id. An **edit** (reason required,
   version + 1) appends `dt_amend_rev` reversals of the open entries and `dt_amend` entries of the new version; a **cancel**
   (reason required, final) appends `dt_cancel_rev` reversals. Earlier versions' rows are kept.
-- **Transaction ID** (D-A): `DT` + FY + the dealer's 3-letter code + one shop-wide counter per FY, e.g. `DT2627AMA0001`;
+- **Transaction ID** (D-A): `DT` + FY + the dealer's 3-letter code + one counter per branch and FY, e.g. `DT2627AMA0001`;
   kept when cancelled.
 - **Safeguards** (`guards.py`, rule L, D-D): while active settlements exist, a purchase cannot be amended below what is
   settled (value or metal), cannot change dealer or Business Model, and cannot be cancelled; the dealer's opening balance
@@ -263,6 +266,34 @@ any signed-in user; the print settings themselves stay closed). Three parts: 1. 
 metal by money, and the conversion rate where metal and money were converted). It prints the current version ("Version
 n (amended; earlier versions reversed)") and a cancelled one with its reason and the CANCELLED watermark. Printing only
 reads; it writes nothing.
+
+### 7.2b GST on silver given or received (GST Phase 1B)
+
+Only when Settings → GST has the register started and "Silver given to dealers as two sales" on. The metal settles exactly as
+above; one more ledger line, `dt_gst` "GST on Metal Invoice" (Debit) or "GST on dealer's invoice" (Credit), carries the GST. It
+settles the money open on the same rows (`value_by_gst`); what is left over is its own open item, target `metal_gst`, settled
+with Receive or Pay money. Edit and cancel reverse it with the rest; it cannot be taken back while a later transaction settles it.
+
+Worked example: purchase ₹7,925.00 / 500 g Cr; Pay 500 g at ₹185 → Metal Invoice ₹92,500.00 + ₹2,775.00 GST → **₹5,150.00** Cr / 0 g.
+Corrected to 400 g → ₹74,000.00 + ₹2,220.00 → ₹5,705.00 / 100 g Cr. Received 500 g at ₹190 against ₹1,00,000.00 Dr →
+₹95,000.00 + ₹2,850.00 → **₹2,150.00 Dr**. Rules: [GST_MODULE.md §6.2](GST_MODULE.md).
+
+### 7.2c Adjust: setting off both sides (GST Phase 2, owner 2026-12-26)
+
+Type **Adjust** settles what the shop owes a dealer against what the dealer owes the shop. The rows carry the same rupees and the
+same grams on both sides; no money or silver changes hands, nothing is converted, and **the total balance stays the same**. Never
+more than is open on a row, so it creates no advance. A row whose value and metal lie on different sides is set off in two
+entries. Two ledger lines per pair (Debit on the Credit row, Credit on the Debit row); edit and cancel as in §7. It prints as a
+**Set-off Note**. For the 180-day rule it counts as payment on its date.
+
+Example: purchase ₹20,600.00 Cr, opening ₹5,000.00 Dr → Adjust ₹5,000.00 → purchase ₹15,600.00 Cr, opening 0; total ₹15,600.00 Cr before and after.
+
+### 7.2d The dealer's GST credit note (GST Phase 2)
+
+A Purchase Return takes the goods off the balance without their GST. The dealer's credit note takes that GST off, once: first from
+what is open on the purchases the goods came from, the rest as Debit on the return (settled by Receive or Adjust). Ledger operation
+`pr_note`, reversed by `pr_note_rev`. A note for a changed price moves nothing: the amended purchase already has the new balance.
+Rules: [GST_MODULE.md §7.3](GST_MODULE.md).
 
 ### 7.3 Dealer Details → Transactions: the ledger history (owner 2026-12-17)
 

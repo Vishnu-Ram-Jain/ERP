@@ -9,20 +9,32 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.auth.deps import require_permission
 from app.common.list_query import MAX_PAGE_SIZE, ListParams
 from app.core.database import get_session
+from app.modules.branches import service as branches
 from app.modules.print_settings import catalog
 from app.modules.print_settings import service as print_settings
 from app.modules.sales import cancel as cancel_service
 from app.modules.sales import collection
+from app.modules.sales import correct as correct_service
 from app.modules.sales import edit as edit_service
 from app.modules.sales import invoice, non_tag, service
 from app.modules.inventory.schemas import ProductCreate
+from app.modules.gst import document_views
+from app.modules.schemes import gifts
+from app.modules.schemes.schemas import GiftIn, ReasonIn
+from app.modules.sales.models import Sale
 from app.modules.sales.schemas import (
     BalanceHistory,
     BalanceOut,
     CancelPreview,
     CollectIn,
+    CollectionReceipt,
+    CorrectionPreview,
     DeliverIn,
+    InvoiceCorrection,
+    InvoiceCorrectionDraft,
     InvoiceOut,
+    MissedSale,
+    OpenBill,
     PagedSoldItems,
     PagedSales,
     SaleCancel,
@@ -45,9 +57,15 @@ CAN_CANCEL = require_permission("sale:cancel")
 CAN_EDIT = require_permission("sale:edit")
 # The Silver Rate, employees and piece lookup serve Add Sale and (ERP-DEV-070) Edit Bill.
 CAN_CREATE_OR_EDIT = require_permission("sale:create", "sale:edit")
+CAN_CORRECT = require_permission("gst:correct")
+CAN_ENTER_MISSED = require_permission("gst:close")
+CAN_GIVE = require_permission("scheme_gift:issue")          # one gift record for bills and schemes
+CAN_TAKE_BACK = require_permission("scheme_gift:cancel")
 CAN_COLLECT = require_permission("sale:collect")      # collect payments, mark items delivered
 CAN_VIEW_BILL = require_permission("sale:read", "sale:create")
 CAN_SEE_BALANCE = require_permission("customer:read", "sale:create")
+CAN_SEE_OPEN_BILLS = require_permission("sale:collect", "customer:read", "sale:create")
+CAN_SEE_RECEIPT = require_permission("sale:read", "sale:collect")
 CAN_READ_CUSTOMER = require_permission("customer:read")
 
 
@@ -59,6 +77,8 @@ class PrintableInvoice(BaseModel):
     # Invoice formats (owner 2026-12-24): which digital-copy images are uploaded.
     has_heading_artwork: bool = False
     has_watermark: bool = False
+    # GST Phase 1B: the saved tax invoice this is a copy of; its images come from the document. None = built now.
+    document_id: int | None = None
 
 
 @router.get("/context", response_model=SaleContext)
@@ -101,6 +121,12 @@ async def own_product(tag: str = Query(min_length=1, max_length=60), session: As
 async def customer_balance(customer_id: int, session: AsyncSession = Depends(get_session),
                            _: User = Depends(CAN_SEE_BALANCE)):
     return await service.customer_balance(session, customer_id)
+
+
+@router.get("/customer-balance/{customer_id}/open-bills", response_model=list[OpenBill])
+async def open_bills(customer_id: int, session: AsyncSession = Depends(get_session), _: User = Depends(CAN_SEE_OPEN_BILLS)):
+    """What the customer still owes, bill by bill, in every branch."""
+    return await collection.open_bills(session, customer_id)
 
 
 @router.get("/customer-balance/{customer_id}/history", response_model=BalanceHistory)
@@ -211,19 +237,73 @@ async def create_sale(
     return await service.detail(session, sale_id, user)
 
 
+@router.post("/missed", response_model=SaleDetail, status_code=201)
+async def create_missed_sale(
+    body: MissedSale,
+    response: Response,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    session: AsyncSession = Depends(get_session),
+    user: User = Depends(CAN_ENTER_MISSED),
+):
+    """A sale of an earlier month that was never entered. Admin only; saved like a new bill, dated today."""
+    sale_id, replayed = await service.create_missed(session, body, user, idempotency_key=idempotency_key)
+    if replayed:
+        response.headers["Idempotent-Replayed"] = "true"
+    return await service.detail(session, sale_id, user)
+
+
 @router.get("/{sale_id}", response_model=SaleDetail)
 async def get_sale(sale_id: int, session: AsyncSession = Depends(get_session), user: User = Depends(CAN_VIEW_BILL)):
     return await service.detail(session, sale_id, user)
 
 
 @router.get("/{sale_id}/invoice", response_model=PrintableInvoice)
-async def get_invoice(sale_id: int, session: AsyncSession = Depends(get_session), _: User = Depends(CAN_VIEW_BILL)):
-    """The customer-safe invoice of the saved bill, with the current print settings."""
+async def get_invoice(sale_id: int, statement: bool = False, session: AsyncSession = Depends(get_session),
+                      _: User = Depends(CAN_VIEW_BILL)):
+    """The customer-safe invoice of the saved bill. A bill of the GST register: the saved copy of its tax invoice, as it
+    was issued; ``statement``: the Bill Statement, the bill as it is today. Any other bill: built from the bill with the
+    current print settings."""
+    d = await document_views.invoice_of_sale(session, sale_id)
+    if d is not None and not statement:
+        c = await document_views.printable(session, d)
+        return PrintableInvoice(invoice=c.invoice, settings=c.settings, settings_version=c.settings_version,
+                                has_logo=c.has_logo, has_heading_artwork=c.has_heading_artwork,
+                                has_watermark=c.has_watermark, document_id=d.id)
     inv = await invoice.build(session, sale_id)
-    settings, version, has_logo = await print_settings.current(session)
+    inv.statement = d is not None
+    settings, version, has_logo = await print_settings.current(session, bill=await service.load(session, sale_id))
     art = print_settings.artwork_keys(settings)
     return PrintableInvoice(invoice=inv, settings=settings, settings_version=version, has_logo=has_logo,
                             has_heading_artwork=bool(art.heading), has_watermark=bool(art.watermark))
+
+
+@router.get("/{sale_id}/documents", response_model=list[document_views.DocumentRow])
+async def sale_documents(sale_id: int, session: AsyncSession = Depends(get_session), _: User = Depends(CAN_VIEW_BILL)):
+    """The bill's tax invoice, its revisions, notes, added invoices and Purchase Voucher (GST Phase 1B)."""
+    return await document_views.of_sale(session, sale_id)
+
+
+@router.post("/{sale_id}/correct-preview", response_model=CorrectionPreview)
+async def correction_preview(sale_id: int, body: InvoiceCorrectionDraft, session: AsyncSession = Depends(get_session),
+                             _: User = Depends(CAN_CORRECT)):
+    """The tax documents a correction would issue. Nothing is saved."""
+    return await correct_service.preview(session, sale_id, body)
+
+
+@router.post("/{sale_id}/correct", response_model=SaleDetail)
+async def correct_invoice(
+    sale_id: int,
+    body: InvoiceCorrection,
+    response: Response,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    session: AsyncSession = Depends(get_session),
+    user: User = Depends(CAN_CORRECT),
+):
+    """Correct the tax type, the buyer's GSTIN or an item's code (reason required). The bill total never changes."""
+    sid, replayed = await correct_service.correct(session, sale_id, body, user, idempotency_key=idempotency_key)
+    if replayed:
+        response.headers["Idempotent-Replayed"] = "true"
+    return await service.detail(session, sid, user)
 
 
 @router.get("/{sale_id}/cancel-preview", response_model=CancelPreview)
@@ -270,7 +350,7 @@ async def edit_sale(
     return await service.detail(session, sid, user)
 
 
-@router.post("/{sale_id}/collect", response_model=SaleDetail)
+@router.post("/{sale_id}/collect", response_model=SaleDetail | CollectionReceipt)
 async def collect_payment(
     sale_id: int,
     body: CollectIn,
@@ -280,8 +360,39 @@ async def collect_payment(
     user: User = Depends(CAN_COLLECT),
 ):
     """Collect money against a customer bill's outstanding amount (ERP-DEV-041); optionally mark
-    items delivered in the same transaction."""
+    items delivered in the same transaction. Any branch may collect (ERP-DEV-099): the money is its own, and a person without
+    the bill's branch gets the receipt instead of the bill."""
     sid, replayed = await collection.collect(session, sale_id, body, user, idempotency_key=idempotency_key)
     if replayed:
         response.headers["Idempotent-Replayed"] = "true"
+    if await branches.known(session, await session.get(Sale, sid)) is None:
+        return await collection.receipt(session, sid, key=service.check_key(idempotency_key))
     return await service.detail(session, sid, user)
+
+
+@router.get("/{sale_id}/receipts/{event_no}", response_model=CollectionReceipt)
+async def collection_receipt(sale_id: int, event_no: int, session: AsyncSession = Depends(get_session),
+                             _: User = Depends(CAN_SEE_RECEIPT)):
+    return await collection.receipt(session, sale_id, event_no=event_no)
+
+
+# ------------------------------------------------------------------ gifts given with a bill (GST Phase 1B)
+@router.get("/{sale_id}/gifts", response_model=list[gifts.SaleGiftOut])
+async def sale_gifts(sale_id: int, session: AsyncSession = Depends(get_session), user: User = Depends(CAN_READ)):
+    return await gifts.of_sale(session, sale_id, user)
+
+
+@router.post("/{sale_id}/gifts", response_model=list[gifts.SaleGiftOut], status_code=201)
+async def give_gift(sale_id: int, body: GiftIn, idempotency_key: str | None = Header(None, alias="Idempotency-Key"),
+                    session: AsyncSession = Depends(get_session), user: User = Depends(CAN_GIVE)):
+    """Record a gift with the bill. It is not on the invoice; a tagged piece leaves stock."""
+    await gifts.give(session, sale_id, body, user, key=idempotency_key)
+    return await gifts.of_sale(session, sale_id, user)
+
+
+@router.post("/{sale_id}/gifts/{gift_id}/cancel", response_model=list[gifts.SaleGiftOut])
+async def take_gift_back(sale_id: int, gift_id: int, body: ReasonIn,
+                         idempotency_key: str | None = Header(None, alias="Idempotency-Key"),
+                         session: AsyncSession = Depends(get_session), user: User = Depends(CAN_TAKE_BACK)):
+    await gifts.take_back(session, sale_id, gift_id, body.reason, user, key=idempotency_key)
+    return await gifts.of_sale(session, sale_id, user)

@@ -71,6 +71,14 @@ const PendingPaymentsPage = page(() => import("@/features/sales/PendingPaymentsP
 const SalePrintPage = page(() => import("@/features/sales/SalePrintPage"), "SalePrintPage");
 const PaymentReceiptPage = page(() => import("@/features/sales/PaymentReceiptPage"), "PaymentReceiptPage");
 const DealerVoucherPage = page(() => import("@/features/dealerTransactions/DealerVoucherPage"), "DealerVoucherPage");
+const DocumentPrintPage = page(() => import("@/features/gst/DocumentPrintPage"), "DocumentPrintPage");
+const GstOverviewPage = page(() => import("@/features/gst/GstOverviewPage"), "GstOverviewPage");
+const GstRegistersPage = page(() => import("@/features/gst/GstRegistersPage"), "GstRegistersPage");
+const GstReturnsPage = page(() => import("@/features/gst/GstReturnsPage"), "GstReturnsPage");
+const GstReconciliationPage = page(() => import("@/features/gst/GstReconciliationPage"), "GstReconciliationPage");
+const GstPeriodsPage = page(() => import("@/features/gst/GstPeriodsPage"), "GstPeriodsPage");
+const BranchesPage = page(() => import("@/features/branches/BranchesPage"), "BranchesPage");
+const GstSettingsPage = page(() => import("@/features/gst/GstSettingsPage"), "GstSettingsPage");
 const BillPrintSettingsPage = page(() => import("@/features/sales/BillPrintSettingsPage"), "BillPrintSettingsPage");
 const SalesConfigPage = page(() => import("@/features/sales/SalesConfigPage"), "SalesConfigPage");
 const OldSilverProcessPage = page(() => import("@/features/oldSilver/OldSilverProcessPage"), "OldSilverProcessPage");
@@ -85,6 +93,7 @@ const DealerLedgerAccountPage = page(() => import("@/features/reports/DealerLedg
 const ExpenseReportPage = page(() => import("@/features/reports/ReportsPages"), "ExpenseReportPage");
 const ProfitLossPage = page(() => import("@/features/reports/ReportsPages"), "ProfitLossPage");
 const DayBookPage = page(() => import("@/features/reports/ReportsPhase2Pages"), "DayBookPage");
+const AcrossBranchesPage = page(() => import("@/features/reports/ReportsPhase2Pages"), "AcrossBranchesPage");
 const CustomerOutstandingPage = page(() => import("@/features/reports/ReportsPhase2Pages"), "CustomerOutstandingPage");
 const DealerOutstandingPage = page(() => import("@/features/reports/ReportsPhase2Pages"), "DealerOutstandingPage");
 const StockReportPage = page(() => import("@/features/reports/ReportsPhase2Pages"), "StockReportPage");
@@ -97,6 +106,13 @@ const PurchaseReturnFormPage = page(() => import("@/features/purchaseReturns/Pur
 const PurchaseReturnViewPage = page(() => import("@/features/purchaseReturns/PurchaseReturnViewPage"), "PurchaseReturnViewPage");
 const PurchaseReturnPrintPage = page(() => import("@/features/purchaseReturns/PurchaseReturnPrintPage"), "PurchaseReturnPrintPage");
 const ReturnPrintSettingsPage = page(() => import("@/features/purchaseReturns/ReturnPrintSettingsPage"), "ReturnPrintSettingsPage");
+const CashBookPage = page(() => import("@/features/cashbook/CashBookPage"), "CashBookPage");
+const CashTransferListPage = page(() => import("@/features/cashbook/CashTransferPages"), "CashTransferListPage");
+const CashTransferViewPage = page(() => import("@/features/cashbook/CashTransferPages"), "CashTransferViewPage");
+const TransferListPage = page(() => import("@/features/transfers/TransferListPage"), "TransferListPage");
+const TransferFormPage = page(() => import("@/features/transfers/TransferFormPage"), "TransferFormPage");
+const TransferViewPage = page(() => import("@/features/transfers/TransferViewPage"), "TransferViewPage");
+const ChallanPage = page(() => import("@/features/transfers/ChallanPage"), "ChallanPage");
 const TagPrintPreviewPage = page(() => import("@/features/tagPrint/TagPrintPreviewPage"), "TagPrintPreviewPage");
 const TagPrintApprovalPage = page(() => import("@/features/tagPrint/TagPrintApprovalPage"), "TagPrintApprovalPage");
 const TagPrintConfigPage = page(() => import("@/features/tagPrint/TagPrintConfigPage"), "TagPrintConfigPage");
@@ -108,6 +124,8 @@ const CouponRedemptionsPage = page(() => import("@/features/coupons/CouponReport
 const CouponPrintPage = page(() => import("@/features/coupons/CouponPrintPage"), "CouponPrintPage");
 const CouponSettingsPage = page(() => import("@/features/coupons/CouponSettingsPage"), "CouponSettingsPage");
 const WhatsAppSettingsPage = page(() => import("@/features/whatsapp/WhatsAppSettingsPage"), "WhatsAppSettingsPage");
+const MyLoginPage = page(() => import("@/features/auth/MyLoginPage"), "MyLoginPage");
+const LoginsPage = page(() => import("@/features/auth/LoginsPage"), "LoginsPage");
 const WhatsAppHistoryPage = page(() => import("@/features/whatsapp/WhatsAppHistoryPage"), "WhatsAppHistoryPage");
 
 export default function App() {
@@ -120,12 +138,14 @@ export default function App() {
       <Route element={<ProtectedRoute />}>
         {/* The printable invoice: no menu, sized for A4 / A5. */}
         <Route path="/sales/:id/print" element={<SalePrintPage />} />
+        <Route path="/gst/documents/:id/print" element={<DocumentPrintPage />} />
         <Route path="/sales/:id/receipt/:event" element={<PaymentReceiptPage />} />
         <Route path="/dealers-transaction/:id/print" element={<DealerVoucherPage />} />
         <Route path="/products/orders/:id/print" element={<OrderReceiptPage />} />
         <Route path="/schemes/receipts/:id/print" element={<SchemeReceiptPage />} />
         <Route path="/schemes/:id/passbook" element={<PassbookPage />} />
         <Route path="/schemes/disbursements/:id/print" element={<DisbursementVoucherPage />} />
+        <Route path="/stock-transfers/:id/print" element={<ChallanPage />} />
         <Route path="/purchase-returns/:id/print" element={<PurchaseReturnPrintPage />} />
         <Route path="/purchase-returns/batches/:batchId/print" element={<PurchaseReturnPrintPage />} />
         {/* The Tag Print Preview (P5): the same pattern, sized to the physical tag. */}
@@ -157,6 +177,10 @@ export default function App() {
           <Route path="/dealers-transaction/add" element={<DealerTransactionFormPage />} />
           <Route path="/dealers-transaction/:id" element={<DealerTransactionFormPage />} />
           <Route path="/dealers-transaction/:id/edit" element={<DealerTransactionFormPage />} />
+          <Route path="/stock-transfers" element={<TransferListPage />} />
+          <Route path="/stock-transfers/new" element={<TransferFormPage />} />
+          <Route path="/stock-transfers/:id" element={<TransferViewPage />} />
+          <Route path="/stock-transfers/:id/edit" element={<TransferFormPage />} />
           <Route path="/purchase-returns" element={<PurchaseReturnListPage />} />
           <Route path="/purchase-returns/add" element={<PurchaseReturnFormPage />} />
           <Route path="/purchase-returns/:id" element={<PurchaseReturnViewPage />} />
@@ -188,7 +212,11 @@ export default function App() {
           <Route path="/reports/scheme/gifts" element={<GiftRegisterPage />} />
           <Route path="/reports/scheme/employees" element={<SchemeEmployeePage />} />
           <Route path="/reports/scheme/liability" element={<SchemeLiabilityPage />} />
+          <Route path="/cash-book" element={<CashBookPage />} />
+          <Route path="/cash-transfers" element={<CashTransferListPage />} />
+          <Route path="/cash-transfers/:id" element={<CashTransferViewPage />} />
           <Route path="/reports/day-book" element={<DayBookPage />} />
+          <Route path="/reports/across-branches" element={<AcrossBranchesPage />} />
           <Route path="/reports/customer-outstanding" element={<CustomerOutstandingPage />} />
           <Route path="/reports/dealer-outstanding" element={<DealerOutstandingPage />} />
           <Route path="/reports/stock" element={<StockReportPage />} />
@@ -206,6 +234,15 @@ export default function App() {
           <Route path="/settings/coupon-code" element={<CouponSettingsPage />} />
           <Route path="/settings/whatsapp" element={<WhatsAppSettingsPage />} />
           <Route path="/settings/bill-print" element={<BillPrintSettingsPage />} />
+          <Route path="/gst" element={<GstOverviewPage />} />
+          <Route path="/gst/registers" element={<GstRegistersPage />} />
+          <Route path="/gst/returns" element={<GstReturnsPage />} />
+          <Route path="/gst/reconciliation" element={<GstReconciliationPage />} />
+          <Route path="/gst/periods" element={<GstPeriodsPage />} />
+          <Route path="/settings/branches" element={<BranchesPage />} />
+          <Route path="/settings/logins" element={<LoginsPage />} />
+          <Route path="/my-login" element={<MyLoginPage />} />
+          <Route path="/settings/gst" element={<GstSettingsPage />} />
           <Route path="/settings/sales-config" element={<SalesConfigPage />} />
           <Route path="/settings/return-print" element={<ReturnPrintSettingsPage />} />
           <Route path="/settings/tag-print" element={<TagPrintConfigPage />} />

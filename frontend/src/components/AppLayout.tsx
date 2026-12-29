@@ -7,14 +7,13 @@ import {
   Dropdown,
   Grid,
   Layout,
-  Select,
   Tag,
   Typography,
 } from "antd";
-import { LogoutOutlined, MenuOutlined, ShopOutlined, UserOutlined } from "@ant-design/icons";
-import { useQuery } from "@tanstack/react-query";
-import { api } from "@/core/api";
+import { LogoutOutlined, MenuOutlined, SafetyOutlined, UserOutlined } from "@ant-design/icons";
 import { useAuth } from "@/core/auth";
+import { useWaiting } from "@/features/transfers/api";
+import { BranchSelect, useBranchChoice } from "./BranchSelect";
 import { LiveRateWidget } from "./LiveRateWidget";
 import { FailedDialogHost } from "./FailedDialog";
 import { PageLoading } from "./PageLoading";
@@ -32,12 +31,6 @@ import {
 } from "./navigation/layoutMetrics";
 
 const { Content } = Layout;
-
-interface Branch {
-  id: number;
-  code: string;
-  name: string;
-}
 
 function Brand({ onDark = false }: { onDark?: boolean }) {
   return (
@@ -69,14 +62,10 @@ export function AppLayout() {
   const isDesktop = screens.lg ?? isDesktopWidth();
   const [drawerOpen, setDrawerOpen] = useState(false);
 
-  const { data: branches } = useQuery({
-    queryKey: ["branches"],
-    queryFn: async () => (await api.get<Branch[]>("/branches")).data,
-    staleTime: 5 * 60_000,
-  });
-
   // Navigation the user may see (permission-aware; see navConfig).
-  const modules = useMemo(() => visibleNav(can), [user]); // eslint-disable-line react-hooks/exhaustive-deps
+  const { data: waiting } = useWaiting();
+  const several = (waiting?.branches.length ?? 0) > 1;
+  const modules = useMemo(() => visibleNav(can, several), [user, several]); // eslint-disable-line react-hooks/exhaustive-deps
   const leaves = useMemo(() => flattenNav(modules), [modules]);
   const active = useMemo(() => findActive(location.pathname, modules), [location.pathname, modules]);
 
@@ -92,25 +81,8 @@ export function AppLayout() {
     if (isDesktop) setDrawerOpen(false);
   }, [isDesktop]);
 
-  const branchSelect = (
-    <Select
-      value={branches?.[0]?.id}
-      style={{ minWidth: 190, width: isDesktop ? undefined : "100%" }}
-      // Filled (light grey) in the white header; outlined (white) on the dark drawer.
-      variant={isDesktop ? "filled" : "outlined"}
-      aria-label="Branch"
-      options={(branches ?? []).map((b) => ({
-        value: b.id,
-        label: (
-          <span>
-            <ShopOutlined style={{ marginRight: 8, color: BRAND.primary }} />
-            Branch: {b.name}
-          </span>
-        ),
-      }))}
-      // Single branch today; kept as a dropdown for the future.
-    />
-  );
+  const branch = useBranchChoice(active.path);
+  const branchSelect = <BranchSelect choice={branch} isDesktop={isDesktop} />;
 
   const userMenu = {
     items: [
@@ -127,12 +99,13 @@ export function AppLayout() {
         disabled: true,
       },
       { type: "divider" as const },
+      { key: "my-login", icon: <SafetyOutlined />, label: "My login, second step", onClick: () => navigate("/my-login") },
       {
         key: "logout",
         icon: <LogoutOutlined />,
         label: "Log out",
-        onClick: () => {
-          logout();
+        onClick: async () => {
+          await logout();
           navigate("/login");
         },
       },
@@ -190,7 +163,7 @@ export function AppLayout() {
             </Dropdown>
           </div>
         </header>
-        {isDesktop && <TopNav modules={modules} active={active} />}
+        {isDesktop && <TopNav modules={modules} active={active} counts={waiting} />}
       </div>
 
       {!isDesktop && (
@@ -200,6 +173,7 @@ export function AppLayout() {
           modules={modules}
           leaves={leaves}
           active={active}
+          counts={waiting}
           branch={branchSelect}
           brand={<Brand onDark />}
         />
@@ -208,7 +182,7 @@ export function AppLayout() {
       <Content style={{ margin: isDesktop ? 24 : 12, minWidth: 0 }}>
         {/* The menu stays visible while a page's code loads. */}
         <Suspense fallback={<PageLoading />}>
-          <Outlet />
+          <Outlet key={branch.scope} />
         </Suspense>
         <FailedDialogHost />
       </Content>

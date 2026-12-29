@@ -9,6 +9,7 @@ import { Alert, DatePicker, Segmented, Tabs, Typography } from "antd";
 import dayjs from "dayjs";
 import { type DataColumn } from "@/components/DataTable";
 import { SummaryStrip } from "@/components/SummaryStrip";
+import { useAuth } from "@/core/auth";
 import { fmtDate, fmtMoney } from "@/features/sales/SalesListPage";
 import { fetchReport, type ReportName, type ReportParams, useReport } from "@/features/reports/api";
 import { PageActions, PagedTable, PeriodBar, ReportCard, Section, dateCol, g, intCol, moneyCol, textCol, today, usePaged,
@@ -96,7 +97,7 @@ export function SchemeCollectionsPage() {
   ];
   const up = (k: string) => (v: string | number | undefined) => setF({ ...f, [k]: v });
   return (
-    <ReportCard title="Scheme Collections"
+    <ReportCard title="Scheme Collections" of="branch"
       note="Scheme receipts in the period: money held for customers, never sales. Late entries (received earlier, entered later) and imported history are kept apart; imported history never reaches the Day Book. Voided receipts are listed but not counted.">
       <PeriodBar range={range} onChange={setRange} onReset={() => setF({})}>
         <Segmented value={basis} onChange={(v) => setBasis(v as "payment" | "posting")}
@@ -182,7 +183,7 @@ function ChitFilters({ f, setF }: ReturnType<typeof useFilters>) {
 export function ActiveSchemesPage() {
   const { f, setF } = useFilters();
   return (
-    <ReportCard title="Active Schemes" note="Every active chit as it stands now: dues paid, principal and grams collected, and progress.">
+    <ReportCard title="Active Schemes" of="branch" note="Every active chit as it stands now: dues paid, principal and grams collected, and progress.">
       <div style={{ marginBottom: 8, display: "flex", gap: 8 }}><ChitFilters f={f} setF={setF} /><PageActions /></div>
       <ChitReport view="active" params={f} name="Active schemes" />
     </ReportCard>
@@ -192,7 +193,7 @@ export function ActiveSchemesPage() {
 export function PendingInstalmentsPage() {
   const { f, setF } = useFilters();
   return (
-    <ReportCard title="Pending Instalments"
+    <ReportCard title="Pending Instalments" of="branch"
       note="Active chits whose next due date has passed (due k falls on the enrolment date plus k − 1 months). Amount overdue = dues overdue × instalment.">
       <div style={{ marginBottom: 8, display: "flex", gap: 8 }}><ChitFilters f={f} setF={setF} /><PageActions /></div>
       <ChitReport view="pending" params={f} name="Pending instalments" />
@@ -209,7 +210,7 @@ export function MaturityDuePage() {
   const params: ReportParams = mode === "reached" ? { ...f, progress: "maturity_passed" }
     : { ...f, maturity_from: range[0], maturity_to: range[1] };
   return (
-    <ReportCard title="Maturity Due"
+    <ReportCard title="Maturity Due" of="branch"
       note="Active chits by maturity date. “Maturity reached” lists every active chit whose maturity date has passed but which is not closed yet (closure is manual); its bonus, if earned, is in the Scheme Liability report.">
       <div style={{ marginBottom: 8, display: "flex", gap: 8, flexWrap: "wrap" }}>
         <Segmented value={mode} onChange={(v) => setMode(v as "upcoming" | "reached")}
@@ -254,7 +255,7 @@ export function SchemeClosuresPage() {
     textCol("status", "Status", (r) => (r.status === "cancelled" ? `Cancelled: ${r.cancel_reason}` : "Active"), { sorter: true }),
   ];
   return (
-    <ReportCard title="Scheme Closures"
+    <ReportCard title="Scheme Closures" of="branch"
       note="Chits closed in the period (their disbursement, Dis. ID). Bonus and offer are scheme benefits in the Profit & Loss on the closure date; a cancelled closure is listed and not counted.">
       <PeriodBar range={range} onChange={setRange} onReset={() => setF({})}>
         <Pick placeholder="Maturity and early" value={f.closure_type} onChange={up("closure_type")} width={160}
@@ -315,7 +316,7 @@ export function DisbursementRegisterPage() {
     moneyCol("rate", "Rate", (r) => r.rate, fmtMoney, { defaultHidden: true }),
   ];
   return (
-    <ReportCard title="Disbursement Register"
+    <ReportCard title="Disbursement Register" of="branch"
       note="Every movement of a disbursement: used on a sales bill or moved to a Product Order (not money), returned when the bill or order is cancelled (exactly as used), and refunds (money out). The waiver is a sales discount on the bill.">
       <PeriodBar range={range} onChange={setRange} onReset={() => setF({})}>
         <Pick placeholder="All movements" value={f.kind} onChange={up("kind")} width={150}
@@ -366,7 +367,7 @@ export function UnusedDisbursementsPage() {
     moneyCol("cost_left", "Cost basis ₹", (r) => r.cost_left, fmtMoney, { sorter: true }),
   ];
   return (
-    <ReportCard title="Unused Disbursements"
+    <ReportCard title="Unused Disbursements" of="branch"
       note="Closed chits with value still to be used on a bill or an order. Rupee disbursements in ₹; grams disbursements in grams (plus any offer in ₹), valued at today's 99.9 rate; the cost basis is the ₹ collected for the principal grams still held.">
       <div style={{ marginBottom: 8, display: "flex", gap: 8 }}>
         <Pick placeholder="Rupees and grams" value={f.basis} onChange={up("basis")} width={150}
@@ -393,36 +394,48 @@ export function UnusedDisbursementsPage() {
 
 // ================================================================== 8. Gift Register
 interface GiftRow {
-  id: number; issue_date: string; chit_id: number; chit_no: string; customer_name: string; scheme_name: string; item: string; quantity: number;
+  id: number; issue_date: string; chit_id: number | null; chit_no: string; sale_id: number | null; bill_no: string; customer_name: string;
+  scheme_name: string; item: string; hsn_code: string; tagged: boolean; unit_cost: string | null; gst_cost: string | null; gst_amount: string | null; quantity: number;
   employee_name: string; remarks: string; status: string;
 }
 
 export function GiftRegisterPage() {
+  const { can } = useAuth();
   const [sp] = useSearchParams();
   const [range, setRange, ok] = usePresetRange();
   const { f, setF } = useFilters();
   const cols: DataColumn<GiftRow>[] = [
     dateCol("issue_date", "Date", (r) => r.issue_date, fmtDate, { sorter: true, alwaysVisible: true }),
-    chitLink<GiftRow>(),
-    textCol("customer_name", "Customer", (r) => r.customer_name, { sorter: true }),
+    { ...textCol<GiftRow>("chit_no", "Given with", (r) => r.chit_no || r.bill_no, { sorter: true }),
+      render: (r: GiftRow) => (r.sale_id ? <Link to={`/sales/${r.sale_id}`}>Bill {r.bill_no}</Link> : <Link to={`/schemes/${r.chit_id}`}>Chit {r.chit_no}</Link>) },
+    textCol("customer_name", "Given to", (r) => r.customer_name, { sorter: true }),
     textCol("scheme_name", "Scheme", (r) => r.scheme_name, { defaultHidden: true }),
     textCol("item", "Gift", (r) => r.item, { sorter: true }),
+    textCol("tagged", "From", (r) => (r.tagged ? "Stock (tag)" : "Bought article")),
+    textCol("hsn_code", "HSN", (r) => r.hsn_code, { defaultHidden: true }),
+    ...(can("sale:view_cost") ? [
+      textCol<GiftRow>("unit_cost", "Cost of one (₹)", (r) => (r.unit_cost == null ? "Not known" : fmtMoney(r.unit_cost))),
+      textCol<GiftRow>("gst_cost", "GST in cost (₹)", (r) => (Number(r.gst_cost ?? 0) ? fmtMoney(r.gst_cost) : "")),
+      textCol<GiftRow>("gst_amount", "GST paid on it (₹)", (r) => (r.gst_amount == null ? "" : fmtMoney(r.gst_amount)), { defaultHidden: true }),
+    ] : []),
     intCol("quantity", "Qty", (r) => r.quantity, { sorter: true }),
     textCol("employee_name", "Given by", (r) => r.employee_name, { sorter: true }),
     textCol("remarks", "Remarks", (r) => r.remarks, { defaultHidden: true }),
     textCol("status", "Status", (r) => (r.status === "cancelled" ? "Cancelled" : "Issued"), { sorter: true }),
   ];
   return (
-    <ReportCard title="Gift Register" note="Gifts given to scheme members (no gift stock is kept), and the active chits that have not had a gift yet.">
+    <ReportCard title="Gift Register" of="branch" note="Every gift, given with a sale bill or to a scheme member, and the active chits that have not had a gift yet. Only silver pieces are counted in stock.">
       <Tabs defaultActiveKey={sp.get("tab") === "pending" ? "pending" : "issued"} items={[
         { key: "issued", label: "Gifts issued", children: (
           <>
             <PeriodBar range={range} onChange={setRange} onReset={() => setF({})}>
               <Pick placeholder="Issued and cancelled" value={f.status} onChange={(v) => setF({ ...f, status: v })} width={170}
                 options={[{ value: "issued", label: "Issued" }, { value: "cancelled", label: "Cancelled" }]} />
+              <Pick placeholder="Bills and schemes" value={f.source} onChange={(v) => setF({ ...f, source: v })} width={170}
+                options={[{ value: "sale", label: "With a sale bill" }, { value: "chit", label: "With a scheme" }]} />
             </PeriodBar>
             <PagedReport<GiftRow> name="Gift register" report="scheme/gifts" params={{ ...range, ...f }} enabled={ok} columns={cols}
-              idOf={(r) => r.id} search="Search chit, customer, gift…">
+              idOf={(r) => r.id} search="Search bill, chit, customer, gift…">
               {(d) => (
                 <SummaryStrip items={[
                   { label: "Gifts issued", value: Number(d?.summary.issues ?? 0) }, { label: "Quantity", value: Number(d?.summary.quantity ?? 0) },
@@ -448,7 +461,7 @@ export function SchemeEmployeePage() {
   const { data, error } = useReport<EmployeeRow[]>("scheme/employees", { ...range }, ok);
   const rows = data ?? [];
   return (
-    <ReportCard title="Scheme Employee Performance" error={error}
+    <ReportCard title="Scheme Employee Performance" of="branch" error={error}
       note="Enrolments by the chit's employee, collections by the receipt's agent (imported history is not counted: it was not collected here), closures by the closing employee. Cancelled chits, voided receipts and cancelled closures are left out.">
       <PeriodBar range={range} onChange={setRange} />
       <Section<EmployeeRow> title="By employee" name="Scheme employee performance" range={range} rowKey="employee" rows={rows}
@@ -502,7 +515,7 @@ export function SchemeLiabilityPage() {
     moneyCol("unrealised", "Unrealised (value − cost)", (r) => r.unrealised, fmtMoney, { sorter: true }),
   ];
   return (
-    <ReportCard title="Scheme Liability"
+    <ReportCard title="Scheme Liability" of="branch"
       note="What the shop owes scheme customers at the end of the chosen day, rebuilt from history (payment versions and voids known by then, closures and their cancellations, uses, returns and refunds dated by then). Liability = principal + earned bonus + offer − used + returned − refunded. A matured chit not yet closed shows its earned bonus, which reaches the Profit & Loss only at closure. Grams are valued at that day's 99.9 rate.">
       <div style={{ marginBottom: 8, display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
         <span>As of</span>

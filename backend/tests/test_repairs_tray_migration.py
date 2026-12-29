@@ -37,7 +37,7 @@ def test_upgrade_maps_the_order_types_and_downgrade_is_guarded():
                          order_type_id=ids[label]) for n, label in enumerate(("Order", "Approval"))]
         order = insert(con, "product_orders", order_no="O2627-00001", branch_id=branch, customer_id=cust,
                        status="in_progress")
-        sale = insert(con, "sales", bill_no="S1", branch_id=branch, party_type="customer", customer_id=cust,
+        sale = insert(con, "sales", bill_no="S2627-00001", branch_id=branch, party_type="customer", customer_id=cust,
                       net_payable="100.00", idempotency_key="k1", status="active", payment_status="unpaid",
                       delivery_status="delivered", supply="intra", discount_mode="none")
         insert(con, "taxes", label="CGST - 1.5 (Sale)", tax_type="CGST", rate="1.5", purpose="Sale", is_active=1,
@@ -98,6 +98,11 @@ def test_upgrade_maps_the_order_types_and_downgrade_is_guarded():
         assert con.execute("SELECT COUNT(*) FROM taxes WHERE purpose LIKE 'Repair%'").fetchone() == (3,)
         con.close()
         # Later migrations (WhatsApp e5a2c8f1d7b3, then Savings Scheme) follow THIS: one head, and the database reaches it.
+        # The GST migration accepts only the shop's complete tax list or an empty one: the made-up Sale row goes first.
+        con = sqlite3.connect(db)
+        con.execute("DELETE FROM taxes WHERE purpose = 'Sale'")
+        con.commit()
+        con.close()
         alembic(db, "upgrade", "head")
         head = alembic(db, "heads").stdout.split()[0]
         assert alembic(db, "heads").stdout.count("(head)") == 1 and head in alembic(db, "current").stdout

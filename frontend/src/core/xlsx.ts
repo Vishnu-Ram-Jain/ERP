@@ -1,7 +1,7 @@
 /**
  * Minimal, dependency-light .xlsx writer (ERP-DEV-015) for list downloads.
  *
- * A genuine Office Open XML workbook (one sheet) zipped with `fflate` (MIT, no dependencies;
+ * A genuine Office Open XML workbook (one sheet, or several for a report pack) zipped with `fflate` (MIT, no dependencies;
  * the only library this feature adds). It writes exactly what the list downloads need:
  *   - typed cells: numbers (money 2 dp, weights 3 dp, integers), real dates, and text cells
  *     (receipt numbers, tags, contact numbers and codes stay text, so leading zeros are kept);
@@ -29,6 +29,8 @@ export interface SheetSpec {
   sheetName: string;
   columns: SheetColumn[];
   rows: CellValue[][];
+  /** Lines above the column titles (a GST month, its status and the time). */
+  heading?: string[];
 }
 
 /** Excel's limit for one cell's text. */
@@ -144,15 +146,18 @@ const REL_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationsh
 export function sheetXml(spec: SheetSpec): string {
   const { columns, rows } = spec;
   const lastCol = columnName(Math.max(columns.length, 1) - 1);
-  const lastRow = rows.length + 1;
+  const heading = spec.heading ?? [];
+  const top = heading.length ? heading.length + 2 : 1;      // the row of the column titles
+  const lastRow = rows.length + top;
   const cols = columns.map((c, i) =>
     `<col min="${i + 1}" max="${i + 1}" width="${estimateWidth(c, rows, i)}" customWidth="1"/>`).join("");
-  const header = `<row r="1">${columns.map((c, i) =>
-    `<c r="${columnName(i)}1" s="${S.header}" t="inlineStr"><is><t xml:space="preserve">${xmlEscape(c.title)}</t></is></c>`).join("")}</row>`;
+  const above = heading.map((t, i) => `<row r="${i + 1}">${textCell(`A${i + 1}`, t)}</row>`).join("");
+  const header = `<row r="${top}">${columns.map((c, i) =>
+    `<c r="${columnName(i)}${top}" s="${S.header}" t="inlineStr"><is><t xml:space="preserve">${xmlEscape(c.title)}</t></is></c>`).join("")}</row>`;
   const names = columns.map((_c, i) => columnName(i));
   const body: string[] = new Array(rows.length);
   for (let r = 0; r < rows.length; r++) {
-    const n = r + 2;
+    const n = r + top + 1;
     const row = rows[r];
     let cells = "";
     for (let i = 0; i < columns.length; i++) cells += cellXml(`${names[i]}${n}`, columns[i].kind, row[i]);
@@ -160,30 +165,37 @@ export function sheetXml(spec: SheetSpec): string {
   }
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <worksheet xmlns="${MAIN_NS}" xmlns:r="${REL_NS}"><dimension ref="A1:${lastCol}${lastRow}"/>`
-    + `<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/>`
-    + `<selection pane="bottomLeft" activeCell="A2" sqref="A2"/></sheetView></sheetViews>`
+    + `<sheetViews><sheetView workbookViewId="0"><pane ySplit="${top}" topLeftCell="A${top + 1}" activePane="bottomLeft" state="frozen"/>`
+    + `<selection pane="bottomLeft" activeCell="A${top + 1}" sqref="A${top + 1}"/></sheetView></sheetViews>`
     + `<sheetFormatPr defaultRowHeight="15"/>${cols ? `<cols>${cols}</cols>` : ""}`
-    + `<sheetData>${header}${body.join("")}</sheetData>`
-    + (columns.length ? `<autoFilter ref="A1:${lastCol}${lastRow}"/>` : "")
+    + `<sheetData>${above}${header}${body.join("")}</sheetData>`
+    + (columns.length ? `<autoFilter ref="A${top}:${lastCol}${lastRow}"/>` : "")
     + `</worksheet>`;
 }
 
-/** The complete .xlsx file. */
-export function buildXlsx(spec: SheetSpec): Uint8Array {
-  const name = safeSheetName(spec.sheetName);
-  const lastCol = columnName(Math.max(spec.columns.length, 1) - 1);
-  const quoted = `'${name.replace(/'/g, "''")}'`;
-  const filterName = spec.columns.length
-    ? `<definedNames><definedName name="_xlnm._FilterDatabase" localSheetId="0" hidden="1">${xmlEscape(
-      `${quoted}!$A$1:$${lastCol}$${spec.rows.length + 1}`)}</definedName></definedNames>`
-    : "";
+/** The complete .xlsx file with one sheet. */
+export const buildXlsx = (spec: SheetSpec): Uint8Array => buildWorkbook([spec]);
+
+/** The complete .xlsx file; the sheets' names must differ. */
+export function buildWorkbook(specs: SheetSpec[]): Uint8Array {
+  const names = specs.map((s) => safeSheetName(s.sheetName));
+  const filters = specs.map((spec, i) => {
+    if (!spec.columns.length) return "";
+    const lastCol = columnName(spec.columns.length - 1);
+    const top = spec.heading?.length ? spec.heading.length + 2 : 1;
+    const quoted = `'${names[i].replace(/'/g, "''")}'`;
+    return `<definedName name="_xlnm._FilterDatabase" localSheetId="${i}" hidden="1">${xmlEscape(
+      `${quoted}!$A$${top}:$${lastCol}$${spec.rows.length + top}`)}</definedName>`;
+  }).join("");
+  const filterName = filters ? `<definedNames>${filters}</definedNames>` : "";
+  const each = (make: (n: number, i: number) => string) => specs.map((_s, i) => make(i + 1, i)).join("");
   const files: Record<string, Uint8Array> = {
     "[Content_Types].xml": strToU8(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">`
       + `<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>`
       + `<Default Extension="xml" ContentType="application/xml"/>`
       + `<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>`
-      + `<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`
+      + each((n) => `<Override PartName="/xl/worksheets/sheet${n}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`)
       + `<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>`
       + `</Types>`),
     "_rels/.rels": strToU8(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -192,14 +204,14 @@ export function buildXlsx(spec: SheetSpec): Uint8Array {
       + `</Relationships>`),
     "xl/workbook.xml": strToU8(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <workbook xmlns="${MAIN_NS}" xmlns:r="${REL_NS}"><bookViews><workbookView/></bookViews>`
-      + `<sheets><sheet name="${xmlEscape(name)}" sheetId="1" r:id="rId1"/></sheets>${filterName}</workbook>`),
+      + `<sheets>${each((n, i) => `<sheet name="${xmlEscape(names[i])}" sheetId="${n}" r:id="rId${n}"/>`)}</sheets>${filterName}</workbook>`),
     "xl/_rels/workbook.xml.rels": strToU8(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">`
-      + `<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>`
-      + `<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>`
+      + each((n) => `<Relationship Id="rId${n}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${n}.xml"/>`)
+      + `<Relationship Id="rId${specs.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>`
       + `</Relationships>`),
     "xl/styles.xml": strToU8(STYLES),
-    "xl/worksheets/sheet1.xml": strToU8(sheetXml({ ...spec, sheetName: name })),
+    ...Object.fromEntries(specs.map((spec, i) => [`xl/worksheets/sheet${i + 1}.xml`, strToU8(sheetXml(spec))])),
   };
   return zipSync(files, { level: 6 });
 }

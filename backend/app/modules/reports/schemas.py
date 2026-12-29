@@ -159,10 +159,23 @@ class DealerLedgerRow(BaseModel):
     current_metal: Decimal = Decimal("0")
 
 
+class DealerBranchRow(BaseModel):
+    """The entries of the period made at one branch: parts of the dealer's one balance, never a balance of their own."""
+    dealer_id: int
+    dealer: str
+    branch: str
+    entries: int
+    debit_value: Decimal
+    credit_value: Decimal
+    debit_metal: Decimal
+    credit_metal: Decimal
+
+
 class DealerLedgerReport(BaseModel):
     period: Period
     items: list[DealerLedgerRow]
     totals: DealerLedgerRow
+    by_branch: list[DealerBranchRow] = []        # with several branches
 
 
 # ----------------------------------------------------------------- Expense report
@@ -222,6 +235,18 @@ class ExpenseCategoryTotal(BaseModel):
     amount: Decimal
 
 
+class GstCostRow(BaseModel):
+    """One amount of GST that can never be claimed, behind a line of the Profit & Loss."""
+    line: str                       # in_cost, not_recoverable, gifts, expenses, interest, transfer_loss
+    day: dt.date
+    amount: Decimal
+    about: str
+    supplier: str = ""
+    doc_no: str = ""
+    document_id: int | None = None  # its record in the input credit register
+    sale_id: int | None = None
+
+
 class ProfitLoss(BaseModel):
     period: Period
     # Every active bill dated in the period.
@@ -231,7 +256,8 @@ class ProfitLoss(BaseModel):
     # Bills whose every item has a recorded acquisition cost.
     known_bills: int
     known_net_sales: Decimal
-    known_cost: Decimal
+    known_cost: Decimal             # Purchase Value
+    gst_in_cost: Decimal = Decimal("0")     # GST that could never be claimed, saved with these bills (GST Phase 2)
     gross_profit: Decimal
     gross_margin_pct: Decimal | None
     # Bills with an unknown or unreliable cost: left out of the profit, never counted as cost 0.
@@ -239,10 +265,22 @@ class ProfitLoss(BaseModel):
     incomplete_net_sales: Decimal
     incomplete: list[IncompleteBill]
     incomplete_items: list[IncompleteItem]
-    # Operating expenses dated in the period (active).
+    # GST that became a cost after its goods were sold, or of silver received: in the month it became known.
+    gst_not_recoverable: Decimal = Decimal("0")
+    gst_interest: Decimal = Decimal("0")    # interest and late fee of the GSTR-3B returns filed in the period
+    gst_interest_elsewhere: Decimal = Decimal("0")    # the same, left out of a single branch: it is of the whole registration
+    # Operating expenses dated in the period (active), without the GST that can still be claimed.
     expenses: Decimal
     expenses_by_category: list[ExpenseCategoryTotal]
-    net_profit: Decimal             # gross profit (known-cost bills) - expenses
+    # Tagged pieces given away, at their Purchase Value (GST Phase 1B). Articles bought as gifts are in the expenses.
+    gifts_given: Decimal = Decimal("0")
+    gifts_unknown: list[str] = []   # given away with no known cost: never counted as 0
+    # Goods written off as lost on the way to another branch, at their cost, with the GST that can no longer be claimed.
+    transfer_loss: Decimal = Decimal("0")
+    transfer_loss_unknown: list[str] = []   # lost with no known cost: never counted as 0
+    # gross profit (known-cost bills) - GST not recoverable - GST interest and late fee - expenses - gifts given - stock lost in
+    # transfer - scheme costs
+    net_profit: Decimal
     is_complete: bool
     warning: str
     # Own products taken back in an exchange in the period (ERP-DEV-077): not a loss or income.
@@ -259,6 +297,7 @@ class ProfitLoss(BaseModel):
     scheme_rate_difference: Decimal = Decimal("0")  # Weight: value of principal grams used - ₹ collected for them
     scheme_rounding: Decimal = Decimal("0")         # stored rounding of grams -> ₹ on each use
     scheme_costs: Decimal = Decimal("0")
+    gst_costs: list[GstCostRow] = []
 
 
 class PLMonth(BaseModel):
@@ -266,17 +305,22 @@ class PLMonth(BaseModel):
     net_sales: Decimal
     known_net_sales: Decimal
     known_cost: Decimal
+    gst_in_cost: Decimal = Decimal("0")
     gross_profit: Decimal           # known-cost bills only
+    gst_not_recoverable: Decimal = Decimal("0")
+    gst_interest: Decimal = Decimal("0")
     expenses: Decimal
     net_profit: Decimal
     gross_margin_pct: Decimal | None
     operating_margin_pct: Decimal | None
     incomplete_bills: int
+    gifts_given: Decimal = Decimal("0")
+    transfer_loss: Decimal = Decimal("0")
     scheme_costs: Decimal = Decimal("0")   # Savings Scheme benefits + rate difference + rounding of the month
 
 
 class PLCategory(BaseModel):
-    """Gross profit by item category, known-cost bills only (line value - Purchase Value; bill
+    """Gross profit by item category, known-cost bills only (line value - Purchase Value and GST in cost; bill
     discounts are not spread over categories, so these rows can differ from the bill totals by the
     bill discounts of those bills)."""
     category: str
@@ -287,9 +331,49 @@ class PLCategory(BaseModel):
     margin_pct: Decimal | None
 
 
+# ----------------------------------------------------------------- Collected / paid for other branches
+class AcrossRow(BaseModel):
+    key: str
+    day: dt.date
+    source: str
+    txn_type: str
+    doc_no: str
+    doc_id: int
+    can_open: bool
+    party: str
+    mode: str
+    amount: Decimal
+    grams: Decimal                   # a dealer settled in silver
+    way: str                         # collected | paid
+    at: str                          # the branch that took or gave the money
+    of: str                          # the branch it belongs to
+
+
+class AcrossPair(BaseModel):
+    at: str
+    of: str
+    collected: Decimal
+    paid: Decimal
+    net: Decimal                     # + the first branch holds money of the second
+    grams_collected: Decimal
+    grams_paid: Decimal
+
+
+class AcrossReport(BaseModel):
+    period: Period
+    rows: list[AcrossRow]
+    total: int
+    amount: Decimal
+    grams: Decimal
+    pairs: list[AcrossPair]
+    hidden_sources: list[str]
+
+
 # ----------------------------------------------------------------- Day Book (Phase 2)
 class DayBookRow(BaseModel):
     day: dt.date
+    branch: str = ""                 # where the money moved; when several branches are shown together
+    can_open: bool = True            # its document is of a branch of the person
     source: str
     source_label: str
     txn_type: str
@@ -364,6 +448,7 @@ class CustomerOutstandingRow(BaseModel):
 
 class CustomerOutstanding(BaseModel):
     as_of: dt.date                   # current position (today)
+    one_branch: bool = False         # bills due are of the chosen branch; credit and balance are always of the whole shop
     customers: int
     customers_owing: int
     receivable: Decimal
@@ -406,6 +491,7 @@ class ShopHeader(BaseModel):
     address: str
     gstin: str
     has_logo: bool = False        # the invoice logo is uploaded and shown (GET /reports/shop-header/logo)
+    scope: str = ""               # with several branches: whose figures a report shows ("Gachibowli", "All branches")
 
 
 class CreditMovement(BaseModel):
@@ -415,8 +501,9 @@ class CreditMovement(BaseModel):
     customer_id: int
     customer: str
     mobile: str
-    sale_id: int | None
+    sale_id: int | None              # None: a bill of a branch that is not the person's
     order_id: int | None = None
+    branch: str = ""                 # with several branches
     bill_no: str
     source: str                      # "Exchange credit", "Kept as credit (bill cancelled)", "Customer Balance used"…
     credit: Decimal                  # added to the credit
@@ -432,6 +519,8 @@ class CreditMovements(BaseModel):
 
 class DealerOutstandingItem(BaseModel):
     target: str                      # opening | purchase | sale | purchase_return
+    branch: str = ""                 # with several branches
+    can_open: bool = True            # its document is of a branch of the person
     ref: str
     date: dt.date | None
     due_date: dt.date | None
@@ -603,6 +692,7 @@ class SaleBillTotals(BaseModel):
     credit_used: Decimal
     due: Decimal
     purchase_value: Decimal | None       # sale:view_cost only
+    gst_cost: Decimal | None
     markup: Decimal | None
 
 
@@ -636,6 +726,7 @@ class SaleBillRow(BaseModel):
     payment_status: str
     status: str
     purchase_value: Decimal | None
+    gst_cost: Decimal | None
     markup: Decimal | None
 
 
@@ -821,6 +912,7 @@ class MetalReport(BaseModel):
     metal_in: Decimal                    # melting recovered, dealer metal received
     metal_out: Decimal                   # dealer metal paid
     adjustments: Decimal                 # opening stock and adjustments (signed)
+    transfers: Decimal                   # from (+) and to (-) other branches
     closing: Decimal
     current: Decimal                     # available now
     movements: int
@@ -832,6 +924,7 @@ class MetalReport(BaseModel):
 class EmployeeSalesRow(BaseModel):
     employee_id: int | None
     employee: str
+    branch: str = ""                 # only in ``by_branch``
     bills: int
     items: int
     gross_sales: Decimal
@@ -852,6 +945,7 @@ class EmployeeSalesReport(BaseModel):
     totals: EmployeeSalesRow
     can_view_cost: bool
     incomplete_bills: int
+    by_branch: list[EmployeeSalesRow] = []       # when several branches are shown together
 
 
 PurchaseReport.model_rebuild()

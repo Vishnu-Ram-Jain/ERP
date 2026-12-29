@@ -3,6 +3,7 @@ import { useParams, useSearchParams } from "react-router-dom";
 import { Alert, Button, Segmented, Space, Spin, Typography } from "antd";
 import { FilePdfOutlined, PrinterOutlined } from "@ant-design/icons";
 import { errorMessage } from "@/core/api";
+import { useDocumentFile } from "@/features/gst/api";
 import { useBillCoupon } from "@/features/coupons/api";
 import { useArtworkUrl, useInvoice, useLogoUrl } from "./api";
 import { pageCss, sheetMode, type CopyKind } from "./invoiceFormat";
@@ -18,16 +19,23 @@ export function SalePrintPage() {
   const { id } = useParams();
   const [params, setParams] = useSearchParams();
   const copy: CopyKind = params.get("copy") === "digital" ? "digital" : "physical";
-  const { data, isLoading, error } = useInvoice(Number(id));
+  // GST Phase 1B: ?statement=1 is the Bill Statement, the bill as it is today; else a tax invoice prints its saved copy.
+  const statement = params.get("statement") === "1";
+  const { data, isLoading, error } = useInvoice(Number(id), statement);
   // ERP-DEV-094: the invoice waits for the coupon's name, so it is never printed without it unnoticed.
   const coupon = useBillCoupon(Number(id), Number(data?.invoice.line_discount) > 0);
   const version = data?.settings_version ?? 0;
-  const logo = useLogoUrl(Boolean(data?.has_logo), version);
-  const heading = useArtworkUrl("heading", copy === "digital" && Boolean(data?.has_heading_artwork), version);
-  const watermark = useArtworkUrl("watermark", copy === "digital" && Boolean(data?.has_watermark), version);
+  const saved = data?.document_id ?? null;
+  const want = { logo: Boolean(data?.has_logo), heading: copy === "digital" && Boolean(data?.has_heading_artwork),
+    watermark: copy === "digital" && Boolean(data?.has_watermark) };
+  const now = { logo: useLogoUrl(!saved && want.logo, version), heading: useArtworkUrl("heading", !saved && want.heading, version),
+    watermark: useArtworkUrl("watermark", !saved && want.watermark, version) };
+  const own = { logo: useDocumentFile(saved, "logo", want.logo), heading: useDocumentFile(saved, "heading", want.heading),
+    watermark: useDocumentFile(saved, "watermark", want.watermark) };
+  const { logo, heading, watermark } = saved ? own : now;
   useEffect(() => {
-    if (data) document.title = `Invoice ${data.invoice.bill_no}${copy === "digital" ? "" : " (print)"}`;
-  }, [data, copy]);
+    if (data) document.title = `${statement ? "Bill Statement" : "Invoice"} ${data.invoice.bill_no}${copy === "digital" ? "" : " (print)"}`;
+  }, [data, copy, statement]);
   const loading = isLoading || coupon.isLoading || logo.isLoading || heading.isLoading || watermark.isLoading;
   if (loading) return <div style={{ display: "grid", placeItems: "center", padding: 80 }}><Spin size="large" /></div>;
   if (error || !data) return <Alert type="error" showIcon message={errorMessage(error, "Bill not found")} style={{ margin: 24 }} />;
@@ -36,8 +44,8 @@ export function SalePrintPage() {
     <div className="print-screen" style={{ background: "#e5e7eb", minHeight: "100vh", padding: 16 }}>
       <style>{`${pageCss(mode, data.settings.physical)} @media print { .no-print { display: none !important; } body, html { background: #fff !important; } .print-screen { padding: 0 !important; min-height: 0 !important; background: #fff !important; } .print-wrap { padding: 0 !important; background: #fff !important; } }`}</style>
       <div className="no-print" style={{ marginBottom: 12, display: "flex", flexDirection: "column", alignItems: "center", gap: 8 }}>
-        <Segmented value={copy} onChange={(v) => setParams(v === "digital" ? { copy: "digital" } : {}, { replace: true })}
-          options={[{ value: "physical", label: "Print Invoice", icon: <PrinterOutlined /> },
+        <Segmented value={copy} onChange={(v) => setParams({ ...(v === "digital" ? { copy: "digital" } : {}), ...(statement ? { statement: "1" } : {}) }, { replace: true })}
+          options={[{ value: "physical", label: statement ? "Print Statement" : "Print Invoice", icon: <PrinterOutlined /> },
             { value: "digital", label: "Digital Copy (PDF)", icon: <FilePdfOutlined /> }]} />
         <Space>
           <Button type="primary" icon={copy === "digital" ? <FilePdfOutlined /> : <PrinterOutlined />} onClick={() => window.print()}>

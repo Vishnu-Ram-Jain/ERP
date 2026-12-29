@@ -4,7 +4,7 @@ The headless browser that prints the invoice has no sign-in. It gets one ticket,
 of one message, and spends it on one call: ``POST /api/whatsapp/render`` with the ticket in ``X-Render-Ticket``.
 Only the SHA-256 of a ticket is stored; the ticket itself is never written to the database, a URL or a log.
 
-The payload is what Print shows for that bill: the same ``invoice.build`` result, the current print settings, the logo
+The payload is what Print shows for that bill: its saved tax invoice, or the same ``invoice.build`` result, the current print settings, the logo
 (as a data URI, so the page needs no other request) and the coupon name, shown in full only when the employee who
 asked for the send may see full codes (``coupon:print``), as on that employee's own Print.
 """
@@ -19,8 +19,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.exceptions import NotFoundError
 from app.core.uploads import _EXT_MEDIA, _resolve
 from app.modules.coupons import redemption
+from app.modules.gst import document_views
 from app.modules.print_settings import service as print_settings
 from app.modules.sales import invoice
+from app.modules.sales.models import Sale
 from app.modules.whatsapp.models import WhatsAppMessage, WhatsAppRenderTicket
 from app.rbac.models import User
 
@@ -75,9 +77,10 @@ def _logo_data_uri(key: str | None) -> str | None:
     return f"data:{_EXT_MEDIA[path.suffix]};base64,{base64.b64encode(path.read_bytes()).decode('ascii')}"
 
 
-async def current_look(session: AsyncSession) -> tuple:
-    """The current sale-invoice print settings: (settings, version, logo key, heading key, watermark key)."""
-    settings, version, has_logo = await print_settings.current(session)
+async def current_look(session: AsyncSession, sale_id: int | None = None) -> tuple:
+    """The current sale-invoice print settings, for a bill as its branch prints them: (settings, version, logo key,
+    heading key, watermark key)."""
+    settings, version, has_logo = await print_settings.current(session, bill=await session.get(Sale, sale_id) if sale_id else None)
     logo_key = (await print_settings.row(session)).logo_path if has_logo else ""
     art = print_settings.artwork_keys(settings)          # the digital copy's images (owner 2026-12-24)
     return settings, version, logo_key, art.heading, art.watermark
@@ -95,8 +98,14 @@ async def payload(session: AsyncSession, ticket: WhatsAppRenderTicket) -> dict:
     message = await session.get(WhatsAppMessage, ticket.message_id)
     requester = await session.get(User, message.requested_by)
     codes = requester.effective_permission_codes if requester else set()
-    inv = await invoice.build(session, ticket.sale_id)
-    settings, version, logo_key, heading, watermark = await current_look(session)
+    saved = await document_views.invoice_of_sale(session, ticket.sale_id)
+    if saved is not None:                                # a bill of the GST register: its saved copy (GST Phase 1B)
+        copy = await document_views.printable(session, saved)
+        inv, settings, version = copy.invoice, copy.settings, copy.settings_version
+        logo_key, heading, watermark = (document_views.file_key(saved, k) for k in document_views.FILES)
+    else:
+        inv = await invoice.build(session, ticket.sale_id)
+        settings, version, logo_key, heading, watermark = await current_look(session, ticket.sale_id)
     coupon = None
     if inv.line_discount > 0:
         on_bill = await redemption.on_saved_bill(session, ticket.sale_id,

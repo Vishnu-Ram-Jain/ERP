@@ -64,6 +64,15 @@ export function useDeleteProductType() {
   });
 }
 
+/** The specifications a piece of this type, category and subcategory can be given; the server decides which fit. */
+export function useSpecificationChoices(piece: { product_type_id?: number; category_id?: number; subcategory_id?: number }) {
+  return useQuery({
+    queryKey: ["product-specifications", "options", piece],
+    queryFn: async () => (await api.get<{ id: number; name: string; value: string }[]>("/product-specifications/options", { params: piece })).data,
+    enabled: Boolean(piece.subcategory_id),
+  });
+}
+
 /** Generic delete for a meta table (invalidates its list query). */
 export function useDeleteMeta(path: string, key: string) {
   const qc = useQueryClient();
@@ -157,7 +166,7 @@ export function useCategoryOptions() {
   return useQuery({
     queryKey: ["category-options"],
     queryFn: async () =>
-      (await api.get<{ id: number; name: string; product_type?: { id: number; label?: string } | null }[]>("/product-categories")).data,
+      (await api.get<{ id: number; name: string; product_type?: { id: number; label?: string } | null; hsn_id?: number | null; hsn_code?: string }[]>("/product-categories")).data,
     staleTime: 60_000,
   });
 }
@@ -210,18 +219,17 @@ export function useSections() {
 // ---- HSN Codes (Meta Data) ----
 export interface HsnCode {
   id: number;
-  hsn_name: string;
   hsn_code: string;
-  hsn_type: string;
-  tax_pct: string;
-  product_type_id: number | null;
-  product_type: { id: number; label: string } | null;
-  tax_id: number | null;
-  tax: { id: number; label: string } | null;
+  /** The description, unit and today's rate of Settings → GST. */
+  hsn_name: string;
+  unit_code: string;
+  gst_rate: string | null;
+  categories: string[];
   is_active: boolean;
+  note: string;
 }
 
-// ---- Tax master (feeds the HSN form's Tax dropdown) ----
+// ---- Tax master ----
 export interface Tax {
   id: number;
   label: string;
@@ -229,6 +237,10 @@ export interface Tax {
   rate: string;
   purpose: string;
   is_active: boolean;
+  /** Dates the row applies (null = no limit), and why it was changed. */
+  valid_from: string | null;
+  valid_to: string | null;
+  note: string;
 }
 
 export function useTaxes() {

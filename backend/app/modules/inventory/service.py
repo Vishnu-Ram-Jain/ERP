@@ -13,12 +13,14 @@ from app.common.locking import lock_row
 from app.common.money import money
 from app.common.references import Ref, raise_field_errors, reference_errors
 from app.core.exceptions import ConflictError, NotFoundError, ValidationError
+from app.modules.branches import service as branches
 from app.modules.dealers.models import Dealer
 from app.modules.lookups.models import LookupCategory, LookupItem
 from app.modules.inventory import charges, numbering
 from app.modules.inventory.models import Product
 from app.modules.inventory.schemas import (
     InventorySummary,
+    NonTagCreate,
     ProductCreate,
     ProductListRow,
 )
@@ -67,6 +69,7 @@ def strip_cost(row, codes: set[str]):
     item the Purchase Piece Price (with the Total Amount of a tagged one)."""
     if not can_view_cost(codes):
         row.purchase_value = None
+        row.gst_cost = None
         if row.transaction_type == charges.PIECE:
             row.pcs_rate = None
             if hides_total(row):
@@ -323,6 +326,7 @@ async def get_by_tag(session: AsyncSession, tag_number: str) -> Product:
             )
         )
     ).scalar_one_or_none()
+    p = await branches.known(session, p)
     if p is None:
         not_found = f"No inventory item found for Tag '{tag_number}'"
         # Only when NO record carries the number (not even a hidden one) is an 8-digit number
@@ -357,7 +361,7 @@ def _list_sorts(cost: bool) -> dict:
         "section": name_of(ProductSection, "name", Product.section_id),
         "added_by_name": user_name_of(Product.created_by),
         # Without sale:view_cost a Piece item's cost never orders the list (it sorts as blank).
-        **({} if cost else {"purchase_value": None, "pcs_rate": _PCS_RATE_SHOWN}),
+        **({} if cost else {"purchase_value": None, "gst_cost": None, "pcs_rate": _PCS_RATE_SHOWN}),
     }
 
 
@@ -380,7 +384,7 @@ async def list_inventory(
     stmt = (
         select(Product)
         .outerjoin(dealer_alias, Product.dealer_id == dealer_alias.id)
-        .where(Product.is_deleted.is_(False))
+        .where(Product.is_deleted.is_(False), await branches.shown(session, Product.branch_id))
     )
     if status and status != "all":
         stmt = stmt.where(Product.status == status)
@@ -437,8 +441,9 @@ async def list_inventory(
     ).one()
     summary = InventorySummary(
         count=agg[0], total_pcs=int(agg[1]),
-        total_gross_wt=Decimal(str(agg[2])), total_net_wt=Decimal(str(agg[3])),
-        total_pure_wt=Decimal(str(agg[4])), total_amount=Decimal(str(agg[5])),
+        # An empty sum is a plain 0 on PostgreSQL: always written with its decimal places.
+        total_gross_wt=charges.w3(agg[2]), total_net_wt=charges.w3(agg[3]),
+        total_pure_wt=charges.w3(agg[4]), total_amount=money(agg[5]),
     )
     return rows, result.total, summary
 
@@ -457,12 +462,16 @@ async def get_product(
 
 
 async def create_product(
-    session: AsyncSession, data: ProductCreate, actor_user_id: int, branch_id: int
+    session: AsyncSession, data: NonTagCreate, actor_user_id: int, branch_id: int
 ) -> Product:
     """Direct (Non-Tag Entry) creation. Items received on a purchase must come in
     through receipt tagging, so a Receipt Number can't be typed in here — otherwise
     a piece could claim a receipt without counting towards its Tagged/Pending."""
     product = await add_non_tag_product(session, data, actor_user_id, branch_id)
+    if data.gst_bill is not None:
+        from app.modules.inventory import gst_bill
+
+        await gst_bill.attach(session, product, data.gst_bill, actor_user_id)
     await session.commit()
     return await get_product(session, product.id)
 
@@ -546,6 +555,9 @@ STATUS_REVERSED = "reversed"
 # Number, details and Purchase Value; it is out of stock, Sales and stock figures. Cancelling
 # the return (or removing the piece from it) brings the same row back to in_stock.
 STATUS_RETURNED = "returned"
+# Given away with a bill or a scheme chit (GST Phase 1B). Out of stock and never sold; cancelling the gift brings the
+# same row back to in_stock.
+STATUS_GIFTED = "gifted"
 # Voided by a user (entered wrongly). Soft-deleted too, so it never counts as stock or
 # as Tagged on its purchase line; the Tag Number is retired and never reused.
 STATUS_VOIDED = "voided"
@@ -636,7 +648,21 @@ async def delete_product(
         raise ConflictError(
             f"{product.tag_number} was acquired for Product Order {product.receipt_number}. To correct it, undo its "
             "tagging on that order: the piece is voided and its payment is reversed together.")
+    if (product.purchase_item_id or product.old_silver_line_id) and product.tagged_branch_id != product.branch_id:
+        # Its goods would wait untagged in a branch where they are not.
+        from app.modules.branches.models import Branch
+
+        there = (await session.get(Branch, product.tagged_branch_id)).name
+        raise ConflictError(f"{product.tag_number} was tagged at {there}, so it can be voided only there. Send it back first.")
     before_status = product.status
+    if product.supplier_bill_id is not None:
+        from app.modules.inventory import gst_bill
+
+        await gst_bill.release(session, product, actor_user_id, reason)
+    if product.purchase_item_id is not None:
+        from app.modules.itc import cost as gst_cost
+
+        await gst_cost.voided(session, product, actor_user_id)
     mark_voided(product, actor_user_id, reason, dt.datetime.now(dt.timezone.utc))
     if product.purchase_item_id is not None:
         # In-stock pieces tagged after this one may move by a paisa (inventory/costing.py).

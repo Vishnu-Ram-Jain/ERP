@@ -5,7 +5,7 @@ just for an order needs no purchase: tagging it records what it cost (without GS
 in one transaction with the new pieces, their reservation and the order's stage.
 
 * The cost entered for a piece is its Purchase Value. The payments add up exactly to the pieces'
-  cost. That money is in the Day Book once, as money out against the Order ID; it is not an expense,
+  cost, plus the GST and round-off of the supplier's GST bill when one is entered. That money is in the Day Book once, as money out against the Order ID; it is not an expense,
   not a purchase, and posts nothing to a dealer's ledger. It is paid now: something still owed to a
   dealer, or needing a purchase document, is recorded as a purchase and tagged from it.
 * The piece keeps the order item it was acquired for (``products.order_item_id``) for ever, as its
@@ -32,6 +32,7 @@ from app.common.locking import lock_row
 from app.common.money import money
 from app.common.references import Ref, raise_field_errors, validate_references
 from app.core.exceptions import AppError, ConflictError, NotFoundError, ValidationError
+from app.modules.branches import service as branches
 from app.modules.dealers.models import Dealer
 from app.modules.inventory import charges, numbering
 from app.modules.inventory import service as inventory
@@ -39,6 +40,9 @@ from app.modules.inventory.charges import w3
 from app.modules.inventory.models import Product
 from app.modules.inventory.schemas import TaggedItemOut
 from app.modules.inventory.tagging import _classification
+from app.modules.itc import bills, register
+from app.modules.itc import cost as gst_cost
+from app.modules.itc.models import ORDER
 from app.modules.lookups.models import LookupCategory, LookupItem
 from app.modules.metal_rates.models import Purity
 from app.modules.orders import reservations as res
@@ -69,7 +73,7 @@ async def suggestions(session: AsyncSession, q: str, limit: int = SUGGEST_LIMIT)
     rows = (await session.execute(
         select(ProductOrder, need.c.n, func.coalesce(have.c.n, 0)).join(need, need.c.order_id == ProductOrder.id)
         .outerjoin(have, have.c.order_id == ProductOrder.id)
-        .where(ProductOrder.status == IN_PROGRESS, or_(ilike(ProductOrder.order_no, q)))
+        .where(ProductOrder.status == IN_PROGRESS, await branches.shown(session, ProductOrder.branch_id), or_(ilike(ProductOrder.order_no, q)))
         .order_by(ProductOrder.delivery_date, ProductOrder.id).limit(min(max(limit, 1), SUGGEST_LIMIT)))).unique().all()
     return [OrderSuggestion(order_no=o.order_no, customer_name=o.customer_name, delivery_date=o.delivery_date,
                             pending_qty=int(n) - int(h)) for o, n, h in rows]
@@ -77,7 +81,8 @@ async def suggestions(session: AsyncSession, q: str, limit: int = SUGGEST_LIMIT)
 
 async def id_of(session: AsyncSession, order_no: str) -> int:
     oid = (await session.execute(select(ProductOrder.id).where(
-        func.upper(ProductOrder.order_no) == order_no.strip().upper()))).scalar_one_or_none()
+        func.upper(ProductOrder.order_no) == order_no.strip().upper(),
+        ProductOrder.branch_id.in_(await branches.own(session))))).scalar_one_or_none()
     if oid is None:
         raise NotFoundError(f"No Product Order found for Order ID '{order_no.strip()}'")
     return oid
@@ -142,6 +147,9 @@ async def tag(session: AsyncSession, req: OrderTagRequest, actor: User, branch_i
 
 async def _tag(session: AsyncSession, order: ProductOrder, req: OrderTagRequest, actor: int, branch_id: int, key: str,
                req_hash: str) -> OrderTagResult:
+    if order.branch_id != branch_id:
+        name = await branches.elsewhere(session, order.branch_id)
+        raise ConflictError(f"{order.order_no} belongs to {name}. Choose {name} at the top of the page to tag it. Nothing was tagged.")
     by_piece = req.transaction_type == PIECE
     errors: dict[str, str] = {}
     if by_piece:
@@ -175,8 +183,15 @@ async def _tag(session: AsyncSession, order: ProductOrder, req: OrderTagRequest,
         errors["paid_to"] = "Enter who was paid for the piece(s)."
     total = money(sum(costs, _ZERO))
     paid = service._payments(req.payments, errors)
-    if paid != total and not errors:
-        errors["payments"] = f"The payments ({paid:,.2f}) must add up exactly to the pieces' cost ({total:,.2f})."
+    due, what = total, "the pieces' cost"
+    if (bill := req.gst_bill) is not None:
+        if bill.reverse_charge_case:
+            errors["gst_bill.reverse_charge_case"] = "Reverse charge is entered on an expense, not on goods."
+        if bill.taxable != total:
+            errors["gst_bill.taxable"] = f"The taxable value must be the pieces' cost ({total:,.2f})."
+        due, what = total + bill.tax.total + bill.round_off, "the pieces' cost with GST"
+    if paid != due and not errors:
+        errors["payments"] = f"The payments ({paid:,.2f}) must add up exactly to {what} ({due:,.2f})."
     raise_field_errors(errors, "Cannot tag: ")
 
     # Same classification rule as the purchase flow; the order item is the default.
@@ -202,6 +217,9 @@ async def _tag(session: AsyncSession, order: ProductOrder, req: OrderTagRequest,
     for p in req.payments:
         session.add(ProductOrderAcquisitionPayment(acquisition_id=acq.id, mode=p.mode, amount=p.amount,
                                                    reference=p.reference))
+    if bill is not None:
+        saved = await bills.save(session, ORDER, acq.id, order.order_no, acq.acquired_on, bill, actor, total=paid,
+                                 paid_on=acq.acquired_on)
 
     # The shop-wide Tag Number counter last; a rollback gives the numbers back.
     tags = await numbering.allocate(session, count)
@@ -239,6 +257,9 @@ async def _tag(session: AsyncSession, order: ProductOrder, req: OrderTagRequest,
         await session.flush()
         created.append(p)
     await res.claim(session, order, item, created, SRC_ORDER, actor, acquisition_id=acq.id)
+    if bill is not None:
+        await session.flush()
+        await gst_cost.regroup(session, await register.of(session, "supplier_bill_id", saved.id), actor)
     await res.refresh_status(session, order)
     have = (await res.reserved_counts(session, order.id)).get(item.id, 0)
     result = OrderTagResult(created=[TaggedItemOut.model_validate(p) for p in created], order_id=order.id,
@@ -313,6 +334,8 @@ async def undo(session: AsyncSession, order_id: int, acquisition_id: int, body: 
                                after={"status": p.status, "reason": body.reason, "order_no": order.order_no})
         acq.status, acq.cancelled_at, acq.cancelled_by, acq.cancel_reason = ACQ_CANCELLED, now, actor.id, body.reason
         await session.flush()
+        if (bill := await bills.of(session, ORDER, acq.id)) is not None:
+            await bills.cancel(session, bill, order.order_no, acq.acquired_on, actor.id, body.reason)
         await res.refresh_status(session, order)
         await res.add_event(session, order, "tagging_undone", actor.id, key=key, req_hash=req_hash, reason=body.reason,
                             details={"tags": [p.tag_number for p in pieces], "acquisition_id": acq.id,

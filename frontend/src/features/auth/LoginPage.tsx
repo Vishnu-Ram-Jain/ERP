@@ -1,18 +1,28 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-import { Button, Form, Input, Typography, message } from "antd";
-import { LockOutlined, UserOutlined } from "@ant-design/icons";
+import { Alert, Button, Form, Input, Typography, message } from "antd";
+import axios from "axios";
+import { LockOutlined, MobileOutlined, UserOutlined } from "@ant-design/icons";
 import { useAuth } from "@/core/auth";
 import { errorMessage } from "@/core/api";
+import { clock, digits } from "@/core/loginRules";
 import { safeInternalPath } from "@/core/safeNavigation";
 import { BRAND } from "@/theme";
 import { APP_NAME, APP_TAGLINE, BrandLogo } from "@/components/BrandLogo";
 
 export function LoginPage() {
-  const { login, user } = useAuth();
+  const { login, enterCode, user } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
   const [loading, setLoading] = useState(false);
+  const [ticket, setTicket] = useState("");
+  const [recovery, setRecovery] = useState(false);
+  const [wait, setWait] = useState(0);
+  useEffect(() => {
+    if (!wait) return;
+    const t = setTimeout(() => setWait(wait - 1), 1000);
+    return () => clearTimeout(t);
+  }, [wait]);
 
   // The page to return to comes from the address bar: only a path of this app is followed (ERP-DEV-016).
   const from = safeInternalPath((location.state as { from?: { pathname?: unknown } } | null)?.from?.pathname);
@@ -21,18 +31,31 @@ export function LoginPage() {
     navigate(from, { replace: true });
   }
 
-  async function onFinish(values: { username: string; password: string }) {
+  async function run(work: () => Promise<string | void>) {
     setLoading(true);
     try {
-      await login(values.username.trim(), values.password);
+      const next = await work();
+      if (next) {
+        setTicket(next);
+        return;
+      }
       message.success("Welcome back!");
       navigate(from, { replace: true });
     } catch (err) {
-      message.error(errorMessage(err, "Login failed"));
+      const answer = axios.isAxiosError(err) ? err.response : undefined;
+      const data = answer?.data as { code?: string; detail?: string; details?: { seconds?: number } } | undefined;
+      if (data?.code === "login_wait") setWait(data.details?.seconds ?? 30);
+      else message.error(errorMessage(err, "Login failed"));
+      if (data?.detail === "Please enter your password again") setTicket("");
     } finally {
       setLoading(false);
     }
   }
+  const button = (text: string) => (
+    <Form.Item style={{ marginTop: 8 }}>
+      <Button type="primary" htmlType="submit" block loading={loading} disabled={wait > 0}>{wait ? `Wait ${clock(wait)}` : text}</Button>
+    </Form.Item>
+  );
 
   return (
     <div className="silvix-login">
@@ -57,13 +80,28 @@ export function LoginPage() {
       <div className="silvix-login-form">
         <div style={{ width: "100%", maxWidth: 360 }}>
           <Typography.Title level={3} style={{ marginBottom: 4 }}>
-            Sign in
+            {ticket ? "Second step" : "Sign in"}
           </Typography.Title>
           <Typography.Paragraph type="secondary" style={{ marginBottom: 28 }}>
-            Enter your credentials to continue.
+            {!ticket ? "Enter your credentials to continue." : recovery ? "Enter one of your printed recovery codes." : "Enter the 6 digits your phone app shows now."}
           </Typography.Paragraph>
+          {wait > 0 && <Alert type="warning" showIcon style={{ marginBottom: 16 }} message="Too many tries. Please wait." />}
 
-          <Form layout="vertical" onFinish={onFinish} requiredMark={false} size="large">
+          {ticket && (
+            <Form key={ticket + String(recovery)} layout="vertical" requiredMark={false} size="large"
+              onFinish={(v: { code: string }) => run(() => enterCode(ticket, recovery ? v.code : digits(v.code), recovery))}>
+              <Form.Item name="code" label={recovery ? "Recovery code" : "Code"}
+                rules={[{ required: true, message: "Please enter the code" }, { min: 6, message: "At least 6 characters" }]}>
+                <Input prefix={<MobileOutlined />} inputMode={recovery ? "text" : "numeric"} autoComplete="one-time-code" maxLength={recovery ? 20 : 7} autoFocus />
+              </Form.Item>
+              {button("Continue")}
+              <div style={{ display: "flex", justifyContent: "space-between" }}>
+                <Button type="link" style={{ padding: 0 }} onClick={() => { setTicket(""); setRecovery(false); }}>Back</Button>
+                <Button type="link" style={{ padding: 0 }} onClick={() => setRecovery(!recovery)}>{recovery ? "Use the phone" : "Phone not at hand?"}</Button>
+              </div>
+            </Form>
+          )}
+          {!ticket && <Form layout="vertical" onFinish={(v: { username: string; password: string }) => run(() => login(v.username.trim(), v.password))} requiredMark={false} size="large">
             <Form.Item
               name="username"
               label="Username"
@@ -78,12 +116,8 @@ export function LoginPage() {
             >
               <Input.Password prefix={<LockOutlined />} placeholder="••••••••" />
             </Form.Item>
-            <Form.Item style={{ marginTop: 8 }}>
-              <Button type="primary" htmlType="submit" block loading={loading}>
-                Sign in
-              </Button>
-            </Form.Item>
-          </Form>
+            {button("Sign in")}
+          </Form>}
         </div>
       </div>
     </div>

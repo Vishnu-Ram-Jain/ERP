@@ -20,6 +20,9 @@ export interface Customer {
   address: string;
   pincode: string;
   gstin: string;
+  /** Sent on the detail only (GST Phase 1A). */
+  state_code?: string | null;
+  gst_reg_type?: string | null;
   city: string;
   state: string;
   district: string;

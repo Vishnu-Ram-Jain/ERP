@@ -7,7 +7,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.auth.deps import require_permission
 from app.common.list_query import MAX_PAGE_SIZE, ListParams
 from app.core.database import get_session
-from app.modules.purchase_returns import service
+from app.modules.branches import service as branches
+from app.modules.purchase_returns import credit_notes, dealer_notes, service
 from app.modules.purchase_returns.schemas import (
     BatchOut,
     LotOut,
@@ -20,7 +21,6 @@ from app.modules.purchase_returns.schemas import (
     ReturnDetail,
     ReturnPreview,
 )
-from app.modules.sales.service import branch_id
 from app.rbac.models import User
 
 router = APIRouter(prefix="/purchase-returns", tags=["purchase-returns"])
@@ -97,6 +97,33 @@ async def get_return(return_id: int, session: AsyncSession = Depends(get_session
     return await service.detail(session, return_id)
 
 
+@router.get("/{return_id}/credit-notes", response_model=credit_notes.CreditNotesOut)
+async def list_credit_notes(return_id: int, session: AsyncSession = Depends(get_session), _: User = Depends(CAN_READ)):
+    """The dealer's GST credit notes for these goods, and whether one is still awaited."""
+    return await credit_notes.of_return(session, return_id)
+
+
+@router.post("/{return_id}/credit-notes", response_model=credit_notes.CreditNotesOut, status_code=201)
+async def add_credit_note(return_id: int, body: credit_notes.CreditNoteIn, session: AsyncSession = Depends(get_session),
+                          user: User = Depends(CAN_UPDATE)):
+    await dealer_notes.add(session, return_id, body, user.id)
+    return await credit_notes.of_return(session, return_id)
+
+
+@router.post("/{return_id}/credit-notes/{note_id}/post", response_model=credit_notes.CreditNotesOut)
+async def post_credit_note(return_id: int, note_id: int, session: AsyncSession = Depends(get_session), user: User = Depends(CAN_UPDATE)):
+    """A note recorded before its GST was taken off the dealer's account."""
+    await dealer_notes.post(session, return_id, note_id, user.id)
+    return await credit_notes.of_return(session, return_id)
+
+
+@router.post("/{return_id}/credit-notes/{note_id}/cancel", response_model=credit_notes.CreditNotesOut)
+async def cancel_credit_note(return_id: int, note_id: int, body: credit_notes.CreditNoteCancel,
+                             session: AsyncSession = Depends(get_session), user: User = Depends(CAN_UPDATE)):
+    await dealer_notes.cancel(session, return_id, note_id, body.reason, user.id)
+    return await credit_notes.of_return(session, return_id)
+
+
 @router.post("", response_model=BatchOut, status_code=201)
 async def create_returns(
     body: ReturnCreate,
@@ -107,7 +134,7 @@ async def create_returns(
 ):
     """Save one submission: one return per dealer, all or nothing. ``Idempotency-Key``
     (required): a retry with the same key returns the saved returns (Idempotent-Replayed)."""
-    batch_id, replayed = await service.create(session, body, user.id, await branch_id(session),
+    batch_id, replayed = await service.create(session, body, user.id, await branches.current_id(session),
                                               idempotency_key=idempotency_key)
     if replayed:
         response.headers["Idempotent-Replayed"] = "true"

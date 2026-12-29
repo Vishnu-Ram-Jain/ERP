@@ -5,7 +5,8 @@ and money) merged into `master` (PR #85, `d038480`, 2026-12-27, CI green); Phase
 rate) merged into `master` (PR #88, `1bb2bb2`, 2026-12-27, CI green); Phase 3 (profit) merged into `master` (PR #91,
 `4cf8b08`, 2026-12-28, CI green); Phase 4 (Forecast & Suggestions tab) merged into `master` (PR #94, `da61362`,
 2026-12-28, CI green); source alignment (§6.3) merged into `master` (PR #97, `23a3d67`, 2026-12-29, CI green);
-Phases 5–6 not started.** Each phase needs
+Phases 5–6 not started.** Phases 1–2 came into the integration branch on 2026-12-28, Phases 3–4 and the source
+alignment on 2026-12-29, where every figure follows the chosen branch ([INSTANCES_AND_BRANCHES.md](INSTANCES_AND_BRANCHES.md) §8). Each phase needs
 its own pull request and the owner's approval.
 
 This document is the specification for the code. When the code and this document disagree, the code wins and this document

@@ -24,7 +24,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from decimal import Decimal
 
-from sqlalchemy import case, func, select, update
+from sqlalchemy import and_, case, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -35,25 +35,30 @@ from app.common.list_query import ListParams, apply_list_query, ilike, paginate,
 from app.common.locking import lock_row
 from app.common.money import money
 from app.common.references import raise_field_errors
-from app.core.config import settings
 from app.core.exceptions import ConflictError, NotFoundError, ValidationError
+from app.modules.branches import service as branches
 from app.modules.branches.models import Branch
 from app.modules.customers import ledger as cledger
 from app.modules.customers.models import Customer
 from app.modules.dealer_transactions.service import today_rate
 from app.modules.dealers import ledger as dledger
 from app.modules.dealers.models import Dealer
-from app.modules.hsn_codes.models import HsnCode
+from app.modules.gst import corrections, options
+from app.modules.gst import sale_documents as tax_docs
+from app.modules.gst import service as gst
+from app.modules.gst.reference import REPAIR_CODE
+from app.modules.hsn_codes import service as hsn_codes
+from app.modules.instance import numbers
 from app.modules.inventory import numbering
 from app.modules.inventory import service as inventory
-from app.modules.inventory.models import Product
+from app.modules.inventory.models import IN_TRANSIT, LOST, Product
 from app.modules.print_settings import service as print_settings
 from app.modules.product_categories.models import ProductCategory
 from app.modules.product_subcategories.models import ProductSubcategory
-from app.modules.purchases import receipts
 from app.modules.purchases.models import Purchase, PurchaseItem
+from app.modules.employees import service as staff
 from app.modules.employees.models import Employee
-from app.modules.orders import billing, reservations
+from app.modules.orders import billing, places, reservations
 from app.modules.orders.models import ProductOrder
 from app.modules.sales import own_product, pricing
 from app.modules.schemes import redemption as scheme
@@ -93,6 +98,7 @@ from app.modules.sales.schemas import (
     EmployeeOption,
     OwnProductOut,
     SaleContext,
+    MissedSale,
     SaleCreate,
     SaleDetail,
     SaleLineOut,
@@ -107,8 +113,6 @@ from app.rbac.models import User
 ENTITY = "sale"
 SOURCE = "sale"           # ledger source_type of sale entries (customer and dealer)
 STATUS_SOLD = "sold"
-BILL_PREFIX = "S"
-COUNTER_DIGITS = 5
 CUSTOMER_BALANCE = "Customer Balance"
 MONEY_MODES = ("Cash", "UPI", "Debit Card", "Credit Card", "Bank Transfer", "Cheque")
 PAYMENT_MODES = MONEY_MODES + (CUSTOMER_BALANCE,)
@@ -127,19 +131,6 @@ class IdempotencyConflictError(ConflictError):
 
 
 # ------------------------------------------------------------------ helpers
-def bill_prefix(day: dt.date) -> str:
-    return f"{BILL_PREFIX}{receipts.fy_code(day)}-"
-
-
-async def next_bill_no(session: AsyncSession, day: dt.date) -> str:
-    """``S`` + FY + ``-`` + a shop-wide counter (5 digits, grows past 99999, never wraps).
-    The caller holds the branch lock; ``bill_no`` is unique as well."""
-    prefix = bill_prefix(day)
-    rows = (await session.execute(select(Sale.bill_no).where(Sale.bill_no.like(f"{prefix}%")))).scalars().all()
-    counters = [int(n[len(prefix):]) for n in rows if n[len(prefix):].isdigit()]
-    return f"{prefix}{max(counters, default=0) + 1:0{COUNTER_DIGITS}d}"
-
-
 def check_key(key: str | None) -> str:
     key = (key or "").strip()
     if not key:
@@ -152,8 +143,9 @@ def check_key(key: str | None) -> str:
 
 def request_hash(body) -> str:
     data = body.model_dump(mode="json")
-    # Product Order fields count only when used, so other bodies hash as they always did.
-    for f in ("order_id", "advance_excess", "advance_refunds"):
+    # Product Order and GST delivery fields count only when used, so other bodies hash as they always did.
+    for f in ("order_id", "advance_excess", "advance_refunds", "delivery_mode", "delivery_address",
+              "delivery_state_code", "supply_reason", "gst_bill"):
         if f in data and not data[f]:
             del data[f]
     for ln in data.get("lines") or []:
@@ -175,17 +167,17 @@ async def user_names(session: AsyncSession, ids) -> dict[int, str]:
     return {r.id: (r.full_name or r.username) for r in rows}
 
 
-async def sale_taxes(session: AsyncSession, supply: str, *, repair: bool = False) -> tuple[pricing.TaxRates, list[dict]]:
+async def sale_taxes(session: AsyncSession, supply: str, day: dt.date, *, repair: bool = False) -> tuple[pricing.TaxRates, list[dict]]:
     """The Tax Master rows a sale uses (owner decision 2): CGST and SGST with purpose
     "Sale" (intra-state), or IGST with purpose "Sale_Others" (inter-state). Exactly one
-    active row of each type is needed; anything else refuses the save. A repair bill uses
+    active row of each type that applies on the bill date ``day`` is needed; anything else refuses the save. A repair bill uses
     the "Repair" / "Repair_Others" rows instead."""
     intra, inter = (TAX_PURPOSE_REPAIR_INTRA, TAX_PURPOSE_REPAIR_INTER) if repair else (TAX_PURPOSE_INTRA,
                                                                                         TAX_PURPOSE_INTER)
     purpose, types = (inter, ("IGST",)) if supply == INTER else (intra, ("CGST", "SGST"))
     rows = (await session.execute(select(Tax).where(
         Tax.is_deleted.is_(False), Tax.is_active.is_(True), Tax.purpose == purpose,
-        Tax.tax_type.in_(types)).order_by(Tax.id))).scalars().all()
+        Tax.tax_type.in_(types), *gst.within(Tax, day)).order_by(Tax.id))).scalars().all()
     rates = pricing.TaxRates()
     snapshot = []
     for t in types:
@@ -197,38 +189,35 @@ async def sale_taxes(session: AsyncSession, supply: str, *, repair: bool = False
                 "Fix the Tax Master and save again. Nothing was saved.")
         r = found[0]
         setattr(rates, t.lower(), Decimal(r.rate))
-        snapshot.append({"id": r.id, "label": r.label, "type": r.tax_type, "rate": str(r.rate)})
+        snapshot.append({"id": r.id, "label": r.label, "type": r.tax_type, "rate": str(r.rate),
+                         **({"code": REPAIR_CODE} if repair else {})})      # the service code, kept with the bill
     return rates, snapshot
 
 
-async def _supply_taxes(session: AsyncSession, supply: str, repair: bool = False) -> SupplyTaxes:
+async def _supply_taxes(session: AsyncSession, supply: str, day: dt.date, repair: bool = False) -> SupplyTaxes:
     try:
-        rates, snap = await sale_taxes(session, supply, repair=repair)
+        rates, snap = await sale_taxes(session, supply, day, repair=repair)
     except ValidationError as e:
         return SupplyTaxes(error=e.message)
     return SupplyTaxes(cgst=rates.cgst, sgst=rates.sgst, igst=rates.igst, labels=[t["label"] for t in snap])
 
 
 async def context(session: AsyncSession, day: dt.date) -> SaleContext:
-    out = {s: await _supply_taxes(session, s) for s in (INTRA, INTER)}
-    repair = {s: await _supply_taxes(session, s, repair=True) for s in (INTRA, INTER)}
-    employees = (await session.execute(select(Employee).where(
-        Employee.is_active.is_(True), Employee.is_deleted.is_(False)).order_by(Employee.name))).scalars().all()
+    out = {s: await _supply_taxes(session, s, day) for s in (INTRA, INTER)}
+    repair = {s: await _supply_taxes(session, s, day, repair=True) for s in (INTRA, INTER)}
+    employees = await staff.options(session, await branches.seen(session))
     return SaleContext(bill_date=day, silver_rate=await today_rate(session, day), intra=out[INTRA], inter=out[INTER],
                        repair_intra=repair[INTRA], repair_inter=repair[INTER],
                        employees=[EmployeeOption(id=e.id, code=e.code, name=e.name) for e in employees])
 
 
-async def employee_for(session: AsyncSession, employee_id: int | None, errors: dict[str, str]) -> Employee | None:
-    """ERP-DEV-067: the chosen employee (active, not deleted), or a field error."""
+async def employee_for(session: AsyncSession, employee_id: int | None, errors: dict[str, str], *, branch_id: int | None = None
+                       ) -> Employee | None:
+    """ERP-DEV-067: the chosen employee (active, working in the branch), or a field error."""
     if employee_id is None:
         errors["employee_id"] = "Choose the employee who made this sale."
         return None
-    e = await session.get(Employee, employee_id)
-    if e is None or e.is_deleted or not e.is_active:
-        errors["employee_id"] = "Choose an active employee."
-        return None
-    return e
+    return await staff.chosen(session, employee_id, errors, branch_id=branch_id)
 
 
 async def own_product_lookup(session: AsyncSession, tag: str) -> OwnProductOut:
@@ -244,22 +233,6 @@ async def own_product_lookup(session: AsyncSession, tag: str) -> OwnProductOut:
         category_name=item.category_name, subcategory_id=item.subcategory_id, subcategory_name=item.subcategory_name,
         gross_wt=item.gross_wt, net_wt=item.net_wt, source_value=v, rate_per_g=money(v / Decimal(item.net_wt)),
         source_bill_no=sale.bill_no, source_bill_date=sale.bill_date, source_sale_item_id=item.id)
-
-
-async def hsn_codes(session: AsyncSession, product_type_ids: set[int]) -> dict[int, str]:
-    """HSN code per product type (decision 10): its active "Issue" HSN, otherwise its
-    "Receipt" HSN (lowest id first)."""
-    if not product_type_ids:
-        return {}
-    rows = (await session.execute(select(HsnCode).where(
-        HsnCode.product_type_id.in_(product_type_ids), HsnCode.is_deleted.is_(False),
-        HsnCode.is_active.is_(True)).order_by(HsnCode.id))).unique().scalars().all()
-    out: dict[int, str] = {}
-    for kind in ("Issue", "Receipt"):
-        for r in rows:
-            if r.hsn_type == kind and r.product_type_id not in out and (r.hsn_code or "").strip():
-                out[r.product_type_id] = r.hsn_code.strip()
-    return out
 
 
 def piece_input(p: Product) -> pricing.PieceInput:
@@ -310,7 +283,7 @@ async def not_sellable_reason(session: AsyncSession, p: Product | None, tag: str
                               order_id: int | None = None) -> str | None:
     """Why a piece cannot be sold, or None when it can. A piece reserved for a Product Order is sold
     only on the bill that delivers that order (``order_id``)."""
-    if p is None:
+    if await branches.known(session, p) is None:
         # After the exact lookup: an 8-digit number with a wrong check digit was probably mistyped.
         return numbering.lookup_miss_message(tag, f"No asset has the Tag Number {tag}.")
     if p.status == inventory.STATUS_VOIDED:
@@ -320,8 +293,16 @@ async def not_sellable_reason(session: AsyncSession, p: Product | None, tag: str
     if p.status == STATUS_SOLD:
         bill = await _active_bill_of(session, p.id)
         return f"{p.tag_number} is already sold{f' on bill {bill}' if bill else ''}."
+    if p.status == inventory.STATUS_GIFTED:
+        return f"{p.tag_number} was given as a gift and cannot be sold. Cancel the gift first if it came back."
+    if p.status == IN_TRANSIT:
+        return f"{p.tag_number} is on the way to another branch. It can be sold when it has arrived."
+    if p.status == LOST:
+        return f"{p.tag_number} was written off as lost on the way to another branch."
     if p.status != inventory.STATUS_IN_STOCK or p.is_deleted or not inventory.is_tagged(p):
         return f"{p.tag_number} is not in stock ({p.status})."
+    if name := await branches.elsewhere(session, p.branch_id):
+        return f"{p.tag_number} is at {name}. Goods of another branch come here with a Stock Transfer first."
     held = (await reservations.reserved_for(session, [p.id])).get(p.id)
     if held is not None and held[0] != order_id:
         return reservations.reserved_message(p.tag_number, held[1])
@@ -336,10 +317,10 @@ async def sellable(session: AsyncSession, tag: str, user: User) -> SellablePiece
                                .execution_options(populate_existing=True))).unique().scalar_one_or_none()
     reason = await not_sellable_reason(session, p, tag)
     if reason:
-        if p is None:
+        if await branches.known(session, p) is None:
             raise NotFoundError(reason)
         raise ConflictError(reason)
-    hsn = (await hsn_codes(session, {p.product_type_id} if p.product_type_id else set())).get(p.product_type_id, "")
+    hsn = (await hsn_codes.for_pieces(session, [p]))[p.id]
     cost = can_view_cost(user)
     fixed = p.sale_price is not None and Decimal(p.sale_price) > 0
     return SellablePiece(
@@ -352,17 +333,7 @@ async def sellable(session: AsyncSession, tag: str, user: User) -> SellablePiece
         purchase_wastage=Decimal(p.wastage or 0), purchase_wastage_type=p.wastage_type or "%",
         sale_mc=Decimal(p.sale_mc or 0), mc_type=p.sale_mc_type or "/gm", sale_price=p.sale_price,
         pricing=pricing.FIXED if fixed else pricing.CALCULATED,
-        purchase_value=p.purchase_value if cost else None, cost_visible=cost)
-
-
-async def branch_id(session: AsyncSession) -> int:
-    bid = (await session.execute(select(Branch.id).where(Branch.code == settings.default_branch_code))
-           ).scalar_one_or_none()
-    if bid is None:
-        bid = (await session.execute(select(Branch.id).limit(1))).scalar_one_or_none()
-    if bid is None:
-        raise ValidationError("No branch configured")
-    return bid
+        purchase_value=p.purchase_value if cost else None, gst_cost=p.gst_cost if cost else None, cost_visible=cost)
 
 
 # ------------------------------------------------------------------ party
@@ -422,7 +393,8 @@ async def _replay(session: AsyncSession, key: str, req_hash: str, actor: int) ->
 
 
 async def create(session: AsyncSession, body: SaleCreate, actor: User, *, idempotency_key: str | None,
-                 before_commit: Callable[[Sale], Awaitable[None]] | None = None) -> tuple[int, bool]:
+                 before_commit: Callable[[Sale], Awaitable[None]] | None = None,
+                 supply_date: dt.date | None = None) -> tuple[int, bool]:
     """Save a new bill once per idempotency key. Returns (id, replayed). ``before_commit`` runs inside the same
     transaction, just before it is committed; if it raises, nothing is saved (ERP-DEV-094: coupons)."""
     key = check_key(idempotency_key)
@@ -431,7 +403,7 @@ async def create(session: AsyncSession, body: SaleCreate, actor: User, *, idempo
     if done is not None:
         return done, True
     try:
-        return await _create(session, body, actor, key, req_hash, before_commit), False
+        return await _create(session, body, actor, key, req_hash, before_commit, supply_date=supply_date), False
     except _Replayed as r:
         await session.rollback()
         await session.refresh(actor)     # a rollback expires the user; the answer still reads its rights
@@ -443,6 +415,28 @@ async def create(session: AsyncSession, body: SaleCreate, actor: User, *, idempo
         if done is not None:
             return done, True
         raise
+
+
+async def create_missed(session: AsyncSession, body: MissedSale, actor: User, *, idempotency_key: str | None) -> tuple[int, bool]:
+    """GST Phase 1B: the bill, its invoice, stock and payments are dated today; the real date is printed
+    on the invoice and the case is listed in GST → Reconciliation. It never enters the earlier month."""
+    today = business_today()
+    start = await options.register_start(session)
+    if start is None or start > today:
+        raise ConflictError("A missed sale is entered only after the GST register has started. Before that, use Add Sale.")
+    if not await options.register_on(session):
+        raise ConflictError("The GST register is switched off. A missed sale needs its invoice: switch the register on first.")
+    if body.bill_date not in (None, today):
+        raise ValidationError("A missed sale is dated today.", details={"field_errors": {"bill_date": "must be today"}})
+    if not start <= body.supply_date < today.replace(day=1):
+        raise ValidationError("The real date must be in an earlier month of the GST register.", details={"field_errors": {
+            "supply_date": f"must be from {start:%d-%m-%Y} to the end of last month"}})
+    if body.order_id is not None:          # an order handed over then, whose bill was forgotten: delivered with this bill
+        taken = (await session.execute(select(ProductOrder.order_date).where(ProductOrder.id == body.order_id))).scalar()
+        if taken is not None and body.supply_date < taken:
+            raise ValidationError("The real date is before the order was taken.", details={"field_errors": {
+                "supply_date": f"cannot be before {taken:%d-%m-%Y}, the day the order was taken"}})
+    return await create(session, body, actor, idempotency_key=idempotency_key, supply_date=body.supply_date)
 
 
 async def _purchase_ids(session: AsyncSession, product_ids: list[int]) -> list[int]:
@@ -480,18 +474,20 @@ class SchemeQuote(Exception):
 
 
 async def _create(session: AsyncSession, body: SaleCreate, actor: User, key: str, req_hash: str,
-                  before_commit: Callable[[Sale], Awaitable[None]] | None = None, quote: bool = False) -> int:
+                  before_commit: Callable[[Sale], Awaitable[None]] | None = None, quote: bool = False,
+                  supply_date: dt.date | None = None) -> int:
     errors: dict[str, str] = {}
     day = body.bill_date or business_today()
     if day > business_today():
         raise ValidationError("The bill date cannot be in the future.", details={"field_errors": {
             "bill_date": "cannot be in the future"}})
+    await tax_docs.check_date(session, day)
     product_ids = [ln.product_id for ln in body.lines]
     dupes = {pid for pid in product_ids if product_ids.count(pid) > 1}
     if dupes:
         raise ValidationError("The same piece is on the bill more than once. Each tag can be sold once per bill.")
     party = await load_party(session, body.party_type, body.customer_id, body.dealer_id)
-    bid = await branch_id(session)
+    bid = await (branches.current_id if body.order_id else branches.new_work_id)(session)      # an order's delivery is no new work
     # ERP-DEV-075: the bills the shop's own pieces were sold on are locked too.
     source_bills = [src.id for x in body.exchange if x.own_product
                     for _, _, src, _ in [await own_product.find(session, x.tag_number or "")] if src is not None]
@@ -542,7 +538,15 @@ async def _create(session: AsyncSession, body: SaleCreate, actor: User, key: str
                 gstin = gstin_rules.check(gstin, required=True)
             except ValueError as e:
                 errors["buyer_gstin"] = f"Buyer GSTIN: {e}."
-    rates, tax_snapshot = await sale_taxes(session, body.supply, repair=repair)
+            else:
+                # A number typed on the bill is a new one: its check character must fit too (GST Phase 1A).
+                if gstin != gstin_rules.normalise(party.gstin) and (why := gstin_rules.problem(gstin)):
+                    errors["buyer_gstin"] = f"Buyer {why}."
+    rates, tax_snapshot = await sale_taxes(session, body.supply, day, repair=repair)
+    place = await tax_docs.check_supply(
+        session, day, supply_type=body.supply, party=party, gstin=gstin if body.b2b else "", repair=repair,
+        delivery_mode=body.delivery_mode, delivery_address=body.delivery_address,
+        delivery_state=body.delivery_state_code, reason=body.supply_reason, errors=errors)
 
     # Silver Rate: the one sent, or the bill date's 99.9 rate (never an older day's).
     needs_rate = (delivery is None and any(not (pieces[ln.product_id].sale_price and Decimal(pieces[ln.product_id].sale_price) > 0)
@@ -560,7 +564,7 @@ async def _create(session: AsyncSession, body: SaleCreate, actor: User, key: str
                                      "bill has pieces or exchange rows priced from it.")
 
     # Lines.
-    hsn = await hsn_codes(session, {p.product_type_id for p in pieces.values() if p.product_type_id})
+    hsn = await hsn_codes.for_pieces(session, pieces.values())
     priced: list[tuple[Product, pricing.LinePrice, str]] = []
     kept_mc: dict[int, Decimal] = {}          # owner 2026-12-24: an edited line's Sale MC, by line index
     price_edits: list[dict] = []
@@ -568,9 +572,9 @@ async def _create(session: AsyncSession, body: SaleCreate, actor: User, key: str
     shares = pricing.order_totals(delivery.prices, rates=rates)[0] if delivery is not None and not repair else []
     for i, ln in enumerate(body.lines):
         p = pieces[ln.product_id]
-        code = hsn.get(p.product_type_id, "")
+        code = hsn[p.id]
         if not code:
-            errors[f"lines.{i}"] = (f"{p.tag_number}: its product type has no HSN code in the HSN master, so it "
+            errors[f"lines.{i}"] = (f"{p.tag_number}: its category has no HSN code, so it "
                                     "cannot be billed. Add one and try again.")
             continue
         if delivery is not None:
@@ -711,6 +715,11 @@ async def _create(session: AsyncSession, body: SaleCreate, actor: User, key: str
     allocated = mode in (D_PERCENT, D_FINAL)
     if allocated:
         discounts = pricing.allocate(t.bill_discount, [lp.sale_value for _, lp, _ in priced])
+    await tax_docs.check_new(session, day, party=party, b2b=body.b2b, taxable=t.taxable,
+                             rate=rates.cgst + rates.sgst + rates.igst,
+                             codes={} if repair else {f"lines.{i}": code for i, (_, _, code) in enumerate(priced)},
+                             errors=errors)
+    raise_field_errors(errors, "Cannot save this bill: ")
 
     # A Product Order's advance is applied first (read here under the order's lock).
     advance = _ZERO
@@ -786,6 +795,7 @@ async def _create(session: AsyncSession, body: SaleCreate, actor: User, key: str
             if payout_mode not in PAYOUT_MODES:
                 errors["excess_payout_mode"] = (f"Choose how the excess {t.exchange_excess:,.2f} is paid out: "
                                                 f"{', '.join(PAYOUT_MODES)}.")
+            await tax_docs.check_cash(session, party.type, party.id, day, t.exchange_excess, payout_mode)
     raise_field_errors(errors, "Cannot save this bill: ")
 
     # Cost and markup (internal).
@@ -793,38 +803,43 @@ async def _create(session: AsyncSession, body: SaleCreate, actor: User, key: str
     markups: list[Decimal | None] = []
     for ln, (p, lp, code), disc in zip(body.lines, priced, discounts):
         line_value = lp.sale_value - disc
-        m, pct = pricing.markup(line_value, p.purchase_value)
+        m, pct = pricing.markup(line_value, p.purchase_value, p.gst_cost)
         markups.append(m)
         lines_out.append((ln, p, lp, code, disc, line_value, m, pct))
     known = all(m is not None for m in markups)
     pv_total = money(sum((Decimal(p.purchase_value) for _, p, *_ in lines_out), _ZERO)) if known else None
+    gst_cost = money(sum((Decimal(p.gst_cost) for _, p, *_ in lines_out), _ZERO))
     # Line values already carry their share of a bill discount: it is not deducted again.
     bill_markup = money(sum(markups, _ZERO) - (_ZERO if allocated else t.bill_discount)) if known else None
     if repair:
         # No stock piece and no acquisition cost: the repair charge is all margin (no inventory cost of goods).
         pv_total, bill_markup = _ZERO, t.taxable
 
-    settings, _, _ = await print_settings.current(session)
-    g = settings.general
+    settings, _, _ = await print_settings.current(session, branch_id=bid)
+    g, heading = settings.general, await print_settings.place(session, bid)
     now = dt.datetime.now(dt.timezone.utc)
     sale = Sale(
-        bill_no=await next_bill_no(session, day), bill_date=day, branch_id=bid, party_type=party.type,
+        bill_no=await numbers.issue(session, numbers.SALE, day, bid), bill_date=day, branch_id=bid, party_type=party.type,
         customer_id=party.id if party.type == CUSTOMER else None, dealer_id=party.id if party.type == DEALER else None,
         party_code=party.code, party_name=party.name, party_mobile=party.mobile, party_address=party.address,
         party_state=party.state, b2b=body.b2b, buyer_gstin=gstin if body.b2b else "", supply=body.supply,
-        seller={"name": g.company_name, "address": g.address, "gstin": g.gstin},
+        seller=await gst.seller(session, g, day, heading), branch_print=heading,
         silver_rate=silver_rate, employee_id=employee.id, employee_name=employee.name, taxes=tax_snapshot, cgst_rate=rates.cgst, sgst_rate=rates.sgst, igst_rate=rates.igst,
         subtotal=t.subtotal, discount_mode=mode, discount_pct=body.discount_pct if mode == D_PERCENT else None,
         final_amount=body.final_amount if mode == D_FINAL else None, line_discount=t.line_discount,
         bill_discount=t.bill_discount, taxable_value=t.taxable, cgst=t.cgst, sgst=t.sgst, igst=t.igst,
         bill_total=t.bill_total, exchange_value=t.exchange_value, net_payable=t.net_payable,
-        exchange_excess=t.exchange_excess, purchase_value=pv_total, markup=bill_markup,
+        exchange_excess=t.exchange_excess, purchase_value=pv_total, gst_cost=gst_cost, markup=bill_markup,
         amount_paid=paid, credit_used=credit, amount_due=status.amount_due, payment_status=status.payment_status,
         due_date=due_date, excess_settlement=excess_settlement, excess_payout_mode=payout_mode,
         delivery_status="delivered" if repair else pricing.delivery_status(delivered), status=ACTIVE,
         remark=body.remark, order_id=body.order_id, order_advance=advance, scheme_paid=scheme_paid,
         repair_charge=delivery.repair_charge if repair else None,
+        **({} if place is None else dict(
+            buyer_state_code=place.buyer_state, delivery_mode=place.delivery_mode, delivery_address=place.delivery_address,
+            delivery_state_code=place.delivery_state, supply_rule=place.rule, supply_reason=place.reason)),
         idempotency_key=key, request_hash=req_hash, created_by=actor.id, updated_by=actor.id)
+    sale.supply_date = supply_date            # a missed sale of an earlier month (GST Phase 1B)
     session.add(sale)
     await session.flush()
     event = SaleEvent(sale_id=sale.id, event_no=1, kind=EV_SALE, event_date=day, created_by=actor.id,
@@ -858,7 +873,8 @@ async def _create(session: AsyncSession, body: SaleCreate, actor: User, key: str
             discount_input=(disc if waived and use.waiver_of(n - 1) > 0 else
                             (money(ln.discount_value) if ln.discount_type == pricing.AMOUNT else ln.discount_value)
                             if mode == D_LINE else None),
-            discount_amount=disc, line_value=line_value, purchase_value=p.purchase_value, markup=m, markup_pct=pct,
+            discount_amount=disc, line_value=line_value, purchase_value=p.purchase_value, gst_cost=p.gst_cost, markup=m,
+            markup_pct=pct,
             delivered=ln.delivered, delivered_at=now if ln.delivered else None,
             delivered_by=actor.id if ln.delivered else None))
     taken_back: list[OldSilverItem] = []
@@ -895,7 +911,7 @@ async def _create(session: AsyncSession, body: SaleCreate, actor: User, key: str
     for p, *_ in priced:
         res = await session.execute(
             update(Product).where(Product.id == p.id, Product.status == inventory.STATUS_IN_STOCK,
-                                  Product.is_deleted.is_(False))
+                                  Product.gst_cost == p.gst_cost, Product.is_deleted.is_(False))
             .values(status=STATUS_SOLD, updated_by=actor.id).execution_options(synchronize_session=False))
         if res.rowcount != 1:
             raise ConflictError(f"{p.tag_number} is no longer in stock. Nothing was saved.")
@@ -921,6 +937,9 @@ async def _create(session: AsyncSession, body: SaleCreate, actor: User, key: str
                               "ledger_entries": entries.get("ids", [])})
     if before_commit is not None:
         await before_commit(sale)
+    await tax_docs.on_created(session, sale, event, actor.id)         # GST Phase 1B: the number series are locked last
+    if supply_date is not None:
+        await corrections.missed_sale(session, sale, body.reason, actor.id)
     await session.commit()
     return sale.id
 
@@ -981,36 +1000,40 @@ async def events_of(session: AsyncSession, sale_id: int) -> list[SaleEvent]:
 def _line_out(item: SaleItem, cost: bool) -> SaleLineOut:
     out = SaleLineOut.model_validate(item)
     if not cost:
-        out = out.model_copy(update={"purchase_value": None, "markup": None, "markup_pct": None})
+        out = out.model_copy(update={"purchase_value": None, "gst_cost": None, "markup": None, "markup_pct": None})
     return out
 
 
 async def detail(session: AsyncSession, sale_id: int, user: User) -> SaleDetail:
     s = await load(session, sale_id)
-    cost = can_view_cost(user)
+    cost, at = can_view_cost(user), await branches.names(session)
     pays = await payments_of(session, s.id)
     events = await events_of(session, s.id)
     names = await user_names(session, {s.created_by, s.cancelled_by, *(e.created_by for e in events)})
     return SaleDetail(
         **{f: getattr(s, f) for f in (
-            "id", "bill_no", "bill_date", "party_type", "customer_id", "dealer_id", "party_code", "party_name",
+            "id", "branch_id", "bill_no", "bill_date", "party_type", "customer_id", "dealer_id", "party_code", "party_name",
             "party_mobile", "party_address", "party_state", "b2b", "buyer_gstin", "supply", "silver_rate", "taxes",
             "cgst_rate", "sgst_rate", "igst_rate", "subtotal", "discount_mode", "discount_pct", "final_amount",
             "line_discount", "bill_discount", "taxable_value", "cgst", "sgst", "igst", "bill_total",
             "exchange_value", "net_payable", "exchange_excess", "amount_paid", "credit_used", "amount_due",
             "dealer_settled", "payment_status", "delivery_status", "status", "remark", "cancel_reason", "cancelled_at",
             "cancel_settlement", "created_at", "due_date", "excess_settlement", "excess_payout_mode",
-            "employee_id", "employee_name", "order_id", "order_advance", "scheme_paid", "repair_charge")},
+            "employee_id", "employee_name", "order_id", "order_advance", "scheme_paid", "repair_charge",
+            "delivery_address", "delivery_state_code", "supply_reason")},
+        delivery_mode=s.delivery_mode or "", branch_name=at.get(s.branch_id, ""),
         scheme=await scheme.on_bill(session, s.id) if s.scheme_paid > 0 else None,
         order_no=(await order_nos(session, [s.order_id])).get(s.order_id, ""),
         repair_summary=await repair_summary(session, s),
         cancelled_by_name=names.get(s.cancelled_by, ""), created_by_name=names.get(s.created_by, ""),
-        purchase_value=s.purchase_value if cost else None, markup=s.markup if cost else None, cost_visible=cost,
+        purchase_value=s.purchase_value if cost else None, gst_cost=s.gst_cost if cost else None, markup=s.markup if cost else None,
+        cost_visible=cost,
         items=[_line_out(i, cost) for i in s.items],
         exchange=[ExchangeOut.model_validate(x) for x in s.old_silver],
         dealer_settlements=await dealer_settlements_of(session, s.id) if s.party_type == DEALER else [],
         payments=[PaymentOut(id=p.id, event_no=e.event_no, event_kind=e.kind, date=e.event_date, kind=p.kind,
-                             mode=p.mode, amount=p.amount, reference=p.reference or "") for p, e in pays],
+                             mode=p.mode, amount=p.amount, reference=p.reference or "",
+                             branch_name=at.get(p.branch_id, "")) for p, e in pays],
         events=[EventOut(event_no=e.event_no, kind=e.kind, date=e.event_date, reason=e.reason or "",
                          details=_event_details(e.details, cost), actor_name=names.get(e.created_by, ""),
                          created_at=e.created_at) for e in events])
@@ -1041,6 +1064,7 @@ async def dealer_settlements_of(session: AsyncSession, sale_id: int) -> list[Dea
         .order_by(DealerTransaction.txn_date, DealerTransaction.id))).all()
     return [DealerSettlementOut(transaction_id=t.id, txn_no=t.txn_no, txn_date=t.txn_date, version=t.version,
                                 value_by_money=a.value_by_money, value_by_metal=a.value_by_metal,
+                                value_by_gst=a.value_by_gst,
                                 conversion_rate=a.conversion_rate) for a, t in rows]
 
 
@@ -1112,13 +1136,13 @@ def _list_sorts(cost: bool) -> dict:
     return {
         "items": case((Sale.status == ACTIVE, items(SaleItem.is_active.is_(True))), else_=items()),
         "created_by_name": user_name_of(Sale.created_by),
-        **({} if cost else {"purchase_value": None, "markup": None}),
+        **({} if cost else {"purchase_value": None, "gst_cost": None, "markup": None}),
     }
 
 
 async def list_sales(session: AsyncSession, params: ListParams, panel: SaleFilters, user: User):
     cost = can_view_cost(user)
-    stmt = select(Sale).where(Sale.is_deleted.is_(False), *panel.clauses())
+    stmt = select(Sale).where(Sale.is_deleted.is_(False), await branches.shown(session, Sale.branch_id), *panel.clauses())
     stmt = apply_list_query(
         stmt, {"bill_no": Sale.bill_no, "bill_date": Sale.bill_date, "party_name": Sale.party_name,
                "party_mobile": Sale.party_mobile, "party_type": Sale.party_type, "bill_total": Sale.bill_total,
@@ -1147,22 +1171,21 @@ async def list_sales(session: AsyncSession, params: ListParams, panel: SaleFilte
         dealer_settled=s.dealer_settled, due_date=s.due_date, payment_status=s.payment_status, delivery_status=s.delivery_status, status=s.status,
         created_by_name=names.get(s.created_by, ""), created_at=s.created_at, employee_name=s.employee_name or "",
         order_id=s.order_id, order_no=numbers.get(s.order_id, ""), order_advance=s.order_advance,
-        repair_charge=s.repair_charge, purchase_value=s.purchase_value if cost else None, markup=s.markup if cost else None) for s in sales]
+        repair_charge=s.repair_charge, purchase_value=s.purchase_value if cost else None, gst_cost=s.gst_cost if cost else None,
+        markup=s.markup if cost else None) for s in sales]
     matching = stmt.with_only_columns(Sale.id).order_by(None)
+    overdue = and_(Sale.amount_due > 0, Sale.due_date < business_today())
     agg = (await session.execute(select(
         func.count(), func.coalesce(func.sum(Sale.bill_total), 0), func.coalesce(func.sum(Sale.exchange_value), 0),
         func.coalesce(func.sum(Sale.net_payable), 0), func.coalesce(func.sum(Sale.amount_paid), 0),
         func.coalesce(func.sum(Sale.amount_due), 0), func.count(Sale.markup), func.coalesce(func.sum(Sale.markup), 0),
-        func.coalesce(func.sum(Sale.credit_used), 0), func.coalesce(func.sum(Sale.order_advance), 0))
+        func.coalesce(func.sum(Sale.credit_used), 0), func.coalesce(func.sum(Sale.order_advance), 0),
+        func.count(case((overdue, Sale.id))), func.coalesce(func.sum(case((overdue, Sale.amount_due))), 0))
         .where(Sale.id.in_(matching), Sale.status == ACTIVE))).one()
-    overdue_n, overdue_amt = (await session.execute(select(
-        func.count(), func.coalesce(func.sum(Sale.amount_due), 0))
-        .where(Sale.id.in_(matching), Sale.status == ACTIVE, Sale.amount_due > 0,
-               Sale.due_date < business_today()))).one()
     summary = SaleSummary(count=agg[0], bill_total=money(agg[1]), exchange_value=money(agg[2]),
                           net_payable=money(agg[3]), amount_paid=money(agg[4]), amount_due=money(agg[5]),
                           markup=money(agg[7]) if cost and agg[6] == agg[0] else None,
-                          credit_used=money(agg[8]), order_advance=money(agg[9]), overdue_count=int(overdue_n), overdue_amount=money(overdue_amt))
+                          credit_used=money(agg[8]), order_advance=money(agg[9]), overdue_count=int(agg[10]), overdue_amount=money(agg[11]))
     return rows, result.total, summary, cost
 
 
@@ -1181,16 +1204,21 @@ async def balance_history(session: AsyncSession, customer_id: int) -> BalanceHis
         raise NotFoundError("Customer not found")
     entries = await cledger.entries_of(session, customer_id)
     names = await user_names(session, {e.created_by for e in entries})
+    branch_names, own = await branches.names(session), await branches.own(session)
+    of = {t: {e.source_id for e in entries if e.source_type == t} for t in (SOURCE, billing.SOURCE)}
+    bills = set((await session.execute(select(Sale.id).where(Sale.id.in_(of[SOURCE]), Sale.branch_id.in_(own)))).scalars())
+    orders = await places.opened(session, of[billing.SOURCE])
     running = _ZERO
     out = []
     for e in entries:
         running = money(running + Decimal(e.amount))
         out.append(BalanceEntry(
-            id=e.id, date=e.entry_date, source_ref=e.source_ref or "", sale_id=e.source_id if e.source_type == SOURCE else None,
-            order_id=e.source_id if e.source_type == billing.SOURCE else None,
+            id=e.id, date=e.entry_date, source_ref=e.source_ref or "",
+            sale_id=e.source_id if e.source_type == SOURCE and e.source_id in bills else None,
+            order_id=e.source_id if e.source_type == billing.SOURCE and e.source_id in orders else None,
             operation=e.operation, operation_label=cledger.OPERATION_LABELS.get(e.operation, e.operation),
             amount=money(e.amount), running_balance=running, narration=e.narration or "",
-            actor_name=names.get(e.created_by, ""), created_at=e.created_at))
+            actor_name=names.get(e.created_by, ""), created_at=e.created_at, branch_name=branch_names.get(e.branch_id, "")))
     return BalanceHistory(customer_id=customer_id, balance=running, entries=out)
 
 

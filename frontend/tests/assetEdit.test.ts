@@ -5,6 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  addSpecification, specificationText,
   assetKind, canEditAsset, editPayload, editReasonProblem, formValues, historyRows, lockedFields, mcTypesFor,
   salePriceLabel, salePriceProblem,
 } from "../src/features/inventory/assetEdit.ts";
@@ -140,4 +141,14 @@ test("a Piece Rate Non-Tag Entry edits Pcs, Purchase Value and Sale Value only",
   assert.equal(editPayload("direct", { ...original, purchase_value: 5 }, original).purchase_value, undefined);
   for (const bad of [null, 0, ""]) assert.ok(salePriceProblem("direct_piece", bad));
   assert.equal(salePriceProblem("direct_piece", 1500), null);
+});
+
+test("a chosen specification is copied to the item once, beside what it already has", () => {
+  const typed = [{ name: "Size", value: "5" }];
+  const entry = { id: 9, name: "SIZE 1.14", value: "1.14" };
+  const both = addSpecification(typed, entry);
+  assert.deepEqual(both, [{ name: "Size", value: "5" }, { name: "SIZE 1.14", value: "1.14" }]);
+  assert.equal(addSpecification(both, entry), both);
+  assert.deepEqual(both.map(specificationText), ["Size: 5", "SIZE 1.14"]);
+  assert.equal(specificationText({ name: "Plain", value: "" }), "Plain");
 });

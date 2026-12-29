@@ -6,6 +6,7 @@ import { useAuth } from "@/core/auth";
 import { useProduct } from "./api";
 import { AssetDetails, printAsset } from "./AssetDetails";
 import { AssetHistory } from "./AssetHistory";
+import { StockGstBill } from "./StockGstBill";
 import { canEditAsset } from "./assetEdit";
 import { openTagPrintPreview } from "@/features/tagPrint/openPreview";
 
@@ -35,6 +36,7 @@ export function AssetDetailPage() {
         </Space>
       </Space>
       <AssetDetails p={p} />
+      <StockGstBill p={p} />
       <AssetHistory id={p.id} />
     </div>
   );

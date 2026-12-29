@@ -379,6 +379,10 @@ def _synthetic(monkeypatch, today: dt.date, start: dt.date, value):
     async def category_last_sale(session, day):
         return {1: today - dt.timedelta(days=1), 5: today - dt.timedelta(days=1)}
 
+
+    async def seen(session):                         # no database here: one branch
+        return (1,)
+    monkeypatch.setattr(f.branches, "seen", seen)
     for name, fn in (("records_start", records_start), ("category_sold", category_sold),
                      ("category_stock", category_stock), ("category_last_sale", category_last_sale)):
         monkeypatch.setattr(series, name, fn)

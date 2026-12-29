@@ -9,16 +9,21 @@ with a message naming the transactions (owner rule L, ERP-DEV-034). Nothing is e
 reallocated silently.
 
 "Active" = the rows of a transaction's CURRENT version while the transaction is active.
+
+A Cash and Carry purchase may own one entry: the silver given on it (owner 2026-12-26). It is written, changed and
+cancelled only with its purchase (``purchases.silver``), so it never blocks that purchase.
 """
 from decimal import ROUND_HALF_UP, Decimal
 
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.money import money
 from app.core.exceptions import ConflictError
 from app.modules.dealer_transactions.models import (
     ACTIVE,
+    CREDIT_SIDE,
+    METAL_GST,
     OPENING,
     PAY,
     PURCHASE,
@@ -39,33 +44,55 @@ def _w(v) -> Decimal:
     return Decimal(v or 0).quantize(_WT_Q, rounding=ROUND_HALF_UP)
 
 
+# The idempotency key of a purchase's own silver entry: "purchase:<purchase id>:<n>". The column is unique, so a purchase
+# can never make the same entry twice.
+OWN_KEY = "purchase:"
+
+
+def owner_id(txn: DealerTransaction) -> int | None:
+    """The Cash and Carry purchase this entry belongs to."""
+    key = txn.idempotency_key or ""
+    return int(key.split(":")[1]) if key.startswith(OWN_KEY) else None
+
+
+def not_owned():
+    return or_(T.idempotency_key.is_(None), T.idempotency_key.not_like(f"{OWN_KEY}%"))
+
+
 def active_join():
     return and_(A.transaction_id == T.id, A.version == T.version, T.status == ACTIVE, T.is_deleted.is_(False))
+
+
+def sign_of(direction: str, side: str | None = None) -> int:
+    """How a settlement moves the ledger: against a Credit balance it takes off (-1), against a Debit balance it adds (+1).
+    An Adjust says so on each row (``side``)."""
+    return -1 if direction == PAY or side == CREDIT_SIDE else 1
 
 
 async def moves(session: AsyncSession, *where) -> dict[tuple[str, int | None], tuple[Decimal, Decimal]]:
     """Signed ledger movement of every active settlement matching ``where``, by row:
     {("opening", None) | ("purchase", purchase_id) | ("sale", sale_id) | ("purchase_return",
-    return_id): (value, metal)}. A Pay settles a Credit balance (movement -), a Receive settles
-    a Debit balance (movement +)."""
+    return_id) | ("metal_gst", transaction_id): (value, metal)}, the GST of silver included. A Pay settles a Credit balance (movement -), a Receive settles
+    a Debit balance (movement +); an Adjust does both, row by row."""
     rows = await session.execute(
-        select(A.target, A.purchase_id, A.sale_id, A.purchase_return_id, T.direction,
-               func.coalesce(func.sum(A.value_by_money + A.value_by_metal), 0),
+        select(A.target, A.purchase_id, A.sale_id, A.purchase_return_id, A.gst_txn_id, T.direction, A.side,
+               func.coalesce(func.sum(A.value_by_money + A.value_by_metal + A.value_by_gst), 0),
                func.coalesce(func.sum(A.metal_by_metal + A.metal_by_money), 0))
         .join(T, active_join())
         .where(*where)
-        .group_by(A.target, A.purchase_id, A.sale_id, A.purchase_return_id, T.direction))
+        .group_by(A.target, A.purchase_id, A.sale_id, A.purchase_return_id, A.gst_txn_id, T.direction, A.side))
     out: dict[tuple[str, int | None], tuple[Decimal, Decimal]] = {}
-    for target, pid, sid, rid, direction, value, metal in rows:
-        sign = -1 if direction == PAY else 1
-        key = (target, source_id(target, pid, sid, rid))
+    for target, pid, sid, rid, gid, direction, side, value, metal in rows:
+        sign = sign_of(direction, side)
+        key = (target, source_id(target, pid, sid, rid, gid))
         v, m = out.get(key, (_ZERO, _ZERO))
         out[key] = (money(v + sign * money(value)), _w(m + sign * _w(metal)))
     return out
 
 
-def source_id(target: str, purchase_id, sale_id, return_id) -> int | None:
-    return {PURCHASE: purchase_id, SALE: sale_id, SALE_CREDIT: sale_id, PURCHASE_RETURN: return_id}.get(target)
+def source_id(target: str, purchase_id, sale_id, return_id, gst_txn_id=None) -> int | None:
+    return {PURCHASE: purchase_id, SALE: sale_id, SALE_CREDIT: sale_id, PURCHASE_RETURN: return_id,
+            METAL_GST: gst_txn_id}.get(target)
 
 
 async def _txn_nos(session: AsyncSession, *where) -> list[str]:
@@ -95,7 +122,7 @@ async def guard_purchase_amendment(session: AsyncSession, purchase, *, dealer_be
     dealer or Business Model, or leave less outstanding than is already settled. What active
     Purchase Returns took off the purchase counts as settled too (owner 2026-12-16)."""
     from app.modules.purchase_returns import queries as pr_queries   # no import cycle
-    where = (A.target == PURCHASE, A.purchase_id == purchase.id)
+    where = (A.target == PURCHASE, A.purchase_id == purchase.id, not_owned())
     mv = (await moves(session, *where)).get((PURCHASE, purchase.id), (_ZERO, _ZERO))
     returned = (await pr_queries.applied_to_purchases(session, [purchase.id])).get(purchase.id)
     if returned is not None:
@@ -127,7 +154,7 @@ async def guard_purchase_amendment(session: AsyncSession, purchase, *, dealer_be
 
 
 async def guard_purchase_cancel(session: AsyncSession, purchase) -> None:
-    where = (A.target == PURCHASE, A.purchase_id == purchase.id)
+    where = (A.target == PURCHASE, A.purchase_id == purchase.id, not_owned())
     nos = await _txn_nos(session, *where)
     if nos:
         raise ConflictError(

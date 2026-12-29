@@ -211,8 +211,8 @@ If values are kept in `backend/.env`, start the API from `backend/` (the file is
   - **The exact copy sent is gone.** WhatsApp History → the sent PDF answers 410 with "This PDF was kept 90 days and
     has been deleted. Print the bill to get the invoice." (the same text as a normal expiry, though the file was
     lost early). The row stays, with its revision, date, page count, size and SHA-256, so what was sent is recorded
-    but cannot be produced again. Print shows the bill as it is now, with today's print settings, which may differ
-    from what was sent (a later edit or a changed layout).
+    but cannot be produced again. Print shows the bill as it is now, with today's print settings (or, for a bill in
+    the GST register, its saved copy), which may differ from what was sent (a later edit or a changed layout).
   - **Send again, Retry and Change number** do not reuse the lost file. The next attempt prepares a **new PDF
     revision** from the bill and the print settings as they are then, and uploads it again. The customer gets a
     newly made copy, not the one sent earlier.

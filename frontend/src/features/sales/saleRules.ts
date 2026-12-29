@@ -173,12 +173,14 @@ export function lineDiscount(saleValue: number, kind: "pct" | "amount", value: s
   return { ok: true, amount };
 }
 
-/** Markup (paise) and % (hundredths) after the line discount; null when the cost is unknown or 0. */
-export function markup(lineValue: number, purchaseValue: string | null | undefined): { amount: number; pct: number } | null {
+/** Markup (paise) and % (hundredths) after the line discount, on the Purchase Value + GST in cost; null when the cost is
+ *  unknown or 0 (GST alone never makes a cost). */
+export function markup(lineValue: number, purchaseValue: string | null | undefined, gstCost?: string | null): { amount: number; pct: number } | null {
   const pv = purchaseValue == null ? NaN : paise(purchaseValue);
   if (!(pv > 0)) return null;
-  const amount = lineValue - pv;
-  return { amount, pct: divRound(amount * 10_000, pv) };
+  const cost = pv + paise(gstCost || "0");
+  const amount = lineValue - cost;
+  return { amount, pct: divRound(amount * 10_000, cost) };
 }
 
 export interface Rates { cgst: string; sgst: string; igst: string }
@@ -351,10 +353,7 @@ export const DELIVERY_STATUS_LABEL: Record<string, string> = {
   delivered: "Delivered", partly_delivered: "Partly Delivered", not_delivered: "Not Delivered",
 };
 
-/** GSTIN format (same as backend app/common/gstin.py). */
-export const GSTIN_RE = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/;
-export const normaliseGstin = (v: string) => v.replace(/\s+/g, "").toUpperCase();
-export const isValidGstin = (v: string) => GSTIN_RE.test(normaliseGstin(v));
+export { GSTIN_RE, isValidGstin, normaliseGstin } from "../../core/gstin.ts";
 
 const ONES = ["", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten", "Eleven", "Twelve",
   "Thirteen", "Fourteen", "Fifteen", "Sixteen", "Seventeen", "Eighteen", "Nineteen"];

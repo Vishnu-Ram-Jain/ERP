@@ -51,7 +51,7 @@ async def cancel_printed(session: AsyncSession, coupon_id: int, reason: str, act
             raise ConflictError("This coupon is in a reprint nobody has answered yet. Say what came out first.")
         bill_no = (await used_on(session, [c.id])).get(c.id)
         if bill_no:
-            raise ConflictError(f"This coupon was used on bill {bill_no}, so it cannot be cancelled.")
+            raise ConflictError(f"This coupon was used on {bill_no}, so it cannot be cancelled.")
         c.cancelled_at = c.updated_at = now()
         c.cancelled_by = c.updated_by = actor
         c.cancel_reason = reason

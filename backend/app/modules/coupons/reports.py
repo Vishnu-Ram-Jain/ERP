@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.common.dates import business_today, business_tz
 from app.common.list_query import SortParams, ilike, order_for, sort_items, user_name_of
 from app.common.money import money
+from app.modules.branches import service as branches
 from app.modules.coupons import codes
 from app.modules.coupons.lots import coupon_status, lot_filters, on_days
 from app.modules.coupons.models import PRINTED, Coupon, CouponLot, CouponLotTerms, CouponRedemption
@@ -51,7 +52,7 @@ async def redemptions(session: AsyncSession, *, date_from: dt.date, date_to: dt.
                       full_codes: bool, page: int, page_size: int, sort: SortParams) -> RedemptionList:
     """Every use of a coupon by the day it was used, given back or not. Totals cover every matching row."""
     check_period(date_from, date_to, business_today())
-    where = on_days(CouponRedemption.redeemed_at, date_from, date_to)
+    where = [*on_days(CouponRedemption.redeemed_at, date_from, date_to), await branches.shown(session, Sale.branch_id)]
     if state:
         where.append(OPEN if state == "used" else ~OPEN)
     if search and search.strip():

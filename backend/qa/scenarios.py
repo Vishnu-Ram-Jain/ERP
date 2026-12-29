@@ -79,7 +79,7 @@ def make_user(perms, active=True):
                                                   "role_id": ROLE_EMP, "permission_codes": perms})
     r.raise_for_status()
     tok = login(uname, "secret123")
-    return tok["access_token"], r.json()["id"], tok["refresh_token"]
+    return tok["access_token"], r.json()["id"], dict(cli.cookies)
 
 
 # ------------------------------------------------------------------ fixtures (QA-only masters)
@@ -89,15 +89,15 @@ PUR = {(p["product_type"]["id"], Decimal(p["value"])): p for p in call("GET", "/
 P925 = PUR[(SILVER, Decimal("92.5"))]
 SECTIONS = [s["id"] for s in call("GET", "/product-sections", ADMIN).json()]
 HSN = call("GET", "/hsn-codes", ADMIN).json()
-HSN_SILVER = next(h["id"] for h in HSN if (h.get("product_type") or {}).get("id") == SILVER)
-HSN_OTHER = next(h["id"] for h in HSN if (h.get("product_type") or {}).get("id") not in (SILVER, None))
+HSN_SILVER = next(h["id"] for h in HSN if h["is_active"] and h["hsn_code"].startswith("7113"))
+HSN_OTHER = next(h["id"] for h in HSN if h["is_active"] and h["id"] != HSN_SILVER)
 TAXES = {t["label"]: t for t in call("GET", "/taxes", ADMIN).json()}
 IGST3 = TAXES["IGST - 3 (Purchase)"]["id"]
 DEALERS = [d["id"] for d in call("GET", "/dealers?page_size=10", ADMIN).json()["items"]]
 
 
 def mk_cat(name, ptype):
-    r = call("POST", "/product-categories", ADMIN, json={"name": name, "product_type_id": ptype})
+    r = call("POST", "/product-categories", ADMIN, json={"name": name, "product_type_id": ptype, "hsn_id": HSN_SILVER})
     assert r.status_code == 201, r.text
     return r.json()["id"]
 
@@ -198,7 +198,8 @@ for i, (field, over) in enumerate(cases.items(), start=1):
         "422, not posted", msg(r), r.status_code == 422)
 dd = draft(items=[line(hsn_id=HSN_OTHER)])
 r = call("POST", f"/purchases/{dd['id']}/post", ADMIN)
-rec("P02.9", M, "HSN depends on Product Type", "post with HSN of another product type", "422", msg(r), r.status_code == 422)
+rec("P02.9", M, "HSN follows the category", "post with the HSN of another category", "posted with the category's code", msg(r),
+    r.status_code == 200 and r.json()["items"][0]["hsn"]["id"] == HSN_SILVER)
 
 # draft edit in place
 b = amend_body(d); b.pop("reason"); b["items"][0]["pcs"] = 12; b["items"].append(line(cat=CAT_B, sub=SUB_B, pcs=3))
@@ -532,7 +533,7 @@ r = call("PUT", f"/rbac/users/{NOP_ID}", NOP_T, json={"permission_codes": ["purc
 rec("R05", M, "No self-escalation", "user grants itself purchase:amend", "403", msg(r), r.status_code == 403)
 call("PUT", f"/rbac/users/{NOP_ID}", ADMIN, json={"is_active": False})
 r = call("GET", "/auth/me", NOP_T)
-rr = cli.post("/auth/refresh", json={"refresh_token": NOP_RT})
+rr = httpx.post(f"{BASE}/auth/refresh", cookies=NOP_RT, timeout=60)
 rec("R06", M, "Deactivated user loses access", "old access token + refresh after deactivation", "401, 401",
     [r.status_code, rr.status_code], r.status_code == 401 and rr.status_code == 401)
 SAL_T, _, _ = make_user(["employee:read"])

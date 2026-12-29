@@ -368,3 +368,47 @@ async def test_a_direct_entry_is_edited_with_the_non_tag_rules(client, admin_tok
     # A "%" Sale MC (its own type since 2026-12-12): the amount stays unknown before the sale.
     assert (await _edit(client, h, a["id"], sale_mc_type="%", sale_mc="12")).status_code == 200
     assert (await _stored(a["id"])).net_sale_mc == Decimal("0")
+
+
+# --- specifications from the master data (owner 2026-12-29) --------------------------------
+
+async def _spec(client, h, **kw):
+    r = await client.post("/api/product-specifications", headers=h, json=kw)
+    assert r.status_code == 201, r.text
+    return r.json()
+
+
+async def test_specifications_are_chosen_from_the_entries_that_fit_and_stay_on_the_piece(client, admin_token):
+    h = _h(admin_token)
+    c = await _ctx(client, h)
+    _, x = await _tag_one(client, h, c)
+    piece = (await client.get(f"/api/inventory/{x['id']}", headers=h)).json()
+    group = dict(product_type_id=piece["product_type"]["id"], category_id=c["cat"], subcategory_id=c["sub"])
+    word = uuid.uuid4().hex[:6]
+    size = await _spec(client, h, **group, name=f"Size {word}", value="5")
+    await _spec(client, h, **{**group, "subcategory_id": None}, name=f"Category {word}", value="A")
+    await _spec(client, h, product_type_id=group["product_type_id"], name=f"Type {word}", value="B")
+    other_cat, other_sub, _ = await _second_class(client, h, c, "SPX")
+    await _spec(client, h, **{**group, "category_id": other_cat, "subcategory_id": other_sub}, name=f"Other {word}", value="C")
+    await _spec(client, h, **group, name=f"Old {word}", value="D", is_active=False)
+
+    async def offered(who=h):
+        r = await client.get("/api/product-specifications/options", headers=who, params=group)
+        assert r.status_code == 200, r.text
+        return {s["name"].split()[0] for s in r.json() if word in s["name"]}
+    assert await offered() == await offered(await _user(client, h, ["inventory:read", "inventory:update"])) == {"Size", "Category", "Type"}
+    want = [{"name": size["name"], "value": "5"}]
+    r = await _edit(client, h, x["id"], specifications=want)
+    assert r.status_code == 200 and r.json()["specifications"] == want, r.text
+    for wrong in ({"name": f"Other {word}", "value": "C"}, {"name": f"Old {word}", "value": "D"}, {"name": size["name"], "value": "6"}):
+        r = await _edit(client, h, x["id"], specifications=[*want, wrong])
+        assert r.status_code == 422 and "Master Data" in r.json()["details"]["field_errors"]["specifications"], r.text
+    # the entry changes or goes: the piece keeps what it has, also when something is added
+    r = await client.put(f"/api/product-specifications/{size['id']}", headers=h, json={**group, "name": size["name"], "value": "9", "is_active": False})
+    assert r.status_code == 200, r.text
+    more = [*want, {"name": f"Type {word}", "value": "B"}]
+    r = await _edit(client, h, x["id"], specifications=more, brand="Silvix")
+    assert r.status_code == 200 and r.json()["specifications"] == more, r.text
+    r = await _edit(client, h, x["id"], specifications=[more[1]])
+    assert r.status_code == 200 and r.json()["specifications"] == [more[1]]
+    assert (await _edit(client, h, x["id"], specifications=more)).status_code == 422             # taken off, it cannot come back

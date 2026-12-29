@@ -25,3 +25,9 @@ def business_tz() -> dt.tzinfo:
 
 def business_today() -> dt.date:
     return dt.datetime.now(business_tz()).date()
+
+
+def fy_code(day: dt.date) -> str:
+    """The Indian financial year (April-March) of a date: 2026-27 -> '2627'."""
+    start = day.year if day.month >= 4 else day.year - 1
+    return f"{start % 100:02d}{(start + 1) % 100:02d}"

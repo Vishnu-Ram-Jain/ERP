@@ -28,7 +28,7 @@ ERP ("Zinger"). It is used by the shop Admin and employees only; there is no cus
 are grams. Built: auth and RBAC, employees, customers, dealers, product master data, daily silver rates, dealer purchases
 with settlement rules and a dealer ledger, receipt-based tagging, audited inventory editing, Dealer Transactions, Sales
 (bills, invoices, edit, cancellation, collections, exchange, customer ledger) and a dashboard. Purchase Return and the Dealer Details
-Transactions tab (dealer ledger history) were released to the integration branch on 2026-12-17 (PR #27). Old Silver Process, Melting and Shop Metal Stock (ERP-DEV-087) were released to the integration branch on 2026-12-17. Reporting and Expenses Phase 1 was released on 2026-12-19; Reporting Phase 2 (ERP-DEV-089–091) on 2026-12-21 (PR #32). Tag Printing (PR #33, 2026-12-21) is in the code but not released to the shop. Product Orders (ERP-DEV-093), payment receipts and dealer vouchers were released on 2026-12-22 (PR #36; master PR #37). Coupon Code (ERP-DEV-094) was merged into the integration branch (PR #35, `a7b0121`) and the integration branch into `master` (PR #41, `7ccbdc1`). Coupon Code and ERP-DEV-095 (screen enhancements, Non-Tag Entry Purchase Value, Repair orders, Tray Number, migration `c4e7a1d9b2f6`) were released to production on 2026-12-22 (PR #44; master PR #45); New and Repair orders share one advance process; the GST accounting of advances is ERP-DEV-096 (GST module). WhatsApp invoice sending (ERP-DEV-097) was merged into the integration branch on 2026-12-23 (PR #48, `4b251dd`); it is in the code, off by default and not released to the shop. WhatsApp invoice sending (ERP-DEV-097) and Savings Scheme ([SAVINGS_SCHEME](docs/SAVINGS_SCHEME.md)) were released on 2026-12-24 (release PR #53, `master` `95316f5`); WhatsApp sending stays off until configured and authorised. Business analytics Phase 1 (Business Trends tab, [ANALYTICS_MODULE](docs/ANALYTICS_MODULE.md), ERP-DEV-098) was merged into `master` on 2026-12-27 (PR #85, `d038480`), and Phase 2 (purchases, stock, customers, silver rate) the same day (PR #88, `1bb2bb2`), and Phase 3 (profit) on 2026-12-28 (PR #91, `4cf8b08`), and Phase 4 (Forecast & Suggestions tab) the same day (PR #94, `da61362`), and the source alignment (dashboard figures read from report outputs) on 2026-12-29 (PR #97, `23a3d67`); not yet deployed to the shop. Every paged table sorts on the server (ARCHITECTURE §6). Not built yet: the other "Coming soon" screens. Current status: [docs/PROJECT_STATUS.md](docs/PROJECT_STATUS.md);
+Transactions tab (dealer ledger history) were released to the integration branch on 2026-12-17 (PR #27). Old Silver Process, Melting and Shop Metal Stock (ERP-DEV-087) were released to the integration branch on 2026-12-17. Reporting and Expenses Phase 1 was released on 2026-12-19; Reporting Phase 2 (ERP-DEV-089–091) on 2026-12-21 (PR #32). Tag Printing (PR #33, 2026-12-21) is in the code but not released to the shop. Product Orders (ERP-DEV-093), payment receipts and dealer vouchers were released on 2026-12-22 (PR #36; master PR #37). Coupon Code (ERP-DEV-094) was merged into the integration branch (PR #35, `a7b0121`) and the integration branch into `master` (PR #41, `7ccbdc1`). Coupon Code and ERP-DEV-095 (screen enhancements, Non-Tag Entry Purchase Value, Repair orders, Tray Number, migration `c4e7a1d9b2f6`) were released to production on 2026-12-22 (PR #44; master PR #45); New and Repair orders share one advance process; GST on an advance is charged only on the final bill (ERP-DEV-096, decided 2026-12-25). WhatsApp invoice sending (ERP-DEV-097) and Savings Scheme ([SAVINGS_SCHEME](docs/SAVINGS_SCHEME.md)) were released on 2026-12-24 (release PR #53, `master` `95316f5`); WhatsApp sending stays off until configured and authorised. Business analytics Phase 1 (Business Trends tab, [ANALYTICS_MODULE](docs/ANALYTICS_MODULE.md), ERP-DEV-098) was merged into `master` on 2026-12-27 (PR #85, `d038480`), and Phase 2 (purchases, stock, customers, silver rate) the same day (PR #88, `1bb2bb2`); Phase 3 (profit, PR #91) and Phase 4 (Forecast & Suggestions, PR #94) on 2026-12-28 and the source alignment (dashboard figures read from report outputs, PR #97) on 2026-12-29; all of it is in the integration branch since 2026-12-29; not yet released to the shop. Instances and branches ([INSTANCES_AND_BRANCHES](docs/INSTANCES_AND_BRANCHES.md), ERP-DEV-099) were merged into the integration branch on 2026-12-29 (PR #95, `f67688a`); not released. A new ERP starts without product master data. Every paged table sorts on the server (ARCHITECTURE §6). Not built yet: the other "Coming soon" screens. Current status: [docs/PROJECT_STATUS.md](docs/PROJECT_STATUS.md);
 overview: [docs/PROJECT_OVERVIEW.md](docs/PROJECT_OVERVIEW.md).
 
 ## 3. Stack and layout
@@ -45,12 +45,19 @@ backend/app/core/        config, database, security (JWT), exceptions (error env
 backend/app/common/      money rounding, row locking, list-query engine, reference validation, UTC type
 backend/app/auth|rbac|audit/   login/refresh/me, roles+permissions, audit log
 backend/app/modules/<m>/ models.py · schemas.py · service.py · router.py  (purchases also: pricing.py, lifecycle.py)
-backend/alembic/versions/      migrations (single head b8e4d1f6a3c7, Savings Scheme, integration branch since PR #50: after
+backend/alembic/versions/      migrations (integration branch: e2b7f4c9a1d6, login safety, PR #95, after
+                               a3c9e5d1b7f4, transfers and cash, after
+                               d7f3b1a9c5e8, branches, after
+                               c1a7e4f9b2d6, instance and numbers, after f5b8d2a6c3e1, one HSN list, PR #86, after
+                               e4a7c1d9f2b8, GST final enhancements, PR #80, after c8d2f5a1e7b4, GST Phase 2, PRs #72-#74 and #79, after a9e4c2f7d5b1,
+                               d3f8b1c6a4e2, b7d2f4a9c6e1 and f1a6d3c8e5b7, GST Phase 1B, PRs #69-#71, after d6e3b9f2a5c1,
+                               e9b5c2d7f4a6 and c7f2a9e4d1b8, GST Phase 1A, PR #68; none released;
+                               master: b8e4d1f6a3c7, Savings Scheme, PR #50: after
                                e5a2c8f1d7b3, WhatsApp, 2026-12-22, head of the integration
                                branch since PR #48, `4b251dd`; after c4e7a1d9b2f6, Repair orders and Tray Number, the head
                                of master, which follows the merge b3f9d1e7c5a2 joining
                                Product Orders a8d3f6c1e9b5 and Coupon Code d4b8f1c6a3e9; the owner's
-                               database: b8e4d1f6a3c7, migrated 2026-12-24)
+                               database: e2b7f4c9a1d6, migrated 2026-12-29)
 frontend/src/core/       API client (JWT refresh), auth context, money helpers
 frontend/src/features/<m>/     pages + api.ts (TanStack Query hooks) + pure rule modules (unit-tested)
 ```
@@ -84,11 +91,11 @@ Workflow details: [docs/DEVELOPMENT_WORKFLOW.md](docs/DEVELOPMENT_WORKFLOW.md).
   Debit (−) = the other party owes.
 - **Nothing business-related is deleted**: soft delete; posted purchases are amended or cancelled; purchase lines keep their
   ids; Tag Numbers, Purchase ID, purchase line and Dealer of a piece never change.
-- **Integrity controls stay**: row locks (`lock_row`, order purchase → sale bill → product order → chit → disbursement → branch → dealer), `Idempotency-Key` on
+- **Integrity controls stay**: row locks (`lock_row`, order purchase → sale bill → product order → chit → disbursement → branch → dealer → GST month → credit record → number series), `Idempotency-Key` on
   tagging, sales and settlements, atomic rollback, audit (`record_audit`, `purchase_change_logs`).
 - **Cost and markup** are sent only to holders of `sale:view_cost`, never printed on an invoice.
 - **Backend is authoritative.** Frontend rule modules mirror it; a rule change is made in both, with tests in both.
-- Statutory GST items (ERP-DEV-050, ERP-DEV-080) wait for the accountant: do not implement GST treatments.
+- GST (ERP-DEV-080): build only the phase the owner has authorised ([docs/GST_MODULE.md](docs/GST_MODULE.md) §2); no other GST treatment.
 
 ## 6. Never do without explicit owner approval
 
@@ -138,8 +145,12 @@ Workflow details: [docs/DEVELOPMENT_WORKFLOW.md](docs/DEVELOPMENT_WORKFLOW.md).
 | Expenses, reports, Profit & Loss | [REPORTING_AND_EXPENSES](docs/REPORTING_AND_EXPENSES.md) |
 | Product Orders (advances, order tagging, delivery) | [PRODUCT_ORDERS](docs/PRODUCT_ORDERS.md), SALES_MODULE |
 | Savings Scheme (chits, closure, Chit on bills / orders, scheme reports) | [SAVINGS_SCHEME](docs/SAVINGS_SCHEME.md), SALES_MODULE §7.3 |
+| GST (phases, decisions, Zinger dependencies) | [GST_MODULE](docs/GST_MODULE.md) |
 | Tag Printing | [tag-printing/CURRENT_STATUS](docs/tag-printing/CURRENT_STATUS.md) |
 | Coupon Code | [COUPON_MODULE](docs/COUPON_MODULE.md) |
+| Instances, branches, numbering, transfers between branches | [INSTANCES_AND_BRANCHES](docs/INSTANCES_AND_BRANCHES.md) |
+| Login, second step, sessions, start checks of a server | [LOGIN_SAFETY](docs/LOGIN_SAFETY.md) |
+| Server, backup, recovery, updates, load test | [SERVER](docs/SERVER.md) |
 | WhatsApp invoice sending | [WHATSAPP_MODULE](docs/WHATSAPP_MODULE.md), [WHATSAPP_SETUP](docs/WHATSAPP_SETUP.md) |
 | Business analytics dashboard (Trends, Forecast & Suggestions) | [ANALYTICS_MODULE](docs/ANALYTICS_MODULE.md), [REPORTING_AND_EXPENSES](docs/REPORTING_AND_EXPENSES.md) §3 |
 | Rates, purity | BUSINESS_RULES §10 |
@@ -147,6 +158,7 @@ Workflow details: [docs/DEVELOPMENT_WORKFLOW.md](docs/DEVELOPMENT_WORKFLOW.md).
 | Migration or schema | [DATABASE_AND_MIGRATIONS](docs/DATABASE_AND_MIGRATIONS.md) |
 | Tests, QA, scratch databases | [TESTING_AND_QA](docs/TESTING_AND_QA.md) |
 | Git, PRs, CI, runtime isolation | [DEVELOPMENT_WORKFLOW](docs/DEVELOPMENT_WORKFLOW.md) |
+| Release, backup, updating the shop application | DEVELOPMENT_WORKFLOW §10 (each step needs its own approval) |
 | Fresh setup | [LOCAL_DEVELOPMENT_SETUP](docs/LOCAL_DEVELOPMENT_SETUP.md) |
 | Why a rule is what it is, superseded rules | [DECISION_LOG](docs/DECISION_LOG.md) (search it; do not read it whole) |
 | Minor UI change (no rule) | the screen's code and its `frontend/tests`; no business documents |
@@ -201,8 +213,11 @@ Test by risk, and never run the same suite twice on the same code.
   affected modules.
 - **Migration added, or its `down_revision` changed**: run the migration tests (`tests/test_*migration*.py`) and
   `alembic heads` (exactly one head). Also run upgrade → downgrade → upgrade on a scratch copy of the database.
-- **Full regression** (whole backend suite, `npm test`, `npm run build`) runs at the combined integration checkpoint,
-  before a pull request is opened or merged, and after a merge that resolved conflicts in code.
+- **Full regression** (whole backend suite, `npm test`, `npm run build`) runs before a code pull request is merged, after a
+  merge that resolved conflicts in code, and for every release. **CI runs it** ("CI gate" must be green). From the day
+  branch protection is on (owner 2026-12-25; PROJECT_STATUS §1 says whether it is), do not repeat it locally except for
+  financial calculations, migrations, security or permissions, locks and transactions, changes across several modules,
+  or when CI is not available. Until then, run it locally before a PR is opened, as before.
 - **Documentation-only changes** need no application tests.
 - **Servers.** Do not restart or rebuild the API or frontend between checks unless the code they serve changed.
 - **CI** (GitHub Actions, [DEVELOPMENT_WORKFLOW.md §8](docs/DEVELOPMENT_WORKFLOW.md)) is the release-level regression:

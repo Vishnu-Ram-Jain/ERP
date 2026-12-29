@@ -22,6 +22,7 @@ from app.core.exceptions import ConflictError
 from app.modules.analytics import coverage as cov
 from app.modules.analytics import series, sources
 from app.modules.analytics.sources import NOT_RECONCILED
+from app.modules.branches import service as branches
 from app.modules.analytics.schemas import (
     CategoryDemand, CoverRow, DayEstimate, Forecast, MonthEstimate, NextDays, NextMonths, NextWeeks, Quality, Range,
     SeasonFactor, StockOutlook, Waiting, WeekEstimate, WeekPoint,
@@ -422,7 +423,7 @@ def _wait(key, title, needs, has, date, state="waiting") -> Waiting:
 async def get_forecast(session: AsyncSession, codes: set[str], refresh: bool = False) -> Forecast:
     today = business_today()
     can_stock = "*" in codes or "inventory:read" in codes
-    key = (can_stock, today)
+    key = (can_stock, await branches.seen(session), today)     # never another branch's figures
     hit = _cache.get(key)
     if hit and not refresh and hit[0] > time.monotonic():
         return hit[1]

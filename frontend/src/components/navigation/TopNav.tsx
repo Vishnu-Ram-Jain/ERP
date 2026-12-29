@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { Link, useLocation } from "react-router-dom";
-import { Dropdown } from "antd";
+import { Badge, Dropdown } from "antd";
 import { DownOutlined } from "@ant-design/icons";
-import type { ActiveNav, NavModule } from "./navConfig";
+import type { ActiveNav, NavCounts, NavModule } from "./navConfig";
 
 interface Props {
   modules: NavModule[];
   active: ActiveNav;
+  counts?: NavCounts;
 }
 
 const panelId = (key: string) => `silvix-nav-panel-${key}`;
@@ -26,7 +27,7 @@ function focusablesIn(key: string): HTMLAnchorElement[] {
  * first item; ArrowUp/ArrowDown move between items; Tab past the last item moves on to
  * the next module; Escape closes and returns focus to the module.
  */
-export function TopNav({ modules, active }: Props) {
+export function TopNav({ modules, active, counts }: Props) {
   const [openKey, setOpenKey] = useState<string | null>(null);
   const triggers = useRef<Record<string, HTMLElement | null>>({});
   const location = useLocation();
@@ -125,30 +126,33 @@ export function TopNav({ modules, active }: Props) {
               aria-label={m.label}
               onKeyDown={(e) => onPanelKeyDown(e, m.key, index)}
             >
-              {(m.groups ?? []).map((g, gi) => (
-                <section key={g.title ?? gi} className="silvix-mega-group">
-                  {g.title && <div className="silvix-mega-title">{g.title}</div>}
-                  <ul className={g.twoColumns ? "is-two-col" : undefined}>
-                    {g.items.map((it) => {
-                      const here = active.path === it.path;
-                      return (
-                        <li key={it.path}>
-                          <Link
-                            role="menuitem"
-                            to={it.path}
-                            className={here ? "is-active" : undefined}
-                            aria-current={here ? "page" : undefined}
-                            onClick={() => setOpenKey(null)}
-                          >
-                            <span>{it.label}</span>
-                            {it.soon && <span className="silvix-soon">Soon</span>}
-                          </Link>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                </section>
-              ))}
+              <div className="silvix-mega-groups">
+                {(m.groups ?? []).map((g, gi) => (
+                  <section key={g.title ?? gi} className="silvix-mega-group">
+                    {g.title && <div className="silvix-mega-title">{g.title}</div>}
+                    <ul className={g.twoColumns ? "is-two-col" : undefined}>
+                      {g.items.map((it) => {
+                        const here = active.path === it.path;
+                        return (
+                          <li key={it.path}>
+                            <Link
+                              role="menuitem"
+                              to={it.path}
+                              className={here ? "is-active" : undefined}
+                              aria-current={here ? "page" : undefined}
+                              onClick={() => setOpenKey(null)}
+                            >
+                              <span>{it.label}</span>
+                              {it.count && Boolean(counts?.[it.count]) && <Badge count={counts![it.count]} size="small" title="To receive" />}
+                              {it.soon && <span className="silvix-soon">Soon</span>}
+                            </Link>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </section>
+                ))}
+              </div>
             </div>
           );
 

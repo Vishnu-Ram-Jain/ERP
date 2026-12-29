@@ -76,8 +76,10 @@ be rebuilt for a past date, open items and stock status cannot).
     earlier as our own product (ERP-DEV-077: its cost is still from its first purchase). Other bills are listed with
     their affected items and reasons, **left out of the profit and never costed at 0**, with an incomplete-profit
     warning.
-  - Gross profit = Σ (taxable value − Purchase Value) of complete-cost bills; margin = gross profit / their net sales.
-  - Net profit = gross profit − active expenses dated in the period (by category).
+  - Gross profit = Σ (taxable value − Purchase Value − GST in cost) of complete-cost bills; margin = gross profit / their net sales.
+  - Net profit = gross profit − GST not recoverable − GST interest and late fee (of returns filed in the period) − active expenses dated in the period (by category) − gifts given − scheme
+    costs. Expenses are without the GST that can still be claimed (GST Phase 2, [GST_MODULE.md §7.4](GST_MODULE.md)); a list shows
+    every amount of GST in the figures.
   - Exchange (old silver and own products) reduces what the customer pays, not the sales; the silver is stock under
     the approved stock rules. Own-product take-backs in the period are disclosed (count and value), not income or loss.
   - Out of scope (stated on the page): a money value for melting loss, stock valuation adjustments, opening / closing
@@ -116,7 +118,7 @@ filters) and Print. Totals always cover every matching row, not the page. Charts
 - **Day Book**: money by the date it moved. In: sale payments, customer collections, exchange payouts returned
   (`paid_back`), Dealer Transaction **Receive** money. Out: customer refunds, exchange excess paid out, Dealer
   Transaction **Pay** money (current version of active transactions), Cash and Carry purchase payments (posted, by
-  transaction date), expense payments (current version of active expenses). Customer Balance, exchange, metal and
+  transaction date), expense payments (current version of active expenses), GST paid to the government (`gst:read`). Customer Balance, exchange, metal and
   credit purchases are not money and are not listed. Filters: source, mode, in / out, search. Totals by mode and by
   source; with mode Cash the net is the **net cash movement** (no opening cash: no cash balance is recorded).
 - **Customer Outstanding**: receivable = Σ amount due of active customer bills; credit = net ledger balance +
@@ -153,6 +155,17 @@ Performance, Scheme Liability (as of a date). Profit & Loss: scheme benefits, We
 each shown apart and taken from the net profit and the monthly trend; collections are never revenue. Detail:
 [SAVINGS_SCHEME.md §7](SAVINGS_SCHEME.md).
 
+**Gifts given** (GST Phase 1B, owner 2026-12-26, D3): silver pieces from stock given away, at Purchase Value, on the day given, as
+their own line below the expenses and in the monthly trend. A piece without a Purchase Value makes the profit incomplete, with a
+warning. Bought gift articles are expenses already and are not counted again.
+
+**Stock lost in transfer** (ERP-DEV-099, owner 2026-12-28): goods written off on the way between two branches, at their cost and on
+the day of the write-off, as their own line after Gifts given; a loss taken back is a minus on its own day. Pure silver has no rupee
+value in the ERP and is lost in grams only. GST of lost goods that cannot be claimed is part of the line. The line is shown only
+when there is such a loss.
+
+**By branch:** which branch each figure belongs to, and the report *For other branches*, are in [INSTANCES_AND_BRANCHES](INSTANCES_AND_BRANCHES.md) §8.
+
 ## 6. Limitations and open points
 
 - **Repair bills** (ERP-DEV-095): the Amount Charged excluding GST is revenue with no cost of goods; the Sales report bill
@@ -161,9 +174,9 @@ each shown apart and taken from the net profit and the monthly trend; collection
   the bill adds no receipt).
 - **Expense Remarks** (spec §4) is not a separate field: it needs a migration (owner approval). Description is used.
 - P&L treats a Purchase Value of 0 as unknown (the approved rule), so a genuinely free item cannot be told apart.
-- Day Book has no opening / closing cash (no cash-in-hand balance exists); Day Book money includes exchange payouts and
+- Day Book has no opening / closing cash: the balance of a drawer is the Cash Book ([INSTANCES_AND_BRANCHES](INSTANCES_AND_BRANCHES.md) §6); Day Book money includes exchange payouts and
   payouts returned, which the dashboard's Payments by mode leaves out.
-- Outstanding and stock are current-position reports; GST reports remain excluded (ERP-DEV-080).
+- Outstanding and stock are current-position reports; GST reports are Phase 1B of the GST module (ERP-DEV-080, [GST_MODULE.md](GST_MODULE.md)).
 - **Owner's review 2026-12-20 (ERP-DEV-091)**, no schema change:
   - **Printed reports**: every Print and PDF carries the shop header (name, address, GSTIN of Bill Print
     Configuration, `GET /reports/shop-header`, any signed-in user; `has_logo` and `GET /reports/shop-header/logo` give the invoice logo, image only, to receipts and vouchers), the title, the period or filters and the print

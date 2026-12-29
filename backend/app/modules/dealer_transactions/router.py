@@ -2,15 +2,12 @@
 import datetime as dt
 
 from fastapi import APIRouter, Depends, Header, Query, Response
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.deps import require_permission
 from app.common.list_query import MAX_PAGE_SIZE, ListParams
-from app.core.config import settings
 from app.core.database import get_session
-from app.core.exceptions import ValidationError
-from app.modules.branches.models import Branch
+from app.modules.branches import service as branches
 from app.modules.dealer_transactions import service
 from app.modules.dealer_transactions.schemas import (
     DealerOutstanding,
@@ -18,8 +15,11 @@ from app.modules.dealer_transactions.schemas import (
     DealerTxnCancel,
     DealerTxnCreate,
     DealerTxnDetail,
+    GstPreview,
     PagedDealerTxns,
+    SupplierInvoice,
 )
+from app.modules.gst import document_views
 from app.rbac.models import User
 
 router = APIRouter(prefix="/dealer-transactions", tags=["dealer-transactions"])
@@ -30,16 +30,6 @@ CAN_UPDATE = require_permission("dealer_transaction:update")
 CAN_CANCEL = require_permission("dealer_transaction:cancel")
 # The Add / Edit form reads the outstanding rows: allowed to whoever may view, add or edit.
 CAN_SETTLE = require_permission("dealer_transaction:read", "dealer_transaction:create", "dealer_transaction:update")
-
-
-async def _branch_id(session: AsyncSession) -> int:
-    bid = (await session.execute(select(Branch.id).where(Branch.code == settings.default_branch_code))
-           ).scalar_one_or_none()
-    if bid is None:
-        bid = (await session.execute(select(Branch.id).limit(1))).scalar_one_or_none()
-    if bid is None:
-        raise ValidationError("No branch configured")
-    return bid
 
 
 @router.get("/outstanding", response_model=DealerOutstanding)
@@ -68,7 +58,7 @@ async def list_transactions(
     dealer_id: int | None = Query(None, ge=1),
     dealer_name: str | None = None,
     contact_number: str | None = None,
-    direction: str | None = Query(None, pattern="^(pay|receive)$"),
+    direction: str | None = Query(None, pattern="^(pay|receive|adjust)$"),
     status: str | None = Query(None, pattern="^(active|cancelled)$"),
     session: AsyncSession = Depends(get_session),
     _: User = Depends(CAN_READ),
@@ -87,6 +77,12 @@ async def get_transaction(txn_id: int, session: AsyncSession = Depends(get_sessi
     return await service.detail(session, txn_id)
 
 
+@router.get("/{txn_id}/documents", response_model=list[document_views.DocumentRow])
+async def documents(txn_id: int, session: AsyncSession = Depends(get_session), _: User = Depends(CAN_READ)):
+    """The Metal Invoices, credit and debit notes of a silver entry."""
+    return await document_views.of_source(session, dealer_transaction_id=txn_id)
+
+
 @router.post("", response_model=DealerTxnDetail, status_code=201)
 async def create_transaction(
     body: DealerTxnCreate,
@@ -97,11 +93,30 @@ async def create_transaction(
 ):
     """Save a settlement. ``Idempotency-Key`` (required): one key per new transaction; a
     retry with the same key returns the saved transaction (header Idempotent-Replayed)."""
-    txn_id, replayed = await service.create(session, body, user.id, await _branch_id(session),
+    txn_id, replayed = await service.create(session, body, user.id, await branches.current_id(session),
                                             idempotency_key=idempotency_key)
     if replayed:
         response.headers["Idempotent-Replayed"] = "true"
     return await service.detail(session, txn_id)
+
+
+@router.post("/gst-preview", response_model=GstPreview)
+async def preview_new_gst(body: DealerTxnCreate, session: AsyncSession = Depends(get_session), _: User = Depends(CAN_CREATE)):
+    """The GST and the tax documents this new entry would make (GST Phase 1B). Nothing is saved."""
+    return await service.gst_preview(session, body, direction=body.direction)
+
+
+@router.post("/{txn_id}/gst-preview", response_model=GstPreview)
+async def preview_amended_gst(txn_id: int, body: DealerTxnAmend, session: AsyncSession = Depends(get_session),
+                              _: User = Depends(CAN_UPDATE)):
+    return await service.gst_preview(session, body, txn_id=txn_id)
+
+
+@router.post("/{txn_id}/supplier-invoice", response_model=DealerTxnDetail)
+async def add_supplier_invoice(txn_id: int, body: SupplierInvoice, session: AsyncSession = Depends(get_session),
+                               user: User = Depends(CAN_UPDATE)):
+    """The dealer's invoice number and date, when it arrives after the silver."""
+    return await service.detail(session, await service.supplier_invoice(session, txn_id, body, user.id))
 
 
 @router.put("/{txn_id}", response_model=DealerTxnDetail)

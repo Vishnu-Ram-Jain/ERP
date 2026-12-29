@@ -46,6 +46,8 @@ export interface ExcelExport<T> {
   module: string;
   /** Every row matching the current filters and sort ("Download All"). */
   fetchAll: (onProgress: (loaded: number, total: number) => void) => Promise<T[]>;
+  /** Lines above the column titles of the Excel file. */
+  heading?: string[];
 }
 
 /** The collapsible filter panel of a paged list (ERP-DEV-012). */
@@ -87,6 +89,8 @@ interface Props<T> {
   /** Paged mode (the four list screens): page sizes offered; the first is the default. */
   pageSizes?: readonly number[];
   excel?: ExcelExport<T>;
+  /** The user may read this list but not download or print it. */
+  noExport?: boolean;
   filterPanel?: FilterPanel;
   /** Controlled column visibility (remembered by the screen). */
   hiddenColumns?: string[];
@@ -144,6 +148,7 @@ export function DataTable<T extends object>({
   printSubtitle,
   pageSizes,
   excel,
+  noExport = false,
   filterPanel,
   hiddenColumns,
   onHiddenColumnsChange,
@@ -283,7 +288,7 @@ export function DataTable<T extends object>({
           kind: c.excel?.kind ?? (c.key === "sno" ? "int" as const : "text" as const),
           value: (row: T, i: number) => (c.excel?.value ? c.excel.value(row) : cellText(c, row, start + i)),
         }));
-        const bytes = mod.workbookBytes(excel.module, cols, list);
+        const bytes = mod.workbookBytes(excel.module, cols, list, excel.heading);
         mod.saveFile(bytes, mod.exportFileName(excel.module, type));
         message.success({ key, content: `Downloaded ${list.length.toLocaleString("en-IN")} record${list.length === 1 ? "" : "s"} to Excel.` });
       } catch (e) {
@@ -296,7 +301,7 @@ export function DataTable<T extends object>({
     }
   }
 
-  const excelButtons = excel && (
+  const excelButtons = excel && !noExport && (
     <Space wrap size={8}>
       <Tooltip title="The rows on this page, with the columns shown">
         <Button icon={<FileExcelOutlined />} loading={exporting === "Page"} disabled={exporting !== null || loading}
@@ -430,7 +435,7 @@ export function DataTable<T extends object>({
 
   /** Paged mode: the filter area. Its top row (always shown) holds the Excel downloads;
    *  the fields and the Search / Reset buttons fold away. */
-  const filterArea = paged && (filterPanel || excel) && (
+  const filterArea = paged && (filterPanel || excelButtons) && (
     <div style={{ border: "1px solid #E7EBE8", borderRadius: 10, background: "#FAFCFB", marginBottom: 14 }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8, padding: "8px 12px" }}>
         <Space wrap size={8}>
@@ -476,7 +481,7 @@ export function DataTable<T extends object>({
         }}
       >
         <Space wrap>
-          {!excel && (
+          {!excel && !noExport && (
             <Dropdown
               trigger={["click"]}
               placement="bottomLeft"

@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.common.money import Money
 from app.modules.inventory.schemas import TagItemInput, TaggedItemOut
+from app.modules.itc.bill_schemas import GstBillIn, GstBillOut
 from app.modules.sales.schemas import InvoiceSeller, ModeAmount, PaymentIn
 
 MAX_ITEMS = 50
@@ -109,6 +110,8 @@ class OrderTagRequest(_In):
     paid_to: str = Field(default="", max_length=200)
     dealer_id: int | None = Field(default=None, ge=1)
     payments: list[PaymentIn] = Field(min_length=1, max_length=10)
+    # GST Phase 2: with a GST bill the payments also cover its GST and round-off.
+    gst_bill: GstBillIn | None = None
 
 
 class OrderTagResult(BaseModel):
@@ -153,6 +156,7 @@ class OrderPieceOut(BaseModel):
     ended_at: dt.datetime | None = None
     end_reason: str = ""
     purchase_value: Decimal | None = None
+    branch_name: str = ""       # where the piece is; with several branches
 
 
 class OrderItemOut(BaseModel):
@@ -190,6 +194,7 @@ class OrderPaymentOut(BaseModel):
     # is a transfer still on the order.
     disbursement_entry_id: int | None = None
     returnable: bool = False
+    branch_name: str = ""       # where the money was taken or given; with several branches
 
 
 class OrderEventOut(BaseModel):
@@ -200,6 +205,7 @@ class OrderEventOut(BaseModel):
     details: dict | None
     actor_name: str
     created_at: dt.datetime
+    branch_name: str = ""
 
 
 class AcquisitionOut(BaseModel):
@@ -215,10 +221,11 @@ class AcquisitionOut(BaseModel):
     payments: list[ModeAmount] = []             # sale:view_cost only
     can_cancel: bool = False
     cancel_blocker: str = ""
+    gst_bill: GstBillOut | None = None          # sale:view_cost only
 
 
 class OrderBillOut(BaseModel):
-    id: int
+    id: int | None              # None: a bill of a branch that is not the person's
     bill_no: str
     bill_date: dt.date
     status: str
@@ -249,6 +256,8 @@ class OrderRow(BaseModel):
     bill_no: str = ""
     bill_status: str = ""
     bill_total: Decimal | None = None    # the delivery bill's final total
+    branch_id: int              # the branch that booked it; its pieces, details and photo are changed there
+    branch_name: str = ""       # with several branches
     created_at: dt.datetime
 
 
@@ -265,6 +274,8 @@ class OrderDetail(OrderRow):
     advance_credited: Decimal
     advance_applied: Decimal
     advance_by_mode: list[ModeAmount] = []      # money still held, by the modes it was paid in (never "Chit")
+    item_at: str = ""                           # Repair: where the customer's item is; with several branches
+    delivered_at: str = ""                      # the branch that delivered it; with several branches
     scheme_held: Decimal = Decimal("0")         # savings scheme transfers in the advance held (not money)
     items: list[OrderItemOut]
     payments: list[OrderPaymentOut]
@@ -372,6 +383,7 @@ class DeliveryLine(BaseModel):
     sale_price: Decimal | None
     estimate: Decimal                   # the item's estimate shared per piece (reference only)
     purchase_value: Decimal | None = None
+    gst_cost: Decimal | None = None
 
 
 class DeliveryContext(BaseModel):

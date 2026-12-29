@@ -76,7 +76,7 @@ flowchart LR
 | Dealer → Dealer Transaction | `/api/dealer-transactions` | `dealer_transaction:*` | `DealerTransactionListPage`, `DealerTransactionFormPage` | Implemented (ERP-DEV-034); Receive settles Purchase Return notes |
 | Dealer → Purchase Return | `/api/purchase-returns` | `purchase_return:*` | `PurchaseReturnListPage`, `PurchaseReturnFormPage`, `PurchaseReturnViewPage`, `PurchaseReturnPrintPage` | Implemented, in `master` (ERP-DEV-085, PR #27) |
 | Dealer → Purchase Invoice / Dealer Approved List | — | — | `ComingSoonPage` | Future scope |
-| Products → Meta Data | Product Type, Product Rate, Metal Standards, Purity, Category, Subcategory, Section, HSN, Specifications | `modules/product_*`, `hsn_codes`, `metal_standards`, `taxes` | `features/products` | Implemented |
+| Products → Master Data | Product Type, Product Rate, Metal Standards, Purity, Category, Subcategory, Section, HSN, Specifications | `modules/product_*`, `hsn_codes`, `metal_standards`, `taxes` | `features/products` | Implemented |
 | Products → Add / Inventory / Find the Asset / Non-Tag Entry | Receipt tagging, inventory editing and voiding | `modules/inventory` | `features/inventory` | Implemented |
 | Products → Product Import, Non Sale, Repair Details; Settings → Stock → Section Transfer | — | — | `ComingSoonPage` | Future scope (Section Transfer: pending implementation). Non Sale Section Transfer removed (owner 2026-12-22) |
 | Sales → Product Orders | Customer orders, advances, order tagging, delivery | `modules/orders` | `features/orders` | Implemented, in `master` (ERP-DEV-093, PR #36 / #37; [PRODUCT_ORDERS.md](PRODUCT_ORDERS.md)) |

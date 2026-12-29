@@ -1,8 +1,10 @@
 /** The dialogs of the coupon lots: generate, print, edit terms, cancel, history. */
 import { type ReactNode, useRef, useState } from "react";
-import { Alert, App, Col, Drawer, Input, InputNumber, Modal, Row, Spin, Timeline, Typography } from "antd";
+import { Alert, App, Col, Drawer, Input, InputNumber, Modal, Radio, Row, Spin, Timeline, Typography } from "antd";
 import dayjs from "dayjs";
 import { errorMessage } from "@/core/api";
+import { chosenBranch, startBranch } from "@/core/branch";
+import { useMyBranches } from "@/components/BranchSelect";
 import { DateFilter } from "@/components/FilterFields";
 import { newIdempotencyKey } from "@/features/inventory/api";
 import { fmtMoney } from "@/features/sales/SalesListPage";
@@ -66,6 +68,9 @@ export function GenerateDialog({ onClose, onDone }: { onClose: () => void; onDon
   const [form, setForm] = useState<TermsForm>({ amount: null, min_bill: null, valid_from: today(), valid_until: "", description: "" });
   const [quantity, setQuantity] = useState<number | null>(null);
   const [note, setNote] = useState("");
+  const [everywhere, setEverywhere] = useState(true);
+  const branches = useMyBranches().data ?? [];
+  const here = startBranch(branches, chosenBranch());
   const [tried, setTried] = useState(false);
   // One key per set of values: a repeated click or a lost answer returns the same lot, a changed form is a new one.
   const sent = useRef({ text: "", key: "" });
@@ -75,7 +80,7 @@ export function GenerateDialog({ onClose, onDone }: { onClose: () => void; onDon
   async function submit() {
     setTried(true);
     if (quantityError || Object.keys(terms).length) return;
-    const body = { quantity: quantity!, note: note.trim(), ...termsBody(form) };
+    const body = { quantity: quantity!, note: note.trim(), all_branches: everywhere, ...termsBody(form) };
     const text = JSON.stringify(body);
     if (sent.current.text !== text) sent.current = { text, key: newIdempotencyKey() };
     try {
@@ -97,6 +102,12 @@ export function GenerateDialog({ onClose, onDone }: { onClose: () => void; onDon
         <Field label="Office note (not printed)" span={24}>
           <Input value={note} maxLength={500} onChange={(e) => setNote(e.target.value)} />
         </Field>
+        {branches.length > 1 && (
+          <Field label="Can be used" span={24}>
+            <Radio.Group value={everywhere} onChange={(e) => setEverywhere(e.target.value)}
+              options={[{ value: true, label: "At every branch" }, { value: false, label: `Only at ${here?.name}` }]} />
+          </Field>
+        )}
       </Row>
     </Modal>
   );

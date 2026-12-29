@@ -275,6 +275,14 @@ export const TAX_BASES = ["Whole Purchase", "Other Charges Only"] as const;
 export const TAX_TYPES = ["IGST", "CGST + SGST"] as const;
 /** Only Tax master rows of this purpose may be used as purchase tax. */
 export const TAX_PURPOSE = "Purchase";
+/** GST Phase 1B (backend gst/self_invoice.problems): while silver settlement counts as two sales, a purchase that settles
+ *  grams is taxed on its full value. ``two``: the setting on the purchase, or today's for one not posted yet. */
+export const basisIsWhole = (two: boolean | null | undefined, adjustType: string) => Boolean(two && SETTLEMENT[adjustType]?.[0]);
+export function gstBasisProblems(two: boolean | null | undefined, adjustType: string, basis: string): string[] {
+  return basisIsWhole(two, adjustType) && basis === "Other Charges Only"
+    ? ["Tax Basis must be Tax on Whole Purchase: silver settlement counts as two sales, so the dealer's invoice has GST on the full value."] : [];
+}
+
 /** The Tax master component (tax_type) each selected row must be, per Tax Type. */
 export const TAX_COMPONENTS: Readonly<Record<string, readonly [string, string | null]>> = {
   IGST: ["IGST", null],
@@ -407,6 +415,19 @@ export function settle(i: SettlementInput): Settlement {
   };
 }
 
+/** The dealer's invoice, GST included, whatever part of it the Txn Adjust Type settles in money (backend
+ *  pricing.invoice_total). */
+export const invoiceTotal = (s: Pick<Settlement, "grossValue" | "taxAmount" | "tcs" | "roundOff" | "tds">) =>
+  R(s.grossValue + s.taxAmount + s.tcs - s.roundOff - s.tds);
+
+/** Cash and Carry while silver settlement counts as two sales (backend purchases.silver, owner 2026-12-26): Net Payable is
+ *  the dealer's invoice less the shop's Metal Invoice, both with GST. Silver worth more leaves 0 to pay; the dealer owes
+ *  the rest. */
+export function netAfterSilver(invoice: number, metalInvoice: number): { net: number; dealerOwes: number } {
+  const rest = R(invoice - metalInvoice);
+  return { net: invoice < 0 ? rest : Math.max(rest, 0), dealerOwes: Math.max(R(-rest), 0) };
+}
+
 /** Line component totals named in posting messages. */
 export interface NonMetalTotals { mcAmt: number; pieceValue: number; misc: number; stone: number }
 
@@ -484,32 +505,72 @@ export function tdsProblems(s: Pick<Settlement, "tds" | "monetary" | "hasMonetar
   return [];
 }
 
+/** The HSN code of a line is the one of its category (backend lifecycle.follow_category_codes). A line of a posted purchase
+ *  keeps the code it was saved with until its category changes; Change code corrects it. */
+export function lineHsnCode(
+  line: { category_id: number | null; saved_hsn: string; saved_category_id: number | null }, posted: boolean,
+  categories: readonly { id: number; hsn_code?: string }[]): string {
+  if (posted && line.saved_hsn && line.saved_category_id === line.category_id) return line.saved_hsn;
+  return categories.find((c) => c.id === line.category_id)?.hsn_code ?? "";
+}
+
 /** A Tax master row as the purchase form sees it. */
-export interface TaxRow { id: number; label: string; tax_type: string; rate: string | number; purpose: string }
+export interface TaxRow {
+  id: number; label: string; tax_type: string; rate: string | number; purpose: string;
+  is_active?: boolean; valid_from?: string | null; valid_to?: string | null;
+}
+
+/** The row may be chosen for a supplier invoice of ``day`` (ISO): switched on, and applying on that date. */
+export const taxAppliesOn = (t: TaxRow, day: string) =>
+  t.is_active !== false && (!t.valid_from || t.valid_from <= day) && (!t.valid_to || t.valid_to >= day);
+
+/** The GST a posted purchase keeps for itself (GST Phase 1A). */
+export interface SavedTax {
+  tax_source: string; tax_type: string; tax_detail_id: number | null; tax_detail_sgst_id: number | null;
+  cgst_rate: string | null; sgst_rate: string | null; igst_rate: string | null;
+}
+
+/** The purchase's own rates by Tax Master row while its tax is not changed (an amendment calculates with them, not with
+ *  the Tax Master's rates of today); null when there are none or another tax is chosen. Mirror of the backend's
+ *  gst_snapshot.kept_rates. */
+export function keptTaxRates(p: SavedTax | null | undefined, tax: TaxSelection): Map<number, number> | null {
+  if (!p?.tax_source || p.cgst_rate == null || p.sgst_rate == null || p.igst_rate == null) return null;
+  const sgstId = tax.type === "CGST + SGST" ? tax.sgstId : null;
+  if (tax.type !== (p.tax_type ?? "") || tax.mainId !== p.tax_detail_id || sgstId !== p.tax_detail_sgst_id) return null;
+  const out = new Map<number, number>();
+  if (tax.mainId != null) out.set(tax.mainId, Number(tax.type === "CGST + SGST" ? p.cgst_rate : p.igst_rate));
+  if (sgstId != null) out.set(sgstId, Number(p.sgst_rate));
+  return out;
+}
 
 /** Rows that may be chosen for one component of the purchase tax: Purchase purpose, the
- *  right component (IGST / CGST / SGST) and, for SGST, the CGST row's rate. */
+ *  right component (IGST / CGST / SGST), for SGST the CGST row's rate, and applying on ``day``. */
 export function purchaseTaxOptions<T extends TaxRow>(taxes: readonly T[], component: string | null | undefined,
-                                                     sameRateAs?: TaxRow | null): T[] {
+                                                     sameRateAs?: TaxRow | null, day?: string): T[] {
   if (!component) return [];
-  return taxes.filter((t) => t.tax_type === component && t.purpose === TAX_PURPOSE
+  return taxes.filter((t) => t.tax_type === component && t.purpose === TAX_PURPOSE && (!day || taxAppliesOn(t, day))
     && (sameRateAs == null || Number(t.rate) === Number(sameRateAs.rate)));
 }
 
 /** The SGST row to pre-select for a CGST row: the only Purchase SGST at the same rate. */
-export function matchingSgst<T extends TaxRow>(taxes: readonly T[], cgst: TaxRow | null | undefined): T | null {
+export function matchingSgst<T extends TaxRow>(taxes: readonly T[], cgst: TaxRow | null | undefined, day?: string): T | null {
   if (!cgst) return null;
-  const same = purchaseTaxOptions(taxes, "SGST", cgst);
+  const same = purchaseTaxOptions(taxes, "SGST", cgst, day);
   return same.length === 1 ? same[0] : null;
 }
 
-/** The backend's tax-row rules (lifecycle.tax_selection_problems), for a loaded purchase. */
-export function taxRowProblems(type: string, main: TaxRow | null | undefined, sgst: TaxRow | null | undefined): string[] {
+/** The backend's tax-row rules (lifecycle.tax_selection_problems), for a loaded purchase. ``day`` is the supplier's
+ *  invoice date; ``kept``: the purchase keeps its own saved rates, so its rows may since be switched off or changed. */
+export function taxRowProblems(type: string, main: TaxRow | null | undefined, sgst: TaxRow | null | undefined,
+                               day?: string, kept = false): string[] {
   const out: string[] = [];
+  if (day && !kept) {
+    for (const row of [main, sgst]) if (row && !taxAppliesOn(row, day)) out.push(`'${row.label}' is switched off or does not apply on the supplier's invoice date: choose another tax.`);
+  }
   for (const [name, row] of [["Tax Details", main], ["Tax Details (SGST)", sgst]] as const) {
     if (row && row.purpose !== TAX_PURPOSE) out.push(`${name} must be a ${TAX_PURPOSE} tax ('${row.label}' is for ${row.purpose || "no purpose"}).`);
   }
-  if (type === "CGST + SGST" && main && sgst && Number(main.rate) !== Number(sgst.rate)) {
+  if (!kept && type === "CGST + SGST" && main && sgst && Number(main.rate) !== Number(sgst.rate)) {
     out.push(`CGST and SGST rates must be equal: '${main.label}' is ${Number(main.rate)}% and '${sgst.label}' is ${Number(sgst.rate)}%.`);
   }
   return out;

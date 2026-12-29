@@ -7,12 +7,12 @@ Signed: + Credit (the shop owes the dealer), - Debit (the dealer owes the shop).
 metal stay separate. The list computes it with one grouped query, and its totals cover
 every dealer matching the filters.
 """
-import uuid
 
 import pytest
 from sqlalchemy import event, text
 
 from app.core.database import engine
+from tests._unique import uniq
 from tests.test_dealer_ledger import _amend, _balance, _dealer
 from tests.test_purchase_transaction_type import (
     _create, _create_paid, _ctx, _h, _post, gm_line, payload,
@@ -90,7 +90,7 @@ async def test_list_totals_cover_every_filtered_dealer(client, admin_token):
     """Totals are aggregated over all dealers matching the filters, not only the page."""
     h = _h(admin_token)
     c = await _ctx(client, h)
-    tag = uuid.uuid4().hex[:6].upper()
+    tag = uniq(6).upper()
     ids = []
     for opening in ({"credit_value": "100"}, {"debit_value": "40", "credit_metal": "1.5"}, {}):
         ids.append(await _dealer(client, h, **opening))

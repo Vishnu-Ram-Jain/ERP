@@ -3,6 +3,7 @@ import { api } from "@/core/api";
 import { filterParams } from "@/core/listFilters";
 import type { ListQuery } from "@/core/listState";
 import { suggestionLabel, uniqueSuggestions, type Suggestion } from "@/core/typeAhead";
+import type { SavedBill } from "@/features/gst/creditApi";
 import type { TagResult } from "@/features/inventory/api";
 import { toOrderTagBody, type OrderStatus, type OrderType } from "./orderRules";
 
@@ -15,13 +16,15 @@ export interface OrderRow {
   summary: string; qty: number; tagged: number; estimate_total: string;
   advance_received: string; advance_held: string; balance: string; days_left: number | null;
   sale_id: number | null; bill_no: string; bill_status: string; bill_total: string | null; created_at: string;
+  /** The branch that booked it; its details and pieces are changed there. The name is empty while the shop has one branch. */
+  branch_id: number; branch_name: string;
 }
 
 export interface OrderPiece {
   product_id: number; tag_number: string; name: string; status: "reserved" | "consumed" | "released";
   source: "order" | "purchase" | "stock"; source_ref: string; stock_status: string; gross_wt: string; net_wt: string;
   sale_price: string | null; reserved_at: string; reserved_by_name: string; ended_at: string | null; end_reason: string;
-  purchase_value: string | null;
+  purchase_value: string | null; branch_name: string;
 }
 
 export interface OrderItem {
@@ -36,7 +39,7 @@ export interface OrderItem {
 export interface Acquisition {
   id: number; order_item_id: number; acquired_on: string; paid_to: string; pieces: number; tags: string[];
   status: "active" | "cancelled"; cancel_reason: string; total_cost: string | null; payments: ModeAmount[];
-  can_cancel: boolean; cancel_blocker: string;
+  can_cancel: boolean; cancel_blocker: string; gst_bill: SavedBill | null;
 }
 
 export interface OrderDetail extends OrderRow {
@@ -46,12 +49,14 @@ export interface OrderDetail extends OrderRow {
   items: OrderItem[];
   payments: { id: number; event_no: number; receipt_no: string; date: string; kind: string; mode: string; amount: string; reference: string;
     /** Savings Scheme (Batch C): a transfer from a disbursement (mode "Chit"); returnable while it is on the order. */
-    disbursement_entry_id?: number | null; returnable?: boolean }[];
+    disbursement_entry_id?: number | null; returnable?: boolean; branch_name: string }[];
+  /** Repair: where the item is. Delivered: where. Empty while the shop has one branch. */
+  item_at: string; delivered_at: string;
   /** Savings scheme transfers in the advance held (not money). */
   scheme_held?: string;
   acquisitions: Acquisition[];
-  events: { event_no: number; kind: string; date: string; reason: string; details: Record<string, unknown> | null; actor_name: string; created_at: string }[];
-  bill: { id: number; bill_no: string; bill_date: string; status: string; net_payable: string; amount_due: string } | null;
+  events: { event_no: number; kind: string; date: string; reason: string; details: Record<string, unknown> | null; actor_name: string; created_at: string; branch_name: string }[];
+  bill: { id: number | null; bill_no: string; bill_date: string; status: string; net_payable: string; amount_due: string } | null;
   cancel_reason: string; cancelled_at: string | null; created_by_name: string; cost_visible: boolean;
 }
 
@@ -82,6 +87,7 @@ export interface DeliveryLine {
   product_id: number; tag_number: string; item_name: string; order_item_id: number; item_label: string; qty: number;
   category_name: string; subcategory_name: string; hsn_code: string; transaction_type: string | null; purity_label: string;
   gross_wt: string; net_wt: string; sale_price: string | null; estimate: string; purchase_value: string | null;
+  gst_cost: string | null;
 }
 
 export interface DeliveryContext {
@@ -90,8 +96,8 @@ export interface DeliveryContext {
   advance_by_mode: ModeAmount[]; lines: DeliveryLine[]; cost_visible: boolean;
 }
 
-export interface OrderFilters { status: string; due: string; date_from: string; date_to: string; order_type: string }
-export const EMPTY_ORDER_FILTERS: OrderFilters = { status: "", due: "", date_from: "", date_to: "", order_type: "" };
+export interface OrderFilters { status: string; due: string; date_from: string; date_to: string; order_type: string; from_others: string }
+export const EMPTY_ORDER_FILTERS: OrderFilters = { status: "", due: "", date_from: "", date_to: "", order_type: "", from_others: "" };
 export type OrderQuery = ListQuery & { search: string; filters: OrderFilters };
 
 export async function fetchOrdersPage(q: OrderQuery): Promise<PagedOrders> {

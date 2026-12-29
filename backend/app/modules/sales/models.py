@@ -38,7 +38,7 @@ from sqlalchemy import false as sa_false
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.types import JSON
 
-from app.common.models import AuditMixin, PKMixin, SoftDeleteMixin, TimestampMixin
+from app.common.models import AuditMixin, OfBranchMixin, PKMixin, SoftDeleteMixin, TimestampMixin
 from app.common.types import UTCDateTime
 from app.core.database import Base
 
@@ -71,6 +71,14 @@ EV_COLLECTION = "collection"
 EV_DELIVERY = "delivery"
 EV_CANCEL = "cancel"
 EV_EDIT = "edit"             # bill edit (owner 2026-12-12): items removed, discount / due date / remark
+
+
+def is_revision(event) -> bool:
+    """Whether a bill event changed the invoice. A gift is kept in the bill's history as an "edit" event too, but it is
+    not on the invoice (GST Phase 1B)."""
+    return event.kind == EV_EDIT and not (event.details or {}).get("gift")
+
+
 # payment rows
 K_PAYMENT = "payment"
 K_REFUND = "refund"
@@ -90,6 +98,8 @@ OS_RESTOCKED = "restocked"
 # not in an active process is Awaiting Processing.
 OS_PROCESSING = "processing"
 OS_PROCESSED = "processed"
+OS_IN_TRANSIT = "in_transit"     # with a Stock Transfer, or written off as lost on it
+OS_LOST = "lost"
 # ERP-DEV-074: a sale line's share of a bill % / Final Amount discount (discount_type).
 DISC_BILL = "bill"
 # Savings Scheme (Batch C): the wastage / making charge a NO_ type scheme waives on a covered line (discount_type).
@@ -99,6 +109,7 @@ DISC_SCHEME = "scheme"
 class Sale(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, Base):
     __tablename__ = "sales"
     __table_args__ = (
+        Index("ix_sales_branch_id_bill_date", "branch_id", "bill_date"),
         CheckConstraint("party_type IN ('customer', 'dealer')", name="party_type_valid"),
         CheckConstraint(
             "(party_type = 'customer' AND customer_id IS NOT NULL AND dealer_id IS NULL) OR "
@@ -133,6 +144,8 @@ class Sale(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, Base):
     supply: Mapped[str] = mapped_column(String(10), nullable=False)
     # Seller snapshot (print settings at the time of the save): name, address, gstin.
     seller: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    # Name, address and phone of the branch when it has its own; empty = the ones of the print settings, as on old bills.
+    branch_print: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     # Header Silver Rate (99.9, Rs/g) used; NULL when no line or exchange row needed it.
     silver_rate: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
     # ERP-DEV-067: the employee who made the sale (chosen; "Billed By" is created_by) and
@@ -161,6 +174,7 @@ class Sale(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, Base):
     exchange_excess: Mapped[Decimal] = mapped_column(_MONEY, nullable=False, default=_ZERO)
     # Cost (internal; sale:view_cost only). NULL when any line's cost is unknown.
     purchase_value: Mapped[Decimal | None] = mapped_column(_MONEY, nullable=True)
+    gst_cost: Mapped[Decimal] = mapped_column(_MONEY, nullable=False, default=_ZERO, server_default="0")    # GST in cost, as saved
     markup: Mapped[Decimal | None] = mapped_column(_MONEY, nullable=True)
     # Payment position of this bill (kept per bill; the ledger is not needed to know it).
     amount_paid: Mapped[Decimal] = mapped_column(_MONEY, nullable=False, default=_ZERO)   # actual money
@@ -199,6 +213,15 @@ class Sale(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, Base):
     # balance) or "cash" (paid out now, in ``excess_payout_mode``); "" when there is none.
     excess_settlement: Mapped[str] = mapped_column(String(10), default="", server_default="")
     excess_payout_mode: Mapped[str] = mapped_column(String(30), default="", server_default="")
+    # GST Phase 1B: how the goods left and the place of supply worked out from it. NULL / "" on a bill saved before the
+    # GST register started: nothing is worked out for it later. ``supply_date``: a missed sale's real date.
+    buyer_state_code: Mapped[str | None] = mapped_column(String(2), nullable=True)
+    delivery_mode: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    delivery_address: Mapped[str] = mapped_column(Text, default="", server_default="", nullable=False)
+    delivery_state_code: Mapped[str | None] = mapped_column(String(2), nullable=True)
+    supply_rule: Mapped[str] = mapped_column(String(20), default="", server_default="", nullable=False)
+    supply_reason: Mapped[str] = mapped_column(Text, default="", server_default="", nullable=False)
+    supply_date: Mapped[dt.date | None] = mapped_column(Date, nullable=True)
 
     items: Mapped[list["SaleItem"]] = relationship(
         back_populates="sale", order_by="SaleItem.line_no", lazy="selectin")
@@ -262,6 +285,7 @@ class SaleItem(PKMixin, Base):
     order_price: Mapped[Decimal | None] = mapped_column(_MONEY, nullable=True)
     # Cost (internal)
     purchase_value: Mapped[Decimal | None] = mapped_column(_MONEY, nullable=True)
+    gst_cost: Mapped[Decimal] = mapped_column(_MONEY, nullable=False, default=_ZERO, server_default="0")    # GST in cost, as saved
     markup: Mapped[Decimal | None] = mapped_column(_MONEY, nullable=True)
     markup_pct: Mapped[Decimal | None] = mapped_column(Numeric(9, 2), nullable=True)
     # Delivery
@@ -275,9 +299,10 @@ class SaleItem(PKMixin, Base):
     sale: Mapped[Sale] = relationship(back_populates="items")
 
 
-class SaleEvent(PKMixin, Base):
+class SaleEvent(PKMixin, OfBranchMixin, Base):
     __tablename__ = "sale_events"
     __table_args__ = (
+        Index("ix_sale_events_branch_id_event_date", "branch_id", "event_date"),
         CheckConstraint("kind IN ('sale', 'collection', 'delivery', 'cancel', 'edit')", name="kind_valid"),
         UniqueConstraint("sale_id", "event_no", name="uq_sale_events_sale_event_no"),
     )
@@ -294,7 +319,7 @@ class SaleEvent(PKMixin, Base):
     created_at: Mapped[dt.datetime] = mapped_column(UTCDateTime(), server_default=func.now(), nullable=False)
 
 
-class SalePayment(PKMixin, Base):
+class SalePayment(PKMixin, OfBranchMixin, Base):
     __tablename__ = "sale_payments"
     __table_args__ = (
         CheckConstraint("kind IN ('payment', 'refund', 'payout', 'paid_back')", name="kind_valid"),
@@ -313,10 +338,12 @@ class SalePayment(PKMixin, Base):
     created_at: Mapped[dt.datetime] = mapped_column(UTCDateTime(), server_default=func.now(), nullable=False)
 
 
-class OldSilverItem(PKMixin, Base):
+class OldSilverItem(PKMixin, OfBranchMixin, Base):
     __tablename__ = "old_silver_items"
     __table_args__ = (
-        CheckConstraint("status IN ('received', 'cancelled', 'restocked', 'processing', 'processed')", name="status_valid"),
+        Index("ix_old_silver_items_branch_id_status", "branch_id", "status"),
+        CheckConstraint("status IN ('received', 'cancelled', 'restocked', 'processing', 'processed', 'in_transit', 'lost')",
+                        name="status_valid"),
         CheckConstraint("gross_wt > 0 AND less_wt >= 0 AND net_wt > 0 AND rate_per_g > 0 AND value >= 0",
                         name="amounts_valid"),
         CheckConstraint("purity_pct > 0 AND purity_pct <= 100", name="purity_range"),

@@ -67,6 +67,7 @@ from app.modules.metal_rates.models import Purity
 from app.modules.product_categories.models import ProductCategory
 from app.modules.product_labels.models import ProductLabel
 from app.modules.product_sections.models import ProductSection
+from app.modules.product_specifications import service as specifications
 from app.modules.product_subcategories.models import ProductSubcategory
 from app.modules.product_types.models import ProductType
 
@@ -232,9 +233,9 @@ async def _check_line_weight(session: AsyncSession, product: Product, old_gross:
     """GM-012 for an edit (called under the purchase lock): the line's other live pieces
     plus this piece's new weight may equal but never exceed the line's purchased Gross Wt.
     Only an increase is checked: a decrease is always allowed."""
-    from app.modules.inventory.tagging import TagWeightExceededError, tagged_totals
-    from app.modules.purchase_returns.queries import returned_untagged
+    from app.modules.inventory.tagging import TagWeightExceededError
     from app.modules.purchases.models import PurchaseItem
+    from app.modules.transfers import balances
 
     if new_gross <= old_gross:
         return
@@ -244,11 +245,11 @@ async def _check_line_weight(session: AsyncSession, product: Product, old_gross:
     line = await session.get(PurchaseItem, product.purchase_item_id)
     if line is None:
         return
-    _qty, tagged_g = (await tagged_totals(session, [line.id])).get(line.id, (0, _ZERO))
-    # Weight returned to the dealer untagged (Purchase Return) is used up as well.
-    _rqty, returned_g = (await returned_untagged(session, [line.id])).get(line.id, (0, _ZERO))
-    others = Decimal(tagged_g).quantize(_WT_Q) + returned_g - old_gross
+    # The weight that the branch where it was tagged still holds; what was returned or sent to a branch is used up.
+    use = (await balances.line_use(session, [line], branch_id=product.tagged_branch_id))[line.id]
+    whole = (await balances.line_use(session, [line]))[line.id]
     purchased = Decimal(line.gross_wt or 0).quantize(_WT_Q)
+    others = purchased - min(use.pending_g, whole.pending_g) - old_gross
     available = purchased - others
     if new_gross > available:
         shown = max(available, _ZERO)
@@ -311,7 +312,8 @@ async def edit_product(session: AsyncSession, product_id: int, body: ProductEdit
         raise NotFoundError("Product not found")
     if product.status != service.STATUS_IN_STOCK or product.is_deleted:
         state = {"voided": "voided", "reversed": "reversed (its purchase was cancelled)",
-                 "returned": "returned to its dealer (Purchase Return)"}.get(
+                 "in_transit": "on the way to another branch (Stock Transfer)", "lost": "lost on the way to another branch",
+                 "returned": "returned to its dealer (Purchase Return)", "gifted": "given as a gift"}.get(
             product.status, f"'{product.status}'")
         raise ConflictError(
             f"Inventory item {product.tag_number} is {state} and cannot be edited.")
@@ -398,6 +400,9 @@ async def edit_product(session: AsyncSession, product_id: int, body: ProductEdit
             errors.setdefault("sale_price", "Sale Piece Price must be greater than 0.")
     if kind not in ("piece", "direct_piece") and "sale_price" in given and values["sale_price"] is None:
         errors.setdefault("sale_price", "Enter a Sale Value (0 = priced at sale).")
+    if "specifications" in given and (why := await specifications.not_on_the_list(
+            session, values["specifications"] or [], _norm("specifications", product.specifications) or [], values)):
+        errors.setdefault("specifications", why)
     raise_field_errors(errors, "Cannot save this edit: ")
 
     # Recalculate, with the rules the asset was created with.
@@ -509,7 +514,7 @@ async def _with_names(session: AsyncSession, values: dict | None) -> dict | None
 
 # The request fingerprint of a Non-Tag Entry from Add Sale is a hash of the form, Purchase Value included: a
 # guessable figure could be found from it, so it is left out too.
-_COST_KEYS = {"purchase_value", "purchase_values", "request_hash"}
+_COST_KEYS = {"purchase_value", "purchase_values", "gst_cost", "request_hash"}
 # A Piece item (owner 2026-12-24): its Purchase Piece Price, and the Total Amount that equals it when tagged.
 _PIECE_COST_KEYS = {"pcs_rate", "total_amount"}
 

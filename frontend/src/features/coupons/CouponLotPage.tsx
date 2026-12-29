@@ -55,6 +55,7 @@ export function CouponLotPage() {
       <Descriptions size="small" bordered column={{ xs: 1, md: 2, xl: 3 }} items={[
         { key: "quantity", label: "Quantity", children: lot.quantity },
         { key: "created", label: "Created", children: `${when(lot.created_at)} by ${lot.created_by_name}` },
+        ...(lot.only_branch ? [{ key: "branch", label: "Can be used", children: `Only at ${lot.only_branch}` }] : []),
         { key: "code", label: "Code", span: "filled", children: <span style={{ whiteSpace: "nowrap" }}>{lot.code_example}</span> },
         ...lot.terms.map((t) => ({
           key: t.id, span: "filled" as const, label: lot.terms.length > 1 ? `Terms of ${plural(t.count)}` : "Terms",

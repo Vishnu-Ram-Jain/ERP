@@ -2,9 +2,9 @@
 
 Status (2026-12-24): **released to production, switched off**. Phases 1–7 of 8 are done (PR #48 → integration `4b251dd`;
 release PR #53 → `master` `95316f5`, 2026-12-24; shop database migrated the same day). Sending stays off until Meta is
-configured and the owner authorises it; phase 8, the live trial, needs its own approval. Improvements of 2026-12-26
-(PRs #75–#77: deployment requirements, cancellation while sending, PDF printer check and deadlines) go to `master`
-by a WhatsApp-only release (branch `release/whatsapp-improvements`, 2026-12-27). Plan and the
+configured and the owner authorises it; phase 8, the live trial, needs its own approval. The improvements of 2026-12-26
+(PRs #75–#77: deployment requirements, cancellation while sending, PDF printer check and deadlines) are in `master` by the
+WhatsApp-only release PR #81 (`7c3b2b0`, 2026-12-27), not deployed to the shop. Plan and the
 owner's decisions D1–D16: [proposals/WHATSAPP_INTEGRATION.md](proposals/WHATSAPP_INTEGRATION.md) (revision 3). Owner
 setup: [WHATSAPP_SETUP.md](WHATSAPP_SETUP.md).
 

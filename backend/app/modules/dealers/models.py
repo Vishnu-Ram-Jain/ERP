@@ -14,6 +14,10 @@ _MONEY = Numeric(14, 2)
 _METAL = Numeric(12, 3)
 
 
+# A confirmed answer: a dealer without a GST registration.
+UNREGISTERED = "unregistered"
+
+
 class Dealer(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, Base):
     __tablename__ = "dealers"
 
@@ -73,6 +77,9 @@ class Dealer(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, Base):
     )
     id_proof_number: Mapped[str] = mapped_column(String(60), default="")
     gstin_number: Mapped[str] = mapped_column(String(20), default="")
+    # GST Phase 1A. Empty = not recorded; "unregistered" is a confirmed answer.
+    state_code: Mapped[str | None] = mapped_column(String(2), nullable=True)
+    gst_reg_type: Mapped[str | None] = mapped_column(String(20), nullable=True)
     bill_adjust_type_id: Mapped[int | None] = mapped_column(
         ForeignKey("lookup_items.id"), nullable=True
     )
@@ -90,3 +97,15 @@ class Dealer(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, Base):
     bill_adjust_type: Mapped[LookupItem | None] = relationship(
         foreign_keys=[bill_adjust_type_id], lazy="joined"
     )
+
+    @property
+    def gst_missing(self) -> list[str]:
+        """The GST details still to be recorded (GST Phase 1A); empty = complete. Never blocks anything."""
+        out = []
+        if not self.gst_reg_type:
+            out.append("GST registration type")
+        if not self.state_code:
+            out.append("State")
+        if self.gst_reg_type != UNREGISTERED and not (self.gstin_number or "").strip():
+            out.append("GSTIN")
+        return out

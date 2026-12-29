@@ -6,6 +6,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from app.common.money import Money
+from app.modules.dealer_transactions.schemas import MetalIn
 from app.modules.purchases.pricing import CASH_AND_CARRY
 
 TaxBasis = Literal["", "Whole Purchase", "Other Charges Only"]
@@ -15,6 +16,10 @@ TaxType = Literal["", "IGST", "CGST + SGST"]
 # surrounding whitespace, so blank or padded-short text is rejected and the reason that
 # is stored is the trimmed text.
 Reason = Annotated[str, StringConstraints(strip_whitespace=True, min_length=5, max_length=500)]
+
+
+# The code of the silver given to the dealer (7106 or 7112); not sent = the saved one, else 7106.
+SilverHsn = Annotated[str, StringConstraints(strip_whitespace=True, max_length=8)] | None
 
 
 class LabelRef(BaseModel):
@@ -114,11 +119,6 @@ class PurchaseItemRow(BaseModel):
     # Fields that can no longer change because pieces are tagged from this line.
     locked_fields: list[str] = Field(default_factory=list)
 
-    # HSN uses hsn_name; expose it as {id, label}
-    @staticmethod
-    def hsn_label(hsn) -> "LabelRef | None":
-        return LabelRef(id=hsn.id, label=hsn.hsn_name) if hsn else None
-
 
 # ---------- Payments (Cash and Carry) ----------
 class PaymentIn(BaseModel):
@@ -142,6 +142,8 @@ class PaymentOut(BaseModel):
 class PurchaseBase(BaseModel):
     # Leading/trailing spaces are never part of a dealer invoice number (PUR-029).
     invoice_no: Annotated[str, StringConstraints(strip_whitespace=True)] = ""
+    # The date on the supplier's invoice (GST Phase 1A); the Transaction Date is the shop's own.
+    supplier_invoice_date: dt.date | None = None
     dealer_id: int | None = None
     product_type_id: int | None = None
     received_type: str = "Direct Purchase"
@@ -163,6 +165,8 @@ class PurchaseBase(BaseModel):
     tax_type: TaxType = ""
     tax_detail_id: int | None = None
     tax_detail_sgst_id: int | None = None
+    # The shop pays the GST itself (GST Phase 1B): no tax of the dealer, a Self-Invoice instead. Off by its setting.
+    reverse_charge: bool = False
     round_off: Money = Decimal("0")
     tcs_collected: Money = Decimal("0")
     # Credit: the single Payment Mode. Cash and Carry: ignored, derived from ``payments``.
@@ -198,6 +202,66 @@ class PurchaseAmend(PurchaseBase):
     """Controlled amendment of a POSTED purchase. A reason is mandatory."""
 
     reason: Reason
+    # The user chose the tax now: needed when the purchase has tax but no saved rate (GST Phase 1A).
+    tax_selected: bool = False
+    # Take the dealer's present GSTIN, State and registration type into the purchase.
+    refresh_supplier: bool = False
+    # Cash and Carry: the silver given to the dealer. None (not sent) keeps it; [] takes it off.
+    silver: list[MetalIn] | None = Field(default=None, max_length=20)
+    silver_hsn: SilverHsn = None
+
+
+class PurchasePost(BaseModel):
+    """Posting. ``silver``: what was given to the dealer on a Cash and Carry purchase (see ``purchases.silver``)."""
+    silver: list[MetalIn] = Field(default=[], max_length=20)
+    silver_hsn: SilverHsn = None
+
+
+class SilverPreviewIn(BaseModel):
+    """``purchase_id``: the posted purchase being amended."""
+    purchase_id: int | None = None
+    dealer_id: int
+    transaction_date: dt.date
+    silver: list[MetalIn] = Field(max_length=20)
+    silver_hsn: SilverHsn = None
+    refresh_supplier: bool = False
+
+
+class SilverRow(BaseModel):
+    gross_wt: Decimal
+    purity_pct: Decimal
+    pure_wt: Decimal
+
+
+class SilverFigures(BaseModel):
+    hsn_code: str
+    rate_per_gram: Decimal
+    tax_rate: Decimal
+    supply: str
+    pure_wt: Decimal
+    taxable: Decimal
+    cgst: Decimal
+    sgst: Decimal
+    igst: Decimal
+    total: Decimal                              # the Metal Invoice, GST included
+
+
+class SilverPreview(BaseModel):
+    figures: SilverFigures | None = None
+    txn_date: dt.date | None = None
+    documents: list[dict] = []
+    warnings: list[str] = []
+
+
+class SilverOut(SilverFigures):
+    """The silver given on a Cash and Carry purchase. ``dealer_owes``: what it was worth beyond the dealer's invoice."""
+    transaction_id: int
+    txn_no: str
+    txn_date: dt.date
+    status: str
+    rows: list[SilverRow]
+    invoice_no: str
+    dealer_owes: Decimal
 
 
 class PurchaseCancel(BaseModel):
@@ -313,6 +377,23 @@ class PurchaseDetail(PurchaseListRow):
     tax_detail_sgst_id: int | None = None
     tax_detail_sgst: LabelRef | None = None
     tax_lines: list[TaxLine] = Field(default_factory=list)
+    # GST Phase 1A: what the purchase keeps for itself (rates and parts: null = split not available).
+    supplier_invoice_date: dt.date | None = None
+    supplier_gstin: str = ""
+    supplier_state_code: str = ""
+    supplier_reg_type: str = ""
+    cgst_rate: Decimal | None = None
+    sgst_rate: Decimal | None = None
+    igst_rate: Decimal | None = None
+    cgst: Decimal | None = None
+    sgst: Decimal | None = None
+    igst: Decimal | None = None
+    tax_source: str = ""
+    gst_warning: str = ""                 # "Credit pending: ..." (never blocks a save)
+    tax_choice_needed: bool = False       # an amendment must choose the tax: no rate was kept
+    import_blocked: str = ""              # why an imported purchase cannot be amended or cancelled
+    reverse_charge: bool = False
+    metal_two_supply: bool | None = None  # "silver settlement as two sales" as it was at posting
     metal_value: Decimal = Decimal("0")
     other_charges: Decimal = Decimal("0")
     gross_value: Decimal = Decimal("0")
@@ -337,6 +418,10 @@ class PurchaseDetail(PurchaseListRow):
     tagged_qty: int = 0
     items: list[PurchaseItemRow] = Field(default_factory=list)
     cr_dr: DealerCrDr = Field(default_factory=DealerCrDr)
+    # While silver settlement counts as two sales: the dealer's invoice with GST, and the silver given on the purchase.
+    # Net Payable is the first less the second.
+    invoice_total: Decimal = Decimal("0")
+    silver: SilverOut | None = None
     # Split payments (Cash and Carry). payment_balance = Net Payable - payments_total
     # (positive: still to pay; negative: overpaid). payment_status: not_applicable (Credit),
     # not_required (Net Payable 0, no rows), incomplete, overpaid, complete.

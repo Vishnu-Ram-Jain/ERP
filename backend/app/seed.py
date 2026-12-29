@@ -1,90 +1,39 @@
 """Idempotent seed data. Run with:  python -m app.seed
 
 Safe to run repeatedly: it only creates what is missing.
+
+A new instance starts without product master data (owner 2026-12-29): product types, purities, metal standards, categories,
+subcategories, specifications, labels, sections, floors and weight ranges are entered under Products → Master Data. HSN codes,
+GST rates, taxes and the general lists are the system's own.
 """
 import asyncio
 from decimal import Decimal
 
 from sqlalchemy import select
 
+from app.common.dates import business_today
 from app.core.config import settings
 from app.core.database import AsyncSessionLocal
+from app.auth.reset_admin import random_password
 from app.core.security import hash_password
 from app.modules.branches.models import Branch
 from app.modules.expenses.models import ExpenseCategory, ExpenseSubcategory
 from app.modules.lookups.models import LookupCategory, LookupItem
-from app.modules.metal_rates.models import Purity
-from app.modules.metal_standards.models import MetalStandard
+from app.modules.instance import identity, numbers
+from app.modules.metal_stock import service as metal_stock
+from app.modules.gst.models import GstRate
+from app.modules.gst.reference import GST_RATES, VALID_FROM
 from app.modules.hsn_codes.models import HsnCode
-from app.modules.inventory.models import TAG_SERIAL_FIRST, TagNumberCounter
-from app.modules.product_categories.models import ProductCategory
-from app.modules.product_labels.models import ProductLabel
-from app.modules.product_sections.models import ProductSection
-from app.modules.product_specifications.models import ProductSpecification
-from app.modules.product_subcategories.models import ProductSubcategory
-from app.modules.product_types.models import ProductType
+from app.modules.inventory.models import TagNumberCounter
 from app.modules.taxes.models import Tax
 from app.rbac.models import Permission, Role, User
 from app.rbac.permissions import PERMISSION_CATALOG
 
-# The canonical Product Types (order matches Zinger's list).
-PRODUCT_TYPES: list[str] = [
-    "Stone", "Non Sale Purchase", "Bar-Gold", "Diamond", "Platinum",
-    "Kacha Silver", "Gold", "Silver Articles", "Bar-Silver", "Purchase",
-    "Gift Articles", "Silver",
-]
-
-# Product Type -> purity values (only Silver & Silver Articles are priced).
-PURITIES: dict[str, list[str]] = {
-    "Silver": ["99.9", "96.8", "92.5", "90", "80", "70", "65"],
-    "Silver Articles": ["90", "85", "80"],
-}
-
-# name -> product type
-METAL_STANDARDS: list[tuple[str, str]] = [
-    ("999", "Silver"), ("92.5", "Silver"), ("999", "Silver Articles"),
-    ("BIS Hallmark", "Gold"), ("916", "Gold"), ("Carat", "Diamond"),
-]
-
-PRODUCT_LABELS: list[str] = [
-    "Bangles", "Earrings", "CZ Long Haram", "CZ Necklace", "BestSellers",
-    "MostLikedProducts", "ShopOurExclusives", "TrendOnShop", "New Arrival",
-]
-
-# name, product type, hsn
-CATEGORIES: list[tuple[str, str, str]] = [
-    ("BAR SILVER", "Silver", "Silver Jewellery - 711311"),
-    ("SILVER COIN", "Non Sale Purchase", "Gifts - 000000"),
-    ("SILVER PHOTO FRAME", "Silver Articles", "SILVER ARTICLES - 71061000"),
-    ("AGARBATHI STANDS", "Silver Articles", "SILVER ARTICLES - 71061000"),
-    ("LINKS", "Silver", "Silver Jewellery - 711311"),
-    ("HOOKS", "Silver", "Silver Jewellery - 711311"),
-]
-
-# Subcategories (name, category, product type, tag prefix, short code) — the tag
-# prefix drives Tag Numbers, so tagging needs at least these.
-SUBCATEGORIES: list[tuple[str, str, str, str, str]] = [
-    ("Bar Silver", "BAR SILVER", "Silver", "SBB", "BSe"),
-    ("Silver Photo Frame", "SILVER PHOTO FRAME", "Silver Articles", "SSS", "SFS"),
-]
-
-# Product specifications (name, value, subcategory)
-SPECIFICATIONS: list[tuple[str, str, str]] = [
-    ("SIZE 1.14", "1.14", "Bar Silver"),
-    ("SIZE 2.16", "2.16", "Bar Silver"),
-]
-
 # Tax master — the GST rows the HSN "Tax" dropdown offers: (type, rate, purpose).
+# Only the rows a workflow uses (GST Phase 1A switched the other 15 off in existing databases).
 TAXES: list[tuple[str, str, str]] = [
-    ("IGST", "3", "Expense"), ("SGST", "1.5", "Purchase"), ("IGST", "3", "Karigar"),
-    ("SGST", "14", "Gift Articles"), ("CGST", "0.75", "Stone"), ("SGST", "1.5", "Karigar"),
-    ("SGST", "9", "Accessories"), ("CGST", "14", "Gift Articles"), ("SGST", "1.5", "Sale"),
-    ("CGST", "1.5", "Karigar"), ("CGST", "1.5", "Purchase"), ("CGST", "0.75", "Stone"),
-    ("IGST", "1.5", "Stone_Others"), ("IGST", "3", "Purchase"), ("CGST", "1.5", "Expense"),
-    ("CGST", "9", "Accessories"), ("IGST", "3", "Sale_Others"),
-    ("IGST", "28", "Gift Articles_Others"), ("CGST", "1.5", "Sale"),
-    ("IGST", "28", "Gift_Articles_Others"), ("SGST", "1.5", "Expense"),
-    ("IGST", "18", "Accessories_Others"),
+    ("CGST", "1.5", "Purchase"), ("SGST", "1.5", "Purchase"), ("IGST", "3", "Purchase"),
+    ("CGST", "1.5", "Sale"), ("SGST", "1.5", "Sale"), ("IGST", "3", "Sale_Others"),
     # Repair charges, 18 % (owner 2026-12-22; an existing database gets them from migration c4e7a1d9b2f6).
     ("CGST", "9", "Repair"), ("SGST", "9", "Repair"), ("IGST", "18", "Repair_Others"),
 ]
@@ -101,26 +50,6 @@ EXPENSE_CATEGORIES: list[tuple[str, list[str]]] = [
     ("IT Expenses", ["ERP", "Software Subscriptions", "Hosting"]),
     ("Bank Charges", ["Transaction Charges", "Payment Gateway Charges"]),
     ("Miscellaneous", ["Other Shop Expenses"]),
-]
-
-# Product Sections (name, floor label). Floor resolved from the FLOOR lookup.
-SECTIONS: list[tuple[str, str]] = [
-    ("Silver Coins", "Ground Floor"), ("Kadas section", "Ground Floor"),
-    ("Silver Section", "Ground Floor"), ("Polki Section", "Ground Floor"),
-    ("Toe Rings section", "Ground Floor"), ("Silver Artilcles", "Ground Floor"),
-    ("Necklace Section", "Ground Floor"), ("Anklet Section", "Ground Floor"),
-    ("Braclet Section", "Ground Floor"), ("Pendant Section", "Ground Floor"),
-    ("Mozonite Section", "Ground Floor"),
-]
-
-# HSN codes (hsn_name, hsn_code, product_type, hsn_type, tax_pct).
-HSN_CODES: list[tuple[str, str, str, str, str]] = [
-    ("Bar Silver", "71069100", "Bar-Silver", "Issue", "3"),
-    ("Gifts", "000000", "Non Sale Purchase", "Issue", "3"),
-    ("SILVER ARTICLES", "71061000", "Silver Articles", "Receipt", "3"),
-    ("SILVER ARTICLES", "71061000", "Silver Articles", "Issue", "3"),
-    ("Gold Jewellery", "71131910", "Gold", "Issue", "1.5"),
-    ("Silver Jewellery", "711311", "Silver", "Receipt", "3"),
 ]
 
 LOOKUPS: dict[str, list[str]] = {
@@ -154,20 +83,23 @@ LOOKUPS: dict[str, list[str]] = {
     LookupCategory.INWARD_TYPE: ["SINGLE", "BULK"],
     # Owner 2026-12-22 (item 9); an existing database is mapped by migration c4e7a1d9b2f6.
     LookupCategory.ORDER_TYPE: ["Purchases", "Product Orders", "Repairs", "Exchange", "Return"],
-    LookupCategory.FLOOR: ["Ground Floor", "First Floor"],
-    LookupCategory.SECTION: ["General", "Ladies", "Gents"],
-    LookupCategory.WEIGHT_RANGE: ["0-10 g", "10-50 g", "50-100 g", "100 g +"],
 }
 
 
 async def _seed_permissions(session) -> dict[str, Permission]:
     existing = {p.code: p for p in (await session.execute(select(Permission))).scalars()}
+    before = set(existing)
     for code, module, desc in PERMISSION_CATALOG:
         if code not in existing:
             perm = Permission(code=code, module=module, description=desc)
             session.add(perm)
             existing[code] = perm
     await session.flush()
+    if before and "gst:import_2b" not in before:          # GST Phase 2: an Accountant role made earlier gets it once
+        role = (await session.execute(select(Role).where(Role.name == "Accountant"))).scalar_one_or_none()
+        if role is not None:
+            role.permissions = [*role.permissions, existing["gst:import_2b"]]
+            await session.flush()
     return existing
 
 
@@ -185,6 +117,15 @@ async def _seed_roles(session) -> dict[str, Role]:
             is_system=True,
         )
         session.add(roles["Employee"])
+    if "Accountant" not in roles:             # GST Phase 1B: reads and exports the GST menu, changes nothing
+        roles["Accountant"] = Role(
+            name="Accountant",
+            description="Reads and exports the GST registers and returns, uploads the GSTR-2B file; changes nothing else",
+            is_system=True,
+            permissions=list((await session.execute(
+                select(Permission).where(Permission.code.in_(("gst:read", "gst:export", "gst:import_2b"))))).scalars()),
+        )
+        session.add(roles["Accountant"])
     await session.flush()
     return roles
 
@@ -199,107 +140,38 @@ async def _seed_branch(session) -> Branch:
         branch = Branch(
             code=settings.default_branch_code,
             name=settings.default_branch_name,
+            number_code=numbers.FIRST_BRANCH,
+            opened_on=business_today(),
             sort_order=0,
         )
         session.add(branch)
         await session.flush()
+        await metal_stock.stock(session, branch.id)        # its metal is counted from now on
     return branch
 
 
-async def _seed_admin_user(session, admin_role: Role) -> None:
+async def _seed_admin_user(session, admin_role: Role) -> str:
+    """Returns the password when the login was made. On a server it is random, shown once and changed at the first login."""
     exists = (
         await session.execute(
             select(User).where(User.username == settings.seed_admin_username)
         )
     ).scalar_one_or_none()
-    if exists is None:
-        session.add(
-            User(
-                username=settings.seed_admin_username,
-                password_hash=hash_password(settings.seed_admin_password),
-                full_name="Administrator",
-                is_active=True,
-                role_id=admin_role.id,
-            )
+    if exists is not None:
+        return ""
+    password = random_password() if settings.is_production else settings.seed_admin_password
+    session.add(
+        User(
+            username=settings.seed_admin_username,
+            password_hash=hash_password(password),
+            must_change_password=settings.is_production,
+            full_name="Administrator",
+            is_active=True,
+            role_id=admin_role.id,
         )
-        await session.flush()
-
-
-async def _seed_product_types(session) -> dict[str, ProductType]:
-    existing = {
-        pt.name: pt for pt in (await session.execute(select(ProductType))).scalars()
-    }
-    for i, name in enumerate(PRODUCT_TYPES):
-        if name not in existing:
-            pt = ProductType(name=name, description=name, order_no=i)
-            session.add(pt)
-            existing[name] = pt
+    )
     await session.flush()
-    return existing
-
-
-async def _seed_purities(session, types: dict[str, ProductType]) -> None:
-    for type_name, values in PURITIES.items():
-        pt = types[type_name]
-        existing_vals = {
-            p.value
-            for p in (
-                await session.execute(
-                    select(Purity).where(Purity.product_type_id == pt.id)
-                )
-            ).scalars()
-        }
-        for i, val in enumerate(values):
-            dval = Decimal(val)
-            if dval not in existing_vals:
-                session.add(
-                    Purity(product_type_id=pt.id, value=dval, label=val, sort_order=i)
-                )
-    await session.flush()
-
-
-async def _seed_metal_standards(session, types: dict[str, ProductType]) -> None:
-    if (await session.execute(select(MetalStandard.id).limit(1))).first():
-        return
-    for name, type_name in METAL_STANDARDS:
-        pt = types.get(type_name)
-        session.add(MetalStandard(name=name, product_type_id=pt.id if pt else None))
-    await session.flush()
-
-
-async def _seed_categories(session, types: dict[str, ProductType]) -> None:
-    if (await session.execute(select(ProductCategory.id).limit(1))).first():
-        return
-    for i, (name, type_name, _hsn) in enumerate(CATEGORIES):
-        pt = types.get(type_name)
-        session.add(
-            ProductCategory(
-                name=name, product_type_id=pt.id if pt else None,
-                description=name.title(), order_no=i,
-            )
-        )
-    await session.flush()
-
-
-async def _seed_subcategories(session, types: dict[str, ProductType]) -> None:
-    if (await session.execute(select(ProductSubcategory.id).limit(1))).first():
-        return
-    cats = {c.name: c for c in (await session.execute(select(ProductCategory))).scalars()}
-    subs: dict[str, ProductSubcategory] = {}
-    for name, cat_name, type_name, prefix, short in SUBCATEGORIES:
-        sub = ProductSubcategory(
-            name=name, category_id=cats[cat_name].id, product_type_id=types[type_name].id,
-            tag_prefix=prefix, short_code=short, description=name,
-        )
-        session.add(sub)
-        subs[name] = sub
-    await session.flush()
-    for spec_name, value, sub_name in SPECIFICATIONS:
-        sub = subs[sub_name]
-        session.add(ProductSpecification(
-            name=spec_name, value=value, product_type_id=sub.product_type_id, subcategory_id=sub.id,
-        ))
-    await session.flush()
+    return password
 
 
 async def _seed_taxes(session) -> None:
@@ -312,55 +184,31 @@ async def _seed_taxes(session) -> None:
             session.add(
                 Tax(label=label, tax_type=tax_type, rate=Decimal(rate), purpose=purpose)
             )
-            existing.add(label)  # the source list has duplicate labels; keep one
     await session.flush()
 
 
 async def _seed_tag_number_counter(session) -> None:
-    """The single Tag Number counter row (migration b2df8b917e21 creates it on a migrated
-    database; a schema built from the models, as in the tests, gets it here). Never resets an
-    existing counter: an already-migrated or already-seeded database keeps its own value."""
+    """The single Tag Number counter row, with the range of this instance. Never resets an existing counter."""
     if await session.get(TagNumberCounter, 1) is None:
-        session.add(TagNumberCounter(id=1, next_value=TAG_SERIAL_FIRST))
+        own = await identity.current(session)
+        session.add(TagNumberCounter(id=1, next_value=own.tag_first, first_value=own.tag_first, last_value=own.tag_last))
         await session.flush()
 
 
-async def _seed_sections(session) -> None:
-    if (await session.execute(select(ProductSection.id).limit(1))).first():
+async def _seed_gst_rates(session) -> None:
+    if (await session.execute(select(GstRate.id).limit(1))).first():
         return
-    floors = {
-        i.label: i.id
-        for i in (
-            await session.execute(
-                select(LookupItem).where(LookupItem.category == LookupCategory.FLOOR)
-            )
-        ).scalars()
-    }
-    for name, floor_label in SECTIONS:
-        session.add(ProductSection(name=name, floor_id=floors.get(floor_label)))
+    for code, kind, description, unit, rate, since, ref in GST_RATES:
+        session.add(GstRate(code=code, kind=kind, description=description, unit_code=unit, rate=Decimal(rate),
+                            valid_from=VALID_FROM, statutory_from=since, reference=ref))
     await session.flush()
 
 
-async def _seed_hsn_codes(session, types: dict[str, ProductType]) -> None:
+async def _seed_hsn_codes(session) -> None:
+    """The goods codes a category can point to: the same list as the GST rates."""
     if (await session.execute(select(HsnCode.id).limit(1))).first():
         return
-    for hsn_name, hsn_code, type_name, hsn_type, tax_pct in HSN_CODES:
-        pt = types.get(type_name)
-        session.add(
-            HsnCode(
-                hsn_name=hsn_name, hsn_code=hsn_code,
-                product_type_id=pt.id if pt else None,
-                hsn_type=hsn_type, tax_pct=Decimal(tax_pct),
-            )
-        )
-    await session.flush()
-
-
-async def _seed_product_labels(session) -> None:
-    if (await session.execute(select(ProductLabel.id).limit(1))).first():
-        return
-    for name in PRODUCT_LABELS:
-        session.add(ProductLabel(name=name, display_name=name))
+    session.add_all([HsnCode(hsn_name=description, hsn_code=code) for code, kind, description, *_ in GST_RATES if kind == "HSN"])
     await session.flush()
 
 
@@ -404,28 +252,23 @@ async def _seed_expense_categories(session) -> None:
 
 async def seed() -> None:
     async with AsyncSessionLocal() as session:
+        await identity.ensure(session)
         await _seed_permissions(session)
         roles = await _seed_roles(session)
         await _seed_branch(session)
-        await _seed_admin_user(session, roles["Admin"])
-        types = await _seed_product_types(session)
-        await _seed_purities(session, types)
-        await _seed_metal_standards(session, types)
-        await _seed_categories(session, types)
-        await _seed_subcategories(session, types)
-        await _seed_product_labels(session)
+        password = await _seed_admin_user(session, roles["Admin"])
+        await _seed_gst_rates(session)
+        await _seed_hsn_codes(session)
         await _seed_lookups(session)
         await _seed_taxes(session)
-        await _seed_sections(session)
-        await _seed_hsn_codes(session, types)
         await _seed_tag_number_counter(session)
         await _seed_expense_categories(session)
         await session.commit()
     print("Seed complete.")
-    print(
-        f"  Admin login -> username: {settings.seed_admin_username} "
-        f"password: {settings.seed_admin_password}"
-    )
+    if password:
+        print(f"  Admin login -> username: {settings.seed_admin_username} password: {password}")
+        if settings.is_production:
+            print("  This password is shown only now. It must be changed at the first login.")
 
 
 if __name__ == "__main__":

@@ -14,7 +14,10 @@ import uuid
 import pytest
 from sqlalchemy import text
 
-from app.core.database import engine
+from app.core.database import AsyncSessionLocal, engine
+from app.modules.customers.models import Customer
+from app.modules.purchases.models import Purchase
+from tests._unique import uniq
 from tests.test_dealer_ledger import _dealer
 from tests.test_purchase_transaction_type import _create, _ctx, _h, _post, gm_line, payload, piece_line
 
@@ -37,7 +40,7 @@ async def _set_dealer(dealer_id, **cols):
 async def test_purchase_filters_combine_with_and(client, admin_token):
     h = _h(admin_token)
     c = await _ctx(client, h)
-    tag = uuid.uuid4().hex[:6].upper()
+    tag = uniq(6).upper()
     d1, d2 = await _dealer(client, h), await _dealer(client, h)
     await _set_dealer(d1, name=f"Filter Alpha {tag}", short_code=f"FA{tag}", contact_number=f"98{tag}11")
     await _set_dealer(d2, name=f"Filter Beta {tag}", short_code=f"FB{tag}", contact_number=f"98{tag}22")
@@ -73,7 +76,7 @@ async def test_purchase_filters_combine_with_and(client, admin_token):
 async def test_purchase_date_range_is_inclusive_and_validated(client, admin_token):
     h = _h(admin_token)
     c = await _ctx(client, h)
-    inv = f"DATE-{uuid.uuid4().hex[:6]}"
+    inv = f"DATE-{uniq(6)}"
     rows = [await _create(client, h, payload(c, [gm_line(c)], invoice_no=f"{inv}-{d}", transaction_date=d))
             for d in ("2026-07-01", "2026-07-02", "2026-07-03")]
     body = await _purchases(client, h, invoice_no=inv, date_from="2026-07-02", date_to="2026-07-03")
@@ -89,7 +92,7 @@ async def test_purchase_date_range_is_inclusive_and_validated(client, admin_toke
 async def test_wildcards_are_matched_literally(client, admin_token):
     h = _h(admin_token)
     c = await _ctx(client, h)
-    tag = uuid.uuid4().hex[:6]
+    tag = uniq(6)
     pct = await _create(client, h, payload(c, [gm_line(c)], invoice_no=f"W{tag}%X"))
     await _create(client, h, payload(c, [gm_line(c)], invoice_no=f"W{tag}AX"))
     assert [x["id"] for x in (await _purchases(client, h, invoice_no=f"W{tag}%"))["items"]] == [pct["id"]]
@@ -100,7 +103,7 @@ async def test_purchase_totals_cover_every_filtered_row_not_the_page(client, adm
     h = _h(admin_token)
     c = await _ctx(client, h)
     dealer = await _dealer(client, h)
-    tag = uuid.uuid4().hex[:6].upper()
+    tag = uniq(6).upper()
     await _set_dealer(dealer, name=f"Totals Dealer {tag}")
     for i in range(3):
         await _post(client, h, (await _create(client, h, payload(c, [gm_line(c)], dealer_id=dealer)))["id"])
@@ -131,16 +134,15 @@ async def test_reading_every_page_returns_each_row_once_beyond_2000(client, admi
     and of 1000 return them all, each once; first, middle and last pages are as expected."""
     h = _h(admin_token)
     c = await _ctx(client, h)
-    tag = f"BULK{uuid.uuid4().hex[:6].upper()}"
+    tag = f"BULK{uniq(6).upper()}"
     template = await _create(client, h, payload(c, [gm_line(c)], invoice_no=f"{tag}-T", transaction_date="2026-09-09"))
     async with engine.begin() as conn:
-        cols = [r[1] for r in (await conn.execute(text("PRAGMA table_info(purchases)"))).all()
-                if r[1] not in ("id", "invoice_no")]
-        col_list = ", ".join(cols)
+        col_list = ", ".join(c.name for c in Purchase.__table__.columns if c.name not in ("id", "invoice_no"))
         await conn.execute(text(
             f"WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2104) "
             f"INSERT INTO purchases (invoice_no, {col_list}) "
-            f"SELECT :tag || '-' || printf('%04d', n.i), {col_list} FROM purchases, n WHERE purchases.id = :t"),
+            f"SELECT CAST(:tag AS TEXT) || '-' || substr(CAST(10000 + n.i AS TEXT), 2), {col_list} "
+            f"FROM purchases, n WHERE purchases.id = :t"),
             {"tag": tag, "t": template["id"]})
     expected = 2105
 
@@ -174,10 +176,10 @@ async def test_list_endpoints_still_need_read_permission(client):
 # ------------------------------------------------------------------ other lists
 async def test_dealer_city_and_status_filters(client, admin_token):
     h = _h(admin_token)
-    tag = uuid.uuid4().hex[:6].upper()
+    tag = uniq(6).upper()
     a, b = await _dealer(client, h), await _dealer(client, h)
     await _set_dealer(a, name=f"City {tag} A", district=f"Ranga {tag}", taluk="")
-    await _set_dealer(b, name=f"City {tag} B", district="", taluk=f"ranga {tag}", is_active=0)
+    await _set_dealer(b, name=f"City {tag} B", district="", taluk=f"ranga {tag}", is_active=False)
     found = lambda **p: client.get("/api/dealers", headers=h, params={"name": f"City {tag}", **p})  # noqa: E731
     assert sorted(x["id"] for x in (await found(city=f"RANGA {tag}")).json()["items"]) == sorted([a, b])
     assert [x["id"] for x in (await found(city=f"Ranga {tag}", active="false")).json()["items"]] == [b]
@@ -188,19 +190,11 @@ async def test_dealer_city_and_status_filters(client, admin_token):
 
 async def test_customer_city_filter(client, admin_token):
     h = _h(admin_token)
-    tag = uuid.uuid4().hex[:6].upper()
-    async with engine.begin() as conn:
-        for i, city in enumerate((f"Hyd {tag}", f"Vizag {tag}")):
-            cols = [r for r in (await conn.execute(text("PRAGMA table_info(customers)"))).all()]
-            values = {"code": f"C{tag}{i}", "name": f"Cust {tag} {i}", "mobile": f"90{tag}{i}", "city": city,
-                      "is_deleted": 0, "is_active": 1, "is_chit_customer": 0}
-            for _, name, typ, notnull, default, pk in cols:
-                if name in values or pk or not notnull or default is not None:
-                    continue
-                values[name] = 0 if any(k in (typ or "").upper() for k in ("INT", "NUM", "BOOL")) else (
-                    "2026-05-01 10:00:00" if "DATETIME" in (typ or "").upper() else "")
-            await conn.execute(text(f"INSERT INTO customers ({', '.join(values)}) VALUES "
-                                    f"({', '.join(':' + k for k in values)})"), values)
+    tag = uniq(6).upper()
+    async with AsyncSessionLocal() as s:
+        s.add_all(Customer(code=f"C{tag}{i}", name=f"Cust {tag} {i}", mobile=f"90{tag}{i}", city=city)
+                  for i, city in enumerate((f"Hyd {tag}", f"Vizag {tag}")))
+        await s.commit()
     r = await client.get("/api/customers", headers=h, params={"f_city": f"hyd {tag}".lower()})
     assert [x["name"] for x in r.json()["items"]] == [f"Cust {tag} 0"]
     r = await client.get("/api/customers", headers=h, params={"f_name": f"Cust {tag}", "active": "false"})
@@ -241,4 +235,4 @@ async def test_inventory_filters_and_statuses(client, admin_token):
         "f_receipt_no": p["receipt_no"], "dealer_id": p["dealer"]["id"] + 100000})).json()["total"] == 0
     # "sold" is a real status since Sales Stage 3; an unknown one is still refused.
     assert (await client.get("/api/inventory", headers=h, params={"status": "sold"})).status_code == 200
-    assert (await client.get("/api/inventory", headers=h, params={"status": "lost"})).status_code == 422
+    assert (await client.get("/api/inventory", headers=h, params={"status": "nonsense"})).status_code == 422

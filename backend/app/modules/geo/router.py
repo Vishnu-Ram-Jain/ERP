@@ -4,6 +4,7 @@ from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.deps import get_current_user
+from app.common.gst_states import STATES, code_of
 from app.core.database import get_session
 from app.modules.geo import service
 
@@ -26,7 +27,7 @@ async def pincode_lookup(
     entry = await service.lookup_pincode(session, pincode)
     return PincodeResult(
         pincode=entry.pincode,
-        state=entry.state,
+        state=STATES.get(code_of(entry.state) or "", entry.state),      # as the drop-down of States writes it
         district=entry.district,
         areas=entry.areas or [],
     )

@@ -39,15 +39,15 @@ flowchart TB
 | `app/main.py` | Creates the app. Adds CORS and the upload size limit, registers the error handlers and includes every router under `/api` |
 | `app/core/config.py` | `Settings` (pydantic-settings) read from the environment and `backend/.env`: `DATABASE_URL`, `SECRET_KEY`, token lifetimes, CORS, storage, seed admin |
 | `app/core/database.py` | Async engine, `AsyncSessionLocal`, `Base` with a constraint **naming convention** (so SQLite migrations can alter constraints), `PRAGMA foreign_keys=ON` on SQLite |
-| `app/core/security.py` | Argon2 password hashing; JWT access (`type=access`) and refresh (`type=refresh`) tokens |
+| `app/core/security.py` | Argon2 password hashing; JWT access tokens (`type=access`, naming the instance and the login) and the ticket between password and code |
 | `app/core/exceptions.py` | `AppError` subclasses and handlers (see §5) |
 | `app/core/uploads.py` | Upload validation (checks the real bytes, re-encodes images, structural PDF check) and private storage |
 | `app/common/` | `money.py` (2 dp ROUND_HALF_UP), `locking.py` (`lock_row`), `list_query.py` (search/sort/paginate), `references.py` (FK existence → 422), `types.py` (`UTCDateTime`), `models.py` (mixins), `dates.py`, `crud.py` |
-| `app/auth/` | `/auth/login`, `/auth/refresh`, `/auth/me`; `deps.py` holds `get_current_user`, `can_sign_in` and `require_permission` |
+| `app/auth/` | Login in two steps, renewal, logout, each person's own login ([LOGIN_SAFETY](LOGIN_SAFETY.md)); `deps.py` holds `get_current_user`, `can_sign_in` and `require_permission` |
 | `app/rbac/` | `Permission`, `Role`, `User`, `role_permissions`, `user_permissions`; `permissions.py` is the permission catalogue (upserted by the seed); user management endpoints under `/rbac` |
 | `app/audit/` | `AuditLog` model and `record_audit()` |
 | `app/modules/<name>/` | One package per domain (below) |
-| `app/seed.py` | Idempotent seed: permissions, roles, branch, admin user, product types, purities, metal standards, categories, subcategories, labels, lookups, taxes, sections, HSN codes |
+| `app/seed.py` | Idempotent seed: permissions, roles, branch, admin user, lookups, taxes, GST rates, HSN codes, expense categories. No product master data (owner 2026-12-29): every shop enters its own; the tests have theirs in `tests/_product_data.py` |
 
 Domain packages: `branches`, `customers`, `dealers` (incl. `ledger.py`), `employees`, `geo` (pincode lookup and cache),
 `hsn_codes`, `inventory` (incl. `tagging.py`), `lookups`, `metal_rates`, `metal_standards`, `product_categories`,
@@ -123,7 +123,7 @@ sequenceDiagram
   back, so a refusal never leaves partial data.
 - `common/locking.lock_row(session, Model, id)` runs a no-op `UPDATE` as the first statement. That takes a real write lock on
   **both** SQLite (database write lock) and PostgreSQL (row lock); `SELECT … FOR UPDATE` alone does nothing on SQLite.
-- Lock order for purchases: **purchase → branch → dealer** (in full: purchase → sale bill → product order → scheme chit → scheme disbursement → branch → dealer or customer; the Tag Number counter last). Tagging, voiding, amendment and cancellation of one purchase all
+- Lock order for purchases: **purchase → branch → dealer** (in full: purchase → sale bill → product order → scheme chit → scheme disbursement → stock transfer → cash transfer → branch, lowest id first → dealer or customer → metal stock, lowest id first; the Tag Number counter, then GST month, credit record and number series last). Tagging, voiding, amendment and cancellation of one purchase all
   serialise on the purchase lock.
 - A lock wait that times out (SQLite "database is locked"; PostgreSQL 55P03/40P01/40001) returns **503 `database_busy`**
   ("Nothing was saved. Please try again"), with `Retry-After: 2`.
@@ -146,8 +146,9 @@ sequenceDiagram
 
 ## 3. Authentication and authorization
 
-- **Login**: `POST /api/auth/login` (OAuth2 password form) returns an access token (default 60 min) and a refresh token
-  (default 7 days), signed with `SECRET_KEY` (HS256). `can_sign_in` is checked on login, on refresh and on **every request**:
+- **Login**: `POST /api/auth/login` (OAuth2 password form) returns an access token (default 60 min, signed with
+  `SECRET_KEY`, HS256) and sets the long-lived token as a cookie; with the second step on, a ticket first. Rules, waits, second step:
+  [LOGIN_SAFETY](LOGIN_SAFETY.md). The login in `login_sessions` and `can_sign_in` are checked on **every request**:
   the user must be active and not deleted, and, if linked to an employee, that employee must be active and not deleted.
 - **Authorisation**: `require_permission(*codes)` allows a user who holds **any** of the codes. Admin (superuser role) holds
   `*`. Everyone else has the union of their role's permissions and their per-user grants. A refusal is
@@ -157,8 +158,8 @@ sequenceDiagram
   be deactivated or demoted.
 - **Frontend**: `core/auth.tsx` provides `useAuth().can(code)`. `components/ProtectedRoute.tsx` guards routes. `navConfig.tsx`
   hides menu items by permission. This is a convenience only; the server decides.
-- **Tokens in the browser**: `core/api.ts` keeps both tokens in `localStorage`, adds `Authorization: Bearer …`, and on a 401
-  does one shared refresh and retries. If the refresh fails, it clears the tokens and redirects to `/login`.
+- **Tokens in the browser**: `core/api.ts` keeps the access token in memory only, adds `Authorization: Bearer …`, and on a 401
+  does one shared renewal (one tab after the other) and retries. If it is refused, it redirects to `/login`.
 
 ## 4. Frontend
 
@@ -210,9 +211,8 @@ Invoice Already Generated. Try Another") and `tag_weight_exceeded`.
   gives a field-specific 422 instead of a database error.
 - **Uploads**: stored under `STORAGE_DIR` (default `backend/storage/`, git-ignored). They are never served statically, only
   by authenticated endpoints. Images are re-encoded; anything not on the allow-list is rejected.
-- **Identifiers**: Employee `M{MM}{YY}emp{NNN}`, Customer `MCUST{000001}`, Dealer `MDLR{000001}` plus a manual short code
-  (≥ 4 characters, unique), purchase Receipt No `M{FY}RMO{0001}` (Indian financial year, e.g. `2627`; issued at posting),
-  Tag Number: 8 digits = a 7-digit shop-wide serial (1000000-9999999, table `tag_number_counter`) + its Luhn check digit,
+- **Identifiers**: every number comes from `instance/numbers.py` ([INSTANCES_AND_BRANCHES](INSTANCES_AND_BRANCHES.md) §2: formats, instance letter, branch number).
+  Tag Number: 8 digits = a 7-digit serial of the instance's own range (Main 1000000-1999999, table `tag_number_counter`) + its Luhn check digit,
   e.g. `10000008`, issued in the creating transaction after the purchase lock (`inventory/numbering.py`, 2026-12-16).
   Tag Numbers issued before (`[Prefix]-[Purity]-[Serial]`, e.g. `SILV-925-000042`) are kept unchanged and still match exactly.
 - **Table sorting and row actions (UI standard, owner 2026-12-20)**. Every table column sorts on a header click unless
@@ -234,7 +234,8 @@ Invoice Already Generated. Try Another") and `tag_weight_exceeded`.
 
 ## 7. Known architectural limitations
 
-- SQLite locks the whole database for writes. Row-level behaviour is verified only by the opt-in PostgreSQL tests.
+- SQLite locks the whole database for writes. Row-level behaviour is verified by the PostgreSQL tests in CI
+  ([TESTING_AND_QA.md §4](TESTING_AND_QA.md)).
 - `Idempotent-Replayed` is not in CORS `expose_headers`. This matters only if the frontend is ever served from another
   origin.
 - There is no CI pipeline and no Docker/deployment configuration in the repository.

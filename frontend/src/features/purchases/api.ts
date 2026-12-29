@@ -1,6 +1,8 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/core/api";
 import { filterParams } from "@/core/listFilters";
+import type { PlannedDocument } from "@/features/sales/api";
+import type { MetalRow } from "@/features/dealerTransactions/settlementRules";
 import { TYPE_AHEAD_LIMIT, suggestionLabel, uniqueSuggestions, type Suggestion } from "@/core/typeAhead";
 
 export interface LabelRef { id: number; label: string }
@@ -143,6 +145,17 @@ export interface PurchasePayment {
   reference: string;
 }
 
+/** The Metal Invoice of silver given on a Cash and Carry purchase (owner 2026-12-26). */
+export interface SilverFigures {
+  hsn_code: string; rate_per_gram: string; tax_rate: string; supply: string; pure_wt: string;
+  taxable: string; cgst: string; sgst: string; igst: string; total: string;
+}
+export interface SilverOut extends SilverFigures {
+  transaction_id: number; txn_no: string; txn_date: string; status: "active" | "cancelled";
+  rows: { gross_wt: string; purity_pct: string; pure_wt: string }[]; invoice_no: string; dealer_owes: string;
+}
+export interface SilverPreview { figures: SilverFigures | null; txn_date: string | null; documents: PlannedDocument[]; warnings: string[] }
+
 export interface PurchaseDetail extends Purchase {
   branch_id: number;
   dealer_id: number | null;
@@ -164,6 +177,26 @@ export interface PurchaseDetail extends Purchase {
   tax_detail_sgst_id: number | null;
   tax_detail_sgst: LabelRef | null;
   tax_lines: TaxLine[];
+  /** GST Phase 1A: what the purchase keeps for itself (rates and parts: null = split not available). */
+  supplier_invoice_date: string | null;
+  supplier_gstin: string;
+  supplier_state_code: string;
+  supplier_reg_type: string;
+  cgst_rate: string | null;
+  sgst_rate: string | null;
+  igst_rate: string | null;
+  cgst: string | null;
+  sgst: string | null;
+  igst: string | null;
+  tax_source: string;
+  gst_warning: string;
+  /** No rate was kept: an amendment must choose the tax again. */
+  tax_choice_needed: boolean;
+  /** GST Phase 1B: the shop pays the GST itself, and the setting "silver as two sales" kept at posting. */
+  reverse_charge: boolean;
+  metal_two_supply: boolean | null;
+  /** Why an imported purchase cannot be amended or cancelled. */
+  import_blocked: string;
   metal_value: string;
   other_charges: string;
   gross_value: string;
@@ -172,6 +205,8 @@ export interface PurchaseDetail extends Purchase {
   round_off: string;
   tcs_collected: string;
   remark: string;
+  invoice_total: string;
+  silver: SilverOut | null;
   /** Cash and Carry payments (empty for Credit). */
   payments: PurchasePayment[];
   payments_total: string;
@@ -310,6 +345,8 @@ function useInvalidatePurchase() {
     qc.invalidateQueries({ queryKey: ["dealer-balance"] });
     qc.invalidateQueries({ queryKey: ["dealers"] });   // Current Balance column (ERP-DEV-011)
     qc.invalidateQueries({ queryKey: ["dealer"] });
+    // Silver given on a Cash and Carry purchase is a Dealer Transaction with its Metal Invoice.
+    for (const key of ["dealer-transactions", "dealer-transaction", "dealer-outstanding", "shop-metal", "gst"]) qc.invalidateQueries({ queryKey: [key] });
   };
 }
 
@@ -317,8 +354,18 @@ function useInvalidatePurchase() {
 export function usePostPurchase() {
   const invalidate = useInvalidatePurchase();
   return useMutation({
-    mutationFn: async (id: number) => (await api.post<PurchaseDetail>(`/purchases/${id}/post`)).data,
+    mutationFn: async ({ id, silver = [], silver_hsn = null }: { id: number; silver?: MetalRow[]; silver_hsn?: string | null }) =>
+      (await api.post<PurchaseDetail>(`/purchases/${id}/post`, { silver, silver_hsn })).data,
     onSuccess: (d) => invalidate(d.id),
+  });
+}
+
+/** The Metal Invoice of the silver entered; nothing is saved. The query key is the entry itself. */
+export function useSilverPreview(body: Record<string, unknown> | null) {
+  return useQuery({
+    queryKey: ["purchase-silver", body], enabled: body != null, retry: false, staleTime: 0,
+    placeholderData: (prev?: SilverPreview) => prev,
+    queryFn: async () => (await api.post<SilverPreview>("/purchases/silver-preview", body)).data,
   });
 }
 

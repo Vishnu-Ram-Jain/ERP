@@ -1,17 +1,22 @@
 import { useState } from "react";
+import { firstEntry, silverTypes } from "./masterData";
 import { useNavigate } from "react-router-dom";
 import {
   App,
+  Button,
   Checkbox,
   Form,
   Input,
   InputNumber,
   Modal,
   Select,
+  Space,
   Tag,
 } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { errorMessage } from "@/core/api";
+import { useAuth } from "@/core/auth";
+import { ChangeCode, HsnList } from "@/features/gst/HsnList";
 import { MetaListPage } from "./MetaListPage";
 import {
   useCreateCategory,
@@ -21,11 +26,11 @@ import {
   useDeleteMeta,
   useDeleteProductType,
   useDeletePurity,
+  useHsnCodes,
   useMetaList,
   useProductTypeOptions,
   useProductTypes,
   usePurities,
-  useTaxes,
   useUpdateCategory,
   useUpdateMeta,
   useUpdateProductType,
@@ -179,11 +184,6 @@ export function PurityPage() {
   const [editing, setEditing] = useState<any>(null);
   const [form] = Form.useForm();
 
-  // Purity applies only to Silver & Silver Articles.
-  const silverTypes = (types ?? []).filter((t) =>
-    ["Silver", "Silver Articles"].includes(t.label),
-  );
-
   const columns: ColumnsType<any> = [
     sno(),
     { title: "Purity", dataIndex: "label" },
@@ -218,7 +218,7 @@ export function PurityPage() {
         onCancel={() => setOpen(false)} onOk={onOk} confirmLoading={create.isPending || update.isPending} okText="Save">
         <Form form={form} layout="vertical">
           <Form.Item name="product_type_id" label="Type" rules={[{ required: true }]}>
-            <Select showSearch optionFilterProp="label" options={typeOpts(silverTypes)} />
+            <Select showSearch optionFilterProp="label" options={typeOpts(silverTypes(types ?? []))} notFoundContent={firstEntry(types, "Product Type")} />
           </Form.Item>
           <Form.Item name="value" label="Purity" rules={[{ required: true }]}>
             <InputNumber style={{ width: "100%" }} min={0} step={0.1} placeholder="e.g. 92.5" />
@@ -236,19 +236,24 @@ export function CategoryPage() {
   const update = useUpdateCategory();
   const del = useDeleteMeta("/product-categories", "product-categories");
   const { data: types } = useProductTypeOptions();
+  const { data: hsnCodes } = useHsnCodes();
+  const canGst = useAuth().can("gst:settings");
   const { message } = App.useApp();
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<any>(null);
+  const [recode, setRecode] = useState<any>(null);
   const [form] = Form.useForm();
 
   const columns: ColumnsType<any> = [
     sno(),
     { title: "Name", dataIndex: "name" },
     { title: "Product Type", render: (_v, r) => r.product_type?.label ?? "—" },
+    { title: "HSN Code", dataIndex: "hsn_code", render: (v) => v || <Tag color="orange">Not set</Tag> },
     { title: "Section", dataIndex: "section", render: (v) => v || "-" },
     { title: "Description", dataIndex: "description", render: (v) => v || "-" },
   ];
 
+  const current = (hsnCodes ?? []).find((x) => x.id === editing?.hsn_id);
   function openAdd() {
     setEditing(null); form.resetFields();
     form.setFieldsValue({ visibility_mode: "WEB", order_no: 0 });
@@ -262,6 +267,8 @@ export function CategoryPage() {
   async function onOk() {
     try {
       const values = await form.validateFields();
+      // Chosen once; after that it changes only with Change code, which also corrects purchases and bills.
+      if (editing?.hsn_id) delete values.hsn_id;
       if (editing) { await update.mutateAsync({ id: editing.id, payload: values }); message.success("Category updated"); }
       else { await create.mutateAsync(values); message.success("Category added"); }
       setOpen(false);
@@ -283,6 +290,17 @@ export function CategoryPage() {
             <Select showSearch optionFilterProp="label" options={typeOpts(types)} />
           </Form.Item>
           <Form.Item name="name" label="Name" rules={[{ required: true }]}><Input /></Form.Item>
+          {editing?.hsn_id ? (
+            <Form.Item label="HSN Code" extra="For stock, purchases and bills of this category.">
+              <Space><b>{editing.hsn_code}</b>{canGst && current && <Button size="small" onClick={() => { setOpen(false); setRecode({ row: current, category: editing }); }}>Change code</Button>}</Space>
+            </Form.Item>
+          ) : (
+            <Form.Item name="hsn_id" label="HSN Code" rules={[{ required: canGst || !editing, message: "Choose the HSN code" }]}
+              extra={canGst ? "For stock, purchases and bills of this category." : "Only a user who may change GST settings can choose it, so ask them to add the category."}>
+              <Select showSearch optionFilterProp="label" disabled={!canGst} placeholder="Choose"
+                options={(hsnCodes ?? []).filter((x) => x.is_active).map((x) => ({ value: x.id, label: `${x.hsn_code} — ${x.hsn_name}` }))} />
+            </Form.Item>
+          )}
           <Form.Item name="section" label="Section"><Input /></Form.Item>
           <Form.Item name="description" label="Description"><Input.TextArea rows={2} /></Form.Item>
           <Form.Item name="visibility_mode" label="Visibility Mode">
@@ -291,6 +309,7 @@ export function CategoryPage() {
           <Form.Item name="order_no" label="Order No"><InputNumber style={{ width: "100%" }} min={0} /></Form.Item>
         </Form>
       </Modal>
+      {recode && <ChangeCode row={recode.row} category={recode.category} onClose={() => setRecode(null)} />}
     </>
   );
 }
@@ -441,80 +460,7 @@ export function SectionPage() {
 }
 
 /* ------------------------- HSN Code ------------------------- */
+/** The same list as Settings → GST → Codes and rates. */
 export function HsnPage() {
-  const { data, isLoading } = useMetaList<any>("/hsn-codes", "hsn-codes");
-  const create = useCreateMeta("/hsn-codes", "hsn-codes");
-  const update = useUpdateMeta("/hsn-codes", "hsn-codes");
-  const del = useDeleteMeta("/hsn-codes", "hsn-codes");
-  const { data: types } = useProductTypeOptions();
-  const { data: taxes } = useTaxes();
-  const { message } = App.useApp();
-  const [open, setOpen] = useState(false);
-  const [editing, setEditing] = useState<any>(null);
-  const [form] = Form.useForm();
-
-  const columns: ColumnsType<any> = [
-    sno(),
-    { title: "HSN Name", dataIndex: "hsn_name" },
-    { title: "HSN Code", dataIndex: "hsn_code" },
-    { title: "Product Type", render: (_v, r) => r.product_type?.label ?? "—" },
-    { title: "HSN Type", dataIndex: "hsn_type", render: (v) => <Tag color={v === "Receipt" ? "blue" : "gold"}>{v}</Tag> },
-    { title: "Tax (%)", dataIndex: "tax_pct", render: (v) => `${Number(v)} %` },
-  ];
-
-  function openAdd() { setEditing(null); form.resetFields(); form.setFieldsValue({ hsn_type: "Issue", tax_pct: 0 }); setOpen(true); }
-  function openEdit(row: any) {
-    setEditing(row);
-    form.setFieldsValue({
-      product_type_id: row.product_type?.id ?? null,
-      hsn_name: row.hsn_name, hsn_code: row.hsn_code, hsn_type: row.hsn_type,
-      tax_id: row.tax?.id ?? null, tax_pct: Number(row.tax_pct),
-    });
-    setOpen(true);
-  }
-  function onTaxChange(taxId: number) {
-    const t = (taxes ?? []).find((x) => x.id === taxId);
-    if (t) form.setFieldsValue({ tax_pct: Number(t.rate) });
-  }
-  async function onOk() {
-    try {
-      const values = await form.validateFields();
-      const payload = { ...values, tax_pct: String(values.tax_pct ?? 0) };
-      if (editing) { await update.mutateAsync({ id: editing.id, payload }); message.success("HSN code updated"); }
-      else { await create.mutateAsync(payload); message.success("HSN code added"); }
-      setOpen(false);
-    } catch (e) {
-      if ((e as { errorFields?: unknown }).errorFields) return;
-      message.error(errorMessage(e, "Could not save"));
-    }
-  }
-
-  return (
-    <>
-      <MetaListPage title="View HSN Code" columns={columns} data={data} loading={isLoading}
-        addLabel="Add HSN Code" onAdd={openAdd} onEdit={openEdit}
-        onDelete={(r) => del.mutateAsync(r.id)} deleteTitle={(r) => `Delete ${r.hsn_name}?`} />
-      <Modal title={editing ? "Edit HSN Code" : "Add HSN Code"} open={open} width={560}
-        onCancel={() => setOpen(false)} onOk={onOk} confirmLoading={create.isPending || update.isPending} okText="Save">
-        <Form form={form} layout="vertical">
-          <Form.Item name="product_type_id" label="Product Type" rules={[{ required: true }]}>
-            <Select showSearch optionFilterProp="label" options={typeOpts(types)} />
-          </Form.Item>
-          <Form.Item name="hsn_name" label="HSN Name" rules={[{ required: true }]}><Input /></Form.Item>
-          <Form.Item name="hsn_type" label="HSN Type" rules={[{ required: true }]}>
-            <Select options={["Issue", "Receipt"].map((v) => ({ value: v, label: v }))} />
-          </Form.Item>
-          <Form.Item name="hsn_code" label="HSN Code" rules={[{ required: true }]}><Input /></Form.Item>
-          <Form.Item name="tax_id" label="Tax">
-            <Select showSearch optionFilterProp="label" allowClear onChange={onTaxChange}
-              placeholder="Select tax"
-              options={(taxes ?? []).map((t) => ({ value: t.id, label: t.label }))} />
-          </Form.Item>
-          <Form.Item name="tax_pct" label="Tax (%)" rules={[{ required: true }]}>
-            <InputNumber style={{ width: "100%" }} min={0} step={0.25} />
-          </Form.Item>
-        </Form>
-      </Modal>
-    </>
-  );
+  return <HsnList />;
 }

@@ -22,10 +22,10 @@ delivery are reserved for Stage 4), `sale_payments` (payments and refunds by mod
 * **Tax** (decision 2): intra-state = the Tax Master's active **CGST** and **SGST** rows with purpose "Sale";
   inter-state = the active **IGST** row with purpose "Sale_Others". Exactly one active row of each is required,
   otherwise the bill is refused. The rows and rates are copied onto the bill.
-* **HSN** (decision 10): the piece's product type's active "Issue" HSN, otherwise its "Receipt" HSN (lowest id
-  first). A piece with no HSN cannot be sold.
-* A saved bill changes only through a **bill edit** (§5.1: take items off, re-set the discount, Due Date, Remark)
-  or a cancellation (§5). Items are never added and the party never changes (cancel and rebill).
+* **HSN**: the code of the piece's category (owner 2026-12-27, replaces decision 10). A piece whose category has none cannot be sold.
+* A saved bill changes only through a **bill edit** (§5.1: take items off, add in-stock items, change a line's Sale MC or
+  Sale Value, the employee, the discount, Due Date, Remark) or a cancellation (§5). The party never changes (cancel and
+  rebill).
 * **Coupons** (ERP-DEV-094): a bill with a coupon is saved through `POST /api/coupons/bills`, which calls the same `create`
   and stores the coupon as line discounts ([COUPON_MODULE](COUPON_MODULE.md) §5). Bills without one are unaffected.
 * Everything is written in one transaction under the locks purchases → branch → party, with an
@@ -120,7 +120,8 @@ Worked examples (Subtotal 1,668.12 = the line above + a fixed 500.00 piece; exch
 * **Dealer bills** post to the existing dealer ledger (`source_type = 'sale'`, money only, metal 0): the due
   amount as a Debit (the dealer owes the shop), an exchange excess as a Credit. Dealer Transactions do not
   settle sale entries yet (Stage 5).
-* Purchase Value (Stage 2) is copied per line; **markup** = line value after discount − Purchase Value
+* Purchase Value (Stage 2) is copied per line; **markup** = line value after discount − Purchase Value − GST in cost
+  (0 before GST Phase 2; saved with the line)
   (Not Available when the cost is unknown); the bill's markup only when every line's cost is known
   (decision 7). Cost and markup are sent only to `sale:view_cost` holders and never appear on the invoice.
 
@@ -153,11 +154,13 @@ revised MC, and the scheme never pays more than before (a higher bill is paid in
 `POST /sales/{id}/edit-preview` (nothing saved) and `POST /sales/{id}/edit` (`sale:edit`, held by Admin;
 Idempotency-Key; reason 5–255). Code `sales/edit.py`.
 
-* **What can change**: take one or more items off (the bill keeps at least one), re-set the bill discount
+* **What can change**: take one or more items off (the bill keeps at least one); **add in-stock items** at today's rate
+  (ERP-DEV-070) and **change the employee** (ERP-DEV-067), both 2026-12-12; edit a line's Sale MC or Sale Value (above;
+  2026-12-24); re-set the bill discount
   (a line-discount bill stays line: each remaining line keeps its discount; otherwise none / bill % / Final
-  Amount; a Final Amount is entered again for what remains), the Due Date and the Remark. Never: adding items,
-  changing the customer or dealer, the original item prices, the Silver Rate, the GST rates, the exchange details,
-  the Bill Date or the Bill No. This limited edit supersedes the earlier cancel-and-re-enter-only rule (owner
+  Amount; a Final Amount is entered again for what remains), the Due Date and the Remark. A Product Order bill takes no
+  other products and a Repair bill no items or discount. Never: changing the customer or dealer, the Silver Rate or the
+  metal value of lines already on the bill, the GST rates, the exchange details, the Bill Date or the Bill No. This limited edit supersedes the earlier cancel-and-re-enter-only rule (owner
   2026-12-12); any other correction is still cancel and re-enter.
 * **Recalculation** from the bill's own copies: the remaining lines keep their saved Sale Values; the bill's
   saved Silver Rate, GST rates and exchange are used; a bill % is applied to the new Subtotal; `pricing.totals`
@@ -176,9 +179,11 @@ Idempotency-Key; reason 5–255). Code `sales/edit.py`.
 * **Refused** when: the bill is cancelled; every item would be taken off; a piece is no longer sold on this
   bill; nothing changes; the credit this bill created has been spent (as for cancellation).
 * **Records**: history event `edit` with the reason, the items taken off and the old and new totals; audit
-  `edit`; the reprinted invoice shows only the remaining items and **"Revised on <date>"**.
-* **GST caution (decision 9, open)**: a reduced bill after the invoice was issued may need a GST **credit
-  note** rather than a revised invoice; confirm with the accountant before production.
+  `edit`; the reprinted invoice shows only the remaining items and **"Revised on <date>"**. If the bill is cancelled
+  later, its cancelled invoice prints the same items (those on the bill when it was cancelled, as its totals count
+  them), never the ones an edit took off (`invoice._printed_items`, fixed 2026-12-25).
+* **GST (decided 2026-12-25, not built)**: a bill stays editable within its month; a change after the month ends will
+  issue a credit note, a debit note or a new invoice (GST Phase 1B, [GST_MODULE.md](GST_MODULE.md)).
 
 **Worked example** (the design bill: 6 g piece 1,168.12 + coin 500.00, 2 % discount, exchange 1,406.00,
 UPI 200 paid; before: Bill Total 1,683.80, Net Payable 277.80, due 77.80). Take the coin off:
@@ -243,12 +248,28 @@ Customer balance: −77.80 before; after, +226.90 (refund the 200) or +426.90 (k
     manage to change, read to view) are stored with the safe image upload; their storage keys live in the settings
     JSON under `assets`, are never sent to or accepted from a client, and are kept by every save. No migration and
     no new permission.
+* **GST registration** (GST Phase 1A, Settings → GST): once entered, every new bill copies the registered trade name, legal
+  name, address, GSTIN and State beside the brand in `seller`; a bill date without an active registration is refused. In
+  every format the brand heading stays, the trade name and the issuing branch's address (the registered one while the branch has none; owner 2026-12-29) print beside the GSTIN, and "For …" names the trade
+  name. The GSTIN in Bill Print Configuration is then read-only. Saved bills keep their own copy.
+* **HSN on a line**: the category's code (`hsn_codes.service.for_pieces`), saved with the bill; [GST_MODULE §7.8](GST_MODULE.md) corrects a wrong one.
+  A repair bill saves and prints 9987.
 * **Decision 9 (open):** before production use the accountant must confirm the mandatory customer invoice fields,
   the treatment of revised issued tax invoices, GST credit-note requirements, and the treatment of cancelled invoices
   and their financial adjustments. The "Revised on" invoice is not a confirmation of statutory compliance.
 * **WhatsApp** (ERP-DEV-097, owner approval 2026-12-23): the saved bill shows Send to WhatsApp after Print, and Add Sale
   opens a saved bill with `?whatsapp=1` (the send dialog, when it can be sent). Nothing else in Sales changes; the
   invoice PDF is the same `InvoiceSheet` ([WHATSAPP_MODULE.md](WHATSAPP_MODULE.md) §9–§10c).
+
+## 6.1 Tax documents (GST Phase 1B)
+
+Before the GST register starts a bill prints as above. From its start date every bill also has its saved **tax invoice**: Print,
+WhatsApp and the reprint show that copy, and **Tax documents** on the bill page lists every invoice, revision, Credit Note,
+Debit Note and Purchase Voucher. Edit and Cancel first show what they will issue. A bill date in an earlier month is refused.
+The tax type is filled in from the place of supply; another one needs a reason. Rules: [GST_MODULE](GST_MODULE.md) §6.
+
+**Gifts given with this bill** (bill page, `scheme_gift:issue` / `scheme_gift:cancel`): recorded beside the bill, never on the invoice, and
+no change to its amounts. A tagged piece must be in stock and not reserved; it becomes Gifted and can no longer be sold.
 
 ## 7. Endpoints
 
@@ -261,6 +282,10 @@ Customer balance: −77.80 before; after, +226.90 (refund the 200) or +426.90 (k
 | GET | `/sales/{id}`, `/sales/{id}/invoice` | `sale:read` or `sale:create` |
 | GET / POST | `/sales/{id}/cancel-preview`, `/sales/{id}/cancel` | `sale:cancel` |
 | POST | `/sales/{id}/edit-preview`, `/sales/{id}/edit` (Idempotency-Key) | `sale:edit` |
+| GET | `/sales/{id}/documents` (tax documents); `/sales/{id}/invoice?statement=true` (Bill Statement) | as the bill |
+| POST | `/sales/{id}/correct-preview`, `/sales/{id}/correct` (Idempotency-Key) | `gst:correct` |
+| POST | `/sales/missed` (Idempotency-Key): a sale of an earlier month, dated today, with `supply_date` and `reason`; also an order's delivery (`order_id`) | `gst:close` |
+| GET / POST | `/sales/{id}/gifts`; POST `/sales/{id}/gifts/{gift_id}/cancel` | as the bill; `scheme_gift:issue`; `scheme_gift:cancel` |
 | GET | `/sales/items` (Sold Items; filters, summary over all matching items) | `sale:read` |
 | GET | `/sales?pending=true&due_from=&due_to=&overdue=` (Pending Payments) | `sale:read` |
 | POST | `/sales/{id}/collect` (Idempotency-Key) | `sale:collect` |
@@ -277,7 +302,7 @@ No permission was added in Stages 4–5.
 
 * **Employee** (067): every new bill names an active employee (`sales.employee_id`, `employee_name` as saved);
   changeable in Edit Bill (audited); on the bill, Sales list, Sold Items and the invoice ("Sales person"). Billed By
-  stays the signed-in user. `GET /sales/context` lists the active employees.
+  stays the signed-in user. `GET /sales/context` lists the active employees of the chosen branch ([INSTANCES_AND_BRANCHES.md](INSTANCES_AND_BRANCHES.md) §3).
 * **Edit Bill from the Sales list** (069): Action menu → Edit Bill (active bills, `sale:edit`).
 * **Add items in Edit Bill** (070): `add_lines` (in-stock pieces by Tag Number, from `GET /sales/sellable`) and
   `silver_rate` (default today's 99.9 rate; required when a calculated piece is added; never an older day's) on
@@ -340,7 +365,7 @@ returns the stored figures exactly. Not on repair or order bills. Invoice:
 Old Silver Process (melting, retagging, Shop Metal Stock): [OLD_SILVER_PROCESS.md](OLD_SILVER_PROCESS.md).
 
 Sale returns, estimation, customer opening balances, interest and reminders,
-GST credit notes (decision 9 open).
+GST credit and debit notes (GST Phase 1B, [GST_MODULE.md](GST_MODULE.md)).
 
 ## 9. Stage 4 (owner approval 2026-12-12): Sold Items, Pending Payments, delivery, dashboard
 

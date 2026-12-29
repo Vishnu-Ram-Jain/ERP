@@ -51,6 +51,7 @@ export interface EmployeeDetail {
   reports_to: ReportsToRef | null;
   branch: BranchRef | null;
   default_branch: BranchRef | null;
+  branch_ids: number[];
   department: LookupRef | null;
   designation: LookupRef | null;
   work_shift: LookupRef | null;
@@ -109,11 +110,18 @@ export function useEmployee(id: number | undefined) {
   });
 }
 
-export function useEmployeeOptions() {
+/** The drop-down of employees; ``saved`` is who the record already names, also when they no longer work here. */
+export function employeeChoices(list: ReportsToRef[] | undefined, saved?: { id: number | null | undefined; name: string }) {
+  const rows = (list ?? []).map((e) => ({ value: e.id, label: e.name }));
+  return saved?.id && !rows.some((r) => r.value === saved.id) ? [{ value: saved.id, label: saved.name }, ...rows] : rows;
+}
+
+/** Everybody (*Reports To*, the filter of a report), or with ``here`` who can be named on a new record of this branch. */
+export function useEmployeeOptions(here = false) {
   return useQuery({
-    queryKey: ["employee-options"],
+    queryKey: ["employee-options", here],
     queryFn: async () =>
-      (await api.get<ReportsToRef[]>("/employees/options")).data,
+      (await api.get<ReportsToRef[]>("/employees/options", { params: here ? { here } : undefined })).data,
     staleTime: 60_000,
   });
 }

@@ -4,8 +4,11 @@ Read-only. Item figures are aggregated per document in one grouped subquery (no 
 so a bill or purchase with several lines is counted once.
 
 Item filters (product type, category, subcategory, section, Tag Number) select the documents
-that contain a matching active line; the document's figures stay whole-document figures."""
+that contain a matching active line; the document's figures stay whole-document figures.
+
+``here``: the branches shown (``branches.seen``). A bill, purchase or return belongs to the branch that made it."""
 import datetime as dt
+from collections.abc import Sequence
 from decimal import Decimal
 
 from sqlalchemy import and_, case, exists, func, or_, select
@@ -13,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.list_query import SortParams, ilike, name_of, order_for, sort_items
 from app.common.money import money
+from app.modules.branches import service as branches
 from app.modules.dealer_transactions import service as dt_service
 from app.modules.dealers.models import Dealer
 from app.modules.inventory.models import Product
@@ -36,9 +40,9 @@ def _w(v) -> Decimal:
 
 
 # ================================================================= Sales: bill rows
-def sale_filters(date_from: dt.date, date_to: dt.date, f: dict) -> list:
+def sale_filters(date_from: dt.date, date_to: dt.date, f: dict, here: Sequence[int]) -> list:
     status = f.get("status", "active")
-    where = [Sale.is_deleted.is_(False), Sale.bill_date >= date_from, Sale.bill_date <= date_to]
+    where = [Sale.is_deleted.is_(False), Sale.branch_id.in_(here), Sale.bill_date >= date_from, Sale.bill_date <= date_to]
     if status:
         where.append(Sale.status == status)
     for key, col in (("party_type", Sale.party_type), ("customer_id", Sale.customer_id),
@@ -94,12 +98,12 @@ def _sale_sorts(it, cost: bool) -> dict:
         "gst": Sale.cgst + Sale.sgst + Sale.igst, "bt": Sale.bill_total, "ex": Sale.bill_total - Sale.net_payable,
         "np": Sale.net_payable, "paid": Sale.amount_paid, "adv": Sale.order_advance, "cu": Sale.credit_used, "due": Sale.amount_due,
         "rep": Sale.repair_charge, "pay": Sale.payment_status, "del": Sale.delivery_status, "status": Sale.status,
-        "pv": Sale.purchase_value if cost else None, "mk": Sale.markup if cost else None}
+        "pv": Sale.purchase_value if cost else None, "gc": Sale.gst_cost if cost else None, "mk": Sale.markup if cost else None}
 
 
 async def sale_bills(session: AsyncSession, date_from: dt.date, date_to: dt.date, f: dict, *, cost: bool,
                      page: int = 1, page_size: int = 50, sort: SortParams | None = None) -> SaleBillRows:
-    where = sale_filters(date_from, date_to, f)
+    where = sale_filters(date_from, date_to, f, await branches.seen(session))
     it = _item_sums()
     s, c = func.sum, func.coalesce
     gst = Sale.cgst + Sale.sgst + Sale.igst
@@ -109,13 +113,15 @@ async def sale_bills(session: AsyncSession, date_from: dt.date, date_to: dt.date
                c(s(Sale.subtotal), 0), c(s(Sale.line_discount + Sale.bill_discount), 0), c(s(Sale.taxable_value), 0),
                c(s(gst), 0), c(s(Sale.bill_total), 0), c(s(applied), 0), c(s(Sale.net_payable), 0),
                c(s(Sale.amount_paid), 0), c(s(Sale.credit_used), 0), c(s(Sale.amount_due), 0),
-               c(s(Sale.purchase_value), 0), c(s(Sale.markup), 0), c(s(Sale.order_advance), 0), c(s(Sale.repair_charge), 0))
+               c(s(Sale.purchase_value), 0), c(s(Sale.markup), 0), c(s(Sale.order_advance), 0), c(s(Sale.repair_charge), 0),
+               c(s(Sale.gst_cost), 0))
         .select_from(Sale).outerjoin(it, it.c.sid == Sale.id).where(*where))).one()
     totals = SaleBillTotals(
         bills=int(t[0]), items=int(t[1]), gross_wt=_w(t[2]), net_wt=_w(t[3]), pure_wt=_w(t[4]), subtotal=money(t[5]),
         discount=money(t[6]), taxable=money(t[7]), gst=money(t[8]), bill_total=money(t[9]),
         exchange_applied=money(t[10]), net_payable=money(t[11]), paid=money(t[12]), credit_used=money(t[13]),
-        order_advance=money(t[17]), repair_charge=money(t[18]), due=money(t[14]), purchase_value=money(t[15]) if cost else None, markup=money(t[16]) if cost else None)
+        order_advance=money(t[17]), repair_charge=money(t[18]), due=money(t[14]), purchase_value=money(t[15]) if cost else None, markup=money(t[16]) if cost else None,
+        gst_cost=money(t[19]) if cost else None)
     rows = (await session.execute(
         select(Sale, it.c.n_items, it.c.gross, it.c.net, it.c.pure, User.full_name, User.username)
         .outerjoin(it, it.c.sid == Sale.id).outerjoin(User, User.id == Sale.created_by).where(*where)
@@ -130,14 +136,14 @@ async def sale_bills(session: AsyncSession, date_from: dt.date, date_to: dt.date
         net_payable=money(b.net_payable), paid=money(b.amount_paid), credit_used=money(b.credit_used), order_advance=money(b.order_advance),
         repair_charge=money(b.repair_charge) if b.repair_charge is not None else None, due=money(b.amount_due), delivery_status=b.delivery_status, payment_status=b.payment_status, status=b.status,
         purchase_value=money(b.purchase_value) if cost and b.purchase_value is not None else None,
-        markup=money(b.markup) if cost and b.markup is not None else None)
+        gst_cost=money(b.gst_cost) if cost else None, markup=money(b.markup) if cost and b.markup is not None else None)
         for b, n, g, nt, p, fn, un in rows]
     return SaleBillRows(total=totals.bills, totals=totals, items=items)
 
 
 # ================================================================= Purchases: rows
-def purchase_filters(date_from: dt.date, date_to: dt.date, f: dict) -> list:
-    where = [Purchase.is_deleted.is_(False), Purchase.transaction_date >= date_from,
+def purchase_filters(date_from: dt.date, date_to: dt.date, f: dict, here: Sequence[int]) -> list:
+    where = [Purchase.is_deleted.is_(False), Purchase.branch_id.in_(here), Purchase.transaction_date >= date_from,
              Purchase.transaction_date <= date_to]
     where.append(Purchase.status == (f.get("status") or STATUS_POSTED))
     for key, col in (("dealer_id", Purchase.dealer_id), ("product_type_id", Purchase.product_type_id),
@@ -164,7 +170,7 @@ _OPEN_SORTS = {"ov": 0, "om": 1}
 
 async def purchase_rows(session: AsyncSession, date_from: dt.date, date_to: dt.date, f: dict, *,
                         page: int = 1, page_size: int = 50, sort: SortParams | None = None) -> PurchaseRows:
-    where = purchase_filters(date_from, date_to, f)
+    where = purchase_filters(date_from, date_to, f, await branches.seen(session))
     v2 = Purchase.calc_version == 2
     paid = (select(PurchasePayment.purchase_id.label("pid"), func.sum(PurchasePayment.amount).label("paid"))
             .where(PurchasePayment.is_deleted.is_(False)).group_by(PurchasePayment.purchase_id).subquery("paid"))
@@ -248,7 +254,8 @@ async def _open_on_purchases(session: AsyncSession, rows) -> dict[int, tuple[Dec
 async def return_rows(session: AsyncSession, date_from: dt.date, date_to: dt.date, f: dict, *,
                       page: int = 1, page_size: int = 50, sort: SortParams | None = None) -> ReturnRows:
     R = PurchaseReturn
-    where = [R.is_deleted.is_(False), R.return_date >= date_from, R.return_date <= date_to]
+    where = [R.is_deleted.is_(False), await branches.shown(session, R.branch_id), R.return_date >= date_from,
+             R.return_date <= date_to]
     status = f.get("status", "active")
     if status:
         where.append(R.status == status)

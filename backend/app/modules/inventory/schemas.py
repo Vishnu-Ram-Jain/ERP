@@ -7,6 +7,7 @@ from typing import Annotated, Literal
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
 from app.common.money import Money
+from app.modules.itc.bill_schemas import GstBillIn
 
 
 TRAY_NO_MESSAGE = ("Tray Number: letters and digits, with single hyphens between them (up to 30), "
@@ -128,6 +129,11 @@ class ProductCreate(ProductBase):
     purchase_value: Money | None = None
 
 
+class NonTagCreate(ProductCreate):
+    """Non-Tag Entry of the Products screen: with the supplier's GST bill, if there is one (GST Phase 2)."""
+    gst_bill: GstBillIn | None = None
+
+
 class OrderRef(BaseModel):
     """A Product Order shown on a piece. ``reserved``: it is held for that order now."""
     id: int
@@ -188,6 +194,7 @@ class ProductListRow(BaseModel):
     # with sale:view_cost (``strip_cost``). sale_price: Sale Rate / Sale Piece Price
     # (null = Not Set).
     purchase_value: Decimal | None = None
+    gst_cost: Decimal | None = None          # GST that can never be claimed, on top of it (GST Phase 2)
     sale_price: Decimal | None = None
     inward_type: LabelRef | None = None
     floor: LabelRef | None = None
@@ -360,6 +367,8 @@ class ReceiptLine(BaseModel):
     # Returned to the dealer untagged (Purchase Return): no longer pending.
     returned_qty: int = 0
     returned_g_wt: Decimal = Decimal("0")
+    # The figures above are of this branch. Pieces of the line that are, or were, not here: sent to another branch.
+    elsewhere_qty: int = 0
     # prefill hints for the tagging dialog
     product_type_id: int | None = None
     category_id: int | None = None

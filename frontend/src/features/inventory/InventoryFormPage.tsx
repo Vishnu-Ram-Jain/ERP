@@ -33,6 +33,7 @@ import {
   usePurities,
   useSubcategoryOptions,
 } from "@/features/products/api";
+import { firstEntry } from "@/features/products/masterData";
 import { newIdempotencyKey, useCreateProduct, useProduct, useUpdateProduct } from "./api";
 import { createNonTagForSale, type SellablePiece } from "@/features/sales/api";
 import {
@@ -45,6 +46,10 @@ import { SALE_MC_TYPES, SALE_WASTAGE_TYPES } from "./pieceCharges";
 import { PurityInput } from "@/components/PurityInput";
 import { NewEntryPriceCard } from "./NonTagPriceCard";
 import { nonTagPieceProblems } from "./nonTagCost";
+import { useRegisterState } from "@/features/gst/api";
+import { type BillErrors, billBody, billProblems, billServerErrors, type GstBill } from "@/features/gst/creditRules";
+import { SpecificationPicker } from "./SpecificationPicker";
+import { GstBillFields } from "@/features/gst/GstBillFields";
 
 const { Title } = Typography;
 const num = (v: unknown) => Number(v ?? 0) || 0;
@@ -120,6 +125,13 @@ export function InventoryFormPage({ editId, forSale }: { editId?: number; forSal
   const newPricing = Form.useWatch("transaction_type", form);
   const pieceRate = editing ? kind === "direct_piece" : newPricing === "piece";
   const [purityError, setPurityError] = useState("");
+  // The supplier's GST bill of a new entry (GST Phase 2); later it is on the item's page.
+  const today = dayjs().format("YYYY-MM-DD");
+  const inward = Form.useWatch("inward_date", form);
+  const entryDate = inward ? dayjs(inward).format("YYYY-MM-DD") : today;
+  const shopState = useRegisterState(entryDate).data?.shop_state ?? "";
+  const [bill, setBill] = useState<GstBill | null>(null);
+  const [billErrors, setBillErrors] = useState<BillErrors>({});
   // live-computed values
   const gross = Form.useWatch("gross_wt", form);
   const less = Form.useWatch("less_wt", form);
@@ -157,6 +169,12 @@ export function InventoryFormPage({ editId, forSale }: { editId?: number; forSal
     } else {
       delete (payload as Record<string, unknown>).purchase_value;
     }
+    if (bill) {
+      const found = billProblems(bill, shopState, null, today);
+      setBillErrors(found);
+      if (Object.keys(found).length) { message.error("Correct the GST bill."); return; }
+      (payload as Record<string, unknown>).gst_bill = billBody(bill);
+    }
     if (forSale) { await saveForSale(payload); return; }
     let c;
     try {
@@ -165,6 +183,7 @@ export function InventoryFormPage({ editId, forSale }: { editId?: number; forSal
       // Field-specific server errors (422 details.field_errors) are shown on their fields.
       const fe = serverFieldErrors(e);
       if (Object.keys(fe).length) form.setFields(Object.entries(fe).map(([name, msg]) => ({ name, errors: [msg] })));
+      setBillErrors(billServerErrors(fe));
       message.error(errorMessage(e, "Could not save product"));
       return;
     }
@@ -175,6 +194,7 @@ export function InventoryFormPage({ editId, forSale }: { editId?: number; forSal
     } else {
       // The Inventory List needs inventory:read; stay here, cleared for the next entry.
       form.resetFields();
+      setBill(null);
     }
   }
 
@@ -188,6 +208,7 @@ export function InventoryFormPage({ editId, forSale }: { editId?: number; forSal
     } catch (e) {
       const fe = serverFieldErrors(e);
       if (Object.keys(fe).length) form.setFields(Object.entries(fe).map(([name, msg]) => ({ name, errors: [msg] })));
+      setBillErrors(billServerErrors(fe));
       message.error(errorMessage(e, "Could not save the item"));
     } finally {
       setSaleSaving(false);
@@ -253,14 +274,14 @@ export function InventoryFormPage({ editId, forSale }: { editId?: number; forSal
           <Row gutter={16}>
             {editing && <Col xs={24} md={6}><Form.Item name="name" label="Product Name" rules={[{ required: true, whitespace: true, message: "Product Name is required." }]}><Input maxLength={200} /></Form.Item></Col>}
             <Col xs={24} md={6}><Form.Item name="inward_date" label="Inward Date"><DatePicker disabled={dis("inward_date")} style={{ width: "100%" }} format="DD-MM-YYYY" /></Form.Item></Col>
-            <Col xs={24} md={6}><Form.Item name="product_type_id" label="Type" rules={rulesOf("product_type_id", req("Product Type"))}><Select disabled={dis("product_type_id")} allowClear showSearch optionFilterProp="label" options={opt(types)} /></Form.Item></Col>
-            <Col xs={24} md={6}><Form.Item name="category_id" label="Category" rules={req("Category")}><Select allowClear showSearch optionFilterProp="label" options={opt(cats)}
+            <Col xs={24} md={6}><Form.Item name="product_type_id" label="Type" rules={rulesOf("product_type_id", req("Product Type"))}><Select disabled={dis("product_type_id")} allowClear showSearch optionFilterProp="label" options={opt(types)} notFoundContent={firstEntry(types, "Product Type")} /></Form.Item></Col>
+            <Col xs={24} md={6}><Form.Item name="category_id" label="Category" rules={req("Category")}><Select allowClear showSearch optionFilterProp="label" options={opt(cats)} notFoundContent={firstEntry(cats, "Category")}
               onChange={(v) => { const cur = form.getFieldValue("subcategory_id"); const s = subs?.find((x) => x.id === cur); if (cur && s?.category && s.category.id !== v) form.setFieldValue("subcategory_id", undefined); }} /></Form.Item></Col>
             <Col xs={24} md={6}><Form.Item name="subcategory_id" label="Subcategory" rules={req("Subcategory")}><Select allowClear showSearch optionFilterProp="label" options={subOptions} /></Form.Item></Col>
             {!pieceRate && <Col xs={24} md={6}><Form.Item name="purity_id" label="Purity" required={!dis("purity_id")}
               rules={rulesOf("purity_id", [{ validator: (_r: unknown, v: unknown) => (purityError ? Promise.reject(new Error(purityError)) : v ? Promise.resolve() : Promise.reject(new Error("Purity is required."))) }])}>
               <PurityInput disabled={dis("purity_id")} productTypeId={productTypeId} onError={setPurityError} /></Form.Item></Col>}
-            <Col xs={24} md={6}><Form.Item name="section_id" label="Section" rules={req("Section")}><Select allowClear showSearch optionFilterProp="label" options={opt(sections)} placeholder="Section" /></Form.Item></Col>
+            <Col xs={24} md={6}><Form.Item name="section_id" label="Section" rules={req("Section")}><Select allowClear showSearch optionFilterProp="label" options={opt(sections)} placeholder="Section" notFoundContent={firstEntry(sections, "Section")} /></Form.Item></Col>
             {/* Weight Range and Inward Type are no longer entered on a new Non-Tag Entry (owner 2026-12-22). */}
             {editing && <Col xs={24} md={6}><Form.Item name="weight_range_id" label="Weight Range"><LookupSelect category={LOOKUP.weightRange} placeholder="Weight range" /></Form.Item></Col>}
             {editing && <Col xs={24} md={6}><Form.Item name="inward_type_id" label="Inward Type"><LookupSelect category={LOOKUP.inwardType} placeholder="Inward type" /></Form.Item></Col>}
@@ -278,6 +299,8 @@ export function InventoryFormPage({ editId, forSale }: { editId?: number; forSal
         </Card>
 
         {!editing && <NewEntryPriceCard form={form} purityValue={purityVal} showCost={cost} />}
+        {!editing && cost && <GstBillFields value={bill} onChange={(b) => { setBill(b); setBillErrors({}); }} errors={billErrors} paidOn entryDate={entryDate}
+          start={{ invoice_date: entryDate, rate: "3" }} />}
         {editing && <Card title="Product Price & Weight" style={{ marginBottom: 16 }}>
           <Row gutter={16}>
             <Col xs={12} md={4}><Form.Item name="pcs" label="Pcs"><InputNumber disabled={dis("pcs")} min={0} style={{ width: "100%" }} /></Form.Item></Col>
@@ -393,7 +416,7 @@ export function InventoryFormPage({ editId, forSale }: { editId?: number; forSal
         </Card>
 
         <Card title="Specifications" style={{ marginBottom: 16 }}>
-          <Form.List name="specifications">
+          {editing ? <Form.Item name="specifications" noStyle><SpecificationPicker /></Form.Item> : <Form.List name="specifications">
             {(fields, { add, remove }) => (
               <>
                 {fields.map(({ key, name }) => (
@@ -406,7 +429,7 @@ export function InventoryFormPage({ editId, forSale }: { editId?: number; forSal
                 <Button type="dashed" onClick={() => add({})} icon={<PlusOutlined />}>Add specification</Button>
               </>
             )}
-          </Form.List>
+          </Form.List>}
         </Card>
 
         {editing && (

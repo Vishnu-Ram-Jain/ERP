@@ -8,6 +8,7 @@ import uuid
 
 import pytest
 
+from tests._unique import uniq
 from tests.test_purchase_transaction_type import credit_consistent
 
 from tests._required import dealer_required, subcategory_by_category
@@ -27,7 +28,7 @@ async def _refs(client, h):
     if len(dealers) < 2:
         for code in ("LCD1", "LCD2"):
             await client.post("/api/dealers", headers=h, json={
-                "name": f"Lifecycle {code}", "short_code": code + uuid.uuid4().hex[:4],
+                "name": f"Lifecycle {code}", "short_code": code + uniq(4),
                 "contact_number": "9000000001", **await dealer_required(client, h)})
         dealers = (await client.get("/api/dealers?page_size=5", headers=h)).json()["items"]
     cats = (await client.get("/api/product-categories", headers=h)).json()

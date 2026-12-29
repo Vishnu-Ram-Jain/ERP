@@ -1,6 +1,7 @@
 import { Spin } from "antd";
 import { Navigate, Outlet, useLocation } from "react-router-dom";
 import { useAuth } from "@/core/auth";
+import { LoginSetup } from "@/features/auth/LoginSetup";
 
 export function ProtectedRoute() {
   const { user, loading } = useAuth();
@@ -24,5 +25,6 @@ export function ProtectedRoute() {
     return <Navigate to="/login" replace state={{ from: location }} />;
   }
 
+  if (user.setup) return <LoginSetup />;
   return <Outlet />;
 }

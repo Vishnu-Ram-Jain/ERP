@@ -8,7 +8,7 @@ import datetime as dt
 from decimal import ROUND_HALF_UP, Decimal
 
 import pytest
-from sqlalchemy import select, text
+from sqlalchemy import Date, bindparam, select, text
 
 from app.audit.models import AuditLog
 from app.common.dates import business_today
@@ -40,7 +40,8 @@ async def _rates(client, h, day):
 async def _db_rows(day) -> list[dict]:
     async with AsyncSessionLocal() as s:
         return [dict(r) for r in (await s.execute(text(
-            "SELECT * FROM daily_rates WHERE rate_date = :d ORDER BY purity_id"), {"d": day})).mappings()]
+            "SELECT * FROM daily_rates WHERE rate_date = :d ORDER BY purity_id").bindparams(bindparam("d", type_=Date)),
+            {"d": dt.date.fromisoformat(str(day))})).mappings()]
 
 
 async def _active_purity_count(client, h) -> int:
@@ -340,8 +341,9 @@ async def test_rate_save_does_not_modify_the_purity_master(client, admin_token):
         event.remove(engine.sync_engine, "before_cursor_execute", capture)
 
     assert await purities() == before
+    marker = "$1::INTEGER" if engine.dialect.name == "postgresql" else "?"       # how each database writes the id
     assert statements and all(
-        s == "UPDATE purities SET updated_at=purities.updated_at WHERE purities.id = ?" for s in statements
+        s == f"UPDATE purities SET updated_at=purities.updated_at WHERE purities.id = {marker}" for s in statements
     ), statements
 
 

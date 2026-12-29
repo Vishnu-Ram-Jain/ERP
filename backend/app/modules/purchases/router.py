@@ -7,13 +7,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.deps import require_permission
 from app.common.list_query import MAX_PAGE_SIZE, ListParams
-from app.core.config import settings
 from app.core.database import get_session
-from app.core.exceptions import NotFoundError, ValidationError
+from app.core.exceptions import NotFoundError
 from app.core.uploads import discard, file_response, store_image
-from app.modules.branches.models import Branch
+from app.modules.branches import service as branches
 from app.modules.dealers.models import Dealer
-from app.modules.purchases import service
+from app.modules.gst import document_views
+from app.modules.purchase_returns import dealer_notes
+from app.modules.purchase_returns.credit_notes import CreditNoteCancel
+from app.modules.purchases import service, silver
 from app.modules.purchases.schemas import (
     ChangeLogOut,
     PurchaseAmend,
@@ -23,6 +25,9 @@ from app.modules.purchases.schemas import (
     PhotoOut,
     PurchaseCreate,
     PurchaseDetail,
+    PurchasePost,
+    SilverPreview,
+    SilverPreviewIn,
     PurchaseUpdate,
 )
 from app.rbac.models import User
@@ -36,17 +41,6 @@ CAN_POST = require_permission("purchase:post")
 CAN_AMEND = require_permission("purchase:amend")
 CAN_CANCEL = require_permission("purchase:cancel")
 CAN_DELETE = require_permission("purchase:delete")
-
-
-async def _default_branch(session: AsyncSession) -> Branch:
-    branch = (
-        await session.execute(select(Branch).where(Branch.code == settings.default_branch_code))
-    ).scalar_one_or_none()
-    if branch is None:
-        branch = (await session.execute(select(Branch).limit(1))).scalar_one_or_none()
-    if branch is None:
-        raise ValidationError("No branch configured")
-    return branch
 
 
 @router.get("", response_model=PagedPurchases)
@@ -123,6 +117,16 @@ async def purchase_history(
     return await service.history(session, purchase_id)
 
 
+@router.get("/{purchase_id}/documents", response_model=list[document_views.DocumentRow])
+async def purchase_documents(purchase_id: int, session: AsyncSession = Depends(get_session), _: User = Depends(CAN_READ)):
+    """The Self-Invoice of a reverse charge purchase, and the Metal Invoice and notes of the silver given on a Cash and
+    Carry purchase, with their revisions."""
+    out = await document_views.of_source(session, purchase_id=purchase_id)
+    for t in await silver.entries(session, purchase_id):
+        out += await document_views.of_source(session, dealer_transaction_id=t.id)
+    return out
+
+
 @router.post("", response_model=PurchaseDetail, status_code=201)
 async def create_purchase(
     body: PurchaseCreate,
@@ -130,8 +134,7 @@ async def create_purchase(
     user: User = Depends(CAN_CREATE),
 ):
     """Create a DRAFT purchase (the Purchase ID is issued on posting)."""
-    branch = await _default_branch(session)
-    purchase = await service.create_purchase(session, body, user.id, branch.id)
+    purchase = await service.create_purchase(session, body, user.id, await branches.new_work_id(session))
     return await service.build_detail(session, purchase)
 
 
@@ -150,13 +153,23 @@ async def update_purchase(
 @router.post("/{purchase_id}/post", response_model=PurchaseDetail)
 async def post_purchase(
     purchase_id: int,
+    body: PurchasePost | None = None,
     session: AsyncSession = Depends(get_session),
     user: User = Depends(CAN_POST),
 ):
     """DRAFT -> POSTED: validates, issues the Purchase ID and locks the purchase."""
-    branch = await _default_branch(session)
-    purchase = await service.post_purchase(session, purchase_id, user.id, branch.code)
+    purchase = await service.post_purchase(session, purchase_id, user.id, body)
     return await service.build_detail(session, purchase)
+
+
+@router.post("/silver-preview", response_model=SilverPreview)
+async def preview_silver(
+    body: SilverPreviewIn,
+    session: AsyncSession = Depends(get_session),
+    _: User = Depends(require_permission("purchase:create", "purchase:update", "purchase:post", "purchase:amend")),
+):
+    """The Metal Invoice of silver given on a Cash and Carry purchase. Nothing is saved."""
+    return await service.preview_silver(session, body)
 
 
 @router.put("/{purchase_id}/amend", response_model=PurchaseDetail)
@@ -225,3 +238,24 @@ async def get_image(
     purchase = await service.get_purchase(session, purchase_id)
     name = f"{purchase.receipt_no or f'purchase-{purchase.id}'}-bill"
     return file_response(purchase.image_path, download_name=name, attachment=False)
+
+
+# ------------------------------------------------------------------ the dealer's credit or debit note for a changed price
+@router.get("/{purchase_id}/dealer-notes", response_model=dealer_notes.PurchaseNotesOut)
+async def list_dealer_notes(purchase_id: int, session: AsyncSession = Depends(get_session), _: User = Depends(CAN_READ)):
+    return await dealer_notes.of_purchase(session, purchase_id)
+
+
+@router.post("/{purchase_id}/dealer-notes", response_model=dealer_notes.PurchaseNotesOut, status_code=201)
+async def add_dealer_note(purchase_id: int, body: dealer_notes.PurchaseNoteIn, session: AsyncSession = Depends(get_session),
+                          user: User = Depends(CAN_AMEND)):
+    """Linked to the purchase after it was amended; it moves no money."""
+    await dealer_notes.add_to_purchase(session, purchase_id, body, user.id)
+    return await dealer_notes.of_purchase(session, purchase_id)
+
+
+@router.post("/{purchase_id}/dealer-notes/{note_id}/cancel", response_model=dealer_notes.PurchaseNotesOut)
+async def cancel_dealer_note(purchase_id: int, note_id: int, body: CreditNoteCancel, session: AsyncSession = Depends(get_session),
+                             user: User = Depends(CAN_AMEND)):
+    await dealer_notes.cancel_on_purchase(session, purchase_id, note_id, body.reason, user.id)
+    return await dealer_notes.of_purchase(session, purchase_id)

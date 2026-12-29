@@ -28,6 +28,7 @@ export interface SellablePiece {
   sale_price: string | null;
   pricing: "fixed" | "calculated";
   purchase_value: string | null;
+  gst_cost: string | null;
   cost_visible: boolean;
   /** ERP-DEV-068: the purchase wastage (a % one adds purity points at sale). */
   purchase_wastage?: string;
@@ -69,6 +70,7 @@ export interface SaleLine {
   discount_amount: string;
   line_value: string;
   purchase_value: string | null;
+  gst_cost: string | null;
   markup: string | null;
   markup_pct: string | null;
   /** Product Order bills: the final price of the piece, including GST. */
@@ -118,6 +120,8 @@ export interface SalePayment {
   mode: string;
   amount: string;
   reference: string;
+  /** Where the money was taken or given; empty while the shop has one branch. */
+  branch_name: string;
 }
 
 export interface SaleEvent {
@@ -132,6 +136,9 @@ export interface SaleEvent {
 
 export interface SaleDetail {
   id: number;
+  branch_id: number;
+  /** The bill's branch; empty while the shop has one. */
+  branch_name: string;
   bill_no: string;
   bill_date: string;
   party_type: "customer" | "dealer";
@@ -145,6 +152,8 @@ export interface SaleDetail {
   b2b: boolean;
   buyer_gstin: string;
   supply: "intra" | "inter";
+  /** GST Phase 1B: how the goods left, and why the tax type differs from the place of supply. */
+  delivery_mode?: string; delivery_address?: string; delivery_state_code?: string | null; supply_reason?: string;
   silver_rate: string | null;
   employee_id?: number | null;
   employee_name?: string;
@@ -186,6 +195,7 @@ export interface SaleDetail {
   created_by_name: string;
   created_at: string;
   purchase_value: string | null;
+  gst_cost: string | null;
   markup: string | null;
   cost_visible: boolean;
   items: SaleLine[];
@@ -214,6 +224,7 @@ export interface DealerSettlement {
   version: number;
   value_by_money: string;
   value_by_metal: string;
+  value_by_gst: string;      // the GST of that silver (GST Phase 1B)
   conversion_rate: string | null;
 }
 
@@ -243,6 +254,7 @@ export interface SaleRow {
   created_by_name: string;
   created_at: string;
   purchase_value: string | null;
+  gst_cost: string | null;
   markup: string | null;
   order_id?: number | null;
   order_no?: string;
@@ -362,6 +374,7 @@ export interface SoldItemRow {
   /** ERP-DEV-075: taken back later in an own-product exchange; this sale stands. */
   exchanged?: boolean;
   purchase_value: string | null;
+  gst_cost: string | null;
   markup: string | null;
   payment_status: string;
   delivered: boolean;
@@ -377,7 +390,7 @@ export interface PagedSoldItems {
   cost_visible: boolean;
   summary: {
     count: number; net_wt: string; sale_value: string; line_value: string; delivered: number; pending_delivery: number;
-    purchase_value: string | null; markup: string | null;
+    purchase_value: string | null; gst_cost: string | null; markup: string | null;
   };
 }
 
@@ -458,6 +471,8 @@ export interface BalanceEntry {
   narration: string;
   actor_name: string;
   created_at: string;
+  /** Only with several branches. */
+  branch_name: string;
 }
 
 export function useBalanceHistory(customerId: number | null, enabled = true) {
@@ -469,15 +484,43 @@ export function useBalanceHistory(customerId: number | null, enabled = true) {
   });
 }
 
+/** A bill with an amount outstanding, of any branch (ERP-DEV-099). ``branch_name`` is empty while the shop has one branch. */
+export interface OpenBill { sale_id: number; bill_no: string; bill_date: string; branch_name: string; amount_due: string; can_open: boolean }
+
+export function useOpenBills(customerId: number) {
+  return useQuery({
+    queryKey: ["customer-balance", customerId, "open-bills"],
+    queryFn: async () => (await api.get<OpenBill[]>(`/sales/customer-balance/${customerId}/open-bills`)).data,
+  });
+}
+
+/** Money collected on a bill as it was recorded: the answer for a bill the person may not open, and its printed receipt. */
+export interface CollectionPaper {
+  sale_id: number; event_no: number; receipt_no: string; date: string; seller: { name: string; address: string; gstin: string };
+  bill_no: string; bill_date: string; bill_branch: string; elsewhere: boolean; customer_name: string; customer_mobile: string;
+  payments: { mode: string; amount: string; reference: string }[]; received: string; due_before: string; due_after: string; cancelled: boolean;
+}
+
+export function useCollectionPaper(saleId: number, eventNo: number) {
+  return useQuery({
+    ...FRESH_PRINT,
+    queryKey: ["sale-receipt", saleId, eventNo],
+    queryFn: async () => (await api.get<CollectionPaper>(`/sales/${saleId}/receipts/${eventNo}`)).data,
+  });
+}
+
+/** A tax document that saving a change will issue (GST Phase 1B), worked out by the server's own save code. */
+export interface PlannedDocument { kind: string; text: string; number: string; taxable: string; tax: string; total: string }
+
 export interface CancelPreview {
+  documents?: PlannedDocument[];
+  warnings?: string[];
   sale_id: number;
   bill_no: string;
   party_type: string;
   party_name: string;
   can_cancel: boolean;
   blocked: string[];
-  /** Never stop the cancellation, e.g. a WhatsApp invoice that is Not confirmed (ERP-DEV-097). */
-  warnings?: string[];
   pieces: { product_id: number; tag_number: string; item_name: string; delivered: boolean; delivered_at: string | null }[];
   any_delivered: boolean;
   money_paid: string;
@@ -505,6 +548,7 @@ export function useCancelPreview(id: number | undefined, enabled: boolean) {
 
 /** The bill as an edit would leave it (owner 2026-12-12; POST /sales/{id}/edit-preview). */
 export interface EditPreview {
+  documents?: PlannedDocument[]; warnings?: string[];
   sale_id: number; bill_no: string; can_edit: boolean; blocked: string[]; error: string;
   pieces: { product_id: number; tag_number: string; item_name: string; delivered: boolean; delivered_at: string | null }[];
   removed: string[]; removed_delivered: boolean; discount_mode: string;
@@ -564,7 +608,7 @@ function useInvalidate() {
   const qc = useQueryClient();
   return () => {
     // "customers" / "customer": their financials (No of Sales, Sales Value, ...) follow every bill.
-    for (const key of ["sales", "sale", "sale-cancel-preview", "sale-edit-preview", "customer-balance", "customer-balance-history", "customers", "customer",
+    for (const key of ["sales", "sale", "gst", "sale-cancel-preview", "sale-edit-preview", "customer-balance", "customer-balance-history", "customers", "customer",
       "inventory", "asset", "dealer-outstanding", "dealer-balance", "dashboard-summary", "orders", "order"]) {
       qc.invalidateQueries({ queryKey: [key] });
     }
@@ -574,8 +618,9 @@ function useInvalidate() {
 export function useCreateSale() {
   const invalidate = useInvalidate();
   return useMutation({
-    mutationFn: async ({ payload, key }: { payload: Record<string, unknown>; key: string }) => {
-      const res = await api.post<SaleDetail>("/sales", payload, { headers: { "Idempotency-Key": key } });
+    /** ``missed``: a sale of an earlier month entered today (GST, gst:close). */
+    mutationFn: async ({ payload, key, missed }: { payload: Record<string, unknown>; key: string; missed?: boolean }) => {
+      const res = await api.post<SaleDetail>(missed ? "/sales/missed" : "/sales", payload, { headers: { "Idempotency-Key": key } });
       return { ...res.data, replayed: res.headers["idempotent-replayed"] === "true" };
     },
     onSuccess: invalidate,
@@ -587,6 +632,16 @@ export function useCancelSale(id: number) {
   return useMutation({
     mutationFn: async ({ payload, key }: { payload: Record<string, unknown>; key: string }) =>
       (await api.post<SaleDetail>(`/sales/${id}/cancel`, payload, { headers: { "Idempotency-Key": key } })).data,
+    onSuccess: invalidate,
+  });
+}
+
+/** Correct the tax details of a bill's invoice (GST Phase 1B, Admin). */
+export function useCorrectInvoice(id: number) {
+  const invalidate = useInvalidate();
+  return useMutation({
+    mutationFn: async ({ payload, key }: { payload: Record<string, unknown>; key: string }) =>
+      (await api.post<SaleDetail>(`/sales/${id}/correct`, payload, { headers: { "Idempotency-Key": key } })).data,
     onSuccess: invalidate,
   });
 }
@@ -615,7 +670,7 @@ export function useCollectPayment(id: number) {
   const invalidate = useInvalidate();
   return useMutation({
     mutationFn: async ({ payload, key }: { payload: Record<string, unknown>; key: string }) =>
-      (await api.post<SaleDetail>(`/sales/${id}/collect`, payload, { headers: { "Idempotency-Key": key } })).data,
+      (await api.post<SaleDetail | CollectionPaper>(`/sales/${id}/collect`, payload, { headers: { "Idempotency-Key": key } })).data,
     onSuccess: invalidate,
   });
 }
@@ -628,11 +683,11 @@ export type { ArtworkKind, Invoice, PrintSettings, PrintSettingsOut, PrintableIn
 
 
 
-export function useInvoice(id: number | undefined) {
+export function useInvoice(id: number | undefined, statement = false) {
   return useQuery({
     ...FRESH_PRINT,
-    queryKey: ["sale-invoice", id],
-    queryFn: async () => (await api.get<PrintableInvoice>(`/sales/${id}/invoice`)).data,
+    queryKey: ["sale-invoice", id, statement],
+    queryFn: async () => (await api.get<PrintableInvoice>(`/sales/${id}/invoice`, { params: statement ? { statement } : {} })).data,
     enabled: Boolean(id),
   });
 }

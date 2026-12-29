@@ -8,7 +8,6 @@
   replacement (and moves the balance on a dealer change). Historical purchases never
   enter the ledger. Posting and its ledger entry are one transaction.
 """
-import uuid
 from decimal import Decimal
 
 import pytest
@@ -16,6 +15,7 @@ from sqlalchemy import text
 
 from app.core.database import engine
 from tests._required import dealer_required
+from tests._unique import uniq
 from tests.test_purchase_transaction_type import (
     _create, _create_paid, _ctx, _h, _post, _resubmit, gm_line, igst, paid_in_full, payload, piece_line,
 )
@@ -26,7 +26,7 @@ CC = "Cash and Carry"
 
 
 async def _dealer(client, h, *, credit_value="0", debit_value="0", credit_metal="0", debit_metal="0"):
-    run = uuid.uuid4().hex[:6].upper()
+    run = uniq(6).upper()
     r = await client.post("/api/dealers", headers=h, json={
         "name": f"Ledger Dealer {run}", "short_code": f"LD{run}", "contact_number": "9000000123",
         "credit_value": credit_value, "debit_value": debit_value, "credit_metal": credit_metal,
@@ -242,7 +242,7 @@ async def test_historical_purchases_never_enter_the_ledger(client, admin_token):
     p = await _post(client, h, (await _create_paid(client, h, payload(c, [gm_line(c)], dealer_id=dealer,
                                                                       business_model=CC)))["id"])
     async with engine.begin() as conn:                      # as a purchase posted before the ledger
-        await conn.execute(text("UPDATE purchase_payments SET is_deleted=1 WHERE purchase_id=:i"), {"i": p["id"]})
+        await conn.execute(text("UPDATE purchase_payments SET is_deleted=true WHERE purchase_id=:i"), {"i": p["id"]})
         await conn.execute(text("UPDATE purchases SET calc_version=NULL, bill_value_by='Net Weight & Value', "
                                 "business_model='Credit' WHERE id=:i"), {"i": p["id"]})
     old = (await client.get(f"/api/purchases/{p['id']}", headers=h)).json()

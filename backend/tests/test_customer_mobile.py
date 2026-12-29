@@ -8,7 +8,6 @@ Owner decisions 2026-12-09:
 * Address is optional; Pincode stays mandatory.
 """
 import asyncio
-import random
 import sqlite3
 import tempfile
 import uuid
@@ -17,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from app.modules.customers.mobile import normalise_mobile
+from tests._unique import uniq
 from tests.migration_db import alembic_run, database_at
 
 BACKEND = Path(__file__).resolve().parent.parent
@@ -28,7 +28,7 @@ def _h(token: str) -> dict:
 
 def _number() -> str:
     """A 10-digit mobile no other test uses (the test database is shared)."""
-    return "7" + "".join(random.choice("0123456789") for _ in range(9))
+    return "7" + uniq(9, "0123456789")
 
 
 def _spaced(n: str) -> str:
@@ -36,7 +36,7 @@ def _spaced(n: str) -> str:
 
 
 def _body(mobile: str, **extra) -> dict:
-    return {"name": f"Mob {uuid.uuid4().hex[:6]}", "mobile": mobile, "address": "Manikonda",
+    return {"name": f"Mob {uniq(6)}", "mobile": mobile, "address": "Manikonda",
             "pincode": "500089", **extra}
 
 

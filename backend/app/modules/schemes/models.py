@@ -11,7 +11,7 @@
 * ``scheme_payments``          one row per receipt (the current version). Several whole instalments per
                                receipt; a Weight receipt converts its whole amount once (3 dp, half-up).
 * ``scheme_payment_versions``  every version of every receipt (corrections never overwrite history).
-* ``scheme_gift_issues``       gifts handed to a member (no gift inventory).
+* ``scheme_gift_issues``       gifts handed to a member or, since GST Phase 1B, with a sale bill.
 * ``scheme_disbursements``     Batch B: the closure of a chit (Dis. ID). It freezes the closing figures and
                                keeps what is left in three parts (offer, bonus, principal) plus the cost basis
                                of the principal; one active disbursement per chit.
@@ -30,7 +30,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.types import JSON
 
-from app.common.models import AuditMixin, PKMixin, TimestampMixin
+from app.common.models import AuditMixin, OfBranchMixin, PKMixin, TimestampMixin
 from app.common.types import UTCDateTime
 from app.core.database import Base
 
@@ -165,6 +165,7 @@ class SchemeTypeAdjustment(_Charges, PKMixin, Base):
 class SchemeChit(PKMixin, TimestampMixin, AuditMixin, Base):
     __tablename__ = "scheme_chits"
     __table_args__ = (
+        Index("ix_scheme_chits_branch_id_enrol_date", "branch_id", "enrol_date"),
         UniqueConstraint("group_code", "serial", name="uq_scheme_chits_group_serial"),
         CheckConstraint("serial >= 1 AND serial <= 9999", name="serial_valid"),
         CheckConstraint("status IN ('active', 'closed', 'cancelled')", name="status_valid"),
@@ -225,9 +226,10 @@ class SchemeChitAdjustment(_Charges, PKMixin, Base):
     purity_value: Mapped[Decimal] = mapped_column(Numeric(6, 3), nullable=False)
 
 
-class SchemeEvent(PKMixin, Base):
+class SchemeEvent(PKMixin, OfBranchMixin, Base):
     __tablename__ = "scheme_events"
-    __table_args__ = (UniqueConstraint("chit_id", "event_no", name="uq_scheme_events_chit_event_no"),)
+    __table_args__ = (Index("ix_scheme_events_branch_id_event_date", "branch_id", "event_date"),
+                      UniqueConstraint("chit_id", "event_no", name="uq_scheme_events_chit_event_no"))
 
     chit_id: Mapped[int] = mapped_column(ForeignKey("scheme_chits.id"), nullable=False, index=True)
     event_no: Mapped[int] = mapped_column(Integer, nullable=False)
@@ -257,7 +259,7 @@ class _PaymentFigures:
     remarks: Mapped[str] = mapped_column(Text, default="", server_default="")
 
 
-class SchemePayment(_PaymentFigures, PKMixin, Base):
+class SchemePayment(_PaymentFigures, PKMixin, OfBranchMixin, Base):
     __tablename__ = "scheme_payments"
     __table_args__ = (
         CheckConstraint("entry_kind IN ('current', 'late', 'imported')", name="entry_kind_valid"),
@@ -296,14 +298,33 @@ class SchemePaymentVersion(_PaymentFigures, PKMixin, Base):
     created_at: Mapped[dt.datetime] = mapped_column(UTCDateTime(), server_default=func.now(), nullable=False)
 
 
-class SchemeGiftIssue(PKMixin, Base):
+class SchemeGiftIssue(PKMixin, OfBranchMixin, Base):
     __tablename__ = "scheme_gift_issues"
     __table_args__ = (
+        Index("ix_scheme_gift_issues_branch_id_issue_date", "branch_id", "issue_date"),
         CheckConstraint("quantity >= 1", name="quantity_positive"),
         CheckConstraint("status IN ('issued', 'cancelled')", name="status_valid"),
+        CheckConstraint("(chit_id IS NULL) <> (sale_id IS NULL)", name="one_source"),
+        CheckConstraint("product_id IS NULL OR (quantity = 1 AND gift_item_id IS NULL)", name="one_piece"),
+        CheckConstraint("(unit_cost IS NULL OR unit_cost >= 0) AND (gst_rate IS NULL OR gst_rate >= 0) "
+                        "AND (gst_amount IS NULL OR gst_amount >= 0)", name="amounts_not_negative"),
+        Index("ux_scheme_gift_issues_piece", "product_id", unique=True,
+              sqlite_where=text("status = 'issued'"), postgresql_where=text("status = 'issued'")),
     )
 
-    chit_id: Mapped[int] = mapped_column(ForeignKey("scheme_chits.id"), nullable=False, index=True)
+    # A gift to a scheme member, or (GST Phase 1B) with a sale bill: one register for both.
+    chit_id: Mapped[int | None] = mapped_column(ForeignKey("scheme_chits.id"), nullable=True, index=True)
+    sale_id: Mapped[int | None] = mapped_column(ForeignKey("sales.id"), nullable=True, index=True)
+    gift_item_id: Mapped[int | None] = mapped_column(ForeignKey("gift_items.id"), nullable=True, index=True)
+    # A tagged piece from stock: its status is "gifted" while the gift stands.
+    product_id: Mapped[int | None] = mapped_column(ForeignKey("products.id"), nullable=True, index=True)
+    hsn_code: Mapped[str] = mapped_column(String(8), default="", server_default="", nullable=False)
+    recipient_name: Mapped[str] = mapped_column(String(200), default="", server_default="", nullable=False)
+    # Kept as they were on the day; empty = not recorded, never taken as 0.
+    unit_cost: Mapped[Decimal | None] = mapped_column(_MONEY, nullable=True)
+    gst_cost: Mapped[Decimal] = mapped_column(_MONEY, nullable=False, default=Decimal("0"), server_default="0")   # GST in cost of the piece
+    gst_rate: Mapped[Decimal | None] = mapped_column(Numeric(6, 3), nullable=True)
+    gst_amount: Mapped[Decimal | None] = mapped_column(_MONEY, nullable=True)
     item: Mapped[str] = mapped_column(String(120), nullable=False)
     quantity: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     issue_date: Mapped[dt.date] = mapped_column(Date, nullable=False)
@@ -368,7 +389,7 @@ class SchemeDisbursement(PKMixin, TimestampMixin, AuditMixin, Base):
     cancelled_by: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
 
-class SchemeDisbursementEntry(PKMixin, Base):
+class SchemeDisbursementEntry(PKMixin, OfBranchMixin, Base):
     """One movement of a disbursement. Out (refund, use): positive parts. Back (reversal): the parts of
     the entry it reverses, returned exactly. ``amount`` is the ₹ value given (or paid out)."""
     __tablename__ = "scheme_disbursement_entries"

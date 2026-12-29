@@ -11,7 +11,12 @@ import { useAuth } from "@/core/auth";
 import { errorMessage } from "@/core/api";
 import { useBillCoupon } from "@/features/coupons/api";
 import { couponLabel } from "@/features/coupons/couponRules";
+import { CorrectInvoiceModal } from "@/features/gst/CorrectInvoiceModal";
+import { DocumentsCard } from "@/features/gst/DocumentsCard";
+import { PlannedDocuments } from "@/features/gst/PlannedDocuments";
+import { useSaleDocuments } from "@/features/gst/api";
 import { newIdempotencyKey } from "@/features/inventory/api";
+import { SaleGiftsCard } from "@/features/schemes/GiftForm";
 import { WhatsAppBillAction } from "@/features/whatsapp/WhatsAppBillAction";
 import { fetchSellable, useCancelPreview, useCancelSale, useEditPreview, useEditSale, useSale, useSaleContext, type EditDraft, type SaleDetail, type SaleLine, type SellablePiece } from "./api";
 import { schemeEditNote } from "../schemes/schemeRules";
@@ -19,6 +24,7 @@ import { MONEY_MODES, PAYOUT_MODES, belowCost, defaultDueDate, dueDateProblem, e
 import { useDebouncedValue } from "@/core/useDebouncedValue";
 import { DeliveryTag, fmtDate, fmtMoney, PaymentTag, StatusTag } from "./SalesListPage";
 import { CollectPaymentModal, DeliverModal, printCollectionReceipt } from "./CollectPaymentModal";
+import { GstInCost } from "./GstInCost";
 
 const PAY_KIND: Record<string, [string, string]> = {
   payment: ["Payment", "green"], refund: ["Refund", "orange"],
@@ -29,6 +35,11 @@ const EVENT_LABEL: Record<string, string> = { sale: "Bill saved", collection: "P
 function deliveredTags(e: { kind: string; details: Record<string, unknown> | null }): string[] {
   const list = e.details?.[e.kind === "delivery" ? "items" : "delivered"];
   return Array.isArray(list) ? list.map((d) => String((d as { tag?: string }).tag ?? "")) : [];
+}
+/** A gift is kept in the bill's history; it does not change the invoice (GST Phase 1B). */
+function giftText(e: { details: Record<string, unknown> | null }): string | null {
+  const g = e.details?.gift as { action?: string; item?: string; quantity?: number } | undefined;
+  return g ? `Gift ${g.action === "cancelled" ? "cancelled" : "given"}: ${g.quantity} × ${g.item}` : null;
 }
 const when = (v: string | null) => (v ? dayjs(v).format("DD-MM-YYYY HH:mm") : "—");
 
@@ -63,6 +74,9 @@ export function SaleViewPage() {
       setParams({}, { replace: true });
     }
   }, [params, s, can, setParams]);
+
+  const documents = useSaleDocuments(s?.id ?? 0);
+  const [correctOpen, setCorrectOpen] = useState(false);
 
   if (isLoading) return <Card loading />;
   if (!s) return <Empty description="Bill not found" />;
@@ -114,6 +128,9 @@ export function SaleViewPage() {
         </Descriptions>
       </Card>
 
+      <DocumentsCard documents={documents.data ?? []} statementOf={s.id}
+        extra={!cancelled && can("gst:correct") && <Button size="small" onClick={() => setCorrectOpen(true)}>Correct invoice</Button>} />
+
       {s.repair_charge != null && (
         <Card size="small" title="Repair" style={{ marginBottom: 12 }}>
           <Descriptions size="small" column={{ xs: 1, md: 2 }}>
@@ -140,7 +157,7 @@ export function SaleViewPage() {
             { title: s.order_id ? "Amount (taxable)" : "Amount", align: "right", render: (_v, l) => fmtMoney(l.line_value) },
             ...(s.order_id ? [{ title: "Final price (incl. GST)", align: "right" as const, render: (_v: unknown, l: SaleLine) => fmtMoney(l.order_price) }] : []),
             ...(s.cost_visible ? [
-              { title: "Purchase Value", align: "right" as const, render: (_v: unknown, l: SaleLine) => (l.purchase_value == null ? "Not Available" : fmtMoney(l.purchase_value)) },
+              { title: "Purchase Value", align: "right" as const, render: (_v: unknown, l: SaleLine) => (l.purchase_value == null ? "Not Available" : <>{fmtMoney(l.purchase_value)}<GstInCost value={l.gst_cost} /></>) },
               { title: "Markup", align: "right" as const, render: (_v: unknown, l: SaleLine) => (l.markup == null ? "Not Available" : `${fmtMoney(l.markup)} (${l.markup_pct}%)`) },
             ] : []),
             { title: "Delivered", render: (_v, l) => (!cancelled && !l.is_active ? <Tag color="default">Removed (back in stock)</Tag> : l.delivered ? <Tag color="green">Yes {l.delivered_at ? fmtDate(l.delivered_at) : ""}</Tag> : <Tag>No</Tag>) },
@@ -174,6 +191,7 @@ export function SaleViewPage() {
                     : <Tag color={PAY_KIND[p.kind]?.[1] ?? "default"}>{PAY_KIND[p.kind]?.[0] ?? p.kind}</Tag>) },
                   { title: "Mode", dataIndex: "mode" },
                   { title: "Reference", render: (_v, p) => p.reference || "—" },
+                  ...(s.payments.some((p) => p.branch_name && p.branch_name !== s.branch_name) ? [{ title: "Taken at", dataIndex: "branch_name" }] : []),
                   { title: "Amount", align: "right", render: (_v, p) => fmtMoney(p.amount) },
                   { title: "", width: 120, render: (_v, p, i) => (p.kind === "payment" && p.event_kind === "collection"
                     && s.payments.findIndex((x) => x.event_no === p.event_no) === i
@@ -192,14 +210,16 @@ export function SaleViewPage() {
                       { title: "Transaction", render: (_v, r) => <Link to={`/dealers-transaction/${r.transaction_id}`}>{r.txn_no}</Link> },
                       { title: "By money", align: "right", render: (_v, r) => fmtMoney(r.value_by_money) },
                       { title: "By metal", align: "right", render: (_v, r) => (Number(r.value_by_metal) > 0 ? `${fmtMoney(r.value_by_metal)} (at ₹${fmtMoney(r.conversion_rate ?? "")}/g)` : "—") },
+                      ...(s.dealer_settlements.some((r) => Number(r.value_by_gst)) ? [{ title: "GST of the metal", align: "right" as const, render: (_v: unknown, r: (typeof s.dealer_settlements)[number]) => fmtMoney(r.value_by_gst) }] : []),
                     ]} />
                 )}
             </Card>
           )}
+          <SaleGiftsCard saleId={s.id} active={!cancelled} />
           <Card size="small" title="History">
             <Timeline items={s.events.map((e) => ({
               color: e.kind === "cancel" ? "red" : "green",
-              children: <div><b>{EVENT_LABEL[e.kind] ?? e.kind}</b> · {when(e.created_at)} · {e.actor_name}
+              children: <div><b>{giftText(e) ?? EVENT_LABEL[e.kind] ?? e.kind}</b> · {when(e.created_at)} · {e.actor_name}
                 {e.kind === "collection" && e.details ? <div>₹{fmtMoney(String(e.details.collected ?? ""))} collected; due after: ₹{fmtMoney(String(e.details.amount_due ?? ""))}</div> : null}
                 {deliveredTags(e).length > 0 ? <div>Delivered: {deliveredTags(e).join(", ")}</div> : null}
                 {e.reason ? <div>{e.kind === "collection" ? "Remark" : "Reason"}: {e.reason}</div> : null}</div>,
@@ -234,7 +254,7 @@ export function SaleViewPage() {
               {Number(s.dealer_settled) > 0 && <Descriptions.Item label="Settled by Dealer Transactions">₹{fmtMoney(s.dealer_settled)}</Descriptions.Item>}
               <Descriptions.Item label={<b>Due</b>}><b>₹{fmtMoney(s.amount_due)}</b></Descriptions.Item>
               {s.due_date && <Descriptions.Item label="Due Date">{fmtDate(s.due_date)}</Descriptions.Item>}
-              {s.cost_visible && <Descriptions.Item label="Purchase Value">{s.purchase_value == null ? "Not Available" : `₹${fmtMoney(s.purchase_value)}`}</Descriptions.Item>}
+              {s.cost_visible && <Descriptions.Item label="Purchase Value">{s.purchase_value == null ? "Not Available" : <>₹{fmtMoney(s.purchase_value)}<GstInCost value={s.gst_cost} /></>}</Descriptions.Item>}
               {s.cost_visible && <Descriptions.Item label="Markup">{s.markup == null ? "Not Available (a piece's cost is unknown)" : `₹${fmtMoney(s.markup)}`}</Descriptions.Item>}
             </Descriptions>
           </Card>
@@ -242,6 +262,7 @@ export function SaleViewPage() {
       </Row>
 
       {cancelOpen && <CancelDialog sale={s} onClose={() => setCancelOpen(false)} />}
+      {correctOpen && <CorrectInvoiceModal sale={s} onClose={() => setCorrectOpen(false)} />}
       {editOpen && <EditDialog sale={s} onClose={() => setEditOpen(false)} />}
       <CollectPaymentModal saleId={s.id} open={collectOpen} onClose={() => setCollectOpen(false)} />
       <DeliverModal saleId={s.id} open={deliverOpen} onClose={() => setDeliverOpen(false)} />
@@ -308,7 +329,6 @@ function CancelDialog({ sale, onClose }: { sale: SaleDetail; onClose: () => void
       {p && (
         <div>
           {!p.can_cancel && <Alert type="error" showIcon style={{ marginBottom: 8 }} message="This bill cannot be cancelled" description={<ul style={{ margin: 0 }}>{p.blocked.map((b) => <li key={b}>{b}</li>)}</ul>} />}
-          {(p.warnings ?? []).map((w) => <Alert key={w} type="warning" showIcon style={{ marginBottom: 8 }} message={w} />)}
           <p>
             The {p.pieces.length} piece(s) return to stock unchanged (same Tag Number and details), the balance entries of this
             bill are reversed, and the bill is kept with its number, marked CANCELLED. This cannot be undone.
@@ -339,6 +359,7 @@ function CancelDialog({ sale, onClose }: { sale: SaleDetail; onClose: () => void
             </div>
           )}
           {Number(p.credit_used) > 0 && <Alert style={{ marginTop: 8 }} type="info" showIcon message={`₹${fmtMoney(p.credit_used)} of customer credit used on this bill goes back to the customer's credit.`} />}
+          <PlannedDocuments documents={p.documents} warnings={p.warnings} />
           {p.cost_review.length > 0 && <Alert style={{ marginTop: 8 }} type="warning" showIcon message="Purchase Value to review" description={p.cost_review.join("; ")} />}
           <Input.TextArea style={{ marginTop: 12 }} rows={2} placeholder="Reason (required, min 5 characters)" maxLength={255} value={reason} onChange={(e) => setReason(e.target.value)} />
         </div>
@@ -430,6 +451,7 @@ function EditDialog({ sale, onClose }: { sale: SaleDetail; onClose: () => void }
     }
   }
   const { data: p, isFetching, error } = useEditPreview(sale.id, draft, true);
+  const hasTaxDocuments = (useSaleDocuments(sale.id).data?.length ?? 0) > 0;
   const after = new Map((p?.lines ?? []).map((l) => [l.product_id, l]));
   const active = sale.items.filter((i) => i.is_active);
   const moneyExcess = paise(p?.money_excess ?? "0");
@@ -624,6 +646,7 @@ function EditDialog({ sale, onClose }: { sale: SaleDetail; onClose: () => void }
         </Descriptions>
       )}
 
+      {p && !p.error && <PlannedDocuments documents={p.documents} warnings={p.warnings} />}
       {p && !p.error && schemeEditNote(p) && <Alert style={{ marginTop: 8 }} type="info" showIcon message={schemeEditNote(p)}
         description="The scheme use is returned exactly and applied again to the edited bill: never more than before, grams at the bill's own rate. A higher bill is paid in money; the scheme part is never refunded as money or kept as customer credit." />}
       {p && !p.error && Number(p.credit_returned) > 0 && <Alert style={{ marginTop: 8 }} type="info" showIcon message={`₹${fmtMoney(p.credit_returned)} of customer credit used on this bill goes back to the customer's credit.`} />}
@@ -663,10 +686,10 @@ function EditDialog({ sale, onClose }: { sale: SaleDetail; onClose: () => void }
       </Space>
       <Input.TextArea style={{ marginTop: 8 }} rows={1} placeholder="Remark" maxLength={500} value={remark} onChange={(e) => setRemark(e.target.value)} />
       <Input.TextArea style={{ marginTop: 8 }} rows={2} placeholder="Reason for the edit (required, min 5 characters)" maxLength={255} value={reason} onChange={(e) => setReason(e.target.value)} />
-      <Typography.Paragraph type="secondary" style={{ marginTop: 8, marginBottom: 0, fontSize: 12 }}>
+      {!hasTaxDocuments && <Typography.Paragraph type="secondary" style={{ marginTop: 8, marginBottom: 0, fontSize: 12 }}>
         The reprinted invoice is marked “Revised on {dayjs().format("DD-MM-YYYY")}”. Under GST a reduced bill may need a credit note
-        instead of a revised invoice; confirm with your accountant (open decision 9).
-      </Typography.Paragraph>
+        instead of a revised invoice: the ERP decides this once the GST register has started.
+      </Typography.Paragraph>}
     </Modal>
   );
 }

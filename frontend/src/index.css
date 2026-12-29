@@ -171,6 +171,14 @@ body {
   white-space: nowrap;
   transition: color 0.15s ease, background-color 0.15s ease;
 }
+/* Ten menus fit a small laptop without the page sliding sideways. */
+@media (max-width: 1280px) {
+  .silvix-topnav-item { padding: 0 9px; gap: 5px; }
+}
+/* Narrower still, the names go without their icons: the last menu (Settings) stays inside the window. */
+@media (max-width: 1120px) {
+  .silvix-topnav-item > .anticon:not(.silvix-topnav-caret) { display: none; }
+}
 .silvix-topnav-item:hover,
 .silvix-topnav-item.is-open {
   color: #ffffff;
@@ -205,8 +213,12 @@ body {
 
 /* Dropdown / mega-menu panels (rendered in a portal on <body>) */
 .silvix-mega {
-  display: flex;
-  gap: 4px;
+  /* As wide as its groups, but never wider than the window: the groups that do not fit go to the next row. On a very low
+     window the panel scrolls. */
+  width: max-content;
+  max-width: calc(100vw - 24px);
+  max-height: calc(100vh - 130px);
+  overflow: hidden auto;
   min-width: 230px;
   margin: 4px 12px 0 0; /* keeps a gap from the window edge when shifted to fit */
   padding: 12px;
@@ -233,10 +245,14 @@ body {
     animation: none;
   }
 }
+.silvix-mega-groups {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px 4px;
+  margin-left: -17px; /* hides the line before the first group of every row */
+}
 .silvix-mega-group {
   min-width: 200px;
-}
-.silvix-mega-group + .silvix-mega-group {
   border-left: 1px solid #eef1ee;
   padding-left: 12px;
   margin-left: 4px;

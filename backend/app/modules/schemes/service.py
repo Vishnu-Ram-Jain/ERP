@@ -29,15 +29,17 @@ from app.common.locking import lock_row
 from app.common.money import money
 from app.common.references import Ref as RefCheck
 from app.common.references import raise_field_errors, reference_errors
-from app.core.config import settings
 from app.core.exceptions import ConflictError, NotFoundError, PermissionDeniedError, ValidationError
+from app.modules.branches import service as branches
 from app.modules.branches.models import Branch
 from app.modules.customers.models import Customer
+from app.modules.employees import service as staff
 from app.modules.employees.models import Employee
+from app.modules.instance import numbers
+from app.modules.inventory.models import Product
 from app.modules.metal_rates.models import DailyRate, Purity
 from app.modules.metal_rates.service import is_base_purity
 from app.modules.print_settings import service as print_settings
-from app.modules.purchases import receipts
 from app.modules.sales import service as sales
 from app.modules.sales.pricing import w3
 from app.modules.sales.schemas import InvoiceSeller
@@ -56,8 +58,6 @@ from app.modules.schemes.schemas import (
 from app.rbac.models import User
 
 ENTITY = "scheme_chit"
-RECEIPT_TAG = "CPY"
-RECEIPT_DIGITS = 4
 _ZERO = Decimal("0")
 PCT_MAX = Decimal("100")
 FLAT_MAX = Decimal("10000")       # ₹ per covered gram
@@ -326,14 +326,8 @@ async def _write(session: AsyncSession, chit_id: int, kind: str, body, user: Use
 
 
 async def _employee(session: AsyncSession, employee_id: int | None, errors: dict[str, str],
-                    field: str = "employee_id") -> Employee | None:
-    if employee_id is None:
-        return None
-    e = await session.get(Employee, employee_id)
-    if e is None or e.is_deleted or not e.is_active:
-        errors[field] = "Choose an active employee."
-        return None
-    return e
+                    branch_id: int | None = None, field: str = "employee_id") -> Employee | None:
+    return None if employee_id is None else await staff.chosen(session, employee_id, errors, branch_id=branch_id, field=field)
 
 
 # ------------------------------------------------------------------ enrolment
@@ -358,7 +352,7 @@ async def enrol(session: AsyncSession, body: ChitCreate, actor: User, *, idempot
             return done, True
         t = (await session.execute(select(SchemeType).where(SchemeType.id == body.scheme_type_id)
                                    .execution_options(populate_existing=True))).scalar_one()
-        bid = await sales.branch_id(session)
+        bid = await branches.new_work_id(session)
         party = await sales.load_party(session, sales.CUSTOMER, body.customer_id, None)
         today = business_today()
         enrol_date = body.enrol_date or today
@@ -383,7 +377,7 @@ async def enrol(session: AsyncSession, body: ChitCreate, actor: User, *, idempot
         adj = [{**_adj_terms(a), "purity_label": ps[a.purity_id].label if a.purity_id in ps else "",
                 "purity_value": str(ps[a.purity_id].value) if a.purity_id in ps else "0"} for a in t.adjustments]
         chit = SchemeChit(
-            chit_no=rules.chit_no(t.group_code, serial), group_code=t.group_code, serial=serial, scheme_type_id=t.id,
+            chit_no=(await numbers.letter(session)) + rules.chit_no(t.group_code, serial), group_code=t.group_code, serial=serial, scheme_type_id=t.id,
             scheme_name=t.name, branch_id=bid, customer_id=party.id, customer_name=party.name,
             customer_mobile=party.mobile, customer_address=party.address,
             employee_id=employee.id if employee else None, employee_name=employee.name if employee else "",
@@ -417,11 +411,13 @@ async def enrol(session: AsyncSession, body: ChitCreate, actor: User, *, idempot
 async def update_chit(session: AsyncSession, chit_id: int, body: ChitUpdate, actor: User, *, key: str | None) -> int:
     async def work(chit: SchemeChit, k, h):
         errors: dict[str, str] = {}
-        employee = await _employee(session, body.employee_id, errors)
+        kept = body.employee_id is not None and body.employee_id == chit.employee_id      # the saved one stays, also after they left
+        employee = None if kept else await _employee(session, body.employee_id, errors, chit.branch_id)
         raise_field_errors(errors, "Cannot save: ")
         before = {f: getattr(chit, f) for f in ("employee_name", "enrolment_type", "collection_type", "source_ref", "remark")}
-        chit.employee_id = employee.id if employee else None
-        chit.employee_name = employee.name if employee else ""
+        if not kept:
+            chit.employee_id = employee.id if employee else None
+            chit.employee_name = employee.name if employee else ""
         for f in ("enrolment_type", "collection_type", "source_ref", "remark"):
             setattr(chit, f, getattr(body, f))
         after = {f: getattr(chit, f) for f in before}
@@ -487,14 +483,6 @@ async def _dues_recorded(session: AsyncSession, chit_id: int, *, without: int | 
     return int((await session.execute(stmt)).scalar_one())
 
 
-async def next_receipt_no(session: AsyncSession, day: dt.date) -> str:
-    """Branch code + FY + CPY + counter (the caller holds the branch lock). M2627CPY0049."""
-    prefix = f"{settings.default_branch_code}{receipts.fy_code(day)}{RECEIPT_TAG}"
-    rows = (await session.execute(select(SchemePayment.receipt_no).where(SchemePayment.receipt_no.like(f"{prefix}%")))).scalars()
-    n = max((int(x[len(prefix):]) for x in rows if x and x[len(prefix):].isdigit()), default=0) + 1
-    return f"{prefix}{n:0{RECEIPT_DIGITS}d}"
-
-
 async def _figures(session: AsyncSession, chit: SchemeChit, body, actor: User, entry_kind: str, today: dt.date,
                    errors: dict[str, str], *, old: SchemePayment | None = None) -> dict:
     """Check one version of a receipt; returns its figures."""
@@ -516,7 +504,8 @@ async def _figures(session: AsyncSession, chit: SchemeChit, body, actor: User, e
         left = chit.months - chit.due_offset - recorded
         errors["instalments"] = (f"Only {left} of the {chit.months} instalments are still open." if left > 0
                                  else "Every instalment of this chit is already paid.")
-    agent = await _employee(session, body.agent_id, errors, "agent_id")
+    kept = old is not None and body.agent_id is not None and body.agent_id == old.agent_id        # a correction may keep who is on it
+    agent = None if kept else await _employee(session, body.agent_id, errors, field="agent_id")
     rate = grams = None
     if chit.kind == WEIGHT:
         day_rate = await base_rate(session, day)
@@ -536,8 +525,8 @@ async def _figures(session: AsyncSession, chit: SchemeChit, body, actor: User, e
             errors["rate"] = "A Money scheme records no rate or grams."
     return {"payment_date": day, "instalments": body.instalments, "amount": money(body.amount),
             "rate": money(rate) if rate is not None else None, "grams": w3(grams) if grams is not None else None,
-            "mode": body.mode, "reference": body.reference, "agent_id": agent.id if agent else None,
-            "agent_name": agent.name if agent else "", "counter_no": body.counter_no,
+            "mode": body.mode, "reference": body.reference, "agent_id": old.agent_id if kept else agent.id if agent else None,
+            "agent_name": old.agent_name if kept else agent.name if agent else "", "counter_no": body.counter_no,
             "collection_type": body.collection_type or "Direct", "remarks": body.remarks}
 
 
@@ -558,8 +547,9 @@ async def add_payment(session: AsyncSession, chit_id: int, body: PaymentIn, acto
         errors: dict[str, str] = {}
         f = await _figures(session, chit, body, actor, body.entry_kind, today, errors)
         raise_field_errors(errors, "Cannot save this payment: ")
-        await lock_row(session, Branch, chit.branch_id, "code")
-        receipt_no = await next_receipt_no(session, today) if body.entry_kind != IMPORTED else None
+        here = await branches.current_id(session)                      # any branch takes an instalment, with its own number
+        await lock_row(session, Branch, here, "code")
+        receipt_no = await numbers.issue(session, numbers.SCHEME_RECEIPT, today, here) if body.entry_kind != IMPORTED else None
         posting = {CURRENT: f["payment_date"], LATE: today, IMPORTED: None}[body.entry_kind]
         ev = await _event(session, chit, "payment", actor.id, key=k, req_hash=h, details={
             "receipt_no": receipt_no, "entry_kind": body.entry_kind, **_fig_text(f)})
@@ -645,6 +635,8 @@ async def void_payment(session: AsyncSession, payment_id: int, reason: str, acto
 
 # ------------------------------------------------------------------ gifts
 async def issue_gift(session: AsyncSession, chit_id: int, body: GiftIn, actor: User, *, key: str | None) -> int:
+    from app.modules.schemes import gifts                               # it uses the sales service, which uses schemes
+
     async def work(chit: SchemeChit, k, h):
         if chit.status == CHIT_CANCELLED:
             raise ConflictError(f"Chit {chit.chit_no} is cancelled.")
@@ -656,33 +648,28 @@ async def issue_gift(session: AsyncSession, chit_id: int, body: GiftIn, actor: U
         elif day < chit.enrol_date:
             errors["issue_date"] = "The issue date cannot be before the enrolment."
         employee = await _employee(session, body.employee_id, errors)
-        raise_field_errors(errors, "Cannot issue this gift: ")
-        g = SchemeGiftIssue(chit_id=chit.id, item=body.item, quantity=body.quantity, issue_date=day,
-                            employee_id=employee.id if employee else None,
-                            employee_name=employee.name if employee else "", remarks=body.remarks,
-                            status=GIFT_ISSUED, created_by=actor.id)
-        session.add(g)
-        await session.flush()
-        await _event(session, chit, "gift_issued", actor.id, key=k, req_hash=h,
-                     details={"id": g.id, "item": g.item, "quantity": g.quantity, "issue_date": day.isoformat()})
+        g = await gifts.build(session, body, day=day, employee=employee, actor=actor, errors=errors, chit_id=chit.id,
+                              recipient_name=(chit.customer_name or "")[:200])
+        await _event(session, chit, "gift_issued", actor.id, key=k, req_hash=h, details=gifts.summary(g))
         return g.id
+    if body.tag_number:
+        await gifts.lock_source_of(session, body.tag_number)            # purchase -> chit -> piece
     return await _write(session, chit_id, "gift", body, actor, key, work)
 
 
 async def cancel_gift(session: AsyncSession, gift_id: int, reason: str, actor: User, *, key: str | None) -> int:
+    from app.modules.schemes import gifts                               # it uses the sales service, which uses schemes
     g0 = await session.get(SchemeGiftIssue, gift_id)
-    if g0 is None:
+    if g0 is None or g0.chit_id is None:
         raise NotFoundError("Gift issue not found.")
+    if g0.product_id is not None:
+        await gifts.lock_source_of(session, (await session.execute(
+            select(Product.tag_number).where(Product.id == g0.product_id))).scalar_one())
 
     async def work(chit: SchemeChit, k, h):
         g = (await session.execute(select(SchemeGiftIssue).where(SchemeGiftIssue.id == gift_id)
                                    .execution_options(populate_existing=True))).scalar_one()
-        if g.status != GIFT_ISSUED:
-            raise ConflictError("This gift issue is already cancelled.")
-        g.status = GIFT_CANCELLED
-        g.cancel_reason = reason
-        g.cancelled_at = dt.datetime.now(dt.timezone.utc)
-        g.cancelled_by = actor.id
+        await gifts.withdraw(session, g, reason, actor.id)
         await _event(session, chit, "gift_cancelled", actor.id, key=k, req_hash=h, reason=reason,
                      details={"id": g.id, "item": g.item, "quantity": g.quantity})
         return g.id
@@ -761,8 +748,9 @@ async def list_chits(session: AsyncSession, params: ListParams, *, status: str |
                      employee_id: int | None = None, progress: str | None = None,
                      date_from: dt.date | None = None, date_to: dt.date | None = None,
                      maturity_from: dt.date | None = None, maturity_to: dt.date | None = None,
-                     gift: str | None = None):
-    """``progress``: overdue / awaiting (fully paid, not matured) / matured (ready to close) / maturity_passed
+                     gift: str | None = None, here: tuple[int, ...] | None = None):
+    """``here``: chits enrolled at these branches (the reports); None: of the whole shop, as on the Chits screen.
+    ``progress``: overdue / awaiting (fully paid, not matured) / matured (ready to close) / maturity_passed
     (the maturity date is reached, whatever is still due). ``gift``: issued / pending (no gift issued)."""
     if date_from and date_to and date_from > date_to:
         raise ValidationError("From date must be on or before To date.", details={"field": "date_from"})
@@ -774,6 +762,8 @@ async def list_chits(session: AsyncSession, params: ListParams, *, status: str |
     principal = _paid_sq(SchemePayment.amount)
     grams = _paid_sq(SchemePayment.grams)
     stmt = select(C)
+    if here is not None:
+        stmt = stmt.where(C.branch_id.in_(here))
     if status:
         stmt = stmt.where(C.status == status)
     for col, v in ((C.scheme_type_id, scheme_type_id), (C.customer_id, customer_id), (C.kind, kind),
@@ -899,7 +889,7 @@ async def detail(session: AsyncSession, chit_id: int) -> ChitDetail:
         payments=[_pay_out(p, dues, names) for p in pays],
         gifts=[GiftOut(id=g.id, item=g.item, quantity=g.quantity, issue_date=g.issue_date,
                        employee_name=g.employee_name or "", remarks=g.remarks or "", status=g.status,
-                       cancel_reason=g.cancel_reason or "") for g in gifts],
+                       cancel_reason=g.cancel_reason or "", tagged=g.product_id is not None) for g in gifts],
         events=[EventOut(event_no=e.event_no, kind=e.kind, date=e.event_date, reason=e.reason or "",
                          details=e.details, actor_name=names.get(e.created_by, ""), created_at=e.created_at)
                 for e in events],
@@ -918,8 +908,8 @@ async def payment_versions(session: AsyncSession, payment_id: int) -> list[Payme
                               created_by_name=names.get(v.created_by, ""), created_at=v.created_at) for v in vs]
 
 
-async def _seller(session: AsyncSession) -> InvoiceSeller:
-    g = (await print_settings.current(session))[0].general
+async def _seller(session: AsyncSession, branch_id: int) -> InvoiceSeller:
+    g = (await print_settings.current(session, branch_id=branch_id))[0].general
     return InvoiceSeller(name=g.company_name, address=g.address, gstin=g.gstin)
 
 
@@ -943,7 +933,7 @@ async def receipt(session: AsyncSession, payment_id: int) -> PaymentReceipt:
             break
     d = dues.get(p.id)
     return PaymentReceipt(
-        seller=await _seller(session), show_rate=await show_rate(session), receipt_no=p.receipt_no or p.source_ref or "", payment_id=p.id,
+        seller=await _seller(session, p.branch_id), show_rate=await show_rate(session), receipt_no=p.receipt_no or p.source_ref or "", payment_id=p.id,
         status=p.status, chit_no=chit.chit_no, scheme_name=chit.scheme_name, kind=chit.kind,
         customer_name=chit.customer_name, customer_mobile=chit.customer_mobile,
         customer_address=chit.customer_address, payment_date=p.payment_date, entered_on=p.entered_on,
@@ -981,7 +971,7 @@ async def passbook(session: AsyncSession, chit_id: int) -> Passbook:
                                 rate=p.rate, grams=p.grams, mode=p.mode, status=p.status,
                                 cumulative_amount=money(amt), cumulative_grams=w3(gr) if chit.kind == WEIGHT else None))
     paid = chit.due_offset + sum(p.instalments for p in pays if p.status == PAY_ACTIVE)
-    return Passbook(seller=await _seller(session), show_rate=await show_rate(session), chit_no=chit.chit_no,
+    return Passbook(seller=await _seller(session, chit.branch_id), show_rate=await show_rate(session), chit_no=chit.chit_no,
                     scheme_name=chit.scheme_name, kind=chit.kind,
                     adjustment_type=chit.adjustment_type, customer_name=chit.customer_name,
                     customer_mobile=chit.customer_mobile, customer_address=chit.customer_address,

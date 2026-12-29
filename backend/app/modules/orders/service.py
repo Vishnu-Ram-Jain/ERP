@@ -29,12 +29,18 @@ from app.common.references import Ref as RefCheck
 from app.common.references import raise_field_errors, reference_errors
 from app.core.exceptions import ConflictError, NotFoundError, ValidationError
 from app.core.uploads import discard, has_file
+from app.modules.branches import service as branches
 from app.modules.branches.models import Branch
 from app.modules.customers.models import Customer
 from app.modules.dealers.models import Dealer
-from app.modules.inventory.models import Product
+from app.modules.hsn_codes import service as hsn_codes
+from app.modules.instance import numbers
+from app.modules.inventory.models import IN_TRANSIT, Product
+from app.modules.itc import bills as gst_bills
+from app.modules.itc.models import ORDER
 from app.modules.metal_rates.models import Purity
 from app.modules.orders import billing
+from app.modules.orders import places
 from app.modules.orders import reservations as res
 from app.modules.orders.models import (
     ACQ_ACTIVE, CANCELLED, DELIVERED, IN_PROGRESS, K_ADVANCE, K_REFUND, NEW, OPEN_STATUSES, ORDERED, READY, RELEASED,
@@ -49,30 +55,23 @@ from app.modules.orders.schemas import (
 from app.modules.print_settings import service as print_settings
 from app.modules.product_categories.models import ProductCategory
 from app.modules.product_subcategories.models import ProductSubcategory
-from app.modules.purchases import receipts
 from app.modules.purchases.models import Purchase
 from app.modules.sales import service as sales
 from app.modules.sales.models import Sale
 from app.modules.sales.schemas import InvoiceSeller, ModeAmount
+from app.modules.transfers import guards as transfer_guards
 from app.rbac.models import User
 
 _ZERO = Decimal("0")
-ORDER_PREFIX = "O"
-COUNTER_DIGITS = 5
 DUE_SOON_DAYS = 3
 
 
 # ------------------------------------------------------------------ helpers
-async def next_order_no(session: AsyncSession, day: dt.date) -> str:
-    """``O`` + FY + ``-`` + a shop-wide counter, like Bill Nos (the caller holds the branch lock)."""
-    prefix = f"{ORDER_PREFIX}{receipts.fy_code(day)}-"
-    rows = (await session.execute(select(ProductOrder.order_no).where(ProductOrder.order_no.like(f"{prefix}%")))).scalars()
-    n = max((int(x[len(prefix):]) for x in rows if x[len(prefix):].isdigit()), default=0) + 1
-    return f"{prefix}{n:0{COUNTER_DIGITS}d}"
-
-
 def _hash(kind: str, order_id: int | None, body) -> str:
-    data = {"kind": kind, "order": order_id, "body": body.model_dump(mode="json") if body is not None else None}
+    fields = body.model_dump(mode="json") if body is not None else None
+    if fields is not None and fields.get("gst_bill", "") is None:
+        del fields["gst_bill"]                 # counts only when used, so other bodies hash as they always did
+    data = {"kind": kind, "order": order_id, "body": fields}
     return hashlib.sha256(json.dumps(data, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
@@ -173,8 +172,8 @@ async def _check_items(session: AsyncSession, items, errors: dict[str, str]) -> 
     return names
 
 
-async def _employee(session: AsyncSession, employee_id: int | None, errors: dict[str, str]):
-    return await sales.employee_for(session, employee_id, errors) if employee_id is not None else None
+async def _employee(session: AsyncSession, employee_id: int | None, errors: dict[str, str], branch_id: int | None = None):
+    return await sales.employee_for(session, employee_id, errors, branch_id=branch_id) if employee_id is not None else None
 
 
 def _fill(row: ProductOrderItem, it, names: tuple[str, str]) -> None:
@@ -193,7 +192,7 @@ async def create(session: AsyncSession, body: OrderCreate, actor: User, *, idemp
     if (done := await replay_event(session, key, req_hash, actor.id)) is not None:
         return done.order_id, True
     try:
-        bid = await sales.branch_id(session)
+        bid = await branches.new_work_id(session)
         await lock_row(session, Branch, bid, "code")
         await lock_row(session, Customer, body.customer_id, "updated_at")
         if (done := await replay_event(session, key, req_hash, actor.id)) is not None:
@@ -215,8 +214,8 @@ async def create(session: AsyncSession, body: OrderCreate, actor: User, *, idemp
         raise_field_errors(errors, "Cannot save this order: ")
 
         order = ProductOrder(
-            order_no=await next_order_no(session, today), order_date=today, delivery_date=body.delivery_date,
-            branch_id=bid, status=ORDERED, order_type=body.order_type, customer_id=party.id, customer_name=party.name,
+            order_no=await numbers.issue(session, numbers.ORDER, today, bid), order_date=today, delivery_date=body.delivery_date,
+            branch_id=bid, item_branch_id=bid if body.order_type == REPAIR else None, status=ORDERED, order_type=body.order_type, customer_id=party.id, customer_name=party.name,
             customer_mobile=party.mobile, customer_address=party.address,
             employee_id=employee.id if employee else None, employee_name=employee.name if employee else "",
             remark=body.remark, estimate_total=money(sum((i.estimate for i in body.items), _ZERO)),
@@ -255,7 +254,7 @@ async def update(session: AsyncSession, order_id: int, body: OrderUpdate, actor:
             errors["delivery_date"] = "The delivery date cannot be before the order date."
         employee = None
         if body.employee_id is not None and body.employee_id != order.employee_id:
-            employee = await _employee(session, body.employee_id, errors)
+            employee = await _employee(session, body.employee_id, errors, order.branch_id)
         names = await _check_items(session, body.items, errors)
         errors.update(await reference_errors(session, [
             RefCheck("maker_dealer_id", "Dealer", Dealer, body.maker_dealer_id)]))
@@ -354,7 +353,7 @@ async def link_piece(session: AsyncSession, order_id: int, body: LinkIn, actor: 
         p = await piece()
         reason = await sales.not_sellable_reason(session, p, body.tag_number)
         if reason:
-            if p is None:
+            if await branches.known(session, p) is None:
                 raise NotFoundError(reason)
             raise ConflictError(reason)
         await res.claim(session, order, item, [p], SRC_STOCK, actor.id)
@@ -390,6 +389,7 @@ async def cancel(session: AsyncSession, order_id: int, body: OrderCancel, actor:
         if order.status == DELIVERED:
             raise ConflictError(f"Product Order {order.order_no} is delivered. Cancel or edit its sale bill instead.")
         _require_open(order, "it cannot be cancelled again")
+        await transfer_guards.repair_item(session, order, "cancelled", settled_too=True)
         from app.modules.schemes import redemption, transfers
         await redemption.lock_sources(session, [(redemption.SRC_ORDER, order.id)])     # order -> chit -> disbursement
         await lock_row(session, Customer, order.customer_id, "updated_at")
@@ -451,7 +451,8 @@ async def _rows(session: AsyncSession, orders: list[ProductOrder]) -> list[dict]
         .where(ProductOrderPiece.order_id.in_(ids), ProductOrderPiece.status != RELEASED)
         .group_by(ProductOrderPiece.order_id))).all()) if ids else {}
     bills = {s.order_id: s for s in (await session.execute(
-        select(Sale.order_id, Sale.id, Sale.bill_no, Sale.status, Sale.bill_total, Sale.amount_due).where(Sale.order_id.in_(ids)))).all()} if ids else {}
+        select(Sale.order_id, Sale.id, Sale.bill_no, Sale.status, Sale.bill_total, Sale.amount_due, Sale.branch_id).where(Sale.order_id.in_(ids)))).all()} if ids else {}
+    names, own = await branches.names(session), await branches.own(session)
     out = []
     for o in orders:
         items = o.active_items
@@ -466,10 +467,10 @@ async def _rows(session: AsyncSession, orders: list[ProductOrder]) -> list[dict]
             advance_received=money(o.advance_received), advance_held=money(o.advance_held),
             balance=money(max(Decimal(o.estimate_total) - o.advance_held, _ZERO)) if o.status in OPEN_STATUSES
             else money(bill.amount_due) if bill is not None and bill.status != "cancelled" else money(0),
-            days_left=_pending_status(o, today), sale_id=bill.id if bill else None,
+            days_left=_pending_status(o, today), sale_id=bill.id if bill and bill.branch_id in own else None,
             bill_no=bill.bill_no if bill else "", bill_status=bill.status if bill else "",
             bill_total=money(bill.bill_total) if bill else None,
-            created_at=o.created_at))
+            created_at=o.created_at, branch_id=o.branch_id, branch_name=names.get(o.branch_id, "")))
     return out
 
 
@@ -485,14 +486,16 @@ def _bucket(name: str, today: dt.date):
 
 async def list_orders(session: AsyncSession, params: ListParams, *, status: str | None = None, due: str | None = None,
                       customer_id: int | None = None, employee_id: int | None = None, date_from: dt.date | None = None,
-                      date_to: dt.date | None = None, order_type: str | None = None):
-    """``status``: one status or "open". ``date_from`` / ``date_to``: the delivery date. ``order_type``:
+                      date_to: dt.date | None = None, order_type: str | None = None, from_others: bool = False):
+    """``from_others``: instead of the branch's own orders those of other branches with goods or money here, or delivered here.
+    ``status``: one status or "open". ``date_from`` / ``date_to``: the delivery date. ``order_type``:
     "new" or "repair" (both when not given)."""
     if date_from and date_to and date_from > date_to:
         raise ValidationError("From date must be on or before To date.", details={"field": "date_from"})
     O = ProductOrder
     held = O.advance_received - O.advance_refunded - O.advance_credited - O.advance_applied
-    stmt = select(O)
+    seen = await branches.seen(session)
+    stmt = select(O).where(and_(O.branch_id.not_in(seen), places.works_there(seen)) if from_others else O.branch_id.in_(seen))
     if status == "open":
         stmt = stmt.where(O.status.in_(OPEN_STATUSES))
     elif status:
@@ -546,7 +549,7 @@ async def list_orders(session: AsyncSession, params: ListParams, *, status: str 
 async def dashboard(session: AsyncSession, limit: int = 50) -> OrderDashboard:
     today = business_today()
     O = ProductOrder
-    open_ = O.status.in_(OPEN_STATUSES)
+    open_ = and_(O.status.in_(OPEN_STATUSES), await branches.shown(session, O.branch_id))
     n = lambda cond: func.coalesce(func.sum(case((cond, 1), else_=0)), 0)      # noqa: E731
     held = O.advance_received - O.advance_refunded - O.advance_credited - O.advance_applied
     # The Orders cards count New orders; open Repair orders are counted apart (never in both).
@@ -599,6 +602,7 @@ async def detail(session: AsyncSession, order_id: int, user: User) -> OrderDetai
     numbers = _receipt_numbers(pays)
     names = await sales.user_names(session, {o.created_by, *(e.created_by for e in events),
                                              *(r.reserved_by for r, _ in reserved)})
+    at = await branches.names(session)
     purities = {p.id: p.label or str(p.value) for p in (await session.execute(
         select(Purity).where(Purity.id.in_([i.purity_id for i in o.items if i.purity_id] or [0])))).scalars()}
     pieces: dict[int, list[OrderPieceOut]] = {}
@@ -610,7 +614,8 @@ async def detail(session: AsyncSession, order_id: int, user: User) -> OrderDetai
             product_id=p.id, tag_number=p.tag_number, name=p.name or "", status=r.status, source=r.source,
             source_ref=p.receipt_number or "", stock_status=p.status, gross_wt=p.gross_wt, net_wt=p.net_wt,
             sale_price=p.sale_price, reserved_at=r.reserved_at, reserved_by_name=names.get(r.reserved_by, ""),
-            ended_at=r.ended_at, end_reason=r.end_reason or "", purchase_value=p.purchase_value if cost else None))
+            ended_at=r.ended_at, end_reason=r.end_reason or "", purchase_value=p.purchase_value if cost else None,
+            branch_name=at.get(p.branch_id, "")))
     items = [OrderItemOut(
         **{f: getattr(i, f) for f in ("id", "line_no", "description", "label", "transaction_type", "category_id",
                                       "category_name", "subcategory_id", "subcategory_name", "purity_id", "size",
@@ -634,7 +639,8 @@ async def detail(session: AsyncSession, order_id: int, user: User) -> OrderDetai
             id=a.id, order_item_id=a.order_item_id, acquired_on=a.acquired_on, paid_to=a.paid_to,
             pieces=a.pieces, tags=list(dict.fromkeys(p.tag_number for r, p in reserved if r.acquisition_id == a.id)),
             status=a.status, cancel_reason=a.cancel_reason or "", total_cost=a.total_cost if cost else None,
-            payments=acq_modes.get(a.id, []), can_cancel=not blocker, cancel_blocker=blocker))
+            payments=acq_modes.get(a.id, []), can_cancel=not blocker, cancel_blocker=blocker,
+            gst_bill=await gst_bills.out(session, await gst_bills.of(session, ORDER, a.id)) if cost else None))
     bill = (await session.execute(select(Sale).where(Sale.order_id == o.id))).unique().scalar_one_or_none()
     maker = await session.get(Dealer, o.maker_dealer_id) if o.maker_dealer_id else None
     held = {m: a for m, a in (await billing.advance_by_mode(session, o.id)).items() if a > 0 and m != "Chit"} \
@@ -649,18 +655,21 @@ async def detail(session: AsyncSession, order_id: int, user: User) -> OrderDetai
         advance_refunded=money(o.advance_refunded), advance_credited=money(o.advance_credited),
         advance_applied=money(o.advance_applied),
         advance_by_mode=[ModeAmount(mode=m, amount=money(a)) for m, a in held.items()], items=items,
-        scheme_held=await transfers.held(session, o.id),
+        scheme_held=await transfers.held(session, o.id), item_at=at.get(o.item_branch_id, ""),
+        delivered_at=at.get(o.delivery_branch_id, "") if o.status == DELIVERED else "",
         payments=[OrderPaymentOut(id=p.id, event_no=e.event_no, date=e.event_date, kind=p.kind, mode=p.mode,
                                   receipt_no=_receipt_no(o.order_no, numbers[e.id]) if e.id in numbers else "",
                                   amount=p.amount, reference=p.reference or "",
                                   disbursement_entry_id=p.disbursement_entry_id,
-                                  returnable=p.kind == K_ADVANCE and p.disbursement_entry_id in open_transfers)
+                                  returnable=p.kind == K_ADVANCE and p.disbursement_entry_id in open_transfers,
+                                  branch_name=at.get(p.branch_id, ""))
                   for p, e in pays],
         acquisitions=acq_out,
         events=[OrderEventOut(event_no=e.event_no, kind=e.kind, date=e.event_date, reason=e.reason or "",
-                              details=e.details, actor_name=names.get(e.created_by, ""), created_at=e.created_at)
+                              details=e.details, actor_name=names.get(e.created_by, ""), created_at=e.created_at,
+                              branch_name=at.get(e.branch_id, ""))
                 for e in events],
-        bill=OrderBillOut(id=bill.id, bill_no=bill.bill_no, bill_date=bill.bill_date, status=bill.status,
+        bill=OrderBillOut(id=row["sale_id"], bill_no=bill.bill_no, bill_date=bill.bill_date, status=bill.status,
                           net_payable=bill.net_payable, amount_due=bill.amount_due) if bill else None,
         cancel_reason=o.cancel_reason or "", cancelled_at=o.cancelled_at,
         created_by_name=names.get(o.created_by, ""), cost_visible=cost)
@@ -688,28 +697,17 @@ async def receipt(session: AsyncSession, order_id: int, event_no: int | None = N
         raise NotFoundError("No advance was received with that entry.")
     ev = mine[0][1]
     total = money(sum((Decimal(p.amount) for p, e in rows if e.event_no <= event_no), _ZERO))
-    g = (await print_settings.current(session))[0].general
-    items = o.active_items
-    purities = {p.id: p.label or str(p.value) for p in (await session.execute(
-        select(Purity).where(Purity.id.in_([i.purity_id for i in items if i.purity_id] or [0])))).scalars()}
     return OrderReceipt(
-        order_no=o.order_no, order_type=o.order_type, receipt_no=_receipt_no(o.order_no, _receipt_numbers(rows)[ev.id]),
-        receipt_date=ev.event_date, order_date=o.order_date, delivery_date=o.delivery_date, status=o.status,
-        seller=InvoiceSeller(name=g.company_name, address=g.address, gstin=g.gstin), customer_name=o.customer_name,
-        customer_mobile=o.customer_mobile, customer_address=o.customer_address, employee_name=o.employee_name,
-        remark=o.remark,
-        items=[OrderReceiptItem(
-            line_no=n, description=i.label, category=" / ".join(x for x in (i.category_name, i.subcategory_name) if x),
-            purity=purities.get(i.purity_id, ""), size=i.size, qty=i.qty, approx_wt=i.approx_wt, estimate=i.estimate,
-            instructions=i.instructions) for n, i in enumerate(items, start=1)],
-        estimate_total=money(o.estimate_total),
+        **await _receipt_header(session, o, ev), receipt_no=_receipt_no(o.order_no, _receipt_numbers(rows)[ev.id]),
+        receipt_date=ev.event_date,
         payments=[ModeAmount(mode=p.mode, amount=p.amount) for p, _ in mine],
         amount=money(sum((Decimal(p.amount) for p, _ in mine), _ZERO)), advance_total=total,
         balance=money(max(Decimal(o.estimate_total) - total, _ZERO)))
 
 
-async def _receipt_header(session: AsyncSession, o: ProductOrder) -> dict:
-    g = (await print_settings.current(session))[0].general
+async def _receipt_header(session: AsyncSession, o: ProductOrder, ev: ProductOrderEvent) -> dict:
+    """``ev``: what the receipt is for; it carries the address of the branch that took or gave the money."""
+    g = (await print_settings.current(session, branch_id=ev.branch_id))[0].general
     items = o.active_items
     purities = {p.id: p.label or str(p.value) for p in (await session.execute(
         select(Purity).where(Purity.id.in_([i.purity_id for i in items if i.purity_id] or [0])))).scalars()}
@@ -732,9 +730,23 @@ async def _cancel_receipt(session: AsyncSession, o: ProductOrder, ev: ProductOrd
     settlement = details.get("settlement") or ""
     amount = money(Decimal(str(details.get("advance") or "0")))
     return OrderReceipt(
-        **await _receipt_header(session, o), receipt_no=f"{o.order_no}/C", receipt_date=ev.event_date,
+        **await _receipt_header(session, o, ev), receipt_no=f"{o.order_no}/C", receipt_date=ev.event_date,
         payments=[ModeAmount(mode=p.mode, amount=p.amount) for p in refunds], amount=amount, advance_total=received,
         balance=_ZERO, kind="cancellation", settlement=settlement, cancel_reason=ev.reason or "")
+
+
+async def _not_here(session: AsyncSession, o: ProductOrder, pieces: list[Product]) -> str:
+    """An order is delivered where its goods are, with one bill for all of them."""
+    names, here = await branches.names(session), await branches.current_id(session)
+    if o.order_type == REPAIR:
+        try:
+            await transfer_guards.repair_item(session, o, "delivered")
+        except ConflictError as e:
+            return e.message
+    away = [f"{p.tag_number}: {'on the way' if p.status == IN_TRANSIT else names.get(p.branch_id, '')}" for p in pieces
+            if p.branch_id != here or p.status == IN_TRANSIT]
+    return (f"{o.order_no} is delivered where all its pieces are. Not here: {'; '.join(away)}. Bring them together with a Stock "
+            "Transfer first, or deliver at that branch.") if away else ""
 
 
 async def delivery_context(session: AsyncSession, order_id: int, user: User) -> DeliveryContext:
@@ -752,7 +764,8 @@ async def delivery_context(session: AsyncSession, order_id: int, user: User) -> 
         select(ProductOrderPiece, Product).join(Product, ProductOrderPiece.product_id == Product.id)
         .where(ProductOrderPiece.order_id == o.id, ProductOrderPiece.status == RESERVED)
         .order_by(ProductOrderPiece.order_item_id, ProductOrderPiece.id))).unique().all())
-    hsn = await sales.hsn_codes(session, {p.product_type_id for _, p in rows if p.product_type_id})
+    blocked = blocked or await _not_here(session, o, [p for _, p in rows])
+    hsn = await hsn_codes.for_pieces(session, [p for _, p in rows])
     items = {i.id: i for i in o.items}
     lines = []
     for r, p in rows:
@@ -760,11 +773,11 @@ async def delivery_context(session: AsyncSession, order_id: int, user: User) -> 
         lines.append(DeliveryLine(
             product_id=p.id, tag_number=p.tag_number, item_name=p.name or "", order_item_id=i.id, item_label=i.label,
             qty=i.qty, category_name=p.category.name if p.category else "",
-            subcategory_name=p.subcategory.name if p.subcategory else "", hsn_code=hsn.get(p.product_type_id, ""),
+            subcategory_name=p.subcategory.name if p.subcategory else "", hsn_code=hsn[p.id],
             transaction_type=p.transaction_type,
             purity_label=(p.purity.label or str(p.purity.value)) if p.purity else "", gross_wt=Decimal(p.gross_wt or 0),
             net_wt=Decimal(p.net_wt or 0), sale_price=p.sale_price, estimate=money(Decimal(i.estimate) / i.qty),
-            purchase_value=p.purchase_value if cost else None))
+            purchase_value=p.purchase_value if cost else None, gst_cost=p.gst_cost if cost else None))
     return DeliveryContext(
         order_id=o.id, order_no=o.order_no, status=o.status, order_type=o.order_type,
         summary=", ".join(f"{i.label} x{i.qty}" if i.qty > 1 else i.label for i in o.active_items),

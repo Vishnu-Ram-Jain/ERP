@@ -16,6 +16,9 @@ import { useAuth } from "@/core/auth";
 import { OrderDashboardTab } from "@/features/orders/OrderDashboardTab";
 import { SchemeDashboardTab } from "@/features/schemes/SchemeDashboardTab";
 import { ForecastTab } from "@/features/analytics/ForecastTab";
+import { LoginAlert } from "@/features/auth/LoginsPage";
+import { CashWarning } from "@/features/cashbook/CashWarning";
+import { BranchCheckWarning } from "@/features/transfers/BranchCheck";
 import { TrendsTab } from "@/features/analytics/TrendsTab";
 import { SILVER_RATE_PATH } from "@/features/metal-rates/api";
 import { BRAND } from "@/theme";
@@ -213,6 +216,9 @@ export function DashboardPage() {
         items={tabs} />}
       {tab === "trends" ? <TrendsTab /> : tab === "forecast" ? <ForecastTab /> : tab === "schemes" ? <SchemeDashboardTab /> : showOrders ? <OrderDashboardTab /> : <>
       {toolbar}
+      <LoginAlert />
+      <CashWarning />
+      <BranchCheckWarning />
       {!range.ok && <Alert type="warning" showIcon message={range.message} style={{ marginBottom: 16 }} />}
       {error && <Alert type="error" showIcon message={errorMessage(error)} style={{ marginBottom: 16 }} />}
       {nothing && <Card><Typography.Text type="secondary">Open your pages from the menu.</Typography.Text></Card>}
@@ -306,6 +312,7 @@ export function DashboardPage() {
             <Col xs={12} md={5}><Statistic title="Received from dealers" value={grams(data.shop_metal.dealer_received)} /></Col>
             <Col xs={12} md={5}><Statistic title="Paid to dealers" value={grams(data.shop_metal.dealer_paid)} /></Col>
             <Col xs={12} md={4}><Statistic title="Opening / adjustments" value={grams(data.shop_metal.adjustments)} /></Col>
+            {Number(data.shop_metal.transfers) !== 0 && <Col xs={12} md={5}><Statistic title="From / to other branches" value={grams(data.shop_metal.transfers)} /></Col>}
           </Row>
           <Typography.Paragraph type="secondary" style={{ fontSize: 12, margin: "10px 0 0" }}>
             The balance is today's; the other figures are movements dated in the period (pure grams, 100 %).

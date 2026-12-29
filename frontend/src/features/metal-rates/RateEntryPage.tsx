@@ -154,6 +154,11 @@ export function RateEntryPage() {
         />
       )}
 
+      {rows && !rows.some((r) => r.is_base) && (
+        <Alert type="warning" showIcon style={{ marginBottom: 16 }}
+          message="There is no 99.9 purity yet. Add it under Products > Master Data > Purity, then enter the rate." />
+      )}
+
       <Card style={{ marginBottom: 16 }} loading={isLoading}>
         <Space align="end" wrap size={16}>
           <div>

@@ -1,0 +1,44 @@
+{
+	admin off
+	servers {
+		timeouts {
+			read_header 10s
+			read_body 60s
+		}
+	}
+}
+
+# Used by each site: import erp <instance>
+(erp) {
+	encode zstd gzip
+	request_body {
+		max_size 25MB
+	}
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy same-origin
+		Permissions-Policy "geolocation=(), microphone=(), payment=()"
+		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+		-Server
+	}
+	# Caddy itself writes who the visitor is; what a visitor claims is not passed on.
+	# Reading a report goes to its own process, so that it never makes the counter wait.
+	@reports {
+		method GET HEAD
+		path /api/reports/* /api/dashboard/* /api/analytics/*
+	}
+	reverse_proxy @reports {args[0]}-reports:8000 {
+		transport http {
+			response_header_timeout 120s
+		}
+	}
+	reverse_proxy {args[0]}-app:8000 {
+		transport http {
+			response_header_timeout 120s
+		}
+	}
+}
+
+import sites/*.caddy

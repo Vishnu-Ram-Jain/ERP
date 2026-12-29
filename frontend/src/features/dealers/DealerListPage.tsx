@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { App, Select, Tag, Typography } from "antd";
+import { App, Select, Tooltip, Tag, Typography } from "antd";
 import { RowActions } from "@/components/RowActions";
 import { DeleteOutlined, EditOutlined, EyeOutlined, PlusOutlined } from "@ant-design/icons";
 import dayjs from "dayjs";
@@ -8,6 +8,7 @@ import { DataTable, type DataColumn } from "@/components/DataTable";
 import { DateFilter, FilterField, FilterGrid, TextFilter } from "@/components/FilterFields";
 import { TypeAheadInput } from "@/components/TypeAheadInput";
 import { GoldButton } from "@/components/GoldButton";
+import { useStateNames } from "@/components/StateField";
 import { useAuth } from "@/core/auth";
 import { errorMessage } from "@/core/api";
 import { dateRangeError, trimFilters } from "@/core/listFilters";
@@ -38,6 +39,7 @@ export function DealerListPage() {
   const listQuery = { ...list.query, search: list.search, filters: list.filters };
   const { data: types } = useLookup(LOOKUP.dealerType);
   const { data: metals } = useProductTypeOptions();
+  const states = useStateNames();
   const { data, isFetching } = useDealers(listQuery);
   const del = useDeleteDealer();
   const [draft, setDraft] = useState<DealerFilters>(list.filters);
@@ -93,6 +95,7 @@ export function DealerListPage() {
     { key: "contact_number", title: "Contact", dataIndex: "contact_number" },
     { key: "enroll_date", title: "Enrollment Date", sorter: true, render: (r) => d(r.enroll_date), exportValue: (r) => d(r.enroll_date), excel: { kind: "date", value: (r) => r.enroll_date } },
     { key: "address1", title: "Address", dataIndex: "address1", width: 200 },
+    { key: "gst_missing", title: "GST Details", render: (r) => (r.gst_missing.length ? <Tooltip title={`Missing: ${r.gst_missing.join(", ")}`}><Tag color="orange">Missing</Tag></Tooltip> : <Tag color="green">Complete</Tag>), exportValue: (r) => (r.gst_missing.length ? `Missing: ${r.gst_missing.join(", ")}` : "Complete") },
     { key: "id_proof", title: "ID Proof", render: (r) => (r.proof_type ? `${r.proof_type.label}: ${r.id_proof_number}` : r.id_proof_number || "—"), exportValue: (r) => r.id_proof_number },
     // Current Balance (ERP-DEV-011): opening + dealer ledger, value and metal kept apart.
     { key: "balance_value", title: "Current Balance (Value)", align: "right", render: (r) => <span style={{ color: balanceColor(r.balance_value), fontWeight: 600 }}>{balanceText(r.balance_value, "value")}</span>, exportValue: (r) => r.balance_value, excel: { kind: "money" } },
@@ -163,6 +166,10 @@ export function DealerListPage() {
                 <Select style={{ width: "100%" }} value={draft.status} onChange={(v) => set("status", v)}
                   options={[{ value: "", label: "All" }, { value: "active", label: "Active" }, { value: "inactive", label: "Inactive" }]} />
               </FilterField>
+              <FilterField label="GST Details">
+                <Select style={{ width: "100%" }} value={draft.gst_missing} onChange={(v) => set("gst_missing", v)}
+                  options={[{ value: "", label: "All" }, { value: "yes", label: "Missing details" }]} />
+              </FilterField>
               <FilterField label="Type">
                 <Select allowClear placeholder="All" style={{ width: "100%" }} value={draft.type_id ?? undefined}
                   options={(types ?? []).map((x) => ({ value: x.id, label: x.label }))} onChange={(v) => set("type_id", v ?? null)} />
@@ -172,7 +179,10 @@ export function DealerListPage() {
                   options={(metals ?? []).map((x) => ({ value: x.id, label: x.label }))} onChange={(v) => set("metal_type_id", v ?? null)} />
               </FilterField>
               <FilterField label="Address"><TextFilter value={draft.address} onChange={(v) => set("address", v)} /></FilterField>
-              <FilterField label="State"><TextFilter value={draft.state} onChange={(v) => set("state", v)} /></FilterField>
+              <FilterField label="State">
+                <Select allowClear showSearch optionFilterProp="label" placeholder="All" style={{ width: "100%" }} value={draft.state || undefined}
+                  options={states} onChange={(v) => set("state", v ?? "")} />
+              </FilterField>
               <FilterField label="District"><TextFilter value={draft.district} onChange={(v) => set("district", v)} /></FilterField>
               <FilterField label="Taluk"><TextFilter value={draft.taluk} onChange={(v) => set("taluk", v)} /></FilterField>
               <FilterField label="Enrolled From"><DateFilter value={draft.date_from} onChange={(v) => set("date_from", v)} status={rangeError ? "error" : undefined} /></FilterField>

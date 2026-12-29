@@ -16,6 +16,7 @@ from sqlalchemy import select, text, update
 from app.audit.models import AuditLog
 from app.core.database import AsyncSessionLocal, engine
 from app.modules.whatsapp import client as wa_client
+from app.modules.gst import sale_documents as tax_docs
 from app.modules.whatsapp import guards, pdf, worker
 from app.modules.whatsapp.models import (
     CustomerWhatsAppNumber, READY, RENDERING, SENDING, WhatsAppMediaUpload, WhatsAppMessage,
@@ -398,7 +399,7 @@ async def test_a_cancellation_that_locks_the_bill_first_stops_the_send(client, o
     h = on
     sale, m = await _ready(client, h)
     monkeypatch.setattr(worker, "_eligibility", _none)            # only the claim checks the bill here
-    inside, go = _pause(monkeypatch, guards, "sending_guard")     # inside cancel(), under the bill's lock
+    inside, go = _pause(monkeypatch, tax_docs, "import_guard")    # inside cancel(), under the bill's lock
     cancelling = asyncio.create_task(cancel(client, h, sale["id"], items_returned=True))
     await asyncio.wait_for(inside.wait(), 10)
     sending = asyncio.create_task(worker._send(m["id"]))

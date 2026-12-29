@@ -4,9 +4,11 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { BackButton } from "@/components/BackButton";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { Alert, App, Button, Card, Col, Descriptions, Empty, Image, Input, Modal, Radio, Row, Select, Space, Tag, Timeline, Tooltip, Typography } from "antd";
+import { SavedBillText } from "@/features/gst/GstBillFields";
 import { ArrowRightOutlined, CloseCircleOutlined, EditOutlined, PrinterOutlined, WalletOutlined } from "@ant-design/icons";
 import dayjs from "dayjs";
 import { Table } from "@/components/SortableTable";
+import { useHere } from "@/components/BranchSelect";
 import { errorMessage } from "@/core/api";
 import { useAuth } from "@/core/auth";
 import { useProtectedFileUrl } from "@/core/protectedFiles";
@@ -18,7 +20,7 @@ import { useOpenDisbursements, useSchemeTransfer } from "@/features/schemes/api"
 import { disbLeft } from "@/features/schemes/ChitEntry";
 import { useOrder, useOrderWrite, type Acquisition, type OrderDetail, type OrderItem, type OrderPiece } from "./api";
 import { cleanRows, MoneyRows, OrderStatusTag, OrderTypeTag, useOrderWorkflow } from "./OrderParts";
-import { dueText, moneyRowProblems } from "./orderRules";
+import { bookedElsewhere, dueText, moneyRowProblems } from "./orderRules";
 
 const when = (v: string | null) => (v ? dayjs(v).format("DD-MM-YYYY HH:mm") : "—");
 const rs = (v: string | number | null | undefined) => `₹${fmtMoney(v ?? 0)}`;
@@ -27,6 +29,9 @@ const EVENT: Record<string, string> = {
   created: "Order taken", updated: "Order changed", started: "Processing started", advance: "Advance received", linked: "Piece in stock reserved",
   tagged: "Pieces tagged", released: "Piece released", tagging_undone: "Tagging undone", cancelled: "Order cancelled", photo: "Photo added",
   delivered: "Delivered", bill_cancelled: "Sale bill cancelled",
+  item_sent: "Item sent to another branch", item_arrived: "Item arrived at the branch",
+  piece_lost: "Reserved piece lost on the way", item_settled: "Lost item settled with the customer", item_reopened: "Lost item open again",
+  compensation_cancelled: "Compensation cancelled",
 };
 const CHANGED: Record<string, string> = { delivery_date: "Delivery date", employee: "Employee", remark: "Notes", maker: "Maker", progress_note: "Progress", items: "Items" };
 const SOURCE: Record<OrderPiece["source"], string> = { order: "Bought for this order", purchase: "From a purchase", stock: "From stock" };
@@ -44,6 +49,7 @@ export function OrderViewPage() {
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const photo = useProtectedFileUrl(o?.has_photo ? `/api/orders/${orderId}/photo` : null);
   const workflow = useOrderWorkflow();
+  const here = useHere();
   const open = Boolean(o) && o!.status !== "delivered" && o!.status !== "cancelled";
   useEffect(() => {
     if (!o) return;
@@ -57,6 +63,8 @@ export function OrderViewPage() {
   if (!o) return <Empty description={errorMessage(error, "Order not found")} />;
   const next = workflow(o);
   const edit = open && can("order:update");
+  const bookedAt = bookedElsewhere(o, here);
+  const change = edit && !bookedAt;                       // its details and pieces; an advance is taken in every branch
 
   return (
     <div>
@@ -66,6 +74,7 @@ export function OrderViewPage() {
           <Typography.Title level={4} style={{ margin: "4px 0 0" }}>
             Order {o.order_no} <OrderTypeTag type={o.order_type} /> <OrderStatusTag status={o.status} /> {o.status === "in_progress" && o.order_type !== "repair" && <Tag>{o.tagged}/{o.qty} tagged</Tag>}
             {o.bill?.status === "cancelled" && <Tag color="red">Bill cancelled</Tag>}
+            {bookedAt && <Tooltip title={open ? `Here you can take an advance, deliver the order or cancel it. Its details and pieces are changed at ${bookedAt}.` : ""}><Tag color="blue">Booked at {bookedAt}</Tag></Tooltip>}
           </Typography.Title>
         </div>
         <Space wrap>
@@ -73,7 +82,7 @@ export function OrderViewPage() {
           <Button icon={<PrinterOutlined />} onClick={() => window.open(`/products/orders/${o.id}/print`, "_blank")}>Print Receipt</Button>
           {edit && <Button icon={<WalletOutlined />} onClick={() => setDialog({ kind: "advance" })}>Add Advance</Button>}
           {edit && o.order_type !== "repair" && can("scheme:read") && <Button icon={<WalletOutlined />} onClick={() => setDialog({ kind: "scheme" })}>Transfer from Scheme</Button>}
-          {edit && <Button icon={<EditOutlined />} onClick={() => navigate(`/products/orders/${o.id}/edit`)}>Edit</Button>}
+          {change && <Button icon={<EditOutlined />} onClick={() => navigate(`/products/orders/${o.id}/edit`)}>Edit</Button>}
           {open && can("order:cancel") && <Button danger icon={<CloseCircleOutlined />} onClick={() => setDialog({ kind: "cancel" })}>Cancel Order</Button>}
           {next.key !== "view" && (
             <Tooltip title={next.blocked}>
@@ -96,27 +105,31 @@ export function OrderViewPage() {
               <Descriptions.Item label="Expected Delivery"><b style={{ color: (o.days_left ?? 0) < 0 ? "#dc2626" : undefined }}>{fmtDate(o.delivery_date)}{o.days_left != null && ` (${dueText(o.days_left)})`}</b></Descriptions.Item>
               <Descriptions.Item label="Ordered on">{fmtDate(o.order_date)} · by {o.created_by_name}</Descriptions.Item>
               <Descriptions.Item label="Employee">{o.employee_name || "—"}</Descriptions.Item>
-              {(o.maker_dealer_name || o.maker_name) && <Descriptions.Item label="Made by">{[o.maker_dealer_name, o.maker_name].filter(Boolean).join(" · ")}</Descriptions.Item>}
-              {o.progress_note && <Descriptions.Item label="Progress">{o.progress_note}</Descriptions.Item>}
-              {o.remark && <Descriptions.Item label="Notes">{o.remark}</Descriptions.Item>}
-              {o.bill && <Descriptions.Item label="Sale Bill"><span><Link to={`/sales/${o.bill.id}`}>{o.bill.bill_no}</Link> · {fmtDate(o.bill.bill_date)}</span></Descriptions.Item>}
+              {Boolean(o.branch_name) && <Descriptions.Item label="Booked at">{o.branch_name}</Descriptions.Item>}
+              {Boolean(o.item_at) && open && <Descriptions.Item label="Item is at">{o.item_at}</Descriptions.Item>}
+              {Boolean(o.delivered_at) && <Descriptions.Item label="Delivered at">{o.delivered_at}</Descriptions.Item>}
+              {Boolean(o.maker_dealer_name || o.maker_name) && <Descriptions.Item label="Made by">{[o.maker_dealer_name, o.maker_name].filter(Boolean).join(" · ")}</Descriptions.Item>}
+              {Boolean(o.progress_note) && <Descriptions.Item label="Progress">{o.progress_note}</Descriptions.Item>}
+              {Boolean(o.remark) && <Descriptions.Item label="Notes">{o.remark}</Descriptions.Item>}
+              {o.bill && <Descriptions.Item label="Sale Bill"><span>{o.bill.id ? <Link to={`/sales/${o.bill.id}`}>{o.bill.bill_no}</Link> : o.bill.bill_no} · {fmtDate(o.bill.bill_date)}</span></Descriptions.Item>}
             </Descriptions>
-            {o.status !== "ordered" && edit && <Button size="small" type="link" style={{ padding: 0 }} onClick={() => setDialog({ kind: "start" })}>Update maker and progress</Button>}
+            {o.status !== "ordered" && change && <Button size="small" type="link" style={{ padding: 0 }} onClick={() => setDialog({ kind: "start" })}>Update maker and progress</Button>}
           </Card>
 
-          {o.items.map((i) => <ItemCard key={i.id} item={i} order={o} editable={edit} onRelease={(piece) => setDialog({ kind: "release", piece })} />)}
+          {o.items.map((i) => <ItemCard key={i.id} item={i} order={o} editable={change} onRelease={(piece) => setDialog({ kind: "release", piece })} />)}
 
           {o.acquisitions.length > 0 && (
             <Card size="small" title="Bought directly for this order" style={{ marginBottom: 12 }}>
-              <Table<Acquisition> rowKey="id" size="small" pagination={false} dataSource={o.acquisitions} columns={[
+              <Table<Acquisition> rowKey="id" size="small" scroll={{ x: "max-content" }} pagination={false} dataSource={o.acquisitions} columns={[
                 { title: "Date", render: (_v, a) => fmtDate(a.acquired_on) },
                 { title: "Paid to", dataIndex: "paid_to" },
                 { title: "Tags", render: (_v, a) => a.tags.join(", ") },
                 ...(o.cost_visible ? [
                   { title: "Total cost", align: "right" as const, render: (_v: unknown, a: Acquisition) => fmtMoney(a.total_cost) },
-                  { title: "Paid by", render: (_v: unknown, a: Acquisition) => a.payments.map((p) => `${p.mode} ${rs(p.amount)}`).join(", ") }] : []),
+                  { title: "Paid by", render: (_v: unknown, a: Acquisition) => a.payments.map((p) => `${p.mode} ${rs(p.amount)}`).join(", ") },
+                  ...(o.acquisitions.some((a) => a.gst_bill) ? [{ title: "GST bill", render: (_v: unknown, a: Acquisition) => (a.gst_bill ? <div style={{ maxWidth: 320 }}><SavedBillText b={a.gst_bill} /></div> : "") }] : [])] : []),
                 { title: "", render: (_v, a) => (a.status === "cancelled" ? <Tooltip title={a.cancel_reason}><Tag color="red">Undone</Tag></Tooltip>
-                  : edit && can("inventory:delete") ? <Tooltip title={a.cancel_blocker || "Entered by mistake: voids its Tag Numbers and takes its payment out of the Day Book"}>
+                  : change && can("inventory:delete") ? <Tooltip title={a.cancel_blocker || "Entered by mistake: voids its Tag Numbers and takes its payment out of the Day Book"}>
                     <Button size="small" danger type="link" disabled={!a.can_cancel} onClick={() => setDialog({ kind: "undo", acq: a })}>Undo tagging</Button></Tooltip> : null) },
               ]} />
               {o.acquisitions.some((a) => a.status === "active") && <Typography.Text type="secondary" style={{ fontSize: 12 }}>These payments are already in the Day Book against {o.order_no}. Do not enter them again as an expense or a purchase.</Typography.Text>}
@@ -127,7 +140,7 @@ export function OrderViewPage() {
           <Card size="small" title="History">
             <Timeline items={o.events.map((e) => ({
               color: e.kind.includes("cancel") || e.kind === "released" || e.kind === "tagging_undone" ? "red" : "green",
-              children: <div><b>{EVENT[e.kind] ?? e.kind}</b> · {when(e.created_at)} · {e.actor_name}<EventText details={e.details} />{e.reason && <div>Reason: {e.reason}</div>}
+              children: <div><b>{EVENT[e.kind] ?? e.kind}</b> · {when(e.created_at)} · {e.actor_name}{e.branch_name && ` · ${e.branch_name}`}<EventText details={e.details} />{e.reason && <div>Reason: {e.reason}</div>}
                 {e.kind === "cancelled" && <Button size="small" type="link" style={{ padding: 0 }} icon={<PrinterOutlined />} onClick={() => window.open(`/products/orders/${o.id}/print?event=${e.event_no}`, "_blank")}>Print cancellation receipt</Button>}</div>,
             }))} />
           </Card>
@@ -148,7 +161,7 @@ export function OrderViewPage() {
             <div style={{ marginTop: 10 }}>
               {o.payments.map((p) => (
                 <div key={p.id} style={{ display: "flex", justifyContent: "space-between", padding: "3px 0", borderBottom: "1px solid #f1f5f9" }}>
-                  <span>{fmtDate(p.date)} · {p.mode}{p.reference ? ` (${p.reference})` : ""}{p.kind === "refund" && <Tag color="orange" style={{ marginLeft: 6 }}>Refund</Tag>}</span>
+                  <span>{fmtDate(p.date)} · {p.mode}{p.branch_name && ` · ${p.branch_name}`}{p.reference ? ` (${p.reference})` : ""}{p.kind === "refund" && <Tag color="orange" style={{ marginLeft: 6 }}>Refund</Tag>}</span>
                   <span>{p.kind === "refund" ? "− " : ""}{rs(p.amount)} {edit && p.returnable && p.disbursement_entry_id && <Button size="small" type="link"
                     onClick={() => setDialog({ kind: "return", entryId: p.disbursement_entry_id!, amount: p.amount, reference: p.reference })}>Return</Button>}{p.receipt_no && <Tooltip title={`Print receipt ${p.receipt_no}`}>
                     <Button size="small" type="text" aria-label={`Print receipt ${p.receipt_no}`} icon={<PrinterOutlined />} onClick={() => window.open(`/products/orders/${o.id}/print?event=${p.event_no}`, "_blank")} /></Tooltip>}</span>
@@ -206,6 +219,7 @@ function ItemCard({ item: i, order, editable, onRelease }: { item: OrderItem; or
           { title: "Status", render: (_v, p) => <Tooltip title={p.end_reason}>{p.stock_status === "voided" && p.status === "released"
             ? <Tag color="red">Voided (tagging undone)</Tag> : <Tag color={PIECE_STATUS[p.status][1]}>{PIECE_STATUS[p.status][0]}</Tag>}</Tooltip> },
           { title: "Source", render: (_v, p) => <span>{SOURCE[p.source]}{p.source !== "order" && p.source_ref ? ` (${p.source_ref})` : ""}</span> },
+          ...(i.pieces.some((p) => p.branch_name) ? [{ title: "Branch", render: (_v: unknown, p: OrderPiece) => (p.stock_status === "in_transit" ? "On the way" : p.branch_name) }] : []),
           { title: "Net Wt", align: "right", render: (_v, p) => (Number(p.net_wt) > 0 ? Number(p.net_wt).toFixed(3) : "—") },
           ...(order.cost_visible ? [{ title: "Purchase Value", align: "right" as const, render: (_v: unknown, p: OrderPiece) => (p.purchase_value == null ? "Not Available" : fmtMoney(p.purchase_value)) }] : []),
           { title: "", render: (_v, p) => (editable && p.status === "reserved" ? <Button size="small" type="link" danger onClick={() => onRelease(p)}>Release</Button> : null) },

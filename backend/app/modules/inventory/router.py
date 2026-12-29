@@ -1,20 +1,18 @@
 """Inventory (product item) endpoints."""
 from fastapi import APIRouter, Depends, Header, Query, Response
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.deps import require_permission
 from app.common.list_query import MAX_PAGE_SIZE, ListParams
-from app.core.config import settings
 from app.core.database import get_session
-from app.core.exceptions import PermissionDeniedError, ValidationError
-from app.modules.branches.models import Branch
-from app.modules.inventory import editing, service, tagging
+from app.core.exceptions import PermissionDeniedError
+from app.modules.branches import service as branches
+from app.modules.inventory import editing, elsewhere, gst_bill, service, tagging
 from app.modules.inventory.schemas import (
     AssetHistoryEntry,
+    NonTagCreate,
     PagedInventory,
     PhotoOut,
-    ProductCreate,
     ProductDetail,
     ProductEdit,
     ReceiptStatus,
@@ -23,6 +21,8 @@ from app.modules.inventory.schemas import (
     TagRequestStatus,
     TagResult,
 )
+from app.modules.itc import bills
+from app.modules.itc.bill_schemas import GstBillOut
 from app.rbac.models import User
 
 router = APIRouter(prefix="/inventory", tags=["inventory"])
@@ -33,19 +33,6 @@ CAN_UPDATE = require_permission("inventory:update")
 CAN_DELETE = require_permission("inventory:delete")
 
 
-async def _default_branch_id(session: AsyncSession) -> int:
-    bid = (
-        await session.execute(
-            select(Branch.id).where(Branch.code == settings.default_branch_code)
-        )
-    ).scalar_one_or_none()
-    if bid is None:
-        bid = (await session.execute(select(Branch.id).limit(1))).scalar_one_or_none()
-    if bid is None:
-        raise ValidationError("No branch configured")
-    return bid
-
-
 @router.get("", response_model=PagedInventory)
 async def list_inventory(
     search: str | None = None,
@@ -53,8 +40,8 @@ async def list_inventory(
     sort_dir: str = Query("desc", pattern="^(asc|desc)$"),
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=MAX_PAGE_SIZE),
-    # "in_stock" (default), "sold" (Sales Stage 3), "reversed", "voided", or "all".
-    status: str | None = Query("in_stock", pattern="^(in_stock|sold|reversed|returned|voided|all)?$"),
+    # "in_stock" (default), "in_transit" and "lost" (Stock Transfer), "sold" (Sales Stage 3), "reversed", "voided", or "all".
+    status: str | None = Query("in_stock", pattern="^(in_stock|in_transit|lost|sold|gifted|reversed|returned|voided|all)?$"),
     f_name: str | None = None,
     f_tag_number: str | None = None,
     f_dealer: str | None = None,
@@ -124,7 +111,7 @@ async def tag_items(
         codes = user.effective_permission_codes
         if "*" not in codes and "order:update" not in codes:
             raise PermissionDeniedError("Tagging for a Product Order also needs the permission order:update.")
-    branch_id = await _default_branch_id(session)
+    branch_id = await branches.current_id(session)
     result, replayed = await tagging.tag_items(
         session, body, user.id, branch_id, idempotency_key=idempotency_key,
     )
@@ -156,6 +143,17 @@ async def get_asset_by_tag(
     return service.strip_cost(await service.build_detail(session, p), set(user.effective_permission_codes))
 
 
+@router.get("/other-branches", response_model=elsewhere.PagedOtherStock)
+async def other_branches(
+    search: str = Query(..., min_length=2, max_length=60), sort_by: str | None = None,
+    sort_dir: str = Query("asc", pattern="^(asc|desc)$"), page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=1, le=MAX_PAGE_SIZE), session: AsyncSession = Depends(get_session),
+    _: User = Depends(require_permission("stock:other_branches")),
+):
+    """Stock enquiry: the pieces other branches have, found by tag or item. No cost."""
+    return await elsewhere.find(session, ListParams(search=search, sort_by=sort_by, sort_dir=sort_dir, page=page, page_size=page_size))
+
+
 @router.get("/{product_id}", response_model=ProductDetail)
 async def get_product(
     product_id: int,
@@ -168,11 +166,11 @@ async def get_product(
 
 @router.post("", response_model=ProductDetail, status_code=201)
 async def create_product(
-    body: ProductCreate,
+    body: NonTagCreate,
     session: AsyncSession = Depends(get_session),
     user: User = Depends(CAN_CREATE),
 ):
-    branch_id = await _default_branch_id(session)
+    branch_id = await branches.current_id(session)
     p = await service.create_product(session, body, user.id, branch_id)
     return service.strip_cost(ProductDetail.model_validate(p), set(user.effective_permission_codes))
 
@@ -190,6 +188,25 @@ async def update_product(
     codes = set(user.effective_permission_codes)
     p = await editing.edit_product(session, product_id, body, user.id, can_view_cost=service.can_view_cost(codes))
     return service.strip_cost(await service.build_detail(session, p), codes)
+
+
+@router.get("/{product_id}/gst-bill", response_model=GstBillOut | None)
+async def get_gst_bill(product_id: int, session: AsyncSession = Depends(get_session), user: User = Depends(CAN_READ)):
+    """The supplier's GST bill of a Non-Tag Entry; its value is a cost, so it needs sale:view_cost."""
+    if not service.can_view_cost(set(user.effective_permission_codes)):
+        return None
+    p = await service.get_product(session, product_id, include_voided=True)
+    return await bills.out(session, await gst_bill.of(session, p))
+
+
+@router.put("/{product_id}/gst-bill", response_model=GstBillOut | None)
+async def put_gst_bill(product_id: int, body: gst_bill.StockBillIn, session: AsyncSession = Depends(get_session),
+                       user: User = Depends(CAN_UPDATE)):
+    """Enter, change, share or take off the GST bill of a Non-Tag Entry, for example when the supplier was paid."""
+    if not service.can_view_cost(set(user.effective_permission_codes)):
+        raise PermissionDeniedError("The GST bill shows what a piece cost. Your account may not see costs.")
+    p = await gst_bill.save(session, product_id, body, user.id)
+    return await bills.out(session, await gst_bill.of(session, p))
 
 
 @router.get("/{product_id}/history", response_model=list[AssetHistoryEntry])

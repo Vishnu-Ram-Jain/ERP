@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import {
   AppstoreOutlined,
+  AuditOutlined,
   BarChartOutlined,
   DashboardOutlined,
   FileTextOutlined,
@@ -34,7 +35,13 @@ export interface NavLeaf {
   /** Every one of these is needed (AND), in addition to ``perms``. */
   requires?: string[];
   soon?: boolean;
+  /** Shown only while the shop has more than one branch. */
+  branches?: boolean;
+  /** Which of the small numbers of the menu stands beside it. */
+  count?: "to_receive" | "cash_to_receive";
 }
+
+export type NavCounts = Partial<Record<NonNullable<NavLeaf["count"]>, number>>;
 
 export interface NavGroup {
   /** Organisational heading in the mega menu (not a page). */
@@ -88,6 +95,7 @@ export const NAV: NavModule[] = [
             label: "Non-Tag Entry",
             requires: ["inventory:create", "product_meta:read"],
           },
+          { path: "/stock-transfers", label: "Stock Transfer", perms: ["stock_transfer:read"], branches: true, count: "to_receive" },
           { path: "/products/products/import", label: "Product Import", soon: true },
         ],
       },
@@ -194,6 +202,9 @@ export const NAV: NavModule[] = [
           { path: "/reports/profit-loss", label: "Profit & Loss", perms: ["report:profit_loss"] },
           // Day Book: each source needs its own read permission (owner 2026-12-19; no new permission).
           { path: "/reports/day-book", label: "Day Book", perms: ["sale:read", "dealer_transaction:read", "purchase:read", "expense:read"] },
+          { path: "/cash-book", label: "Cash Book", perms: ["cash_book:read"] },
+          { path: "/cash-transfers", label: "Cash Transfer", perms: ["cash_transfer:read"], branches: true, count: "cash_to_receive" },
+          { path: "/reports/across-branches", label: "For other branches", perms: ["sale:read", "order:read", "scheme:read", "dealer_transaction:read"], branches: true },
           { path: "/reports/expenses", label: "Expense Report", perms: ["expense:read"] },
         ],
       },
@@ -247,13 +258,30 @@ export const NAV: NavModule[] = [
     ],
   },
   {
+    // GST Phase 1B (owner 2026-12-26): the Admin and the Accountant role; employees do not see it.
+    key: "gst",
+    label: "GST",
+    icon: <AuditOutlined />,
+    groups: [{ items: [
+      { path: "/gst", label: "GST Overview", perms: ["gst:read"] },
+      { path: "/gst/registers", label: "GST Registers", perms: ["gst:read"] },
+      { path: "/gst/returns", label: "GST Returns", perms: ["gst:read"] },
+      { path: "/gst/reconciliation", label: "GST Reconciliation", perms: ["gst:read"] },
+      { path: "/gst/periods", label: "GST Periods", perms: ["gst:read"] },
+    ] }],
+  },
+  {
     key: "settings",
     label: "Settings",
     icon: <SettingOutlined />,
     // Rates and HR sit under Settings (owner 2026-12-20); their pages and permissions are unchanged.
     groups: [
+      { title: "Shop", items: [{ path: "/settings/branches", label: "Branches", perms: ["branch:manage"] }] },
       { title: "Rates", items: [{ path: "/metal-rates", label: "Silver Rate", perms: RATE_READ }] },
-      { title: "HR", items: [{ path: "/employees", label: "Employee Details", perms: ["employee:read"] }] },
+      { title: "HR", items: [
+        { path: "/employees", label: "Employee Details", perms: ["employee:read"] },
+        { path: "/settings/logins", label: "Logins", perms: ["user:manage"] },
+      ] },
       // Moved here by the owner 2026-12-22 (pages, paths and permissions unchanged).
       { title: "Stock", items: [
         { path: "/sales/shop-metal-stock", label: "Shop Metal Stock", perms: ["shop_metal:read", "shop_metal:adjust"] },
@@ -262,6 +290,7 @@ export const NAV: NavModule[] = [
       { title: "Sales", items: [
         { path: "/settings/sales-config", label: "Sales Configuration", perms: ["print_settings:manage"] },
       ] },
+      { title: "Tax", items: [{ path: "/settings/gst", label: "GST", perms: ["gst:read"] }] },
       { title: "Print", items: [
         { path: "/settings/bill-print", label: "Bill Print Configuration", perms: ["print_settings:manage"] },
         { path: "/settings/return-print", label: "Return Note Print Configuration", perms: ["print_settings:manage"] },
@@ -291,7 +320,7 @@ const allowed = (leaf: Pick<NavLeaf, "perms" | "requires">, can: Can) =>
  * The navigation this user may see. A dropdown module is shown only when the user can
  * open at least one of its real pages; its "Soon" placeholders are shown with it.
  */
-export function visibleNav(can: Can): NavModule[] {
+export function visibleNav(can: Can, severalBranches = false): NavModule[] {
   const out: NavModule[] = [];
   for (const m of NAV) {
     if (m.path) {
@@ -299,7 +328,7 @@ export function visibleNav(can: Can): NavModule[] {
       continue;
     }
     const groups = (m.groups ?? [])
-      .map((g) => ({ ...g, items: g.items.filter((i) => i.soon || allowed(i, can)) }))
+      .map((g) => ({ ...g, items: g.items.filter((i) => (!i.branches || severalBranches) && (i.soon || allowed(i, can))) }))
       .filter((g) => g.items.length > 0);
     const hasRealPage = groups.some((g) => g.items.some((i) => !i.soon));
     if (hasRealPage) out.push({ ...m, groups });

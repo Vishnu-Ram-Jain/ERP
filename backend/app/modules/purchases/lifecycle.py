@@ -29,6 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.audit.service import record_audit
+from app.common.dates import business_today, fy_code
 from app.common.locking import lock_row
 from app.common.money import money
 from app.common.references import Ref, validate_references
@@ -36,13 +37,12 @@ from app.core.exceptions import ConflictError, NotFoundError, ValidationError
 from app.modules.dealers.models import Dealer
 from app.modules.hsn_codes.models import HsnCode
 from app.modules.inventory.models import Product
-from app.modules.inventory.tagging import tagged_totals
+from app.modules.transfers.balances import tagged_totals
 from app.modules.product_categories.models import ProductCategory
 from app.modules.product_sections.models import ProductSection
 from app.modules.product_subcategories.models import ProductSubcategory
 from app.modules.product_types.models import ProductType
-from app.modules.purchases import pricing
-from app.modules.purchases.receipts import fy_code
+from app.modules.purchases import gst_snapshot, pricing
 from app.modules.purchases.models import (
     STATUS_CANCELLED,
     STATUS_DRAFT,
@@ -102,10 +102,10 @@ def _refusal(purchase: Purchase, action: str) -> str:
 
 # ---------------------------------------------------------------- field rules
 HEADER_FIELDS = [
-    "invoice_no", "dealer_id", "product_type_id", "received_type", "txn_type",
+    "invoice_no", "supplier_invoice_date", "dealer_id", "product_type_id", "received_type", "txn_type",
     "txn_adjust_type", "business_model", "cr_days", "credit_date", "transaction_date",
     "bill_value_by", "hallmark_charge", "hm_tax_pct", "current_rate", "tax_basis", "tax_type",
-    "tax_detail_id", "tax_detail_sgst_id", "round_off", "tcs_collected", "payment_mode", "remark",
+    "tax_detail_id", "tax_detail_sgst_id", "reverse_charge", "round_off", "tcs_collected", "payment_mode", "remark",
     "tds_applicable_amt", "tds_slab_pct",
 ]
 # Root classification: drives HSN, purity masters, categories and tag numbering
@@ -144,7 +144,7 @@ _LABEL = {
 }
 _FK_MODELS = {
     "dealer_id": (Dealer, "name"), "product_type_id": (ProductType, "name"),
-    "hsn_id": (HsnCode, "hsn_name"), "category_id": (ProductCategory, "name"),
+    "hsn_id": (HsnCode, "hsn_code"), "category_id": (ProductCategory, "name"),
     "subcategory_id": (ProductSubcategory, "name"), "section_id": (ProductSection, "name"),
     "tax_id": (Tax, "label"), "tax_detail_id": (Tax, "label"), "tax_detail_sgst_id": (Tax, "label"),
 }
@@ -350,7 +350,7 @@ async def validate_purity_corrections(session: AsyncSession, purchase: Purchase,
             except ValidationError:
                 raise ValidationError(
                     f"Line {c.item.line_no}: purity {_norm(Decimal(c.new))}% is not in the Purity master for this "
-                    "product type, so the pieces in stock cannot take it. Add it under Products → Meta Data → "
+                    "product type, so the pieces in stock cannot take it. Add it under Products → Master Data → "
                     "Purity, then amend again.") from None
 
 
@@ -463,7 +463,7 @@ async def _correct_purity(session: AsyncSession, purchase: Purchase, c: Change, 
 # finished or historical record (reversed by a cancellation, voided, and any later
 # state such as a sale) and keeps the rate and value it had: an allow-list, so a
 # status added later is protected by default.
-RERATE_STATUSES = frozenset({"in_stock"})
+RERATE_STATUSES = frozenset({"in_stock", "in_transit"})
 
 
 async def _rerate_pieces(session: AsyncSession, purchase: Purchase, c: Change, actor: int | None) -> int:
@@ -609,6 +609,13 @@ async def ensure_invoice_unique(session: AsyncSession, purchase: Purchase) -> No
             f"{shown} - Invoice Already Generated. Try Another",
             details={"invoice_no": shown, "dealer_id": purchase.dealer_id},
         )
+    from app.modules.gst.metal import invoice_used_by   # no import cycle
+    day = purchase.supplier_invoice_date or purchase.transaction_date or business_today()
+    if used := await invoice_used_by(session, purchase.dealer_id, purchase.invoice_no, day):
+        raise DuplicateInvoiceError(
+            f"{(purchase.invoice_no or '').strip()} is already entered as the dealer's invoice for silver on {used}.",
+            details={"invoice_no": (purchase.invoice_no or "").strip(), "dealer_id": purchase.dealer_id},
+        )
 
 
 _HEADER_REFS = (("dealer_id", "Dealer", Dealer), ("product_type_id", "Product Type", ProductType),
@@ -616,6 +623,21 @@ _HEADER_REFS = (("dealer_id", "Dealer", Dealer), ("product_type_id", "Product Ty
 _LINE_REFS = (("hsn_id", "HSN", HsnCode), ("category_id", "Category", ProductCategory),
               ("subcategory_id", "Subcategory", ProductSubcategory), ("section_id", "Section", ProductSection),
               ("tax_id", "Tax", Tax))
+
+
+async def follow_category_codes(session: AsyncSession, purchase: Purchase, lines) -> None:
+    """The HSN code of a line is the code of its category (owner 2026-12-27). ``lines``: sent lines, or the purchase's own when
+    it is posted. A posted line keeps the code it has: only another category, or Change code, gives it another one."""
+    stored = {it.id: it for it in purchase.items if it.id is not None}
+    ids = {x.category_id for x in lines if x.category_id}
+    codes = dict((await session.execute(select(ProductCategory.id, ProductCategory.hsn_id).where(
+        ProductCategory.id.in_(ids)))).all()) if ids else {}
+    for x in lines:
+        old = stored.get(x.id) if x.id is not None else None
+        if purchase.status == STATUS_POSTED and old is not None and old.hsn_id is not None and old.category_id == x.category_id:
+            x.hsn_id = old.hsn_id
+        elif code := codes.get(x.category_id):
+            x.hsn_id = code
 
 
 async def validate_master_references(session: AsyncSession, purchase: Purchase, data) -> None:
@@ -734,15 +756,19 @@ def _pct(rate) -> str:
     return f"{d:f}"
 
 
-async def tax_selection_problems(session: AsyncSession, purchase: Purchase, *, posting: bool) -> list[str]:
+async def tax_selection_problems(session: AsyncSession, purchase: Purchase, *, posting: bool,
+                                 tax_kept: bool = False) -> list[str]:
     """Purchase-level tax (settlement rules). On every save: the chosen Tax master rows
     must be the components of the chosen Tax Type, every row must be a Purchase tax
     (purpose "Purchase"), and the CGST and SGST rates of CGST + SGST must be equal. When
     posting: a started selection must be complete (basis, type and row(s)). Tax master
-    records are only read, never changed."""
+    records are only read, never changed. ``tax_kept``: an amendment that keeps the purchase's saved rates, so
+    the rows it was posted with may since have been switched off or replaced (GST Phase 1A)."""
     if not purchase.is_settlement:
         return []
-    problems: list[str] = []
+    from app.modules.gst.self_invoice import problems as gst_problems   # no import cycle
+    problems = await gst_problems(session, purchase, posting=posting)
+    problems += [] if tax_kept else await gst_snapshot.row_date_problems(session, purchase)
     rows = {f: (await session.get(Tax, getattr(purchase, f)) if getattr(purchase, f) else None)
             for f in ("tax_detail_id", "tax_detail_sgst_id")}
     if purchase.tax_type:
@@ -755,7 +781,7 @@ async def tax_selection_problems(session: AsyncSession, purchase: Purchase, *, p
             problems.append(f"An SGST tax applies only to CGST + SGST, not {purchase.tax_type}")
         if second is not None and srow is not None and srow.tax_type != second:
             problems.append(f"Tax Details (SGST) must be an SGST tax ('{srow.label}' is {srow.tax_type or 'not set'})")
-        if (second is not None and row is not None and srow is not None
+        if (not tax_kept and second is not None and row is not None and srow is not None
                 and Decimal(row.rate or 0) != Decimal(srow.rate or 0)):
             problems.append(
                 f"CGST and SGST rates must be equal: '{row.label}' is {_pct(row.rate)}% and "
@@ -773,8 +799,8 @@ async def tax_selection_problems(session: AsyncSession, purchase: Purchase, *, p
     return problems
 
 
-async def validate_tax_selection(session: AsyncSession, purchase: Purchase) -> None:
-    problems = await tax_selection_problems(session, purchase, posting=False)
+async def validate_tax_selection(session: AsyncSession, purchase: Purchase, *, tax_kept: bool = False) -> None:
+    problems = await tax_selection_problems(session, purchase, posting=False, tax_kept=tax_kept)
     if problems:
         raise ValidationError("Invalid Tax Details: " + "; ".join(problems) + ".")
 
@@ -888,7 +914,7 @@ async def write_log(
 
 
 def snapshot_totals(purchase: Purchase) -> dict[str, object]:
-    return {f: getattr(purchase, f) for f in _DERIVED_TOTALS}
+    return {f: getattr(purchase, f) for f in (*_DERIVED_TOTALS, *gst_snapshot.LOGGED)}
 
 
 def derived_changes(before: dict[str, object], purchase: Purchase) -> list[Change]:
@@ -1129,7 +1155,8 @@ def payment_state(purchase: Purchase) -> dict[str, object]:
 
 
 async def posted_state_problems(
-    session: AsyncSession, purchase: Purchase, tagged: dict[int, tuple[int, Decimal]] | None = None,
+    session: AsyncSession, purchase: Purchase, tagged: dict[int, tuple[int, Decimal]] | None = None, *,
+    tax_kept: bool = False,
 ) -> list[str]:
     """Every rule a POSTED purchase must satisfy, checked on its current (in-memory)
     state with derived figures already recomputed. Shared by posting and amendment, so
@@ -1145,6 +1172,8 @@ async def posted_state_problems(
         problems.append("Purchase Invoice No is required")
     if purchase.transaction_date is None:
         problems.append("Transaction Date is required")
+    if purchase.supplier_invoice_date and purchase.supplier_invoice_date > business_today():
+        problems.append("Supplier Invoice Date cannot be in the future")
     if purchase.credit_date is None:
         problems.append("Credit Date is required")
     problems.extend(payment_problems(purchase))
@@ -1172,17 +1201,13 @@ async def posted_state_problems(
         for f, (name, allowed) in SUPPORTED_LINE_VALUES.items():
             if getattr(it, f) not in allowed:
                 problems.append(f"Line {it.line_no}: {name} '{getattr(it, f)}' is not supported")
-        if it.hsn_id and purchase.product_type_id:
-            hsn = await session.get(HsnCode, it.hsn_id)
-            if hsn is not None and hsn.product_type_id not in (None, purchase.product_type_id):
-                problems.append(f"Line {it.line_no}: HSN does not belong to the selected Product Type")
     problems.extend(await line_classification_problems(session, purchase, tagged))
     # The stored value was checked when it was saved; a historical legacy type stays valid.
     problems.extend(pricing.adjust_type_problems(purchase, kept=purchase.txn_adjust_type))
     if purchase.is_settlement:
         problems.extend(rate_per_gram_problems(lines))
         problems.extend(settlement_problems(purchase))
-        problems.extend(await tax_selection_problems(session, purchase, posting=True))
+        problems.extend(await tax_selection_problems(session, purchase, posting=True, tax_kept=tax_kept))
         if Decimal(purchase.total_with_tax or 0) < 0:
             problems.append("The monetary settlement cannot be negative")
         # A negative Net Payable can only come from TDS above the settlement (tds_problems).
@@ -1253,13 +1278,14 @@ async def validate_for_posting(session: AsyncSession, purchase: Purchase) -> Non
 
 
 async def validate_amended_state(
-    session: AsyncSession, purchase: Purchase, tagged: dict[int, tuple[int, Decimal]] | None = None,
+    session: AsyncSession, purchase: Purchase, tagged: dict[int, tuple[int, Decimal]] | None = None, *,
+    tax_kept: bool = False,
 ) -> None:
     """The purchase as it WOULD BE after the amendment (lines reconciled, figures
     recomputed, nothing logged or propagated yet) must still be a valid posted
     purchase. Raising here leaves nothing behind: the caller's transaction is never
     committed, so the purchase, its lines, its pieces and its history stay as they were."""
-    problems = await posted_state_problems(session, purchase, tagged)
+    problems = await posted_state_problems(session, purchase, tagged, tax_kept=tax_kept)
     if problems:
         raise ValidationError("Cannot amend this purchase: " + "; ".join(problems) + ".")
 

@@ -127,6 +127,7 @@ export interface ReturnBlock {
   applied_value: string;
   applied_metal: string;
   due_value: string;
+  goods_due_value: string;       // without the GST of the dealer's credit notes, as printed
   due_metal: string;
   balance_before_value: string;
   balance_before_metal: string;
@@ -144,7 +145,8 @@ export interface ReturnDetail extends ReturnBlock {
   status: "active" | "cancelled";
   version: number;
   reason: string;
-  document: Record<string, string>;
+  /** The dealer's details of the day; `shop`: the address of a branch that has its own. */
+  document: Record<string, string> & { shop?: { address: string; phone: string } };
   dealer_settled_value: string;
   dealer_settled_metal: string;
   settled_by: string[];
@@ -328,6 +330,7 @@ export interface ReturnPrintSettingsOut {
   document_type: string;
   version: number;
   has_logo: boolean;
+  gstin_from_registration: boolean;
   settings: ReturnPrintSettings;
   defaults: ReturnPrintSettings;
   catalogue: { key: string; heading: string; visible: boolean; mandatory: boolean }[];

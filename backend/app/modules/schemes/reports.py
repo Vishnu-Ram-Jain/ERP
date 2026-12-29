@@ -17,6 +17,10 @@ Reports (``report:scheme``; the period is a business-date range, Maturity Due ma
                         Liability = principal + earned bonus (P11) + offer - used + reversed - refunded.
 
 Nothing here is revenue: collections are a liability; saved grams are never Shop Metal Stock.
+
+By branch (docs/INSTANCES_AND_BRANCHES.md §8): a chit, what is due on it and what the shop holds for it belong to the branch that
+enrolled it; a receipt, a refund and a gift to the branch where they were taken or given; a closure to the branch that closed it; a
+use to the branch of the bill or order. The customer's own statement is always whole.
 """
 import datetime as dt
 from decimal import Decimal
@@ -28,6 +32,8 @@ from app.common.dates import business_today, business_tz
 from app.common.list_query import ListParams, SortParams, apply_list_query, ilike, sort_items
 from app.common.money import money
 from app.core.exceptions import ValidationError
+from app.modules.branches import service as branches
+from app.modules.sales.models import Sale
 from app.modules.sales.pricing import w3
 from app.modules.schemes import rules
 from app.modules.schemes import service as svc
@@ -90,7 +96,7 @@ async def collections(session: AsyncSession, date_from: dt.date, date_to: dt.dat
     check_range(date_from, date_to)
     P, C = SchemePayment, SchemeChit
     day = P.posting_date if basis == "posting" else P.payment_date
-    conds = [day >= date_from, day <= date_to]
+    conds = [await branches.shown(session, P.branch_id), day >= date_from, day <= date_to]
     for col, v in ((P.entry_kind, entry_kind), (P.mode, mode), (C.kind, kind), (C.scheme_type_id, scheme_type_id),
                    (P.agent_id, agent_id), (P.status, status)):
         if v:
@@ -136,7 +142,7 @@ async def _active_dues(session: AsyncSession) -> list[tuple[SchemeChit, int]]:
     dues = (select(func.coalesce(func.sum(P.instalments), 0)).where(P.chit_id == C.id, P.status == PAY_ACTIVE)
             .correlate(C).scalar_subquery())
     return [(c, int(c.due_offset + d)) for c, d in (await session.execute(
-        select(C, dues).where(C.status == CHIT_ACTIVE))).all()]
+        select(C, dues).where(await branches.shown(session, C.branch_id), C.status == CHIT_ACTIVE))).all()]
 
 
 async def pending_summary(session: AsyncSession) -> dict:
@@ -156,7 +162,7 @@ async def closures(session: AsyncSession, date_from: dt.date, date_to: dt.date, 
                    status: str | None = None) -> SchemePaged:
     check_range(date_from, date_to)
     D, C = SchemeDisbursement, SchemeChit
-    conds = [D.disb_date >= date_from, D.disb_date <= date_to]
+    conds = [await branches.shown(session, D.branch_id), D.disb_date >= date_from, D.disb_date <= date_to]
     for col, v in ((D.closure_type, closure_type), (D.basis, basis), (C.kind, kind), (D.status, status)):
         if v:
             conds.append(col == v)
@@ -195,7 +201,7 @@ async def movements(session: AsyncSession, date_from: dt.date, date_to: dt.date,
                     kind: str | None = None, source_type: str | None = None) -> SchemePaged:
     check_range(date_from, date_to)
     E, D, C = SchemeDisbursementEntry, SchemeDisbursement, SchemeChit
-    conds = [E.entry_date >= date_from, E.entry_date <= date_to]
+    conds = [await branches.shown(session, E.branch_id), E.entry_date >= date_from, E.entry_date <= date_to]
     if kind:
         conds.append(E.kind == kind)
     if source_type:
@@ -255,7 +261,7 @@ async def unused(session: AsyncSession, params: ListParams, *, basis: str | None
                  closure_type: str | None = None, min_age: int | None = None) -> SchemePaged:
     D, C = SchemeDisbursement, SchemeChit
     today = business_today()
-    conds = [D.status == DISB_ACTIVE, (D.offer_left + D.bonus_left + D.principal_left) > 0]
+    conds = [await branches.shown(session, C.branch_id), D.status == DISB_ACTIVE, (D.offer_left + D.bonus_left + D.principal_left) > 0]
     for col, v in ((D.basis, basis), (D.closure_type, closure_type)):
         if v:
             conds.append(col == v)
@@ -296,29 +302,41 @@ async def unused(session: AsyncSession, params: ListParams, *, basis: str | None
 
 # ================================================================== 8. Gift Register
 async def gifts(session: AsyncSession, date_from: dt.date, date_to: dt.date, params: ListParams, *,
-                status: str | None = None) -> SchemePaged:
+                status: str | None = None, source: str | None = None, can_cost: bool = False) -> SchemePaged:
+    """Gifts of the Savings Scheme and of sale bills. ``source``: chit / sale."""
     check_range(date_from, date_to)
-    G, C = SchemeGiftIssue, SchemeChit
-    conds = [G.issue_date >= date_from, G.issue_date <= date_to]
+    G, C, S = SchemeGiftIssue, SchemeChit, Sale
+    who = func.coalesce(C.customer_name, S.party_name)
+    no = func.coalesce(C.chit_no, S.bill_no)
+    conds = [await branches.shown(session, G.branch_id), G.issue_date >= date_from, G.issue_date <= date_to]
     if status:
         conds.append(G.status == status)
-    conds += _search(params, C.chit_no, C.customer_name, C.customer_mobile, G.item)
+    if source:
+        conds.append((G.chit_id if source == "chit" else G.sale_id).is_not(None))
+    conds += _search(params, no, who, C.customer_mobile, S.party_mobile, G.item)
+
+    def of(stmt):
+        return stmt.select_from(G).outerjoin(C, G.chit_id == C.id).outerjoin(S, G.sale_id == S.id).where(*conds)
+
     stmt = apply_list_query(
-        select(G, C).join(C, G.chit_id == C.id).where(*conds),
-        {"issue_date": G.issue_date, "chit_no": C.chit_no, "customer_name": C.customer_name, "item": G.item,
+        of(select(G, C, S.bill_no, S.party_name)),
+        {"issue_date": G.issue_date, "chit_no": no, "customer_name": who, "item": G.item,
          "quantity": G.quantity, "employee_name": G.employee_name, "status": G.status},
         _nosearch(params), tiebreak=G.id, default_sort=G.issue_date)
     rows, total = await _page(session, stmt, params)
-    items = [GiftRow(id=gi.id, issue_date=gi.issue_date, chit_id=c.id, chit_no=c.chit_no, customer_name=c.customer_name,
-                     scheme_name=c.scheme_name, item=gi.item, quantity=gi.quantity, employee_name=gi.employee_name or "",
-                     remarks=gi.remarks or "", status=gi.status) for gi, c in rows]
-    base = select(G).join(C, G.chit_id == C.id).where(*conds)
-    n, q = (await session.execute(base.with_only_columns(func.count(), func.coalesce(func.sum(G.quantity), 0))
-                                  .where(G.status == GIFT_ISSUED))).one()
-    cancelled = (await session.execute(base.with_only_columns(func.count()).where(G.status != GIFT_ISSUED))).scalar_one()
+    items = [GiftRow(id=gi.id, issue_date=gi.issue_date, chit_id=gi.chit_id, chit_no=c.chit_no if c else "", sale_id=gi.sale_id,
+                     bill_no=bill or "", customer_name=c.customer_name if c else party or "",
+                     scheme_name=c.scheme_name if c else "", item=gi.item, hsn_code=gi.hsn_code or "",
+                     tagged=gi.product_id is not None, unit_cost=gi.unit_cost if can_cost else None,
+                     gst_cost=gi.gst_cost if can_cost else None,
+                     gst_amount=gi.gst_amount if can_cost else None, quantity=gi.quantity,
+                     employee_name=gi.employee_name or "", remarks=gi.remarks or "", status=gi.status)
+             for gi, c, bill, party in rows]
+    given = G.status == GIFT_ISSUED
+    n, q = (await session.execute(of(select(func.count(), func.coalesce(func.sum(G.quantity), 0))).where(given))).one()
+    cancelled = (await session.execute(of(select(func.count())).where(~given))).scalar_one()
     by_item = [{"item": i, "issues": int(c), "quantity": int(qq)} for i, c, qq in (await session.execute(
-        base.with_only_columns(G.item, func.count(), func.sum(G.quantity)).where(G.status == GIFT_ISSUED)
-        .group_by(G.item).order_by(G.item))).all()]
+        of(select(G.item, func.count(), func.sum(G.quantity))).where(given).group_by(G.item).order_by(G.item))).all()]
     return SchemePaged(total=total, items=items, summary={"issues": int(n), "quantity": int(q),
                                                           "cancelled": int(cancelled), "by_item": by_item})
 
@@ -338,21 +356,21 @@ async def employee_performance(session: AsyncSession, date_from: dt.date, date_t
                                         collected=_ZERO, grams=_ZERO, closures=0))
     for name, n, inst in (await session.execute(
             select(C.employee_name, func.count(), func.coalesce(func.sum(C.instalment), 0))
-            .where(C.enrol_date >= date_from, C.enrol_date <= date_to, C.status != CHIT_CANCELLED)
+            .where(await branches.shown(session, C.branch_id), C.enrol_date >= date_from, C.enrol_date <= date_to, C.status != CHIT_CANCELLED)
             .group_by(C.employee_name))).all():
         r = at(name)
         r["enrolments"] += int(n)
         r["enrolled_instalment"] += Decimal(inst)
     for name, n, a, g in (await session.execute(
             select(P.agent_name, func.count(), func.coalesce(func.sum(P.amount), 0), func.coalesce(func.sum(P.grams), 0))
-            .where(P.payment_date >= date_from, P.payment_date <= date_to, P.status == PAY_ACTIVE,
+            .where(await branches.shown(session, P.branch_id), P.payment_date >= date_from, P.payment_date <= date_to, P.status == PAY_ACTIVE,
                    P.entry_kind != IMPORTED).group_by(P.agent_name))).all():
         r = at(name)
         r["receipts"] += int(n)
         r["collected"] += Decimal(a)
         r["grams"] += Decimal(g)
     for name, n in (await session.execute(
-            select(D.employee_name, func.count()).where(D.disb_date >= date_from, D.disb_date <= date_to,
+            select(D.employee_name, func.count()).where(await branches.shown(session, D.branch_id), D.disb_date >= date_from, D.disb_date <= date_to,
                                                         D.status == DISB_ACTIVE).group_by(D.employee_name))).all():
         at(name)["closures"] += int(n)
     rows = [EmployeeRow(**{**r, "enrolled_instalment": money(r["enrolled_instalment"]),
@@ -420,7 +438,7 @@ async def liability(session: AsyncSession, as_of: dt.date, params: ListParams, s
                     settled: bool = False) -> SchemePaged:
     if as_of > business_today():
         raise ValidationError("The date cannot be after today.", details={"field": "as_of"})
-    rows = await liability_rows(session, as_of, kind=kind, scheme_type_id=scheme_type_id, settled=settled)
+    rows = await liability_rows(session, as_of, kind=kind, scheme_type_id=scheme_type_id, settled=settled, here=await branches.seen(session))
     if state:
         rows = [r for r in rows if r.state == state]
     if params.search and params.search.strip():
@@ -449,9 +467,12 @@ async def liability(session: AsyncSession, as_of: dt.date, params: ListParams, s
 
 async def liability_rows(session: AsyncSession, as_of: dt.date, *, kind: str | None = None,
                          scheme_type_id: int | None = None, customer_id: int | None = None,
-                         settled: bool = False) -> list[LiabilityRow]:
+                         settled: bool = False, here: tuple[int, ...] | None = None) -> list[LiabilityRow]:
+    """``here``: the chits these branches enrolled; None: of the whole shop."""
     C, P, V, D, E = SchemeChit, SchemePayment, SchemePaymentVersion, SchemeDisbursement, SchemeDisbursementEntry
     stmt = select(C).where(C.enrol_date <= as_of)
+    if here is not None:
+        stmt = stmt.where(C.branch_id.in_(here))
     for col, v in ((C.kind, kind), (C.scheme_type_id, scheme_type_id), (C.customer_id, customer_id)):
         if v:
             stmt = stmt.where(col == v)
@@ -612,12 +633,13 @@ async def dashboard(session: AsyncSession, date_from: dt.date, date_to: dt.date)
     C, P, D, G = SchemeChit, SchemePayment, SchemeDisbursement, SchemeGiftIssue
     today = business_today()
     s = func.coalesce
-    by_kind = dict((await session.execute(select(C.kind, func.count()).where(C.status == CHIT_ACTIVE)
+    enrolled = await branches.shown(session, C.branch_id)
+    by_kind = dict((await session.execute(select(C.kind, func.count()).where(enrolled, C.status == CHIT_ACTIVE)
                                           .group_by(C.kind))).all())
 
     async def took(d0, d1):
         n, a, g = (await session.execute(select(func.count(), s(func.sum(P.amount), 0), s(func.sum(P.grams), 0)).where(
-            P.status == PAY_ACTIVE, P.posting_date >= d0, P.posting_date <= d1))).one()
+            await branches.shown(session, P.branch_id), P.status == PAY_ACTIVE, P.posting_date >= d0, P.posting_date <= d1))).one()
         return int(n), money(a), w3(g)
     t_n, t_a, t_g = await took(today, today)
     p_n, p_a, p_g = await took(date_from, date_to)
@@ -628,16 +650,16 @@ async def dashboard(session: AsyncSession, date_from: dt.date, date_to: dt.date)
         if n:
             o_chits, o_dues, o_amt = o_chits + 1, o_dues + n, o_amt + c.instalment * n
     maturing = (await session.execute(select(func.count()).where(
-        C.status == CHIT_ACTIVE, C.maturity_date > today, C.maturity_date <= today + dt.timedelta(days=30)))).scalar_one()
-    matured = (await session.execute(select(func.count()).where(C.status == CHIT_ACTIVE,
+        enrolled, C.status == CHIT_ACTIVE, C.maturity_date > today, C.maturity_date <= today + dt.timedelta(days=30)))).scalar_one()
+    matured = (await session.execute(select(func.count()).where(enrolled, C.status == CHIT_ACTIVE,
                                                                 C.maturity_date <= today))).scalar_one()
-    ds = list((await session.execute(select(D).where(D.status == DISB_ACTIVE,
+    ds = list((await session.execute(select(D).join(C, D.chit_id == C.id).where(enrolled, D.status == DISB_ACTIVE,
                                                      (D.offer_left + D.bonus_left + D.principal_left) > 0))).scalars())
     held = {k: (money(a), w3(g)) for k, a, g in (await session.execute(
         select(C.kind, s(func.sum(P.amount), 0), s(func.sum(P.grams), 0)).join(C, P.chit_id == C.id)
-        .where(C.status == CHIT_ACTIVE, P.status == PAY_ACTIVE).group_by(C.kind))).all()}
+        .where(enrolled, C.status == CHIT_ACTIVE, P.status == PAY_ACTIVE).group_by(C.kind))).all()}
     issued = select(G.id).where(G.chit_id == C.id, G.status == GIFT_ISSUED).exists()
-    pending_gifts = (await session.execute(select(func.count()).where(C.status == CHIT_ACTIVE, ~issued))).scalar_one()
+    pending_gifts = (await session.execute(select(func.count()).where(enrolled, C.status == CHIT_ACTIVE, ~issued))).scalar_one()
     rate = await svc.base_rate(session, today)
     w_cost, w_grams = held.get(WEIGHT, (Decimal("0.00"), Decimal("0.000")))
     return SchemeDashboard(
@@ -665,15 +687,17 @@ async def pl_lines(session: AsyncSession, date_from: dt.date, date_to: dt.date) 
     D, E = SchemeDisbursement, SchemeDisbursementEntry
     parts: list[tuple[dt.date, str, Decimal]] = []
     inside = lambda day: day is not None and date_from <= day <= date_to   # noqa: E731
-    for d in (await session.execute(select(D).where(
+    for d in (await session.execute(select(D).where(await branches.shown(session, D.branch_id),
             or_(and_(D.disb_date >= date_from, D.disb_date <= date_to), D.status == DISB_CANCELLED)))).scalars():
         if inside(d.disb_date):
             parts.append((d.disb_date, "benefits", d.bonus_value + d.offer_amount))
         cd = _bdate(d.cancelled_at)
         if d.status == DISB_CANCELLED and inside(cd):
             parts.append((cd, "benefits", -(d.bonus_value + d.offer_amount)))
+    # A use and its rounding are of the bill's branch; what a refund forfeits comes off the benefit, so off the branch that closed.
+    of_branch = case((E.kind == E_REFUND, D.branch_id), else_=E.branch_id)
     for e, d in (await session.execute(select(E, D).join(D, E.disbursement_id == D.id).where(
-            E.entry_date >= date_from, E.entry_date <= date_to))).all():
+            await branches.shown(session, of_branch), E.entry_date >= date_from, E.entry_date <= date_to))).all():
         if e.kind == E_REFUND:
             forfeit_bonus = (e.forfeited_bonus if d.basis == BASIS_INR else
                              (d.bonus_value * e.forfeited_bonus / d.bonus_open if d.bonus_open else _ZERO))

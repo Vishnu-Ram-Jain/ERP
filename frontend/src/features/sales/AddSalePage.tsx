@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import {
   Alert, App, Button, Card, Checkbox, Col, DatePicker, Input, InputNumber, Modal, Row, Segmented, Select, Space,
   Table, Tag, Tooltip, Typography,
@@ -8,11 +8,14 @@ import { DeleteOutlined, PlusOutlined, PrinterOutlined, SaveOutlined, ScanOutlin
 import dayjs from "dayjs";
 import { useAuth } from "@/core/auth";
 import { errorMessage } from "@/core/api";
+import { gstinProblem } from "@/core/gstin";
 import { CustomerPicker, NewCustomerModal, type Party } from "@/features/customers/CustomerPicker";
 import { useDealerPicker } from "@/features/dealerTransactions/api";
 import { useCreateCouponBill } from "@/features/coupons/api";
 import { CouponEntry } from "@/features/coupons/CouponEntry";
 import { couponLabel, couponProblem, couponShares, type CouponOffer } from "@/features/coupons/couponRules";
+import { useBuyerState, useRegisterState, useStateOptions } from "@/features/gst/api";
+import { DELIVERY_MODES, suggestSupply, SUPPLY_LABEL, type DeliveryMode } from "@/features/gst/supplyRules";
 import { newIdempotencyKey } from "@/features/inventory/api";
 import { useOpenDisbursements, useSchemeQuote } from "@/features/schemes/api";
 import { ChitEntry, type ChitChoice } from "@/features/schemes/ChitEntry";
@@ -25,12 +28,13 @@ import { useCategoryOptions, useSubcategoryOptions } from "@/features/products/a
 import { fetchOwnProduct, fetchSellable, useCreateSale, useCustomerBalance, useSaleContext, useSalesConfig, type OwnProduct, type SellablePiece } from "./api";
 import { InventoryFormPage } from "@/features/inventory/InventoryFormPage";
 import {
-  allocate, ownExchangeRow, CUSTOMER_BALANCE, MONEY_MODES, defaultExchangeRate, exchangeRow, formatMg, formatPaise, isValidGstin, lineDiscount,
+  allocate, ownExchangeRow, CUSTOMER_BALANCE, MONEY_MODES, defaultExchangeRate, exchangeRow, formatMg, formatPaise, lineDiscount,
   belowCost, markup, nonTagState, normaliseGstin, paise, priceEditBody, repriceLine, type PriceEdit, paymentProblems, PAYOUT_MODES, defaultDueDate, dueDateProblem, paymentStatus, priceLine, totals, type DiscountMode, type PaymentRow,
   type Supply,
 } from "./saleRules";
 import { customerBalanceText } from "./CustomerSalesTabs";
 import { fmtMoney } from "./SalesListPage";
+import { GstInCost } from "./GstInCost";
 
 const L = ({ children }: { children: React.ReactNode }) => <div style={{ fontSize: 12, color: "#64748b", marginBottom: 4 }}>{children}</div>;
 const rs = (p: number) => `₹${fmtMoney(formatPaise(p))}`;
@@ -50,7 +54,7 @@ const EMPTY_EX: ExRow = { category_id: null, subcategory_id: null, gross_wt: "",
 const orderPiece = (l: DeliveryLine): SellablePiece => ({
   product_id: l.product_id, tag_number: l.tag_number, item_name: l.item_name, category_name: l.category_name, subcategory_name: l.subcategory_name,
   hsn_code: l.hsn_code, transaction_type: l.transaction_type, purity: null, purity_label: l.purity_label, gross_wt: l.gross_wt, net_wt: l.net_wt,
-  purchase_value: l.purchase_value, cost_visible: false,
+  purchase_value: l.purchase_value, gst_cost: l.gst_cost, cost_visible: false,
 } as unknown as SellablePiece);
 
 /** /sales/add: a new bill; with ?order=<id>, the delivery of a Product Order (its pieces only, a final price for
@@ -66,7 +70,15 @@ export function AddSalePage() {
   const [dealerId, setDealerId] = useState<number | null>(null);
   const [b2b, setB2b] = useState(false);
   const [buyerGstin, setBuyerGstin] = useState("");
-  const [supply, setSupply] = useState<Supply>("intra");
+  // GST Phase 1B: from the start of the GST register the tax type follows the place of supply; another needs a reason.
+  const [chosenSupply, setSupply] = useState<Supply | null>(null);
+  const [supplyReason, setSupplyReason] = useState("");
+  const [deliveryMode, setDeliveryMode] = useState<DeliveryMode>("collected");
+  const [deliveryAddress, setDeliveryAddress] = useState("");
+  const [deliveryState, setDeliveryState] = useState<string | null>(null);
+  const register = useRegisterState(billDate).data;
+  const taxDocuments = Boolean(register?.active);
+  const states = useStateOptions();
   const [silverRate, setSilverRate] = useState("");
   const [rateTouched, setRateTouched] = useState(false);
   const [lines, setLines] = useState<Line[]>([]);
@@ -84,7 +96,7 @@ export function AddSalePage() {
   const [payments, setPayments] = useState<PaymentRow[]>([]);
   const [remark, setRemark] = useState("");
   // ERP-DEV-067: the employee who made the sale (required; Billed By is the signed-in user).
-  const [employeeId, setEmployeeId] = useState<number | null>(null);
+  const [seller, setEmployeeId] = useState<number | null>(null);
   const [ownTag, setOwnTag] = useState("");
   const [ownLoading, setOwnLoading] = useState(false);
   // Owner 2026-12-12: a Due Date for an amount left due (default bill date + 30), and the
@@ -102,10 +114,16 @@ export function AddSalePage() {
   const createWithCoupon = useCreateCouponBill();
   const saving = create.isPending || createWithCoupon.isPending;
   const ctx = useSaleContext(billDate);
+  // Who took the order may work in another branch by now: then the seller is chosen again.
+  const employeeId = ctx.data?.employees?.some((e) => e.id === seller) ? seller : null;
   const dealers = useDealerPicker();
   const categories = useCategoryOptions();
   const subcategories = useSubcategoryOptions();
   const [params] = useSearchParams();
+  // GST Phase 1B: ?missed=1 enters a sale of an earlier month that was forgotten. It is dated today; the invoice prints its real date.
+  const missed = params.get("missed") === "1" && can("gst:close");
+  const [supplyDate, setSupplyDate] = useState<string | null>(null);
+  const [missedReason, setMissedReason] = useState("");
   const orderId = Number(params.get("order")) || null;
   const delivery = useOrderDelivery(orderId);
   const order = orderId ? delivery.data ?? null : null;
@@ -137,6 +155,11 @@ export function AddSalePage() {
     setExchange((rows) => rows.map((r) => (r.rateTouched ? r : { ...r, rate_per_g: rateFor(silverRate, r.purity_pct) })));
   }, [silverRate]);
 
+  const buyer = useBuyerState(partyType, partyType === "customer" ? customer?.id : dealerId, taxDocuments);
+  const suggested = taxDocuments && register?.shop_state ? suggestSupply(register.shop_state, {
+    gstin: b2b && buyerGstin.length === 15 ? buyerGstin : "", buyerState: buyer.data?.state_code, repair: isRepair, deliveryMode, deliveryState }) : null;
+  const supply: Supply = chosenSupply ?? suggested?.supply ?? "intra";
+  const otherSupply = suggested != null && suggested.supply !== supply;
   const taxes = isRepair ? (supply === "inter" ? ctx.data?.repair_inter : ctx.data?.repair_intra) ?? undefined
     : supply === "inter" ? ctx.data?.inter : ctx.data?.intra;
   const rates = { cgst: taxes?.cgst ?? "0", sgst: taxes?.sgst ?? "0", igst: taxes?.igst ?? "0" };
@@ -262,7 +285,13 @@ export function AddSalePage() {
     if (chitAmountIssue) return chitAmountIssue;
     if (chit && chitQuote.isError) return errorMessage(chitQuote.error);
     if (chitStale) return "The savings scheme figures are being updated. Try again in a moment.";
-    if (b2b && !isValidGstin(buyerGstin)) return "A B2B bill needs the buyer's valid 15-character GSTIN.";
+    if (b2b && !buyerGstin) return "A B2B bill needs the buyer's GSTIN.";
+    if (b2b && gstinProblem(buyerGstin, customer?.gstin)) return `Buyer GSTIN: ${gstinProblem(buyerGstin, customer?.gstin)}.`;
+    if (taxDocuments && billDate.slice(0, 7) !== register!.today.slice(0, 7)) return "Choose a date in the current month: an earlier month is closed for new bills.";
+    if (missed && !supplyDate) return "Choose the day this sale really happened.";
+    if (missed && missedReason.trim().length < 5) return "Enter why the sale was not entered in its month (min 5 characters).";
+    if (taxDocuments && deliveryMode !== "collected" && (!deliveryAddress.trim() || !deliveryState)) return "Enter the delivery address and State.";
+    if (otherSupply && supplyReason.trim().length < 5) return `This sale should have ${SUPPLY_LABEL[suggested!.supply]}. Enter the reason for ${SUPPLY_LABEL[supply]} (min 5 characters).`;
     if (payProblems.length) return payProblems[0];
     if (advance.excess > 0) {
       if (!advanceExcess) return "Choose what happens to the advance left over.";
@@ -308,6 +337,9 @@ export function AddSalePage() {
   function payload() {
     return {
       ...quoteBase(),
+      ...(missed ? { supply_date: supplyDate, reason: missedReason.trim() } : {}),
+      ...(taxDocuments ? { delivery_mode: deliveryMode, supply_reason: otherSupply ? supplyReason.trim() : "",
+        ...(deliveryMode !== "collected" ? { delivery_address: deliveryAddress.trim(), delivery_state_code: deliveryState } : {}) } : {}),
       payments: payments.map((p) => ({ mode: p.mode, amount: p.amount, reference: p.reference })),
       due_date: dueNow > 0 ? effectiveDueDate : null,
       excess_payout_mode: tot && tot.exchangeExcess > 0 && excessSettlement === "cash" ? payoutMode : "",
@@ -337,7 +369,7 @@ export function AddSalePage() {
       onOk: async () => {
         try {
           const r = coupon ? await createWithCoupon.mutateAsync({ code: coupon.code, payload: payload(), key: keyRef.current })
-            : await create.mutateAsync({ payload: payload(), key: keyRef.current });
+            : await create.mutateAsync({ payload: payload(), key: keyRef.current, missed });
           message.success(`Bill ${r.bill_no} saved${r.replayed ? " (already saved earlier)" : ""}`);
           if (print) window.open(`/sales/${r.id}/print`, "_blank");
           navigate(`/sales/${r.id}?whatsapp=1`);
@@ -411,11 +443,11 @@ export function AddSalePage() {
     }] : []),
     ...(costVisible ? [{
       title: <Tooltip title="The piece's Purchase Value (acquisition cost)">Purchase Value</Tooltip>, align: "right" as const,
-      render: (_v: unknown, l: Line) => (l.piece.purchase_value != null ? fmtMoney(l.piece.purchase_value) : <span style={{ color: "#94a3b8" }}>Not Available</span>),
+      render: (_v: unknown, l: Line) => (l.piece.purchase_value != null ? <>{fmtMoney(l.piece.purchase_value)}<GstInCost value={l.piece.gst_cost} /></> : <span style={{ color: "#94a3b8" }}>Not Available</span>),
     }, {
       title: "Markup", align: "right" as const,
       render: (_v: unknown, l: Line, i: number) => {
-        const m = markup(values[i] - lineOff(i), l.piece.purchase_value);
+        const m = markup(values[i] - lineOff(i), l.piece.purchase_value, l.piece.gst_cost);
         return m ? <span style={{ color: m.amount < 0 ? "#dc2626" : undefined }}>{fmtMoney(formatPaise(m.amount))} ({(m.pct / 100).toFixed(2)}%)</span> : <span style={{ color: "#94a3b8" }}>Not Available</span>;
       },
     }] : []),
@@ -435,9 +467,9 @@ export function AddSalePage() {
       <Input style={{ width: 130 }} prefix="₹" inputMode="decimal" aria-label={`Final price of ${l.piece.tag_number}`} value={prices[l.piece.product_id] ?? ""}
         onChange={(e) => setPrices((x) => ({ ...x, [l.piece.product_id]: e.target.value }))} />) },
     { title: "Taxable value", align: "right" as const, render: (_v: unknown, _l: Line, i: number) => (ot?.ok ? fmtMoney(formatPaise(ot.lines[i])) : "—") },
-    ...(order?.cost_visible ? [{ title: "Purchase Value", align: "right" as const, render: (_v: unknown, l: Line) => (l.piece.purchase_value != null ? fmtMoney(l.piece.purchase_value) : "Not Available") }, {
+    ...(order?.cost_visible ? [{ title: "Purchase Value", align: "right" as const, render: (_v: unknown, l: Line) => (l.piece.purchase_value != null ? <>{fmtMoney(l.piece.purchase_value)}<GstInCost value={l.piece.gst_cost} /></> : "Not Available") }, {
       title: "Markup", align: "right" as const, render: (_v: unknown, l: Line, i: number) => {
-        const m = ot?.ok ? markup(ot.lines[i], l.piece.purchase_value) : null;
+        const m = ot?.ok ? markup(ot.lines[i], l.piece.purchase_value, l.piece.gst_cost) : null;
         return m ? <span style={{ color: m.amount < 0 ? "#dc2626" : undefined }}>{fmtMoney(formatPaise(m.amount))} ({(m.pct / 100).toFixed(2)}%)</span> : "—";
       } }] : []),
   ];
@@ -453,21 +485,43 @@ export function AddSalePage() {
     <div>
       <div style={{ marginBottom: 12 }}>
         <Typography.Text type="secondary">Sales / Sales / Add Sale</Typography.Text>
-        <Typography.Title level={4} style={{ margin: "4px 0 0" }}>{isRepair ? `Bill Repair ${order?.order_no ?? ""}` : orderId ? `Deliver Order ${order?.order_no ?? ""}` : "Add Sale"}</Typography.Title>
+        <Typography.Title level={4} style={{ margin: "4px 0 0" }}>{isRepair ? `Bill Repair ${order?.order_no ?? ""}` : orderId ? `Deliver Order ${order?.order_no ?? ""}` : missed ? "Record a Missed Sale" : "Add Sale"}{orderId && missed ? " (missed sale)" : ""}</Typography.Title>
       </div>
       {orderId && delivery.isError && <Alert style={{ marginBottom: 12 }} type="error" showIcon message={errorMessage(delivery.error, "Order not found")} />}
       {order?.blocked && <Alert style={{ marginBottom: 12 }} type="error" showIcon message={order.blocked} />}
       {order && !order.blocked && <Alert style={{ marginBottom: 12 }} type="info" showIcon
         message={`Estimate ${rs(paise(order.estimate_total))} · Advance held ${rs(paise(order.advance_held))} · Expected ${dayjs(order.delivery_date).format("DD-MM-YYYY")}`}
         description={isRepair ? "Enter the Amount Charged for the repair; GST is added on top. The order becomes Delivered only when this bill is saved."
-          : "Enter the final price of each piece, including GST. The order becomes Delivered only when this bill is saved."} />}
+          : "Enter the final price of each piece, including GST. The order becomes Delivered only when this bill is saved."}
+        action={!missed && can("gst:close") && register?.starts_on && register.starts_on.slice(0, 7) < register.today.slice(0, 7)
+          ? <Link to={`/sales/add?order=${orderId}&missed=1`}>Handed over in an earlier month?</Link> : undefined} />}
 
+      {missed && (
+        <Card size="small" style={{ marginBottom: 12 }}>
+          <Alert type="warning" showIcon style={{ marginBottom: 12 }} message="For a sale of an earlier month that was never entered"
+            description="The bill, its invoice, stock and payments are dated today, and the real date is printed on the invoice. It is reported in this month and shown in GST → Reconciliation."
+            action={orderId ? undefined : <Link to="/products/orders">It was an order: open it and choose Deliver</Link>} />
+          <Row gutter={[16, 12]}>
+            <Col xs={24} lg={6}>
+              <L>Real date of the sale</L>
+              <DatePicker style={{ width: "100%" }} format="DD-MM-YYYY" value={supplyDate ? dayjs(supplyDate) : null} aria-label="Real date of the sale"
+                disabledDate={(d) => !register?.starts_on || d.isBefore(dayjs(register.starts_on), "day") || d.format("YYYY-MM") >= register.today.slice(0, 7)}
+                onChange={(d) => setSupplyDate(d ? d.format("YYYY-MM-DD") : null)} />
+            </Col>
+            <Col xs={24} lg={12}>
+              <L>Why it was not entered in its month</L>
+              <Input maxLength={255} value={missedReason} onChange={(e) => setMissedReason(e.target.value)} aria-label="Reason" />
+            </Col>
+          </Row>
+        </Card>
+      )}
       <Card size="small" style={{ marginBottom: 12 }}>
         <Row gutter={[16, 12]}>
           <Col xs={12} lg={4}>
             <L>Bill Date</L>
-            <DatePicker style={{ width: "100%" }} format="DD-MM-YYYY" allowClear={false} value={dayjs(billDate)}
-              disabledDate={(d) => d.isAfter(dayjs(), "day")} onChange={(d) => d && setBillDate(d.format("YYYY-MM-DD"))} />
+            <DatePicker disabled={missed} style={{ width: "100%" }} format="DD-MM-YYYY" allowClear={false} value={dayjs(billDate)}
+              disabledDate={(d) => d.isAfter(dayjs(), "day") || Boolean(register?.starts_on && register.starts_on <= register.today && d.format("YYYY-MM") < register.today.slice(0, 7))}
+              onChange={(d) => d && setBillDate(d.format("YYYY-MM-DD"))} />
           </Col>
           <Col xs={12} lg={5}>
             <L>Party Type</L>
@@ -495,7 +549,9 @@ export function AddSalePage() {
           <Col xs={12} lg={5}>
             <L>Supply</L>
             <Segmented block value={supply} options={[{ value: "intra", label: "Intra" }, { value: "inter", label: "Inter" }]} onChange={(v) => setSupply(v as Supply)} />
-            <div style={{ fontSize: 11, color: "#94a3b8", marginTop: 2 }}>{taxes?.labels.join(" + ")}</div>
+            <div style={{ fontSize: 11, color: "#94a3b8", marginTop: 2 }}>{taxes?.labels.join(" + ")}{suggested && !otherSupply ? " · set from the place of supply" : ""}</div>
+            {otherSupply && <Input style={{ marginTop: 4 }} status={supplyReason.trim().length < 5 ? "warning" : undefined} maxLength={500} value={supplyReason}
+              placeholder={`Reason: this should be ${SUPPLY_LABEL[suggested!.supply]}`} onChange={(e) => setSupplyReason(e.target.value)} />}
           </Col>
           {!isRepair && <Col xs={12} lg={4}>
             <L>{orderId ? "Silver Rate (for old silver only)" : "Silver Rate (99.9, ₹/g)"}</L>
@@ -512,9 +568,19 @@ export function AddSalePage() {
             <Space>
               <Checkbox checked={b2b} onChange={(e) => setB2b(e.target.checked)}>B2B (buyer's GSTIN on the bill)</Checkbox>
               {b2b && <Input style={{ width: 200 }} placeholder="Buyer GSTIN" value={buyerGstin} maxLength={15}
-                status={buyerGstin && !isValidGstin(buyerGstin) ? "error" : undefined} onChange={(e) => setBuyerGstin(normaliseGstin(e.target.value))} />}
+                status={gstinProblem(buyerGstin, customer?.gstin) ? "error" : undefined} onChange={(e) => setBuyerGstin(normaliseGstin(e.target.value))} />}
             </Space>
           </Col>
+          {taxDocuments && !isRepair && <Col xs={24} lg={deliveryMode === "collected" ? 6 : 24}>
+            <Space wrap align="end">
+              <div><L>How goods leave</L><Segmented value={deliveryMode} options={DELIVERY_MODES} onChange={(v) => setDeliveryMode(v as DeliveryMode)} /></div>
+              {deliveryMode !== "collected" && <>
+                <div><L>Delivery address *</L><Input style={{ width: 360 }} maxLength={500} value={deliveryAddress} onChange={(e) => setDeliveryAddress(e.target.value)} /></div>
+                <div><L>Delivery State *</L><Select showSearch optionFilterProp="label" style={{ width: 220 }} options={states} value={deliveryState ?? undefined} onChange={setDeliveryState} /></div></>}
+            </Space>
+          </Col>}
+          {taxDocuments && buyer.data?.address_missing && <Col span={24}><Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            The {partyType}'s address is not recorded. A bill of ₹50,000 or more to a buyer without a GSTIN needs it.</Typography.Text></Col>}
         </Row>
         {taxes?.error && <Alert style={{ marginTop: 12 }} type="error" showIcon message={taxes.error} />}
       </Card>
@@ -589,7 +655,7 @@ export function AddSalePage() {
                 quote={quote} quoting={chitQuote.isFetching} quoteError={chit && chitQuote.isError ? chitQuote.error : null}
                 problem={chitIssue} amountProblem={chitAmountIssue} tags={lines.map((l) => l.piece.tag_number)} />
             )}
-            {!orderId && can("coupon:redeem") && (partyType === "customer" || coupon) && !(chitDisb?.waives) && (
+            {!orderId && !missed && can("coupon:redeem") && (partyType === "customer" || coupon) && !(chitDisb?.waives) && (
               <CouponEntry coupon={coupon} onChange={setCoupon} problem={couponIssue}
                 bill={{ bill_date: billDate, party_type: partyType, b2b, discount_mode: mode, subtotal: formatPaise(values.reduce((a, v) => a + v, 0)) }} />
             )}
@@ -643,6 +709,8 @@ export function AddSalePage() {
                   {excessSettlement === "cash" && <Select style={{ width: 150 }} value={payoutMode} onChange={setPayoutMode}
                     options={PAYOUT_MODES.map((m) => ({ value: m, label: m }))} />}
                 </Space>
+                {register?.cash_limit && excessSettlement === "cash" && payoutMode === "Cash" && tot.exchangeExcess > paise(register.cash_limit) &&
+                  <Alert style={{ marginTop: 6 }} type="warning" showIcon message={`Cash for old silver is limited to ₹${fmtMoney(register.cash_limit)} per person in a day. Choose UPI or bank, or keep it as credit.`} />}
               </div>
             )}
             {advance.excess > 0 && (

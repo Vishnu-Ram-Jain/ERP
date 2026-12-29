@@ -3,13 +3,13 @@ items added through Edit Bill, ERP-DEV-074 bill discount shared over the lines, 
 own-product exchange (the shop's piece back into stock with its Tag Number)."""
 import datetime as dt
 from app.common.dates import business_today
-import uuid
 from decimal import Decimal
 
 import pytest
 from sqlalchemy import select, update
 
 from tests import _employee
+from tests._unique import uniq
 from tests.test_purchase_transaction_type import _ctx, _h
 from tests.test_sales import _db, _key, _set, bill, cancel, customer, piece_piece, saved, save, weight_pieces
 from tests.test_sales_edit import edit, preview
@@ -24,7 +24,7 @@ async def _employee_row(name: str, active: bool = True) -> int:
 
     async def q(s):
         branch = (await s.execute(select(Branch.id).order_by(Branch.id))).scalars().first()
-        e = Employee(code=f"TSE-{uuid.uuid4().hex[:6]}", name=name, contact_number="9000000998", branch_id=branch,
+        e = Employee(code=f"TSE-{uniq(6)}", name=name, contact_number="9000000998", branch_id=branch,
                      default_branch_id=branch, is_active=active, doj=dt.date(2026, 1, 1),
                      address1="Test address")
         s.add(e)

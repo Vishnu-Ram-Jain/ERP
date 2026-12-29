@@ -12,11 +12,11 @@ import datetime as dt
 from decimal import Decimal
 
 from sqlalchemy import (
-    Boolean, CheckConstraint, Date, ForeignKey, Integer, Numeric, String, Text, UniqueConstraint,
+    Boolean, CheckConstraint, Date, ForeignKey, Index, Integer, Numeric, String, Text, UniqueConstraint,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from app.common.models import AuditMixin, PKMixin, SoftDeleteMixin, TimestampMixin
+from app.common.models import AuditMixin, OfBranchMixin, PKMixin, SoftDeleteMixin, TimestampMixin
 from app.common.types import UTCDateTime
 from app.core.database import Base
 
@@ -48,6 +48,7 @@ class ExpenseSubcategory(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, B
 class Expense(PKMixin, TimestampMixin, AuditMixin, Base):
     __tablename__ = "expenses"
     __table_args__ = (
+        Index("ix_expenses_branch_id_expense_date", "branch_id", "expense_date"),
         CheckConstraint("status IN ('active', 'cancelled')", name="status_valid"),
         CheckConstraint("amount > 0", name="amount_positive"),
         CheckConstraint("version >= 1", name="version_positive"),
@@ -76,7 +77,7 @@ class Expense(PKMixin, TimestampMixin, AuditMixin, Base):
     subcategory: Mapped[ExpenseSubcategory | None] = relationship(lazy="joined")
 
 
-class ExpensePayment(PKMixin, Base):
+class ExpensePayment(PKMixin, OfBranchMixin, Base):
     __tablename__ = "expense_payments"
     __table_args__ = (
         CheckConstraint("amount > 0", name="amount_positive"),

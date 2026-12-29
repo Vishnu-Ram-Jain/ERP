@@ -44,7 +44,9 @@ export interface DealerLedgerRow {
   debit_value: string; credit_value: string; debit_metal: string; credit_metal: string; closing_value: string;
   closing_metal: string; entries: number; current_value: string; current_metal: string;
 }
-export interface DealerLedgerReport { period: Period; items: DealerLedgerRow[]; totals: DealerLedgerRow }
+/** The entries of one branch: a part of the one balance, never a balance of its own. */
+export interface DealerBranchRow { branch: string; entries: number; debit_value: string; credit_value: string; debit_metal: string; credit_metal: string }
+export interface DealerLedgerReport { period: Period; items: DealerLedgerRow[]; totals: DealerLedgerRow; by_branch: DealerBranchRow[] }
 
 export interface ExpenseGroupRow { category_id: number; category: string; subcategory_id: number | null; subcategory: string; count: number; amount: string; pct: string }
 export interface ExpenseReport {
@@ -57,18 +59,24 @@ export interface IncompleteBill { sale_id: number; bill_no: string; bill_date: s
 export interface IncompleteItem { sale_id: number; bill_no: string; bill_date: string; tag_number: string; item_name: string; line_value: string; reason: string }
 export interface ProfitLoss {
   period: Period; bills: number; net_sales: string; gst: string; known_bills: number; known_net_sales: string;
-  known_cost: string; gross_profit: string; gross_margin_pct: string | null; incomplete_bills: number;
+  known_cost: string; gst_in_cost: string; gst_not_recoverable: string; gst_interest: string; gst_interest_elsewhere: string; gst_costs: GstCostRow[]; gross_profit: string; gross_margin_pct: string | null; incomplete_bills: number;
   incomplete_net_sales: string; incomplete: IncompleteBill[]; incomplete_items: IncompleteItem[]; expenses: string;
-  expenses_by_category: { category: string; amount: string }[]; net_profit: string; is_complete: boolean; warning: string;
+  expenses_by_category: { category: string; amount: string }[]; gifts_given: string; gifts_unknown: string[]; transfer_loss: string; transfer_loss_unknown: string[]; net_profit: string; is_complete: boolean; warning: string;
   own_product_takebacks: number; own_product_takeback_value: string; notes: string[];
   gross_sales: string; discount: string; operating_margin_pct: string | null; by_month: PLMonth[]; by_category: PLCategory[];
   /** Savings Scheme (P7): each part apart; their total is taken from the net profit. */
   scheme_benefits: string; scheme_rate_difference: string; scheme_rounding: string; scheme_costs: string;
 }
+/** One amount of GST that can never be claimed, behind a line of the Profit & Loss. */
+export interface GstCostRow {
+  line: "in_cost" | "not_recoverable" | "gifts" | "expenses" | "interest" | "transfer_loss"; day: string; amount: string; about: string; supplier: string; doc_no: string;
+  document_id: number | null; sale_id: number | null;
+}
 export interface PLMonth {
-  month: string; net_sales: string; known_net_sales: string; known_cost: string; gross_profit: string; expenses: string;
+  month: string; net_sales: string; known_net_sales: string; known_cost: string; gst_in_cost: string; gst_not_recoverable: string; gst_interest: string;
+  gross_profit: string; expenses: string;
   net_profit: string; gross_margin_pct: string | null; operating_margin_pct: string | null; incomplete_bills: number;
-  scheme_costs: string;
+  scheme_costs: string; gifts_given: string; transfer_loss: string;
 }
 export interface PLCategory { category: string; items: number; value: string; cost: string; gross_profit: string; margin_pct: string | null }
 
@@ -76,6 +84,8 @@ export interface PLCategory { category: string; items: number; value: string; co
 export interface DayBookRow {
   day: string; source: string; source_label: string; txn_type: string; doc_no: string; doc_id: number; party: string;
   mode: string; reference: string; money_in: string; money_out: string; user: string; status: string; key: string;
+  /** Where the money moved (several branches together), and whether its document opens here. */
+  branch: string; can_open: boolean;
 }
 export interface DayBook {
   period: Period; sources: { key: string; label: string }[]; hidden_sources: string[]; rows: DayBookRow[]; total: number;
@@ -90,6 +100,8 @@ export interface CustomerOutstandingRow {
   overdue_bills: number; days_overdue: number; last_payment_date: string | null; mismatch: boolean;
 }
 export interface CustomerOutstanding {
+  /** The bills are of one branch; credit and balance are of the whole shop. */
+  one_branch: boolean;
   as_of: string; customers: number; customers_owing: number; receivable: string; credit: string; bills: number;
   overdue: string; overdue_bills: number; ageing: AgeingBucket[]; mismatches: number; total: number; rows: CustomerOutstandingRow[];
 }
@@ -100,10 +112,11 @@ export interface OutstandingBill {
 /** One open movement of a customer's credit: where it came from or where it was used (owner 2026-12-20). */
 export interface CreditMovement {
   entry_id: number; date: string; customer_id: number; customer: string; mobile: string; sale_id: number | null; order_id?: number | null;
-  bill_no: string; source: string; credit: string; used: string;
+  bill_no: string; source: string; credit: string; used: string; branch: string;
 }
 export interface CreditMovements { total: number; credit: string; used: string; items: CreditMovement[] }
 export interface DealerOutstandingItem {
+  branch: string; can_open: boolean;
   target: string; ref: string; date: string | null; due_date: string | null; purchase_id: number | null; sale_id: number | null;
   purchase_return_id: number | null; original_value: string; original_metal: string; settled_value: string; settled_metal: string;
   returned_value: string; returned_metal: string; remaining_value: string; remaining_metal: string; bucket: string; days_overdue: number;
@@ -143,7 +156,7 @@ export interface SaleBillRow {
   party_name: string; employee: string; billed_by: string; items: number; gross_wt: string; net_wt: string; pure_wt: string;
   subtotal: string; discount: string; taxable: string; gst: string; bill_total: string; exchange_applied: string;
   net_payable: string; paid: string; order_advance: string; repair_charge: string | null; credit_used: string; due: string; delivery_status: string; payment_status: string;
-  status: string; purchase_value: string | null; markup: string | null;
+  status: string; purchase_value: string | null; gst_cost: string | null; markup: string | null;
 }
 export type SaleBillTotals = Omit<SaleBillRow, "id" | "bill_no" | "bill_date" | "party_type" | "customer_id" | "dealer_id" |
   "party_name" | "employee" | "billed_by" | "delivery_status" | "payment_status" | "status"> & { bills: number };
@@ -189,17 +202,28 @@ export interface MetalMovementRow {
   pure_in: string; pure_out: string; running: string; user: string; remarks: string; is_reversal: boolean;
 }
 export interface MetalReport {
-  period: Period; brought_forward: string; metal_in: string; metal_out: string; adjustments: string; closing: string;
+  period: Period; brought_forward: string; metal_in: string; metal_out: string; adjustments: string; transfers: string; closing: string;
   current: string; movements: number; items: MetalMovementRow[]; total: number;
 }
 export interface EmployeeSalesRow {
+  branch: string;
   employee_id: number | null; employee: string; bills: number; items: number; gross_sales: string; discount: string;
   net_sales: string; bill_total: string; average_bill: string; gross_wt: string; pure_wt: string; removed_items: number;
   known_cost_bills: number | null; gross_profit: string | null;
 }
-export interface EmployeeSalesReport { period: Period; rows: EmployeeSalesRow[]; totals: EmployeeSalesRow; can_view_cost: boolean; incomplete_bills: number }
+export interface EmployeeSalesReport { period: Period; by_branch: EmployeeSalesRow[]; rows: EmployeeSalesRow[]; totals: EmployeeSalesRow; can_view_cost: boolean; incomplete_bills: number }
 
-export type ReportName = "sales" | "purchases" | "dealer-ledger" | "expenses" | "profit-loss" | "day-book" |
+/** Money one branch took or paid for another. */
+export interface AcrossRow {
+  key: string; day: string; source: string; txn_type: string; doc_no: string; doc_id: number; can_open: boolean; party: string; mode: string;
+  amount: string; grams: string; way: "collected" | "paid"; at: string; of: string;
+}
+export interface AcrossPair { at: string; of: string; collected: string; paid: string; net: string; grams_collected: string; grams_paid: string }
+export interface AcrossReport {
+  period: Period; rows: AcrossRow[]; total: number; amount: string; grams: string; pairs: AcrossPair[]; hidden_sources: string[];
+}
+
+export type ReportName = "across-branches" | "sales" | "purchases" | "dealer-ledger" | "expenses" | "profit-loss" | "day-book" |
   "customer-outstanding" | "customer-outstanding/bills" | "customer-outstanding/credits" | "dealer-outstanding" | "stock" | "old-silver" | "shop-metal" |
   "employee-sales" | "sales/bills" | "purchases/rows" | "purchases/returns" | "dealer-ledger/statement" |
   "scheme/collections" | "scheme/chits" | "scheme/closures" | "scheme/disbursements" | "scheme/unused" | "scheme/gifts" |

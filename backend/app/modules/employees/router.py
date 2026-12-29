@@ -9,6 +9,7 @@ from app.common.list_query import ListParams
 from app.core.database import get_session
 from app.core.exceptions import NotFoundError
 from app.core.uploads import discard, file_response, store_document, store_image
+from app.modules.branches import service as branches
 from app.modules.employees import service
 from app.modules.employees.models import Employee, EmployeeDocument
 from app.modules.employees.schemas import (
@@ -71,9 +72,12 @@ async def list_employees(
 
 @router.get("/options")
 async def employee_options(
+    here: bool = Query(False, description="Only those who work in the branch of this request"),
     session: AsyncSession = Depends(get_session), _: User = Depends(CAN_READ)
 ):
-    """Lightweight list for 'Reports To' dropdowns."""
+    """Lightweight list: everybody ('Reports To', the filter of a report), or who can be named on a new record (``here``)."""
+    if here:
+        return [{"id": e.id, "name": e.name, "code": e.code} for e in await service.options(session, await branches.seen(session))]
     rows = (
         await session.execute(
             select(Employee.id, Employee.name, Employee.code)
@@ -95,6 +99,7 @@ async def get_employee(
     superuser = "*" in perms
     return service.to_detail(
         emp,
+        await service.branch_ids(session, emp.id),
         include_bank=superuser or "employee.bank:read" in perms,
         include_salary=superuser or "employee.salary:read" in perms,
     )
@@ -106,8 +111,8 @@ async def create_employee(
     session: AsyncSession = Depends(get_session),
     user: User = Depends(CAN_CREATE),
 ):
-    emp = await service.create_employee(session, body, user.id)
-    return service.to_detail(emp, include_bank=True, include_salary=True)
+    emp = await service.create_employee(session, body, user)
+    return service.to_detail(emp, await service.branch_ids(session, emp.id), include_bank=True, include_salary=True)
 
 
 @router.put("/{employee_id}", response_model=EmployeeDetail)
@@ -117,11 +122,12 @@ async def update_employee(
     session: AsyncSession = Depends(get_session),
     user: User = Depends(CAN_UPDATE),
 ):
-    emp = await service.update_employee(session, employee_id, body, user.id)
+    emp = await service.update_employee(session, employee_id, body, user)
     perms = user.effective_permission_codes
     superuser = "*" in perms
     return service.to_detail(
         emp,
+        await service.branch_ids(session, emp.id),
         include_bank=superuser or "employee.bank:read" in perms,
         include_salary=superuser or "employee.salary:read" in perms,
     )

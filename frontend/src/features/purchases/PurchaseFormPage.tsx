@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { BackButton } from "@/components/BackButton";
-import { useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import {
-  Alert, App, Button, Card, Col, ConfigProvider, DatePicker, Divider, Input, InputNumber,
+  Alert, App, Button, Card, Checkbox, Col, ConfigProvider, DatePicker, Divider, Input, InputNumber,
   Radio, Row, Select, Space, Spin, Switch, Table, Tag, Tooltip, Typography,
 } from "antd";
 import {
@@ -13,15 +13,20 @@ import dayjs from "dayjs";
 import { errorMessage } from "@/core/api";
 import { useAuth } from "@/core/auth";
 import {
-  useCategoryOptions, useHsnCodes, useProductTypeOptions, useSections,
+  useCategoryOptions, useProductTypeOptions, useSections,
   useSubcategoryOptions, useTaxes,
 } from "@/features/products/api";
+import { firstEntry } from "@/features/products/masterData";
 import {
   useAmendPurchase, useCancelPurchase, useCreatePurchase, useDealerBalance, useDealerOptions,
-  usePostPurchase, usePurchase, useUpdatePurchase, type TransactionType,
+  usePostPurchase, usePurchase, useSilverPreview, useUpdatePurchase, type TransactionType,
 } from "./api";
 import { confirmCancelPurchase } from "./cancelPurchase";
 import { moneyInput as m, roundMoney as R } from "@/core/money";
+import { PurchaseDocuments, PurchaseGst } from "./PurchaseGst";
+import { useRegisterState } from "@/features/gst/api";
+import { CreditCard } from "@/features/gst/CreditCard";
+import { PurchaseDealerNotes } from "@/features/purchaseReturns/DealerCreditNotes";
 import { PurchaseHistoryDrawer } from "./PurchaseHistoryDrawer";
 import { failedDialogMessage, showFailed } from "@/components/failedDialogState";
 // Txn Adjust Type options (withdrawn types: a purchase that holds one keeps it), the Cash
@@ -30,13 +35,15 @@ import { failedDialogMessage, showFailed } from "@/components/failedDialogState"
 import {
   ADJUST_BY_TXN, PURE_WT_CHARGES_AS_WT, TAX_BASES, TAX_COMPONENTS, TAX_TYPES, adjustTypeOptions, crDr,
   SUBCATEGORY_MASTER, creditDateFor, creditDaysFor, creditFields, isAdjustTypeAllowed, keepSubcategory, lineClassificationProblems, matchingSgst,
-  mismatchedSubcategory, missingLineFields, purchaseTaxOptions,
+  basisIsWhole, gstBasisProblems, keptTaxRates, lineHsnCode, mismatchedSubcategory, missingLineFields, purchaseTaxOptions,
   roundWeight, roundWeightHalfEven, commonRatePerGram, ratePerGramProblems, roundOffProblems, settle, settlementProblems, subcategoriesFor, taxComplete, taxRowProblems,
   CASH_AND_CARRY, CREDIT_PAYMENT_MODE_NOTE, PAYMENT_MODES, PAYMENT_REFERENCE_MAX, availableModes, defaultPaymentAmount,
-  initialPayments, paymentBalance, paymentEntryProblems, paymentProblems, paymentSummary, paymentsApply, paymentsPayload,
+  initialPayments, invoiceTotal, netAfterSilver, paymentBalance, paymentEntryProblems, paymentProblems, paymentSummary, paymentsApply, paymentsPayload,
   calculationPurity, isPurityCorrection,
   type LineRequiredField, type NonMetalTotals, type PaymentRow, type SettlementLine, type TaxSelection,
 } from "./purchaseRules";
+import { SilverGiven } from "./SilverGiven";
+import { metalPayload, type MetalRow } from "@/features/dealerTransactions/settlementRules";
 import { pieceRateNotices, pieceRateNoticeText } from "./amendNotices";
 
 const n = (v: unknown) => Number(v ?? 0) || 0;
@@ -44,6 +51,8 @@ const n = (v: unknown) => Number(v ?? 0) || 0;
 // rule first (rw below); this only formats (and absorbs float noise in sums of 3-dp values).
 const wt = (v: number) => roundWeight(v).toFixed(3);
 const money = (v: number) => v.toFixed(2);
+
+const CHOOSE_TAX = "Choose the tax again, as on the supplier's invoice: its rate was not kept when this purchase was posted.";
 
 /** Tax select options; a held row that is not among them stays listed, flagged. */
 function withHeld(rows: { id: number; label: string }[], held: { id: number; label: string } | null, why: string) {
@@ -74,7 +83,9 @@ interface Row {
   locked: string[];
   /** Pricing method of this row; null = legacy row saved before Transaction Type. */
   transaction_type: TransactionType | null;
-  hsn_id: number | null; category_id: number | null; subcategory_id: number | null; section_id: number | null;
+  /** The code and category as saved; the code shown follows the category (lineHsnCode). */
+  saved_hsn: string; saved_category_id: number | null;
+  category_id: number | null; subcategory_id: number | null; section_id: number | null;
   pcs: number; gross_wt: number; net_wt: number; purity: number; misc_cost: number; stone_cost: number;
   /** Owner 2026-12-12: the billed purity kept by a purity correction (null = none) and the
    *  purity as saved (null on a new row); see purchaseRules.calculationPurity. */
@@ -90,7 +101,7 @@ function blank(): Row {
     id: null, tagged_qty: 0, tagged_g_wt: 0, locked: [],
     // New rows start weight-based (the form's existing behaviour); switch to Piece per row.
     transaction_type: "gm",
-    hsn_id: null, category_id: null, subcategory_id: null, section_id: null,
+    saved_hsn: "", saved_category_id: null, category_id: null, subcategory_id: null, section_id: null,
     pcs: 0, gross_wt: 0, net_wt: 0, purity: 0, misc_cost: 0, stone_cost: 0,
     billed_purity: null, saved_purity: null,
     calc_type: "Touch in %", wastage: 0, wst_type: "%", touch_pct: 0,
@@ -166,7 +177,7 @@ export function PurchaseFormPage() {
   const mode: "new" | "draft" | "amend" | "view" =
     !isEdit ? "new"
       : isCancelled || viewOnly ? "view"
-        : isPosted ? (can("purchase:amend") ? "amend" : "view") : "draft";
+        : isPosted ? (can("purchase:amend") && !existing?.import_blocked ? "amend" : "view") : "draft";
   const readOnly = mode === "view";
 
   const { data: dealers } = useDealerOptions();
@@ -174,15 +185,7 @@ export function PurchaseFormPage() {
   const { data: categories } = useCategoryOptions();
   const { data: subcategories } = useSubcategoryOptions();
   const { data: sections } = useSections();
-  const { data: hsnCodes } = useHsnCodes();
   const { data: taxes } = useTaxes();
-
-  const taxRate = useMemo(() => {
-    const m = new Map<number, number>();
-    (taxes ?? []).forEach((t) => m.set(t.id, Number(t.rate)));
-    return m;
-  }, [taxes]);
-
   // header state
   const [dealerId, setDealerId] = useState<number | null>(null);
   const [productTypeId, setProductTypeId] = useState<number | null>(null);
@@ -215,9 +218,33 @@ export function PurchaseFormPage() {
   // Highlight missing required inputs (line Category / Subcategory / Section, payments)
   // once Save & Post / Save Amendment was refused for them.
   const [showRequired, setShowRequired] = useState(false);
+  // Cash and Carry, silver settlement as two sales: the silver given. A draft does not keep it, so a refused Save & Post
+  // hands it to the draft's page.
+  const handed = useLocation().state as { silver?: MetalRow[]; silverHsn?: string | null } | null;
+  const [silver, setSilver] = useState<MetalRow[]>(handed?.silver ?? []);
+  const [silverHsn, setSilverHsn] = useState<string | null>(handed?.silverHsn ?? null);     // null = the saved code, else the setting
   const [remark, setRemark] = useState("");
   const [tdsApplicable, setTdsApplicable] = useState(0);
   const [tdsSlab, setTdsSlab] = useState(0);
+
+  // GST Phase 1A: the date on the supplier's invoice decides which tax applies, and a purchase whose tax is not changed
+  // calculates with the rates saved on it.
+  const [supplierDate, setSupplierDate] = useState<dayjs.Dayjs | null>(null);
+  const [refreshSupplier, setRefreshSupplier] = useState(false);
+  // GST Phase 1B: the shop pays the GST itself; silver settlement as two sales decides the tax basis.
+  const [reverseCharge, setReverseCharge] = useState(false);
+  const register = useRegisterState(txnDate.format("YYYY-MM-DD")).data;
+  const twoSupply = existing && existing.status !== "draft" ? existing.metal_two_supply : register?.active ? register.metal_two_supply : null;
+  const [taxConfirmed, setTaxConfirmed] = useState(false);     // historical purchase: the shown tax is right
+  const taxDay = (supplierDate ?? txnDate).format("YYYY-MM-DD");
+  const kept = useMemo(() => keptTaxRates(existing, { basis: taxBasis, type: taxType, mainId: taxDetailId, sgstId: taxSgstId }),
+    [existing, taxBasis, taxType, taxDetailId, taxSgstId]);
+  const taxRate = useMemo(() => {
+    const m = new Map<number, number>();
+    (taxes ?? []).forEach((t) => m.set(t.id, Number(t.rate)));
+    kept?.forEach((rate, tid) => m.set(tid, rate));
+    return m;
+  }, [taxes, kept]);
 
   // A purchase recorded before the settlement rules keeps its original calculation
   // (Bill Value / Charges, line tax) and is not in the dealer ledger. A historical DRAFT
@@ -244,20 +271,28 @@ export function PurchaseFormPage() {
     setHallmarkCharge(n(existing.hallmark_charge)); setHmTaxPct(n(existing.hm_tax_pct));
     setCurrentRate(n(existing.current_rate)); setTaxDetailId(existing.tax_detail_id);
     setTaxBasis(existing.tax_basis ?? ""); setTaxType(existing.tax_type ?? ""); setTaxSgstId(existing.tax_detail_sgst_id ?? null);
+    setReverseCharge(existing.reverse_charge);
+    setSupplierDate(existing.supplier_invoice_date ? dayjs(existing.supplier_invoice_date) : null);
     setRoundOff(n(existing.round_off)); setTcs(n(existing.tcs_collected));
     setRemark(existing.remark);
     // A purchase recorded with a single Payment Mode before split payments opens (when it
     // can be edited) with that mode pre-filled for the full Net Payable, to be checked.
     const editable = !viewOnly && (existing.status === "draft" || (existing.status === "posted" && can("purchase:amend")));
+    // Posted before its GST rate was kept (owner 2026-12-25): the tax is chosen again, never filled in from today's rates.
+    if (editable && existing.tax_choice_needed && existing.calc_version != null) { setTaxType(""); setTaxDetailId(null); setTaxSgstId(null); }
     setPayments(initialPayments(existing.payments ?? [], editable ? existing.recorded_payment_mode : null,
       n(existing.pay_amount)).map(payRow));
+    if (existing.status !== "draft") {
+      const s = existing.silver;
+      setSilver(s && (s.status === "active" || existing.status === "cancelled") ? s.rows.map((r) => ({ gross_wt: r.gross_wt, purity_pct: r.purity_pct })) : []);
+    }
     setTdsApplicable(n(existing.tds_applicable_amt)); setTdsSlab(n(existing.tds_slab_pct));
     setRows(existing.items.map((it) => ({
       key: String(it.id),
       id: it.id, tagged_qty: it.tagged_qty ?? 0, tagged_g_wt: n(it.tagged_g_wt),
       locked: it.locked_fields ?? [],
       transaction_type: it.transaction_type ?? null,
-      hsn_id: it.hsn?.id ?? null, category_id: it.category?.id ?? null,
+      saved_hsn: it.hsn?.label ?? "", saved_category_id: it.category?.id ?? null, category_id: it.category?.id ?? null,
       subcategory_id: it.subcategory?.id ?? null, section_id: it.section?.id ?? null,
       pcs: n(it.pcs), gross_wt: n(it.gross_wt), net_wt: n(it.net_wt), purity: n(it.purity),
       billed_purity: it.billed_purity == null ? null : n(it.billed_purity), saved_purity: n(it.purity),
@@ -300,23 +335,7 @@ export function PurchaseFormPage() {
 
   const dealerShort = (dealers ?? []).find((dl) => dl.id === dealerId)?.short_code ?? "";
 
-  // HSN options depend on the selected Product Type (configurable via the HSN master).
-  const hsnOptions = useMemo(
-    () =>
-      (hsnCodes ?? [])
-        .filter((h) => productTypeId == null || h.product_type?.id === productTypeId)
-        .map((h) => ({ value: h.id, label: `${h.hsn_name} — ${h.hsn_code}` })),
-    [hsnCodes, productTypeId],
-  );
-  // When Product Type changes, clear any line HSN that no longer belongs to it.
-  useEffect(() => {
-    if (productTypeId == null) return;
-    const allowed = new Set(
-      (hsnCodes ?? []).filter((h) => h.product_type?.id === productTypeId).map((h) => h.id),
-    );
-    setRows((rs) => rs.map((r) => (r.hsn_id != null && !allowed.has(r.hsn_id) ? { ...r, hsn_id: null } : r)));
-  }, [productTypeId, hsnCodes]);
-
+  const choiceNeeded = mode === "amend" && Boolean(existing?.tax_choice_needed);
   const tax: TaxSelection = { basis: taxBasis, type: taxType, mainId: taxDetailId, sgstId: taxSgstId };
   // Weight rounding, 3 dp: ROUND_HALF_UP (approved rule); a historical purchase keeps its
   // original half-even rounding, exactly as the backend stores it.
@@ -375,20 +394,41 @@ export function PurchaseFormPage() {
     return {
       pcs, g, net, pure, mcAmt: R(mcAmt), pr: R(pr), stone: R(stone), misc: R(misc), bill, hmTaxValue, hmTaxWithCharge,
       headerTax, totalWithTax, tdsAmt, payAmt: R(totalWithTax - tdsAmt),
-      s, problems: [...stoneRows, ...taxRowProblems(taxType, mainTaxRow, sgstTaxRow),
-        ...(legacy ? [] : ratePerGramProblems(sLines)),
+      s, problems: [...stoneRows, ...taxRowProblems(taxType, mainTaxRow, sgstTaxRow, taxDay, kept != null),
+        ...(legacy ? [] : ratePerGramProblems(sLines)), ...(legacy ? [] : gstBasisProblems(twoSupply, txnAdjustType, taxBasis)),
         ...settlementProblems(txnAdjustType, sLines, s, tax, totals),
         ...(legacy ? [] : roundOffProblems(s.hasMonetary ? m(roundOff) : 0, heldRoundOff, s))],
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rows, taxRate, taxes, billValueBy, currentRate, hallmarkCharge, hmTaxPct, taxDetailId, taxSgstId, taxBasis, taxType,
-    txnAdjustType, tcs, roundOff, tdsApplicable, tdsSlab, legacy, heldRoundOff]);
+    txnAdjustType, tcs, roundOff, tdsApplicable, tdsSlab, legacy, heldRoundOff, kept, taxDay, twoSupply]);
   const roundOffOn = legacy || calc.s.hasMonetary;
+  // Silver given on a Cash and Carry purchase: its Metal Invoice comes from the backend, which decides.
+  const twoSales = !legacy && businessModel === CASH_AND_CARRY && Boolean(twoSupply);
+  const savedSilver = existing?.silver ?? null;
+  const silverRows = twoSales ? metalPayload(silver) : [];
+  const askSilver = twoSales && !readOnly && dealerId != null && silverRows.every((r) => n(r.purity_pct) > 0)
+    && (silverRows.length > 0 || (mode === "amend" && savedSilver?.status === "active"));
+  const silverAsk = useSilverPreview(askSilver ? {
+    purchase_id: mode === "amend" ? pid : null, dealer_id: dealerId, transaction_date: txnDate.format("YYYY-MM-DD"),
+    silver: silverRows, silver_hsn: silverRows.length ? silverHsn : null, refresh_supplier: refreshSupplier,
+  } : null);
+  const silverFigures = readOnly ? savedSilver : silverRows.length ? silverAsk.data?.figures ?? null : null;
+  const silverError = askSilver && silverAsk.isError ? errorMessage(silverAsk.error) : "";
+  const silverProblems = readOnly || !silverRows.length || (silverFigures && !silverError && !silverAsk.isPlaceholderData) ? []
+    : [silverError || (dealerId == null ? "Choose the dealer to value the silver given"
+      : askSilver ? "The value of the silver given is still being worked out" : "Enter the purity of the silver given")];
+  const invoice = legacy ? 0 : invoiceTotal(calc.s);
+  // Silver taken off by an amendment no longer counts; on a cancelled purchase it stays as it was settled.
+  const counted = !readOnly || savedSilver?.status === "active"
+    || (isCancelled && netAfterSilver(invoice, n(savedSilver?.total)).net === n(existing?.pay_amount));
+  const silverTotal = counted ? n(silverFigures?.total) : 0;
+  const settled = netAfterSilver(invoice, silverTotal);
   // What this purchase settles and adds to the dealer's outstanding balance.
-  const currValue = legacy ? n(existing?.cr_dr.curr_txn_value) : calc.s.netPayable;
-  const currMetal = legacy ? n(existing?.cr_dr.curr_txn_metal) : calc.s.settlePure;
+  const currValue = legacy ? n(existing?.cr_dr.curr_txn_value) : twoSales ? settled.net : calc.s.netPayable;
+  const currMetal = legacy ? n(existing?.cr_dr.curr_txn_metal) : twoSales ? 0 : calc.s.settlePure;
   const credit_ = !legacy && !isCancelled && businessModel === "Credit";
-  const addedValue = credit_ ? currValue : 0;
+  const addedValue = credit_ ? currValue : twoSales && !isCancelled ? -settled.dealerOwes : 0;
   const addedMetal = credit_ ? currMetal : 0;
 
   /** One row as sent to the API. Only the row's own pricing method's inputs are sent:
@@ -399,7 +439,7 @@ export function PurchaseFormPage() {
     const gm = r.transaction_type === "gm";
     const w = (v: number) => String(piece ? 0 : v);
     return {
-      id: r.id, transaction_type: r.transaction_type, hsn_id: r.hsn_id, category_id: r.category_id,
+      id: r.id, transaction_type: r.transaction_type, category_id: r.category_id,
       subcategory_id: r.subcategory_id, section_id: r.section_id, pcs: r.pcs,
       gross_wt: w(r.gross_wt), net_wt: w(r.net_wt), purity: w(r.purity), misc_cost: w(r.misc_cost),
       stone_cost: String(r.stone_cost), calc_type: r.calc_type, wastage: w(r.wastage), wst_type: r.wst_type,
@@ -424,7 +464,7 @@ export function PurchaseFormPage() {
   const changeTxnDate = (v: dayjs.Dayjs) => { setTxnDate(v); setCreditDate(dayjs(creditDateFor(ymd(v), crDays))); };
   // Cash and Carry payments: what must be paid (Net Payable after TDS) and what is entered.
   const cashAndCarry = paymentsApply(businessModel);
-  const netPayable = legacy ? calc.payAmt : calc.s.netPayable;
+  const netPayable = legacy ? calc.payAmt : twoSales ? settled.net : calc.s.netPayable;
   const payBalance = paymentBalance(netPayable, payments.filter((p) => p.mode));
   // Blocks every save (the backend refuses them on a draft too).
   const paymentEntryErrors = cashAndCarry ? paymentEntryProblems(payments) : [];
@@ -432,7 +472,7 @@ export function PurchaseFormPage() {
   const paymentErrors = paymentProblems(businessModel, netPayable, payments);
   // Every line needs a Category, a matching Subcategory and a Section to be posted or amended.
   const lineProblems = lineClassificationProblems(rows, subcategories ?? [], categories ?? []);
-  const requiredProblems = [...lineProblems, ...paymentEntryErrors, ...paymentErrors];
+  const requiredProblems = [...lineProblems, ...silverProblems, ...paymentEntryErrors, ...(silverProblems.length ? [] : paymentErrors)];
   // Historical purchases keep their original calculation: only the required inputs are listed.
   const postProblems = [...(legacy ? [] : calc.problems), ...requiredProblems];
   /** Refuses Save Draft while a payment row cannot be saved (no mode, a mode twice). */
@@ -459,12 +499,13 @@ export function PurchaseFormPage() {
       received_type: receivedType, txn_type: txnType, txn_adjust_type: txnAdjustType,
       business_model: businessModel, cr_days: credit.crDays,
       credit_date: credit.creditDate, transaction_date: txnDate.format("YYYY-MM-DD"),
+      supplier_invoice_date: supplierDate?.format("YYYY-MM-DD") ?? null,
       // Historical purchases keep their frozen Bill Value / Hallmark / Current Rate / tax
       // inputs (the backend keeps them when not sent). The settlement rules use the
       // purchase-level tax and send Round Off only with a monetary settlement.
       ...(legacy ? {} : {
         tax_basis: taxBasis, tax_type: taxType, tax_detail_id: taxDetailId,
-        tax_detail_sgst_id: taxType === "CGST + SGST" ? taxSgstId : null,
+        tax_detail_sgst_id: taxType === "CGST + SGST" ? taxSgstId : null, reverse_charge: reverseCharge,
       }),
       round_off: String(roundOffOn ? roundOff : 0), tcs_collected: String(tcs),
       // Cash and Carry: the payments (its Payment Mode is derived from them by the server).
@@ -528,17 +569,17 @@ export function PurchaseFormPage() {
       else savedId = (await create.mutateAsync(buildPayload())).id;
     } catch (e) { reportError(e); return; }
     if (!andPost) {
-      message.success("Draft saved");
+      message.success(silverRows.length ? "Draft saved without the silver given: enter it again when you post" : "Draft saved");
       navigate("/dealers-purchase");
       return;
     }
     try {
-      const p = await post.mutateAsync(savedId!);
+      const p = await post.mutateAsync({ id: savedId!, silver: silverRows, silver_hsn: silverRows.length ? silverHsn : null });
       message.success(`Posted — Purchase ID ${p.receipt_no}. The purchase is now locked.`);
       navigate("/dealers-purchase");
     } catch (e) {
       reportError(e);
-      if (!isEdit) navigate(`/dealers-purchase/${savedId}/edit`); // kept as a draft
+      if (!isEdit) navigate(`/dealers-purchase/${savedId}/edit`, { state: { silver: silverRows, silverHsn } }); // kept as a draft
     }
   }
 
@@ -546,6 +587,7 @@ export function PurchaseFormPage() {
   async function saveAmendment() {
     if (reason.trim().length < 5) { message.error("Enter the reason for this amendment (min 5 characters)."); return; }
     if (entryBlocks() || requiredBlocks()) return;
+    if (choiceNeeded && (legacy ? !taxConfirmed : taxBasis && !taxComplete(tax))) { message.error(CHOOSE_TAX); return; }
     // ERP-DEV-033 3d: say before saving that a Piece Rate change reaches tagged pieces.
     const notices = pieceRateNotices(rows, existing?.items ?? []);
     if (notices.length) {
@@ -564,7 +606,10 @@ export function PurchaseFormPage() {
 
   async function doAmend() {
     try {
-      await amend.mutateAsync({ ...buildPayload(), reason: reason.trim() });
+      await amend.mutateAsync({
+        ...buildPayload(), reason: reason.trim(), refresh_supplier: refreshSupplier,
+        tax_selected: choiceNeeded && (legacy ? taxConfirmed : true), ...(twoSales ? { silver: silverRows, silver_hsn: silverRows.length ? silverHsn : null } : {}),
+      });
       message.success("Amendment saved and recorded in the change history.");
       setReason("");
       // Save and exit (ERP-DEV-013); the list keeps its filters, sorting and page (listState).
@@ -597,8 +642,8 @@ export function PurchaseFormPage() {
   const cols = [
     { title: "#", width: 38, fixed: "left" as const, render: (_v: unknown, _r: Row, i: number) => i + 1 },
     ...(isPosted || isCancelled ? [taggedCol] : []),
-    { title: "HSN", width: 150, render: (_v: unknown, r: Row) => <Select showSearch optionFilterProp="label" placeholder={productTypeId ? "HSN" : "Select Product Type"} style={{ width: 140 }} allowClear value={r.hsn_id ?? undefined} options={hsnOptions} notFoundContent={productTypeId ? "No HSN for this type" : "Select Product Type first"} onChange={(v) => setCell(r.key, { hsn_id: v ?? null })} /> },
-    { title: "Category *", width: 140, render: (_v: unknown, r: Row) => <Select showSearch optionFilterProp="label" placeholder="Category" style={{ width: 130 }} status={lineStatus(r, "category_id")} disabled={isLocked(r, "category_id")} allowClear value={r.category_id ?? undefined} options={opt(categories)} onChange={(v) => setCell(r.key, { category_id: v ?? null, subcategory_id: subOf(r.subcategory_id, v ?? null) })} /> },
+    { title: "HSN", width: 70, render: (_v: unknown, r: Row) => <Tooltip title="The HSN code of the category">{lineHsnCode(r, isPosted || isCancelled, categories ?? []) || "—"}</Tooltip> },
+    { title: "Category *", width: 140, render: (_v: unknown, r: Row) => <Select showSearch optionFilterProp="label" placeholder="Category" style={{ width: 130 }} status={lineStatus(r, "category_id")} disabled={isLocked(r, "category_id")} allowClear value={r.category_id ?? undefined} options={opt(categories)} notFoundContent={firstEntry(categories, "Category")} onChange={(v) => setCell(r.key, { category_id: v ?? null, subcategory_id: subOf(r.subcategory_id, v ?? null) })} /> },
     {
       title: "Subcategory *", width: 140,
       render: (_v: unknown, r: Row) => {
@@ -615,7 +660,7 @@ export function PurchaseFormPage() {
         );
       },
     },
-    { title: "Section *", width: 140, render: (_v: unknown, r: Row) => <Select showSearch optionFilterProp="label" placeholder="Section" style={{ width: 130 }} status={lineStatus(r, "section_id")} allowClear value={r.section_id ?? undefined} options={opt(sections)} onChange={(v) => setCell(r.key, { section_id: v ?? null })} /> },
+    { title: "Section *", width: 140, render: (_v: unknown, r: Row) => <Select showSearch optionFilterProp="label" placeholder="Section" style={{ width: 130 }} status={lineStatus(r, "section_id")} allowClear value={r.section_id ?? undefined} options={opt(sections)} notFoundContent={firstEntry(sections, "Section")} onChange={(v) => setCell(r.key, { section_id: v ?? null })} /> },
     {
       title: "Transaction Type", width: 118,
       render: (_v: unknown, r: Row) => (
@@ -738,6 +783,7 @@ export function PurchaseFormPage() {
           message={`Cancelled${existing?.cancelled_by_name ? ` by ${existing.cancelled_by_name}` : ""}${existing?.cancelled_at ? ` on ${dayjs(existing.cancelled_at).format("DD-MM-YYYY HH:mm")}` : ""} — read-only.`}
           description={<>Reason: {existing?.cancel_reason || "—"}. Pieces tagged from it were reversed out of live stock; their Tag Numbers remain searchable in Find the Asset.</>} />
       )}
+      {existing?.import_blocked && <Alert type="warning" showIcon style={{ marginBottom: 14 }} message={existing.import_blocked} />}
       {mode === "view" && !isCancelled && (
         <Alert type="info" showIcon icon={<LockOutlined />} style={{ marginBottom: 14 }}
           message={`${postedLine} — this purchase is locked.`}
@@ -775,11 +821,17 @@ export function PurchaseFormPage() {
             <Col xs={12} md={4}>
               <L>Product Type *</L>
               <Tooltip title={isPosted ? "Cannot change after posting" : undefined}>
-                <Select showSearch optionFilterProp="label" placeholder="Select" style={{ width: "100%" }} disabled={isPosted || isCancelled} value={productTypeId ?? undefined} allowClear onChange={(v) => setProductTypeId(v ?? null)} options={opt(productTypes)} />
+                <Select showSearch optionFilterProp="label" placeholder="Select" style={{ width: "100%" }} disabled={isPosted || isCancelled} value={productTypeId ?? undefined} allowClear onChange={(v) => setProductTypeId(v ?? null)} options={opt(productTypes)} notFoundContent={firstEntry(productTypes, "Product Type")} />
               </Tooltip>
             </Col>
             <Col xs={12} md={4}><L>Received Type *</L><Select style={{ width: "100%" }} value={receivedType} onChange={setReceivedType} options={RECEIVED_TYPES.map((x) => ({ value: x, label: x }))} /></Col>
             <Col xs={12} md={4}><L>Purchase Invoice No *</L><Input value={invoiceNo} onChange={(e) => setInvoiceNo(e.target.value)} placeholder="Invoice No" /></Col>
+            <Col xs={12} md={4}>
+              <L>Supplier Invoice Date</L>
+              <Tooltip title="The date printed on the supplier's invoice; the tax must apply on it">
+                <DatePicker style={{ width: "100%" }} format="DD-MM-YYYY" value={supplierDate} onChange={setSupplierDate} disabledDate={(d) => d.isAfter(dayjs(), "day")} />
+              </Tooltip>
+            </Col>
             <Col xs={12} md={4}><L>Txn Type</L><br /><Switch checked={txnType === "Metal"} onChange={(c) => { const t = c ? "Metal" : "Value"; setTxnType(t); setTxnAdjustType((cur) => (isAdjustTypeAllowed(t, cur, heldAdjustType) ? cur : ADJUST_BY_TXN[t][0])); }} checkedChildren="Metal" unCheckedChildren="Value" /></Col>
             <Col xs={12} md={5}><L>Txn Adjust Type</L><Select style={{ width: "100%" }} value={txnAdjustType} onChange={setTxnAdjustType} options={adjustTypeOptions(txnType, heldAdjustType)} /></Col>
             <Col xs={12} md={4}><L>Business Model *</L><Select style={{ width: "100%" }} value={businessModel} onChange={changeBusinessModel} options={["Cash and Carry", "Credit"].map((x) => ({ value: x, label: x }))} /></Col>
@@ -846,9 +898,9 @@ export function PurchaseFormPage() {
               <span>Tax: <b>{money(calc.s.taxAmount)}</b></span>
               <span>TCS: <b>{money(calc.s.tcs)}</b></span>
               <span>Round Off: <b>{money(calc.s.roundOff)}</b></span>
-              <span>Monetary Settlement: <b>{money(calc.s.monetary)}</b></span>
+              {!twoSales && <span>Monetary Settlement: <b>{money(calc.s.monetary)}</b></span>}
               <span>TDS: <b>{money(calc.s.tds)}</b></span>
-              <span>Net Payable: <b>{money(calc.s.netPayable)}</b></span>
+              <span>Net Payable: <b>{money(netPayable)}</b></span>
             </div>
           )}
           {!readOnly && postProblems.length > 0 && (
@@ -881,6 +933,23 @@ export function PurchaseFormPage() {
 
         {/* Tax / Payment */}
         <Card size="small" title="Tax / Payment" style={{ marginBottom: 14 }}>
+          {existing && <PurchaseGst p={existing} choose={choiceNeeded && !legacy} />}
+          {choiceNeeded && legacy && (
+            <Checkbox checked={taxConfirmed} onChange={(e) => setTaxConfirmed(e.target.checked)} style={{ marginBottom: 8 }}>
+              The tax shown here is as on the supplier's invoice (its rate was not kept when the purchase was saved)
+            </Checkbox>
+          )}
+          {mode === "amend" && existing?.tax_source && (
+            <Checkbox checked={refreshSupplier} onChange={(e) => setRefreshSupplier(e.target.checked)} style={{ marginBottom: 8 }}>
+              Take the dealer's present GSTIN, State and registration type into this purchase
+            </Checkbox>
+          )}
+          {!legacy && (register?.reverse_charge || reverseCharge) && (
+            <Checkbox checked={reverseCharge} disabled={readOnly} style={{ marginBottom: 8 }} onChange={(e) => {
+              setReverseCharge(e.target.checked);
+              if (e.target.checked) { setTaxBasis(""); setTaxType(""); setTaxDetailId(null); setTaxSgstId(null); }
+            }}>Reverse charge: the dealer charges no GST and the shop pays it. Posting makes a Self-Invoice.</Checkbox>
+          )}
           <Row gutter={[14, 12]}>
             {legacy ? (<>
               <Col xs={12} md={5}><L>Tax Details</L><Select disabled style={{ width: "100%" }} value={taxDetailId ?? undefined} options={(taxes ?? []).map((t) => ({ value: t.id, label: t.label }))} /></Col>
@@ -889,13 +958,13 @@ export function PurchaseFormPage() {
             </>) : (<>
               <Col xs={12} md={5}>
                 <L>Tax Basis</L>
-                <Select allowClear placeholder="No tax" style={{ width: "100%" }} value={taxBasis || undefined}
+                <Select allowClear placeholder="No tax" disabled={readOnly || reverseCharge} style={{ width: "100%" }} value={taxBasis || undefined}
                   onChange={(v) => setTaxBasis(v ?? "")}
-                  options={TAX_BASES.map((b) => ({ value: b, label: b === "Whole Purchase" ? "Tax on Whole Purchase" : "Tax Only on Other Charges" }))} />
+                  options={TAX_BASES.filter((b) => b === "Whole Purchase" || b === taxBasis || !basisIsWhole(twoSupply, txnAdjustType)).map((b) => ({ value: b, label: b === "Whole Purchase" ? "Tax on Whole Purchase" : "Tax Only on Other Charges" }))} />
               </Col>
               <Col xs={12} md={4}>
                 <L>Tax Type</L>
-                <Select allowClear placeholder="Select" style={{ width: "100%" }} value={taxType || undefined}
+                <Select allowClear placeholder="Select" disabled={readOnly || reverseCharge} style={{ width: "100%" }} value={taxType || undefined}
                   onChange={(v) => { setTaxType(v ?? ""); setTaxDetailId(null); setTaxSgstId(null); }}
                   options={TAX_TYPES.map((t) => ({ value: t, label: t }))} />
               </Col>
@@ -909,23 +978,23 @@ export function PurchaseFormPage() {
                       // Keep the SGST row if it matches the new CGST rate, else pre-select the match.
                       const cgst = taxRow(v ?? null);
                       const keep = cgst && sgstTaxRow
-                        && purchaseTaxOptions(taxes ?? [], "SGST", cgst).some((t) => t.id === sgstTaxRow.id);
-                      setTaxSgstId(keep ? sgstTaxRow.id : matchingSgst(taxes ?? [], cgst)?.id ?? null);
+                        && purchaseTaxOptions(taxes ?? [], "SGST", cgst, taxDay).some((t) => t.id === sgstTaxRow.id);
+                      setTaxSgstId(keep ? sgstTaxRow.id : matchingSgst(taxes ?? [], cgst, taxDay)?.id ?? null);
                     }
                   }}
-                  options={withHeld(purchaseTaxOptions(taxes ?? [], TAX_COMPONENTS[taxType]?.[0]), mainTaxRow, "not a Purchase tax")} />
+                  options={withHeld(purchaseTaxOptions(taxes ?? [], TAX_COMPONENTS[taxType]?.[0], null, taxDay), mainTaxRow, kept ? "saved on this purchase" : "not available")} />
               </Col>
               {taxType === "CGST + SGST" && (
                 <Col xs={12} md={5}>
                   <L>Tax Details (SGST)</L>
                   <Select showSearch optionFilterProp="label" allowClear placeholder="Select tax" style={{ width: "100%" }}
                     value={taxSgstId ?? undefined} onChange={(v) => setTaxSgstId(v ?? null)}
-                    options={withHeld(purchaseTaxOptions(taxes ?? [], "SGST", mainTaxRow), sgstTaxRow, "does not match")} />
+                    options={withHeld(purchaseTaxOptions(taxes ?? [], "SGST", mainTaxRow, taxDay), sgstTaxRow, kept ? "saved on this purchase" : "does not match")} />
                 </Col>
               )}
               <Col xs={12} md={4}><RO label={`Tax${calc.s.taxLines.length > 1 ? ` (${calc.s.taxLines.map(money).join(" + ")})` : ""}`} value={money(calc.s.taxAmount)} /></Col>
               <Col xs={12} md={4}><RO label="Tax Base" value={money(calc.s.taxBase)} /></Col>
-              <Col xs={12} md={4}><RO label="Monetary Settlement" value={money(calc.s.monetary)} /></Col>
+              {!twoSales && <Col xs={12} md={4}><RO label="Monetary Settlement" value={money(calc.s.monetary)} /></Col>}
             </>)}
             <Col xs={12} md={3}>
               <L>Round Off</L>
@@ -950,6 +1019,11 @@ export function PurchaseFormPage() {
             )}
             <Col xs={24} md={12}><L>Remark</L><Input.TextArea rows={2} value={remark} onChange={(e) => setRemark(e.target.value)} /></Col>
           </Row>
+          {twoSales && (
+            <SilverGiven rows={silver} onChange={setSilver} on={txnDate.format("YYYY-MM-DD")} code={silverHsn} onCode={setSilverHsn} readOnly={readOnly} draft={mode === "new" || mode === "draft"} figures={silverFigures}
+              preview={askSilver ? silverAsk.data : undefined} error={silverError} saved={readOnly || savedSilver?.status === "active" ? savedSilver : null}
+              invoice={invoice} metalInvoice={silverTotal} net={netPayable} dealerOwes={settled.dealerOwes} />
+          )}
           {cashAndCarry && (<>
             <Divider orientation="left" orientationMargin={0} style={{ margin: "14px 0 8px", fontSize: 13 }}>
               Payments{netPayable > 0 ? " *" : ""}
@@ -1021,7 +1095,7 @@ export function PurchaseFormPage() {
                 <Col xs={12} md={8}><L>Slab in %</L><InputNumber min={0} max={100} step={0.1} style={{ width: "100%" }} value={tdsSlab} onChange={(v) => setTdsSlab(n(v))} /></Col>
                 <Col xs={12} md={8}><RO label="TDS Amount" value={money(calc.tdsAmt)} /></Col>
               </Row>
-              <div style={{ marginTop: 10 }}><b>TDS: Rs {money(calc.tdsAmt)}</b> &nbsp;·&nbsp; <b>Net Payable: Rs {money(legacy ? calc.payAmt : calc.s.netPayable)}</b></div>
+              <div style={{ marginTop: 10 }}><b>TDS: Rs {money(calc.tdsAmt)}</b> &nbsp;·&nbsp; <b>Net Payable: Rs {money(netPayable)}</b></div>
             </Card>
           </Col>
           <Col xs={24} md={12}>
@@ -1030,6 +1104,7 @@ export function PurchaseFormPage() {
                 Cr = the shop owes the dealer · Dr = the dealer owes the shop.
                 {legacy ? " Recorded before the dealer ledger: this purchase is not part of the balance (its position is in the imported opening balance)."
                   : businessModel === "Credit" ? " A Credit purchase adds what it settles to the dealer's balance when posted."
+                  : settled.dealerOwes > 0 && twoSales ? " The silver given is worth more than the dealer's invoice: the dealer owes the rest."
                   : " Cash and Carry is settled at once: it leaves no outstanding balance."}
               </Typography.Paragraph>
               <Row gutter={[8, 6]}>
@@ -1070,7 +1145,7 @@ export function PurchaseFormPage() {
         {mode === "amend" && (
           <Button type="primary" icon={<SaveOutlined />} loading={amend.isPending} onClick={saveAmendment}>Save Amendment</Button>
         )}
-        {isPosted && existing && !viewOnly && can("purchase:cancel") && (
+        {isPosted && existing && !viewOnly && can("purchase:cancel") && !existing.import_blocked && (
           <Button danger icon={<CloseCircleOutlined />} loading={cancel.isPending}
             onClick={() => confirmCancelPurchase({ modal, message }, cancel, existing)}>
             Cancel Purchase
@@ -1079,6 +1154,8 @@ export function PurchaseFormPage() {
         <BackButton fallback="/dealers-purchase" icon={null}>{mode === "view" ? "Back" : "Cancel"}</BackButton>
       </Space>
 
+      {existing && existing.status !== "draft" && (existing.reverse_charge || savedSilver) && <PurchaseDocuments id={existing.id} />}
+      {existing && existing.status !== "draft" && <div style={{ marginTop: 12 }}><CreditCard source="purchase" id={existing.id} />{isPosted && <PurchaseDealerNotes purchaseId={existing.id} />}</div>}
       <PurchaseHistoryDrawer purchaseId={pid} receiptNo={existing?.receipt_no} open={historyOpen} onClose={() => setHistoryOpen(false)} />
     </div>
   );

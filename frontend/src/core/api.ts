@@ -2,33 +2,52 @@ import axios, {
   AxiosError,
   type InternalAxiosRequestConfig,
 } from "axios";
+import { loginOver, unattended } from "./loginRules";
+import { branchHeaders, branchRefused, forgetBranch } from "./branch";
 
 export const BASE_URL = import.meta.env.VITE_API_BASE_URL ?? "/api";
 
-const ACCESS_KEY = "silvix_access";
-const REFRESH_KEY = "silvix_refresh";
+// The short token lives only in this page's memory. The long one is in a cookie that no script can read (docs/LOGIN_SAFETY.md).
+let accessToken: string | null = null;
+let person: number | null = null;
+const MARK = "silvix_logged_in";                       // no secret: says that asking for a new short token is worth it
+["silvix_access", "silvix_refresh"].forEach((old) => localStorage.removeItem(old));
 
-let accessToken: string | null = localStorage.getItem(ACCESS_KEY);
-let refreshToken: string | null = localStorage.getItem(REFRESH_KEY);
+let lastTouch = Date.now();
+["pointerdown", "keydown"].forEach((e) => window.addEventListener(e, () => { lastTouch = Date.now(); }, { capture: true, passive: true }));
 
-export function setTokens(access: string, refresh?: string) {
-  accessToken = access;
-  localStorage.setItem(ACCESS_KEY, access);
-  if (refresh !== undefined) {
-    refreshToken = refresh;
-    localStorage.setItem(REFRESH_KEY, refresh);
-  }
+export function setLogin(token: string, userId: number) {
+  accessToken = token;
+  person = userId;
+  lastTouch = Date.now();
+  localStorage.setItem(MARK, "1");
 }
 
-export function clearTokens() {
+export function clearLogin() {
   accessToken = null;
-  refreshToken = null;
-  localStorage.removeItem(ACCESS_KEY);
-  localStorage.removeItem(REFRESH_KEY);
+  person = null;
+  localStorage.removeItem(MARK);
 }
 
-export function hasToken() {
-  return Boolean(accessToken);
+export const mayBeLoggedIn = () => localStorage.getItem(MARK) !== null;
+
+/** One tab after the other, so that each gets the token after the last one. */
+function inTurn<T>(work: () => Promise<T>): Promise<T> {
+  return navigator.locks ? navigator.locks.request("silvix_login", work) as Promise<T> : work();
+}
+
+let refreshing: Promise<string> | null = null;
+
+/** A new short token for the login in the cookie. */
+export function renewLogin(): Promise<string> {
+  refreshing ??= inTurn(async () => {
+    const { data } = await axios.post<{ access_token: string; user_id: number }>(`${BASE_URL}/auth/refresh`);
+    if (person !== null && person !== data.user_id) window.location.reload();       // somebody else logged in on this computer
+    accessToken = data.access_token;
+    person = data.user_id;
+    return data.access_token;
+  }).finally(() => { refreshing = null; });
+  return refreshing;
 }
 
 export const api = axios.create({ baseURL: BASE_URL });
@@ -37,11 +56,9 @@ api.interceptors.request.use((config: InternalAxiosRequestConfig) => {
   if (accessToken) {
     config.headers.Authorization = `Bearer ${accessToken}`;
   }
+  Object.entries(branchHeaders()).forEach(([name, value]) => config.headers.set(name, value));
   return config;
 });
-
-// Single-flight refresh: if the access token expires, try once to refresh.
-let refreshing: Promise<string> | null = null;
 
 api.interceptors.response.use(
   (res) => res,
@@ -50,37 +67,31 @@ api.interceptors.response.use(
       | (InternalAxiosRequestConfig & { _retry?: boolean })
       | undefined;
 
-    const isAuthEndpoint = original?.url?.includes("/auth/");
+    // A 401 there is an answer about the password or the code, not about the token.
+    const isLoginAddress = ["/auth/login", "/auth/second-step", "/auth/logout"].some((x) => original?.url === x);
     if (
       error.response?.status === 401 &&
       original &&
       !original._retry &&
-      refreshToken &&
-      !isAuthEndpoint
+      accessToken &&
+      !isLoginAddress
     ) {
       original._retry = true;
       try {
-        if (!refreshing) {
-          refreshing = axios
-            .post(`${BASE_URL}/auth/refresh`, { refresh_token: refreshToken })
-            .then((r) => {
-              const token = r.data.access_token as string;
-              setTokens(token);
-              return token;
-            })
-            .finally(() => {
-              refreshing = null;
-            });
-        }
-        const newToken = await refreshing;
-        original.headers.Authorization = `Bearer ${newToken}`;
+        if (unattended(lastTouch, Date.now())) throw error;
+        original.headers.Authorization = `Bearer ${await renewLogin()}`;
         return api(original);
-      } catch {
-        clearTokens();
-        if (window.location.pathname !== "/login") {
-          window.location.href = "/login";
+      } catch (e) {
+        if (axios.isAxiosError(e) && loginOver(e.response?.status)) {
+          clearLogin();
+          if (window.location.pathname !== "/login") window.location.href = "/login";
         }
       }
+    }
+    if ((error.response?.data as { code?: string } | undefined)?.code === "login_setup") window.location.reload();     // opens the set-up
+    if (branchRefused(error.response?.status, (error.response?.data as { details?: unknown } | undefined)?.details)) {
+      forgetBranch();                      // start again in the person's own branch
+      window.location.reload();
     }
     return Promise.reject(error);
   },

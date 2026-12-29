@@ -1,0 +1,6 @@
+# Tests removed or renamed with the owner's approval. The CI gate fails when a test disappears and is not here.
+#
+# One entry per line, as the gate prints it, with the approval as a comment, for example:
+#   tests/test_x.py::test_old_name              # renamed to test_new_name, owner 2026-01-31
+#   frontend/tests/old.test.ts                  # screen withdrawn, owner 2026-01-31
+#   postgres:tests/test_x.py                    # …

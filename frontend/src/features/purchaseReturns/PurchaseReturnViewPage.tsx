@@ -7,6 +7,7 @@ import dayjs from "dayjs";
 import { useAuth } from "@/core/auth";
 import { balanceColor, balanceText } from "@/features/dealers/balance";
 import { useCancelReturn, useReturn, type ReturnItem } from "./api";
+import { DealerCreditNotes } from "./DealerCreditNotes";
 import { confirmCancelReturn, isSettled, openPrint } from "./PurchaseReturnListPage";
 
 const money = (v: string | number) => Number(v).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -74,7 +75,7 @@ export function PurchaseReturnViewPage() {
           <Descriptions.Item label="Amount debited">₹{money(r.settle_amount)}{r.settle_amount !== r.default_amount ? ` (default ₹${money(r.default_amount)})` : ""}</Descriptions.Item>
           {r.amount_reason && <Descriptions.Item label="Amount reason">{r.amount_reason}</Descriptions.Item>}
           <Descriptions.Item label="Reduced its purchases">₹{money(r.applied_value)} · {wt(r.applied_metal)} g</Descriptions.Item>
-          <Descriptions.Item label="Owed by the dealer">₹{money(r.due_value)} · {wt(r.due_metal)} g</Descriptions.Item>
+          <Descriptions.Item label="Owed by the dealer">₹{money(r.due_value)} · {wt(r.due_metal)} g{r.goods_due_value !== r.due_value && ` (₹${money(r.goods_due_value)} for the goods, the rest is GST of the credit note)`}</Descriptions.Item>
           <Descriptions.Item label="Settled by Receive">₹{money(r.dealer_settled_value)} · {wt(r.dealer_settled_metal)} g</Descriptions.Item>
           <Descriptions.Item label="Balance before"><span style={{ color: balanceColor(r.balance_before_value) }}>{balanceText(r.balance_before_value, "value")}</span> · <span style={{ color: balanceColor(r.balance_before_metal) }}>{balanceText(r.balance_before_metal, "metal")}</span></Descriptions.Item>
           <Descriptions.Item label="Balance after"><b style={{ color: balanceColor(r.balance_after_value) }}>{balanceText(r.balance_after_value, "value")}</b> · <b style={{ color: balanceColor(r.balance_after_metal) }}>{balanceText(r.balance_after_metal, "metal")}</b></Descriptions.Item>
@@ -100,6 +101,8 @@ export function PurchaseReturnViewPage() {
           ]} />
         {r.warnings.map((w, i) => <Alert key={i} type="warning" showIcon style={{ marginTop: 6 }} message={w} />)}
       </Card>
+
+      <DealerCreditNotes returnId={r.id} active={active} />
 
       <Card size="small" title="Ledger application" style={{ marginBottom: 12 }}>
         {r.applications.length === 0 ? <Typography.Text type="secondary">No current entries (cancelled).</Typography.Text> : (

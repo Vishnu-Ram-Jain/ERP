@@ -455,10 +455,9 @@ async def test_halfway_weights_round_half_up_and_are_identical_everywhere(client
     posted = await _post(client, h, p["id"])
     assert (posted["pure_wt"], posted["settle_pure_wt"]) == ("8.326", "8.326")
     # Persisted exactly as displayed ...
-    rows = await _stored("SELECT GROUP_CONCAT(pure_wt), GROUP_CONCAT(tot_wst) FROM purchase_items "
-                         "WHERE purchase_id=:i", i=p["id"])
-    assert [D(x) for x in rows[0].split(",")] == [D("4.163"), D("4.163")]
-    assert [D(x) for x in rows[1].split(",")] == [D("0.113"), D("0.113")]
+    async with engine.connect() as conn:
+        rows = (await conn.execute(text("SELECT pure_wt, tot_wst FROM purchase_items WHERE purchase_id=:i"), {"i": p["id"]})).all()
+    assert [(D(str(a)), D(str(b))) for a, b in rows] == [(D("4.163"), D("0.113"))] * 2
     hdr = await _stored("SELECT pure_wt, settle_pure_wt FROM purchases WHERE id=:i", i=p["id"])
     assert (D(str(hdr[0])), D(str(hdr[1]))) == (D("8.326"), D("8.326"))
     # ... and posted to the dealer ledger with the same figure.

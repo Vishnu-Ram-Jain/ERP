@@ -14,6 +14,7 @@ from app.auth.deps import get_current_user, require_permission
 from app.core.database import get_session
 from app.core.exceptions import NotFoundError, PermissionDeniedError
 from app.core.uploads import discard, file_response, store_image
+from app.modules.gst import service as gst
 from app.modules.print_settings import catalog, service
 from app.rbac.models import User
 
@@ -62,6 +63,8 @@ class PrintSettingsOut(BaseModel):
     artwork: ArtworkInfo = ArtworkInfo()
     # The shop's letterhead Terms (owner 2026-12-24), offered when the Terms are empty; saved only by a save.
     standard_terms: str = ""
+    # The GSTIN comes from Settings → GST and cannot be changed here (GST Phase 1A).
+    gstin_from_registration: bool = False
 
 
 class PrintSettingsIn(BaseModel):
@@ -80,7 +83,8 @@ async def _out(session: AsyncSession, document_type: str) -> PrintSettingsOut:
                             catalogue=[ColumnInfo(**c) for c in spec.catalogue()],
                             artwork=ArtworkInfo(heading=bool(keys.heading), watermark=bool(keys.watermark))
                             if keys else ArtworkInfo(),
-                            standard_terms=catalog.STANDARD_TERMS if invoice else "")
+                            standard_terms=catalog.STANDARD_TERMS if invoice else "",
+                            gstin_from_registration=document_type in service.LOGO_TYPES and await gst.entered(session))
 
 
 @router.get("/{document_type}", response_model=PrintSettingsOut)

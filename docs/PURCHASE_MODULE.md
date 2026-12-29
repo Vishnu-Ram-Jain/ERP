@@ -80,17 +80,17 @@ then post." (`lifecycle.validate_for_posting`). The form shows a historical draf
    sort, page, page size and columns (ERP-DEV-013).
 
 **Receipt No (ERP-DEV-006, owner 2026-12-09).** Issued at posting: `Y` + financial year + dealer code + counter, e.g.
-`Y2627AMA0001` (`purchases/receipts.py`, `service._next_receipt_no`):
+`Y2627AMA0001` (`instance/numbers.py`; another branch or instance: [INSTANCES_AND_BRANCHES](INSTANCES_AND_BRANCHES.md) §2):
 
 | Part | Rule | Example |
 |---|---|---|
 | `Y` | Fixed prefix | `Y` |
 | Financial year | April–March of the **Transaction Date**: 2026-04-01 … 2027-03-31 → `2627`; 2026-03-31 → `2526` | `2627` |
 | Dealer code | First three **letters** A–Z of the dealer's Short Code, upper case (digits, spaces and symbols skipped), padded with `X`; `XXX` without letters | `Amar` → `AMA`, `x-y 1` → `XYX`, `Ra` → `RAX`, `123` → `XXX` |
-| Counter | One **shop-wide** running counter per financial year (not per dealer): highest issued + 1; 4 digits, widening to 5 after 9999 (never truncated) | `0001` |
+| Counter | One running counter per branch and financial year (not per dealer), kept in `number_series`; 4 digits, widening to 5 after 9999 (never truncated) | `0001` |
 
 Cancelled purchases keep their numbers, which are never reused. The number never changes after posting (a later dealer
-change on amendment does not renumber). Concurrent posts are serialised by the branch-row lock, and the unique index on
+change on amendment does not renumber). Concurrent posts are serialised by the branch row and the series row, and the unique index on
 `receipt_no` is the last guard. Numbers issued in the earlier format (`M2627RMO0001`) were renumbered by migration
 `f6d2b8e4a7c1` (see [DATABASE_AND_MIGRATIONS.md](DATABASE_AND_MIGRATIONS.md)); the earlier number is kept in
 `original_receipt_no`, shown on the form as "Earlier Receipt No" and in the list ("was …", plus an optional column), and is
@@ -152,6 +152,14 @@ and Remove Payment. Below it: Net Payable, Total Paid, Remaining (or **Overpaid*
   (`add_payment`, e.g. "Bank Transfer 700.00 (ref NEFT 9921)"), removed (`remove_payment`), reference changes, and the
   derived Payment Mode.
 - **Cancellation** keeps the payment rows. **No dealer ledger effect**: Cash and Carry still posts no entry.
+- **Silver given, while silver settlement counts as two sales** (GST, owner 2026-12-26): a **Silver given to the dealer** section
+  above the payments. `Net Payable = max(0, invoice total − Metal Invoice total)`, invoice total = Gross Value + Tax + TCS −
+  Round Off − TDS for every Txn Adjust Type (`pricing.invoice_total`, `silver.set_net_payable`; mirror `invoiceTotal`,
+  `netAfterSilver`). So without silver the **whole** invoice is paid in money. `silver: [{gross_wt, purity_pct}]` is sent to
+  post and amend (amend: omitted = keep, `[]` = take off); `POST /purchases/silver-preview` shows the Metal Invoice first.
+  `silver_hsn` (7106 or 7112) is its code; omitted = the saved code, else 7106.
+  A draft does not store it. Its value is grams × the ERP's 99.9 rate of the purchase date, kept by later corrections.
+  The dealer and Business Model cannot change while silver is on the purchase. Rules: [GST_MODULE.md §6.2](GST_MODULE.md).
 
 ## 4. Received Metal Details (lines)
 
@@ -163,7 +171,7 @@ Each line has a **Transaction Type**:
 | **Piece** | Pcs\*, Piece Rate (PR Units fixed "Piece") | every weight, purity, wastage, touch, MC, Misc and Rate/Grm input |
 | **Legacy** (`NULL`, only on lines saved before Transaction Type existed) | the original combined inputs, including PR Units Piece/gm | — (choose Piece or gm to convert the line) |
 
-Always available: HSN (filtered by the header Product Type), Category\*, Subcategory\* (must belong to the Category),
+Always available: Category\*, Subcategory\* (must belong to the Category),
 Section\*, Pcs\*, Remark. Wastage/Wst Type are disabled when Calc Type = "Touch in %". Touch% is disabled when Calc Type = "Wastage".
 After a piece is tagged from a line, its Category, Subcategory and Transaction Type are locked (Purity can be corrected, §9.1), Pcs cannot go below
 the tagged quantity, and Gross Wt cannot go below the tagged gross weight. **There is no Stone Cost input**: the column holds
@@ -273,7 +281,21 @@ Off and TDS are allowed.
   holding an invalid row shows it marked "(not a Purchase tax)" or "(does not match)" so it can be replaced.
 - **Seeded Purchase rows**: `IGST - 3 (Purchase)`, `CGST - 1.5 (Purchase)`, `SGST - 1.5 (Purchase)` (`backend/app/seed.py`).
   The tax master is read, never changed, by the purchase module.
+- **Dates** (GST Phase 1A): a chosen row must be switched on and apply on the **Supplier Invoice Date** (optional; the
+  Transaction Date when empty). The supplier's date cannot be in the future.
+- **The purchase's own GST** (`gst_snapshot.py`): posting saves the rates, the parts, the source and the supplier's GSTIN,
+  State and type. Amending without touching the tax uses these, even when the row is later switched off or its rate changes.
+  "Take the dealer's present GSTIN…" (`refresh_supplier`) or another dealer updates the supplier details. The first
+  figures stay in the Change History.
+- **Posted before Phase 1A**: "GST split not available". Its amendment clears the tax and must choose it again
+  (`tax_selected`); a historical purchase confirms the shown tax instead. Nothing is filled in or inferred.
+- **Incomplete dealer**: "Credit pending" is shown and the purchase is saved.
+- **HSN**: shown, not chosen: the code of the category (`lifecycle.follow_category_codes`; owner 2026-12-27). A posted line keeps its code until its category changes.
 - Tax is calculated **once**, at purchase level. Tax is never converted to weight. Under *Charges As Wt* it stays money.
+- **Reverse charge** (GST Phase 1B, off by default in Settings → GST): the purchase is ticked by the user, its tax is not owed to
+  the dealer, and posting it issues a **Self-Invoice**.
+- **Silver settled as two sales** (GST Phase 1B): the types that settle grams use Tax Basis *Whole Purchase*, because the dealer's
+  invoice covers the whole supply ([GST_MODULE.md §6.2](GST_MODULE.md)).
 - *Bill Value* may not carry any tax. *Bill Value With Tax* requires a complete selection. The other types may carry tax
   (it becomes money to settle).
 
@@ -377,7 +399,7 @@ until those returns are (`purchase_returns.service.guard_purchase_amendment` / `
 **Posting** (`posted_state_problems` + `settlement_problems` + tax rules), also re-checked on every amendment (R6):
 - Dealer, Product Type, Purchase Invoice No, Transaction Date and Credit Date are required, plus at least one line.
 - Per line: Pcs > 0; Piece → Piece Rate > 0; gm/legacy → Gross Wt > 0 and Purity > 0; Net ≤ Gross; Purity ≤ 100;
-  supported Calc Type / Wst Type / MC Units / PR Units; HSN must belong to the Product Type; Category, Subcategory (belonging
+  supported Calc Type / Wst Type / MC Units / PR Units; the Category must have an HSN code; Category, Subcategory (belonging
   to the Category) and Section required, except a missing locked field of a tagged line (§4).
 - Rate/Grm (§4.2): every gm line > 0 and one Rate/Grm for all gm lines.
 - Txn Adjust Type rules (§7), tax completeness (§6), Round Off and TDS (§8). The monetary settlement may not be negative.
@@ -436,11 +458,17 @@ Code: `lifecycle._purity_change`, `validate_purity_corrections`, `_correct_purit
 ## 10. Dealer ledger effect (summary)
 
 When a purchase under the settlement rules is posted with Business Model **Credit**, one ledger entry is appended:
-`value = Net Payable`, `metal = Settlement Pure Wt`. Cash and Carry appends nothing. Amendments append a reversal and a
+`value = Net Payable`, `metal = Settlement Pure Wt`. Cash and Carry appends nothing (exception: silver given under two sales). Amendments append a reversal and a
 replacement only when the outstanding figures or the dealer change. Cancellation appends reversals. Historical purchases never
 post entries. Full details and examples: [DEALER_LEDGER_AND_ACCOUNTING.md](DEALER_LEDGER_AND_ACCOUNTING.md).
 A Purchase Return debits the dealer against the purchase its goods came from, never more than the purchase still has
 open ([PURCHASE_RETURN_MODULE.md](PURCHASE_RETURN_MODULE.md)).
+
+### 10.1 A price changed after the purchase (GST Phase 2)
+
+Amend the purchase to the new price, then add the dealer's credit or debit note on the purchase page ("Dealer's note for the changed
+price"). The amendment changes balance and cost; the note is only its GST document and is refused when it is for more GST than the
+amendments changed. While a note is linked the purchase is not cancelled and keeps its dealer. [GST_MODULE.md §7.3](GST_MODULE.md).
 
 ## 11. Tests
 
@@ -450,6 +478,7 @@ open ([PURCHASE_RETURN_MODULE.md](PURCHASE_RETURN_MODULE.md)).
 | Purchase-purpose tax rows, CGST = SGST, TDS limits | `test_purchase_tax_master_and_tds.py` (10) | `purchaseRules.test.ts` |
 | Dealer ledger | `test_dealer_ledger.py` (14) | `purchaseRules.test.ts` (Cr/Dr display) |
 | Cash and Carry (credit period, payments required), Credit saves a blank Payment Mode, withdrawn adjust types | `test_purchase_header_rules.py` | `purchaseRules.test.ts` |
+| Cash and Carry silver under two sales (Net Payable, excess, stock, amendments, cancellation, same-time saves, rollback, setting off) | `test_gst_cash_carry_silver.py` (23) | `purchaseRules.test.ts` |
 | Rate/Grm required and shared by every gm line; Metal Rate in the list | `test_purchase_rate_per_gram.py` (7) | `purchaseRules.test.ts` |
 | Receipt No format, shared counter, FY boundaries, old numbers searchable; renumbering migration | `test_receipt_numbers.py` (10), `test_receipt_migration.py` (1) | — |
 | Purchase List filters (AND, dates, wildcards), totals over all filtered rows, page sizes, reading every page | `test_list_filters_and_paging.py` | `listState.test.ts`, `xlsxExport.test.ts` |

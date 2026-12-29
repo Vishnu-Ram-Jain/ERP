@@ -41,8 +41,10 @@ from app.common.locking import lock_row
 from app.common.money import money
 from app.common.references import raise_field_errors
 from app.core.exceptions import ConflictError, NotFoundError, ValidationError
+from app.modules.branches import service as branches
 from app.modules.customers import ledger as cledger
 from app.modules.customers.models import Customer
+from app.modules.print_settings import service as print_settings
 from app.modules.sales import pricing, service
 from app.modules.sales.models import (
     ACTIVE,
@@ -56,7 +58,9 @@ from app.modules.sales.models import (
     SaleItem,
     SalePayment,
 )
-from app.modules.sales.schemas import CollectIn, DeliverIn, SoldItemRow, SoldItemSummary
+from app.modules.sales.schemas import (
+    CollectIn, CollectionReceipt, DeliverIn, InvoiceSeller, OpenBill, PaymentIn, SoldItemRow, SoldItemSummary,
+)
 from app.rbac.models import User
 
 _ZERO = Decimal("0")
@@ -122,7 +126,8 @@ async def deliver(session: AsyncSession, body: DeliverIn, actor: User, *, idempo
     ids = list(dict.fromkeys(body.sale_item_ids))
     if await _replay(session, key, req_hash, actor.id, EV_DELIVERY) is not None:
         return await _bills_of_key(session, key)
-    rows = (await session.execute(select(SaleItem.id, SaleItem.sale_id).where(SaleItem.id.in_(ids)))).all()
+    rows = (await session.execute(select(SaleItem.id, SaleItem.sale_id).join(Sale, Sale.id == SaleItem.sale_id).where(
+        SaleItem.id.in_(ids), Sale.branch_id == await branches.current_id(session)))).all()
     by_line = {r.id: r.sale_id for r in rows}
     missing = [i for i in ids if i not in by_line]
     if missing:
@@ -183,6 +188,7 @@ async def collect(session: AsyncSession, sale_id: int, body: CollectIn, actor: U
     done = await _replay(session, key, req_hash, actor.id, EV_COLLECTION)     # re-checked under the locks
     if done is not None:
         await session.rollback()
+        await session.refresh(actor)                 # expired by the rollback; the answer needs their rights
         return done, True
     sale = await service.load(session, sale_id)                               # re-read under the locks
     if sale.status == CANCELLED:
@@ -190,6 +196,10 @@ async def collect(session: AsyncSession, sale_id: int, body: CollectIn, actor: U
     if sale.party_type != CUSTOMER:
         raise ConflictError(f"Bill {sale.bill_no} is a dealer bill: settle it through Dealer Transactions "
                             "(Receive).")
+    billed_at = await branches.elsewhere(session, sale.branch_id)              # the name of the bill's branch, when it is another
+    if billed_at and body.deliver_product_ids:
+        raise ConflictError(f"The goods of bill {sale.bill_no} are given to the customer at {billed_at}. Only money can be collected "
+                            "here. Nothing was saved.")
     due = money(sale.amount_due)
     if due <= 0:
         raise ConflictError(f"Bill {sale.bill_no} has nothing outstanding.")
@@ -254,9 +264,37 @@ async def collect(session: AsyncSession, sale_id: int, body: CollectIn, actor: U
                      "delivered": delivered, "ledger_entries": [entry.id]}
     await record_audit(session, actor_user_id=actor.id, action="collect", entity_type=service.ENTITY,
                        entity_id=sale.id, before=before,
-                       after={"bill_no": sale.bill_no, **{k: v for k, v in event.details.items() if k != "previous"}})
+                       after={"bill_no": sale.bill_no, **({"bill_branch": billed_at} if billed_at else {}),
+                              **{k: v for k, v in event.details.items() if k != "previous"}})
     await session.commit()
     return sale.id, False
+
+
+async def open_bills(session: AsyncSession, customer_id: int) -> list[OpenBill]:
+    """The customer's bills with an amount outstanding, of every branch, oldest first: any branch may collect them."""
+    names, own = await branches.names(session), await branches.own(session)
+    rows = (await session.execute(select(Sale.id, Sale.bill_no, Sale.bill_date, Sale.branch_id, Sale.amount_due).where(
+        Sale.customer_id == customer_id, Sale.party_type == CUSTOMER, Sale.status == ACTIVE, Sale.is_deleted.is_(False),
+        Sale.amount_due > 0).order_by(Sale.bill_date, Sale.id))).all()
+    return [OpenBill(sale_id=r.id, bill_no=r.bill_no, bill_date=r.bill_date, branch_name=names.get(r.branch_id, ""),
+                     amount_due=money(r.amount_due), can_open=r.branch_id in own) for r in rows]
+
+
+async def receipt(session: AsyncSession, sale_id: int, *, event_no: int | None = None, key: str | None = None) -> CollectionReceipt:
+    """One collection as it was recorded, for a person of the bill's branch or of the branch that took the money."""
+    found = (await session.execute(select(SaleEvent, Sale).join(Sale, SaleEvent.sale_id == Sale.id).where(
+        Sale.id == sale_id, SaleEvent.kind == EV_COLLECTION,
+        SaleEvent.event_no == event_no if key is None else SaleEvent.idempotency_key == key))).unique().one_or_none()
+    if found is None or not {found[0].branch_id, found[1].branch_id} & set(await branches.own(session)):
+        raise NotFoundError("No payment was collected with that entry.")
+    ev, sale = found
+    d, g = ev.details, (await print_settings.current(session, branch_id=ev.branch_id))[0].general
+    return CollectionReceipt(
+        sale_id=sale.id, event_no=ev.event_no, receipt_no=f"{sale.bill_no}/R{ev.event_no}", date=ev.event_date,
+        seller=InvoiceSeller(name=g.company_name, address=g.address, gstin=g.gstin), bill_no=sale.bill_no, bill_date=sale.bill_date,
+        bill_branch=(await branches.names(session)).get(sale.branch_id, ""), elsewhere=ev.branch_id != sale.branch_id,
+        customer_name=sale.party_name, customer_mobile=sale.party_mobile, payments=[PaymentIn(**p) for p in d["payments"]],
+        received=d["collected"], due_before=d["previous"]["amount_due"], due_after=d["amount_due"], cancelled=sale.status == CANCELLED)
 
 
 # ------------------------------------------------------------------ Sold Items
@@ -309,7 +347,7 @@ async def sold_items(session: AsyncSession, params: ListParams, panel: SoldItemF
     current bill."""
     cost = service.can_view_cost(user)
     stmt = (select(SaleItem).join(Sale, SaleItem.sale_id == Sale.id).options(selectinload(SaleItem.sale))
-            .where(*ACTIVE_SOLD, *panel.clauses()))
+            .where(*ACTIVE_SOLD, await branches.shown(session, Sale.branch_id), *panel.clauses()))
     stmt = apply_list_query(
         stmt, {"bill_date": Sale.bill_date, "bill_no": Sale.bill_no, "party_name": Sale.party_name,
                "party_type": Sale.party_type, "tag_number": SaleItem.tag_number,
@@ -321,7 +359,7 @@ async def sold_items(session: AsyncSession, params: ListParams, panel: SoldItemF
         # Cost and markup sort only for holders of sale:view_cost (owner 2026-12-20).
         sorts={"employee_name": Sale.employee_name, "party_mobile": Sale.party_mobile,
                "delivered_by_name": user_name_of(SaleItem.delivered_by),
-               **({} if cost else {"purchase_value": None, "markup": None, "markup_pct": None})})
+               **({} if cost else {"purchase_value": None, "gst_cost": None, "markup": None, "markup_pct": None})})
     result = await paginate(session, stmt, params.page, params.page_size)
     pairs = [(i, i.sale) for i in result.items]
     names = await service.user_names(session, {i.delivered_by for i, _ in pairs})
@@ -332,7 +370,7 @@ async def sold_items(session: AsyncSession, params: ListParams, panel: SoldItemF
         subcategory_name=i.subcategory_name, purity=i.purity, pcs=i.pcs, net_wt=i.net_wt, sale_value=i.sale_value,
         discount_amount=i.discount_amount, discount_type=i.discount_type, line_value=i.line_value,
         employee_name=s.employee_name or "", exchanged=bool(i.exchanged),
-        purchase_value=i.purchase_value if cost else None, markup=i.markup if cost else None,
+        purchase_value=i.purchase_value if cost else None, gst_cost=i.gst_cost if cost else None, markup=i.markup if cost else None,
         payment_status=s.payment_status, delivered=i.delivered, delivered_at=i.delivered_at,
         delivered_by_name=names.get(i.delivered_by, "")) for i, s in pairs]
     matching = stmt.with_only_columns(SaleItem.id).order_by(None)
@@ -341,12 +379,13 @@ async def sold_items(session: AsyncSession, params: ListParams, panel: SoldItemF
         func.coalesce(func.sum(SaleItem.line_value), 0),
         func.coalesce(func.sum(case((SaleItem.delivered.is_(True), 1), else_=0)), 0),
         func.count(SaleItem.purchase_value), func.coalesce(func.sum(SaleItem.purchase_value), 0),
-        func.coalesce(func.sum(SaleItem.markup), 0))
+        func.coalesce(func.sum(SaleItem.markup), 0), func.coalesce(func.sum(SaleItem.gst_cost), 0))
         .where(SaleItem.id.in_(matching)))).one()
     n = int(agg[0])
     known = cost and int(agg[5]) == n
     summary = SoldItemSummary(
         count=n, net_wt=Decimal(agg[1] or 0).quantize(Decimal("0.001")), sale_value=money(agg[2]),
         line_value=money(agg[3]), delivered=int(agg[4]), pending_delivery=n - int(agg[4]),
-        purchase_value=money(agg[6]) if known else None, markup=money(agg[7]) if known else None)
+        purchase_value=money(agg[6]) if known else None, markup=money(agg[7]) if known else None,
+        gst_cost=money(agg[8]) if known else None)
     return rows, result.total, summary, cost

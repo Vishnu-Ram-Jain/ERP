@@ -24,6 +24,7 @@ from app.audit.models import AuditLog
 from app.audit.service import record_audit
 from app.common.locking import lock_row
 from app.core.exceptions import ConflictError, PermissionDeniedError
+from app.modules.branches import service as branches
 from app.modules.inventory import numbering
 from app.modules.inventory import service as inventory
 from app.modules.inventory.models import Product, TagNumberCounter
@@ -83,7 +84,7 @@ async def create(session: AsyncSession, body: ProductCreate, user: User, *, idem
         tag = (await session.execute(select(Product.tag_number).where(Product.id == prior))).scalar_one()
         await session.commit()             # nothing was written; ends the transaction and frees the counter lock
         return tag, True
-    product = await inventory.add_non_tag_product(session, body, user.id, await service.branch_id(session))
+    product = await inventory.add_non_tag_product(session, body, user.id, await branches.current_id(session))
     await record_audit(session, actor_user_id=user.id, action=ACTION, entity_type="product", entity_id=product.id,
                        after={"idempotency_key": key, "request_hash": req_hash, "tag": product.tag_number})
     tag = product.tag_number

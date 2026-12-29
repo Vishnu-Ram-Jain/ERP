@@ -215,12 +215,14 @@ def line_discount(sale_value: Decimal, kind: str, value: Decimal) -> Decimal:
     return amount
 
 
-def markup(line_value: Decimal, purchase_value: Decimal | None) -> tuple[Decimal | None, Decimal | None]:
-    """(markup, markup %) after the line discount; None when the cost is unknown or 0."""
+def markup(line_value: Decimal, purchase_value: Decimal | None, gst_cost: Decimal = _ZERO) -> tuple[Decimal | None, Decimal | None]:
+    """(markup, markup %) after the line discount, on the Purchase Value + GST in cost; None when the cost is unknown or 0
+    (GST alone never makes a cost)."""
     if purchase_value is None or Decimal(purchase_value) <= 0:
         return None, None
-    m = money(line_value - Decimal(purchase_value))
-    pct = (m * _HUNDRED / Decimal(purchase_value)).quantize(_PCT_Q, rounding=ROUND_HALF_UP)
+    cost = Decimal(purchase_value) + Decimal(gst_cost or 0)
+    m = money(line_value - cost)
+    pct = (m * _HUNDRED / cost).quantize(_PCT_Q, rounding=ROUND_HALF_UP)
     return m, pct
 
 

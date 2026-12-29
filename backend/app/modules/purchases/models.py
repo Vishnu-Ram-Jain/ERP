@@ -10,11 +10,13 @@ the purchase across inventory, transactions, returns and reports.
 import datetime as dt
 from decimal import Decimal
 
-from sqlalchemy import CheckConstraint, Date, ForeignKey, Index, Integer, Numeric, String, Text, func, text
+from sqlalchemy import (
+    Boolean, CheckConstraint, Date, ForeignKey, Index, Integer, Numeric, String, Text, false, func, text,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.common.types import UTCDateTime
-from app.common.models import AuditMixin, PKMixin, SoftDeleteMixin, TimestampMixin
+from app.common.models import AuditMixin, OfBranchMixin, PKMixin, SoftDeleteMixin, TimestampMixin
 from app.core.database import Base
 from app.modules.dealers.models import Dealer
 from app.modules.hsn_codes.models import HsnCode
@@ -27,6 +29,7 @@ from app.modules.taxes.models import Tax
 _WT = Numeric(12, 3)
 _MONEY = Numeric(14, 2)
 _PCT = Numeric(8, 3)
+_TAX_RATE = Numeric(6, 3)
 
 STATUS_DRAFT = "draft"
 STATUS_POSTED = "posted"
@@ -36,6 +39,10 @@ STATUS_CANCELLED = "cancelled"
 
 class Purchase(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, Base):
     __tablename__ = "purchases"
+    __table_args__ = (
+        Index("ix_purchases_branch_id_transaction_date", "branch_id", "transaction_date"),
+        CheckConstraint("tax_source IN ('', 'saved', 'amended', 'imported', 'derived')", name="tax_source_valid"),
+    )
 
     branch_id: Mapped[int] = mapped_column(ForeignKey("branches.id"), nullable=False)
     # Generated when the purchase is POSTED (drafts have none); immutable after.
@@ -129,6 +136,25 @@ class Purchase(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, Base):
     charges_wt: Mapped[Decimal] = mapped_column(_WT, default=Decimal("0"), server_default="0")
     settle_pure_wt: Mapped[Decimal] = mapped_column(_WT, default=Decimal("0"), server_default="0")
     total_cost_value: Mapped[Decimal] = mapped_column(_MONEY, default=Decimal("0"), server_default="0")
+
+    # ---- GST snapshot (GST Phase 1A): frozen at posting, never re-read from a master ----
+    supplier_invoice_date: Mapped[dt.date | None] = mapped_column(Date, nullable=True)
+    # GST Phase 1B. "Silver settlement as two sales" as it was at posting (empty = before the GST register): the GST
+    # basis is then the whole purchase. Reverse charge: the shop itself pays the GST.
+    metal_two_supply: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    reverse_charge: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
+    supplier_gstin: Mapped[str] = mapped_column(String(15), default="", server_default="", nullable=False)
+    supplier_state_code: Mapped[str] = mapped_column(String(2), default="", server_default="", nullable=False)
+    supplier_reg_type: Mapped[str] = mapped_column(String(20), default="", server_default="", nullable=False)
+    # NULL = not available (a purchase saved before the snapshot, or an import that did not give it).
+    cgst_rate: Mapped[Decimal | None] = mapped_column(_TAX_RATE, nullable=True)
+    sgst_rate: Mapped[Decimal | None] = mapped_column(_TAX_RATE, nullable=True)
+    igst_rate: Mapped[Decimal | None] = mapped_column(_TAX_RATE, nullable=True)
+    cgst: Mapped[Decimal | None] = mapped_column(_MONEY, nullable=True)
+    sgst: Mapped[Decimal | None] = mapped_column(_MONEY, nullable=True)
+    igst: Mapped[Decimal | None] = mapped_column(_MONEY, nullable=True)
+    # Where the figures above come from (``gst_snapshot``); "" = no split available.
+    tax_source: Mapped[str] = mapped_column(String(12), default="", server_default="", nullable=False)
 
     # Relationships
     dealer: Mapped[Dealer | None] = relationship(foreign_keys=[dealer_id], lazy="joined")
@@ -258,7 +284,7 @@ class PurchaseItem(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, Base):
     tax: Mapped[Tax | None] = relationship(foreign_keys=[tax_id], lazy="joined")
 
 
-class PurchasePayment(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, Base):
+class PurchasePayment(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, OfBranchMixin, Base):
     """One payment of a Cash and Carry purchase (split payments, 2026-12-08).
 
     A purchase has at most one active row per mode (partial unique index); the rows

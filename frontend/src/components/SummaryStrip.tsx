@@ -3,6 +3,8 @@ import { BRAND } from "@/theme";
 
 export interface SummaryItem {
   label: string;
+  /** After the label, for example a tooltip. */
+  extra?: ReactNode;
   value: ReactNode;
   tone?: "default" | "gold" | "emerald";
 }
@@ -53,7 +55,7 @@ export function SummaryStrip({ title, items }: { title?: string; items: SummaryI
             }}
           >
             <div style={{ fontSize: 11, letterSpacing: 0.3, textTransform: "uppercase", color: "#7C8A83" }}>
-              {it.label}
+              {it.label} {it.extra}
             </div>
             <div
               style={{

@@ -1,0 +1,14 @@
+# Nothing goes into the image unless it is named here: no .env, database, upload or backup can slip in.
+**
+!backend/requirements.txt
+!backend/alembic.ini
+!backend/alembic
+!backend/app
+!frontend
+frontend/node_modules
+frontend/dist
+frontend/.test-build
+frontend/tests
+**/__pycache__
+**/.env*
+**/*.db

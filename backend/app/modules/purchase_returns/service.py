@@ -51,7 +51,9 @@ from app.common.locking import lock_row
 from app.common.money import money
 from app.common.references import raise_field_errors
 from app.core.exceptions import ConflictError, NotFoundError, ValidationError
+from app.modules.branches import service as branches
 from app.modules.branches.models import Branch
+from app.modules.transfers import balances
 from app.modules.dealer_transactions import guards as dt_guards
 from app.modules.dealer_transactions import service as dt_service
 from app.modules.dealer_transactions.guards import active_join
@@ -60,11 +62,14 @@ from app.modules.dealer_transactions.models import PURCHASE_RETURN as DT_RETURN
 from app.modules.dealer_transactions.models import DealerTransaction, DealerTransactionAllocation
 from app.modules.dealers import ledger
 from app.modules.dealers.models import Dealer
+from app.modules.gst import imports as gst_imports
+from app.modules.instance import numbers
 from app.modules.inventory import costing
 from app.modules.inventory.models import Product
 from app.modules.inventory.service import STATUS_IN_STOCK, STATUS_RETURNED
 from app.modules.orders import reservations
-from app.modules.purchase_returns import lots, queries
+from app.modules.print_settings import service as print_settings
+from app.modules.purchase_returns import credit_notes, lots, queries
 from app.modules.purchase_returns.models import (
     ACTIVE,
     CANCELLED,
@@ -106,7 +111,6 @@ from app.modules.purchase_returns.settlement import (
     share,
     w3,
 )
-from app.modules.purchases import receipts
 from app.modules.purchases.models import STATUS_POSTED, Purchase, PurchaseItem
 from app.rbac.models import User
 
@@ -116,7 +120,6 @@ OP_POST = "pr_post"
 OP_AMEND = "pr_amend"
 OP_AMEND_REVERSAL = "pr_amend_rev"
 OP_CANCEL_REVERSAL = "pr_cancel_rev"
-PREFIX = "PR"   # PR + FY + dealer code + one shop-wide counter per FY, e.g. PR2627AMA0001
 SOLD = "sold"
 
 _ZERO = Decimal("0")
@@ -125,15 +128,6 @@ R = PurchaseReturn
 I = PurchaseReturnItem  # noqa: E741
 P = PurchaseReturnApplication
 A = DealerTransactionAllocation
-
-
-# ------------------------------------------------------------------ numbering
-async def _next_return_no(session: AsyncSession, day: dt.date, short_code: str | None) -> str:
-    """The caller holds the branch lock (numbering); ``return_no`` is unique as well."""
-    prefix = f"{PREFIX}{receipts.fy_code(day)}"
-    rows = (await session.execute(select(R.return_no).where(R.return_no.like(f"{prefix}%")))).scalars().all()
-    counters = [c for c in (receipts.counter_of(no, prefix) for no in rows) if c is not None]
-    return f"{prefix}{receipts.dealer_code(short_code)}{max(counters, default=0) + 1:0{receipts.COUNTER_MIN_DIGITS}d}"
 
 
 # ------------------------------------------------------------------ loading helpers
@@ -168,12 +162,12 @@ async def _dealer(session: AsyncSession, dealer_id: int) -> Dealer | None:
                                   .execution_options(populate_existing=True))).unique().scalar_one_or_none()
 
 
-def _dealer_document(d: Dealer) -> dict:
-    """Frozen dealer details for the note (D8)."""
+def _dealer_document(d: Dealer, shop: dict | None = None) -> dict:
+    """Frozen dealer details for the note (D8), with the address of a branch that has its own."""
     address = ", ".join(x for x in (d.landmark, d.taluk, d.district, d.state, d.pincode, d.country) if x)
     return {"dealer_name": d.name, "short_code": d.short_code or "", "unique_id": d.unique_id or "",
             "contact_number": f"{d.country_code or ''} {d.contact_number or ''}".strip(), "email": d.email or "",
-            "gstin": d.gstin_number or "", "address": address}
+            "gstin": d.gstin_number or "", "address": address, **({"shop": shop} if shop else {})}
 
 
 async def _purchase_ids_of(session: AsyncSession, items) -> set[int]:
@@ -268,15 +262,18 @@ async def plan_block(session: AsyncSession, block, *, dealer: Dealer, errors: di
     line_ids = [i.purchase_item_id for i in block.items] + [p.purchase_item_id for p in products.values()]
     lines = await _lines(session, line_ids)
     purchases = await _purchases(session, [ln.purchase_id for ln in lines.values()])
-    use = await lots.line_use(session, [lines[i.purchase_item_id] for i in block.items
-                                        if i.purchase_item_id in lines], exclude_return_id=ret_id)
+    untagged = [lines[i.purchase_item_id] for i in block.items if i.purchase_item_id in lines]
+    use = await lots.line_use(session, untagged, exclude_return_id=ret_id)
+    here = await branches.current_id(session) if ret is None else ret.branch_id
+    use_here = await lots.line_use(session, untagged, branch_id=here, exclude_return_id=ret_id)
+    held = await balances.holding(session, {ln.purchase_id for ln in untagged}, [here])
     plans: list[ItemPlan] = []
     seen_lines: set[int] = set()
     for n, req in enumerate(block.items):
         name = f"{prefix}.items.{n}"
         if req.product_id:
             p = products.get(req.product_id)
-            if p is None or p.is_deleted:
+            if await branches.known(session, p) is None or p.is_deleted:
                 errors[name] = "This piece was not found (it may have been voided)."
                 continue
             tag = p.tag_number
@@ -288,6 +285,9 @@ async def plan_block(session: AsyncSession, block, *, dealer: Dealer, errors: di
             if not ok_state:
                 state = {SOLD: "sold", STATUS_RETURNED: "already returned to its dealer"}.get(p.status, p.status)
                 errors[name] = f"Tag {tag} is {state}; only pieces in stock can be returned."
+                continue
+            if at := await branches.elsewhere(session, p.branch_id):
+                errors[name] = f"Tag {tag} is at {at}; it is returned from there."
                 continue
             if p.old_silver_line_id is not None:
                 errors[name] = (f"Tag {tag} was retagged from exchange old silver (Old Silver Receipt "
@@ -327,16 +327,21 @@ async def plan_block(session: AsyncSession, block, *, dealer: Dealer, errors: di
                 w3(p.net_wt), lots.piece_snapshot(purchase, line, p), product=p))
         else:
             line = lines.get(req.purchase_item_id)
-            if line is None or line.is_deleted:
+            purchase = purchases.get(line.purchase_id) if line is not None else None
+            if purchase is not None and purchase.id not in held:
+                purchase = await branches.known(session, purchase)
+            if purchase is None or line.is_deleted:
                 errors[name] = "This purchase line was not found."
                 continue
-            purchase = purchases.get(line.purchase_id)
-            ref = (purchase.receipt_no if purchase else None) or f"#{line.purchase_id}"
+            ref = purchase.receipt_no or f"#{line.purchase_id}"
+            if purchase.id not in held and (at := await branches.elsewhere(session, purchase.branch_id)):
+                errors[name] = f"{ref} is a purchase of {at}; its untagged goods are returned from there."
+                continue
             if line.id in seen_lines:
                 errors[name] = f"{ref} line {line.line_no} is entered twice; enter its untagged goods once."
                 continue
             seen_lines.add(line.id)
-            if purchase is None or purchase.status != STATUS_POSTED or purchase.is_deleted:
+            if purchase.status != STATUS_POSTED or purchase.is_deleted:
                 errors[name] = f"Purchase {ref} is not posted, so its goods cannot be returned."
                 continue
             if purchase.dealer_id != dealer.id:
@@ -351,7 +356,7 @@ async def plan_block(session: AsyncSession, block, *, dealer: Dealer, errors: di
                     w3(prev.net_wt), prev.snapshot, cost_discrepancy=prev.cost_discrepancy,
                     seq_after=prev.seq_after_product_id))
                 continue
-            problem = lots.untagged_problem(line, use[line.id], req.qty, gross)
+            problem = lots.untagged_problem(line, use_here[line.id], req.qty, gross)
             if problem:
                 errors[name] = f"{ref}: {problem}"
                 continue
@@ -503,6 +508,7 @@ async def preview(session: AsyncSession, blocks, *, return_id: int | None = None
         if len(blocks) != 1 or blocks[0].dealer_id != ret.dealer_id:
             raise ValidationError(f"Purchase Return {ret.return_no} belongs to {ret.dealer.name}; its dealer cannot "
                                   "change.")
+        await gst_imports.guard(session, "purchase_return", ret.id)
     return [_block_out(p) for p in await _plan_all(session, blocks, ret=ret, prev_items=prev)]
 
 
@@ -695,9 +701,10 @@ async def _create(session: AsyncSession, body: ReturnCreate, actor: int, branch_
     session.add(batch)
     await session.flush()
     for plan in plans:
-        ret = R(return_no=await _next_return_no(session, day, plan.dealer.short_code), batch_id=batch.id,
+        return_no = await numbers.issue(session, numbers.PURCHASE_RETURN, day, branch_id, short_code=plan.dealer.short_code)
+        ret = R(return_no=return_no, batch_id=batch.id,
                 branch_id=branch_id, dealer_id=plan.dealer.id, return_date=day, status=ACTIVE, version=1,
-                reason=body.reason, method=plan.method, document=_dealer_document(plan.dealer),
+                reason=body.reason, method=plan.method, document=_dealer_document(plan.dealer, await print_settings.place(session, branch_id)),
                 created_by=actor, updated_by=actor)
         _set_header(ret, plan)
         session.add(ret)
@@ -736,7 +743,8 @@ async def _current_items(session: AsyncSession, ret: PurchaseReturn) -> list[Pur
 
 
 async def _current_applications(session: AsyncSession, ret: PurchaseReturn) -> list[PurchaseReturnApplication]:
-    return list((await session.execute(select(P).where(P.return_id == ret.id, P.version == ret.version)
+    """Of the goods. The GST of the dealer's credit notes is shown beside them."""
+    return list((await session.execute(select(P).where(P.return_id == ret.id, P.version == ret.version, P.credit_note_id.is_(None))
                                        .order_by(P.id))).scalars())
 
 
@@ -765,6 +773,7 @@ async def amend(session: AsyncSession, return_id: int, body: ReturnAmend, actor:
     await _lock_for_change(session, ret, body.items)
     ret = await _load(session, return_id)                        # re-read under the locks
     _ensure_current(ret, body.version, "edit")
+    await gst_imports.guard(session, "purchase_return", ret.id)   # GST Phase 1A: reported or unclassified import
     prev = await _current_items(session, ret)
     same_items = sorted(_item_key(it) for it in prev) == sorted(_request_key(i) for i in body.items)
     # None = the default amount (unchanged items keep the saved default).
@@ -794,6 +803,7 @@ async def amend(session: AsyncSession, return_id: int, body: ReturnAmend, actor:
         await session.commit()
         return ret.id
     await _settled_blocker(session, ret, "its items, method and amounts cannot change")
+    await credit_notes.guard_change(session, ret)
     block = _AsBlock(ret.dealer_id, body)
     plan = (await _plan_all(session, [block], ret=ret, prev_items=prev))[0]
     before = {"version": ret.version, **{k: str(getattr(ret, k)) for k in (
@@ -847,7 +857,9 @@ async def cancel(session: AsyncSession, return_id: int, body: ReturnCancel, acto
     await _lock_for_change(session, ret)
     ret = await _load(session, return_id)
     _ensure_current(ret, body.version, "cancel")
+    await gst_imports.guard(session, "purchase_return", ret.id)
     await _settled_blocker(session, ret, "it cannot be cancelled")
+    await credit_notes.guard_change(session, ret)
     prev = await _current_items(session, ret)
     reversed_ids = await _reverse(session, ret, OP_CANCEL_REVERSAL, actor, ret.version)
     await session.execute(update(I).where(I.return_id == ret.id).values(is_current=False)
@@ -880,7 +892,7 @@ async def refresh_settled(session: AsyncSession, return_ids, *, actor: int, txn_
         return []
     await session.flush()
     rows = dict(((rid, (money(v), w3(m))) for rid, v, m in (await session.execute(
-        select(A.purchase_return_id, func.coalesce(func.sum(A.value_by_money + A.value_by_metal), 0),
+        select(A.purchase_return_id, func.coalesce(func.sum(A.value_by_money + A.value_by_metal + A.value_by_gst), 0),
                func.coalesce(func.sum(A.metal_by_metal + A.metal_by_money), 0))
         .join(DealerTransaction, active_join())
         .where(A.target == DT_RETURN, A.purchase_return_id.in_(ids))
@@ -911,6 +923,8 @@ async def guard_purchase_amendment(session: AsyncSession, purchase: Purchase, ch
     """While an active return holds goods of this purchase: no dealer or Business Model change,
     and nothing but the remark may change on the lines involved (their quantities, weights,
     purity, rates, MC, wastage, tax and classification are what the return is based on)."""
+    if purchase.dealer_id != dealer_before:
+        await credit_notes.guard_purchase(session, purchase, "its dealer cannot change")
     held = await queries.returned_line_ids(session, purchase.id)
     if not held:
         return
@@ -929,6 +943,7 @@ async def guard_purchase_amendment(session: AsyncSession, purchase: Purchase, ch
 
 
 async def guard_purchase_cancel(session: AsyncSession, purchase: Purchase) -> None:
+    await credit_notes.guard_purchase(session, purchase, "it cannot be cancelled")
     nos = await queries.return_nos_for_purchase(session, purchase.id)
     if nos:
         raise ConflictError(f"Purchase {purchase.receipt_no or purchase.id} has goods on Purchase Return "
@@ -957,6 +972,7 @@ async def piece_for_tag(session: AsyncSession, tag: str) -> PieceOut:
     tag = (tag or "").strip()
     p = (await session.execute(select(Product).where(func.lower(Product.tag_number) == tag.lower())
                                .execution_options(populate_existing=True))).unique().scalar_one_or_none()
+    p = await branches.known(session, p)
     if p is None or p.is_deleted:
         raise NotFoundError(f"No piece with Tag Number '{tag}' (it may have been voided).")
     if p.status != STATUS_IN_STOCK:
@@ -964,6 +980,8 @@ async def piece_for_tag(session: AsyncSession, tag: str) -> PieceOut:
         state = (f"already on Purchase Return {on}" if on else
                  {SOLD: "sold"}.get(p.status, p.status.replace("_", " ")))
         raise ValidationError(f"Tag {p.tag_number} is {state}; only pieces in stock can be returned.")
+    if name := await branches.elsewhere(session, p.branch_id):
+        raise ValidationError(f"Tag {p.tag_number} is at {name}; it is returned from there.")
     if p.old_silver_line_id is not None:
         raise ValidationError(f"Tag {p.tag_number} was retagged from exchange old silver (Old Silver Receipt "
                               f"{p.receipt_number}); it has no dealer and cannot be returned.")
@@ -993,6 +1011,8 @@ async def lot(session: AsyncSession, receipt_no: str, *, return_id: int | None =
         select(Purchase).options(selectinload(Purchase.items))
         .where(or_(func.lower(Purchase.receipt_no) == key, func.lower(Purchase.original_receipt_no) == key),
                Purchase.is_deleted.is_(False)).execution_options(populate_existing=True))).unique().scalar_one_or_none()
+    if purchase is not None and not await balances.holding(session, [purchase.id], await branches.own(session)):
+        purchase = await branches.known(session, purchase)
     if purchase is None:
         raise NotFoundError(f"No purchase found for Purchase ID '{receipt_no}'")
     if purchase.status != STATUS_POSTED:
@@ -1001,7 +1021,8 @@ async def lot(session: AsyncSession, receipt_no: str, *, return_id: int | None =
     if not purchase.dealer_id:
         raise ValidationError(f"Purchase {purchase.receipt_no} has no dealer.")
     lines = [ln for ln in purchase.items if not ln.is_deleted]
-    use = await lots.line_use(session, lines, exclude_return_id=return_id)
+    here = await branches.current_id(session)
+    use = await lots.line_use(session, lines, branch_id=here, exclude_return_id=return_id)
     own = set()
     if return_id is not None:
         own = {it.product_id for it in (await session.execute(
@@ -1012,13 +1033,13 @@ async def lot(session: AsyncSession, receipt_no: str, *, return_id: int | None =
             select(Product).where(Product.purchase_item_id == ln.id, Product.is_deleted.is_(False))
             .order_by(Product.id))).unique().scalars())
         consumers = await queries.untagged_consumers(session, ln.id)
-        returned_pv = [pv for *_, pv in consumers]
+        returned_pv = [pv for *_, pv in consumers]                 # returned to the dealer, or lost on the way
         tagged_known = all(p.purchase_value is not None for p in pieces)
         tagged_value = money(sum((money(p.purchase_value) for p in pieces if p.purchase_value is not None), _ZERO))
         untagged_value = money(sum((money(v) for v in returned_pv if v is not None), _ZERO))
         known = tagged_known and all(v is not None for v in returned_pv)
         u = use[ln.id]
-        eligible = [p for p in pieces if p.status == STATUS_IN_STOCK or p.id in own]
+        eligible = [p for p in pieces if p.branch_id == here and (p.status == STATUS_IN_STOCK or p.id in own)]
         out_lines.append(LotLineOut(
             purchase_item_id=ln.id, line_no=ln.line_no, transaction_type=ln.transaction_type or "",
             weighted=lots.is_weight_line(ln), category=ln.category.name if ln.category else "",
@@ -1087,6 +1108,7 @@ async def detail(session: AsyncSession, return_id: int) -> ReturnDetail:
                                      "Owed by the dealer", value=money(a.value), metal=w3(a.metal)) for a in apps],
         applied_value=money(_sum(TARGET_PURCHASE, "value")), applied_metal=w3(_sum(TARGET_PURCHASE, "metal")),
         due_value=money(ret.due_value), due_metal=w3(ret.due_metal),
+        goods_due_value=money(_sum(TARGET_RETURN, "value")),
         balance_before_value=money(ret.balance_before_value), balance_before_metal=w3(ret.balance_before_metal),
         balance_after_value=money(ret.balance_after_value), balance_after_metal=w3(ret.balance_after_metal),
         remark=ret.remark or "", warnings=[f"{(it.snapshot or {}).get('receipt_no')} line {(it.snapshot or {}).get('line_no')}: "
@@ -1163,7 +1185,8 @@ class ReturnFilters:
 
 async def list_returns(session: AsyncSession, params: ListParams, panel: ReturnFilters):
     d = aliased(Dealer)
-    stmt = select(R).join(d, R.dealer_id == d.id).where(R.is_deleted.is_(False), *panel.clauses(d))
+    stmt = select(R).join(d, R.dealer_id == d.id).where(R.is_deleted.is_(False), await branches.shown(session, R.branch_id),
+                                                             *panel.clauses(d))
     stmt = apply_list_query(
         stmt, {"return_no": R.return_no, "return_date": R.return_date, "dealer": d.name, "status": R.status,
                "method": R.method, "short_code": d.short_code, "contact_number": d.contact_number,

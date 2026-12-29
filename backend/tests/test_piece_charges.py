@@ -11,7 +11,9 @@ from decimal import Decimal
 import pytest
 
 from app.modules.inventory import charges
+from tests._hsn import code_id
 from tests._nontag import nontag_refs
+from tests._unique import uniq
 from tests.test_inventory_edit import _edit
 from tests.test_purchase_transaction_type import _ctx, _h, gm_line
 from tests.test_tagging_phase3 import _body, _posted, _stored, _tag
@@ -156,9 +158,9 @@ async def _articles_ctx(client, h):
     import uuid
     c = await _ctx(client, h)
     types = {t["name"]: t["id"] for t in (await client.get("/api/product-types", headers=h)).json()}
-    run = uuid.uuid4().hex[:5].upper()
+    run = uniq(5).upper()
     cat = (await client.post("/api/product-categories", headers=h,
-                             json={"name": f"SA Cat {run}", "product_type_id": types["Silver Articles"]})).json()["id"]
+                             json={"name": f"SA Cat {run}", "product_type_id": types["Silver Articles"], "hsn_id": await code_id(client, h)})).json()["id"]
     sub = (await client.post("/api/product-subcategories", headers=h, json={
         "name": f"SA Sub {run}", "category_id": cat, "product_type_id": types["Silver Articles"],
         "tag_prefix": "SAS"})).json()["id"]

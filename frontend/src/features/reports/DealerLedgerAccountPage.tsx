@@ -41,14 +41,16 @@ export function DealerLedgerAccountPage() {
   const money = (v: string, strong = false) => (v ? (strong ? <b>{fmtMoney(v)}</b> : fmtMoney(v)) : "");
   const metal = (v: string, strong = false) => (v ? (strong ? <b>{g(v)}</b> : g(v)) : "");
   const strong = (r: LayoutRow) => r.kind === "opening" || r.kind === "grand";
+  const branches = !!st?.lines.some((l) => l.branch);
   const columns = [
     { title: "Date", width: 105, render: (_: unknown, r: LayoutRow) => (r.kind === "line" || r.kind === "opening" ? fmtDate(r.date) : "") },
     { title: "", width: 40, dataIndex: "side" },
     { title: "Particulars", render: (_: unknown, r: LayoutRow) => (r.kind === "total" ? <Typography.Text type="secondary">Total</Typography.Text>
       : <b>{r.particulars}</b>) },
     { title: "Vch Type", dataIndex: "vch_type" },
-    { title: "Vch No.", render: (_: unknown, r: LayoutRow) => (r.line && LINK[r.line.source_type]
+    { title: "Vch No.", render: (_: unknown, r: LayoutRow) => (r.line && r.line.can_open !== false && LINK[r.line.source_type]
       ? <Link to={LINK[r.line.source_type](r.line.source_id)}>{r.vch_no}</Link> : r.vch_no) },
+    ...(branches ? [{ title: "Branch", render: (_: unknown, r: LayoutRow) => r.line?.branch ?? "" }] : []),
     { title: "Debit (₹)", align: "right" as const, render: (_: unknown, r: LayoutRow) => money(r.debit, strong(r)) },
     { title: "Credit (₹)", align: "right" as const, render: (_: unknown, r: LayoutRow) => money(r.credit, strong(r)) },
     ...(st?.has_metal ? [
@@ -63,6 +65,7 @@ export function DealerLedgerAccountPage() {
     { key: "p", title: "Particulars", kind: "text", value: (r) => (r.kind === "grand" ? "Grand total" : r.particulars) },
     { key: "t", title: "Vch Type", kind: "text", value: (r) => r.vch_type },
     { key: "n", title: "Vch No.", kind: "text", value: (r) => r.vch_no },
+    ...(branches ? [{ key: "b", title: "Branch", kind: "text" as const, value: (r: LayoutRow) => r.line?.branch ?? "" }] : []),
     { key: "dv", title: "Debit (₹)", kind: "money", value: (r) => r.debit || null },
     { key: "cv", title: "Credit (₹)", kind: "money", value: (r) => r.credit || null },
     ...(st?.has_metal ? [

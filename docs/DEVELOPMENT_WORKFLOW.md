@@ -136,26 +136,63 @@ secrets; publishing anything under `backend/qa/reports/evidence/` or `backend/qa
 
 ## 8. Continuous integration (GitHub Actions)
 
-`.github/workflows/ci.yml` runs on every pull request into `master` (release PRs), `feature/**` or `fix/**`
-branches (the integration branch included) and on every push to `feature/purchase-settlement-manual-qa`.
+`.github/workflows/ci.yml` runs on every pull request into `master`, `feature/**` or `fix/**` (the integration branch
+included) and on every push to the integration branch. A pull request is tested as it would be **after** its merge.
 
-| Job | What it runs |
+| Job | What it does |
 |---|---|
-| Detect code changes | Decides whether the PR changes anything outside `docs/`, `requirements/` and `*.md` files |
-| Backend tests and migrations | Python 3.12; `alembic heads` must show exactly one head; `alembic upgrade head` and `alembic check` on an empty temporary SQLite file; the full `pytest` suite (its own throw-away database, see `tests/conftest.py`) |
-| Frontend tests and build | Node 22; `npm ci`, `npm test`, `npm run build` (the build includes the TypeScript check) |
+| Scope and documents | Documents only, or code? No private file (database, `.env`, backup, upload) tracked; links between documents work; a PR into `master` comes from the integration branch |
+| Migrations and test list | One Alembic head; upgrade and `alembic check` on empty SQLite and PostgreSQL databases; every migration from Savings Scheme on, down and up; the list of every test the gate expects |
+| Backend group 1–4 | The whole backend suite, divided by measured duration; each group has its own SQLite database |
+| PostgreSQL group 1–3 | The tests of `backend/ci/postgres_tests.txt`; each group has its own PostgreSQL 16 server |
+| Frontend tests and build | `npm test` (every `*.test.ts(x)` is found automatically), type-check and build |
+| **CI gate** | **The one required check** (`backend/ci/gate.py`) |
 
-- **Documentation-only PRs:** the two test jobs are skipped. A skipped job counts as passed, so required checks can
-  still complete.
-- **Superseded runs:** a newer push to the same PR cancels the older run. Pushes to the integration branch always run
-  to the end.
-- **Safety:** pip and npm downloads are cached. The workflow has read-only repository access and uses test values
-  only (no secrets). It never deploys, migrates a real database or merges anything.
-- **Branch protection is not configured.** Making these checks required is a separate owner decision.
-- **Using CI results.** A green CI run on a commit is that commit's release-level regression result: quote it instead
-  of running the same full suites again locally. Local runs stay targeted ([TESTING_AND_QA.md §9](TESTING_AND_QA.md)).
-  A failing run is investigated and fixed at its cause; tests are never weakened and checks never disabled to make it
-  pass.
+**The gate fails closed.** It passes only when every job succeeded, every report is there, complete and made for this
+commit, and every test on the expected list ran exactly once and passed. It fails on a failed, cancelled or skipped job,
+a missing or incomplete report, a test that is absent, run twice, deselected, or skipped without being in
+`backend/ci/expected_skips.json`, and on a test removed or renamed without an entry in `backend/ci/removed_tests.txt`
+(owner approval). Its summary page lists the problems, the counts and the slowest tests.
+
+- **A new test file needs no registration.** It is found and given to a group. Exception: a test that sends requests at
+  the same time must also be added to `postgres_tests.txt`.
+- **Documents only** (`docs/**.md`, `requirements/**.md`, `CLAUDE.md` and the README files, and nothing else): only the
+  first job and the gate run. Anything else, or any doubt, is code.
+- **Retries** apply to downloading packages and the browser only, never to tests.
+- **Superseded runs:** a newer push to the same PR cancels the older run. Pushes to the integration branch run to the end.
+- **Safety:** read-only repository access, test values only, no secrets. It never deploys, migrates a real database or
+  merges anything.
+- **Using CI results.** A green run on a commit is its full regression result: quote it instead of repeating it. A
+  failing run is fixed at its cause; tests are never weakened and checks never disabled to make it pass.
+- **Balance.** When one group takes much longer, copy the `timings.json` of a recent run's `timings` artifact to
+  `backend/ci/timings.json`. It only changes the division, never which tests run.
+
+### 8.1 Branch protection (owner decision 2026-12-25)
+
+`master` and the integration branch are to be protected with the two rule files in `.github/rulesets/`: changes only
+through a pull request, "CI gate" must be green, no force push, no deletion, and nobody on the bypass list, administrators
+included. On the integration branch the PR must also be up to date with it. On `master` that last rule is off on purpose:
+`master` holds release merge commits that the integration branch does not have, so it would block every release. The gate
+tests the merged result there and accepts only the integration branch as source.
+
+Only the repository's administrator (Vishnu) can switch it on. **Both can be switched on now**: GitHub takes the workflow
+of a pull request from its merge result, so a release PR reports "CI gate" although `master` does not hold it yet. The
+check names of the earlier workflow must **not** be required, not even for a while: "Backend tests and
+migrations" and "Tag printing on PostgreSQL" no longer exist, and every release would wait for them for ever.
+
+1. GitHub → repository → **Settings → Rules → Rulesets → New ruleset → Import a ruleset**.
+2. Choose `.github/rulesets/integration.json`, check that enforcement is **Active** and the bypass list is empty, **Create**.
+3. The same with `.github/rulesets/master.json`.
+4. Check it: a draft PR with a failing test must show "Merging is blocked"; a direct push must be refused.
+
+GitHub does not know the owner's approval: pull requests are opened from the owner's own account, and GitHub does not let
+an author approve their own. **The owner's explicit approval of every merge, release and live migration stays a rule of
+this project** (§4, CLAUDE.md §6). *Optional, needs the owner's decision:* a GitHub environment with the owner as
+required reviewer would hold a release PR until the owner presses Approve on GitHub.
+
+**Emergency bypass**: only with the owner's explicit approval. The administrator sets the ruleset to *Disabled*, makes the
+one change and sets it to *Active* again; the reason, the commit and both times go into DECISION_LOG the same day, and
+the full CI runs on the result.
 
 ## 9. Runtime isolation (ERP-DEV-079, owner 2026-12-12)
 
@@ -182,3 +219,48 @@ cd frontend && PATH=$HOME/.local/bin:$PATH npx vite --force
 ```
 
 (API on http://127.0.0.1:8000, app on http://127.0.0.1:5173, which proxies `/api` to 8000; settings from `backend/.env`.)
+
+## 10. Release (owner decision 2026-12-25)
+
+**Merged is not deployed.** A release has two states, recorded apart in PROJECT_STATUS §1: *merged to `master`* and *in
+production* (the shop computer runs it). Every step marked ✋ needs the owner's own approval; one never implies the next.
+
+1. **Prepare.** The feature PRs already carry their documents and their PROJECT_STATUS entries, so there is no separate
+   plan document and no plan PR. Open the PR integration → `master` with the template
+   `.github/PULL_REQUEST_TEMPLATE/release.md`; its text is the release plan.
+2. **Full regression.** "CI gate" green on that PR. It is always run for a release and never replaced by an earlier result.
+3. ✋ **Merge** with a merge commit.
+4. ✋ **Tag** the merge commit: `git tag -a release-YYYY-MM-DD -m "<title>; database revision <revision>"`, then push that one
+   tag. Titles, commits and revisions only: the repository is public.
+5. ✋ **Update the shop application.** In the main checkout, `backend/`, with the application stopped:
+
+   ```bash
+   .venv/bin/python -m tools.release_check ready
+   .venv/bin/python -m tools.release_check backup --label <title>
+   ```
+
+   `ready`: clean checkout, one migration head, whether a migration is needed. `backup`: a new write-protected copy in
+   `backend/backups/`, compared table by table with the live file and restored into a scratch file to prove that it works.
+   Then `git merge --ff-only <released commit>`, and `pip` / `npm` installs only if the plan names them.
+6. ✋ **Migrate**, only if the plan names a migration, after a rehearsal on a scratch copy
+   ([DATABASE_AND_MIGRATIONS.md](DATABASE_AND_MIGRATIONS.md)): `alembic upgrade head`.
+7. **Check**, before anyone uses the application; restart it (§9) between the two commands:
+
+   ```bash
+   .venv/bin/python -m tools.release_check reconcile --backup backups/<file>.db
+   .venv/bin/python -m tools.release_check smoke --web http://127.0.0.1:5173
+   ```
+
+   `reconcile`: every row of every table is unchanged; only new audit rows are accepted. After a migration the earlier
+   columns are compared and new tables and columns are listed; a migration that changes rows on purpose is reported as a
+   problem unless the plan names its tables (`--corrected taxes hsn_codes`); each changed row must then be exactly what the
+   migration wrote to the audit log. `smoke`: the application answers and no data address opens
+   without signing in; it only reads. Then open the screens the plan names, without saving.
+8. **Record** at once, in one documents-only PR into the integration branch: production commit, tag, revision, date, results.
+   Never leave it for the next feature. It needs no second PR into `master`: the integration branch holds the current
+   status, and `master` receives it with the next release.
+
+**If something is wrong**: stop. The tool never migrates, restores, overwrites or deletes a database. Going back to the
+earlier code needs ✋; restoring a backup over the shop database needs ✋ of its own (CLAUDE.md §6).
+
+**Evidence** (backup, counts and checksums) stays in `backend/backups/` on the shop computer. It is never published.

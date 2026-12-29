@@ -34,7 +34,9 @@ from app.common.locking import lock_row
 from app.common.money import money
 from app.common.references import Ref, validate_references
 from app.core.exceptions import AppError, ConflictError, NotFoundError, ValidationError
+from app.modules.branches import service as branches
 from app.modules.branches.models import Branch
+from app.modules.instance import numbers
 from app.modules.inventory import charges, costing, numbering
 from app.modules.inventory.models import Product
 from app.modules.inventory.schemas import TaggedItemOut
@@ -70,9 +72,10 @@ from app.modules.old_silver.schemas import (
     PieceOut,
 )
 from app.modules.product_types.models import ProductType
-from app.modules.purchases import receipts
 from app.modules.sales.models import (
     ACTIVE as SALE_ACTIVE,
+    OS_IN_TRANSIT,
+    OS_LOST,
     OS_PROCESSED,
     OS_PROCESSING,
     OS_RECEIVED,
@@ -81,8 +84,10 @@ from app.modules.sales.models import (
 )
 
 ENTITY = "old_silver_batch"
-PREFIX = {MELTING: "ML", RECEIPT: "OS"}    # ML2627-0001 / OS2627-0001 (one counter per kind and FY)
+NUMBERS = {MELTING: numbers.MELTING, RECEIPT: numbers.OLD_SILVER}
 LIVE_STATUSES = (OS_RECEIVED, OS_PROCESSING, OS_PROCESSED)
+SAID = {OS_PROCESSING: "is already being processed", OS_IN_TRANSIT: "is on the way to another branch",
+        OS_LOST: "was lost on the way to another branch"}
 PROCESS_STATUS = {OS_RECEIVED: "awaiting", OS_PROCESSING: "pending", OS_PROCESSED: "processed"}
 STATUS_OF = {v: k for k, v in PROCESS_STATUS.items()}
 _WT = Decimal("0.001")
@@ -106,8 +111,8 @@ def _hash(payload: dict) -> str:
 
 
 # ------------------------------------------------------------------ exchange items
-def _item_filters(date_from, date_to, search):
-    where = [OldSilverItem.own_product.is_(False), OldSilverItem.status.in_(LIVE_STATUSES),
+def _item_filters(date_from, date_to, search, here):
+    where = [here, OldSilverItem.own_product.is_(False), OldSilverItem.status.in_(LIVE_STATUSES),
              Sale.is_deleted.is_(False), Sale.status == SALE_ACTIVE]
     if date_from:
         where.append(Sale.bill_date >= date_from)
@@ -123,7 +128,7 @@ def _item_filters(date_from, date_to, search):
 async def exchange_items(session: AsyncSession, *, status: str | None, date_from: dt.date | None,
                          date_to: dt.date | None, search: str | None, page: int, page_size: int,
                          sort: SortParams | None = None, cost: bool = False) -> ExchangeList:
-    where = _item_filters(date_from, date_to, search)
+    where = _item_filters(date_from, date_to, search, await branches.shown(session, OldSilverItem.branch_id))
     totals: dict[str, ExchangeTotals] = {k: ExchangeTotals() for k in PROCESS_STATUS.values()}
     for st, n, g, p, v in (await session.execute(
             select(OldSilverItem.status, func.count(OldSilverItem.id),
@@ -154,15 +159,6 @@ async def exchange_items(session: AsyncSession, *, status: str | None, date_from
         process_status=PROCESS_STATUS[x.status], batch_id=bid, batch_no=bno or "", batch_kind=bkind or "")
         for x, bill_no, bill_date, party, bid, bno, bkind in rows]
     return ExchangeList(items=items, total=int(total or 0), page=page, page_size=page_size, totals=totals)
-
-
-# ------------------------------------------------------------------ numbering
-async def _next_no(session: AsyncSession, kind: str, day: dt.date) -> str:
-    """The caller holds the branch lock; ``batch_no`` is unique as well."""
-    prefix = f"{PREFIX[kind]}{receipts.fy_code(day)}-"
-    rows = (await session.execute(select(B.batch_no).where(B.batch_no.like(f"{prefix}%")))).scalars().all()
-    counters = [int(r[len(prefix):]) for r in rows if r[len(prefix):].isdigit()]
-    return f"{prefix}{max(counters, default=0) + 1:0{receipts.COUNTER_MIN_DIGITS}d}"
 
 
 # ------------------------------------------------------------------ create
@@ -222,23 +218,25 @@ async def _create(session: AsyncSession, kind: str, body: BatchCreate, actor: in
         .where(OldSilverItem.id.in_(body.item_ids)).execution_options(populate_existing=True))).all()}
     errors: list[str] = []
     for i in body.item_ids:
-        if i not in rows:
+        if i not in rows or await branches.known(session, rows[i][0]) is None:
             errors.append(f"Exchange item #{i} was not found.")
             continue
         x, s = rows[i]
         ref = f"{s.bill_no} line {x.line_no}"
-        if x.own_product:
+        if x.branch_id != branch_id:
+            errors.append(f"{ref} is at {await branches.elsewhere(session, x.branch_id)}; it is processed there.")
+        elif x.own_product:
             errors.append(f"{ref} is the shop's own piece taken back into stock; it is not old silver to process.")
         elif s.is_deleted or s.status != SALE_ACTIVE or x.status == "cancelled":
             errors.append(f"{ref}: its bill is cancelled.")
         elif x.status != OS_RECEIVED:
-            errors.append(f"{ref} is already {'being processed' if x.status == OS_PROCESSING else 'processed'}.")
+            errors.append(f"{ref} {SAID.get(x.status, 'is already processed')}.")
     if errors:
         raise ValidationError("Cannot process these items: " + " ".join(errors), details={"items": errors})
     day = body.batch_date or business_today()
     chosen = [rows[i] for i in body.item_ids]
     chosen.sort(key=lambda r: (r[1].bill_date, r[1].id, r[0].line_no))
-    batch = B(batch_no=await _next_no(session, kind, day), kind=kind, batch_date=day, branch_id=branch_id,
+    batch = B(batch_no=await numbers.issue(session, NUMBERS[kind], day, branch_id), kind=kind, batch_date=day, branch_id=branch_id,
               status=PENDING if kind == MELTING else OPEN, remark=body.remark.strip(), item_count=len(chosen),
               gross_wt=w3(sum((Decimal(x.gross_wt) for x, _ in chosen), _ZERO)),
               net_wt=w3(sum((Decimal(x.net_wt) for x, _ in chosen), _ZERO)),
@@ -465,7 +463,7 @@ async def _purity(session: AsyncSession, product_type_id: int, pct: Decimal, whe
     match = next((r for r in rows if Decimal(r.value).quantize(_WT) == target), None)
     if match is None:
         raise ValidationError(f"{where}purity {target.normalize():f}% is not in the Purity master for this product type, "
-                              "so the piece can't be tagged. Add it under Products → Meta Data → Purity.")
+                              "so the piece can't be tagged. Add it under Products → Master Data → Purity.")
     return match
 
 
@@ -653,7 +651,7 @@ async def detail(session: AsyncSession, batch_id: int, *, can_cost: bool) -> Bat
 async def list_batches(session: AsyncSession, *, kind: str | None, status: str | None, date_from: dt.date | None,
                        date_to: dt.date | None, search: str | None, page: int, page_size: int,
                        can_cost: bool, sort: SortParams | None = None) -> tuple[list[BatchOut], int]:
-    where = []
+    where = [await branches.shown(session, B.branch_id)]
     if kind:
         where.append(B.kind == kind)
     if status:
@@ -682,13 +680,15 @@ async def list_batches(session: AsyncSession, *, kind: str | None, status: str |
 
 
 async def process_summary(session: AsyncSession, date_from: dt.date, date_to: dt.date) -> dict[str, tuple]:
-    """Awaiting / pending / processed exchange items of bills in the period: (count, gross, pure, value)."""
+    """Awaiting / pending / processed exchange items of bills in the period: (count, gross, pure, value). By the branch of the
+    bill, like the exchange figures of the dashboard; where the silver is now is on the Old Silver Process screen."""
     out = {k: (0, _ZERO, _ZERO, _ZERO) for k in PROCESS_STATUS.values()}
     for st, n, g, p, v in (await session.execute(
             select(OldSilverItem.status, func.count(OldSilverItem.id), func.coalesce(func.sum(OldSilverItem.gross_wt), 0),
                    func.coalesce(func.sum(OldSilverItem.pure_wt), 0), func.coalesce(func.sum(OldSilverItem.value), 0))
             .join(Sale, OldSilverItem.sale_id == Sale.id)
-            .where(*_item_filters(date_from, date_to, None)).group_by(OldSilverItem.status))).all():
+            .where(*_item_filters(date_from, date_to, None, await branches.shown(session, Sale.branch_id)))
+            .group_by(OldSilverItem.status))).all():
         out[PROCESS_STATUS[st]] = (int(n), w3(g), w3(p), money(v))
     return out
 

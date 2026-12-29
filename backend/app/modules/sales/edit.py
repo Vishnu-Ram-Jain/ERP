@@ -69,6 +69,9 @@ from app.modules.customers.models import Customer
 from app.modules.dealer_transactions import guards
 from app.modules.dealers import ledger as dledger
 from app.modules.dealers.models import Dealer
+from app.modules.gst import sale_documents as tax_docs
+from app.modules.gst import service as gst
+from app.modules.hsn_codes import service as hsn_codes
 from app.modules.inventory import service as inventory
 from app.modules.inventory.models import Product
 from app.modules.dealer_transactions.service import today_rate
@@ -209,13 +212,13 @@ async def additions(session: AsyncSession, sale: Sale, draft: SaleEditDraft) -> 
             errors["silver_rate"] = (f"Enter the Silver Rate: no 99.9 rate is set for {today:%d-%m-%Y}, and an added "
                                      "piece is priced from it.")
     raise_field_errors(errors, "Cannot edit this bill: ")
-    hsn = await service.hsn_codes(session, {p.product_type_id for p in pieces.values() if p.product_type_id})
+    hsn = await hsn_codes.for_pieces(session, pieces.values())
     out: list[Addition] = []
     for n, a in enumerate(draft.add_lines):
         p = pieces[a.product_id]
-        code = hsn.get(p.product_type_id, "")
+        code = hsn[p.id]
         if not code:
-            errors[f"add_lines.{n}"] = f"{p.tag_number}: its product type has no HSN code in the HSN master."
+            errors[f"add_lines.{n}"] = f"{p.tag_number}: its category has no HSN code."
             continue
         try:
             lp, kept_mc, rec = service.price_request_line(p, rate, a)
@@ -237,6 +240,10 @@ async def additions(session: AsyncSession, sale: Sale, draft: SaleEditDraft) -> 
         elif a.discount_type is not None or a.discount_value is not None:
             errors[f"add_lines.{n}.discount"] = "This bill has no line discounts; the bill discount applies."
         out.append(Addition(product=p, lp=lp, hsn=code, line=a, discount=disc, sale_mc=kept_mc, price_edit=rec))
+    r = _rates(sale)
+    await tax_docs.check_rates(session, business_today(), {f"add_lines.{n}": hsn[a.product_id] for n, a in
+                                                           enumerate(draft.add_lines) if hsn[a.product_id]},
+                               r.cgst + r.sgst + r.igst, errors)
     raise_field_errors(errors, "Cannot edit this bill: ")
     return out, (money(rate) if needs_rate and rate is not None else None)
 
@@ -615,6 +622,8 @@ async def preview(session: AsyncSession, sale_id: int, draft: SaleEditDraft, use
                 payout_modes=list(service.PAYOUT_MODES), order_id=sale.order_id)
     if sale.status == CANCELLED:
         return _unpriced(sale, base, [f"Bill {sale.bill_no} is cancelled; it cannot be edited."], "")
+    if (why := await tax_docs.import_blocker(session, sale.id)) is not None:
+        return _unpriced(sale, base, [why], "")
     try:
         sch = await scheme.edit_use(session, sale) if _changes_money(sale, draft) else None
         added, add_rate = await additions(session, sale, draft)
@@ -626,6 +635,10 @@ async def preview(session: AsyncSession, sale_id: int, draft: SaleEditDraft, use
         return _unpriced(sale, base, [e.message], "")
     entries = await _open_entries(session, sale)
     blocked = await _blockers(session, sale, p, entries, credit_kept=_ZERO, sch=sch)
+    try:
+        planned, warnings = await tax_docs.preview(session, sale, await tax_docs.planned_bill(session, sale, p))
+    except ConflictError as e:
+        planned, warnings, blocked = [], [], [*blocked, e.message]
     keep_setl = sale.exchange_excess > 0 and p.t.exchange_excess > 0
     return EditPreview(
         **base, can_edit=not blocked, blocked=blocked, removed=[i.tag_number for i in p.removed],
@@ -641,7 +654,8 @@ async def preview(session: AsyncSession, sale_id: int, draft: SaleEditDraft, use
         extra_payout=p.extra_payout if keep_setl else _ZERO,
         added=[AddedLineOut(product_id=a.product.id, tag_number=a.product.tag_number, item_name=a.product.name or "",
                             pricing=a.lp.pricing, line_rate=a.lp.line_rate, sale_value=a.lp.sale_value)
-               for a in p.added], silver_rate=add_rate, lines=_lines_out(p), **_scheme_out(sale, sch, p))
+               for a in p.added], silver_rate=add_rate, lines=_lines_out(p), documents=planned, warnings=warnings,
+        **_scheme_out(sale, sch, p))
 
 
 def _scheme_out(sale: Sale, sch: scheme.EditUse | None, p: Plan) -> dict:
@@ -719,15 +733,19 @@ async def edit(session: AsyncSession, sale_id: int, body: SaleEdit, actor: User,
         await lock_row(session, Purchase, pid, "updated_at")
     await lock_row(session, Sale, sale.id)
     await scheme.lock_sources(session, [(SRC_SALE, sale.id)])     # lock order: sale bill -> chit -> disbursement
+    if await tax_docs.active(session):
+        await gst.lock_branch(session, sale.branch_id)                            # an added invoice takes the next bill number
     await lock_row(session, Customer if sale.party_type == CUSTOMER else Dealer,
                    sale.customer_id if sale.party_type == CUSTOMER else sale.dealer_id, "updated_at")
     done = await _replay(session, key, req_hash, actor.id)          # re-checked under the locks
     if done is not None:
         await session.rollback()
+        await session.refresh(actor)                 # expired by the rollback; the answer needs their rights
         return done, True
     sale = await service.load(session, sale_id)
     if sale.status == CANCELLED:
         raise ConflictError(f"Bill {sale.bill_no} is cancelled; it cannot be edited.")
+    await tax_docs.import_guard(session, sale.id)                    # GST Phase 1A: reported or unclassified import
     # Savings scheme (owner-approved 2026-12-23): when the goods or discount change, the bill's use is returned
     # exactly and reapplied to the edited bill, in this same transaction.
     sch = await scheme.edit_use(session, sale) if _changes_money(sale, body) else None
@@ -744,7 +762,7 @@ async def edit(session: AsyncSession, sale_id: int, body: SaleEdit, actor: User,
     # ERP-DEV-067: the employee may be changed (audited).
     employee = None
     if body.employee_id is not None and body.employee_id != sale.employee_id:
-        employee = await service.employee_for(session, body.employee_id, errors)
+        employee = await service.employee_for(session, body.employee_id, errors, branch_id=sale.branch_id)
     # Due date: required when an amount is left due, on or after the bill date.
     due_date = None
     if p.due > 0:
@@ -812,6 +830,10 @@ async def edit(session: AsyncSession, sale_id: int, body: SaleEdit, actor: User,
         raise ConflictError("Cannot edit this bill: " + " ".join(blocked), details={"blocked": blocked})
 
     today = business_today()
+    if p.extra_payout > 0:
+        await tax_docs.check_cash(session, sale.party_type, sale.customer_id or sale.dealer_id, today, p.extra_payout,
+                                  p.payout_mode)
+    issued = await tax_docs.before(session, sale, today)
     before = _snapshot(sale)
     event_no = (max((e.event_no for e in await service.events_of(session, sale.id)), default=0)) + 1
     event = SaleEvent(sale_id=sale.id, event_no=event_no, kind=EV_EDIT, event_date=today, idempotency_key=key,
@@ -843,12 +865,12 @@ async def edit(session: AsyncSession, sale_id: int, body: SaleEdit, actor: User,
         pc = a.product
         res = await session.execute(
             update(Product).where(Product.id == pc.id, Product.status == inventory.STATUS_IN_STOCK,
-                                  Product.is_deleted.is_(False))
+                                  Product.gst_cost == pc.gst_cost, Product.is_deleted.is_(False))
             .values(status=service.STATUS_SOLD, updated_by=actor.id).execution_options(synchronize_session=False))
         if res.rowcount != 1:
             raise ConflictError(f"{pc.tag_number} is no longer in stock. Nothing was changed.")
         await refuse_reserved(session, [pc.id])
-        m, pct = pricing.markup(line_value, pc.purchase_value)
+        m, pct = pricing.markup(line_value, pc.purchase_value, pc.gst_cost)
         session.add(SaleItem(
             sale_id=sale.id, line_no=next_line + n, product_id=pc.id, is_active=True, tag_number=pc.tag_number,
             item_name=pc.name or "", transaction_type=pc.transaction_type, category_id=pc.category_id,
@@ -865,7 +887,8 @@ async def edit(session: AsyncSession, sale_id: int, body: SaleEdit, actor: User,
             discount_input=(_waiver(p, len(p.keep) + n - 1) if _waiver(p, len(p.keep) + n - 1) > 0 else
                             (money(a.line.discount_value) if a.line.discount_type == pricing.AMOUNT
                              else a.line.discount_value) if p.mode == D_LINE else None),
-            discount_amount=disc, line_value=line_value, purchase_value=pc.purchase_value, markup=m, markup_pct=pct,
+            discount_amount=disc, line_value=line_value, purchase_value=pc.purchase_value, gst_cost=pc.gst_cost, markup=m,
+            markup_pct=pct,
             delivered=a.line.delivered, delivered_at=now if a.line.delivered else None,
             delivered_by=actor.id if a.line.delivered else None))
         added_out.append({"product_id": pc.id, "tag": pc.tag_number, "sale_value": str(a.lp.sale_value),
@@ -882,18 +905,18 @@ async def edit(session: AsyncSession, sale_id: int, body: SaleEdit, actor: User,
             w = p.scheme_waivers[n]
             i.discount_type, i.discount_input = (DISC_SCHEME, w) if w > 0 else (pricing.AMOUNT, _ZERO)
             i.discount_amount, i.line_value = disc, line_value
-            i.markup, i.markup_pct = pricing.markup(line_value, i.purchase_value)
+            i.markup, i.markup_pct = pricing.markup(line_value, i.purchase_value, i.gst_cost)
         elif p.mode != D_LINE:
             i.discount_type = DISC_BILL if p.mode in (D_PERCENT, D_FINAL) else None
             i.discount_input = None
             i.discount_amount, i.line_value = disc, line_value
             if i.order_price is not None:
                 i.sale_value = i.sale_price = line_value
-            i.markup, i.markup_pct = pricing.markup(line_value, i.purchase_value)
+            i.markup, i.markup_pct = pricing.markup(line_value, i.purchase_value, i.gst_cost)
         if (r := p.repriced.get(i.product_id)) is not None:      # owner 2026-12-24: this sale's line only
             i.sale_mc, i.mc_value, i.sale_value = r.sale_mc, r.lp.mc_value, r.lp.sale_value
             i.discount_amount, i.line_value = disc, line_value
-            i.markup, i.markup_pct = pricing.markup(line_value, i.purchase_value)
+            i.markup, i.markup_pct = pricing.markup(line_value, i.purchase_value, i.gst_cost)
     await session.flush()
 
     # Savings scheme: return the old use exactly, then take the reapplied amount from the same disbursement.
@@ -976,6 +999,7 @@ async def edit(session: AsyncSession, sale_id: int, body: SaleEdit, actor: User,
     sale.bill_total, sale.net_payable, sale.exchange_excess = t.bill_total, t.net_payable, t.exchange_excess
     sale.discount_mode, sale.discount_pct, sale.final_amount = p.mode, p.discount_pct, p.final_amount
     sale.purchase_value = (money(sum((Decimal(i.purchase_value) for i in lines_after), _ZERO)) if known else None)
+    sale.gst_cost = money(sum((Decimal(i.gst_cost) for i in lines_after), _ZERO))
     sale.markup = money(sum(markups, _ZERO)) if known else None
     if sale.repair_charge is not None:
         sale.markup = t.taxable          # no stock piece: no cost of goods (as when the bill was saved)
@@ -1006,5 +1030,6 @@ async def edit(session: AsyncSession, sale_id: int, body: SaleEdit, actor: User,
                        entity_id=sale.id, before=before,
                        after={"bill_no": sale.bill_no, "reason": body.reason,
                               **{k: v for k, v in event.details.items() if k != "previous"}})
+    await tax_docs.on_changed(session, issued, sale, event, actor.id, reason=body.reason)
     await session.commit()
     return sale.id, False

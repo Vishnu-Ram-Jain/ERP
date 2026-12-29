@@ -13,6 +13,7 @@ from decimal import Decimal
 import pytest
 
 from app.modules.tag_print import labels
+from tests._unique import uniq
 from tests.test_purchase_transaction_type import _ctx, _h
 from tests.test_sales import bill, customer, piece_piece, saved
 from tests.test_tag_print_requests import (
@@ -208,7 +209,7 @@ async def test_preview_tag_number_misses_and_letter_case_ambiguity(client, admin
     assert r.status_code == 404 and r.json()["message"] == "No inventory item found for Tag 'NO-SUCH-TAG-42'"
     r = await _preview(client, h, tag_number="10000007")                          # wrong check digit, as Find the Asset
     assert r.status_code == 404 and "check digit does not match" in r.json()["message"]
-    base = f"old-tag-{uuid.uuid4().hex[:6]}"
+    base = f"old-tag-{uniq(6)}"
     deleted, _ = await _make(client, h, "deleted", "5.00", base.upper())
     live, _ = await _make(client, h, "live", "7.00", base)
     assert (await _ok(await _preview(client, h, tag_number=base.upper()), 200))["product_id"] == deleted

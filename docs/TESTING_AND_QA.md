@@ -11,6 +11,9 @@ data. Commands are in [LOCAL_DEVELOPMENT_SETUP.md §6](LOCAL_DEVELOPMENT_SETUP.m
 | Backend, owner's working tree | 560 passed, 2 skipped | Includes the local-only dataset test (§7) |
 | Frontend unit tests | **118 passed** | `npm test` |
 | Frontend type-check + build | passed | `npm run build` |
+| **GST review made simpler ERP-DEV-080** (`feature/gst-review-simplification`, 2026-12-28) | Full backend suite, eight parallel parts, before the last correction: **2,412 passed, 42 skipped, 4 failed** (`test_whatsapp_pdf_check.py`: Playwright is not installed on this computer; CI runs them). After it, every GST and input credit file on the final code: **435 passed, 31 skipped**. Six tests of `test_gst_returns.py` were missing by mistake during the full run; they are back unchanged and part of the 435. Frontend `npm test` **497 passed**, type-check and build clean. Browser check on made-up data: open lines, one reason for two lines, explanation with the mouse and with a tap at phone width, code change preview, codes, GSTR-3B lines | Mac, this worktree |
+| **GST Phase 2, batch 1 ERP-DEV-080** (`feature/gst-itc-register`, working tree on `bed311c`, 2026-12-26) | Full backend suite, seven parallel parts: **2,240 passed, 18 skipped, 2 failed** (the two `test_whatsapp_render.py` real-browser tests need Playwright, not installed on this computer; CI runs them). `npm test` **472 passed**, type-check and build clean. New: `test_gstr2b.py` 34, `test_itc_register.py` 38 (both also in CI's PostgreSQL job), `creditRules.test.ts` 8. Browser check on a scratch database with an invented GSTR-2B. Not done: a sanitised real portal file (needed before the release) | Mac, this worktree |
+| **GST Phase 1A ERP-DEV-080** (`feature/gst-foundation`, working tree on `895e6e7` before the first commit, 2026-12-26) | Full backend suite, four parallel parts: **2,023 passed, 8 skipped, 2 failed** (the two `test_whatsapp_render.py` real-browser tests need Playwright, not installed on this computer; CI runs them). `npm test` **450 passed**, type-check and build clean. New: `test_gst_migration.py` 20, `test_gst_masters.py` 14, `test_gst_parties.py` 10, `test_purchase_gst_snapshot.py` 10, `test_gst_registration.py` + `test_gst_imports.py` 12, `gstRules.test.ts` 5. Scratch copy of the shop database: upgrade → downgrade → upgrade, `alembic check`, `reconcile --corrected taxes hsn_codes` passed each time; backup restored identical. Browser check and six A4 invoices on made-up data. PostgreSQL runs in CI only: the GST tests above and `test_gst_migration_postgres.py` 3 (upgrade, exact downgrade and both refusals with the shop's masters; one current registration, enforced by the database itself, as on SQLite) |
 | **Owner feedback 2026-12-24** (`feature/owner-feedback-2026-12-24`, uncommitted working tree on `1f4ca01`; no migration) | New: `test_branding_logo.py` 1 (logo without sign-in, nothing else exposed), `test_sales_non_tag.py` 7 (setting off/on, both permissions, same piece as Non-Tag Entry, retries and concurrent requests make one piece, refused form uses no Tag Number, abandoned piece stays in stock), `test_sales_price_edit.py` 19 (every MC type, Sale Value worked back, zero and negative MC, below metal, fixed lines, below cost and hidden cost, discounts, coupon shares, scheme waiver and B1, Sale Edit preview = save, retry, cancellation, asset unchanged; also added to CI's PostgreSQL job). Regression of the Sales, Inventory, Non-Tag, Coupons, Product Orders, Savings Scheme, Reports, dealer sale, branding, print settings, dashboard and WhatsApp files: **1,808 passed, 4 skipped, 2 failed** (both `test_whatsapp_render.py` real-browser tests: the Python Playwright package is not installed on this Mac; CI installs it; WhatsApp code unchanged). Frontend `npm test` **424 passed** (new: `couponMenu`, `nonTagFromSale`, `priceEdit`); `npm run build` passed. PostgreSQL not available on this Mac: CI's PostgreSQL job runs it after a push. Manual check on a scratch copy of a synthetic database (API :8011, UI :5183). Owner's focused checks (2026-12-24): new `test_an_entered_sale_value_stays_exact_when_its_mc_is_rounded` and a Sale Edit by an employee without `sale:view_cost` added to the below-cost test (`test_sales_price_edit.py` 19 passed); in the browser a configured logo on sign-in and the top bar, and one saved Sale Edit reconciled (preview, invoice, customer ledger reversal + new due, stock, edit event and audit). | Mac, this worktree |
 | **Non-Tag Entry Piece Rate 2026-12-24** (PR #56, on `6e7b022`; no migration) | New `test_non_tag_piece_rate.py` **14** (single and multiple pieces, non-exact division 1,000 / 3 and 100.01 / 7 with the totals exact, refusals, Weight default unchanged, Add Sale, Asset Edit with and without `sale:view_cost`, sale at the fixed value, Sale Edit, cancellation, Profit & Loss). Regression of the inventory, Non-Tag, sales, reports, tagging, orders, coupons, Savings Scheme, dashboard and WhatsApp-number files: **1,823 passed, 4 skipped, 2 failed** (the two `test_whatsapp_render.py` real-browser tests: Playwright not installed on this Mac; CI installs it). `test_whatsapp_numbers.py` 6 passed after the test-only ordering fix. Frontend `npm test` **428 passed** (new cases in `nonTagCost`, `assetEdit`, `assetCompare`); `tsc` clean. Browser check on the scratch database (API :8011, UI :5183): a 3-piece entry saved with Purchase Value 1,000.00 / piece price 333.33 / Sale Value 1,500.00 and no purity or weight; edited to 4 pcs and 1,001.00 (piece price 250.25), audited | Mac, this worktree |
 | **Piece cost visibility 2026-12-24** (PR #56, on `e925c1f`; no migration) | New `test_piece_cost_visibility.py` **5** (a tagged Piece item and a Piece Rate entry without `sale:view_cost`: list row, summary, asset details by id and tag, Change History incl. piece re-rates and the Add Sale fingerprint, sort by price and Total Amount never ordered by cost; a viewer enters the Purchase Value, cannot read or change it). Inventory, tagging, purchases, Non-Tag, sales, orders, old silver, reports, dashboard and tag-printing files: **1,221 passed, 4 skipped**. `npm test` **430 passed**; `tsc` clean. Browser (scratch DB): Piece Rate Non-Tag Entry from Add Sale, 2 pcs, Purchase Value 801 / Sale Value 1,200 (₹400.50 / ₹600.00 per piece shown); the bill line filled itself in (fixed price ₹1,200.00, markup 399.00), totals ₹1,236.00 | Mac, this worktree |
@@ -72,9 +75,11 @@ which needs PostgreSQL (§4). Any other skip or failure is new and must be inves
 - **`admin_token`** comes from one real login per session, reused by every test that only acts as the admin, and
   renewed after half the token lifetime (2026-12-12). Every other user logs in inside its own test, and the
   authentication and RBAC tests call `/api/auth/login` themselves.
-- **Isolation (`conftest.py`):** before the app is imported, `DATABASE_URL` is pointed at a **new temporary SQLite file**, and
+- **Isolation (`conftest.py`):** before the app is imported, `DATABASE_URL` is pointed at a **new temporary SQLite file** in a folder of its own (so two runs at once do not disturb each other), and
   `STORAGE_DIR` at a temporary folder. The schema is created and the seed run once per session. The run **aborts** if the
   resolved database is `backend/silvix.db`. Your development database and uploads are never touched.
+- **Short codes** and other unique values come from `_unique.uniq()`, a counter that cannot repeat. Random short codes
+  used to clash now and then.
 - **Helpers:** `_idem.py` (a fresh `Idempotency-Key` per tagging call), `_nontag.py` (valid Non-Tag Entry references),
   `_required.py` (mandatory master fields), `_pg_target.py` (PostgreSQL safety gate), `migration_db.py` (Alembic runs
   and per-test scratch databases for the migration tests, see §5).
@@ -86,17 +91,26 @@ which needs PostgreSQL (§4). Any other skip or failure is new and must be inves
 
 ## 3. Frontend tests (`frontend/tests/`)
 
-Node's built-in runner. `npm test` compiles `tests/` with `tests/tsconfig.json` into `.test-build/` and runs the listed files:
-`purchaseRules`, `money`, `failedDialog`, `failedDialogContent`, `tagOperations`, `tagQuantity`, `tagWeight`,
-`nonTagValidation`, `assetDisplay`, `dealerBalance`, `xlsxExport` (the `.xlsx` writer: unzips the workbook and checks its XML),
-`listState` (remembered list state, filter parameters, date ranges), and for Phase 3 `rateHistory`, `customerMobile`, `typeAhead`, `tagRows` (Sale MC, per-piece classification, Multi-tag) and `dashboard` (periods, trend Estimate). They test the **pure rule modules** (no browser, no React rendering apart from
-`failedDialogContent`). A new test file must be added to the `test` script in `frontend/package.json`, or it will not run.
+Node's built-in runner. `npm test` (`tests/run.mjs`) compiles `tests/` with `tests/tsconfig.json` into `.test-build/` and runs
+**every** `*.test.ts` and `*.test.tsx` it finds, so a new file needs no registration. It fails if a file runs no test or a
+test is skipped. The tests cover the **pure rule modules** (no browser, hardly any React rendering).
 
 When a backend rule is mirrored in the frontend (e.g. `purchaseRules.ts`), test both sides with the same example numbers.
 
-## 4. Optional PostgreSQL run
+## 4. PostgreSQL tests
 
-The code supports PostgreSQL, and a few tests need its row locks. The run **destroys every table** in the target database, so
+SQLite locks the whole database for a write, so it cannot prove a row lock. CI therefore runs the tests of
+`backend/ci/postgres_tests.txt` on PostgreSQL 16 for every code change: **every test that sends requests at the same time**
+(`test_ci_tools.py` fails when a new one is missing from the list) and the files whose rules depend on the database.
+`test_row_locks.py` proves the lock itself: the same row waits, another row does not.
+
+**Complete suite on PostgreSQL 16, once (2026-12-29, `e36e574`, all 175 files, eight groups):** 2,752 passed, 1 skipped (it holds SQLite's own
+write lock), 0 failed. The migration tests in it still build SQLite files of their own; PostgreSQL has `test_gst_migration_postgres.py`.
+
+Such a test must use SQL both databases accept: `NOT is_deleted`, not `is_deleted = 0`; a date, not a text; a column list from the model, not `PRAGMA`;
+a saved JSON value read through its model, not as text.
+
+A local run is optional. It **destroys every table** in the target database, so
 it is protected by three environment variables (`backend/tests/_pg_target.py`):
 
 | Variable | Meaning |
@@ -105,7 +119,7 @@ it is protected by three environment variables (`backend/tests/_pg_target.py`):
 | `TEST_POSTGRES_CONFIRM_WIPE` | Must equal that database's name (explicit consent to wipe it) |
 | `TEST_POSTGRES_ALLOWED_HOSTS` | Comma-separated hosts allowed besides the loopback |
 
-Never point it at a database that holds anything you want to keep. The GitHub job `backend-postgres` runs the tag printing and coupon tests on PostgreSQL for every pull request with code changes.
+Never point it at a database that holds anything you want to keep. 
 
 ## 5. Migration testing
 
@@ -189,7 +203,13 @@ the same commit instead of running it again.
 | Localised code change (one function, one screen) | That test file or feature (`pytest tests/test_x.py`, `pytest -k name`) |
 | Financial or inventory logic (pricing, settlement, ledgers, tagging, costing, sales) | Every test file of the affected modules |
 | New migration, or a changed `down_revision` | `tests/test_*migration*.py`, `alembic heads` (one head), upgrade → downgrade → upgrade on a scratch copy |
-| Integration checkpoint (before opening or merging a PR, after a merge that resolved code conflicts) | Full backend suite, `npm test`, `npm run build` |
+| Integration checkpoint (before merging a PR, after a merge that resolved code conflicts) | Full backend suite, `npm test`, `npm run build`: **by CI**, locally only in the cases below |
+
+**Who runs the full regression** (owner 2026-12-25; in force from the day branch protection is on for the integration
+branch, [DEVELOPMENT_WORKFLOW.md §8.1](DEVELOPMENT_WORKFLOW.md); until then the earlier rule holds): CI runs it on every
+code PR and the merge waits for it, so it is not repeated locally. Locally, run the targeted tests of the table. A
+broader local run is still made for financial calculations, migrations, security or permission changes, locks and
+transactions, changes that cross several modules, and when GitHub CI is not available.
 
 `npm run build` already runs the TypeScript check (`tsc --noEmit`), so a separate type-check is not needed.
 Do not restart the API or the frontend between checks unless the code they serve has changed. A green CI run on a
@@ -262,7 +282,7 @@ check the new rule.
 **Missing critical coverage.**
 1. Downgrade cleanup: the reconciliation found that downgrading `e3b9d5a7c2f4` / `d2f7b4a9c1e6` leaves the
    `sale:edit` and `sale:view_cost` permission rows behind. Schema and data are unaffected, and no test covers it.
-2. The PostgreSQL row-lock test is skipped everywhere until a dedicated PostgreSQL test database is configured.
+2. ~~The PostgreSQL row-lock test is skipped everywhere~~: runs in CI since 2026-12-25 (§4).
 3. Migration tests check one revision at a time. Upgrading the owner's current revision to the head is checked only
    by the manual reconciliation on a scratch copy.
 
@@ -319,6 +339,9 @@ other test files (move them into `tests/_*.py` modules when those files are next
 
 ## 12. Parallel testing assessment (2026-12-12, recommendation only)
 
+**Superseded 2026-12-25** (owner approval): CI runs the suite in parallel groups, each a separate process with its own
+database, without a new dependency ([DEVELOPMENT_WORKFLOW.md §8](DEVELOPMENT_WORKFLOW.md)). `pytest-xdist` is still not used.
+
 `pytest-xdist` is not installed and not proposed for now. What a parallel run would need:
 
 - **Database isolation.** All tests share one SQLite file with a fixed name (`<TMPDIR>/silvix_test.db`, removed and
@@ -342,3 +365,24 @@ Owner decision 2026-12-12: not now; revisit when test time becomes a real bottle
 for that time (needs the owner's approval: a new dependency and a test-architecture change): add `pytest-xdist`
 to the development requirements, give each worker its own SQLite file, keep the concurrency files in one group, run
 the suite three times with `-n 4` to check for flakiness, and keep CI serial until the results are stable.
+
+## 13. Parallel CI: measured results (2026-12-25)
+
+Same code (PR #64, `8879c59`), GitHub runners. "Time" is from the first job's start to the last job's end.
+
+| | Time | Runner minutes | Backend | PostgreSQL | Frontend |
+|---|---|---|---|---|---|
+| Earlier workflow | 11 min 32 s | 21.0 | 1,936 passed, 4 skipped | 513 passed, 3 skipped | 443 passed |
+| Parallel, trial 1 | 4 min 41 s | 27.6 | the same | the same | the same |
+| Parallel, trial 2 | 4 min 54 s | 27.4 | the same | the same | the same |
+| Parallel, trial 3 | 4 min 56 s | 24.6 | the same | the same | the same |
+
+The three trials ran the same tests with the same result, compared test by test; the earlier workflow reports counts only,
+and those agree. So the wait is about 58 % shorter, for 17–31 % more runner time (free for a public repository).
+
+With the 45 tests added to PostgreSQL (PR #65, `99033c7`): 5 min 31 s, 28.5 runner minutes, PostgreSQL 565 passed, 3 skipped.
+
+**The gate stops what it must** (PR #66, eight runs with one deliberate fault each, closed without merging): a failing
+test, a cancelled run, a test file given to no group, a deleted test file, a file given to every group, a report not
+handed in, a run killed half-way and the PostgreSQL groups skipped. All eight were blocked. In four of them every other job was
+green, so only the gate noticed.
