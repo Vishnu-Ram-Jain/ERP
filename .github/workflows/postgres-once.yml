@@ -1,0 +1,64 @@
+# Temporary branch, never merged: one run of the ERP tests that were not yet run on PostgreSQL. Throw-away databases only.
+name: Missing tests on PostgreSQL, once
+on:
+  push:
+    branches: [chore/postgres-missing-tests-once]
+permissions:
+  contents: read
+jobs:
+  postgres:
+    name: PostgreSQL, missing tests ${{ matrix.group }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [1, 2, 3, 4]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: silvix_ci
+          POSTGRES_PASSWORD: ci-only-password
+          POSTGRES_DB: silvix_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U silvix_ci -d silvix_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      CI_SUITE: postgres
+      CI_GROUP: ${{ matrix.group }}
+      CI_GROUPS: ${{ strategy.job-total }}
+      CI_COMMIT: ${{ github.sha }}
+      TEST_POSTGRES_URL: postgresql+asyncpg://silvix_ci:ci-only-password@localhost:5432/silvix_test
+      TEST_POSTGRES_CONFIRM_WIPE: silvix_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            backend/requirements.txt
+            backend/requirements-dev.txt
+      - run: ../.github/scripts/install.sh 180 pip install -r requirements.txt -r requirements-dev.txt
+      - run: python -m ci.postgres_once "$CI_GROUPS" "$CI_GROUP" | tee "$RUNNER_TEMP/arguments.txt"
+      - name: Tests
+        run: |
+          set -o pipefail
+          mkdir -p "$RUNNER_TEMP/reports"
+          CI_REPORT_FILE="$RUNNER_TEMP/reports/result-$CI_GROUP.json" \
+            python -m pytest -p ci.report_plugin -p no:cacheprovider -q -rs --tb=short --durations=10 "@$RUNNER_TEMP/arguments.txt" \
+            | tee "$RUNNER_TEMP/reports/log-$CI_GROUP.txt"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: result-${{ matrix.group }}
+          path: ${{ runner.temp }}/reports/*
+          retention-days: 14
