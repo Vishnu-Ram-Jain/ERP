@@ -524,12 +524,14 @@ async def test_untagged_goods_have_the_value_of_their_purchase(client, w, monkey
 
 
 async def test_the_form_suggests_the_purchases_with_goods_in_this_branch(client, w):
-    async def found(h, q=""):
+    no = w.p["receipt_no"]
+
+    async def found(h, q=no):
         r = await client.get(f"{URL}/purchases", headers=h, params={"q": q})
         assert r.status_code == 200, r.text
         return {x["receipt_no"]: (x["pieces"], x["weight"]) for x in r.json()}
-    no = w.p["receipt_no"]
-    assert (await found(w.one))[no] == (6, "60.000") and (await found(w.one, no[-4:].lower()))[no] == (6, "60.000")
+    assert (await found(w.one))[no] == (6, "60.000") and (await found(w.one, no[2:].lower()))[no] == (6, "60.000")
+    assert 1 <= len(await found(w.one, "")) <= 10                                               # nothing typed: the latest ones
     assert no not in await found(w.other) and await found(w.one, "no such purchase") == {}
     t = await send(client, w.one, w.b.two, loose(w.line, 4, 40))
     assert (await found(w.one))[no] == (2, "20.000") and no not in await found(w.other)
