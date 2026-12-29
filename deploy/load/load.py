@@ -46,8 +46,9 @@ async def login(c: httpx.AsyncClient) -> dict:
 
 
 async def base(address: str) -> None:
-    from tests import _employee, _metal_stock
+    from tests import _employee, _metal_stock, _product_data
     from tests._branch_records import make
+    await _product_data.ensure()                  # a new ERP has no product master data
     await _employee.ensure()
     await _metal_stock.ensure()
     async with browser(address) as c:
