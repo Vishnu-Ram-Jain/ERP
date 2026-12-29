@@ -228,7 +228,7 @@ branch every report looks as before. `test_branch_reports.py` proves for each re
 - The dealer ledger adds *Entries by branch*: parts of the one balance, not something to pay.
 - A document of a branch that is not the person's is named, not linked.
 - With several branches the title says the branch or *All branches*, on screen, in print, in the PDF and in Excel (`reportTitle`).
-- Business Trends keeps its figures per set of branches; a customer is new only on the first bill at any branch.
+- Business Trends and Forecast & Suggestions keep their figures per set of branches (a new branch has a forecast once it has its own weeks); a customer is new only on the first bill at any branch.
 - *Reports → For other branches* (`reports/across.py`): money and silver a branch **collected** or **paid** for another one, with totals
   for each pair. Nothing is posted between branches; a Cash Transfer settles it.
 - *Stock Transfer → Check branches* (`stock_transfer:settle`): pieces, weight and cost of all branches, on the way and written off against

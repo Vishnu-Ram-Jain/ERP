@@ -1,9 +1,10 @@
-"""Business analytics (ERP-DEV-098): grouped queries for what no report gives. Aggregates only,
-never bill rows. The bill filter is Reports' own (``details.sale_filters``), called, not copied."""
+"""Business analytics (ERP-DEV-098): grouped queries for what no report gives (figures a report
+already gives are read through ``sources``). Aggregates only, never bill rows. The bill filter is
+Reports' own (``details.sale_filters``), called, not copied."""
 import datetime as dt
 from decimal import Decimal
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, case, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.money import money
@@ -11,6 +12,8 @@ from app.modules.customers.models import Customer
 from app.modules.inventory.models import Product
 from app.modules.inventory.service import STATUS_IN_STOCK, STATUS_REVERSED, STATUS_VOIDED
 from app.modules.metal_rates.models import DailyRate
+from app.modules.orders.models import RESERVED, ProductOrderPiece
+from app.modules.product_categories.models import ProductCategory
 from app.modules.purchases.models import Purchase
 from app.modules.purchases.pricing import PIECE
 from app.modules.branches import service as branches
@@ -29,15 +32,6 @@ async def records_start(session: AsyncSession) -> dt.date | None:
         await branches.shown(session, Sale.branch_id), Sale.is_deleted.is_(False), Sale.status == SALE_ACTIVE))).scalar_one()
 
 
-async def customer_bills(session: AsyncSession, date_from: dt.date, date_to: dt.date) -> tuple[int, Decimal]:
-    """(bills, Σ taxable value) of the active customer bills of the period: Reports → Sales with
-    Party = Customer gives the same two figures."""
-    n, taxable = (await session.execute(
-        select(func.count(Sale.id), func.coalesce(func.sum(Sale.taxable_value), 0))
-        .where(*sale_filters(date_from, date_to, {"party_type": SALE_CUSTOMER}, await branches.seen(session))))).one()
-    return int(n), money(taxable)
-
-
 # ------------------------------------------------------------------ Phase 2 (ANALYTICS_MODULE §3.2)
 _EARLIEST = dt.date(1900, 1, 1)
 
@@ -51,8 +45,9 @@ def _month(d: dt.date) -> str:
 
 
 async def bought_by_month(session: AsyncSession, date_from: dt.date, date_to: dt.date) -> dict[str, Decimal]:
-    """P3: Σ gross weight of the posted purchases by month of transaction date (Reports' purchase
-    filter, so the months add up to the Purchase Report's gross weight)."""
+    """P3 breakdown: Σ gross weight of the posted purchases by month of transaction date, with the
+    Purchase Report's own filter. Read through ``sources.bought_by_month``, which shows it only when the
+    months add up exactly to that report's gross weight (ANALYTICS_MODULE §6.3)."""
     out: dict[str, Decimal] = {}
     for d, gw in (await session.execute(
             select(Purchase.transaction_date, func.coalesce(func.sum(Purchase.gross_wt), 0))
@@ -62,7 +57,8 @@ async def bought_by_month(session: AsyncSession, date_from: dt.date, date_to: dt
 
 
 async def sold_by_month(session: AsyncSession, date_from: dt.date, date_to: dt.date) -> dict[str, Decimal]:
-    """P3: Σ gross weight of the active items of the period's bills, by month of bill date."""
+    """P3 breakdown: Σ gross weight of the active items of the period's bills, by month of bill date.
+    Read through ``sources.sold_by_month``, checked against the Sales Bills report's gross weight."""
     out: dict[str, Decimal] = {}
     for d, gw in (await session.execute(
             select(Sale.bill_date, func.coalesce(func.sum(SaleItem.gross_wt), 0))
@@ -71,13 +67,6 @@ async def sold_by_month(session: AsyncSession, date_from: dt.date, date_to: dt.d
             .group_by(Sale.bill_date))).all():
         out[_month(d)] = out.get(_month(d), Decimal(0)) + Decimal(gw or 0)
     return {k: _w3(v) for k, v in out.items()}
-
-
-async def pieces_sold(session: AsyncSession, date_from: dt.date, date_to: dt.date) -> int:
-    """Active items of the period's bills: Reports → Sales ``extra.pieces`` for the same dates."""
-    return int((await session.execute(
-        select(func.count(SaleItem.id)).join(Sale, SaleItem.sale_id == Sale.id)
-        .where(*sale_filters(date_from, date_to, {}, await branches.seen(session)), SaleItem.is_active.is_(True)))).scalar_one())
 
 
 def _tagged():
@@ -151,3 +140,57 @@ async def first_rate_date(session: AsyncSession) -> dt.date | None:
     """K5: the first day any purity has a rate (when "30 days earlier" can first have one)."""
     return (await session.execute(select(func.min(DailyRate.rate_date)).where(
         DailyRate.rate_per_gram.is_not(None)))).scalar_one()
+
+
+# ------------------------------------------------------------------ Phase 4 (ANALYTICS_MODULE §5)
+async def daily_sales(session: AsyncSession, date_from: dt.date, date_to: dt.date
+                      ) -> dict[dt.date, tuple[int, Decimal]]:
+    """Breakdown: (bills, net sales) by bill date, with no 366-day limit (forecasts look back further).
+    Read through ``sources.daily_sales``, checked against the Sales Bills report's totals."""
+    return {d: (int(n), money(tx)) for d, n, tx in (await session.execute(
+        select(Sale.bill_date, func.count(Sale.id), func.coalesce(func.sum(Sale.taxable_value), 0))
+        .where(*sale_filters(date_from, date_to, {}, await branches.seen(session))).group_by(Sale.bill_date))).all()}
+
+
+async def category_sold(session: AsyncSession, date_from: dt.date, date_to: dt.date, from_stock: bool = False
+                        ) -> dict[int | None, tuple[str, int, Decimal]]:
+    """Category id → (name, pieces, item value) of the active items of the period's bills: Reports →
+    Sales ``by_category`` for the same dates (repairs, which have no items, aside). Item value is the
+    line value: after line discounts, before bill discounts, without GST. ``from_stock`` leaves out
+    Product Order delivery bills, whose pieces were reserved for that customer, not taken from open stock."""
+    where = [*sale_filters(date_from, date_to, {}, await branches.seen(session)), SaleItem.is_active.is_(True)]
+    if from_stock:
+        where.append(Sale.order_id.is_(None))
+    return {cid: (name or "Not set", int(n), money(v)) for cid, name, n, v in (await session.execute(
+        select(SaleItem.category_id, func.max(SaleItem.category_name), func.count(SaleItem.id),
+               func.coalesce(func.sum(SaleItem.line_value), 0))
+        .join(Sale, SaleItem.sale_id == Sale.id).where(*where).group_by(SaleItem.category_id))).all()}
+
+
+async def category_last_sale(session: AsyncSession, today: dt.date) -> dict[int | None, dt.date]:
+    """Category id → the bill date of its latest active item on an active bill, up to today."""
+    return dict((await session.execute(
+        select(SaleItem.category_id, func.max(Sale.bill_date)).join(Sale, SaleItem.sale_id == Sale.id)
+        .where(*sale_filters(_EARLIEST, today, {}, await branches.seen(session)), SaleItem.is_active.is_(True))
+        .group_by(SaleItem.category_id))).all())
+
+
+async def category_stock(session: AsyncSession, records_start: dt.date, slow_on_or_before: dt.date
+                         ) -> dict[int | None, tuple[str, int, int, int, int]]:
+    """Category id → (name, in-stock pieces, of which reserved for a Product Order, available pieces held
+    since ``slow_on_or_before`` or earlier, available pieces tagged on or before go-live). In stock is
+    the Stock Report's rule (not deleted, status in stock: sold, returned, reversed and voided pieces are
+    out). A reserved piece stays in stock but only its order may sell it, so it is not available.
+    Holding counts from the later of the Inward Date and go-live (D0): nothing before go-live is observed."""
+    reserved = exists(select(ProductOrderPiece.id).where(
+        ProductOrderPiece.product_id == Product.id, ProductOrderPiece.status == RESERVED))
+    held_from = case((or_(Product.inward_date.is_(None), Product.inward_date < records_start), records_start),
+                     else_=Product.inward_date)
+    one = lambda cond: func.sum(case((cond, 1), else_=0))   # noqa: E731
+    return {cid: (name or "Not set", int(n), int(r or 0), int(s or 0), int(g or 0)) for cid, name, n, r, s, g in (
+        await session.execute(
+            select(Product.category_id, func.max(ProductCategory.name), func.count(Product.id), one(reserved),
+                   one(and_(~reserved, held_from <= slow_on_or_before)),
+                   one(and_(~reserved, or_(Product.inward_date.is_(None), Product.inward_date <= records_start))))
+            .outerjoin(ProductCategory, Product.category_id == ProductCategory.id)
+            .where(*await _in_stock(session)).group_by(Product.category_id))).all()}

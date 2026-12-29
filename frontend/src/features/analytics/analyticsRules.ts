@@ -158,3 +158,162 @@ export function sharedRecordNote(r: { name: string; code: string; bills: number;
   return `${r.name} (${r.code}) has ${r.bills} bills, ${r.share_pct}% of the period's customer bills. `
     + "If this is a shared walk-in record, several buyers are counted as one, so the number of buying customers is low.";
 }
+
+// ------------------------------------------------------------------ Phase 3 (profit display rule, §3.3)
+/** The coverage line under gross profit: always named, and the bills left out are counted, not costed at 0. */
+export function profitCoverage(g: { coverage_pct: string | null; incomplete_bills: number; incomplete_net_sales: string }): string {
+  const base = `On bills with known cost: ${g.coverage_pct ?? "0"}% of net sales.`;
+  if (g.incomplete_bills === 0) return base;
+  return `${base} ${g.incomplete_bills} bill(s) (${inr(g.incomplete_net_sales)} of net sales) have no known cost; `
+    + "they are left out, not counted as cost 0.";
+}
+
+/** A month's net profit only when every bill of that month has a known cost; otherwise null. */
+export function monthNetProfit(m: { incomplete_bills: number; net_profit: string }): string | null {
+  return m.incomplete_bills === 0 ? m.net_profit : null;
+}
+
+// ------------------------------------------------------------------ Phase 4 (Forecast & Suggestions, §5)
+export const CONFIDENCE_TEXT: Record<string, string> = {
+  high: "High confidence", medium: "Medium confidence", low: "Low confidence", withheld: "Withheld",
+};
+
+type ForecastQuality = {
+  method: string; selection: string; horizon_steps: number; step: string; selection_origins: number;
+  evaluation_origins: number; method_select_wape_pct: string | null; baseline_select_wape_pct: string | null;
+  wape_pct: string | null; inside: number; tested: number; confidence: string;
+};
+type Measure = "sales" | "bills";
+
+/** The owner-facing sentence under an estimate: what it is based on and how far to rely on it. It says
+ *  in words what the confidence label means (§5.2 item 5); the figures behind it are in forecastDetails. */
+export function reliabilityText(q: ForecastQuality, what: Measure = "sales"): string {
+  const word = what === "bills" ? "bill numbers" : "sales";
+  const basis = q.method === "holt" ? `Based on the recent trend in ${word}.`
+    : q.method === "weekday_average" ? `Based on each weekday's recent ${word}.` : `Based on recent ${word}.`;
+  if (q.confidence === "withheld") {
+    return q.wape_pct === null
+      ? `There were no ${what === "bills" ? "bills" : "sales"} in the recent periods used to check this estimate, so no figure is shown yet.`
+      : `Past estimates like this one were often far from what actually happened, so no figure is shown. It will appear once ${word} follow a steadier pattern.`;
+  }
+  if (q.confidence === "high") {
+    return `${basis} Recent ${word} have followed a fairly consistent pattern and past estimates like this were usually close, so this estimate is relatively reliable.`;
+  }
+  if (q.confidence === "medium") return `${basis} Past estimates like this were mostly close, but the actual figure may differ somewhat.`;
+  return q.selection === "baseline_only"
+    ? `${basis} There is not enough past information yet to establish whether a more advanced estimate would be more reliable, so treat this as a rough guide.`
+    : `${basis} Past estimates like this were sometimes well off, so treat this as a rough guide.`;
+}
+
+function methodName(q: ForecastQuality): string {
+  if (q.method === "holt") return `recent trend (a smoothed trend of past ${q.step}s)`;
+  if (q.method === "weekday_average") return "weekday pattern (each weekday's average over the last 8 weeks)";
+  if (q.horizon_steps === 1) return "recent average (the average of the same weekday over the last 4 weeks)";
+  return q.step === "month" ? "recent average (the average of the last 3 months)" : "recent average (the average of the last 4 weeks)";
+}
+
+/** "How was this estimate calculated?": the method, the comparison, the past accuracy, the range check
+ *  and the label rule, with each count named for what it counts (§5.2). Pooled error: busier periods
+ *  count more. A complete past forecast = one whose every period has happened. */
+export function forecastDetails(q: ForecastQuality, what: Measure = "sales"): string[] {
+  const span = q.horizon_steps === 1 ? "7-day" : `${q.horizon_steps}-${q.step}`;
+  const figures = q.horizon_steps === 1 ? "7-day totals" : `${q.step}ly figures`;
+  const other = q.horizon_steps === 1 ? "weekday pattern" : "recent trend";
+  const total = what === "bills" ? "bills" : "sales";
+  const n = (k: number, one: string, many = `${one}s`) => `${k} ${k === 1 ? one : many}`;
+  const lines = [`Method used: ${methodName(q)}.`];
+  if (q.selection === "baseline_only") {
+    lines.push(`Methods compared: not yet. A fair comparison needs at least 4 earlier and 4 later complete past ${span} `
+      + `estimates; there ${q.evaluation_origins === 1 ? "is" : "are"} ${n(q.evaluation_origins, `complete past ${span} estimate`)} so far, `
+      + "so the recent average is used and confidence is at most Low.");
+  } else {
+    lines.push(`Methods compared on the ${n(q.selection_origins, `earlier complete past ${span} estimate`)}: the ${other} was off by `
+      + `${q.method_select_wape_pct}% and the recent average by ${q.baseline_select_wape_pct}%, so the `
+      + `${q.method === "baseline" ? "recent average" : other} was chosen.`);
+  }
+  const checked = q.selection === "baseline_only"
+    ? `Past accuracy, checked on all ${n(q.evaluation_origins, `complete past ${span} estimate`)}`
+    : `Past accuracy, checked on the ${n(q.evaluation_origins, `later complete past ${span} estimate`)} that the comparison did not use`;
+  lines.push(q.wape_pct === null ? `${checked}: there were no ${total} in those periods, so accuracy could not be measured.`
+    : `${checked}: off by ${q.wape_pct}% overall (aggregate forecast error across the complete forecast periods, `
+      + `weighted by actual ${total === "bills" ? "bill numbers" : "sales volume"}: busier periods count more).`);
+  lines.push(q.tested
+    ? `Likely-range check: ${q.inside} of ${n(q.tested, `individual ${figures.replace(/s$/, "")}`, `individual ${figures}`)} from those estimates `
+      + "fell inside the range that would have been shown at the time. A figure is checked only once at least 3 earlier "
+      + "estimates exist to set its range, so the earliest ones are not checked."
+    : "Likely-range check: not possible yet; a figure can be checked only once at least 3 earlier estimates exist to set its range.");
+  lines.push("Confidence: High when off by 15% or less, with at least 7 in 10 of at least 10 checked figures inside the "
+    + "range and 26 or more weeks of records; Medium when off by 30% or less with at least half of at least 4 checked "
+    + "figures inside; Low when off by 50% or less; Withheld above 50%.");
+  return lines;
+}
+
+/** A weekday with no sales recorded in some of the last weeks, stated as it is (there is no shop calendar). */
+const WEEKDAY_NAMES = ["Sundays", "Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays"];
+export function noSaleText(days: { day: string; no_sale_weeks: number; weeks_seen: number }[]): string {
+  const quiet = days.filter((x) => x.no_sale_weeks > 0)
+    .map((x) => `${x.no_sale_weeks} of the last ${x.weeks_seen} ${WEEKDAY_NAMES[new Date(`${x.day}T00:00:00Z`).getUTCDay()]}`);
+  return quiet.length ? `No sale was recorded on ${quiet.join(", ")}. Those days are counted as zero sales, `
+    + "so the estimate does not assume the shop was closed." : "";
+}
+
+/** A waiting card's text: what it needs, what the shop has, and from when (§4). */
+export function waitingText(w: { state: string; needs: string; has: string; available_from: string | null }): string {
+  if (w.state === "not_available") return `Coming in ${w.has}. It will need ${w.needs}.`;
+  const when = w.available_from ? ` Expected from ${dmy(w.available_from)}.` : " Expected after the first bill.";
+  return `Needs more sales history: ${w.needs} of records (so far ${w.has}).${when}`;
+}
+
+export function rangeText(r: { low: string; high: string }, show: (v: string) => string): string {
+  return r.low === r.high ? "" : `likely between ${show(r.low)} and ${show(r.high)}`;
+}
+
+/** Whole days for the owner ("about 19 days"); the server's figure stays exact in the details. */
+export function aboutDays(v: string | null): string {
+  return v === null ? "" : `${Math.round(Number(v))} days`;
+}
+
+/** The stock signals of a category in the owner's words, each its own message (owner 2026-12-28: 30-day
+ *  stock target; three separate slow-moving signals from 90 days of records). Tone: "low" (may run low),
+ *  "slow" (slow-moving), "info". Nothing is called slow before 90 days of records. */
+export function stockSignals(r: {
+  pace: string; sold: number; days_of_cover: string | null; may_run_out: boolean; no_recent_sale: boolean;
+  slow_share_high: boolean; slow_to_clear: boolean; slow_share_pct: string | null; no_sale_since_go_live: boolean;
+}, targetDays: number, slowDays: number): { text: string; tone: "low" | "slow" | "info" }[] {
+  const out: { text: string; tone: "low" | "slow" | "info" }[] = [];
+  if (r.may_run_out) out.push({ tone: "low", text: `Stock may run low in approximately ${aboutDays(r.days_of_cover)} (aim: at least ${targetDays} days)` });
+  if (r.no_recent_sale) out.push({ tone: "slow", text: `No sale recorded for this category in the last ${slowDays} days` });
+  if (r.slow_share_high) {
+    const pct = Number(r.slow_share_pct);
+    out.push({ tone: "slow", text: `${Math.round(pct) === 30 ? pct.toFixed(1) : Math.round(pct)}% of available pieces have been in stock for ${slowDays} days or more` });
+  }
+  if (r.slow_to_clear) out.push({ tone: "slow", text: "Current stock may take more than six months to sell at the recent sales pace" });
+  if (r.no_sale_since_go_live) out.push({ tone: "info", text: "No sale recorded since Silvix go-live" });
+  if (r.pace === "too_few_sales") out.push({ tone: "info", text: `Too few recent sales to judge the pace (${r.sold} sold)` });
+  return out;
+}
+
+/** A dashboard figure withheld because it did not add up to its report's total (docs/ANALYTICS_MODULE.md §6.3). */
+export const NOT_RECONCILED = "not_reconciled";
+export const P3_UNAVAILABLE_TEXT =
+  "This chart is temporarily unavailable: its monthly figures could not be reconciled with the Purchase and Sales "
+  + "reports, so they are not shown. The other purchase figures are not affected. Please report this.";
+export const FORECAST_UNAVAILABLE_TEXT =
+  "The daily sales used for the estimates could not be reconciled with the Sales report, so no estimate is shown. "
+  + "The other dashboard tabs are not affected. Please report this.";
+
+/** What the Forecast tab shows for a failed request: a business message for a reconciliation failure,
+ *  otherwise the server's message, as before. */
+export function forecastProblem(e: { status?: number; reason?: string; message: string }): {
+  type: "warning" | "error"; message: string; description?: string; reconciled: boolean;
+} {
+  if (e.status === 409 && e.reason === NOT_RECONCILED)
+    return { type: "warning", message: "Forecasts are temporarily unavailable", description: FORECAST_UNAVAILABLE_TEXT, reconciled: false };
+  return { type: "error", message: e.message, reconciled: true };
+}
+
+/** Forecast retries: once, and only when there was no answer or a server failure (5xx). A refusal (4xx),
+ *  such as a reconciliation failure, is final until the owner presses Refresh. */
+export function retryForecast(failures: number, status?: number): boolean {
+  return failures < 1 && (status === undefined || status >= 500);
+}

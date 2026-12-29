@@ -8,7 +8,7 @@ from decimal import Decimal
 from pydantic import BaseModel
 
 from app.modules.dashboard.schemas import ModeRow, RatePoint
-from app.modules.reports.schemas import StockAgeRow
+from app.modules.reports.schemas import ExpenseCategoryTotal, PLCategory, PLMonth, StockAgeRow
 
 
 class Coverage(BaseModel):
@@ -121,6 +121,8 @@ class PurchaseTrends(BaseModel):
     earlier_calculation: int
     by_dealer: list[DealerShare] | None     # P2, also needs dealer:read
     bought_vs_sold: list[MonthWeight] | None  # P3, also needs sale:read; by weight only
+    # P3 withheld: its months did not add up to the Purchase or Sales report totals (ANALYTICS_MODULE §6.3)
+    bought_vs_sold_unreconciled: bool = False
 
 
 class DealersOwed(BaseModel):
@@ -233,6 +235,37 @@ class RateHistory(BaseModel):
     days_without_rate: int
 
 
+# ------------------------------------------------------------------ Phase 3
+class ProfitMonth(PLMonth):
+    """G6: Profit & Loss by month; ``partial`` when the period covers only part of the month."""
+    partial: bool
+
+
+class ProfitTrends(BaseModel):
+    """G1–G7, Reports → Profit & Loss's own figures (docs/ANALYTICS_MODULE.md §3.3). Gross profit is
+    always "on bills with known cost" with its coverage; bills without a cost are left out, never
+    counted as cost 0; net profit only when every bill of the period has a known cost."""
+    bills: int
+    net_sales: Decimal
+    known_bills: int
+    known_net_sales: Decimal
+    known_cost: Decimal
+    coverage_pct: Decimal | None        # known-cost net sales ÷ net sales
+    gross_profit: MoneyFigure           # G1; compared only when both periods are complete
+    gross_margin_pct: Decimal | None    # G2; null when hidden or without sales
+    margin_hidden: bool                 # coverage below 80 %
+    incomplete_bills: int               # G3
+    incomplete_net_sales: Decimal
+    is_complete: bool
+    expenses: Decimal
+    scheme_costs: Decimal
+    net_profit: Decimal | None          # G4: only when is_complete
+    by_category: list[PLCategory]       # G5, known-cost bills only
+    by_month: list[ProfitMonth]         # G6
+    months_early: bool                  # G6 is an early observation (fewer than 6 complete months)
+    expenses_by_category: list[ExpenseCategoryTotal] | None  # G7, also needs expense:read
+
+
 class Trends(BaseModel):
     date_from: dt.date
     date_to: dt.date
@@ -246,3 +279,156 @@ class Trends(BaseModel):
     stock: StockTrends | None = None          # inventory:read
     customers: CustomerTrends | None = None   # sale:read
     silver_rate: RateHistory | None = None    # metal_rate:read (null with no base purity)
+    profit: ProfitTrends | None = None        # report:profit_loss
+
+
+# ------------------------------------------------------------------ Phase 4 (Forecast & Suggestions, §5)
+class Waiting(BaseModel):
+    """A card that is not calculated yet: what it needs, what exists, and the first day it can be."""
+    key: str
+    title: str
+    state: str                          # waiting | not_available
+    needs: str
+    has: str
+    available_from: dt.date | None      # null: no date can be given (no bills yet, or a later phase)
+
+
+class Range(BaseModel):
+    value: Decimal
+    low: Decimal
+    high: Decimal
+
+
+class Quality(BaseModel):
+    """§5.2: how the method was chosen, how it did on origins held out from that choice, and the label."""
+    method: str                         # weekday_average | holt | baseline (the one shown)
+    selection: str                      # holdout (older origins chose, newer ones test) | baseline_only (too few)
+    horizon_steps: int                  # H: 1 (the 7-day estimate: one whole week of 7 days), 4 weeks, 3 months
+    step: str                           # week | month
+    selection_origins: int              # complete H-step past forecasts that chose (all ending before the holdout)
+    evaluation_origins: int             # complete H-step past forecasts held out
+    selection_points: int               # the values the WAPE is over: days for the 7-day estimate, else weeks / months
+    evaluation_points: int
+    method_select_wape_pct: Decimal | None    # WAPE of the complete selection forecasts; null with baseline_only
+    baseline_select_wape_pct: Decimal | None
+    wape_pct: Decimal | None            # the method shown, on the evaluation origins
+    baseline_wape_pct: Decimal | None   # the baseline, on the same evaluation origins
+    inside: int                         # evaluation estimates inside the range known at their origin ...
+    tested: int                         # ... of this many
+    coverage_pct: Decimal | None        # inside ÷ tested; the range aims at 80 %
+    confidence: str                     # high | medium | low | withheld
+
+
+class DayEstimate(BaseModel):
+    day: dt.date
+    sales: Decimal
+    bills: Decimal
+    no_sale_weeks: int                  # of the last ``weeks_seen`` same weekdays, how many recorded no sale
+    weeks_seen: int                     # (there is no shop calendar: this is not a closed day)
+
+
+class NextDays(BaseModel):
+    date_from: dt.date
+    date_to: dt.date
+    sales: Range
+    bills: Range
+    days: list[DayEstimate]
+    sales_quality: Quality
+    bills_quality: Quality
+
+
+class WeekEstimate(BaseModel):
+    week_start: dt.date
+    week_end: dt.date
+    sales: Range
+
+
+class NextWeeks(BaseModel):
+    weeks: list[WeekEstimate]
+    total: Decimal                      # the sum of the weekly estimates
+    quality: Quality
+
+
+class MonthEstimate(BaseModel):
+    month: str
+    sales: Range
+
+
+class NextMonths(BaseModel):
+    months: list[MonthEstimate]
+    quality: Quality
+
+
+class SeasonFactor(BaseModel):
+    month: int                          # 1-12
+    factor: Decimal                     # the month's average ÷ the average month
+    seen: int                           # complete months of that calendar month
+
+
+class CategoryDemand(BaseModel):
+    category: str
+    pieces_12w: int                     # pieces sold in the last 12 complete weeks (all active bills)
+    expected_pieces: int | None         # pieces_12w × (4-week estimate ÷ net sales of those 12 weeks); null under 30
+    value_allocation: Decimal | None    # an allocation, not a separate forecast: the category's share of item
+                                        # value in the 12 weeks × the 4-week estimate; null under 30
+    confidence: str                     # never above the 4-week estimate's; withheld under 30 pieces
+
+
+class CoverRow(BaseModel):
+    category: str
+    in_stock: int                       # the Stock Report's rule
+    reserved: int                       # in stock but reserved for a Product Order
+    available: int                      # in_stock − reserved
+    sold: int                           # from open stock in the last ``weeks_used`` complete weeks (no order bills)
+    per_week: Decimal
+    needed_for_target: Decimal          # forecast consumption over the cover target: pace per day × target days
+    days_of_cover: Decimal | None       # available ÷ pace per day; null under 10 pieces sold
+    pace: str                           # ok | too_few_sales | no_sales | waiting (under 4 complete weeks)
+    last_sale: dt.date | None           # latest bill date of the category, any active bill
+    slow_pieces: int                    # available pieces held ≥ the slow-moving days (0 before that much observation)
+    slow_share_pct: Decimal | None
+    go_live_pieces: int                 # before enough observation: available pieces tagged at or before go-live
+    no_sale_since_go_live: bool         # before enough observation: no sale of the category since go-live
+    may_run_out: bool                   # days of cover < the cover target (30 days)
+    no_recent_sale: bool                # no recorded sale for ≥ the slow-moving days (90)
+    slow_share_high: bool               # > 30 % of the available pieces held ≥ the slow-moving days
+    slow_to_clear: bool                 # > 182 days of cover (more than 26 weeks to clear)
+    may_stay_unsold: bool               # any of the three above; each is shown on its own
+
+
+class StockOutlook(BaseModel):
+    """K4 and the stock signals (`inventory:read`; owner 2026-12-28: 30-day cover, 90 days without a sale)."""
+    state: str                          # ready | early | waiting (days of cover not yet: under 4 weeks)
+    weeks_used: int
+    cover_target_days: int
+    slow_moving_days: int
+    observed_days: int                  # complete days since go-live (D0 to yesterday)
+    slow_ready: bool                    # observed_days ≥ slow_moving_days
+    slow_ready_from: dt.date | None     # D0 + slow_moving_days
+    rows: list[CoverRow]
+
+
+class WeekPoint(BaseModel):
+    week_start: dt.date
+    week_end: dt.date
+    sales: Decimal
+    bills: int
+
+
+class Forecast(BaseModel):
+    """Forecast & Suggestions (ERP-DEV-098 Phase 4): as of yesterday, complete days and weeks only."""
+    today: dt.date
+    as_of: dt.date                      # yesterday
+    generated_at: dt.datetime
+    records_start: dt.date | None
+    complete_weeks: int
+    complete_months: int
+    bills_in_weeks: int                 # bills in the complete weeks used
+    weekly: list[WeekPoint]             # the last 26 complete weeks
+    next_days: NextDays | None
+    next_weeks: NextWeeks | None
+    next_months: NextMonths | None
+    seasons: list[SeasonFactor] | None
+    categories: list[CategoryDemand] | None
+    stock: StockOutlook | None          # needs inventory:read
+    waiting: list[Waiting]              # every estimate not calculated, in card order

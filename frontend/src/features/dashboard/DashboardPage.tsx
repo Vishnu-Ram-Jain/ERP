@@ -15,6 +15,7 @@ import { errorMessage } from "@/core/api";
 import { useAuth } from "@/core/auth";
 import { OrderDashboardTab } from "@/features/orders/OrderDashboardTab";
 import { SchemeDashboardTab } from "@/features/schemes/SchemeDashboardTab";
+import { ForecastTab } from "@/features/analytics/ForecastTab";
 import { LoginAlert } from "@/features/auth/LoginsPage";
 import { CashWarning } from "@/features/cashbook/CashWarning";
 import { BranchCheckWarning } from "@/features/transfers/BranchCheck";
@@ -170,7 +171,8 @@ export function DashboardPage() {
   const { user, can } = useAuth();
   const [params, setParams] = useSearchParams();
   const tabs = [{ key: "summary", label: "Summary" },
-    ...(can("sale:read") || can("purchase:read") || can("inventory:read") ? [{ key: "trends", label: "Business Trends" }] : []), ...(can("order:read") ? [{ key: "orders", label: "Orders" }] : []),
+    ...(can("sale:read") || can("purchase:read") || can("inventory:read") ? [{ key: "trends", label: "Business Trends" }] : []),
+    ...(can("sale:read") ? [{ key: "forecast", label: "Forecast & Suggestions" }] : []), ...(can("order:read") ? [{ key: "orders", label: "Orders" }] : []),
     ...(can("scheme:read") ? [{ key: "schemes", label: "Savings Scheme" }] : [])];
   const tab = tabs.some((t) => t.key === params.get("tab")) ? params.get("tab")! : "summary";
   const showOrders = tab === "orders";
@@ -212,7 +214,7 @@ export function DashboardPage() {
       {data?.rates_today && <RateStrip rows={data.rates_today} />}
       {tabs.length > 1 && <Tabs activeKey={tab} onChange={(k) => setParams(k === "summary" ? {} : { tab: k }, { replace: true })}
         items={tabs} />}
-      {tab === "trends" ? <TrendsTab /> : tab === "schemes" ? <SchemeDashboardTab /> : showOrders ? <OrderDashboardTab /> : <>
+      {tab === "trends" ? <TrendsTab /> : tab === "forecast" ? <ForecastTab /> : tab === "schemes" ? <SchemeDashboardTab /> : showOrders ? <OrderDashboardTab /> : <>
       {toolbar}
       <LoginAlert />
       <CashWarning />

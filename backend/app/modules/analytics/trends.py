@@ -17,7 +17,7 @@ from app.modules.analytics import series, sources
 from app.modules.branches import service as branches
 from app.modules.analytics.schemas import (
     CategoryRow, Comparison, Coverage, CountFigure, CustomerTrends, DayPoint, DealerShare, DealersOwed, MoneyFigure,
-    MonthWeight, PurchaseTrends, RateEffect, RateEffectRow, RateHistory, SalesTrends, SellThrough, SharedRecord,
+    MonthWeight, ProfitMonth, ProfitTrends, PurchaseTrends, RateEffect, RateEffectRow, RateHistory, SalesTrends, SellThrough, SharedRecord,
     StockCost, StockTrends, ToCollect, TopCustomer, Trends, WeekPieces,
 )
 from app.modules.dashboard.schemas import RatePoint
@@ -93,8 +93,8 @@ async def _sales(session: AsyncSession, date_from: dt.date, date_to: dt.date, st
         prev = await sources.sales(session, prev_from, prev_to)
         state = cov.comparison_state(start, prev_from, cur.revenue.bills, prev.revenue.bills)
     ok = state == cov.OK
-    cn, ctx = await series.customer_bills(session, date_from, date_to)
-    pn, ptx = await series.customer_bills(session, prev_from, prev_to) if prev else (0, money(0))
+    cn, ctx = await sources.customer_bills(session, date_from, date_to)
+    pn, ptx = await sources.customer_bills(session, prev_from, prev_to) if prev else (0, money(0))
     avg = money(ctx / cn) if cn else None
     pavg = money(ptx / pn) if pn else None
     rv, pr = cur.revenue, prev.revenue if prev else None
@@ -132,19 +132,22 @@ async def _purchases(session: AsyncSession, date_from: dt.date, date_to: dt.date
     by_dealer = [DealerShare(dealer_id=r.dealer_id, dealer=r.dealer, purchases=r.purchases, gross_wt=r.gross_wt,
                              gross_value=r.gross_value, share_pct=cov.share_pct(r.gross_value, t.gross_value))
                  for r in sorted(rep.by_dealer, key=lambda r: (-r.gross_value, -r.gross_wt, r.dealer))]
-    months = None
+    months, unreconciled = None, False
     if can_sales:
-        bought = await series.bought_by_month(session, date_from, date_to)
-        sold = await series.sold_by_month(session, date_from, date_to)
-        months, d = [], date_from.replace(day=1)
-        while d <= date_to:
-            k = d.strftime("%Y-%m")
-            months.append(MonthWeight(month=k, bought_wt=bought.get(k, Decimal(0)).quantize(_W3),
-                                      sold_wt=sold.get(k, Decimal(0)).quantize(_W3)))
-            d = (d.replace(day=28) + dt.timedelta(days=4)).replace(day=1)
+        bought = await sources.bought_by_month(session, date_from, date_to, t.gross_wt)
+        sold = await sources.sold_by_month(session, date_from, date_to)
+        if bought is not None and sold is not None:   # either does not add up to its report: not shown
+            months, d = [], date_from.replace(day=1)
+            while d <= date_to:
+                k = d.strftime("%Y-%m")
+                months.append(MonthWeight(month=k, bought_wt=bought.get(k, Decimal(0)).quantize(_W3),
+                                          sold_wt=sold.get(k, Decimal(0)).quantize(_W3)))
+                d = (d.replace(day=28) + dt.timedelta(days=4)).replace(day=1)
+        else:
+            unreconciled = True
     return PurchaseTrends(purchases=t.count, gross_value=t.gross_value, gross_wt=t.gross_wt, pure_wt=t.pure_wt,
                           earlier_calculation=t.earlier_calculation, by_dealer=by_dealer if can_dealer else None,
-                          bought_vs_sold=months)
+                          bought_vs_sold=months, bought_vs_sold_unreconciled=unreconciled)
 
 
 async def _dealers_owed(session: AsyncSession) -> DealersOwed:
@@ -188,7 +191,7 @@ async def _stock(session: AsyncSession, codes: set[str], date_from: dt.date, dat
     sell = None
     if can_sales:
         wf, days = cov.sell_window(start, today)
-        sold = await series.pieces_sold(session, wf, today) if start else 0
+        sold = await sources.pieces_sold(session, wf, today) if start else 0
         sell = SellThrough(window_from=wf, window_to=today, days=days, sold=sold, in_stock=s.pieces,
                            pct=cov.share_pct(Decimal(sold), Decimal(sold + s.pieces)),
                            early=days < cov.SELL_WINDOW_DAYS)
@@ -238,6 +241,32 @@ async def _silver_rate(session: AsyncSession, date_from: dt.date, date_to: dt.da
                        days=days, days_without_rate=days - len(points))
 
 
+async def _profit(session: AsyncSession, date_from: dt.date, date_to: dt.date, today: dt.date,
+                  start: dt.date | None, prev_from: dt.date, prev_to: dt.date, state: str,
+                  can_expenses: bool) -> ProfitTrends:
+    """G1–G7 from Reports → Profit & Loss, under the profit display rule (§3.3)."""
+    pl = await sources.profit(session, date_from, date_to)
+    coverage = cov.share_pct(pl.known_net_sales, pl.net_sales)
+    hidden = coverage is not None and coverage < cov.MARGIN_MIN_COVERAGE_PCT
+    previous = None
+    if state == cov.OK and pl.is_complete:          # an incomplete profit is never compared
+        prev = await sources.profit(session, prev_from, prev_to)
+        if prev.is_complete and cov.comparison_state(start, prev_from, pl.bills, prev.bills) == cov.OK:
+            previous = prev.gross_profit
+    return ProfitTrends(
+        bills=pl.bills, net_sales=pl.net_sales, known_bills=pl.known_bills, known_net_sales=pl.known_net_sales,
+        known_cost=pl.known_cost, coverage_pct=coverage,
+        gross_profit=_money_figure(pl.gross_profit, previous, previous is not None),
+        gross_margin_pct=None if hidden else pl.gross_margin_pct, margin_hidden=hidden,
+        incomplete_bills=pl.incomplete_bills, incomplete_net_sales=pl.incomplete_net_sales,
+        is_complete=pl.is_complete, expenses=pl.expenses, scheme_costs=pl.scheme_costs,
+        net_profit=pl.net_profit if pl.is_complete else None, by_category=pl.by_category,
+        by_month=[ProfitMonth(**m.model_dump(), partial=cov.month_is_partial(m.month, date_from, date_to))
+                  for m in pl.by_month],
+        months_early=cov.complete_months(start, today) < cov.MONTHLY_READY_MONTHS,
+        expenses_by_category=pl.expenses_by_category if can_expenses else None)
+
+
 async def get_trends(session: AsyncSession, codes: set[str], date_from: dt.date, date_to: dt.date,
                      basis: str = cov.CUSTOM, refresh: bool = False) -> Trends:
     today = business_today()
@@ -251,7 +280,10 @@ async def get_trends(session: AsyncSession, codes: set[str], date_from: dt.date,
     can_dt = _has(codes, "dealer_transaction:read")
     can_stock = _has(codes, "inventory:read")
     can_rates = _has(codes, "metal_rate:read") or _has(codes, "metal_rate:manage")
-    flags = (can_sales, can_purchase, can_dealer, can_dt, can_stock, can_view_cost(codes), can_rates)
+    can_profit = _has(codes, "report:profit_loss")
+    can_expenses = _has(codes, "expense:read")
+    flags = (can_sales, can_purchase, can_dealer, can_dt, can_stock, can_view_cost(codes), can_rates, can_profit,
+             can_expenses)
     key = (flags, await branches.seen(session), basis, date_from, date_to, today)     # never another branch's figures
     hit = _cache.get(key)
     if hit and not refresh and hit[0] > time.monotonic():
@@ -275,7 +307,9 @@ async def get_trends(session: AsyncSession, codes: set[str], date_from: dt.date,
         stock=await _stock(session, codes, date_from, date_to, today, start, can_sales, can_rates)
         if can_stock else None,
         customers=await _customers(session, date_from, date_to, today, start) if can_sales else None,
-        silver_rate=await _silver_rate(session, date_from, date_to, today) if can_rates else None)
+        silver_rate=await _silver_rate(session, date_from, date_to, today) if can_rates else None,
+        profit=await _profit(session, date_from, date_to, today, start, prev_from, prev_to, state, can_expenses)
+        if can_profit else None)
     if len(_cache) >= _CACHE_MAX:
         _cache.pop(min(_cache, key=lambda k: _cache[k][0]))
     _cache[key] = (time.monotonic() + CACHE_SECONDS, out)

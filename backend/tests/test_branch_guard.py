@@ -34,7 +34,7 @@ SHARED_LISTS = re.compile(r"/api/(health|auth|rbac|branches|employees|customers|
 ONE_DRAWER = {"/api/cash-book", "/api/cash-book/now", "/api/stock-transfers/purchases"}      # a drawer, a new transfer: one branch
 # One balance, one credit and one set of dealers for the whole shop; Business Trends also says when it was worked out.
 WHOLE_SHOP = {"/api/reports/dealer-ledger", "/api/reports/dealer-outstanding", "/api/reports/customer-outstanding",
-              "/api/reports/customer-outstanding/credits", "/api/analytics/trends"}           # tests/test_branch_reports.py
+              "/api/reports/customer-outstanding/credits", "/api/analytics/trends", "/api/analytics/forecast"}      # tests/test_branch_reports.py
 
 
 @pytest.fixture

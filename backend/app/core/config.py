@@ -80,6 +80,10 @@ class Settings(BaseSettings):
     whatsapp_graph_base_url: str = "https://graph.facebook.com"
     whatsapp_app_secret: SecretStr = SecretStr("")
     whatsapp_webhook_verify_token: SecretStr = SecretStr("")
+    # Business analytics stock outlook (ERP-DEV-098; owner 2026-12-28): the stock-cover target, and a piece held this
+    # many days without a recorded sale is slow-moving.
+    analytics_cover_target_days: int = Field(default=30, ge=1, le=365)
+    analytics_slow_moving_days: int = Field(default=90, ge=1, le=3650)
 
     @property
     def is_production(self) -> bool:
