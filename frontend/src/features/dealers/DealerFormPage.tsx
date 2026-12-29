@@ -21,9 +21,11 @@ import { SaveOutlined, SearchOutlined } from "@ant-design/icons";
 import dayjs from "dayjs";
 import { api, errorMessage } from "@/core/api";
 import { GstFields, gstPayload } from "@/components/GstFields";
+import { StateField, useSetState } from "@/components/StateField";
 import { LookupSelect } from "@/components/LookupSelect";
 import { LOOKUP } from "@/features/lookups/api";
 import { useProductTypeOptions } from "@/features/products/api";
+import { firstEntry } from "@/features/products/masterData";
 import { useCreateDealer, useDealer, useUpdateDealer } from "./api";
 
 const { Title } = Typography;
@@ -37,6 +39,7 @@ export function DealerFormPage() {
   const { message } = App.useApp();
   const [form] = Form.useForm();
   const [pincodeLoading, setPincodeLoading] = useState(false);
+  const setState = useSetState(form, "gstin_number");
 
   const { data: dealer, isLoading } = useDealer(dealerId);
   const { data: metalTypes } = useProductTypeOptions();
@@ -81,7 +84,8 @@ export function DealerFormPage() {
     setPincodeLoading(true);
     try {
       const { data } = await api.get(`/geo/pincode/${pincode}`);
-      form.setFieldsValue({ state: data.state, district: data.district });
+      setState(data.state);
+      form.setFieldValue("district", data.district);
       message.success(`${data.district}, ${data.state}`);
     } catch (err) {
       message.error(errorMessage(err, "Pincode lookup failed"));
@@ -150,7 +154,7 @@ export function DealerFormPage() {
             <Col xs={24} md={6}><Form.Item name="name" label="Name" rules={[{ required: true }]}><Input /></Form.Item></Col>
             <Col xs={24} md={6}><Form.Item name="type_id" label="Type" rules={[{ required: true }]}><LookupSelect category={LOOKUP.dealerType} placeholder="Type" /></Form.Item></Col>
             <Col xs={24} md={6}><Form.Item name="short_code" label="Short Code" rules={[{ required: true, min: 4, message: "More than 3 characters" }]}><Input /></Form.Item></Col>
-            <Col xs={24} md={6}><Form.Item name="metal_type_id" label="Product Type (Primary Metal)" rules={[{ required: true }]}><Select showSearch optionFilterProp="label" placeholder="Product type" options={(metalTypes ?? []).map((m) => ({ value: m.id, label: m.label }))} /></Form.Item></Col>
+            <Col xs={24} md={6}><Form.Item name="metal_type_id" label="Product Type (Primary Metal)" rules={[{ required: true }]}><Select showSearch optionFilterProp="label" placeholder="Product type" notFoundContent={firstEntry(metalTypes, "Product Type")} options={(metalTypes ?? []).map((m) => ({ value: m.id, label: m.label }))} /></Form.Item></Col>
             <Col xs={24} md={6}><Form.Item name="contact_number" label="Contact Number" rules={[{ required: true }]}><Input addonBefore="+91" /></Form.Item></Col>
             <Col xs={24} md={6}><Form.Item name="email" label="Email Id"><Input type="email" /></Form.Item></Col>
             <Col xs={24} md={6}><Form.Item name="landline" label="Landline"><Input placeholder="e.g. 0427267624" /></Form.Item></Col>
@@ -187,7 +191,7 @@ export function DealerFormPage() {
               </Form.Item>
             </Col>
             <Col xs={24} md={6}><Form.Item name="country" label="Country" rules={[{ required: true }]}><Input /></Form.Item></Col>
-            <Col xs={24} md={6}><Form.Item name="state" label="State" rules={[{ required: true }]}><Input /></Form.Item></Col>
+            <Col xs={24} md={6}><StateField countryField="country" gstinField="gstin_number" required /></Col>
             <Col xs={24} md={6}><Form.Item name="district" label="District" rules={[{ required: true }]}><Input /></Form.Item></Col>
             <Col xs={24} md={6}><Form.Item name="taluk" label="Taluk"><Input /></Form.Item></Col>
             <Col xs={24} md={6}><Form.Item name="latitude" label="Latitude"><Input /></Form.Item></Col>
