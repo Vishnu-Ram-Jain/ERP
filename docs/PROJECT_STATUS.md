@@ -1,5 +1,7 @@
 # Project Status
 
+**2026-12-29**: **Business analytics, source alignment** (ERP-DEV-098; on `feature/data-analysis`, not merged): owner rule that every dashboard figure a report already calculates is read from that report's output ([ANALYTICS_MODULE §6.3](ANALYTICS_MODULE.md#63-source-of-truth-for-every-figure-owner-2026-12-29)). Average bill and pieces sold now read the Sales Bills report; P3 by month and the forecasts' daily sales are shown only when they add up exactly to the report totals (fail-closed); results identical; no report, business module, migration, permission or dependency changed.
+
 **2026-12-28**: **Business analytics, Phase 4 (Forecast & Suggestions tab)** (ERP-DEV-098) merged into `master` (PR #94, merge
 `da61362`; CI green on `3d02540`; not yet deployed to the shop): estimates of sales and bills for the next 7 days, sales for the next 4 weeks and 1–3 months, seasons and
 category demand, each with a range and a confidence label from past periods held out from the model choice, shown only once its minimum history exists (until

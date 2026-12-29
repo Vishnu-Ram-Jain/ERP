@@ -121,6 +121,8 @@ class PurchaseTrends(BaseModel):
     earlier_calculation: int
     by_dealer: list[DealerShare] | None     # P2, also needs dealer:read
     bought_vs_sold: list[MonthWeight] | None  # P3, also needs sale:read; by weight only
+    # P3 withheld: its months did not add up to the Purchase or Sales report totals (ANALYTICS_MODULE §6.3)
+    bought_vs_sold_unreconciled: bool = False
 
 
 class DealersOwed(BaseModel):

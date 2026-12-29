@@ -10,7 +10,8 @@ import { LineChart } from "@/components/charts/LineChart";
 import { BRAND } from "@/theme";
 import type { CustomerTrends, DealersOwed, ProfitTrends, PurchaseTrends, RateHistory, StockTrends, Trends } from "./api";
 import {
-  dmy, grams, inr, monthLabel, monthNetProfit, profitCoverage, ratePerDay, sharedRecordNote, shortInr, weekLabel,
+  P3_UNAVAILABLE_TEXT, dmy, grams, inr, monthLabel, monthNetProfit, profitCoverage, ratePerDay, sharedRecordNote, shortInr,
+  weekLabel,
 } from "./analyticsRules";
 
 const MUTED = "#64748b";
@@ -125,6 +126,14 @@ function BoughtVsSold({ months }: { months: NonNullable<PurchaseTrends["bought_v
   );
 }
 
+function BoughtVsSoldUnavailable() {
+  return (
+    <Card size="small" title="Bought compared with sold, by weight" style={{ height: "100%" }}>
+      <Alert type="warning" showIcon message={P3_UNAVAILABLE_TEXT} />
+    </Card>
+  );
+}
+
 function Customers({ c }: { c: CustomerTrends }) {
   const shared = sharedRecordNote(c.shared_record);
   return (
@@ -224,6 +233,7 @@ function ProfitMonths({ g }: { g: ProfitTrends }) {
 export function TrendsSections({ t }: { t: Trends }) {
   const s = t.stock;
   const months = t.purchases?.bought_vs_sold;
+  const p3Unavailable = !months && !!t.purchases?.bought_vs_sold_unreconciled;
   const buying = t.purchases || t.dealers_owed;
   return (
     <>
@@ -239,10 +249,11 @@ export function TrendsSections({ t }: { t: Trends }) {
           <Col xs={24} lg={10}><PiecesInOut s={s} /></Col>
         </Row>
       )}
-      {(buying || months) && (
+      {(buying || months || p3Unavailable) && (
         <Row gutter={[12, 12]} style={{ marginTop: 12 }}>
-          {buying && <Col xs={24} lg={months ? 12 : 24}><Purchases p={t.purchases} owed={t.dealers_owed} /></Col>}
+          {buying && <Col xs={24} lg={months || p3Unavailable ? 12 : 24}><Purchases p={t.purchases} owed={t.dealers_owed} /></Col>}
           {months && <Col xs={24} lg={12}><BoughtVsSold months={months} /></Col>}
+          {p3Unavailable && <Col xs={24} lg={12}><BoughtVsSoldUnavailable /></Col>}
         </Row>
       )}
       {(t.customers || t.silver_rate) && (

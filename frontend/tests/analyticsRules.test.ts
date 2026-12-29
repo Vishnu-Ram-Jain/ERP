@@ -5,6 +5,7 @@ import {
   CONFIDENCE_TEXT, TREND_BASIS, changeLabel, comparisonNote, aboutDays, forecastDetails, noSaleText, rangeText, reliabilityText, stockSignals, waitingText, grams, headline, monthLabel, monthNetProfit, periodLabel, profitCoverage,
   ratePerDay, sharedRecordNote,
   shortInr, trendRange, weekLabel, type Comparison, type Coverage,
+  FORECAST_UNAVAILABLE_TEXT, NOT_RECONCILED, P3_UNAVAILABLE_TEXT, forecastProblem, retryForecast,
 } from "../src/features/analytics/analyticsRules.ts";
 
 const TODAY = "2027-06-27"; // a Sunday
@@ -199,4 +200,33 @@ test("Stock signals: owner wording; 30-day target and three separate 90-day sign
   assert.deepEqual(text(base), []);
   assert.equal(aboutDays("420.00"), "420 days");
   assert.equal(aboutDays(null), "");
+});
+
+test("Forecast reconciliation failure (409 not_reconciled): a business message, never the raw server text", () => {
+  const p = forecastProblem({ status: 409, reason: NOT_RECONCILED, message: "server text" });
+  assert.deepEqual(p, { type: "warning", message: "Forecasts are temporarily unavailable", description: FORECAST_UNAVAILABLE_TEXT, reconciled: false });
+  assert.ok(!FORECAST_UNAVAILABLE_TEXT.includes("409") && !/conflict|error/i.test(FORECAST_UNAVAILABLE_TEXT));
+  assert.match(FORECAST_UNAVAILABLE_TEXT, /other dashboard tabs are not affected/);
+});
+
+test("Other Forecast failures keep their existing message (another 409, a 403, a 500, no answer)", () => {
+  for (const status of [409, 403, 500, undefined]) {
+    assert.deepEqual(forecastProblem({ status, reason: status === 409 ? "other" : undefined, message: "As before" }),
+      { type: "error", message: "As before", reconciled: true });
+  }
+});
+
+test("Forecast retries once only without an answer or on a 5xx; never a 4xx such as the reconciliation 409", () => {
+  assert.equal(retryForecast(0, 409), false);
+  assert.equal(retryForecast(0, 403), false);
+  assert.equal(retryForecast(0, 500), true);
+  assert.equal(retryForecast(0, undefined), true);
+  assert.equal(retryForecast(1, 500), false);   // one retry at most: no loop
+  assert.equal(retryForecast(1, undefined), false);
+});
+
+test("P3 unavailable text says the chart is withheld, why, and that the other purchase figures stand", () => {
+  assert.match(P3_UNAVAILABLE_TEXT, /^This chart is temporarily unavailable/);
+  assert.match(P3_UNAVAILABLE_TEXT, /could not be reconciled with the Purchase and Sales reports/);
+  assert.match(P3_UNAVAILABLE_TEXT, /other purchase figures are not affected/);
 });

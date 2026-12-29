@@ -8,15 +8,22 @@ import { useState } from "react";
 import { Alert, Button, Card, Col, Collapse, Row, Space, Table, Tag, Typography } from "antd";
 import { ReloadOutlined } from "@ant-design/icons";
 import { useQueryClient } from "@tanstack/react-query";
+import axios from "axios";
 import { errorMessage } from "@/core/api";
 import { useAuth } from "@/core/auth";
 import { BRAND } from "@/theme";
 import { LineChart } from "@/components/charts/LineChart";
 import { fetchForecastNow, useForecast, type Forecast, type Quality, type Waiting } from "./api";
 import {
-  CONFIDENCE_TEXT, aboutDays, dmy, forecastDetails, inr, monthLabel, noSaleText, rangeText, reliabilityText, shortInr,
-  stockSignals, waitingText, weekLabel,
+  CONFIDENCE_TEXT, aboutDays, dmy, forecastDetails, forecastProblem, inr, monthLabel, noSaleText, rangeText,
+  reliabilityText, shortInr, stockSignals, waitingText, weekLabel,
 } from "./analyticsRules";
+
+function problemOf(err: unknown) {
+  const res = axios.isAxiosError(err) ? err.response : undefined;
+  const reason = (res?.data as { details?: { reason?: string } } | undefined)?.details?.reason;
+  return forecastProblem({ status: res?.status, reason, message: errorMessage(err) });
+}
 
 const MUTED = "#64748b";
 const small = { fontSize: 12 } as const;
@@ -209,11 +216,18 @@ export function ForecastTab() {
   const qc = useQueryClient();
   const query = useForecast();
   const [refreshing, setRefreshing] = useState(false);
-  const f = query.data;
+  const [refreshError, setRefreshError] = useState<unknown>(null);
+  const err = refreshError ?? query.error;
+  const problem = err ? problemOf(err) : null;
+  // Figures that no longer reconcile are not left on screen after a failed Refresh.
+  const f = problem && !problem.reconciled ? undefined : query.data;
   const refresh = async () => {
     setRefreshing(true);
     try {
       qc.setQueryData(["analytics-forecast"], await fetchForecastNow());
+      setRefreshError(null);
+    } catch (e) {
+      setRefreshError(e);
     } finally {
       setRefreshing(false);
     }
@@ -228,7 +242,7 @@ export function ForecastTab() {
         </Typography.Text>
         <Button icon={<ReloadOutlined />} loading={refreshing || query.isFetching} onClick={refresh}>Refresh</Button>
       </Space>
-      {query.error && <Alert type="error" showIcon message={errorMessage(query.error)} style={{ marginBottom: 12 }} />}
+      {problem && <Alert type={problem.type} showIcon message={problem.message} description={problem.description} style={{ marginBottom: 12 }} />}
       {query.isLoading && <Card loading />}
       {f && <>
         <Alert type="info" showIcon style={{ marginBottom: 12 }}

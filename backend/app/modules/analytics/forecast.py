@@ -18,8 +18,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.common.dates import business_today
 from app.common.money import money
 from app.core.config import get_settings
+from app.core.exceptions import ConflictError
 from app.modules.analytics import coverage as cov
-from app.modules.analytics import series
+from app.modules.analytics import series, sources
+from app.modules.analytics.sources import NOT_RECONCILED
 from app.modules.analytics.schemas import (
     CategoryDemand, CoverRow, DayEstimate, Forecast, MonthEstimate, NextDays, NextMonths, NextWeeks, Quality, Range,
     SeasonFactor, StockOutlook, Waiting, WeekEstimate, WeekPoint,
@@ -429,7 +431,10 @@ async def get_forecast(session: AsyncSession, codes: set[str], refresh: bool = F
     n_weeks = cov.complete_weeks(start, today)
     n_months = cov.complete_months(start, today)
     yesterday = today - dt.timedelta(days=1)
-    daily = await series.daily_sales(session, start, yesterday) if start and start <= yesterday else {}
+    daily = await sources.daily_sales(session, start, yesterday) if start and start <= yesterday else {}
+    if daily is None:     # the days do not add up to the Sales Bills report: no forecast is built on them
+        raise ConflictError("Forecasts are temporarily unavailable: the daily sales could not be reconciled "
+                            "with the Sales report.", details={"reason": NOT_RECONCILED})
     waiting: list[Waiting] = []
     weekly: list[WeekPoint] = []
     next_days = next_weeks = next_months = None

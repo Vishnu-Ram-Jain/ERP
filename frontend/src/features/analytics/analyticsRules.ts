@@ -292,3 +292,28 @@ export function stockSignals(r: {
   if (r.pace === "too_few_sales") out.push({ tone: "info", text: `Too few recent sales to judge the pace (${r.sold} sold)` });
   return out;
 }
+
+/** A dashboard figure withheld because it did not add up to its report's total (docs/ANALYTICS_MODULE.md §6.3). */
+export const NOT_RECONCILED = "not_reconciled";
+export const P3_UNAVAILABLE_TEXT =
+  "This chart is temporarily unavailable: its monthly figures could not be reconciled with the Purchase and Sales "
+  + "reports, so they are not shown. The other purchase figures are not affected. Please report this.";
+export const FORECAST_UNAVAILABLE_TEXT =
+  "The daily sales used for the estimates could not be reconciled with the Sales report, so no estimate is shown. "
+  + "The other dashboard tabs are not affected. Please report this.";
+
+/** What the Forecast tab shows for a failed request: a business message for a reconciliation failure,
+ *  otherwise the server's message, as before. */
+export function forecastProblem(e: { status?: number; reason?: string; message: string }): {
+  type: "warning" | "error"; message: string; description?: string; reconciled: boolean;
+} {
+  if (e.status === 409 && e.reason === NOT_RECONCILED)
+    return { type: "warning", message: "Forecasts are temporarily unavailable", description: FORECAST_UNAVAILABLE_TEXT, reconciled: false };
+  return { type: "error", message: e.message, reconciled: true };
+}
+
+/** Forecast retries: once, and only when there was no answer or a server failure (5xx). A refusal (4xx),
+ *  such as a reconciliation failure, is final until the owner presses Refresh. */
+export function retryForecast(failures: number, status?: number): boolean {
+  return failures < 1 && (status === undefined || status >= 500);
+}

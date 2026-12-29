@@ -8,7 +8,7 @@ from decimal import Decimal as D
 
 from app.common.dates import business_today
 from app.modules.analytics import forecast as f
-from app.modules.analytics import series
+from app.modules.analytics import series, sources
 from tests.test_inventory_edit import _user
 from tests.test_purchase_transaction_type import _h
 
@@ -379,9 +379,10 @@ def _synthetic(monkeypatch, today: dt.date, start: dt.date, value):
     async def category_last_sale(session, day):
         return {1: today - dt.timedelta(days=1), 5: today - dt.timedelta(days=1)}
 
-    for name, fn in (("records_start", records_start), ("daily_sales", daily_sales), ("category_sold", category_sold),
+    for name, fn in (("records_start", records_start), ("category_sold", category_sold),
                      ("category_stock", category_stock), ("category_last_sale", category_last_sale)):
         monkeypatch.setattr(series, name, fn)
+    monkeypatch.setattr(sources, "daily_sales", daily_sales)
     monkeypatch.setattr(f, "business_today", lambda: today)
     f.clear_cache()
     return calls
@@ -498,7 +499,7 @@ async def test_series_reconcile_with_reports(client, admin_token):
     rep = (await client.get("/api/reports/sales", headers=h, params=params)).json()
     from app.core.database import AsyncSessionLocal
     async with AsyncSessionLocal() as session:
-        daily = await series.daily_sales(session, a, today)
+        daily = await sources.daily_sales(session, a, today)
         cats = await series.category_sold(session, a, today)
         stock = await series.category_stock(session, today, today)
         pieces = await series.stock_pieces(session)

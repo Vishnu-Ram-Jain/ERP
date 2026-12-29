@@ -1,5 +1,6 @@
-"""Business analytics (ERP-DEV-098): grouped queries for what no report gives. Aggregates only,
-never bill rows. The bill filter is Reports' own (``details.sale_filters``), called, not copied."""
+"""Business analytics (ERP-DEV-098): grouped queries for what no report gives (figures a report
+already gives are read through ``sources``). Aggregates only, never bill rows. The bill filter is
+Reports' own (``details.sale_filters``), called, not copied."""
 import datetime as dt
 from decimal import Decimal
 
@@ -29,15 +30,6 @@ async def records_start(session: AsyncSession) -> dt.date | None:
         Sale.is_deleted.is_(False), Sale.status == SALE_ACTIVE))).scalar_one()
 
 
-async def customer_bills(session: AsyncSession, date_from: dt.date, date_to: dt.date) -> tuple[int, Decimal]:
-    """(bills, Σ taxable value) of the active customer bills of the period: Reports → Sales with
-    Party = Customer gives the same two figures."""
-    n, taxable = (await session.execute(
-        select(func.count(Sale.id), func.coalesce(func.sum(Sale.taxable_value), 0))
-        .where(*sale_filters(date_from, date_to, {"party_type": SALE_CUSTOMER})))).one()
-    return int(n), money(taxable)
-
-
 # ------------------------------------------------------------------ Phase 2 (ANALYTICS_MODULE §3.2)
 _EARLIEST = dt.date(1900, 1, 1)
 
@@ -51,8 +43,9 @@ def _month(d: dt.date) -> str:
 
 
 async def bought_by_month(session: AsyncSession, date_from: dt.date, date_to: dt.date) -> dict[str, Decimal]:
-    """P3: Σ gross weight of the posted purchases by month of transaction date (Reports' purchase
-    filter, so the months add up to the Purchase Report's gross weight)."""
+    """P3 breakdown: Σ gross weight of the posted purchases by month of transaction date, with the
+    Purchase Report's own filter. Read through ``sources.bought_by_month``, which shows it only when the
+    months add up exactly to that report's gross weight (ANALYTICS_MODULE §6.3)."""
     out: dict[str, Decimal] = {}
     for d, gw in (await session.execute(
             select(Purchase.transaction_date, func.coalesce(func.sum(Purchase.gross_wt), 0))
@@ -62,7 +55,8 @@ async def bought_by_month(session: AsyncSession, date_from: dt.date, date_to: dt
 
 
 async def sold_by_month(session: AsyncSession, date_from: dt.date, date_to: dt.date) -> dict[str, Decimal]:
-    """P3: Σ gross weight of the active items of the period's bills, by month of bill date."""
+    """P3 breakdown: Σ gross weight of the active items of the period's bills, by month of bill date.
+    Read through ``sources.sold_by_month``, checked against the Sales Bills report's gross weight."""
     out: dict[str, Decimal] = {}
     for d, gw in (await session.execute(
             select(Sale.bill_date, func.coalesce(func.sum(SaleItem.gross_wt), 0))
@@ -71,13 +65,6 @@ async def sold_by_month(session: AsyncSession, date_from: dt.date, date_to: dt.d
             .group_by(Sale.bill_date))).all():
         out[_month(d)] = out.get(_month(d), Decimal(0)) + Decimal(gw or 0)
     return {k: _w3(v) for k, v in out.items()}
-
-
-async def pieces_sold(session: AsyncSession, date_from: dt.date, date_to: dt.date) -> int:
-    """Active items of the period's bills: Reports → Sales ``extra.pieces`` for the same dates."""
-    return int((await session.execute(
-        select(func.count(SaleItem.id)).join(Sale, SaleItem.sale_id == Sale.id)
-        .where(*sale_filters(date_from, date_to, {}), SaleItem.is_active.is_(True)))).scalar_one())
 
 
 def _tagged():
@@ -155,8 +142,8 @@ async def first_rate_date(session: AsyncSession) -> dt.date | None:
 # ------------------------------------------------------------------ Phase 4 (ANALYTICS_MODULE §5)
 async def daily_sales(session: AsyncSession, date_from: dt.date, date_to: dt.date
                       ) -> dict[dt.date, tuple[int, Decimal]]:
-    """(bills, net sales) by bill date: Reports → Sales ``by_period`` (group by day) for the same
-    dates, with no 366-day limit (forecasts look back further)."""
+    """Breakdown: (bills, net sales) by bill date, with no 366-day limit (forecasts look back further).
+    Read through ``sources.daily_sales``, checked against the Sales Bills report's totals."""
     return {d: (int(n), money(tx)) for d, n, tx in (await session.execute(
         select(Sale.bill_date, func.count(Sale.id), func.coalesce(func.sum(Sale.taxable_value), 0))
         .where(*sale_filters(date_from, date_to, {})).group_by(Sale.bill_date))).all()}
