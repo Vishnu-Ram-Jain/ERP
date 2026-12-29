@@ -12,7 +12,7 @@ import { typeAheadQuery, type Suggestion } from "@/core/typeAhead";
  * never replaces the current one. Keyboard (arrows, Enter) and mouse both pick a suggestion.
  */
 export function TypeAheadInput({
-  value, onChange, onPick, fetchSuggestions, queryKey, placeholder, disabled,
+  value, onChange, onPick, fetchSuggestions, queryKey, placeholder, disabled, autoFocus, min,
 }: {
   value: string;
   onChange: (v: string) => void;
@@ -23,9 +23,12 @@ export function TypeAheadInput({
   queryKey: unknown[];
   placeholder?: string;
   disabled?: boolean;
+  autoFocus?: boolean;
+  /** Characters before it offers something; 0 offers the latest records at once. */
+  min?: number;
 }) {
-  const q = typeAheadQuery(useDebouncedValue(value, 300));
-  const current = typeAheadQuery(value) === q;   // the answer shown belongs to what is typed
+  const q = typeAheadQuery(useDebouncedValue(value, 300), min);
+  const current = typeAheadQuery(value, min) === q;   // the answer shown belongs to what is typed
   const { data, isFetching } = useQuery({
     queryKey: ["type-ahead", ...queryKey, q],
     queryFn: ({ signal }) => fetchSuggestions(q!, signal),
@@ -33,13 +36,15 @@ export function TypeAheadInput({
     staleTime: 30_000,
   });
   const options = q !== null && current ? (data ?? []).map((s) => ({ value: s.value, label: s.label })) : [];
-  const waiting = typeAheadQuery(value) !== null && (!current || isFetching);
+  const waiting = typeAheadQuery(value, min) !== null && (!current || isFetching);
   return (
     <AutoComplete
       style={{ width: "100%" }}
       value={value}
       options={options}
       disabled={disabled}
+      autoFocus={autoFocus}
+      defaultOpen={autoFocus && min === 0}
       allowClear
       placeholder={placeholder}
       defaultActiveFirstOption={false}
@@ -47,7 +52,7 @@ export function TypeAheadInput({
       onChange={(v) => onChange(v ?? "")}
       onSelect={(v: string) => { onChange(v); onPick?.(v); }}
       notFoundContent={
-        typeAheadQuery(value) === null ? null
+        typeAheadQuery(value, min) === null ? null
           : waiting ? <Spin size="small" />
           : "No matches"
       }

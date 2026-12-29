@@ -14,12 +14,12 @@ import { ReceiveGoods } from "./ReceiveGoods";
 import { SettleRepair } from "./SettleRepair";
 import { useHere } from "@/components/BranchSelect";
 import { TransferStatusTag } from "./TransferListPage";
-import { actionsFor, EVENT, g3, KIND, steps, goodsText } from "./transferRules";
+import { actionsFor, CALL_BACK, EVENT, g3, KIND, steps, goodsText, TAKE_BACK } from "./transferRules";
 
 type Reasoned = "cancel" | "call-back" | "difference" | "write-off" | "found";
 const ASK: Record<Reasoned, { title: string; ok: string; text: string; danger?: boolean }> = {
   cancel: { title: "Cancel this transfer?", ok: "Cancel transfer", text: "Nothing was sent, so no stock changes.", danger: true },
-  "call-back": { title: "Call the goods back?", ok: "Call back", text: "The other branch can no longer receive them. They are in your stock again only after you have counted them here." },
+  "call-back": { title: "Call the goods back?", ok: CALL_BACK, text: "The other branch can no longer receive them. They are in your stock again only after you have counted them here." },
   difference: { title: "Accept the scale difference?", ok: "Accept", text: "All pieces were counted and only the scales differ. The missing grams are closed without a loss." },
   "write-off": { title: "Write off as lost?", ok: "Write off", text: "The missing goods leave the stock. Their cost becomes a loss of the sending branch in Profit & Loss. If they are found later, this can be taken back.", danger: true },
   found: { title: "Found again?", ok: "Found", text: "The loss is taken back. The goods are on the way again until a branch has counted them." },
@@ -92,14 +92,14 @@ function TransferView({ t }: { t: Transfer }) {
     <Space direction="vertical" size={16} style={{ width: "100%" }}>
       <Space wrap style={{ width: "100%", justifyContent: "space-between" }}>
         <Space align="center" wrap><BackButton fallback="/stock-transfers" />
-          <Typography.Title level={4} style={{ margin: 0 }}>{t.transfer_no ?? (t.status === "requested" ? "Request for goods" : "Draft transfer")}</Typography.Title>
+          <Typography.Title level={4} style={{ margin: 0 }}>{t.transfer_no ?? (t.status === "requested" || t.to_branch_id === here ? "Request for goods" : "Draft transfer")}</Typography.Title>
           <TransferStatusTag t={t} /></Space>
         <Space wrap>
           {t.transfer_no && <Button icon={<PrinterOutlined />} onClick={() => window.open(`/stock-transfers/${t.id}/print`, "_blank", "noopener")}>Print challan</Button>}
           {may.edit && <Button onClick={() => navigate(`/stock-transfers/${t.id}/edit`)}>{t.status === "requested" ? "Prepare the goods" : "Edit"}</Button>}
           {may.cancel && <Button danger onClick={() => ask("cancel")}>Cancel</Button>}
-          {may.call_back && <Button onClick={() => ask("call-back")}>Call back</Button>}
-          {may.take_back && <Button type={t.status === "coming_back" ? "primary" : "default"} onClick={() => setCount("back")}>Take back</Button>}
+          {may.call_back && <Button onClick={() => ask("call-back")}>{CALL_BACK}</Button>}
+          {may.take_back && <Button type={t.status === "coming_back" ? "primary" : "default"} onClick={() => setCount("back")}>{TAKE_BACK}</Button>}
           {may.receive && <GoldButton onClick={() => setCount("receive")}>Receive</GoldButton>}
           {may.send && <GoldButton onClick={send}>Send</GoldButton>}
         </Space>
@@ -138,7 +138,8 @@ function TransferView({ t }: { t: Transfer }) {
               <Tag color={LINE_STATUS[x.status]?.color}>{LINE_STATUS[x.status]?.text ?? x.status}</Tag>
               {(x.written_off_pcs > 0 || Number(x.written_off_wt) > 0) && <Tag color="red">{x.kind === "repair" ? "Lost, settled" : "Lost"}</Tag>}
               {Number(x.returned_wt) > 0 || x.returned_pcs > 0 ? <Tag>Taken back</Tag> : null}</Space> },
-            ...(showCost ? [{ title: "Cost", align: "right" as const, render: (_: unknown, x: TransferLine) => (x.cost_as_sent === null ? "—" : fmtMoney(x.cost_as_sent)) }] : []),
+            { title: "Challan value", align: "right", onCell: oneLine, render: (_, x) => (Number(x.challan_value) ? fmtMoney(x.challan_value) : "—") },
+            ...(showCost ? [{ title: <>Purchase cost<br />(not printed)</>, width: 130, align: "right" as const, render: (_: unknown, x: TransferLine) => (x.cost_as_sent === null ? "—" : fmtMoney(x.cost_as_sent)) }] : []),
             ...(can("stock_transfer:settle") ? [{ title: "", render: (_: unknown, x: TransferLine) => (x.kind === "repair" && ((may.settle && x.status === "in_transit") || settled(x))
               ? <Button size="small" onClick={() => setRepair({ line: x, more: settled(x) })}>{settled(x) ? "One more payment" : "Lost: settle"}</Button> : null) }] : []),
           ]} />

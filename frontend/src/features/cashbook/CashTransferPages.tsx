@@ -18,6 +18,7 @@ import { useHere } from "@/components/BranchSelect";
 import { useOtherBranches } from "@/features/transfers/TransferListPage";
 import { fetchCashTransfers, useCashNow, useCashTransfer, useCashTransfers, type CashStep, type CashTransfer, type CashTransferRow } from "./api";
 import { amountRule, CashForm, REASON_RULE, rupees } from "./CashForm";
+import { CALL_BACK, TAKE_BACK } from "@/features/transfers/transferRules";
 import { CASH_EVENT, CASH_STATUS, cashActions } from "./cashRules";
 
 function CashStatusTag({ t }: { t: CashTransferRow }) {
@@ -103,8 +104,8 @@ export function CashTransferListPage() {
 
 const STEP: Record<CashStep, { title: string; ok: string; text: string; counts?: boolean; danger?: boolean }> = {
   receive: { title: "Receive the money", ok: "Receive", counts: true, text: "Enter what was counted. If it is less, the rest stays on the way." },
-  return: { title: "Take the money back", ok: "Take back", counts: true, text: "Enter what came back and was counted here. Only this amount is in the drawer again." },
-  "call-back": { title: "Call the money back?", ok: "Call back", text: "The other branch can no longer receive it. It is in your drawer again only after you have counted it here." },
+  return: { title: "Take the money back", ok: TAKE_BACK, counts: true, text: "Enter what came back and was counted here. Only this amount is in the drawer again." },
+  "call-back": { title: "Call the money back?", ok: CALL_BACK, text: "The other branch can no longer receive it. It is in your drawer again only after you have counted it here." },
   difference: { title: "Close the rest as not found?", ok: "Close", danger: true,
     text: "What is still on the way is closed as a cash difference of the sending branch. If it is found later, this can be taken back." },
   found: { title: "Found again?", ok: "Found", text: "The money is on the way again until a branch has counted it." },
@@ -139,8 +140,8 @@ export function CashTransferViewPage() {
         <Space wrap>
           {may.found && <Button onClick={() => setStep("found")}>Found again</Button>}
           {may.difference && <Button danger onClick={() => setStep("difference")}>Not found</Button>}
-          {may.call_back && <Button onClick={() => setStep("call-back")}>Call back</Button>}
-          {may.take_back && <GoldButton onClick={() => setStep("return")}>Take back</GoldButton>}
+          {may.call_back && <Button onClick={() => setStep("call-back")}>{CALL_BACK}</Button>}
+          {may.take_back && <GoldButton onClick={() => setStep("return")}>{TAKE_BACK}</GoldButton>}
           {may.receive && <GoldButton onClick={() => setStep("receive")}>Receive</GoldButton>}
         </Space>
       </Space>

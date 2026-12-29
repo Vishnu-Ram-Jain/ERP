@@ -72,13 +72,18 @@ _PARTLY = and_(T.status.in_(ON_THE_WAY), exists().where(L.transfer_id == T.id, L
     L.transfer_id == T.id, L.status != CANCELLED, or_(L.received_pcs > 0, L.received_wt > 0, L.returned_pcs > 0, L.returned_wt > 0)))
 
 
+def _arriving(here: tuple[int, ...]):
+    """Sent to these branches: what can be received now. The small numbers count only this, not what was only asked for."""
+    return and_(T.to_branch_id.in_(here), T.status == IN_TRANSIT)
+
+
 def _tab(tab: str, here: tuple[int, ...]):
-    if tab == TO_SEND:                                  # requests and drafts: at the branch that sends, and with the one that asked
-        return or_(and_(T.from_branch_id.in_(here), T.status.in_((REQUESTED, DRAFT))), and_(T.to_branch_id.in_(here), T.status == REQUESTED))
+    if tab == TO_SEND:                                  # what this branch prepares: its drafts, and what another branch asked for
+        return and_(T.from_branch_id.in_(here), T.status.in_((REQUESTED, DRAFT)))
     if tab == THE_WAY:
         return and_(T.from_branch_id.in_(here), T.status.in_(ON_THE_WAY))
     if tab == TO_RECEIVE:
-        return and_(T.to_branch_id.in_(here), T.status == IN_TRANSIT)
+        return or_(_arriving(here), and_(T.to_branch_id.in_(here), T.status.in_((REQUESTED, DRAFT)), T.request_note != ""))
     if tab == DIFFERENCES:
         return and_(service.of_branches(here), _PARTLY)
     return service.of_branches(here)
@@ -92,8 +97,9 @@ def _late(today: dt.date, transfer_date: dt.date | None, alert_days: int, status
 async def waiting(session: AsyncSession, *, goods: bool, cash: bool) -> Waiting:
     """``goods``, ``cash``: what the person may see."""
     here = await branches.seen(session)
-    row = (await session.execute(select(*(func.count(case((_tab(tab, here), T.id))) for tab in (TO_SEND, TO_RECEIVE, THE_WAY, DIFFERENCES)))
-                                 .select_from(T).where(service.of_branches(here), T.status.not_in((COMPLETED, CANCELLED))))).one()
+    counted = (_tab(TO_SEND, here), _arriving(here), _tab(THE_WAY, here), _tab(DIFFERENCES, here))
+    row = (await session.execute(select(*(func.count(case((what, T.id))) for what in counted)).select_from(T)
+                                 .where(service.of_branches(here), T.status.not_in((COMPLETED, CANCELLED))))).one()
     today = business_today()
     late = sum(_late(today, day, days, status)[1] for day, days, status in (await session.execute(
         select(T.transfer_date, Branch.transit_alert_days, T.status).join(Branch, Branch.id == T.from_branch_id)

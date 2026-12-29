@@ -5,13 +5,14 @@ import { DeleteOutlined } from "@ant-design/icons";
 import { BackButton } from "@/components/BackButton";
 import { GoldButton } from "@/components/GoldButton";
 import { PageLoading } from "@/components/PageLoading";
+import { TypeAheadInput } from "@/components/TypeAheadInput";
 import { errorMessage } from "@/core/api";
 import { newIdempotencyKey } from "@/features/inventory/api";
 import { InfoTip } from "@/features/gst/points";
-import { findGoods, useSaveTransfer, useTransfer, type Goods, type Transfer } from "./api";
+import { findGoods, findPurchases, useSaveTransfer, useTransfer, type Goods, type Transfer } from "./api";
 import { useHere } from "@/components/BranchSelect";
 import { useOtherBranches } from "./TransferListPage";
-import { draftTotals, g3, KIND, lineBody, lineKey, lineOf, lineProblem, type DraftLine, type Kind, goodsText } from "./transferRules";
+import { draftTotals, g3, KIND, lineBody, lineKey, lineOf, lineProblem, purchaseText, type DraftLine, type Kind, goodsText } from "./transferRules";
 
 type Pick = Exclude<Kind, "piece">;
 const ASK: Record<Pick, string> = { untagged: "Untagged goods", metal: "Pure silver", old_silver: "Old silver", repair: "Repair items" };
@@ -40,11 +41,12 @@ function PickGoods({ kind, have, onAdd, onClose }: { kind: Pick; have: string[];
   return (
     <Modal open title={ASK[kind]} width={720} okText="Add" okButtonProps={{ disabled: !picked.length }} onCancel={onClose}
       onOk={() => { onAdd((rows ?? []).filter((x) => picked.includes(lineKey(x)))); onClose(); }}>
-      {kind === "untagged" && <Input.Search autoFocus placeholder="Purchase ID" value={q} onChange={(e) => setQ(e.target.value)} onSearch={look} enterButton="Find"
-        style={{ marginBottom: 12 }} />}
+      {kind === "untagged" && <div style={{ marginBottom: 12 }}>
+        <TypeAheadInput autoFocus min={0} placeholder="Purchase ID" value={q} onChange={setQ} onPick={look} queryKey={["transfer-purchases"]}
+          fetchSuggestions={async (text, signal) => (await findPurchases(text, signal)).map((p) => ({ value: p.receipt_no, label: purchaseText(p) }))} /></div>}
       {problem && <Alert type="warning" showIcon message={problem} style={{ marginBottom: 12 }} />}
       <Table<Goods> size="small" rowKey={lineKey} loading={busy} dataSource={rows ?? []} pagination={false} scroll={{ x: true, y: 360 }}
-        locale={{ emptyText: rows ? "Nothing more is here" : "Enter the Purchase ID" }}
+        locale={{ emptyText: rows ? "Nothing more is here" : "Choose the Purchase ID" }}
         rowSelection={{ selectedRowKeys: picked, onChange: (k) => setPicked(k as string[]) }}
         columns={[
           { title: "Item", render: (_, x) => <>{x.item_name}{x.note && <div style={{ color: "#64748b", fontSize: 12 }}>{x.note}</div>}</> },

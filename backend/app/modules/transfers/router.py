@@ -20,6 +20,7 @@ from app.modules.transfers.schemas import (
     DraftUpdate,
     GoodsOut,
     LinesIn,
+    PurchaseHere,
     ReasonIn,
     RequestIn,
     SettleRepairIn,
@@ -81,6 +82,12 @@ async def find_goods(kind: Literal["piece", "untagged", "metal", "old_silver", "
     if kind in (METAL, OLD_SILVER, REPAIR):
         return await {METAL: goods.metal, OLD_SILVER: goods.old_silver, REPAIR: goods.repairs}[kind](session, here)
     return await goods.of_purchase(session, q, here)
+
+
+@router.get("/purchases", response_model=list[PurchaseHere])
+async def purchases_here(q: str = Query("", max_length=40), session: AsyncSession = Depends(get_session), _: User = Depends(DISPATCH)):
+    """Purchase IDs to choose from: those with untagged goods in this branch."""
+    return await goods.purchases(session, q, await branches.current_id(session))
 
 
 @router.post("/requests", response_model=TransferOut, status_code=201)
