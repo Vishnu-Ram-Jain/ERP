@@ -127,7 +127,7 @@ async def _base_purities(session: AsyncSession) -> list[Purity]:
     if not anchors:
         raise ValidationError(
             "No active 99.9 purity is configured. Add or activate the 99.9 purity "
-            "(Products → Meta Data → Purity) before setting the silver rate."
+            "(Products → Master Data → Purity) before setting the silver rate."
         )
     return anchors
 

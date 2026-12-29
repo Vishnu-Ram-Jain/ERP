@@ -16,6 +16,7 @@ import {
   useCategoryOptions, useProductTypeOptions, useSections,
   useSubcategoryOptions, useTaxes,
 } from "@/features/products/api";
+import { firstEntry } from "@/features/products/masterData";
 import {
   useAmendPurchase, useCancelPurchase, useCreatePurchase, useDealerBalance, useDealerOptions,
   usePostPurchase, usePurchase, useSilverPreview, useUpdatePurchase, type TransactionType,
@@ -642,7 +643,7 @@ export function PurchaseFormPage() {
     { title: "#", width: 38, fixed: "left" as const, render: (_v: unknown, _r: Row, i: number) => i + 1 },
     ...(isPosted || isCancelled ? [taggedCol] : []),
     { title: "HSN", width: 70, render: (_v: unknown, r: Row) => <Tooltip title="The HSN code of the category">{lineHsnCode(r, isPosted || isCancelled, categories ?? []) || "—"}</Tooltip> },
-    { title: "Category *", width: 140, render: (_v: unknown, r: Row) => <Select showSearch optionFilterProp="label" placeholder="Category" style={{ width: 130 }} status={lineStatus(r, "category_id")} disabled={isLocked(r, "category_id")} allowClear value={r.category_id ?? undefined} options={opt(categories)} onChange={(v) => setCell(r.key, { category_id: v ?? null, subcategory_id: subOf(r.subcategory_id, v ?? null) })} /> },
+    { title: "Category *", width: 140, render: (_v: unknown, r: Row) => <Select showSearch optionFilterProp="label" placeholder="Category" style={{ width: 130 }} status={lineStatus(r, "category_id")} disabled={isLocked(r, "category_id")} allowClear value={r.category_id ?? undefined} options={opt(categories)} notFoundContent={firstEntry(categories, "Category")} onChange={(v) => setCell(r.key, { category_id: v ?? null, subcategory_id: subOf(r.subcategory_id, v ?? null) })} /> },
     {
       title: "Subcategory *", width: 140,
       render: (_v: unknown, r: Row) => {
@@ -659,7 +660,7 @@ export function PurchaseFormPage() {
         );
       },
     },
-    { title: "Section *", width: 140, render: (_v: unknown, r: Row) => <Select showSearch optionFilterProp="label" placeholder="Section" style={{ width: 130 }} status={lineStatus(r, "section_id")} allowClear value={r.section_id ?? undefined} options={opt(sections)} onChange={(v) => setCell(r.key, { section_id: v ?? null })} /> },
+    { title: "Section *", width: 140, render: (_v: unknown, r: Row) => <Select showSearch optionFilterProp="label" placeholder="Section" style={{ width: 130 }} status={lineStatus(r, "section_id")} allowClear value={r.section_id ?? undefined} options={opt(sections)} notFoundContent={firstEntry(sections, "Section")} onChange={(v) => setCell(r.key, { section_id: v ?? null })} /> },
     {
       title: "Transaction Type", width: 118,
       render: (_v: unknown, r: Row) => (
@@ -820,7 +821,7 @@ export function PurchaseFormPage() {
             <Col xs={12} md={4}>
               <L>Product Type *</L>
               <Tooltip title={isPosted ? "Cannot change after posting" : undefined}>
-                <Select showSearch optionFilterProp="label" placeholder="Select" style={{ width: "100%" }} disabled={isPosted || isCancelled} value={productTypeId ?? undefined} allowClear onChange={(v) => setProductTypeId(v ?? null)} options={opt(productTypes)} />
+                <Select showSearch optionFilterProp="label" placeholder="Select" style={{ width: "100%" }} disabled={isPosted || isCancelled} value={productTypeId ?? undefined} allowClear onChange={(v) => setProductTypeId(v ?? null)} options={opt(productTypes)} notFoundContent={firstEntry(productTypes, "Product Type")} />
               </Tooltip>
             </Col>
             <Col xs={12} md={4}><L>Received Type *</L><Select style={{ width: "100%" }} value={receivedType} onChange={setReceivedType} options={RECEIVED_TYPES.map((x) => ({ value: x, label: x }))} /></Col>
