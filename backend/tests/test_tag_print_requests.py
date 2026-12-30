@@ -44,8 +44,7 @@ pytestmark = pytest.mark.asyncio
 
 URL = "/api/tag-print"
 D = Decimal
-IS_POSTGRES = engine.dialect.name == "postgresql"
-HOLD_SECONDS = 0.6                       # well under SQLite's 5 s busy timeout
+HOLD_SECONDS = 0.6
 ALL = ["qr_code", "shop_code", "product", "pcs", "tag_number", "subproduct", "mrp", "gross_wt",
        "net_wt", "purity", "item_name", "section", "huid"]
 PRINT, REPRINT, LOG = "tag_print:print", "tag_print:reprint", "tag_print_log:read"
@@ -506,8 +505,7 @@ async def test_only_in_stock_items_can_be_printed_and_refusals_record_nothing(cl
     assert r.status_code == 204, r.text
     await _sql("UPDATE products SET status = 'reversed' WHERE id = :i", i=reversed_)   # as a cancellation does
     deleted = await _nontag(client, h)
-    await _sql("UPDATE products SET is_deleted = 1 WHERE id = :i" if not IS_POSTGRES else
-               "UPDATE products SET is_deleted = true WHERE id = :i", i=deleted)
+    await _sql("UPDATE products SET is_deleted = true WHERE id = :i", i=deleted)
     before, snap = await _counts(), await _snapshot()
     k = _key()
     r = await _post(client, h, [ok, sold, voided, reversed_, deleted, 99999999], version, key=k)
@@ -1024,7 +1022,6 @@ async def test_history_rows_are_append_only(client, admin_token):
     assert await _counts() == counts
 
 
-@pytest.mark.skipif(not IS_POSTGRES, reason="TRUNCATE exists only on PostgreSQL: set TEST_POSTGRES_URL")
 async def test_postgresql_refuses_truncate_of_the_print_history(client, admin_token):
     for table in ("tag_print_log", "tag_print_requests"):
         with pytest.raises(Exception, match="append-only"):
@@ -1058,8 +1055,8 @@ async def test_no_wording_claims_a_physical_print(client, admin_token):
 # ================================================================== deadlocks and lock timeouts
 # PostgreSQL is NOT available here. The checks below are (1) OFFLINE: the real asyncpg error classes
 # through SQLAlchemy's real asyncpg adapter translation, and (2) SIMULATED: that exact PostgreSQL
-# exception raised from inside the driver call of a real request on the SQLite test database.
-# Only the SQLite lock timeout further down is a live database lock.
+# exception raised from inside the driver call of a real request on the test database.
+# The lock timeout further down is a live database lock.
 def _pg_error(name: str) -> DBAPIError:
     """The exception SQLAlchemy raises on PostgreSQL+asyncpg for the server error ``name``, built
     offline through the adapter's own translation (as ``AsyncAdapt_asyncpg_cursor`` raises it)."""
@@ -1143,22 +1140,26 @@ async def test_a_deadlock_rolls_back_everything_and_the_key_stays_usable(client,
     assert await _counts() == (before[0] + 1, before[1] + 2)
 
 
-@pytest.mark.skipif(IS_POSTGRES, reason="holds the SQLite database write lock")
-async def test_a_real_sqlite_lock_timeout_records_nothing_and_the_key_stays_usable(client, admin_token):
-    """LIVE (SQLite): another connection holds the write lock past the 5 s busy timeout."""
+async def test_a_real_lock_timeout_records_nothing_and_the_key_stays_usable(client, admin_token):
+    """Another connection holds the piece's lock for longer than a request may wait (20 s on a server, 1 s here)."""
     h = _h(admin_token)
     version = await _configure(client, h)
     a = await _nontag(client, h)
     k = _key()
     before, snap = await _counts(), await _snapshot()
-    async with engine.connect() as holder:
-        await holder.execute(text("UPDATE tag_number_counter SET id = id"))    # takes the write lock, changes nothing
-        started = time.monotonic()
-        r = await _post(client, h, [a], version, key=k)
-        waited = time.monotonic() - started
-        await holder.rollback()
+    name = engine.url.database
+    await _sql(f'ALTER DATABASE "{name}" SET lock_timeout = \'1s\'')
+    try:
+        async with engine.connect() as holder:
+            await holder.execute(text("SELECT id FROM products WHERE id = :i FOR UPDATE"), {"i": a})
+            started = time.monotonic()
+            r = await _post(client, h, [a], version, key=k)
+            waited = time.monotonic() - started
+            await holder.rollback()
+    finally:
+        await _sql(f'ALTER DATABASE "{name}" RESET lock_timeout')
     assert r.status_code == 503 and r.json()["code"] == "database_busy", r.text
-    assert waited >= 4                                                          # it really waited for the lock
+    assert waited >= 0.9                                                        # it really waited for the lock
     assert await _counts() == before and await _snapshot() == snap
     body = await _ok(await _post(client, h, [a], version, key=k))
     assert body["labels"][0]["action"] == "print"
@@ -1254,9 +1255,7 @@ async def test_an_item_created_after_the_first_read_is_locked_before_its_check(c
     """A request naming an id that does not exist yet, created between the first read and the locks:
     the item is still locked before its eligibility is checked.
 
-    P5: on SQLite the physical guard (the first statement) takes the database write lock, so no
-    other writer can create an item mid-request; on PostgreSQL the guard is a row lock that does not
-    block item creation. To keep exercising that interleaving here, this test reads the generation
+    P5: the physical guard is a row lock that does not block item creation. This test reads the generation
     without taking the guard (the request still records the correct generation)."""
     h = _h(admin_token)
     version = await _configure(client, h)

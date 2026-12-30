@@ -42,7 +42,7 @@ async def list_specifications(
         await session.execute(
             select(ProductSpecification)
             .where(ProductSpecification.is_deleted.is_(False))
-            .order_by(ProductSpecification.name)
+            .order_by(ProductSpecification.name, ProductSpecification.id)
         )
     ).scalars().all()
     return rows

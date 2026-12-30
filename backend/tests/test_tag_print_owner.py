@@ -11,7 +11,7 @@ from starlette.requests import Request
 
 from app.audit.models import AuditLog
 from app.core.config import Settings, settings
-from app.core.database import AsyncSessionLocal, engine
+from app.core.database import AsyncSessionLocal
 from app.core.security import verify_password
 from app.modules.tag_print import owner, owner_setup
 from app.modules.tag_print.models import TagPrintConfigVersion
@@ -20,6 +20,7 @@ from tests.test_purchase_transaction_type import _h
 from tests.test_tag_print_config import _get, _put, _save
 from tests.test_tag_print_physical_gate import _generation
 from tests.test_tagging_hardening import _employee
+from tests import _clock
 
 
 @pytest.fixture
@@ -93,7 +94,7 @@ async def test_wrong_passphrases_are_recorded_and_lock_the_check_for_a_while(cli
         rows = (await s.execute(select(AuditLog).where(AuditLog.action == owner.AUDIT_FAILED))).scalars().all()
         assert len(rows) == owner.MAX_FAILURES and all(r.after is None for r in rows)               # never what was typed
         await s.execute(update(AuditLog).where(AuditLog.action == owner.AUDIT_FAILED).values(
-            created_at=dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=owner.LOCK_MINUTES + 1)))
+            created_at=_clock.now() - dt.timedelta(minutes=owner.LOCK_MINUTES + 1)))
         await s.commit()
     assert (await approve({**h, **OWNER})).status_code == 200
 
@@ -210,8 +211,9 @@ async def test_the_passphrase_appears_in_no_log_no_answer_and_no_stored_row(clie
     captured = capfd.readouterr()
     async with AsyncSessionLocal() as s:
         tables = [t for (t,) in (await s.execute(text(
-            "SELECT name FROM sqlite_master WHERE type = 'table' AND (name LIKE 'tag_print%' OR name = 'audit_logs')"))).all()
-        ] if engine.dialect.name == "sqlite" else ["audit_logs", "tag_print_config_versions"]
+            "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' "
+            "AND (table_name LIKE 'tag\\_print%' OR table_name = 'audit_logs')"))).all()]
+        assert {"audit_logs", "tag_print_config_versions", "tag_print_requests"} <= set(tables)
         stored = "".join([str((await s.execute(text(f"SELECT * FROM {t}"))).all()) for t in tables])
     for secret in (wrong, OWNER_PASSPHRASE, settings.tag_print_owner_passphrase_hash):
         for place in (caplog.text, captured.out, captured.err, stored, *(r.text + str(r.headers) for r in answers)):

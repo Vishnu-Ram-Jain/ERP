@@ -46,7 +46,7 @@ async def list_subcategories(
         await session.execute(
             select(ProductSubcategory)
             .where(ProductSubcategory.is_deleted.is_(False))
-            .order_by(ProductSubcategory.name)
+            .order_by(ProductSubcategory.name, ProductSubcategory.id)
         )
     ).scalars().all()
     return rows

@@ -239,7 +239,6 @@ class SaleItem(PKMixin, Base):
         # piece was taken back in an own-product exchange (ERP-DEV-075) stays active on its bill
         # but no longer holds the piece, so the piece can be sold again.
         Index("uq_sale_items_active_product", "product_id", unique=True,
-              sqlite_where=text("is_active = 1 AND exchanged = 0"),
               postgresql_where=text("is_active AND NOT exchanged")),
     )
 
@@ -353,7 +352,7 @@ class OldSilverItem(PKMixin, OfBranchMixin, Base):
         UniqueConstraint("sale_id", "line_no", name="uq_old_silver_items_sale_line"),
         # A sale line is taken back at most once while that exchange stands (ERP-DEV-075).
         Index("uq_old_silver_items_restocked_source", "source_sale_item_id", unique=True,
-              sqlite_where=text("status = 'restocked'"), postgresql_where=text("status = 'restocked'")),
+              postgresql_where=text("status = 'restocked'")),
     )
 
     sale_id: Mapped[int] = mapped_column(ForeignKey("sales.id"), nullable=False, index=True)

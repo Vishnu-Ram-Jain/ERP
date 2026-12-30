@@ -13,6 +13,7 @@ from tests._required import dealer_required
 from tests._idem import tag_headers
 from tests._nontag import nontag_refs
 from tests._unique import uniq
+from tests import _clock
 
 pytestmark = pytest.mark.asyncio
 
@@ -262,7 +263,7 @@ async def test_api_timestamps_carry_a_utc_offset(client, admin_token):
     for field in ("posted_at", "updated_at"):
         parsed = dt.datetime.fromisoformat(detail[field])
         assert parsed.utcoffset() == dt.timedelta(0), (field, detail[field])
-        assert abs(dt.datetime.now(dt.timezone.utc) - parsed) < dt.timedelta(minutes=5)
+        assert abs(_clock.now() - parsed) < dt.timedelta(minutes=5)
     piece = (await client.post("/api/inventory/tag", headers=tag_headers(h), json=_tag_body(
         p, [{"gross_wt": "5", "sale_mc": "10"}]))).json()["created"][0]
     await client.delete(f"/api/inventory/{piece['id']}?reason=Offset check", headers=h)

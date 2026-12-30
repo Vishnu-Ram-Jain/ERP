@@ -38,7 +38,7 @@ async def list_metal_standards(
         await session.execute(
             select(MetalStandard)
             .where(MetalStandard.is_deleted.is_(False))
-            .order_by(MetalStandard.name)
+            .order_by(MetalStandard.name, MetalStandard.id)
         )
     ).scalars().all()
     return rows

@@ -5,7 +5,7 @@ Numbered ERP-DEV-093 until 2026-12-22, when Product Orders was released under th
 Owner approval 2026-12-21: plan revision 4, decisions A to H; phases 1 to 8 (rules, module, schema, migration, settings,
 generation, printing, cancelling and editing); then, after the owner's manual test of those, **phase 9** (coupons on new
 sales bills), **phase 10** (the coupon named on the saved bill and the invoice), **phase 11** (permissions and audit),
-**phase 12** (reports and search) and **phase 13** (full testing, on SQLite and PostgreSQL).
+**phase 12** (reports and search) and **phase 13** (full testing).
 **Phase 14**: the owner's trial on the test copy passed (2026-12-22).
 
 **Where it is (2026-12-22):** **released to production** with ERP-DEV-095 (owner's approval of the combined release;

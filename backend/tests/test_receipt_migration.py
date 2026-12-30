@@ -1,16 +1,13 @@
 """Migration f6d2b8e4a7c1: renumbering existing receipts (ERP-DEV-006).
 
-Runs Alembic in a subprocess against a throw-away SQLite file of its own (never the test
+Runs Alembic in a subprocess against a throw-away database of its own (never the test
 database and never a developer database): upgrade to the revision before, insert
 representative rows in the OLD format, upgrade, check, downgrade, check, upgrade again.
 """
-import sqlite3
-import tempfile
-from pathlib import Path
 
 import pytest
 
-from tests.migration_db import alembic, database_at, insert
+from tests.migration_db import alembic, columns, connect, database_at, insert
 
 BEFORE = "e5c1a7d3f9b2"
 THIS = "f6d2b8e4a7c1"
@@ -20,8 +17,8 @@ _alembic = alembic
 _insert = insert
 
 
-def _seed(db: Path) -> dict:
-    con = sqlite3.connect(db)
+def _seed(db: str) -> dict:
+    con = connect(db)
     branch = _insert(con, "branches", code="M", name="Manikonda")
     amar = _insert(con, "dealers", name="Amar", short_code="Amar", unique_id="MIG-D1", is_deleted=0)
     xy = _insert(con, "dealers", name="Xy", short_code="x-y 1", unique_id="MIG-D2", is_deleted=0)
@@ -55,10 +52,10 @@ def _seed(db: Path) -> dict:
     return ids
 
 
-def _state(db: Path) -> dict:
-    con = sqlite3.connect(db)
+def _state(db: str) -> dict:
+    con = connect(db)
     q = lambda sql, *a: con.execute(sql, a).fetchall()  # noqa: E731
-    cols = [r[1] for r in con.execute("PRAGMA table_info(purchases)")]
+    cols = columns(con, "purchases")
     orig = ", original_receipt_no" if "original_receipt_no" in cols else ", NULL"
     out = {
         "purchases": {r[0]: (r[1], r[2]) for r in q(f"SELECT id, receipt_no{orig} FROM purchases")},
@@ -76,14 +73,10 @@ def _state(db: Path) -> dict:
 
 @pytest.fixture()
 def db():
-    path = Path(tempfile.mkdtemp(prefix="silvix_receipt_mig_")) / "mig.db"
-    yield path
-    for suffix in ("", "-wal", "-shm"):
-        Path(f"{path}{suffix}").unlink(missing_ok=True)
+    return database_at(BEFORE)
 
 
 def test_upgrade_downgrade_and_upgrade_again(db):
-    database_at(BEFORE, db)
     ids = _seed(db)
     before = _state(db)
 

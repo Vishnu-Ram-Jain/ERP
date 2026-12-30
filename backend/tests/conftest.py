@@ -1,12 +1,14 @@
-"""Test fixtures: a fresh in-memory-style SQLite DB per test session.
+"""Test fixtures: a new PostgreSQL database for every test run, with the schema and the first records of a new ERP, and an httpx
+client bound to the ASGI app.
 
-We point DATABASE_URL at a temporary file DB (or, opt-in and validated, a dedicated
-PostgreSQL test database — see below), create the schema, seed it, and hand out an
-httpx client bound to the ASGI app.
+The run works only in a database it made itself and drops it at the end. Where that database may be made is checked by
+tests/_pg_target.py BEFORE the app is imported or anything connects:
+  TEST_POSTGRES_URL=postgresql+asyncpg://USER:PASS@localhost:5432/silvix_test
+  TEST_POSTGRES_CONFIRM_WIPE=silvix_test        (must repeat the database name)
+  TEST_POSTGRES_ALLOWED_HOSTS=<host>            (only for a non-local test server)
+`python -m tools.database setup-tests` prepares this once on a computer. If the check fails the run stops.
 """
-import atexit
 import os
-import shutil
 import sys
 import tempfile
 import time
@@ -14,34 +16,15 @@ import time
 import pytest
 import pytest_asyncio
 
-# Configure an isolated database BEFORE importing the app/settings.
-#
-# Default: a throw-away SQLite file in the temp dir (never the business silvix.db).
-#
-# Opt-in PostgreSQL run (row-level locking can only be verified there; SQLite locks the
-# whole database). !!! It DESTROYS every table in the target database. !!! The target is
-# validated by tests/_pg_target.py BEFORE the app is imported or anything connects:
-#   TEST_POSTGRES_URL=postgresql+asyncpg://USER:PASS@localhost:5432/silvix_test
-#   TEST_POSTGRES_CONFIRM_WIPE=silvix_test        (must repeat the database name)
-#   TEST_POSTGRES_ALLOWED_HOSTS=<host>            (only for a non-local test server)
-# If validation fails the run stops; there is no fallback to any other database.
-from tests import _pg_target  # noqa: E402
+from tests import _clock, _pg_target  # noqa: E402
 
-_PG_TARGET = None
-if (os.environ.get(_pg_target.URL_ENV) or "").strip():
-    try:
-        _PG_TARGET = _pg_target.validate_target()
-    except _pg_target.UnsafeTestDatabase as exc:
-        raise pytest.UsageError(str(exc)) from None
-    os.environ["DATABASE_URL"] = _PG_TARGET.url
-    print(_pg_target.warning_banner(_PG_TARGET), file=sys.stderr)
-else:
-    # A folder of its own for every run: two runs at once never share, or delete, a database.
-    _TMP_DIR = tempfile.mkdtemp(prefix="silvix_test_db_")
-    atexit.register(shutil.rmtree, _TMP_DIR, ignore_errors=True)
-    _TMP_DB = os.path.join(_TMP_DIR, "silvix_test.db")
-    os.environ["DATABASE_URL"] = f"sqlite+aiosqlite:///{_TMP_DB}"
-_TEST_DATABASE_URL = os.environ["DATABASE_URL"]
+try:
+    _BASE = _pg_target.validate_target(_pg_target.environment())
+except _pg_target.UnsafeTestDatabase as exc:
+    raise pytest.UsageError(str(exc)) from None
+_PG_TARGET = _pg_target.own_database(_BASE)
+os.environ["DATABASE_URL"] = _TEST_DATABASE_URL = _PG_TARGET.url
+print(_pg_target.warning_banner(_PG_TARGET), file=sys.stderr)
 # Uploaded files go to a throw-away private storage dir, never the project's.
 os.environ["STORAGE_DIR"] = tempfile.mkdtemp(prefix="silvix_test_storage_")
 
@@ -49,15 +32,14 @@ from httpx import ASGITransport, AsyncClient  # noqa: E402
 
 from sqlalchemy.engine import make_url  # noqa: E402
 
-if _PG_TARGET is not None:
-    # Every test runs in its own event loop, and an asyncpg connection only works in the loop that
-    # opened it: never hand a pooled connection from one test to the next.
-    import functools
+# Every test runs in its own event loop, and an asyncpg connection only works in the loop that
+# opened it: never hand a pooled connection from one test to the next.
+import functools  # noqa: E402
 
-    import sqlalchemy.ext.asyncio as _sa_asyncio
-    from sqlalchemy.pool import NullPool
+import sqlalchemy.ext.asyncio as _sa_asyncio  # noqa: E402
+from sqlalchemy.pool import NullPool  # noqa: E402
 
-    _sa_asyncio.create_async_engine = functools.partial(_sa_asyncio.create_async_engine, poolclass=NullPool)
+_sa_asyncio.create_async_engine = functools.partial(_sa_asyncio.create_async_engine, poolclass=NullPool)
 
 from app.core.config import settings  # noqa: E402
 from app.core.database import Base, engine  # noqa: E402
@@ -65,15 +47,10 @@ from app.main import app  # noqa: E402
 from app.seed import seed  # noqa: E402
 
 # Belt and braces: the app must really be on the test database chosen above (an
-# environment variable wins over backend/.env, but never assume it), and the SQLite
-# test file must never be the business database.
-_BUSINESS_SQLITE = os.path.realpath(os.path.join(os.path.dirname(__file__), "..", "silvix.db"))
-if (
-    settings.database_url != _TEST_DATABASE_URL
-    or engine.url != make_url(_TEST_DATABASE_URL)
-    or (_PG_TARGET is None and os.path.realpath(engine.url.database or "") == _BUSINESS_SQLITE)
-):
+# environment variable wins over backend/.env, but never assume it).
+if settings.database_url != _TEST_DATABASE_URL or engine.url != make_url(_TEST_DATABASE_URL):
     raise pytest.UsageError("The app is not configured with the test database; refusing to run.")
+_clock.install()
 
 # The tests start from the default Tag Printing settings, whatever the developer's backend/.env holds.
 settings.tag_print_owner_username = settings.tag_print_owner_passphrase_hash = ""
@@ -83,21 +60,30 @@ settings.instance_letter, settings.instance_name, settings.instance_uid = "", "M
 
 
 def pytest_report_header(config):
-    if _PG_TARGET is not None:
-        return [_pg_target.warning_banner(_PG_TARGET)]
-    return [f"test database: throw-away SQLite file {_TMP_DB}"]
+    return [_pg_target.warning_banner(_PG_TARGET), f"the clock of the tests starts at {_clock.START:%d %B %Y %H:%M}"]
 
 
 @pytest_asyncio.fixture(scope="session", autouse=True)
 async def _prepare_db():
-    async with engine.begin() as conn:
-        if _PG_TARGET is not None:
-            # Live checks (right database, empty or marked as ours) BEFORE dropping anything.
-            await _pg_target.verify_connected_target(conn, _PG_TARGET)
-            await conn.run_sync(Base.metadata.drop_all)
-        await conn.run_sync(Base.metadata.create_all)
-        if _PG_TARGET is not None:
+    await _pg_target.create_own(_BASE, _PG_TARGET)
+    try:
+        async with engine.begin() as conn:                   # tables made here use the tests' now()
+            await conn.exec_driver_sql(_clock.SQL)
+            await conn.exec_driver_sql(f'ALTER DATABASE "{_PG_TARGET.database}" SET search_path = public, pg_catalog')
+        async with engine.begin() as conn:
+            await _pg_target.verify_connected_target(conn, _PG_TARGET)       # the right database, and empty
+            await conn.run_sync(Base.metadata.create_all)
             await _pg_target.mark_target(conn)
+        await _first_records()
+        yield
+    finally:
+        await engine.dispose()
+        if (m := sys.modules.get("tests.migration_db")) is not None:
+            m.drop_made(m._kept)
+        await _pg_target.drop_own(_BASE, _PG_TARGET)
+
+
+async def _first_records() -> None:
     await seed()
     from tests import _product_data
     await _product_data.ensure()
@@ -105,8 +91,13 @@ async def _prepare_db():
     await _employee.ensure()
     from tests import _metal_stock
     await _metal_stock.ensure()
+
+
+@pytest.fixture(autouse=True)
+def _drop_migration_databases():
     yield
-    await engine.dispose()
+    if (m := sys.modules.get("tests.migration_db")) is not None:
+        m.drop_made(m._made)
 
 
 @pytest.fixture

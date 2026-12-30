@@ -37,8 +37,7 @@ class GstPortalBalance(PKMixin, Base):
         # The reverse charge statement may be below zero; the other three never are.
         CheckConstraint("ledger = 'reverse_charge' OR (cgst >= 0 AND sgst >= 0 AND igst >= 0)", name="amounts_not_negative"),
         UniqueConstraint("period", "ledger", "kind", "version"),
-        Index("ux_gst_portal_balances_current", "period", "ledger", "kind", unique=True, sqlite_where=text("status = 'current'"),
-              postgresql_where=text("status = 'current'")),
+        Index("ux_gst_portal_balances_current", "period", "ledger", "kind", unique=True, postgresql_where=text("status = 'current'")),
     )
 
     period: Mapped[str] = mapped_column(String(7), nullable=False)

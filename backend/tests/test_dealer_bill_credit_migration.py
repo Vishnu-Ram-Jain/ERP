@@ -2,16 +2,14 @@
 target ``sale_credit`` (with its bill) is accepted, existing rows are unchanged; downgrade is
 refused while a bill credit is settled, otherwise it restores the previous schema.
 
-Runs Alembic in a subprocess against a throw-away SQLite file of its own (never the test
+Runs Alembic in a subprocess against a throw-away database of its own (never the test
 database and never a developer database).
 """
-import sqlite3
-import tempfile
-from pathlib import Path
 
 import pytest
 
-from tests.migration_db import alembic as _alembic, alembic_run, database_at, insert
+from tests.migration_db import (alembic as _alembic, alembic_run, connect, database_at, definition, insert,
+                                IntegrityError, problems)
 
 BEFORE = "c4f8a2e6d9b1"
 THIS = "b6d2e8f4a1c7"
@@ -25,8 +23,7 @@ def _rows(con) -> list[tuple]:
 def _schema(con) -> set[str]:
     """The table's columns and constraints, in any order (a rebuilt table may list them in
     another order)."""
-    sql = con.execute(f"SELECT sql FROM sqlite_master WHERE type = 'table' AND name = '{A}'").fetchone()[0]
-    return {line.strip().rstrip(",") for line in sql.splitlines()[1:-1]}
+    return set(definition(con, A))
 
 
 def _seed(con) -> dict:
@@ -45,41 +42,39 @@ def _seed(con) -> dict:
 
 @pytest.mark.asyncio
 async def test_upgrade_accepts_bill_credit_downgrade_is_guarded_and_reversible():
-    with tempfile.TemporaryDirectory() as tmp:
-        db = Path(tmp) / "mig.db"
-        database_at(BEFORE, db)
-        con = sqlite3.connect(db)
-        ids = _seed(con)
-        before_rows, before_schema = _rows(con), _schema(con)
-        row = dict(transaction_id=ids["txn"], version=1, value_by_money="203.16")
-        with pytest.raises(sqlite3.IntegrityError):                  # not accepted before the upgrade
-            insert(con, A, **row, target="sale_credit", sale_id=ids["sale"])
-        con.close()
-
-        _alembic(db, "upgrade", THIS)
-        con = sqlite3.connect(db)
-        assert _rows(con) == before_rows                              # nothing existing changed
-        assert "target VARCHAR(20) NOT NULL" in _schema(con)
-        for bad in ({"target": "sale_credit"}, {"target": "sale_credit", "sale_id": ids["sale"], "purchase_id": 1},
-                    {"target": "other", "sale_id": ids["sale"]}):
-            with pytest.raises(sqlite3.IntegrityError):
-                insert(con, A, **row, **bad)
+    db = database_at(BEFORE)
+    con = connect(db)
+    ids = _seed(con)
+    before_rows, before_schema = _rows(con), _schema(con)
+    row = dict(transaction_id=ids["txn"], version=1, value_by_money="203.16")
+    with pytest.raises(IntegrityError):                  # not accepted before the upgrade
         insert(con, A, **row, target="sale_credit", sale_id=ids["sale"])
-        insert(con, A, **row, target="sale", sale_id=ids["sale"])    # the old targets still work
-        con.commit()
-        assert con.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
-        con.close()
+    con.close()
 
-        r = alembic_run(db, "downgrade", BEFORE)
-        assert r.returncode != 0 and "Downgrade refused" in r.stderr, r.stderr[-300:]
-        con = sqlite3.connect(db)
-        assert con.execute("SELECT version_num FROM alembic_version").fetchone()[0] == THIS
-        con.execute(f"DELETE FROM {A} WHERE target IN ('sale_credit', 'sale')")   # throw-away file only
-        con.commit()
-        con.close()
+    _alembic(db, "upgrade", THIS)
+    con = connect(db)
+    assert _rows(con) == before_rows                              # nothing existing changed
+    assert "target character varying(20) NOT NULL" in _schema(con)
+    for bad in ({"target": "sale_credit"}, {"target": "sale_credit", "sale_id": ids["sale"], "purchase_id": 1},
+                {"target": "other", "sale_id": ids["sale"]}):
+        with pytest.raises(IntegrityError):
+            insert(con, A, **row, **bad)
+    insert(con, A, **row, target="sale_credit", sale_id=ids["sale"])
+    insert(con, A, **row, target="sale", sale_id=ids["sale"])    # the old targets still work
+    con.commit()
+    assert problems(con) == []
+    con.close()
 
-        _alembic(db, "downgrade", BEFORE)
-        con = sqlite3.connect(db)
-        assert _rows(con) == before_rows and _schema(con) == before_schema
-        con.close()
-        _alembic(db, "upgrade", THIS)                                  # and up again
+    r = alembic_run(db, "downgrade", BEFORE)
+    assert r.returncode != 0 and "Downgrade refused" in r.stderr, r.stderr[-300:]
+    con = connect(db)
+    assert con.execute("SELECT version_num FROM alembic_version").fetchone()[0] == THIS
+    con.execute(f"DELETE FROM {A} WHERE target IN ('sale_credit', 'sale')")   # throw-away file only
+    con.commit()
+    con.close()
+
+    _alembic(db, "downgrade", BEFORE)
+    con = connect(db)
+    assert _rows(con) == before_rows and _schema(con) == before_schema
+    con.close()
+    _alembic(db, "upgrade", THIS)                                  # and up again

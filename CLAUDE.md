@@ -36,7 +36,7 @@ overview: [docs/PROJECT_OVERVIEW.md](docs/PROJECT_OVERVIEW.md).
 | Layer | Technology (versions pinned in `backend/requirements.txt`, `frontend/package.json`) |
 |---|---|
 | Backend | Python 3.12, FastAPI, async SQLAlchemy 2.0, Alembic, Pydantic v2, JWT (PyJWT) + Argon2 |
-| Database | SQLite (`backend/silvix.db`, local, git-ignored). PostgreSQL is supported by the code (`asyncpg`) but not deployed |
+| Database | PostgreSQL 17 (`asyncpg`), the same version everywhere (`backend/app/core/postgres.py`). An old `backend/silvix.db` (SQLite) is moved with [DATABASE_AND_MIGRATIONS §9](docs/DATABASE_AND_MIGRATIONS.md) |
 | Frontend | React 18 + TypeScript + Vite 6 + Ant Design 5 + TanStack Query 5 + axios |
 | Tests | pytest + pytest-asyncio (`backend/tests`), Node's built-in test runner (`frontend/tests`) |
 
@@ -101,9 +101,9 @@ Workflow details: [docs/DEVELOPMENT_WORKFLOW.md](docs/DEVELOPMENT_WORKFLOW.md).
 
 - Change a business calculation, rounding rule, tax rule, settlement mapping, ledger sign or accounting behaviour.
 - Add, change or drop a migration, or change the schema. Migrations must be additive and reversible.
-- Reset, recreate, clean, reseed or run destructive commands against any developer's database, including `backend/silvix.db`.
+- Reset, recreate, clean, reseed or run destructive commands against any developer's database, including `backend/silvix.db` and the ERPs' PostgreSQL databases.
 - Change `SECRET_KEY` or any secret, or edit someone's `.env`.
-- Restore a backup over the shop database `backend/silvix.db`.
+- Restore a backup over the database of an ERP, or move one from SQLite to PostgreSQL or back.
 - Commit, push, open or merge a pull request (unless the task explicitly asks for it), force-push, or rewrite shared history.
 - Change permissions or what a role can do.
 - Publish QA evidence, datasets or anything under `backend/qa/reports/evidence/` or `backend/qa/dataset/`.
@@ -112,11 +112,11 @@ Workflow details: [docs/DEVELOPMENT_WORKFLOW.md](docs/DEVELOPMENT_WORKFLOW.md).
 
 - Commit `.env`, credentials, passwords, tokens, private keys, `*.db` files, database backups (`backups/`), uploads
   (`backend/storage/`) or customer/dealer/business data. Never print secrets in output, reports or commits.
-- Use real or production data in automated tests. Tests run on a throw-away SQLite file (`backend/tests/conftest.py` refuses to
-  run against `backend/silvix.db`); the optional PostgreSQL tests require a dedicated database they are allowed to wipe.
+- Use real or production data in automated tests. Tests run on throw-away PostgreSQL databases of their own
+  and refuse the address of an ERP (`backend/tests/_pg_target.py`).
 - Use `git add -A` / `git add .` / `git commit -a`. Stage files by explicit path and review `git diff --cached`.
 - Force-push, or delete or overwrite a remote branch.
-- Reset `backend/silvix.db` (live shop records), delete its records for testing, replace it with synthetic data or run
+- Reset the database of an ERP or its SQLite original (`backend/silvix.db`), delete its records for testing, replace it with synthetic data or run
   destructive scripts against it (ERP-DEV-083). Keep every backup in `backend/backups/`. Reset only scratch databases whose
   isolation is verified.
 
@@ -171,7 +171,7 @@ The owner's original field specifications: `requirements/*.md`.
 
 ```powershell
 # backend/
-.\.venv\Scripts\python.exe -m pytest -q                      # full backend suite (~6–10 min)
+.\.venv\Scripts\python.exe -m pytest -q                      # full backend suite (once before: python -m tools.database setup-tests)
 .\.venv\Scripts\python.exe -m alembic heads                  # must print exactly one head
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --reload  # API on http://127.0.0.1:8000 (docs at /docs)
 # frontend/

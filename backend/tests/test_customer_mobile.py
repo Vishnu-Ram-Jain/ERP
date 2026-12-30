@@ -8,8 +8,6 @@ Owner decisions 2026-12-09:
 * Address is optional; Pincode stays mandatory.
 """
 import asyncio
-import sqlite3
-import tempfile
 import uuid
 from pathlib import Path
 
@@ -17,7 +15,7 @@ import pytest
 
 from app.modules.customers.mobile import normalise_mobile
 from tests._unique import uniq
-from tests.migration_db import alembic_run, database_at
+from tests.migration_db import alembic_run, columns, connect, database_at, insert, IntegrityError
 
 BACKEND = Path(__file__).resolve().parent.parent
 
@@ -272,26 +270,16 @@ _alembic = alembic_run
 
 
 def _insert_customer(con, cid, code, mobile, deleted=0):
-    cols = {r[1]: r for r in con.execute("PRAGMA table_info(customers)")}
-    values = {"id": cid, "code": code, "name": f"N{cid}", "mobile": mobile, "is_deleted": deleted,
-              "is_active": 1, "is_chit_customer": 0}
-    for name, (_, _, typ, notnull, default, pk) in cols.items():
-        if name in values or pk or not notnull or default is not None:
-            continue
-        t = (typ or "").upper()
-        values[name] = "2026-05-01 10:00:00" if "DATETIME" in t else (0 if any(k in t for k in ("INT", "NUM", "BOOL")) else "")
-    con.execute(f"INSERT INTO customers ({', '.join(values)}) VALUES ({', '.join('?' for _ in values)})",
-                list(values.values()))
+    insert(con, "customers", id=cid, code=code, name=f"N{cid}", mobile=mobile, is_deleted=deleted, is_active=1, is_chit_customer=0)
 
 
 @pytest.fixture
 def scratch_db():
-    with tempfile.TemporaryDirectory() as d:
-        yield database_at("f6d2b8e4a7c1", Path(d) / "mig.db")
+    return database_at("f6d2b8e4a7c1")
 
 
 def test_migration_backfills_and_round_trips(scratch_db):
-    con = sqlite3.connect(scratch_db)
+    con = connect(scratch_db)
     _insert_customer(con, 1, "C1", "+91 98480 12345")
     _insert_customer(con, 2, "C2", "98480 12345", deleted=1)       # deleted: may share
     _insert_customer(con, 3, "C3", "  ")                           # no digits: reserves nothing
@@ -302,11 +290,11 @@ def test_migration_backfills_and_round_trips(scratch_db):
     con.close()
 
     assert _alembic(scratch_db, "upgrade", "a7c3e9d1b5f2").returncode == 0
-    con = sqlite3.connect(scratch_db)
+    con = connect(scratch_db)
     got = dict(con.execute("SELECT id, mobile_normalized FROM customers"))
     assert got == {1: "9848012345", 2: "9848012345", 3: None, 4: None, 5: "4023456789"}
     assert con.execute("SELECT id, code, mobile, is_deleted FROM customers ORDER BY id").fetchall() == before
-    with pytest.raises(sqlite3.IntegrityError):
+    with pytest.raises(IntegrityError):
         _insert_customer(con, 6, "C6", "x")
         con.execute("UPDATE customers SET mobile_normalized='9848012345' WHERE id=6")
     con.rollback()
@@ -314,18 +302,18 @@ def test_migration_backfills_and_round_trips(scratch_db):
 
     r = _alembic(scratch_db, "downgrade", "f6d2b8e4a7c1")
     assert r.returncode == 0, r.stderr[-3000:]
-    con = sqlite3.connect(scratch_db)
-    assert "mobile_normalized" not in {r[1] for r in con.execute("PRAGMA table_info(customers)")}
+    con = connect(scratch_db)
+    assert "mobile_normalized" not in columns(con, "customers")
     assert con.execute("SELECT id, code, mobile, is_deleted FROM customers ORDER BY id").fetchall() == before
     con.close()
     assert _alembic(scratch_db, "upgrade", "a7c3e9d1b5f2").returncode == 0
-    con = sqlite3.connect(scratch_db)
+    con = connect(scratch_db)
     assert dict(con.execute("SELECT id, mobile_normalized FROM customers"))[1] == "9848012345"
     con.close()
 
 
 def test_migration_stops_on_duplicates_and_changes_nothing(scratch_db):
-    con = sqlite3.connect(scratch_db)
+    con = connect(scratch_db)
     _insert_customer(con, 1, "C1", "+91 98480 12345")
     _insert_customer(con, 2, "C2", "098480-12345", deleted=0)
     _insert_customer(con, 3, "C3", "9000000001")
@@ -336,8 +324,8 @@ def test_migration_stops_on_duplicates_and_changes_nothing(scratch_db):
     r = _alembic(scratch_db, "upgrade", "a7c3e9d1b5f2")
     assert r.returncode != 0
     assert "C1 (id 1)" in r.stderr and "C2 (id 2)" in r.stderr and "Nothing was changed" in r.stderr
-    con = sqlite3.connect(scratch_db)
+    con = connect(scratch_db)
     assert con.execute("SELECT version_num FROM alembic_version").fetchone()[0] == "f6d2b8e4a7c1"
-    assert "mobile_normalized" not in {r[1] for r in con.execute("PRAGMA table_info(customers)")}
+    assert "mobile_normalized" not in columns(con, "customers")
     assert con.execute("SELECT * FROM customers ORDER BY id").fetchall() == before
     con.close()

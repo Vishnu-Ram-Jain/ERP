@@ -21,7 +21,7 @@ from app.common.types import UTCDateTime
 from app.core.database import Base
 from app.modules.tag_print.models import KIND_LABELS, REQUESTS_TABLE, append_only_triggers
 from app.modules.tag_print.physical_models import (
-    ACCEPTANCES, LINKS, REVOCATIONS, VERIFICATIONS, _pg_backstop, _sqlite_backstop,
+    ACCEPTANCES, LINKS, REVOCATIONS, VERIFICATIONS, _backstop,
 )
 
 HANDOVERS = "tag_print_handovers"
@@ -108,14 +108,9 @@ def _message(table: str) -> str:
     return f"{table} is append-only: print outcomes cannot be changed or deleted"
 
 
-def sqlite_statements() -> tuple[str, ...]:
-    out = tuple(s for t in TABLES for s in append_only_triggers(t, _message(t))[0])
-    return out + tuple(_sqlite_backstop(name, table, conds) for name, (table, conds) in BACKSTOPS.items())
-
-
-def postgresql_statements() -> tuple[str, ...]:
-    out = tuple(s for t in TABLES for s in append_only_triggers(t, _message(t))[1])
-    return out + tuple(s for name, (table, conds) in BACKSTOPS.items() for s in _pg_backstop(name, table, conds))
+def statements() -> tuple[str, ...]:
+    out = tuple(s for t in TABLES for s in append_only_triggers(t, _message(t)))
+    return out + tuple(s for name, (table, conds) in BACKSTOPS.items() for s in _backstop(name, table, conds))
 
 
 @event.listens_for(Base.metadata, "after_create")
@@ -125,6 +120,5 @@ def _after_create(target, connection, **kw):
     tables = kw.get("tables")
     if tables is not None and HANDOVERS not in {t.name for t in tables}:
         return
-    statements = {"sqlite": sqlite_statements, "postgresql": postgresql_statements}.get(connection.dialect.name)
-    for stmt in (statements() if statements else ()):
+    for stmt in statements():
         connection.exec_driver_sql(stmt)

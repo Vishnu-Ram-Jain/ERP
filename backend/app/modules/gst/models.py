@@ -31,7 +31,7 @@ class GstRegistration(PKMixin, TimestampMixin, AuditMixin, Base):
         CheckConstraint("valid_to IS NULL OR valid_to >= valid_from", name="dates_in_order"),
         UniqueConstraint("valid_from"),
         Index("ux_gst_registrations_current", text("(valid_to IS NULL)"), unique=True,
-              sqlite_where=text("valid_to IS NULL"), postgresql_where=text("valid_to IS NULL")),
+              postgresql_where=text("valid_to IS NULL")),
     )
 
     legal_name: Mapped[str] = mapped_column(String(150), nullable=False)
@@ -62,7 +62,7 @@ class GstRate(PKMixin, TimestampMixin, AuditMixin, Base):
         CheckConstraint("valid_to IS NULL OR valid_to >= valid_from", name="dates_in_order"),
         UniqueConstraint("code", "variant", "valid_from"),
         Index("ux_gst_rates_current", "code", "variant", unique=True,
-              sqlite_where=text("valid_to IS NULL"), postgresql_where=text("valid_to IS NULL")),
+              postgresql_where=text("valid_to IS NULL")),
     )
 
     code: Mapped[str] = mapped_column(String(8), nullable=False)
@@ -93,7 +93,6 @@ class ImportRecord(PKMixin, TimestampMixin, AuditMixin, Base):
         Index("ix_import_records_entity", "entity_type", "entity_id"),
         # One bill has one origin; two old customers may become one ERP customer.
         Index("ux_import_records_document", "entity_type", "entity_id", unique=True,
-              sqlite_where=text(f"entity_type IN {_DOCUMENTS_SQL}"),
               postgresql_where=text(f"entity_type IN {_DOCUMENTS_SQL}")),
     )
 

@@ -1,7 +1,7 @@
 """Voiding a tagged piece vs cancelling / amending its purchase, run concurrently.
 
 Root cause being guarded: voiding locked only the piece, while purchase operations lock
-the purchase. SQLite hid it (its write lock covers the whole database), but on PostgreSQL
+the purchase, so
 a cancellation could read a piece as in stock, the void could commit, and the
 cancellation would then overwrite the voided piece as "reversed".
 
@@ -13,16 +13,13 @@ The fix has two layers:
 
 What these tests can and cannot prove
 -------------------------------------
-On SQLite (the default run) a waiting request waits for the database-wide lock, so
-"the second request waited" holds even without the fix when the void goes first. The
+That the second request waited does not say for which row. The
 tests therefore also record WHICH lock each request asked for and in what order: the
 void must ask for the purchase lock while the purchase operation holds it. The
 compare-and-set is exercised by making a piece change visible between cancellation's
-read and its write (what READ COMMITTED does on PostgreSQL after a concurrent commit).
+read and its write (what READ COMMITTED does after a concurrent commit).
 
-The real PostgreSQL interleaving (row locks, a lock-skipping writer committing mid-
-cancellation) only runs when the suite is pointed at PostgreSQL via TEST_POSTGRES_URL
-(see conftest.py); otherwise that test is reported as SKIPPED, not passed.
+The real interleaving (row locks, a lock-skipping writer committing mid-cancellation) has a test of its own.
 """
 import asyncio
 import time
@@ -30,7 +27,7 @@ import time
 import pytest
 from sqlalchemy import text
 
-from app.core.database import AsyncSessionLocal, engine
+from app.core.database import AsyncSessionLocal
 from app.modules.inventory import service as inv
 from app.modules.purchases import lifecycle
 from app.modules.purchases import service as purchase_service
@@ -40,8 +37,7 @@ from tests._nontag import nontag_refs
 
 pytestmark = pytest.mark.asyncio
 
-HOLD_SECONDS = 0.6  # well under SQLite's 5 s busy timeout
-IS_POSTGRES = engine.dialect.name == "postgresql"
+HOLD_SECONDS = 0.6
 VOID_REASON = "Wrong weight entered"
 
 
@@ -276,14 +272,12 @@ async def test_cancel_never_overwrites_a_piece_that_changed_under_it(client, adm
 
 
 # ------------------------------------------------------------------ PostgreSQL only
-@pytest.mark.skipif(not IS_POSTGRES, reason="needs PostgreSQL row locks: set TEST_POSTGRES_URL")
 async def test_postgres_cancel_refuses_when_a_lock_skipping_void_commits_mid_cancel(
     client, admin_token, monkeypatch,
 ):
-    """The original race, reproduced for real on PostgreSQL: the cancellation has read
+    """The original race, reproduced for real: the cancellation has read
     the pieces; a void that does NOT take the purchase lock commits; the cancellation
-    must not overwrite the voided piece. (Impossible to interleave on SQLite: the void
-    would wait for the database lock.)"""
+    must not overwrite the voided piece."""
     h = _h(admin_token)
     posted, ids, _ = await _posted_with_pieces(client, h, n=2)
     paused, release = asyncio.Event(), asyncio.Event()

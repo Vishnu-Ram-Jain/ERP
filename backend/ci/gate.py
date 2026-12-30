@@ -1,12 +1,15 @@
 """The one required check: passes only when every test is proved to have run and passed.
 
-    python -m ci.gate --reports DIR --groups sqlite=4,postgres=3 [--base REV]
+    python -m ci.gate --reports DIR --groups backend=8 [--base REV]
     NEEDS='${{ toJSON(needs) }}'  CI_COMMIT=<sha>
 
 It fails closed. A failed, cancelled or skipped job, a missing, incomplete or foreign report, a test
 that is absent, run twice, deselected, unexpectedly skipped or removed without approval, and any error
 in this script itself all make it fail. For a change to documents only (``ci.scope``) the test jobs must
 all have been skipped, and nothing else is needed.
+
+The server rehearsal (deploy/load/rehearsal.sh) is needed when ``ci.scope`` says so. It then has to succeed and to leave a report, for
+this commit, of every step the script has.
 """
 from __future__ import annotations
 
@@ -14,6 +17,7 @@ import argparse
 import ast
 import json
 import os
+import re
 import subprocess
 import sys
 import tarfile
@@ -25,15 +29,17 @@ from pathlib import Path
 from ci import groups as grouping
 
 SCOPE_JOB = "scope"
+SERVER_JOB = "server"
 BACKEND = grouping.BACKEND
 MAX_LISTED = 40
+SERVER_REPORT = "result-server-1.json"
 
 
-def check_jobs(needs: dict, required: set[str]) -> tuple[bool, list[str]]:
-    """``(is code, problems)`` from the results of the other jobs."""
+def check_jobs(needs: dict, required: set[str]) -> tuple[bool, bool, list[str]]:
+    """``(is code, needs the server rehearsal, problems)`` from the results of the other jobs."""
     problems = []
-    if set(needs) != required | {SCOPE_JOB}:
-        problems.append(f"the gate must wait for exactly these jobs: {', '.join(sorted(required | {SCOPE_JOB}))}")
+    if set(needs) != (every := required | {SCOPE_JOB, SERVER_JOB}):
+        problems.append(f"the gate must wait for exactly these jobs: {', '.join(sorted(every))}")
     scope = needs.get(SCOPE_JOB) or {}
     if scope.get("result") != "success":
         problems.append(f"job {SCOPE_JOB}: {scope.get('result', 'missing')}")
@@ -41,12 +47,36 @@ def check_jobs(needs: dict, required: set[str]) -> tuple[bool, list[str]]:
     if answer not in ("true", "false"):
         problems.append(f"job {SCOPE_JOB} did not say whether this is a code change")
     code = answer != "false"
-    wanted = "success" if code else "skipped"
-    for name in sorted(required):
+    rehearse = (scope.get("outputs") or {}).get("server")
+    if rehearse not in ("true", "false") or (rehearse == "true" and not code):
+        problems.append(f"job {SCOPE_JOB} did not say whether the server rehearsal is needed")
+    server = rehearse != "false"
+    for name in sorted(required | {SERVER_JOB}):
         result = (needs.get(name) or {}).get("result", "missing")
+        wanted = "success" if (server if name == SERVER_JOB else code) else "skipped"
         if result != wanted:
             problems.append(f"job {name}: {result}, expected {wanted}")
-    return code, problems
+    return code, server, problems
+
+
+def check_server(folder: Path, commit: str, script: Path) -> list[str]:
+    """The report of the server rehearsal: this commit, finished, and every step of the script in its order."""
+    files = list(folder.rglob(SERVER_REPORT))
+    if len(files) != 1:
+        return [f"report {SERVER_REPORT}: {'missing' if not files else 'found more than once'}"]
+    try:
+        r = json.loads(files[0].read_text(encoding="utf-8"))
+        ok = isinstance(r, dict) and r.get("complete") is True and isinstance(r.get("steps"), list)
+    except ValueError:
+        ok = False
+    if not ok:
+        return [f"report {SERVER_REPORT}: incomplete"]
+    if not commit or r.get("commit") != commit or r.get("suite") != SERVER_JOB:
+        return [f"report {SERVER_REPORT}: made for another commit"]
+    steps = re.findall(r'^step "(.+)"$', script.read_text(encoding="utf-8"), re.M)
+    if not steps or r["steps"] != steps:
+        return [f"report {SERVER_REPORT}: {len(r['steps'])} steps instead of the {len(steps)} of the rehearsal"]
+    return []
 
 
 def load_reports(folder: Path, groups: dict[str, int], commit: str) -> tuple[dict, dict, list[str]]:
@@ -57,7 +87,8 @@ def load_reports(folder: Path, groups: dict[str, int], commit: str) -> tuple[dic
     names["result-frontend-1.json"] = ("frontend", 1)
     found: dict[str, list[Path]] = {}
     for p in folder.rglob("*.json"):
-        found.setdefault(p.name, []).append(p)
+        if p.name != SERVER_REPORT:                     # check_server
+            found.setdefault(p.name, []).append(p)
     problems += [f"unexpected report {n}" for n in sorted(set(found) - set(names))]
     for name, (suite, group) in names.items():
         files = found.get(name, [])
@@ -107,9 +138,8 @@ def check_suite(suite: str, expected: dict, runs: dict[int, dict], skips: list[s
         for a in args:
             if not any(i == a or i.startswith((a + "::", a + "[")) for i in want):
                 problems.append(f"{suite}: {a} contributes no test")
-    if suite == "sqlite":
-        extra = {i.split("::")[0] for i in want} - set(grouping.targets(suite, backend))
-        problems += [f"{suite}: {f} is not a test file" for f in sorted(extra)]
+    extra = {i.split("::")[0] for i in want} - set(grouping.targets(suite, backend))
+    problems += [f"{suite}: {f} is not a test file" for f in sorted(extra)]
 
     ran: Counter = Counter()
     outcome: dict[str, dict] = {}
@@ -162,7 +192,7 @@ def check_frontend(runs: dict[int, dict], frontend: Path) -> list[str]:
 
 
 def names_in(root: Path) -> set[str]:
-    """The test functions of a source tree, its frontend test files and its PostgreSQL list."""
+    """The test functions of a source tree and its frontend test files."""
     names = set()
     for p in (root / "backend" / "tests").rglob("*.py"):
         if not (p.name.startswith("test_") or p.name.endswith("_test.py")):
@@ -175,9 +205,6 @@ def names_in(root: Path) -> set[str]:
                       if isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef)) and f.name.startswith("test")}
     names |= {f"frontend/tests/{p.relative_to(root / 'frontend' / 'tests').as_posix()}"
               for ext in ("ts", "tsx") for p in (root / "frontend" / "tests").rglob(f"*.test.{ext}")}
-    listed = root / "backend" / "ci" / "postgres_tests.txt"
-    if listed.is_file():
-        names |= {f"postgres:{e}" for e in grouping.read_list(listed)}
     return names
 
 
@@ -187,10 +214,7 @@ def check_removals(before: set[str], after: set[str], approved: list[str]) -> li
 
 
 def names_at(rev: str, root: Path) -> set[str]:
-    data = subprocess.run(["git", "archive", rev, "backend/tests", "frontend/tests", *(
-        ["backend/ci"] if subprocess.run(["git", "cat-file", "-e", f"{rev}:backend/ci"], cwd=root,
-                                         capture_output=True).returncode == 0 else [])],
-        cwd=root, check=True, capture_output=True).stdout
+    data = subprocess.run(["git", "archive", rev, "backend/tests", "frontend/tests"], cwd=root, check=True, capture_output=True).stdout
     with tempfile.TemporaryDirectory() as tmp:
         with tarfile.open(fileobj=BytesIO(data)) as tar:
             tar.extractall(tmp, filter="data")
@@ -233,7 +257,7 @@ def timings(runs: dict[str, dict[int, dict]]) -> dict:
 def main(argv=None, env=os.environ) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--reports", type=Path, required=True)
-    ap.add_argument("--groups", required=True, help="sqlite=4,postgres=3")
+    ap.add_argument("--groups", required=True, help="backend=8")
     ap.add_argument("--jobs", required=True, help="the jobs that must succeed, comma separated")
     ap.add_argument("--base", help="compare the tests with this commit (pull requests)")
     ap.add_argument("--timings", type=Path)
@@ -242,7 +266,7 @@ def main(argv=None, env=os.environ) -> int:
     if set(groups) != set(grouping.SUITES):
         raise SystemExit("--groups must name every suite")
 
-    code, problems = check_jobs(json.loads(env["NEEDS"]), set(a.jobs.split(",")))
+    code, server, problems = check_jobs(json.loads(env["NEEDS"]), set(a.jobs.split(",")))
     runs: dict = {}
     if code:
         lists, runs, more = load_reports(a.reports, groups, env.get("CI_COMMIT", ""))
@@ -251,6 +275,8 @@ def main(argv=None, env=os.environ) -> int:
         for suite in groups:
             if suite in lists:
                 problems += check_suite(suite, lists[suite], runs[suite], skips[suite], BACKEND)
+        if server:
+            problems += check_server(a.reports, env.get("CI_COMMIT", ""), BACKEND.parent / "deploy" / "load" / "rehearsal.sh")
         problems += check_frontend(runs.get("frontend", {}), BACKEND.parent / "frontend")
         if a.base:
             problems += check_removals(names_at(a.base, BACKEND.parent), names_in(BACKEND.parent),

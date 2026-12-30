@@ -297,7 +297,7 @@ class PurchasePayment(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, OfBr
         CheckConstraint("amount >= 0", name="amount_not_negative"),
         Index(
             "ux_purchase_payments_active_mode", "purchase_id", "mode", unique=True,
-            sqlite_where=text("is_deleted = 0"), postgresql_where=text("is_deleted = false"),
+            postgresql_where=text("is_deleted = false"),
         ),
     )
 

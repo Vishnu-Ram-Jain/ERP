@@ -7,7 +7,6 @@ import datetime as dt
 import hashlib
 import hmac
 import json
-import time
 import uuid
 
 import pytest
@@ -18,6 +17,7 @@ from app.modules.whatsapp.models import ACCEPTED, SEND, STORED, WhatsAppMessage,
 from tests.test_purchase_transaction_type import _h
 from tests.test_sales import bill, example, saved
 from tests.test_whatsapp_settings import APP_SECRET, VERIFY, _save, configured, webhook_secrets  # noqa: F401
+from tests import _clock
 
 URL = "/api/whatsapp/webhook"
 PHONE_ID = "1234567890"                       # the ``configured`` fixture's phone number id
@@ -38,7 +38,7 @@ def report(*statuses, phone_id=PHONE_ID, messages=None) -> bytes:
 
 
 def status(wamid, name, at=None, error=None) -> dict:
-    s = {"id": wamid, "status": name, "timestamp": str(int(at or time.time())), "recipient_id": "919848012345"}
+    s = {"id": wamid, "status": name, "timestamp": str(int(at or _clock.now().timestamp())), "recipient_id": "919848012345"}
     if error:
         s["errors"] = [{"code": error[0], "title": error[1], "message": error[1]}]
     return s
@@ -73,7 +73,7 @@ async def accepted(client, h) -> tuple[int, str]:
         m = WhatsAppMessage(sale_id=sale["id"], bill_no=sale["bill_no"], customer_id=cust, customer_name="Sale Customer",
                             recipient_e164="+919848012345", recipient_source=STORED, kind=SEND, template_name="t",
                             template_language="en", status=ACCEPTED, provider_message_id=wamid,
-                            accepted_at=dt.datetime.now(dt.timezone.utc), requested_by=me["id"],
+                            accepted_at=_clock.now(), requested_by=me["id"],
                             idempotency_key=uuid.uuid4().hex, request_hash="0" * 64)
         s.add(m)
         await s.commit()
@@ -126,7 +126,7 @@ async def test_statuses_move_forward_once_each(client, on):
     mid, wamid = await accepted(client, on)
     async with AsyncSessionLocal() as s:
         version = (await s.get(WhatsAppSettings, 1)).version
-    t = int(time.time())
+    t = int(_clock.now().timestamp())
     r = await post(client, report(status(wamid, "sent", t), status(wamid, "delivered", t + 2)))
     assert r.status_code == 200, r.text
     m = await msg(mid)
@@ -151,7 +151,7 @@ async def test_statuses_move_forward_once_each(client, on):
 
 async def test_out_of_order_reports(client, on):
     mid, wamid = await accepted(client, on)
-    t = int(time.time())
+    t = int(_clock.now().timestamp())
     await post(client, report(status(wamid, "read", t + 5)))
     await post(client, report(status(wamid, "delivered", t + 3)))
     await post(client, report(status(wamid, "sent", t + 1)))

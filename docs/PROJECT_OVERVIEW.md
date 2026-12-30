@@ -103,7 +103,7 @@ release or deployment, and the ERP is not production-ready. Where the code is, w
 - Old-ERP data migration (including importing dealer opening balances).
 - Tag Printing is built (2026-12-21) and not yet released to the shop: [tag-printing/CURRENT_STATUS.md](tag-printing/CURRENT_STATUS.md).
 - Messaging (e.g. "Send Today Quote Notification"), weighing-scale integration.
-- Production deployment (PostgreSQL, HTTPS, backups). The code supports PostgreSQL, but no deployment files exist.
+- Production deployment (server, HTTPS, backups): the package is ready and rehearsed ([SERVER.md](SERVER.md)); nothing is bought or running.
 
 ## 7. Where the original requirements are
 

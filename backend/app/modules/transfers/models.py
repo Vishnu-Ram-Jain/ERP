@@ -59,7 +59,7 @@ EVENTS = (E_REQUESTED, SENT, RECEIVED, CALLED_BACK, RETURNED, WRITTEN_OFF, WRITE
 
 _NOT_SENT = _in("status", NOT_SENT)
 _LEFT_PCS = "sent_pcs - received_pcs - returned_pcs - written_off_pcs"
-# SQLite keeps decimals as approximate numbers: rounded before they are compared.
+# Written as in the migration: rounded to the three decimals of a weight.
 _LEFT_WT = "round(sent_wt - received_wt - returned_wt - written_off_wt - difference_wt, 3)"
 
 
@@ -122,7 +122,7 @@ class StockTransferLine(PKMixin, Base):
         CheckConstraint(f"status <> 'completed' OR ({_LEFT_PCS} = 0 AND {_LEFT_WT} = 0)", name="nothing_left_when_completed"),
         CheckConstraint(f"status <> 'in_transit' OR {_LEFT_PCS} > 0 OR {_LEFT_WT} > 0", name="something_left_on_the_way"),
         # The same goods are on one open transfer only.
-        *(Index(f"uq_stock_transfer_lines_open_{c}", c, unique=True, sqlite_where=text("status = 'in_transit'"),
+        *(Index(f"uq_stock_transfer_lines_open_{c}", c, unique=True,
                 postgresql_where=text("status = 'in_transit'")) for c in ("product_id", "old_silver_item_id", "order_id")),
     )
 

@@ -1,7 +1,7 @@
 """``lock_row`` on PostgreSQL is a real row lock: the same row waits, another row does not.
 
 The race tests of each module prove that its operations take the lock. This file proves what the lock
-itself does. On SQLite the same call locks the whole database, so these tests run on PostgreSQL only.
+itself does.
 """
 import asyncio
 
@@ -10,16 +10,13 @@ from sqlalchemy import select, text
 from sqlalchemy.exc import DBAPIError
 
 from app.common.locking import lock_row
-from app.core.database import AsyncSessionLocal, engine
+from app.core.database import AsyncSessionLocal
 from app.modules.dealers.models import Dealer
 from app.modules.inventory.models import Product
 from app.modules.purchases.models import Purchase
 from tests.test_purchase_lifecycle import _h, _posted, _tag
 
-pytestmark = [
-    pytest.mark.asyncio,
-    pytest.mark.skipif(engine.dialect.name != "postgresql", reason="needs PostgreSQL row locks: set TEST_POSTGRES_URL"),
-]
+pytestmark = pytest.mark.asyncio
 
 
 async def _two_rows(client, h, model) -> tuple[int, int]:

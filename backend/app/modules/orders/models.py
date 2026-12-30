@@ -236,7 +236,7 @@ class ProductOrderPiece(PKMixin, Base):
         CheckConstraint("source IN ('order', 'purchase', 'stock')", name="source_valid"),
         # One active reservation per piece, whatever the caller does.
         Index("uq_product_order_pieces_reserved", "product_id", unique=True,
-              sqlite_where=text("status = 'reserved'"), postgresql_where=text("status = 'reserved'")),
+              postgresql_where=text("status = 'reserved'")),
     )
 
     order_id: Mapped[int] = mapped_column(ForeignKey("product_orders.id"), nullable=False, index=True)

@@ -4,7 +4,7 @@ Setting up Silvix on a new Windows machine from a fresh clone. Every developer h
 password and database. None of them are in the repository, and none may ever be committed.
 
 **What was verified** (2026-12-05, on a fresh clone of `feature/purchase-settlement-manual-qa`): `alembic upgrade head`,
-`alembic current`, `alembic heads`, `alembic check` and `python -m app.seed` on a new, empty SQLite file, plus the backend test
+`alembic current`, `alembic heads`, `alembic check` and `python -m app.seed` on a new, empty database, plus the backend test
 fixtures with and without a custom `SEED_ADMIN_PASSWORD`. The project has been built and tested only on Windows with
 Python 3.12.7 and Node 22.20. Installing the dependencies into a brand-new virtual environment was **not** repeated during
 that check.
@@ -15,10 +15,11 @@ that check.
 |---|---|---|
 | Git | any recent (2.39 used) | — |
 | Python | **3.12** (3.12.7) | The Windows `py` launcher is used below (`py -3.12`) |
+| PostgreSQL | **17.12** | Windows: the installer of postgresql.org (EDB), version 17, all defaults; note the password of `postgres` it asks for. Mac: Postgres.app with PostgreSQL 17. Check with `python -m tools.database check` |
 | Node.js | **22** (22.20) | Only Node 22.20 has been tested (see `frontend/README.md`) |
 | GitHub access | collaborator on the private repository | — |
 
-No database server is needed: SQLite is a file. PostgreSQL is only needed for the optional PostgreSQL test run.
+PostgreSQL must be of main version 17: the ERP does not start on another one. An update within 17 (17.12 → 17.13) is made everywhere together.
 
 ## 2. Clone and check out the development branch
 
@@ -41,8 +42,7 @@ git checkout feature/purchase-settlement-manual-qa
 
 ## 3. Backend
 
-All backend commands run **from `backend/`**. The settings file `.env` and the SQLite path `./silvix.db` are resolved relative
-to the current directory.
+All backend commands run **from `backend/`**. The settings file `.env` is looked for in the current directory.
 
 ```powershell
 cd backend
@@ -77,7 +77,7 @@ Then edit `backend/.env` (git-ignored):
 |---|---|
 | `SECRET_KEY` | Your own random value (signs the login tokens). Generate one with the command below and paste it in. Never share it, print it in reports, or commit it |
 | `SEED_ADMIN_USERNAME` / `SEED_ADMIN_PASSWORD` | The admin login the seed creates **on first run only**. Choose your own password. See §6 for its effect on the tests |
-| `DATABASE_URL` | Keep `sqlite+aiosqlite:///./silvix.db` (file `backend/silvix.db`) |
+| `DATABASE_URL` | Leave it empty: §3.2 writes it |
 | `CORS_ORIGINS` | Can stay as is; the dev frontend reaches the API through the Vite proxy (same origin) |
 | `STORAGE_DIR` | Optional. Private uploads go to `backend/storage/` by default (git-ignored) |
 
@@ -89,6 +89,19 @@ Changing `SECRET_KEY` later signs everyone out. That is harmless on your own mac
 the owner's key.**
 
 ### 3.2 Create the database
+
+```powershell
+.\.venv\Scripts\python.exe -m tools.database setup --name silvix_main --env .env
+```
+
+```powershell
+.\.venv\Scripts\python.exe -m tools.database setup-tests
+```
+
+Both ask for the password of the administrator `postgres`. The first makes an empty database with a user of its own and writes the address with
+a random password into `.env`; nothing is shown. The second does the same for the tests (`tests.env`). A second ERP gets another name and its own `.env`.
+**If you have records in a `silvix.db`** that you want to keep: [DATABASE_AND_MIGRATIONS.md §9](DATABASE_AND_MIGRATIONS.md#9-moving-an-erp-from-sqlite-to-postgresql-temporary)
+instead.
 
 ```powershell
 .\.venv\Scripts\python.exe -m alembic upgrade head
@@ -119,7 +132,7 @@ password** to the console, so don't paste that output anywhere. On an empty data
 | Lookup items | 71 |
 | Dealers, customers, purchases, daily rates | **0**: create your own test data in the UI |
 
-For a scratch database with the made-up product master data of the tests: `python -m tests._product_data` (refused for `silvix.db`).
+For a scratch database with the made-up product master data of the tests: `python -m tests._product_data` (only for a database with `test`, `qa` or `scratch` in its name).
 
 A fresh database has **no historical purchases** (`calc_version NULL`). The historical-compatibility paths can only be tried
 on a database that already holds them. The owner's database does, but it is not shared. Do not ask for it, and do not
@@ -176,8 +189,7 @@ Backend, from `backend/` (the full suite takes several minutes):
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-The tests always run on a **throw-away SQLite file** in the temp folder, with a temporary upload folder. `tests/conftest.py`
-refuses to run if the configured database is `backend/silvix.db`. The test fixtures sign in as `admin` / `admin123`. If your
+The tests always run on **throw-away databases of their own**, with a temporary upload folder, and refuse the database of an ERP. The test fixtures sign in as `admin` / `admin123`. If your
 `.env` sets a different `SEED_ADMIN_PASSWORD`, every test that signs in fails at its login fixture (verified). Override it for the test run only, because
 an environment variable takes precedence over `.env`:
 
@@ -191,14 +203,14 @@ Frontend, from `frontend/`:
 npm test
 ```
 
-Details, expected counts and the optional PostgreSQL run: [TESTING_AND_QA.md](TESTING_AND_QA.md).
+Details and expected counts: [TESTING_AND_QA.md](TESTING_AND_QA.md).
 
 ## 7. Things that must stay local
 
 | Path | Why |
 |---|---|
 | `backend/.env` | Your secrets |
-| `backend/silvix.db`, any `*.db`, `backend/backups/` | Your database and its backups |
+| any `*.db`, `backend/backups/`, `backend/tests.env` | An old database, the backups, the address of the test database |
 | `backend/storage/` | Uploaded files |
 | `backend/qa/reports/evidence/`, `backend/qa/dataset/`, `backend/tests/test_dataset_script.py` | Local QA material (owner decision: never published) |
 | `.venv/`, `node_modules/`, `frontend/dist/`, `frontend/.test-build/`, `*.log` | Generated |
@@ -214,5 +226,7 @@ always stage files by explicit path ([DEVELOPMENT_WORKFLOW.md](DEVELOPMENT_WORKF
 | Login fails right after setup | The seed only creates the admin on its first run. Changing `SEED_ADMIN_PASSWORD` afterwards does not change an existing user |
 | Many backend tests error in the login fixture | `SEED_ADMIN_PASSWORD` is not `admin123` for the test run (§6) |
 | `alembic heads` shows two heads | Someone added a migration on another branch. Do not "fix" it alone; see [DATABASE_AND_MIGRATIONS.md](DATABASE_AND_MIGRATIONS.md) |
-| `503 database_busy` | A SQLite write lock timed out (e.g. two writers). Nothing was saved; retry |
+| `503 database_busy` | Somebody else held the same record too long. Nothing was saved; retry |
+| `The ERP needs a PostgreSQL database` | `DATABASE_URL` in `.env` is empty or an old SQLite address (§3.2) |
+| `psql`/`pg_dump` not found by the backup tool | `PG_BIN` = the folder of PostgreSQL's programs, e.g. `C:\Program Files\PostgreSQL\17\bin` |
 | `http://localhost:5173` does not load | Use `http://127.0.0.1:5173`: the dev server listens on IPv4 only |

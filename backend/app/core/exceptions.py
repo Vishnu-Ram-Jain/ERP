@@ -53,18 +53,14 @@ async def integrity_error_handler(_request: Request, exc) -> JSONResponse:
     )
 
 
-# Lock waits that ran out: SQLite's busy timeout ("database is locked"/"busy") and
-# PostgreSQL lock_not_available, deadlock_detected and serialization_failure.
+# Lock waits that ran out: a lock timeout, a deadlock, a serialisation failure.
 _LOCK_SQLSTATES = {"55P03", "40P01", "40001"}
 
 
 def is_lock_timeout(exc) -> bool:
     orig = getattr(exc, "orig", None)
     state = getattr(orig, "sqlstate", None) or getattr(orig, "pgcode", None)
-    if state in _LOCK_SQLSTATES:
-        return True
-    text = str(orig if orig is not None else exc).lower()
-    return "database is locked" in text or "database table is locked" in text or "database is busy" in text
+    return state in _LOCK_SQLSTATES
 
 
 async def database_error_handler(_request: Request, exc) -> JSONResponse:

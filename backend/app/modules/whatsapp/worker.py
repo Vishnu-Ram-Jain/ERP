@@ -298,7 +298,7 @@ async def recover() -> int:
         expired = (WhatsAppMessage.lease_until.is_not(None), WhatsAppMessage.lease_until < t)
         found = (await s.execute(select(WhatsAppMessage.id).where(
             WhatsAppMessage.status.in_((RENDERING, SENDING)), *expired).limit(1))).first()
-        if found is None:                       # read first: no write lock on SQLite when there is nothing to do
+        if found is None:                       # read first: nothing is written when there is nothing to do
             return 0
         a = await s.execute(update(WhatsAppMessage).where(WhatsAppMessage.status == RENDERING, *expired)
                             .values(**_released(status=PENDING)).execution_options(synchronize_session=False))

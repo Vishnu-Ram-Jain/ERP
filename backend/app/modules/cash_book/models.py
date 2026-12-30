@@ -126,10 +126,8 @@ class CashBookEntry(PKMixin, Base):
         CheckConstraint("reverses_id IS NULL OR NOT is_reversed", name="reversal_stays"),
         # One valid opening for each branch, one valid adjustment for each count.
         Index("uq_cash_book_entries_opening", "branch_id", unique=True,
-              sqlite_where=text("kind = 'opening' AND reverses_id IS NULL AND is_reversed = 0"),
               postgresql_where=text("kind = 'opening' AND reverses_id IS NULL AND NOT is_reversed")),
         Index("uq_cash_book_entries_count", "count_id", unique=True,
-              sqlite_where=text("reverses_id IS NULL AND is_reversed = 0"),
               postgresql_where=text("reverses_id IS NULL AND NOT is_reversed")),
         Index("ix_cash_book_entries_branch_id_entry_date", "branch_id", "entry_date"),
     )

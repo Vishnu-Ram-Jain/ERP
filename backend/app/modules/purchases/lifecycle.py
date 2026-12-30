@@ -588,8 +588,8 @@ async def ensure_invoice_unique(session: AsyncSession, purchase: Purchase) -> No
     this invoice number.
 
     Takes the dealer's write lock first, so concurrent saves of the same dealer are
-    serialised and the second one sees the first one's committed purchase (on SQLite
-    the database write lock; on PostgreSQL the dealer row lock). The lock writes
+    serialised and the second one sees the first one's committed purchase (the
+    dealer row lock). The lock writes
     ``updated_at`` to itself, so the dealer row is not modified. Callers that also lock
     the purchase take that lock BEFORE this one (lock order: purchase, then dealer)."""
     key = invoice_key(purchase.invoice_no)

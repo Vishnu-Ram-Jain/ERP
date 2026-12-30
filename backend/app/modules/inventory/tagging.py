@@ -133,8 +133,7 @@ async def _get_purchase(
     where = (Purchase.id == pid, Purchase.is_deleted.is_(False))
     if lock and pid is not None:
         # Take the purchase's write lock BEFORE reading anything we validate, so
-        # concurrent tagging / amendment / cancellation of this purchase serialise
-        # (FOR UPDATE alone is a no-op on SQLite).
+        # concurrent tagging / amendment / cancellation of this purchase serialise.
         await lock_row(session, Purchase, pid)
     stmt = (
         select(Purchase)
@@ -254,7 +253,7 @@ async def receipt_suggestions(session: AsyncSession, q: str, limit: int = SUGGES
         .group_by(Purchase.id, Purchase.receipt_no, Purchase.original_receipt_no, Dealer.name,
                   Purchase.transaction_date)
         .having(func.sum(line_pending) > 0)
-        .order_by(Purchase.transaction_date.desc(), Purchase.id.desc())
+        .order_by(Purchase.transaction_date.desc().nulls_last(), Purchase.id.desc())
         .limit(min(max(limit, 1), SUGGEST_LIMIT))
     )
     return [

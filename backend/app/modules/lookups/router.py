@@ -32,7 +32,7 @@ async def list_items(
                 LookupItem.is_deleted.is_(False),
                 LookupItem.is_active.is_(True),
             )
-            .order_by(LookupItem.sort_order, LookupItem.label)
+            .order_by(LookupItem.sort_order, LookupItem.label, LookupItem.id)
         )
     ).scalars().all()
     return rows

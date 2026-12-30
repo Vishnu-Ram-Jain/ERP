@@ -19,6 +19,7 @@ from tests.test_tag_print_config import _get, _save
 from tests.test_tag_print_physical_gate import _generation, _prepare
 from tests.test_tag_print_requests import URL, _ok, _post, _post_test, _weight
 from tests.test_tagging_hardening import _employee
+from tests import _clock
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("p6_required")]
 RUNS = f"{URL}/physical/test-runs"
@@ -318,7 +319,7 @@ async def test_a_performed_test_needs_a_tester_a_past_time_and_finite_numbers(cl
     del items["S2"]["tested_at"]
     assert set((await _refused(b, items))["items"]) == {"S1", "S2"}
     items = b.items()
-    items["S1"]["tested_at"] = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=1)).isoformat()
+    items["S1"]["tested_at"] = (_clock.now() + dt.timedelta(days=1)).isoformat()
     assert set((await _refused(b, items))["items"]) == {"S1"}
     items = b.items()
     items["S1"]["tested_at"] = "2026-12-01T10:00:00"                                   # no time zone

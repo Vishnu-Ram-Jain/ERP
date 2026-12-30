@@ -8,8 +8,7 @@ A custom ERP for a silver jewellery shop, built incrementally, module by module.
 
 ## Stack
 
-- **Backend:** Python 3.12, FastAPI, async SQLAlchemy 2.0, Alembic, Pydantic v2. SQLite for development; the code also
-  supports PostgreSQL.
+- **Backend:** Python 3.12, FastAPI, async SQLAlchemy 2.0, Alembic, Pydantic v2. PostgreSQL 17.
 - **Frontend:** React 18 + TypeScript + Vite 6 + Ant Design 5, TanStack Query.
 
 ## Run it locally (two terminals, Windows PowerShell)
@@ -23,6 +22,7 @@ cd backend
 py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
 copy .env.example .env      # then set your own SECRET_KEY and admin password
+.\.venv\Scripts\python.exe -m tools.database setup --name silvix_main --env .env      # PostgreSQL 17 must be installed
 .\.venv\Scripts\python.exe -m alembic upgrade head
 .\.venv\Scripts\python.exe -m app.seed
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --reload

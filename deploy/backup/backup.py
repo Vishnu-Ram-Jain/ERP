@@ -290,7 +290,8 @@ def test_copy(copy: Path) -> None:
     p, expected = quiet_point()
     with open(copy / "postgresql.auto.conf", "a") as f:
         f.write(recovery_settings(p["point"], str(SENT), int(p["segment"][:8], 16)))
-        f.write("archive_mode = off\nlisten_addresses = ''\nunix_socket_directories = '/work'\nshared_buffers = 32MB\nmax_connections = 60\n")
+        f.write("archive_mode = off\nlisten_addresses = ''\nunix_socket_directories = '/work'\nshared_buffers = 32MB\nmax_connections = 60\n"
+                "jit = off\nmax_parallel_workers_per_gather = 0\n")             # the comparison of every table would need several times the memory
     (copy / "pg_hba.conf").write_text("local all all trust\n")
     (copy / "recovery.signal").touch()
     copy.chmod(0o700)
