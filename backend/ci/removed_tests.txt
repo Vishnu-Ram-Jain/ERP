@@ -3,4 +3,14 @@
 # One entry per line, as the gate prints it, with the approval as a comment, for example:
 #   tests/test_x.py::test_old_name              # renamed to test_new_name, owner 2026-01-31
 #   frontend/tests/old.test.ts                  # screen withdrawn, owner 2026-01-31
-#   postgres:tests/test_x.py                    # …
+
+# PostgreSQL everywhere (owner 2026-12-30, points 4 and 5; docs/TESTING_AND_QA.md §4 lists old and new)
+# Only SQLite had this behaviour. The same situation on PostgreSQL: test_a_real_lock_timeout_records_nothing_and_the_key_stays_usable
+tests/test_tag_print_requests.py::test_a_real_sqlite_lock_timeout_records_nothing_and_the_key_stays_usable
+# Guarded the hand-kept list of tests that ran on PostgreSQL as well. Every test runs there now: test_every_test_runs_on_postgresql
+tests/test_ci_tools.py::test_every_simultaneous_test_also_runs_on_postgresql
+# The same checks under another name: test_every_protection_is_still_there, and the comparison with the models in
+# test_an_empty_database_gets_its_branch_from_the_setup
+tests/test_branches_migration.py::test_the_same_as_the_models_and_every_protection_is_back
+# Now two tests: test_a_missing_database_fails and test_a_damaged_backup_is_refused
+tests/test_release_check.py::test_a_missing_or_damaged_database_fails

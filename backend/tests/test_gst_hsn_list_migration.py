@@ -1,20 +1,19 @@
-"""Migration f5b8d2a6c3e1 (one HSN list, owner approval 2026-12-27) on throw-away SQLite files: it only adds the missing rows
+"""Migration f5b8d2a6c3e1 (one HSN list, owner approval 2026-12-27) on throw-away databases: it only adds the missing rows
 and the index, changes no existing row, goes back to exactly the state before while its rows are unused, and refuses otherwise.
 The PostgreSQL twin is in test_gst_migration_postgres.py and runs the same steps."""
-import sqlite3
 
 import pytest
 
-from tests.migration_db import alembic, alembic_run
+from tests.migration_db import alembic, alembic_run, copy_of, IntegrityError
 from tests.test_gst_documents_migration import LATE_FEE, same_as_before
-from tests.test_gst_migration import copy_of, run, shop  # noqa: F401
+from tests.test_gst_migration import run, shop  # noqa: F401
 
 HSN_LIST = "f5b8d2a6c3e1"
 ACTIVE = "SELECT hsn_code, count(*) FROM hsn_codes WHERE is_active AND NOT is_deleted GROUP BY hsn_code ORDER BY hsn_code"
 NEW_CODE = ("INSERT INTO gst_rates (code, variant, kind, description, unit_code, treatment, rate, valid_from) VALUES "
             "('{0}', '', '{1}', '{2}', 'GMS', 'taxable', {3}, '{4}')")
 CORRECTION = "INSERT INTO audit_logs (action, entity_type, entity_id) VALUES ('correct', 'hsn_code', 1)"
-# Only the names of tables and values both databases read alike; (what somebody did since the release, how to undo it, the refusal)
+# (what somebody did since the release, how to undo it, the refusal)
 IN_USE = [
     ("UPDATE product_categories SET hsn_id = (SELECT id FROM hsn_codes WHERE hsn_code = '7112') WHERE name = 'LINKS'",
      "UPDATE product_categories SET hsn_id = (SELECT hsn_id FROM product_categories WHERE name = 'HOOKS') WHERE name = 'LINKS'",
@@ -28,7 +27,7 @@ IN_USE = [
 
 
 def one_list_up_down_and_up(run, step, refused_by_index, same) -> None:
-    """Both databases. ``step(revision command, target)`` returns the error text, or "" when it succeeded; ``same(name)``: nothing
+    """``step(revision command, target)`` returns the error text, or "" when it succeeded; ``same(name)``: nothing
     differs from the first call with this name."""
     # One code of the shop's list has no row yet (7112), one is new with two rates by date, one is a service.
     run(NEW_CODE.format("7115", "HSN", "Other articles", 5, "2020-01-01"))
@@ -81,15 +80,14 @@ def _same(db):
     def same(name: str) -> bool:
         if name in kept:
             return same_as_before(kept[name], db)
-        kept[name] = copy_of(db, f"kept-{len(kept)}.db")
+        kept[name] = copy_of(db)
         return True
     return same
 
 
 def test_one_list_up_down_and_up(shop):  # noqa: F811
     alembic(shop, "upgrade", LATE_FEE)
-    one_list_up_down_and_up(lambda sql: run(shop, sql), lambda *a: error_of(shop, *a), sqlite3.IntegrityError, _same(shop))
-    assert run(shop, "PRAGMA integrity_check") == [("ok",)]
+    one_list_up_down_and_up(lambda sql: run(shop, sql), lambda *a: error_of(shop, *a), IntegrityError, _same(shop))
 
 
 def test_a_code_twice_stops_the_upgrade(shop):  # noqa: F811

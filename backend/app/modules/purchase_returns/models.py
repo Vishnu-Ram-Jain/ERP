@@ -151,7 +151,6 @@ class PurchaseReturnItem(PKMixin, Base):
         Index("ix_purchase_return_items_return_version", "return_id", "version"),
         # One inventory piece on at most one ACTIVE return (current version).
         Index("uq_purchase_return_items_current_product", "product_id", unique=True,
-              sqlite_where=text("is_current = 1 AND product_id IS NOT NULL"),
               postgresql_where=text("is_current AND product_id IS NOT NULL")),
     )
 

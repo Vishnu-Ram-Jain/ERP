@@ -75,7 +75,7 @@ class GstFilingDocument(PKMixin, Base):
         UniqueConstraint("filing_id", "document_id"),
         # Once per kind of return: in GSTR-1 or its GSTR-1A, and independently in GSTR-3B.
         Index("ux_gst_filing_documents_included", "document_id", "family", unique=True,
-              sqlite_where=text("included"), postgresql_where=text("included")),
+              postgresql_where=text("included")),
         Index("ix_gst_filing_documents_document_id", "document_id"),
     )
 
@@ -103,7 +103,6 @@ class GstCorrection(PKMixin, TimestampMixin, AuditMixin, Base):
         Index("ix_gst_corrections_period", "period"),
         Index("ix_gst_corrections_target_period", "target_period"),
         Index("ux_gst_corrections_open", "document_id", unique=True,
-              sqlite_where=text("status = 'open' AND kind = 'filed_wrong'"),
               postgresql_where=text("status = 'open' AND kind = 'filed_wrong'")),
     )
 

@@ -32,7 +32,7 @@ pytestmark = pytest.mark.asyncio
 AMENDED = f"AMENDED-FIRST-{uuid.uuid4().hex[:8]}"
 
 _role: contextvars.ContextVar[str | None] = contextvars.ContextVar("lock_role", default=None)
-HOLD_SECONDS = 0.6  # well under SQLite's 5 s busy timeout
+HOLD_SECONDS = 0.6
 
 
 class LockGate:

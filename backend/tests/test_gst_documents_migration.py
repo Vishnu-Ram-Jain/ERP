@@ -1,14 +1,13 @@
-"""The GST Phase 1B migrations (owner approval 2026-12-26) on throw-away SQLite files: additive, reversible while unused,
+"""The GST Phase 1B migrations (owner approval 2026-12-26) on throw-away databases: additive, reversible while unused,
 refused before anything changes once any GST record exists, with the same triggers as the models. The PostgreSQL twin
 is test_gst_migration_postgres.py."""
 import importlib
-import sqlite3
 
 import pytest
 
-from tests.migration_db import alembic, alembic_run, database_at, insert, migration
-from tests.test_gst_migration import copy_of, fill, run
-from tools import release_check
+from tests.migration_db import (alembic, alembic_run, compare, connect, copy_of, database_at, insert, IntegrityError,
+                                migration, problems)
+from tests.test_gst_migration import fill, run
 
 START = "c7f2a9e4d1b8"
 DOCUMENTS = "d6e3b9f2a5c1"
@@ -104,51 +103,40 @@ def returns_with_notes(add, dealer: int, *notes, **columns) -> None:
 
 
 @pytest.fixture
-def shop(tmp_path):
-    db = database_at(START, tmp_path / "shop.db")
-    con = sqlite3.connect(db)
+def shop():
+    db = database_at(START)
+    con = connect(db)
     fill(lambda table, **values: insert(con, table, **values))
     con.commit()
     con.close()
     return db
 
 
-def objects(db) -> list[tuple]:
-    """Every table, index and trigger with its definition; SQLite may move a table's columns in the text, never here."""
-    return sorted(run(db, "SELECT type, name, tbl_name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'"))
-
-
-def shape(db) -> dict:
-    """Every table's columns (with type, NOT NULL and default), foreign keys and indexes, whatever SQLite's own text of
-    a table that was altered back looks like."""
-    out = {}
-    for (t,) in run(db, "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"):
-        out[t] = (sorted(c[1:] for c in run(db, f"PRAGMA table_info({t})")),
-                  sorted(k[2:] for k in run(db, f"PRAGMA foreign_key_list({t})")),
-                  sorted(("" if i[1].startswith("sqlite_autoindex") else i[1], i[2], i[4], tuple(c[2] for c in run(db, f"PRAGMA index_info('{i[1]}')")))
-                         for i in run(db, f"PRAGMA index_list({t})")))
-    return out
-
-
 def same_as_before(before, db) -> bool:
-    """Every record is as it was, and the structure is the same."""
-    problems = [p for p in release_check.compare(before, db)[0] if p != "the structure changed without a migration"]
+    """Every record is as it was, and the structure is the same: columns, rules, indexes, triggers and their functions."""
+    problems = compare(before, db)[0]
     assert problems == [], problems
-    assert [o[:3] for o in objects(db)] == [o[:3] for o in objects(before)]
-    assert shape(db) == shape(before)
     return True
 
 
+def _sound(db) -> bool:
+    con = connect(db)
+    try:
+        return problems(con) == []
+    finally:
+        con.close()
+
+
 def test_up_down_and_up_again(shop):
-    before = copy_of(shop, "before.db")
+    before = copy_of(shop)
     alembic(shop, "upgrade", "head")
     alembic(shop, "check")                                                  # the same as the models
-    problems, notes = release_check.compare(before, shop)
-    assert problems == [], problems                                         # every existing table and column: identical
+    found, _ = compare(before, shop)
+    assert found == [], found                                         # every existing table and column: identical
     alembic(shop, "downgrade", START)
     assert same_as_before(before, shop)
     alembic(shop, "upgrade", "head")
-    assert run(shop, "PRAGMA integrity_check") == [("ok",)] and run(shop, "PRAGMA foreign_key_check") == []
+    assert _sound(shop)
 
 
 @pytest.mark.parametrize(("revision", "table", "sql", "text"), REFUSED_DOWNGRADES)
@@ -163,7 +151,7 @@ def test_a_phase_2_record_refuses_its_downgrade(shop, revision, before, table, s
     alembic(shop, "upgrade", revision)
     _add(shop, lambda add: parents(add, revision))
     run(shop, sql)
-    assert run(shop, "PRAGMA foreign_key_check") == []                      # a record the shop could have
+    assert _sound(shop)                      # a record the shop could have
     _refused(shop, before, text)
 
 
@@ -172,7 +160,7 @@ def test_phase_2_steps_back_alone_and_keeps_every_phase_1b_record(shop):
     for _, _, sql, _ in REFUSED_DOWNGRADES:
         run(shop, sql)
     _notes(shop, ("AB/1", "2027-03-31"), ("ab/1", "2027-04-01"))                   # one number in two years: both may stay
-    before = copy_of(shop, "before.db")
+    before = copy_of(shop)
     alembic(shop, "upgrade", "head")
     assert run(shop, "SELECT note_no, kind, dealer_id, fy, purchase_id FROM purchase_return_credit_notes ORDER BY id") == [
         ("AB/1", "CN", 7, "2627", None), ("ab/1", "CN", 7, "2728", None)]
@@ -182,8 +170,7 @@ def test_phase_2_steps_back_alone_and_keeps_every_phase_1b_record(shop):
 
 
 def late_fee_settings_up_down_and_up(run, step, refused, same) -> None:
-    """The saved settings keep their value, date and id through every step; the four new names are accepted only above it. Both
-    databases; ``same()``: True when nothing differs from the first call."""
+    """The saved settings keep their value, date and id through every step; the four new names are accepted only above it. ``same()``: True when nothing differs from the first call."""
     for key, value in (("late_fee_cap", "10000"), ("late_fee_day", "50"), ("cash_limit", "10000")):
         run(setting(key, value))
     same()
@@ -210,40 +197,42 @@ def test_the_late_fee_settings_up_down_and_up(shop):
 
     def same() -> bool:
         if not kept:
-            return bool(kept.append(copy_of(shop, "before.db")))
+            return bool(kept.append(copy_of(shop)))
         return same_as_before(kept[0], shop)
-    late_fee_settings_up_down_and_up(lambda sql: run(shop, sql), lambda *a: alembic(shop, *a), sqlite3.IntegrityError, same)
-    assert run(shop, "PRAGMA integrity_check") == [("ok",)]
+    late_fee_settings_up_down_and_up(lambda sql: run(shop, sql), lambda *a: alembic(shop, *a), IntegrityError, same)
 
 
 def _add(shop, work) -> None:
-    con = sqlite3.connect(shop)
+    con = connect(shop)
     work(lambda table, **values: insert(con, table, **values))
     con.commit()
     con.close()
 
 
 def _notes(shop, *notes) -> None:
-    _add(shop, lambda add: returns_with_notes(add, 7, *notes))
+    def records(add) -> None:
+        add("dealers", id=7, name="E", short_code="E1", unique_id="E1")
+        returns_with_notes(add, 7, *notes)
+    _add(shop, records)
 
 
 def test_one_note_on_two_returns_stops_the_upgrade(shop):
     alembic(shop, "upgrade", CREDIT)
     _notes(shop, ("AB/1", "2027-04-01"), ("ab/1", "2027-05-01"))
-    before = copy_of(shop, "before.db")
+    before = copy_of(shop)
     r = alembic_run(shop, "upgrade", DEALER_CREDIT)
     assert r.returncode != 0 and "credit note ab/1 on PR2627ABC0001 and PR2627ABC0002" in r.stderr, r.stderr[-1500:]
-    assert release_check.compare(before, shop)[0] == [] and objects(before) == objects(shop)
+    assert same_as_before(before, shop)
     run(shop, "UPDATE purchase_return_credit_notes SET status = 'cancelled', cancel_reason = 'Entered twice', cancelled_by = 1, "
               "cancelled_at = '2027-05-02' WHERE note_no = 'ab/1'")
     alembic(shop, "upgrade", DEALER_CREDIT)
 
 
 def _refused(shop, target, text):
-    before = copy_of(shop, "before.db")
+    before = copy_of(shop)
     r = alembic_run(shop, "downgrade", target)
     assert r.returncode != 0 and "nothing was changed" in r.stderr and text in r.stderr, r.stderr[-1500:]
-    assert release_check.compare(before, shop)[0] == [] and objects(before) == objects(shop)
+    assert same_as_before(before, shop)
 
 
 @pytest.mark.parametrize(("revision", "module", "names"), [
@@ -262,10 +251,9 @@ def test_the_migrations_own_triggers_are_the_models(revision, module, names):
     m = migration(revision)
     refused, lookups, no_delete = (getattr(models, n, ()) if n else () for n in names)
     assert (m.REFUSED_UPDATES, m.LOOKUPS, tuple(m.NO_DELETE)) == (refused, lookups, tuple(no_delete))
-    for dialect in ("sqlite", "postgresql"):
-        for table in m.TABLES:
-            assert m.statements(dialect, table, m.REFUSED_UPDATES, m.LOOKUPS, m.NO_DELETE) == triggers.statements(
-                dialect, table, refused, lookups, no_delete)
+    for table in m.TABLES:
+        assert m.statements("postgresql", table, m.REFUSED_UPDATES, m.LOOKUPS, m.NO_DELETE) == triggers.statements(
+            table, refused, lookups, no_delete)
 
 
 def test_the_triggers_of_the_transfers_and_the_cash_book_are_the_models():
@@ -278,10 +266,9 @@ def test_the_triggers_of_the_transfers_and_the_cash_book_are_the_models():
     refused = (*transfers.REFUSED_UPDATES, *cash.REFUSED_UPDATES, *TAGGED_REFUSED)
     no_delete = (*transfers.NO_DELETE, *cash.NO_DELETE)
     assert set(m.REFUSED_UPDATES) == set(refused) and set(m.NO_DELETE) == set(no_delete)
-    for dialect in ("sqlite", "postgresql"):
-        for table in m.TABLES:
-            assert m.statements(dialect, table, m.REFUSED_UPDATES, (), m.NO_DELETE) == triggers.statements(
-                dialect, table, refused, (), no_delete)
+    for table in m.TABLES:
+        assert m.statements("postgresql", table, m.REFUSED_UPDATES, (), m.NO_DELETE) == triggers.statements(
+            table, refused, (), no_delete)
 
 
 ROWS = {
@@ -300,25 +287,25 @@ ROWS = {
 
 def test_the_rebuilt_tables_keep_every_row_check_index_and_total(shop):
     alembic(shop, "upgrade", DOCUMENTS)
-    con = sqlite3.connect(shop)
+    con = connect(shop)
     for table, rows in ROWS.items():
         for row in rows:
             insert(con, table, **row)
     con.commit()
     con.close()
-    names = "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name IN ('dealer_transaction_allocations', 'scheme_gift_issues')"
+    names = "SELECT indexname FROM pg_indexes WHERE tablename IN ('dealer_transaction_allocations', 'scheme_gift_issues')"
     totals = ("SELECT count(*), sum(value_by_money), sum(value_by_metal), sum(metal_by_metal), sum(metal_by_money) "
               "FROM dealer_transaction_allocations")
-    before, indexes, sums = copy_of(shop, "before.db"), set(run(shop, names)), run(shop, totals)
+    before, indexes, sums = copy_of(shop), set(run(shop, names)), run(shop, totals)
     alembic(shop, "upgrade", DEALERS)
-    assert release_check.compare(before, shop)[0] == [] and run(shop, totals) == sums
+    assert compare(before, shop)[0] == [] and run(shop, totals) == sums
     assert indexes < set(run(shop, names))
     assert run(shop, "SELECT DISTINCT value_by_gst, gst_txn_id FROM dealer_transaction_allocations") == [(0, None)]
     for sql in ("UPDATE dealer_transaction_allocations SET value_by_money = -1 WHERE id = 1",          # the old rules stay
                 "UPDATE dealer_transaction_allocations SET sale_id = 1 WHERE id = 1",
                 "UPDATE dealer_transaction_allocations SET target = 'metal_gst' WHERE id = 1",         # and the new one
                 "UPDATE scheme_gift_issues SET sale_id = 1 WHERE id = 1", "UPDATE scheme_gift_issues SET quantity = 0 WHERE id = 1"):
-        with pytest.raises(sqlite3.IntegrityError):
+        with pytest.raises(IntegrityError):
             run(shop, sql)
     alembic(shop, "downgrade", DOCUMENTS)
     assert same_as_before(before, shop) and set(run(shop, names)) == indexes
@@ -330,8 +317,8 @@ def test_a_filed_month_cannot_be_reopened_and_a_number_never_goes_back(shop):
         "INSERT INTO gst_document_series (doc_type, fy, last_no) VALUES ('CN', '2627', 4)")
     for sql in ("UPDATE gst_periods SET status = 'open'", "DELETE FROM gst_periods",
                 "UPDATE gst_document_series SET last_no = 3", "DELETE FROM gst_document_series"):
-        with pytest.raises(sqlite3.IntegrityError):
+        with pytest.raises(IntegrityError):
             run(shop, sql)
     run(shop, "UPDATE gst_periods SET status = 'gstr3b_filed'", "UPDATE gst_document_series SET last_no = 5")
-    with pytest.raises(sqlite3.IntegrityError):
+    with pytest.raises(IntegrityError):
         run(shop, "UPDATE gst_periods SET note = 'later'")

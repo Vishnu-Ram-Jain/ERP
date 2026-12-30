@@ -4,18 +4,7 @@ name: Server package
 
 on:
   workflow_dispatch:
-  pull_request:
-    paths:
-      - deploy/**
-      - .github/workflows/server.yml
-      - backend/requirements.txt
-      - frontend/package-lock.json
-      - backend/app/auth/**
-      - backend/app/core/**
-
-concurrency:
-  group: server-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  workflow_call:                         # by ci.yml, whose gate waits for it
 
 permissions:
   contents: read
@@ -42,7 +31,17 @@ jobs:
           docker build --progress plain -f deploy/app/Dockerfile --build-arg VERSION=1 -t erp-test:1 .
           docker build --progress plain -f deploy/backup/Dockerfile -t erp-test-database:1 deploy/backup
       - name: Rehearse
+        env:
+          CI_COMMIT: ${{ github.sha }}
+          REPORT: ${{ runner.temp }}/result-server-1.json
         run: bash deploy/load/rehearsal.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: result-server-1
+          path: ${{ runner.temp }}/result-server-1.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14
       - name: What the programs said
         if: failure()
         run: |

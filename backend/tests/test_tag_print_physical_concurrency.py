@@ -6,9 +6,7 @@
   serialised with printing in both directions (lock order: guard, then purchases, then items).
 * The guard is the FIRST statement of each print / readiness transaction.
 
-On SQLite (the local runs) the guard is the database write lock; on PostgreSQL a row lock. The
-PostgreSQL-only test is skipped locally and must be reported NOT_RUN until a PostgreSQL CI job
-passes. Geometry and P6 acceptances are test fixtures (see ``tests._tag_physical``).
+The guard is a row lock. Geometry and P6 acceptances are test fixtures (see ``tests._tag_physical``).
 """
 import pytest
 from sqlalchemy import event, text
@@ -20,7 +18,7 @@ from tests._tag_physical import MEASURED, TILE, accept_p6_for_tests, confirm_p0,
 from tests.test_purchase_transaction_type import _h
 from tests.test_tag_print_config import _fields, _save
 from tests.test_tag_print_requests import (
-    IS_POSTGRES, URL, Gate, _configure, _counts, _key, _ok, _post, _post_test, _weight,
+    URL, Gate, _configure, _counts, _key, _ok, _post, _post_test, _weight,
 )
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("p6_required")]
@@ -249,7 +247,6 @@ async def test_the_guard_is_the_first_statement_of_every_gated_transaction(clien
 
 # --- PostgreSQL only -----------------------------------------------------------------------------------
 
-@pytest.mark.skipif(not IS_POSTGRES, reason="NOT_RUN locally: PostgreSQL row-lock behaviour (set TEST_POSTGRES_URL)")
 async def test_postgresql_guard_row_lock_blocks_a_second_writer():
     async with AsyncSessionLocal() as s1, AsyncSessionLocal() as s2:
         await physical.acquire_guard(s1, bump=False)

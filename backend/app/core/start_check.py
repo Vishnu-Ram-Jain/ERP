@@ -1,12 +1,14 @@
-"""A server on the internet (ENVIRONMENT=production) starts only with its own secrets (docs/LOGIN_SAFETY.md)."""
+"""Checks before the ERP starts: the main version of PostgreSQL everywhere, and on the internet (ENVIRONMENT=production) its own secrets
+(docs/LOGIN_SAFETY.md)."""
 from urllib.parse import urlsplit
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import second_step
 from app.core.config import Settings, settings
 from app.core.exceptions import AppError
+from app.core.postgres import MAIN
 from app.core.security import verify_password
 from app.rbac.models import Role, User
 
@@ -39,7 +41,14 @@ def settings_problems() -> list[str]:
     return out
 
 
+async def database_version(session: AsyncSession) -> None:
+    """Every computer has the same main version, so that a backup made on one can be restored on another."""
+    if (found := int((await session.execute(text("SHOW server_version_num"))).scalar_one()) // 10_000) != MAIN:
+        raise UnsafeStart(f"The ERP does not start: it needs PostgreSQL {MAIN}, and PostgreSQL {found} is running.")
+
+
 async def check(session: AsyncSession) -> None:
+    await database_version(session)
     if not settings.is_production:
         return
     problems = settings_problems()

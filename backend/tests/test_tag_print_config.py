@@ -8,8 +8,6 @@ import asyncio
 import copy
 import json
 import math
-import tempfile
-from pathlib import Path
 
 import pytest
 from sqlalchemy import func, select, text
@@ -17,12 +15,13 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.audit.models import AuditLog
 from app.core.config import settings
-from app.core.database import AsyncSessionLocal, Base, engine
+from app.core.database import AsyncSessionLocal
 from app.modules.print_settings.models import PrintSetting
 from app.modules.tag_print import catalog, geometry, router as tp_router, service, slots
 from app.modules.tag_print.models import APPEND_ONLY_MESSAGE, TagPrintConfigVersion
 from app.rbac.models import User
 from app.rbac.permissions import PERMISSION_CATALOG
+from tests import migration_db
 from tests.test_purchase_transaction_type import _h
 from tests.test_tagging_hardening import _employee
 from tests._tag_physical import MEASURED, m
@@ -99,24 +98,23 @@ async def test_the_approved_default_template():
 async def test_version_0_is_the_defaults_and_the_table_is_append_only_on_a_model_built_schema():
     """A schema built from the models (as the tests and a fresh install do) has the same
     append-only triggers as a migrated one; an empty table reads as version 0 = defaults."""
-    with tempfile.TemporaryDirectory() as tmp:
-        engine = create_async_engine(f"sqlite+aiosqlite:///{Path(tmp) / 'fresh.db'}")
-        try:
-            async with engine.begin() as conn:
-                await conn.run_sync(Base.metadata.create_all)
-                triggers = {r[0] for r in await conn.execute(text("SELECT name FROM sqlite_master WHERE type='trigger'"))}
-            assert {"tag_print_config_versions_no_update", "tag_print_config_versions_no_delete"} <= triggers
-            async with async_sessionmaker(engine, expire_on_commit=False)() as s:
-                out = await tp_router._out(s)
-            assert (out.version, out.saved_at, out.saved_by_user_id, out.config_sha256) == (0, None, None, None)
-            assert out.config == catalog.default_config()
-            assert out.defaults == {"template": catalog.default_template(), "slots": slots.DEFAULT_SLOTS}
-            assert [c.key for c in out.catalog] == DEFAULT_ON + DEFAULT_OFF
-            assert [w.code for w in out.warnings] == ["shop_code_blank", "label_size_not_set"]
-            assert out.limits == geometry.limits_out() and out.limits["schema"] == 2
-            assert out.upgraded_from_schema is None and out.legacy_physical_v1 is None
-        finally:
-            await engine.dispose()
+    fresh = migration_db.models_database()
+    engine = create_async_engine(migration_db.url_of(fresh, "postgresql+asyncpg"))
+    try:
+        async with engine.begin() as conn:
+            triggers = {r[0] for r in await conn.execute(text("SELECT tgname FROM pg_trigger WHERE NOT tgisinternal"))}
+        assert {"tag_print_config_versions_no_change", "tag_print_config_versions_no_truncate"} <= triggers
+        async with async_sessionmaker(engine, expire_on_commit=False)() as s:
+            out = await tp_router._out(s)
+        assert (out.version, out.saved_at, out.saved_by_user_id, out.config_sha256) == (0, None, None, None)
+        assert out.config == catalog.default_config()
+        assert out.defaults == {"template": catalog.default_template(), "slots": slots.DEFAULT_SLOTS}
+        assert [c.key for c in out.catalog] == DEFAULT_ON + DEFAULT_OFF
+        assert [w.code for w in out.warnings] == ["shop_code_blank", "label_size_not_set"]
+        assert out.limits == geometry.limits_out() and out.limits["schema"] == 2
+        assert out.upgraded_from_schema is None and out.legacy_physical_v1 is None
+    finally:
+        await engine.dispose()
 
 
 async def test_get_returns_the_saved_configuration_catalogue_and_defaults(client, admin_token):
@@ -198,7 +196,6 @@ async def test_saved_versions_cannot_be_changed_or_deleted(client, admin_token):
     assert "append-only" in APPEND_ONLY_MESSAGE
 
 
-@pytest.mark.skipif(engine.dialect.name != "postgresql", reason="TRUNCATE exists only on PostgreSQL: set TEST_POSTGRES_URL")
 async def test_postgresql_refuses_truncate(client, admin_token):
     await _save(client, _h(admin_token))
     rows = await _rows()

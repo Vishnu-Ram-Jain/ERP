@@ -1,6 +1,6 @@
 """Divide the backend test files into groups of about equal running time.
 
-    python -m ci.groups sqlite 4 1        # the pytest arguments of group 1 of 4, one per line
+    python -m ci.groups backend 8 1       # the pytest arguments of group 1 of 8, one per line
 
 The files are found on disk, so a new test file is always given to a group. ``timings.json`` only
 balances the groups: a file without a recorded time counts as an average one. ``ci.gate`` checks
@@ -14,7 +14,7 @@ from pathlib import Path
 
 BACKEND = Path(__file__).resolve().parent.parent
 HERE = Path(__file__).resolve().parent
-SUITES = ("sqlite", "postgres")
+SUITES = ("backend",)
 
 
 def read_list(path: Path) -> list[str]:
@@ -30,19 +30,9 @@ def backend_files(backend: Path = BACKEND) -> list[str]:
 
 def targets(suite: str, backend: Path = BACKEND) -> dict[str, list[str]]:
     """``{test file: pytest arguments}`` of a suite."""
-    if suite == "sqlite":
-        return {f: [f] for f in backend_files(backend)}
-    if suite != "postgres":
+    if suite not in SUITES:
         raise ValueError(f"unknown suite {suite!r}")
-    out: dict[str, list[str]] = {}
-    for entry in read_list(backend / "ci" / "postgres_tests.txt"):
-        out.setdefault(entry.split("::", 1)[0], []).append(entry)
-    for file, entries in out.items():
-        if len(set(entries)) != len(entries) or (file in entries and len(entries) > 1):
-            raise ValueError(f"postgres_tests.txt lists tests of {file} more than once")
-        if not (backend / file).is_file():
-            raise ValueError(f"postgres_tests.txt lists {file}, which does not exist")
-    return out
+    return {f: [f] for f in backend_files(backend)}
 
 
 def assign(files: list[str], seconds: dict[str, float], groups: int) -> list[list[str]]:

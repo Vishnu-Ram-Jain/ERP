@@ -77,7 +77,7 @@ class CustomerWhatsAppNumber(PKMixin, Base):
         CheckConstraint("(ended_at IS NULL) = (ended_by IS NULL) AND (ended_at IS NULL) = (end_reason = '')",
                         name="end_together"),
         Index("uq_customer_whatsapp_numbers_current", "customer_id", unique=True,
-              sqlite_where=text("is_current = 1"), postgresql_where=text("is_current")),
+              postgresql_where=text("is_current")),
     )
 
     customer_id: Mapped[int] = mapped_column(ForeignKey("customers.id"), nullable=False, index=True)
@@ -146,7 +146,7 @@ class WhatsAppMessage(PKMixin, Base):
         CheckConstraint("auto_attempts >= 0", name="auto_attempts_non_negative"),
         CheckConstraint("status <> 'failed' OR failure_stage <> ''", name="failure_has_stage"),
         Index("uq_whatsapp_messages_in_flight", "sale_id", unique=True,
-              sqlite_where=text(_in("status", IN_FLIGHT)), postgresql_where=text(_in("status", IN_FLIGHT))),
+              postgresql_where=text(_in("status", IN_FLIGHT))),
         Index("ix_whatsapp_messages_due", "status", "next_attempt_at"),
     )
 
@@ -256,35 +256,24 @@ NO_DELETE = ("customer_whatsapp_numbers", "whatsapp_documents", "whatsapp_media_
              "whatsapp_status_events")
 
 
-def statements(dialect: str, table: str) -> list[str]:
+def statements(table: str) -> list[str]:
     """The triggers of one table."""
     out = []
-    if dialect == "sqlite":
-        for t, name, when, message in REFUSED_UPDATES:
-            if t == table:
-                cond = f"WHEN {when.format(ne='IS NOT')} " if when else ""
-                out.append(f"CREATE TRIGGER {t}_{name} BEFORE UPDATE ON {t} {cond}"
-                           f"BEGIN SELECT RAISE(ABORT, '{message}'); END")
-        if table in NO_DELETE:
-            out.append(f"CREATE TRIGGER {table}_no_delete BEFORE DELETE ON {table} "
-                       f"BEGIN SELECT RAISE(ABORT, '{table} rows cannot be deleted'); END")
-    elif dialect == "postgresql":
-        if table in NO_DELETE:            # each table brings it: create_all may make them in any order
-            out.append("CREATE OR REPLACE FUNCTION whatsapp_refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN "
-                       "RAISE EXCEPTION USING MESSAGE = TG_ARGV[0], ERRCODE = 'integrity_constraint_violation'; END $$")
-        for t, name, when, message in REFUSED_UPDATES:
-            if t == table:
-                cond = f"WHEN ({when.format(ne='IS DISTINCT FROM')}) " if when else ""
-                out.append(f"CREATE TRIGGER {t}_{name} BEFORE UPDATE ON {t} FOR EACH ROW {cond}"
-                           f"EXECUTE FUNCTION whatsapp_refuse('{message}')")
-        if table in NO_DELETE:
-            for what, each in (("DELETE", "ROW"), ("TRUNCATE", "STATEMENT")):
-                out.append(f"CREATE TRIGGER {table}_no_{what.lower()} BEFORE {what} ON {table} FOR EACH {each} "
-                           f"EXECUTE FUNCTION whatsapp_refuse('{table} rows cannot be deleted')")
+    if table in NO_DELETE:            # each table brings it: create_all may make them in any order
+        out.append("CREATE OR REPLACE FUNCTION whatsapp_refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN "
+                   "RAISE EXCEPTION USING MESSAGE = TG_ARGV[0], ERRCODE = 'integrity_constraint_violation'; END $$")
+    for t, name, when, message in REFUSED_UPDATES:
+        if t == table:
+            cond = f"WHEN ({when.format(ne='IS DISTINCT FROM')}) " if when else ""
+            out.append(f"CREATE TRIGGER {t}_{name} BEFORE UPDATE ON {t} FOR EACH ROW {cond}"
+                       f"EXECUTE FUNCTION whatsapp_refuse('{message}')")
+    if table in NO_DELETE:
+        for what, each in (("DELETE", "ROW"), ("TRUNCATE", "STATEMENT")):
+            out.append(f"CREATE TRIGGER {table}_no_{what.lower()} BEFORE {what} ON {table} FOR EACH {each} "
+                       f"EXECUTE FUNCTION whatsapp_refuse('{table} rows cannot be deleted')")
     return out
 
 
 for _model in (CustomerWhatsAppNumber, WhatsAppDocument, WhatsAppMediaUpload, WhatsAppMessage, WhatsAppStatusEvent):
-    for _dialect in ("sqlite", "postgresql"):
-        for _stmt in statements(_dialect, _model.__tablename__):
-            event.listen(_model.__table__, "after_create", DDL(_stmt).execute_if(dialect=_dialect))
+    for _stmt in statements(_model.__tablename__):
+        event.listen(_model.__table__, "after_create", DDL(_stmt))

@@ -16,6 +16,7 @@ from app.core.database import AsyncSessionLocal
 from app.modules.metal_rates import service as rate_service
 from app.modules.metal_rates.models import DailyRate
 from tests.test_purchase_lifecycle import _employee_token, _h, _posted
+from tests import _clock
 
 pytestmark = pytest.mark.asyncio
 
@@ -302,9 +303,9 @@ async def test_today_is_the_configured_business_date(client, admin_token):
     from app.core.config import settings
 
     assert settings.timezone == "Asia/Kolkata"
-    now = dt.datetime.now(business_tz())
+    now = _clock.now(business_tz())
     assert now.utcoffset() == dt.timedelta(hours=5, minutes=30)
-    utc = dt.datetime.now(dt.timezone.utc)
+    utc = _clock.now()
     assert business_today() == (utc + dt.timedelta(hours=5, minutes=30)).date()
     live = (await client.get("/api/metal-rates/live", headers=_h(admin_token))).json()
     assert {r["rate_date"] for r in live} == {business_today().isoformat()}
@@ -341,9 +342,8 @@ async def test_rate_save_does_not_modify_the_purity_master(client, admin_token):
         event.remove(engine.sync_engine, "before_cursor_execute", capture)
 
     assert await purities() == before
-    marker = "$1::INTEGER" if engine.dialect.name == "postgresql" else "?"       # how each database writes the id
     assert statements and all(
-        s == f"UPDATE purities SET updated_at=purities.updated_at WHERE purities.id = {marker}" for s in statements
+        s == "UPDATE purities SET updated_at=purities.updated_at WHERE purities.id = $1::INTEGER" for s in statements
     ), statements
 
 

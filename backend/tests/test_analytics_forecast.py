@@ -501,8 +501,8 @@ async def test_series_reconcile_with_reports(client, admin_token):
     a = today - dt.timedelta(days=30)
     params = {"date_from": a.isoformat(), "date_to": today.isoformat()}
     rep = (await client.get("/api/reports/sales", headers=h, params=params)).json()
-    from app.core.database import AsyncSessionLocal
-    async with AsyncSessionLocal() as session:
+    from tests.test_analytics_sources import _here
+    async with _here() as session:
         daily = await sources.daily_sales(session, a, today)
         cats = await series.category_sold(session, a, today)
         stock = await series.category_stock(session, today, today)

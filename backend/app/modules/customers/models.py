@@ -22,7 +22,7 @@ class Customer(PKMixin, TimestampMixin, AuditMixin, SoftDeleteMixin, Base):
         # deleted (active and inactive alike), compared in the normalised form.
         Index(
             "ux_customers_mobile_normalized_active", "mobile_normalized", unique=True,
-            sqlite_where=text("is_deleted = 0"), postgresql_where=text("is_deleted = false"),
+            postgresql_where=text("is_deleted = false"),
         ),
     )
 

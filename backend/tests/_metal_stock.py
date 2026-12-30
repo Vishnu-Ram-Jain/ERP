@@ -8,16 +8,19 @@ from decimal import Decimal
 
 from sqlalchemy import select
 
+from tests import _clock
+
 SEED_G = Decimal("100000.000")
 
 
 async def ensure() -> None:
+    from app.common.dates import business_today
     from app.core.database import AsyncSessionLocal
     from app.modules.metal_stock.models import ADJUSTMENT, ShopMetalMovement, ShopMetalStock
     async with AsyncSessionLocal() as s:
-        now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0) - dt.timedelta(seconds=1)
+        now = _clock.now().replace(microsecond=0) - dt.timedelta(seconds=1)
         row = (await s.execute(select(ShopMetalStock))).scalar_one()                  # made by the setup with its branch
         row.activated_at, row.balance = now, SEED_G
-        s.add(ShopMetalMovement(movement_date=dt.date.today(), source_type=ADJUSTMENT, reference="Test seed",
+        s.add(ShopMetalMovement(movement_date=business_today(), source_type=ADJUSTMENT, reference="Test seed",
                                 pure_wt=SEED_G, balance_after=SEED_G, reason="Test database metal stock"))
         await s.commit()

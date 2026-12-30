@@ -58,7 +58,7 @@ async def working_in(session: AsyncSession, branch_ids: Iterable[int]) -> tuple:
 
 async def options(session: AsyncSession, branch_ids: Iterable[int]) -> list[Employee]:
     """The employees a new record of these branches may name."""
-    return list((await session.execute(select(Employee).where(*await working_in(session, branch_ids)).order_by(Employee.name)))
+    return list((await session.execute(select(Employee).where(*await working_in(session, branch_ids)).order_by(Employee.name, Employee.id)))
                 .unique().scalars())
 
 

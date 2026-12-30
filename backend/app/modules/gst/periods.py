@@ -6,7 +6,7 @@ customer -> shop metal stock -> month -> number series.
 import datetime as dt
 
 from sqlalchemy import select
-from sqlalchemy.dialects import postgresql, sqlite
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.dates import business_today
@@ -31,8 +31,7 @@ def last_day_for_notes(original: dt.date) -> dt.date:
 
 async def insert_missing(session: AsyncSession, model, **values) -> None:
     """Insert a row unless one with the same unique key exists, also when two saves do it at the same time."""
-    dialect = postgresql if session.get_bind().dialect.name == "postgresql" else sqlite
-    await session.execute(dialect.insert(model).values(**values).on_conflict_do_nothing())
+    await session.execute(insert(model).values(**values).on_conflict_do_nothing())
 
 
 async def lock(session: AsyncSession, period: str) -> GstPeriod:

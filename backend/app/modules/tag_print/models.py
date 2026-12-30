@@ -10,12 +10,10 @@ Integrity rules, enforced by the database:
 * ``version`` is unique and at least 1, and ``base_version`` must be ``version - 1``: two saves
   from the same base cannot both succeed (the second gets a unique violation), and every version
   names its predecessor.
-* Rows can never be changed or deleted: triggers abort any UPDATE or DELETE (SQLite) and any
-  UPDATE, DELETE or TRUNCATE (PostgreSQL). The same triggers are created by migration
+* Rows can never be changed or deleted: triggers abort any UPDATE, DELETE or TRUNCATE. The same triggers are created by migration
   e7c3a9f1b5d2 and, for schemas built from the models (the tests), by the DDL listeners below.
   They protect against the application and ordinary SQL, not against a database owner who
-  deliberately disables triggers or drops the table. PostgreSQL: verified statically (rendered
-  SQL); not yet run against a live PostgreSQL server.
+  deliberately disables triggers or drops the table.
 
 Tag Printing P4 adds the print audit trail, append-only in the same way (migration a4d8c2e6f9b3):
 
@@ -61,15 +59,9 @@ class TagPrintConfigVersion(PKMixin, Base):
     saved_at: Mapped[dt.datetime] = mapped_column(UTCDateTime(), server_default=func.now(), nullable=False)
 
 
-def append_only_triggers(table: str, message: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """(SQLite, PostgreSQL) statements that make ``table`` append-only."""
-    sqlite = (
-        f"CREATE TRIGGER {table}_no_update BEFORE UPDATE ON {table} "
-        f"BEGIN SELECT RAISE(ABORT, '{message}'); END",
-        f"CREATE TRIGGER {table}_no_delete BEFORE DELETE ON {table} "
-        f"BEGIN SELECT RAISE(ABORT, '{message}'); END",
-    )
-    postgresql = (
+def append_only_triggers(table: str, message: str) -> tuple[str, ...]:
+    """The statements that make ``table`` append-only."""
+    return (
         f"CREATE OR REPLACE FUNCTION {table}_append_only() RETURNS trigger LANGUAGE plpgsql AS $$ "
         f"BEGIN RAISE EXCEPTION '{message}' USING ERRCODE = 'integrity_constraint_violation'; END $$",
         f"CREATE TRIGGER {table}_no_change BEFORE UPDATE OR DELETE ON {table} "
@@ -77,18 +69,14 @@ def append_only_triggers(table: str, message: str) -> tuple[tuple[str, ...], tup
         f"CREATE TRIGGER {table}_no_truncate BEFORE TRUNCATE ON {table} "
         f"FOR EACH STATEMENT EXECUTE FUNCTION {table}_append_only()",
     )
-    return sqlite, postgresql
 
 
-def _attach(table, sqlite: tuple[str, ...], postgresql: tuple[str, ...]) -> None:
-    for stmt in sqlite:
-        event.listen(table, "after_create", DDL(stmt).execute_if(dialect="sqlite"))
-    for stmt in postgresql:
-        event.listen(table, "after_create", DDL(stmt).execute_if(dialect="postgresql"))
+def _attach(table, message: str) -> None:
+    for stmt in append_only_triggers(table.name, message):
+        event.listen(table, "after_create", DDL(stmt))
 
 
-SQLITE_TRIGGERS, POSTGRESQL_TRIGGERS = append_only_triggers(TABLE, APPEND_ONLY_MESSAGE)
-_attach(TagPrintConfigVersion.__table__, SQLITE_TRIGGERS, POSTGRESQL_TRIGGERS)
+_attach(TagPrintConfigVersion.__table__, APPEND_ONLY_MESSAGE)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -141,7 +129,7 @@ class TagPrintLog(PKMixin, Base):
         UniqueConstraint("request_id", "product_id", name="uq_tag_print_log_request_product"),
         # At most one first print per inventory item, whatever the concurrency (owner decision Q4).
         Index("uq_tag_print_log_first_print", "product_id", unique=True,
-              sqlite_where=text(f"action = '{ACTION_PRINT}'"), postgresql_where=text(f"action = '{ACTION_PRINT}'")),
+              postgresql_where=text(f"action = '{ACTION_PRINT}'")),
     )
 
     request_id: Mapped[int] = mapped_column(ForeignKey("tag_print_requests.id"), nullable=False, index=True)
@@ -152,7 +140,5 @@ class TagPrintLog(PKMixin, Base):
     printed_values: Mapped[dict] = mapped_column(JSON, nullable=False)
 
 
-REQUESTS_SQLITE_TRIGGERS, REQUESTS_POSTGRESQL_TRIGGERS = append_only_triggers(REQUESTS_TABLE, REQUESTS_MESSAGE)
-LOG_SQLITE_TRIGGERS, LOG_POSTGRESQL_TRIGGERS = append_only_triggers(LOG_TABLE, LOG_MESSAGE)
-_attach(TagPrintRequest.__table__, REQUESTS_SQLITE_TRIGGERS, REQUESTS_POSTGRESQL_TRIGGERS)
-_attach(TagPrintLog.__table__, LOG_SQLITE_TRIGGERS, LOG_POSTGRESQL_TRIGGERS)
+_attach(TagPrintRequest.__table__, REQUESTS_MESSAGE)
+_attach(TagPrintLog.__table__, LOG_MESSAGE)

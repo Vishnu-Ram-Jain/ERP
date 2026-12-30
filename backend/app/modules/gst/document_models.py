@@ -81,7 +81,7 @@ class GstOption(PKMixin, TimestampMixin, AuditMixin, Base):
         CheckConstraint("valid_to IS NULL OR valid_to >= valid_from", name="dates_in_order"),
         UniqueConstraint("option_key", "valid_from"),
         Index("ux_gst_options_current", "option_key", unique=True,
-              sqlite_where=text("valid_to IS NULL"), postgresql_where=text("valid_to IS NULL")),
+              postgresql_where=text("valid_to IS NULL")),
     )
 
     option_key: Mapped[str] = mapped_column(String(30), nullable=False)
@@ -159,7 +159,7 @@ class GstDocument(PKMixin, OfBranchMixin, Base):
         UniqueConstraint("purchase_id", "source_version", "doc_type", name="uq_gst_documents_purchase_version"),
         UniqueConstraint("supplier_bill_id", "source_version", "doc_type", name="uq_gst_documents_bill_version"),
         Index("ux_gst_documents_issued", "doc_no", unique=True,
-              sqlite_where=text("status = 'issued'"), postgresql_where=text("status = 'issued'")),
+              postgresql_where=text("status = 'issued'")),
         Index("ix_gst_documents_period", "reporting_period", "doc_type"),
         Index("ix_gst_documents_sale_id", "sale_id"),
         Index("ix_gst_documents_party", "party_type", "party_id"),
@@ -255,7 +255,7 @@ class GstDocumentLink(PKMixin, Base):
         CheckConstraint("related_document_id IS NOT NULL OR original_no <> ''", name="original_given"),
         UniqueConstraint("document_id", "relation", "related_document_id", name="uq_gst_document_links_related"),
         Index("ux_gst_document_links_original", "document_id", "relation", "original_no", unique=True,
-              sqlite_where=text("related_document_id IS NULL"), postgresql_where=text("related_document_id IS NULL")),
+              postgresql_where=text("related_document_id IS NULL")),
         Index("ix_gst_document_links_related_document_id", "related_document_id"),
     )
 

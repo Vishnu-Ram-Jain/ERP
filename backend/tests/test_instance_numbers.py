@@ -1,5 +1,5 @@
 """Who the instance is, and its numbers (database design version 2, owner 2026-12-28): the formats, the year change, two saves
-at the same moment, no gap after a failed save, and what the database refuses. Runs on SQLite and PostgreSQL."""
+at the same moment, no gap after a failed save, and what the database refuses."""
 import asyncio
 import datetime as dt
 

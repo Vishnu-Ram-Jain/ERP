@@ -14,7 +14,7 @@ async def list_product_types(
     stmt = select(ProductType).where(ProductType.is_deleted.is_(False))
     if active_only:
         stmt = stmt.where(ProductType.is_active.is_(True))
-    stmt = stmt.order_by(ProductType.order_no, ProductType.name)
+    stmt = stmt.order_by(ProductType.order_no, ProductType.name, ProductType.id)
     return list((await session.execute(stmt)).scalars().all())
 
 

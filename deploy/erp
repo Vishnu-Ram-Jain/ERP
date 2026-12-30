@@ -4,7 +4,8 @@
 #   erp gateway                                   starts or renews the gateway
 #   erp new <instance> <web address> [letter]     an instance: empty letter for Main, B, C or D for others
 #   erp update <instance> <version>               backup, upgrade, comparison; goes back by itself when something differs
-#   erp back <instance>                           the version and database from before the last update (nobody may have worked since)
+#   erp back <instance>                           the version before the last update; every record entered since stays
+#   erp back <instance> as-before                 also the records from before the update: what was entered since is not in the ERP any more
 #   erp status | erp check <instance>             what is running; the last recovery point and test
 #   erp reset-admin <instance> <user name>        when no Admin can log in
 #   erp safe <instance>                           one locked file with all settings and secrets, for the owner to keep
@@ -34,6 +35,7 @@ healthy() {
   return 1
 }
 sum_up() { dc "$1" exec -T backup erp-backup totals > "$2"; }
+revision() { dc "$1" exec -T db psql -XAtqU postgres -d erp -c 'SELECT version_num FROM alembic_version'; }
 
 prepare() {
   export DEBIAN_FRONTEND=noninteractive
@@ -123,6 +125,7 @@ update() {
   dc "$i" exec -T db pg_dump -U postgres -Fc erp > "$d/before-update.dump"
   chmod 600 "$d/before-update.dump"
   cp "$d/instance.env" "$d/instance.env.before"
+  revision "$i" > "$d/revision.before"
   put "$i" instance.env ERP_IMAGE "$IMAGES:$version"
   put "$i" instance.env BACKUP_IMAGE "$IMAGES-database:$version"
   say "Backup made. Upgrading."
@@ -132,20 +135,45 @@ update() {
     say "$i runs version $version. All figures from before are unchanged."
   else
     say "Something differs or did not start. Going back."
-    back "$i"; stop "The update was undone. $i runs $before again, with its data from before the update."
+    back "$i" as-before; stop "The update was undone. $i runs $before again, with its data from before the update."
   fi
 }
 
-back() {
-  local i=${1:-} d; name_ok "$i"; d="$ROOT/$i"
-  [ -f "$d/before-update.dump" ] && [ -f "$d/instance.env.before" ] || stop "There is no update to undo."
-  dc "$i" stop app reports backup
-  cp "$d/instance.env.before" "$d/instance.env"
-  dc "$i" up -d --wait db
-  dc "$i" exec -T db psql -qU postgres -v ON_ERROR_STOP=1 -c "ALTER DATABASE erp RENAME TO erp_failed_$(date +%s)" -c "CREATE DATABASE erp OWNER erp_owner" \
+# Puts the copy from before the update in the place of the database. The database as it was stays beside it under another name.
+copy_back() {
+  local i=$1 d="$ROOT/$1"
+  dc "$i" exec -T db psql -qU postgres -v ON_ERROR_STOP=1 -c "ALTER DATABASE erp RENAME TO erp_failed_$(date +%s)" \
+    -c "CREATE DATABASE erp OWNER erp_owner TEMPLATE template0 ENCODING 'UTF8' LOCALE_PROVIDER builtin LOCALE 'C.UTF-8'" \
     -c "REVOKE ALL ON DATABASE erp FROM PUBLIC" -c "GRANT CONNECT ON DATABASE erp TO erp_app, erp_backup"
   dc "$i" exec -T db pg_restore -U postgres -d erp --exit-on-error < "$d/before-update.dump"
-  dc "$i" up -d; healthy "$i" || stop "The version before did not start either. The database after the update is kept beside it."
+}
+
+# Everything entered since the update stays: the tables go back by the update's own way back, which refuses when it would lose a record.
+back() {
+  local i=${1:-} how=${2:-keep} d was; name_ok "$i"; d="$ROOT/$i"
+  [[ "$how" =~ ^(keep|as-before)$ ]] || stop "erp back $i, or erp back $i as-before"
+  [ -f "$d/before-update.dump" ] && [ -f "$d/instance.env.before" ] && [ -s "$d/revision.before" ] || stop "There is no update to undo."
+  was=$(cat "$d/revision.before")
+  dc "$i" stop app reports backup
+  dc "$i" up -d --wait db
+  if [ "$how" = keep ]; then
+    dc "$i" up -d --wait backup; sum_up "$i" "$d/newest.json"; dc "$i" stop backup
+    if [ "$(revision "$i")" != "$was" ] && ! as_owner "$i" python -m alembic downgrade "$was"; then
+      dc "$i" up -d; healthy "$i" || true
+      stop "The version before cannot keep everything that was entered since the update (see above). Nothing was changed and the present
+version runs again: correct the fault with a newer version. 'erp back $i as-before' takes the records from before the update instead."
+    fi
+  else
+    copy_back "$i"
+  fi
+  cp "$d/instance.env.before" "$d/instance.env"
+  dc "$i" up -d --wait db backup
+  if [ "$how" = keep ]; then
+    sum_up "$i" "$d/kept.json"
+    python3 "$HERE/backup/backup.py" compare "$d/kept.json" "$d/newest.json" || stop "The figures above differ. The ERP stays stopped. The copy from before the update is $d/before-update.dump."
+    say "Everything entered since the update is still there."
+  fi
+  dc "$i" up -d; healthy "$i" || stop "The version before did not start either."
   mv "$d/instance.env.before" "$d/instance.env.undone"
 }
 
@@ -187,5 +215,5 @@ case "$command" in
   start) name_ok "${1:-}"; dc "$1" up -d ;;
   logs) name_ok "${1:-}"; dc "$1" logs --tail 200 "${2:-app}" ;;
   reset-admin) name_ok "${1:-}"; dc "$1" exec -T app python -m app.auth.reset_admin "${2:-}" ;;
-  *) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+  *) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac

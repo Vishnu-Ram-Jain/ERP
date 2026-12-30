@@ -1,8 +1,7 @@
 """Savings Scheme: requests that race (owner 2026-12-23, final safeguards before PR #50 is merged).
 
 Each pair of requests runs at the same time through the API (``asyncio.gather``); every request has its own database
-session. On PostgreSQL (CI's PostgreSQL job) they really interleave and only the row locks keep them apart; on SQLite
-the database write lock serialises them. The assertions hold whichever request wins, so nothing depends on timing:
+session. They really interleave and only the row locks keep them apart. The assertions hold whichever request wins, so nothing depends on timing:
 
 * two bills on one disbursement that cannot pay both: one is saved, the other is refused and leaves nothing behind;
 * the same payment request sent twice with one Idempotency-Key: one receipt;

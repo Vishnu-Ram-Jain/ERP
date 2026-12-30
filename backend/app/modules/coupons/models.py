@@ -157,8 +157,7 @@ class CouponPrintItem(PKMixin, Base):
         CheckConstraint("position >= 1", name="position_positive"),
         CheckConstraint("result IS NULL OR result IN ('printed', 'not_printed')", name="result_valid"),
         # One print without an answer per coupon, whatever the concurrency.
-        Index("uq_coupon_print_items_open", "coupon_id", unique=True, sqlite_where=text("result IS NULL"),
-              postgresql_where=text("result IS NULL")),
+        Index("uq_coupon_print_items_open", "coupon_id", unique=True, postgresql_where=text("result IS NULL")),
         Index("ix_coupon_print_items_coupon_id", "coupon_id"),
     )
 
@@ -179,10 +178,8 @@ class CouponRedemption(PKMixin, Base):
                         "AND (reversed_at IS NULL) = (reversal_event_id IS NULL)", name="reversal_together"),
         CheckConstraint("reversed_at IS NULL OR length(trim(reversal_reason)) > 0", name="reversal_reason_required"),
         # One open use per coupon and one coupon per bill, whatever the concurrency.
-        Index("uq_coupon_redemptions_open_coupon", "coupon_id", unique=True, sqlite_where=text("reversed_at IS NULL"),
-              postgresql_where=text("reversed_at IS NULL")),
-        Index("uq_coupon_redemptions_open_sale", "sale_id", unique=True, sqlite_where=text("reversed_at IS NULL"),
-              postgresql_where=text("reversed_at IS NULL")),
+        Index("uq_coupon_redemptions_open_coupon", "coupon_id", unique=True, postgresql_where=text("reversed_at IS NULL")),
+        Index("uq_coupon_redemptions_open_sale", "sale_id", unique=True, postgresql_where=text("reversed_at IS NULL")),
         Index("ix_coupon_redemptions_coupon_id", "coupon_id"),
         Index("ix_coupon_redemptions_sale_id", "sale_id"),
     )
@@ -241,34 +238,24 @@ TABLES = ("coupon_format_versions", "coupon_lots", "coupon_lot_terms", "coupons"
           "coupon_print_items", "coupon_redemptions")
 
 
-def statements(dialect: str, table: str) -> list[str]:
+def statements(table: str) -> list[str]:
     """The triggers of one table."""
     out = []
-    if dialect == "sqlite":
-        for t, name, when, message in REFUSED_UPDATES:
-            if t == table:
-                cond = f"WHEN {when.format(ne='IS NOT')} " if when else ""
-                out.append(f"CREATE TRIGGER {t}_{name} BEFORE UPDATE ON {t} {cond}"
-                           f"BEGIN SELECT RAISE(ABORT, '{message}'); END")
-        out.append(f"CREATE TRIGGER {table}_no_delete BEFORE DELETE ON {table} "
-                   f"BEGIN SELECT RAISE(ABORT, '{table} rows cannot be deleted'); END")
-    elif dialect == "postgresql":
-        if table == TABLES[0]:
-            out.append("CREATE OR REPLACE FUNCTION coupons_refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN "
-                       "RAISE EXCEPTION USING MESSAGE = TG_ARGV[0], ERRCODE = 'integrity_constraint_violation'; END $$")
-        for t, name, when, message in REFUSED_UPDATES:
-            if t == table:
-                cond = f"WHEN ({when.format(ne='IS DISTINCT FROM')}) " if when else ""
-                out.append(f"CREATE TRIGGER {t}_{name} BEFORE UPDATE ON {t} FOR EACH ROW {cond}"
-                           f"EXECUTE FUNCTION coupons_refuse('{message}')")
-        for what, each in (("DELETE", "ROW"), ("TRUNCATE", "STATEMENT")):
-            out.append(f"CREATE TRIGGER {table}_no_{what.lower()} BEFORE {what} ON {table} FOR EACH {each} "
-                       f"EXECUTE FUNCTION coupons_refuse('{table} rows cannot be deleted')")
+    if table == TABLES[0]:
+        out.append("CREATE OR REPLACE FUNCTION coupons_refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN "
+                   "RAISE EXCEPTION USING MESSAGE = TG_ARGV[0], ERRCODE = 'integrity_constraint_violation'; END $$")
+    for t, name, when, message in REFUSED_UPDATES:
+        if t == table:
+            cond = f"WHEN ({when.format(ne='IS DISTINCT FROM')}) " if when else ""
+            out.append(f"CREATE TRIGGER {t}_{name} BEFORE UPDATE ON {t} FOR EACH ROW {cond}"
+                       f"EXECUTE FUNCTION coupons_refuse('{message}')")
+    for what, each in (("DELETE", "ROW"), ("TRUNCATE", "STATEMENT")):
+        out.append(f"CREATE TRIGGER {table}_no_{what.lower()} BEFORE {what} ON {table} FOR EACH {each} "
+                   f"EXECUTE FUNCTION coupons_refuse('{table} rows cannot be deleted')")
     return out
 
 
 for _model in (CouponFormatVersion, CouponLot, CouponLotTerms, Coupon, CouponPrintRequest, CouponPrintItem,
                CouponRedemption):
-    for _dialect in ("sqlite", "postgresql"):
-        for _stmt in statements(_dialect, _model.__tablename__):
-            event.listen(_model.__table__, "after_create", DDL(_stmt).execute_if(dialect=_dialect))
+    for _stmt in statements(_model.__tablename__):
+        event.listen(_model.__table__, "after_create", DDL(_stmt))

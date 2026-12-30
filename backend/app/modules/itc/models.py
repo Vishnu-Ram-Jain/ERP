@@ -105,12 +105,9 @@ class SupplierBill(PKMixin, TimestampMixin, AuditMixin, Base):
         CheckConstraint("claim_cgst >= 0 AND claim_sgst >= 0 AND claim_igst >= 0 AND claim_cgst <= cgst AND "
                         "claim_sgst <= sgst AND claim_igst <= igst", name="claim_within_tax"),
         CheckConstraint("(reverse_charge_case = '') = (time_of_supply IS NULL)", name="reverse_charge_dated"),
-        Index("ux_supplier_bills_expense", "expense_id", unique=True, sqlite_where=text("status = 'active'"),
-              postgresql_where=text("status = 'active'")),
-        Index("ux_supplier_bills_acquisition", "acquisition_id", unique=True, sqlite_where=text("status = 'active'"),
-              postgresql_where=text("status = 'active'")),
+        Index("ux_supplier_bills_expense", "expense_id", unique=True, postgresql_where=text("status = 'active'")),
+        Index("ux_supplier_bills_acquisition", "acquisition_id", unique=True, postgresql_where=text("status = 'active'")),
         Index("ux_supplier_bills_invoice", "supplier_gstin", text("lower(invoice_no)"), "fy", unique=True,
-              sqlite_where=text("status = 'active' AND supplier_gstin <> ''"),
               postgresql_where=text("status = 'active' AND supplier_gstin <> ''")),
     )
 
@@ -160,8 +157,7 @@ class ItcDocument(PKMixin, TimestampMixin, AuditMixin, Base):
         CheckConstraint(_in("status", (ACTIVE, CANCELLED)), name="status_valid"),
         CheckConstraint(f"taxable >= 0 AND {_NOT_NEGATIVE}", name="amounts_not_negative"),
         CheckConstraint("version >= 1", name="version_positive"),
-        *(Index(f"ux_itc_documents_{c}", c, unique=True, sqlite_where=text("status = 'active'"),
-                postgresql_where=text("status = 'active'"))
+        *(Index(f"ux_itc_documents_{c}", c, unique=True, postgresql_where=text("status = 'active'"))
           for c in ("purchase_id", "dealer_transaction_id", "supplier_bill_id", "credit_note_id")),
         Index("ix_itc_documents_supplier", "supplier_gstin", "doc_key"),
         Index("ix_itc_documents_last_day_180", "last_day_180"),
@@ -217,10 +213,8 @@ class ItcEntry(PKMixin, Created, Base):
         Index("ix_itc_entries_period", "period", "status"),
         # A credit note lowers each part of an invoice's credit once.
         Index("ux_itc_entries_credit_note", "credit_note_id", "document_id", "from_state", "to_state", unique=True,
-              sqlite_where=text("status <> 'withdrawn' AND credit_note_id IS NOT NULL"),
               postgresql_where=text("status <> 'withdrawn' AND credit_note_id IS NOT NULL")),
         Index("ux_itc_entries_reverses", "reverses_id", unique=True,
-              sqlite_where=text("status <> 'withdrawn' AND reverses_id IS NOT NULL"),
               postgresql_where=text("status <> 'withdrawn' AND reverses_id IS NOT NULL")),
     )
 
@@ -256,8 +250,7 @@ class Gstr2bImport(PKMixin, Created, Base):
         CheckConstraint("version >= 1 AND parts >= 1 AND document_count >= 0", name="counts_valid"),
         UniqueConstraint("sha256"),
         UniqueConstraint("period", "version"),
-        Index("ux_gstr2b_imports_current", "period", unique=True, sqlite_where=text("status = 'current'"),
-              postgresql_where=text("status = 'current'")),
+        Index("ux_gstr2b_imports_current", "period", unique=True, postgresql_where=text("status = 'current'")),
     )
 
     period: Mapped[str] = mapped_column(String(7), nullable=False)
@@ -323,10 +316,8 @@ class ItcMatch(PKMixin, Created, Base):
         CheckConstraint("(decision = 'linked') = (itc_document_id IS NOT NULL)", name="linked_to_document"),
         CheckConstraint("(status = 'undone') = (undone_at IS NOT NULL)", name="undone_when_undone"),
         Index("ix_itc_matches_gstr2b_document_id", "gstr2b_document_id"),
-        Index("ux_itc_matches_document", "itc_document_id", unique=True, sqlite_where=text("status = 'active'"),
-              postgresql_where=text("status = 'active'")),
+        Index("ux_itc_matches_document", "itc_document_id", unique=True, postgresql_where=text("status = 'active'")),
         Index("ux_itc_matches_undecided", "gstr2b_document_id", unique=True,
-              sqlite_where=text("status = 'active' AND decision <> 'linked'"),
               postgresql_where=text("status = 'active' AND decision <> 'linked'")),
     )
 
@@ -363,8 +354,7 @@ class GstCreditLedgerEntry(PKMixin, Created, Base):
         CheckConstraint("balance_cgst >= 0 AND balance_sgst >= 0 AND balance_igst >= 0", name="balances_not_negative"),
         CheckConstraint("line_no >= 1", name="line_no_positive"),
         CheckConstraint("return_period IS NULL OR length(return_period) = 7", name="period_length"),
-        Index("ux_gst_credit_ledger_entries_line", "entry_date", "line_no", unique=True, sqlite_where=text("status = 'active'"),
-              postgresql_where=text("status = 'active'")),
+        Index("ux_gst_credit_ledger_entries_line", "entry_date", "line_no", unique=True, postgresql_where=text("status = 'active'")),
     )
 
     entry_date: Mapped[dt.date] = mapped_column(Date, nullable=False)

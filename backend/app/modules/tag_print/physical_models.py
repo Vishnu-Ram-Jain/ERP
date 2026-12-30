@@ -5,7 +5,7 @@ Migration ``b8e3d1f5a2c7`` creates the same tables and triggers; for schemas bui
 
 * ``tag_print_physical_guard`` - ONE row (id 1). Every operation that can change a print-gate
   decision, and every print request, takes it as the FIRST statement of its transaction, so they
-  are serialised (PostgreSQL row lock; SQLite database write lock).
+  are serialised (a row lock).
 
   Locking and invalidation are separate (owner clarification 2026-12-17): taking the lock is a
   no-op UPDATE that changes nothing; ``state_generation`` is bumped only by a committed write
@@ -249,19 +249,12 @@ def _message(table: str) -> str:
     return f"{table} is append-only: physical readiness records cannot be changed or deleted"
 
 
-APPEND_ONLY: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+APPEND_ONLY: dict[str, tuple[str, ...]] = {
     t: append_only_triggers(t, _message(t)) for t in APPEND_ONLY_TABLES}
 
 GUARD_SEED = f"INSERT INTO {GUARD} (id, state_generation) VALUES (1, 0)"
 GUARD_MESSAGE = "tag_print_physical_guard holds exactly one row whose generation never decreases"
-GUARD_SQLITE = (
-    f"CREATE TRIGGER {GUARD}_no_insert BEFORE INSERT ON {GUARD} BEGIN SELECT RAISE(ABORT, '{GUARD_MESSAGE}'); END",
-    f"CREATE TRIGGER {GUARD}_no_delete BEFORE DELETE ON {GUARD} BEGIN SELECT RAISE(ABORT, '{GUARD_MESSAGE}'); END",
-    f"CREATE TRIGGER {GUARD}_monotonic BEFORE UPDATE ON {GUARD} "
-    f"WHEN NEW.state_generation < OLD.state_generation OR NEW.id <> OLD.id "
-    f"BEGIN SELECT RAISE(ABORT, '{GUARD_MESSAGE}'); END",
-)
-GUARD_POSTGRESQL = (
+GUARD_TRIGGERS = (
     f"CREATE OR REPLACE FUNCTION {GUARD}_protect() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN "
     f"IF TG_OP = 'UPDATE' AND NEW.state_generation >= OLD.state_generation AND NEW.id = OLD.id THEN RETURN NEW; END IF; "
     f"RAISE EXCEPTION '{GUARD_MESSAGE}' USING ERRCODE = 'integrity_constraint_violation'; END $$",
@@ -297,7 +290,7 @@ _CONF_COND = (
 
 
 def _acc_cond(risk_ids: str) -> tuple[tuple[str, str], ...]:
-    """``risk_ids``: a dialect-specific set expression of the referenced risk-record ids."""
+    """``risk_ids``: a set expression of the referenced risk-record ids."""
     return (
         (M_LIN, LINEAGE_REVOKED.format(lineage="NEW.lineage_id")),
         (M_RUN, f"NOT EXISTS (SELECT 1 FROM {TEST_RUNS} t WHERE t.id = NEW.test_run_id AND t.kind = '{RUN_FULL}' "
@@ -309,46 +302,28 @@ def _acc_cond(risk_ids: str) -> tuple[tuple[str, str], ...]:
     )
 
 
-def _sqlite_backstop(name: str, table: str, conds) -> str:
-    body = " ".join(f"SELECT RAISE(ABORT, '{msg}') WHERE {cond};" for msg, cond in conds)
-    return f"CREATE TRIGGER {name} BEFORE INSERT ON {table} BEGIN {body} END"
-
-
-def _pg_backstop(name: str, table: str, conds) -> tuple[str, str]:
+def _backstop(name: str, table: str, conds) -> tuple[str, str]:
     body = " ".join(f"IF {cond} THEN RAISE EXCEPTION '{msg}' USING ERRCODE = 'integrity_constraint_violation'; END IF;"
                     for msg, cond in conds)
     return (f"CREATE OR REPLACE FUNCTION {name}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN {body} RETURN NEW; END $$",
             f"CREATE TRIGGER {name} BEFORE INSERT ON {table} FOR EACH ROW EXECUTE FUNCTION {name}()")
 
 
-BACKSTOP_SQLITE = (
-    _sqlite_backstop(f"{LINKS}_backstop", LINKS, _LINK_COND),
-    _sqlite_backstop(f"{CONFIRMATIONS}_backstop", CONFIRMATIONS, _CONF_COND),
-    _sqlite_backstop(f"{ACCEPTANCES}_backstop", ACCEPTANCES,
-                     _acc_cond("SELECT CAST(value AS INTEGER) FROM json_each(NEW.risk_acceptance_ids)")),
-)
-BACKSTOP_POSTGRESQL = (
-    *_pg_backstop(f"{LINKS}_backstop", LINKS, _LINK_COND),
-    *_pg_backstop(f"{CONFIRMATIONS}_backstop", CONFIRMATIONS, _CONF_COND),
-    *_pg_backstop(f"{ACCEPTANCES}_backstop", ACCEPTANCES,
+BACKSTOPS = (
+    *_backstop(f"{LINKS}_backstop", LINKS, _LINK_COND),
+    *_backstop(f"{CONFIRMATIONS}_backstop", CONFIRMATIONS, _CONF_COND),
+    *_backstop(f"{ACCEPTANCES}_backstop", ACCEPTANCES,
                   _acc_cond("SELECT CAST(x AS INTEGER) FROM json_array_elements_text(NEW.risk_acceptance_ids) AS x")),
 )
 BACKSTOP_FUNCTIONS = (f"{LINKS}_backstop", f"{CONFIRMATIONS}_backstop", f"{ACCEPTANCES}_backstop")
 
 
-def sqlite_statements() -> tuple[str, ...]:
+def statements() -> tuple[str, ...]:
     """Everything after the tables exist, in order: seed the guard, then all triggers."""
-    out = (GUARD_SEED, *GUARD_SQLITE)
+    out = (GUARD_SEED, *GUARD_TRIGGERS)
     for t in APPEND_ONLY_TABLES:
-        out += APPEND_ONLY[t][0]
-    return out + BACKSTOP_SQLITE
-
-
-def postgresql_statements() -> tuple[str, ...]:
-    out = (GUARD_SEED, *GUARD_POSTGRESQL)
-    for t in APPEND_ONLY_TABLES:
-        out += APPEND_ONLY[t][1]
-    return out + BACKSTOP_POSTGRESQL
+        out += APPEND_ONLY[t]
+    return out + BACKSTOPS
 
 
 _TABLES = {t.name for t in (TagPrintPhysicalGuard.__table__, TagPrintRequestPhysical.__table__)}
@@ -361,6 +336,5 @@ def _after_create(target, connection, **kw):
     tables = kw.get("tables")
     if tables is not None and not _TABLES & {t.name for t in tables}:
         return
-    statements = {"sqlite": sqlite_statements, "postgresql": postgresql_statements}.get(connection.dialect.name)
-    for stmt in (statements() if statements else ()):
+    for stmt in statements():
         connection.exec_driver_sql(stmt)

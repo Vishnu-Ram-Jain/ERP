@@ -33,7 +33,7 @@ async def get(session: AsyncSession, tax_id: int) -> Tax:
 
 
 async def listing(session: AsyncSession) -> list[Tax]:
-    return list((await session.execute(select(Tax).where(Tax.is_deleted.is_(False)).order_by(Tax.label))).scalars())
+    return list((await session.execute(select(Tax).where(Tax.is_deleted.is_(False)).order_by(Tax.label, Tax.id))).scalars())
 
 
 async def used_by(session: AsyncSession, tax_id: int) -> str:

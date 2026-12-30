@@ -1,6 +1,6 @@
 """pytest plugin that writes the result of one run, test by test, as JSON for ``ci.gate``.
 
-    CI_REPORT_FILE=out.json CI_SUITE=sqlite CI_GROUP=1 CI_GROUPS=4 CI_COMMIT=<sha> \
+    CI_REPORT_FILE=out.json CI_SUITE=backend CI_GROUP=1 CI_GROUPS=8 CI_COMMIT=<sha> \
         python -m pytest -p ci.report_plugin …
 
 With ``--collect-only`` the file is the expected test list. ``complete`` is written only when pytest

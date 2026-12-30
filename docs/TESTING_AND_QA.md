@@ -63,8 +63,7 @@ data. Commands are in [LOCAL_DEVELOPMENT_SETUP.md §6](LOCAL_DEVELOPMENT_SETUP.m
 | **Coupon Code phases 1–8 ERP-DEV-094** (`feature/coupon-code`, 2026-12-21) | `test_coupons.py` 39, `test_coupons_printing.py` 18, `test_coupons_schema.py` 2, `test_coupons_migration.py` 1: **60 passed** (SQLite). Related: every other migration test, `test_sales.py`, `test_list_sorting.py` **105 passed**; `test_tag_print_config.py`, `test_permission_errors.py`, `test_smoke.py` **66 passed, 1 skipped**. `npm test` **354 passed**; `npm run build` passed; one head `a7e2c9f4b1d6`. Browser check on a new scratch database (API :8001, web :5174) with the print dialog stubbed. **Not run**: PostgreSQL (CI only), the full backend suite, printing on paper |
 | **Owner's manual acceptance** | **Passed** in all scenarios (2026-12-13) | Owner, on the released application |
 
-The skipped backend test is `test_inventory_void_concurrency.py::test_postgres_cancel_refuses_when_a_lock_skipping_void_commits_mid_cancel`,
-which needs PostgreSQL (§4). Any other skip or failure is new and must be investigated.
+No backend test may be skipped in CI (`backend/ci/expected_skips.json` is empty). Any skip or failure is new and must be investigated.
 
 ## 2. Backend tests (`backend/tests/`)
 
@@ -75,14 +74,14 @@ which needs PostgreSQL (§4). Any other skip or failure is new and must be inves
 - **`admin_token`** comes from one real login per session, reused by every test that only acts as the admin, and
   renewed after half the token lifetime (2026-12-12). Every other user logs in inside its own test, and the
   authentication and RBAC tests call `/api/auth/login` themselves.
-- **Isolation (`conftest.py`):** before the app is imported, `DATABASE_URL` is pointed at a **new temporary SQLite file** in a folder of its own (so two runs at once do not disturb each other), and
-  `STORAGE_DIR` at a temporary folder. The schema is created and the seed run once per session. The run **aborts** if the
-  resolved database is `backend/silvix.db`. Your development database and uploads are never touched.
+- **Isolation (`conftest.py`, `_pg_target.py`):** every run makes **databases of its own** on the test server (§4), with random names, and removes
+  them at the end, so runs at the same time never meet. `STORAGE_DIR` is a temporary folder. The schema is created and the seed run once
+  per session. The run stops when its address is that of an ERP. Your databases and uploads are never touched.
 - **Short codes** and other unique values come from `_unique.uniq()`, a counter that cannot repeat. Random short codes
   used to clash now and then.
 - **Helpers:** `_idem.py` (a fresh `Idempotency-Key` per tagging call), `_nontag.py` (valid Non-Tag Entry references),
-  `_required.py` (mandatory master fields), `_pg_target.py` (PostgreSQL safety gate), `migration_db.py` (Alembic runs
-  and per-test scratch databases for the migration tests, see §5).
+  `_required.py` (mandatory master fields), `_pg_target.py` (the test server and its safety gate), `migration_db.py` (Alembic runs
+  and per-test databases for the migration tests, see §5), `_clock.py` (a fixed day and hour for tests that would differ after midnight).
 - **Coverage map:** which test file covers which rule is listed per rule in [BUSINESS_RULES.md](BUSINESS_RULES.md), and for
   purchases in [PURCHASE_MODULE.md §11](PURCHASE_MODULE.md#11-tests).
 - **Concurrency tests** (`test_purchase_concurrency.py`, `test_inventory_void_concurrency.py`, the race tests in
@@ -97,47 +96,53 @@ test is skipped. The tests cover the **pure rule modules** (no browser, hardly a
 
 When a backend rule is mirrored in the frontend (e.g. `purchaseRules.ts`), test both sides with the same example numbers.
 
-## 4. PostgreSQL tests
+## 4. PostgreSQL, everywhere the same (owner 2026-12-30)
 
-SQLite locks the whole database for a write, so it cannot prove a row lock. CI therefore runs the tests of
-`backend/ci/postgres_tests.txt` on PostgreSQL 16 for every code change: **every test that sends requests at the same time**
-(`test_ci_tools.py` fails when a new one is missing from the list) and the files whose rules depend on the database.
-`test_row_locks.py` proves the lock itself: the same row waits, another row does not.
+The ERP, every test, GitHub and the server package run on **PostgreSQL 17.12** with the same settings of a new database (UTF-8, built-in locale
+`C.UTF-8`). The version stands in one place, `backend/app/core/postgres.py`; `test_postgres_version.py` compares the GitHub files and the
+server package with it, and an ERP does not start on another main version.
 
-**Complete suite on PostgreSQL 16, once (2026-12-29, `e36e574`, all 175 files, eight groups):** 2,752 passed, 1 skipped (it holds SQLite's own
-write lock), 0 failed. The migration tests in it still build SQLite files of their own; PostgreSQL has `test_gst_migration_postgres.py`.
-
-Such a test must use SQL both databases accept: `NOT is_deleted`, not `is_deleted = 0`; a date, not a text; a column list from the model, not `PRAGMA`;
-a saved JSON value read through its model, not as text.
-
-A local run is optional. It **destroys every table** in the target database, so
-it is protected by three environment variables (`backend/tests/_pg_target.py`):
+**Once on each computer** ([LOCAL_DEVELOPMENT_SETUP.md §1](LOCAL_DEVELOPMENT_SETUP.md#1-prerequisites)): `python -m tools.database setup-tests` makes the
+user and the database of the tests and writes their address into `backend/tests.env` (ignored by Git). After that `pytest` needs nothing more.
+Instead of the file, two variables can be set; the guard refuses everything that is not clearly a test database:
 
 | Variable | Meaning |
 |---|---|
-| `TEST_POSTGRES_URL` | `postgresql+asyncpg://…` of a **dedicated, throw-away** database |
+| `TEST_POSTGRES_URL` | `postgresql+asyncpg://…` of a **dedicated, throw-away** database with `test` in its name |
 | `TEST_POSTGRES_CONFIRM_WIPE` | Must equal that database's name (explicit consent to wipe it) |
 | `TEST_POSTGRES_ALLOWED_HOSTS` | Comma-separated hosts allowed besides the loopback |
 
-Never point it at a database that holds anything you want to keep. 
+SQL in a test: `NOT is_deleted`, not `is_deleted = 0`; a date, not a text; a saved JSON value read through its model, not as text. A list
+that must have an order says so (`ORDER BY …, id`).
+
+**What became of the SQLite tests.** All 133 migration tests run on PostgreSQL under their old names, with their cases and assertions. Three changes:
+
+| Before | Now |
+|---|---|
+| `test_tag_print_requests::test_a_real_sqlite_lock_timeout_records_nothing_and_the_key_stays_usable` | Retired: SQLite's own lock. The same situation with a row really locked by somebody else: `test_a_real_lock_timeout_records_nothing_and_the_key_stays_usable` |
+| `test_ci_tools::test_every_simultaneous_test_also_runs_on_postgresql` | Retired with the hand-kept list it guarded. `test_every_test_runs_on_postgresql`: one suite, no list, no skip |
+| `test_branches_migration::test_the_same_as_the_models_and_every_protection_is_back` | `test_every_protection_is_still_there`; the comparison with the models is in `test_an_empty_database_gets_its_branch_from_the_setup` |
+| `test_release_check::test_a_missing_or_damaged_database_fails` | Two tests: `test_a_missing_database_fails`, `test_a_damaged_backup_is_refused` |
+
+New: `test_database_setup.py`, `test_postgres_version.py`, `test_sqlite_move.py` (temporary, with the tool it tests:
+[DATABASE_AND_MIGRATIONS.md §9](DATABASE_AND_MIGRATIONS.md#9-moving-an-erp-from-sqlite-to-postgresql-temporary)).
 
 ## 5. Migration testing
 
 For a new migration ([DATABASE_AND_MIGRATIONS.md §8](DATABASE_AND_MIGRATIONS.md#8-safe-migration-practice)):
 1. `alembic heads`: exactly one head.
-2. On a **new scratch file** (set `DATABASE_URL` for the command only): `upgrade head` → `check` → `downgrade -1` →
+2. On a **new scratch database** (set `DATABASE_URL` for the command only): `upgrade head` → `check` → `downgrade -1` →
    `upgrade head`.
 3. On a **copy** of your own development database (never the original): `upgrade head` and confirm the existing rows are
    unchanged, especially historical purchases.
 4. Run the full backend suite.
 5. A **data** migration also needs a reconciliation on a populated scratch copy (before/after snapshots of row counts,
-   totals, ledger sums per dealer, payments and every copied reference; upgrade → downgrade → upgrade again; `PRAGMA
-   integrity_check` and `foreign_key_check`). `backend/tests/test_receipt_migration.py` runs `f6d2b8e4a7c1` up, down and up
-   on its own temporary file inside the suite.
+   totals, ledger sums per dealer, payments and every copied reference; upgrade → downgrade → upgrade again; `python -m qa.db_audit`). `backend/tests/test_receipt_migration.py` runs `f6d2b8e4a7c1` up, down and up
+   on its own database inside the suite.
 
 **Migration tests in the suite** (`test_*migration*.py`, the migration tests in `test_customer_mobile.py`) start from
-`tests/migration_db.database_at(revision, path)`: each test gets its own copy of a template database. The templates
-are built once per session, by a real `alembic upgrade` of an empty file through `TEMPLATE_REVISIONS` (oldest first)
+`tests/migration_db.database_at(revision)`: each test gets its own copy of a template database. The templates
+are built once per session, by a real `alembic upgrade` of an empty database through `TEMPLATE_REVISIONS` (oldest first)
 in one Alembic subprocess. Each test then runs its own upgrade, downgrade and upgrade again in subprocesses. A new
 migration test that starts from another revision adds it to `TEMPLATE_REVISIONS`.
 
@@ -154,7 +159,7 @@ owner's approval) and its report is reviewed.
 ## 6. Manual QA
 
 - Manual testing is done in the browser against **your own** development database. For anything risky (migrations,
-  cancellations of many records, scripts), test against a **copy**: stop the backend, copy `backend/silvix.db` to a scratch
+  cancellations of many records, scripts), test against a **copy**: make a backup and restore it into a scratch
   file, and start a second backend with `DATABASE_URL` pointing at the copy on another port. Then run the frontend with
   `$env:SILVIX_API="http://127.0.0.1:<port>"`.
 - The current manual checklist is [PURCHASE_MODULE.md §12](PURCHASE_MODULE.md#12-manual-testing-checklist).
@@ -172,7 +177,7 @@ owner's approval) and its report is reviewed.
 |---|---|---|
 | `docs/QA-REPORT-2026-09-30.md`, `docs/UAT-REPORT-2026-10-04.md` | Earlier QA/UAT reports | Historical records |
 | `backend/qa/scenarios.py`, `backend/qa/uat.py` | Black-box API scenario runners (2026-09/10) against an isolated server (default `:8001`, `qa/qa.db`) | Historical; predate the piece, ledger and settlement rules |
-| `backend/qa/db_audit.py` | Read-only integrity audit of a SQLite file | Historical; still uses the old 0.050 g tagging tolerance (GM-012 is now zero tolerance) |
+| `backend/qa/db_audit.py` | Read-only integrity audit of a database (`QA_DB` = its address) | Historical; still uses the old 0.050 g tagging tolerance (GM-012 is now zero tolerance) |
 | `backend/qa/reports/SILVIX_*_REPORT*.md` | Comprehensive QA report (2026-11-30) and Sprint 1 report | Historical. They cite evidence files under `backend/qa/reports/evidence/`, which are **not published** (local only, by owner decision), so those links do not resolve in a clone |
 | `backend/qa/reports/harness/` | Live API campaign (`live_api_campaign.py`), isolated campaign, credential/redaction helper; see its `README.md` | Usable with care: the live campaign **creates records that are never cleaned up** in the target database. Run it only against a copy. Its README still says sanitized logs are committed; since 2026-12-05 the whole evidence folder is git-ignored |
 
